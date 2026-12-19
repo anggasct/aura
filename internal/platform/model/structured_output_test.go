@@ -243,7 +243,7 @@ func TestGeminiStructuredOutputAndThoughtSeparation(t *testing.T) {
 		Contents: []*llm.Content{llm.NewContentFromText("return json", llm.RoleUser)},
 	}
 
-	nonStreamAdapter := newGeminiAdapter(nil, "gemini-2.5-flash", server.URL, "k", time.Second, time.Second).withCapabilities(Capabilities{
+	nonStreamAdapter := newGeminiAdapter(nil, "gemini-2.5-flash", server.URL, "k", time.Second, time.Second).withCapabilities(&Capabilities{
 		StructuredOutput: true,
 		Reasoning:        true,
 	})
@@ -280,7 +280,7 @@ func TestGeminiStructuredOutputAndThoughtSeparation(t *testing.T) {
 		t.Fatalf("expected thinkingBudget=0, got %#v", genCfg["thinkingConfig"])
 	}
 
-	streamAdapter := newGeminiAdapter(nil, "gemini-2.5-flash", server.URL, "k", time.Second, time.Second).withStreaming(true).withCapabilities(Capabilities{
+	streamAdapter := newGeminiAdapter(nil, "gemini-2.5-flash", server.URL, "k", time.Second, time.Second).withStreaming(true).withCapabilities(&Capabilities{
 		Streaming:        true,
 		StructuredOutput: true,
 		Reasoning:        true,
@@ -385,12 +385,12 @@ func TestFallbackAdapterFallsBackToNonStructuredCandidateWhenNotRequired(t *test
 	}))
 	defer healthyFallback.Close()
 
-	primaryAdapter := newOpenAIAdapter(nil, "primary-json", failingPrimary.URL, "k", time.Second, time.Second).withCapabilities(Capabilities{
+	primaryAdapter := newOpenAIAdapter(nil, "primary-json", failingPrimary.URL, "k", time.Second, time.Second).withCapabilities(&Capabilities{
 		StructuredOutput: true,
 		Reasoning:        true,
 	})
 	primaryAdapter.core.retry.MaxRetries = 0
-	fallbackAdapter := newOpenAIAdapter(nil, "fallback-plain", healthyFallback.URL, "k", time.Second, time.Second).withCapabilities(Capabilities{
+	fallbackAdapter := newOpenAIAdapter(nil, "fallback-plain", healthyFallback.URL, "k", time.Second, time.Second).withCapabilities(&Capabilities{
 		StructuredOutput: false,
 		Reasoning:        false,
 	})

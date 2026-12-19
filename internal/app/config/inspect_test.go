@@ -616,3 +616,45 @@ func TestInspectCanaryZeroLeak(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectPromptCachingReflectsConfiguredCapabilities(t *testing.T) {
+	cfg, report, _ := buildCanaryFullConfig(t)
+	snap, err := Inspect(cfg, report, InspectSectionModels)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if !snap.Models.PromptCaching.ProviderCachingEnabled {
+		t.Error("ProviderCachingEnabled = false, want true when openai definition is configured")
+	}
+	if !snap.Models.PromptCaching.ThinkingRoundTripEnabled {
+		t.Error("ThinkingRoundTripEnabled = false, want true when reasoning capability is enabled")
+	}
+
+	disabled := false
+	minimal := Default()
+	minimal.Models.Definitions = map[string]model.Definition{
+		"plain": {
+			Protocol: model.ProtocolOpenAIChatCompat,
+			Model:    "local-llm",
+			BaseURL:  "http://127.0.0.1:11434/v1",
+			Capabilities: model.Capabilities{
+				PromptCaching: &disabled,
+				ContextTokens: 8192,
+				Tokenizer:     "cl100k_base",
+			},
+		},
+	}
+	snapMin, err := Inspect(&minimal, report, InspectSectionModels)
+	if err != nil {
+		t.Fatalf("Inspect minimal: %v", err)
+	}
+	if snapMin.Models.PromptCaching.ProviderCachingEnabled {
+		t.Error("minimal ProviderCachingEnabled = true, want false")
+	}
+	if snapMin.Models.PromptCaching.CacheAccountingEnabled {
+		t.Error("minimal CacheAccountingEnabled = true, want false")
+	}
+	if snapMin.Models.PromptCaching.ThinkingRoundTripEnabled {
+		t.Error("minimal ThinkingRoundTripEnabled = true, want false")
+	}
+}

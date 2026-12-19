@@ -8,19 +8,20 @@ import (
 )
 
 type Price struct {
-	ModelDefinitionID       string
-	Capability              string
-	Currency                string
-	MicrosPerInputToken     int64
-	MicrosPerOutputToken    int64
-	MicrosPerCacheToken     int64
-	MicrosPerReasoningToken int64
-	MicrosPerAudioSecond    int64
-	MicrosPerTTSChar        int64
-	EffectiveFrom           time.Time
-	EffectiveTo             time.Time
-	Source                  string
-	MaxReservationRate      int64
+	ModelDefinitionID        string
+	Capability               string
+	Currency                 string
+	MicrosPerInputToken      int64
+	MicrosPerOutputToken     int64
+	MicrosPerCacheToken      int64
+	MicrosPerCacheWriteToken int64
+	MicrosPerReasoningToken  int64
+	MicrosPerAudioSecond     int64
+	MicrosPerTTSChar         int64
+	EffectiveFrom            time.Time
+	EffectiveTo              time.Time
+	Source                   string
+	MaxReservationRate       int64
 }
 
 func (p *Price) valid() bool {
@@ -29,6 +30,7 @@ func (p *Price) valid() bool {
 		p.MicrosPerInputToken >= 0 &&
 		p.MicrosPerOutputToken >= 0 &&
 		p.MicrosPerCacheToken >= 0 &&
+		p.MicrosPerCacheWriteToken >= 0 &&
 		p.MicrosPerReasoningToken >= 0 &&
 		p.MicrosPerAudioSecond >= 0 &&
 		p.MicrosPerTTSChar >= 0 &&
@@ -48,8 +50,8 @@ func (p *Price) appliesAt(modelDefinitionID, currency string, at time.Time) bool
 func (p *Price) ReserveCostMicros(inputTokens, requestedMaxOutputTokens int64) int64 {
 	in := mulChecked(inputTokens, p.MicrosPerInputToken)
 	out := mulChecked(requestedMaxOutputTokens, p.MicrosPerOutputToken)
-	estimate := in + out
-	reserved := estimate * p.MaxReservationRate / 100
+	estimate := addChecked(in, out)
+	reserved := mulChecked(estimate, p.MaxReservationRate) / 100
 	if reserved < 1 {
 		return 1
 	}
@@ -67,11 +69,11 @@ func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
 	out := mulChecked(req.RequestedMaxOutputTokens, p.MicrosPerOutputToken)
 	audio := mulChecked(req.EstimatedAudioSeconds, p.MicrosPerAudioSecond)
 	tts := mulChecked(req.EstimatedTTSChars, p.MicrosPerTTSChar)
-	estimate := in + out + audio + tts
+	estimate := addChecked(addChecked(addChecked(in, out), audio), tts)
 	if estimate == 0 && req.KnownInputTokens == 0 && req.RequestedMaxOutputTokens == 0 {
 		return 0
 	}
-	reserved := estimate * p.MaxReservationRate / 100
+	reserved := mulChecked(estimate, p.MaxReservationRate) / 100
 	if reserved < 1 {
 		return 1
 	}
@@ -79,26 +81,40 @@ func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
 }
 
 func (p *Price) CostMicros(usage Usage) int64 {
-	input := mulChecked(usage.InputTokens, p.MicrosPerInputToken)
-	output := mulChecked(usage.OutputTokens, p.MicrosPerOutputToken)
-	cache := mulChecked(usage.CacheTokens, p.MicrosPerCacheToken)
-	reasoning := mulChecked(usage.ReasoningTokens, p.MicrosPerReasoningToken)
-	audio := mulChecked(usage.AudioSeconds, p.MicrosPerAudioSecond)
-	tts := mulChecked(usage.TTSCharacters, p.MicrosPerTTSChar)
-	return input + output + cache + reasoning + audio + tts
+	cacheRate := p.MicrosPerCacheToken
+	if cacheRate == 0 {
+		cacheRate = p.MicrosPerInputToken
+	}
+	cacheWriteRate := p.MicrosPerCacheWriteToken
+	if cacheWriteRate == 0 {
+		cacheWriteRate = p.MicrosPerInputToken
+	}
+	reasoningRate := p.MicrosPerReasoningToken
+	if reasoningRate == 0 {
+		reasoningRate = p.MicrosPerOutputToken
+	}
+	total := mulChecked(usage.InputTokens, p.MicrosPerInputToken)
+	total = addChecked(total, mulChecked(usage.OutputTokens, p.MicrosPerOutputToken))
+	total = addChecked(total, mulChecked(usage.CacheTokens, cacheRate))
+	total = addChecked(total, mulChecked(usage.CacheWriteTokens, cacheWriteRate))
+	total = addChecked(total, mulChecked(usage.ReasoningTokens, reasoningRate))
+	total = addChecked(total, mulChecked(usage.AudioSeconds, p.MicrosPerAudioSecond))
+	total = addChecked(total, mulChecked(usage.TTSCharacters, p.MicrosPerTTSChar))
+	return total
 }
 
 type Usage struct {
-	InputTokens     int64
-	OutputTokens    int64
-	CacheTokens     int64
-	ReasoningTokens int64
-	AudioSeconds    int64
-	TTSCharacters   int64
+	InputTokens      int64
+	OutputTokens     int64
+	CacheTokens      int64
+	CacheWriteTokens int64
+	ReasoningTokens  int64
+	AudioSeconds     int64
+	TTSCharacters    int64
 }
 
 func (u Usage) valid() bool {
-	return u.InputTokens >= 0 && u.OutputTokens >= 0 && u.CacheTokens >= 0 && u.ReasoningTokens >= 0 && u.AudioSeconds >= 0 && u.TTSCharacters >= 0
+	return u.InputTokens >= 0 && u.OutputTokens >= 0 && u.CacheTokens >= 0 && u.CacheWriteTokens >= 0 && u.ReasoningTokens >= 0 && u.AudioSeconds >= 0 && u.TTSCharacters >= 0
 }
 
 type PriceRegistry struct {
@@ -153,11 +169,24 @@ func (r *PriceRegistry) All() []Price {
 }
 
 func mulChecked(a, b int64) int64 {
-	if a == 0 || b == 0 {
+	if a <= 0 || b <= 0 {
 		return 0
 	}
 	if a > math.MaxInt64/b {
 		return math.MaxInt64
 	}
 	return a * b
+}
+
+func addChecked(a, b int64) int64 {
+	if a <= 0 {
+		return max(0, b)
+	}
+	if b <= 0 {
+		return a
+	}
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }

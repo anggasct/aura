@@ -65,10 +65,13 @@ func (t *modelTelemetry) finish(ctx context.Context, response *llm.LLMResponse, 
 			status = "deadline_exceeded"
 		}
 	}
-	var inputTokens, outputTokens int32
+	var inputTokens, outputTokens, cachedTokens, cacheCreationTokens, reasoningTokens int32
 	if response != nil && response.UsageMetadata != nil {
 		inputTokens = response.UsageMetadata.PromptTokenCount
 		outputTokens = response.UsageMetadata.CandidatesTokenCount
+		cachedTokens = response.UsageMetadata.CachedContentTokenCount
+		cacheCreationTokens = response.UsageMetadata.CacheCreationTokenCount
+		reasoningTokens = response.UsageMetadata.ThoughtsTokenCount
 	}
 	task := "unknown"
 	if value, ok := ctx.Value(taskContextKey{}).(string); ok && value != "" {
@@ -83,6 +86,9 @@ func (t *modelTelemetry) finish(ctx context.Context, response *llm.LLMResponse, 
 		"status", status,
 		"input_tokens", inputTokens,
 		"output_tokens", outputTokens,
+		"cached_tokens", cachedTokens,
+		"cache_creation_tokens", cacheCreationTokens,
+		"reasoning_tokens", reasoningTokens,
 		"retry_count", t.retries,
 	)
 }

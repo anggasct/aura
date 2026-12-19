@@ -855,7 +855,8 @@ func childTextParts(payload []byte) []string {
 	var decoded struct {
 		Content *struct {
 			Parts []struct {
-				Text string `json:"text"`
+				Text    string `json:"text"`
+				Thought bool   `json:"thought"`
 			} `json:"parts"`
 		} `json:"content"`
 	}
@@ -867,7 +868,7 @@ func childTextParts(payload []byte) []string {
 	}
 	texts := make([]string, 0, len(decoded.Content.Parts))
 	for _, part := range decoded.Content.Parts {
-		if strings.TrimSpace(part.Text) == "" {
+		if part.Thought || strings.TrimSpace(part.Text) == "" {
 			continue
 		}
 		texts = append(texts, part.Text)
@@ -883,6 +884,7 @@ func childUsageFromRaw(usageJSON json.RawMessage) (int64, aurausage.Usage) {
 		PromptTokenCount        int32 `json:"promptTokenCount"`
 		CandidatesTokenCount    int32 `json:"candidatesTokenCount"`
 		CachedContentTokenCount int32 `json:"cachedContentTokenCount"`
+		CacheCreationTokenCount int32 `json:"cacheCreationTokenCount"`
 		ThoughtsTokenCount      int32 `json:"thoughtsTokenCount"`
 		TotalTokenCount         int32 `json:"totalTokenCount"`
 	}
@@ -890,14 +892,15 @@ func childUsageFromRaw(usageJSON json.RawMessage) (int64, aurausage.Usage) {
 		return 0, aurausage.Usage{}
 	}
 	u := aurausage.Usage{
-		InputTokens:     max(int64(raw.PromptTokenCount), 0),
-		OutputTokens:    max(int64(raw.CandidatesTokenCount), 0),
-		CacheTokens:     max(int64(raw.CachedContentTokenCount), 0),
-		ReasoningTokens: max(int64(raw.ThoughtsTokenCount), 0),
+		InputTokens:      max(int64(raw.PromptTokenCount), 0),
+		OutputTokens:     max(int64(raw.CandidatesTokenCount), 0),
+		CacheTokens:      max(int64(raw.CachedContentTokenCount), 0),
+		CacheWriteTokens: max(int64(raw.CacheCreationTokenCount), 0),
+		ReasoningTokens:  max(int64(raw.ThoughtsTokenCount), 0),
 	}
 	total := max(int64(raw.TotalTokenCount), 0)
 	if total == 0 {
-		total = u.InputTokens + u.OutputTokens + u.CacheTokens + u.ReasoningTokens
+		total = u.InputTokens + u.OutputTokens + u.CacheTokens + u.CacheWriteTokens + u.ReasoningTokens
 	}
 	return total, u
 }

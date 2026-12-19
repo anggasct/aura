@@ -136,6 +136,7 @@ func cloneConfig(cfg *llm.GenerateContentConfig) *llm.GenerateContentConfig {
 		ResponseSchema:     cfg.ResponseSchema,
 		ResponseJsonSchema: cfg.ResponseJsonSchema,
 		CachedContent:      cfg.CachedContent,
+		PromptCacheKey:     cfg.PromptCacheKey,
 	}
 	if cfg.SystemInstruction != nil {
 		cloned.SystemInstruction = cloneContent(cfg.SystemInstruction)

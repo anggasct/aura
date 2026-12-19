@@ -22,6 +22,9 @@ type openAIResponsesCodec struct {
 	deferredTools    bool
 	structuredOutput bool
 	reasoning        bool
+	promptCaching    *bool
+	providerName     string
+	baseURL          string
 	capSet           bool
 }
 
@@ -33,6 +36,10 @@ func (c openAIResponsesCodec) supportsReasoning() bool {
 	return !c.capSet || c.reasoning
 }
 
+func (c openAIResponsesCodec) supportsPromptCaching() bool {
+	return PromptCachingEnabled(ProtocolOpenAIResponses, c.providerName, c.baseURL, c.promptCaching)
+}
+
 func (c openAIResponsesCodec) protocol() string { return "openai_responses" }
 
 func (openAIResponsesCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) string {
@@ -40,7 +47,7 @@ func (openAIResponsesCodec) endpoint(baseURL string, req *llm.LLMRequest, stream
 }
 
 func (c openAIResponsesCodec) buildRequest(ctx context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
-	return buildOpenAIResponsesRequest(ctx, req, stream, c.deferredTools, c.supportsStructuredOutput(), c.supportsReasoning())
+	return buildOpenAIResponsesRequest(ctx, req, stream, c.deferredTools, c.supportsStructuredOutput(), c.supportsReasoning(), c.supportsPromptCaching())
 }
 
 func (c openAIResponsesCodec) decodeResponse(ctx context.Context, body []byte) (*llm.LLMResponse, error) {
@@ -96,13 +103,20 @@ func newOpenAIResponsesAdapter(logger *slog.Logger, name, baseURL, apiKey string
 	if len(wire) > 0 {
 		vw = wire[0]
 	}
-	return &OpenAIResponsesAdapter{core: newCoreClient(logger, name, baseURL, apiKey, timeout, idleTimeout, openAIResponsesCodec{detail: vw.detail}).withVision(vw)}
+	return &OpenAIResponsesAdapter{core: newCoreClient(logger, name, baseURL, apiKey, timeout, idleTimeout, openAIResponsesCodec{detail: vw.detail, baseURL: baseURL}).withVision(vw)}
 }
 
 func (a *OpenAIResponsesAdapter) Name() string { return a.core.name }
 
 func (a *OpenAIResponsesAdapter) withProvider(resolved ResolvedDefinition) *OpenAIResponsesAdapter {
 	a.core.withProvider(resolved)
+	if codec, ok := a.core.codec.(openAIResponsesCodec); ok {
+		codec.providerName = resolved.ProviderName
+		if resolved.BaseURL != "" {
+			codec.baseURL = resolved.BaseURL
+		}
+		a.core.codec = codec
+	}
 	return a
 }
 
@@ -123,13 +137,16 @@ func (a *OpenAIResponsesAdapter) withDeferredTools(enabled bool) *OpenAIResponse
 	return a
 }
 
-func (a *OpenAIResponsesAdapter) withCapabilities(caps Capabilities) *OpenAIResponsesAdapter {
+func (a *OpenAIResponsesAdapter) withCapabilities(caps *Capabilities) *OpenAIResponsesAdapter {
 	a.core.withCapabilities(caps)
-	if codec, ok := a.core.codec.(openAIResponsesCodec); ok {
-		codec.structuredOutput = caps.StructuredOutput
-		codec.reasoning = caps.Reasoning
-		codec.capSet = true
-		a.core.codec = codec
+	if caps != nil {
+		if codec, ok := a.core.codec.(openAIResponsesCodec); ok {
+			codec.structuredOutput = caps.StructuredOutput
+			codec.reasoning = caps.Reasoning
+			codec.promptCaching = caps.PromptCaching
+			codec.capSet = true
+			a.core.codec = codec
+		}
 	}
 	return a
 }
@@ -146,6 +163,11 @@ type openAIResponsesReasoning struct {
 	Effort string `json:"effort,omitempty"`
 }
 
+type openAIResponsesReasoningSummary struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
 type openAIResponsesRequest struct {
 	Model           string                     `json:"model"`
 	Instructions    string                     `json:"instructions,omitempty"`
@@ -158,19 +180,24 @@ type openAIResponsesRequest struct {
 	Stop            []string                   `json:"stop,omitempty"`
 	Text            *openAIResponsesTextFormat `json:"text,omitempty"`
 	Reasoning       *openAIResponsesReasoning  `json:"reasoning,omitempty"`
+	Include         []string                   `json:"include,omitempty"`
+	PromptCacheKey  string                     `json:"prompt_cache_key,omitempty"`
 }
 
 type openAIResponsesInput struct {
-	Type      string                   `json:"type,omitempty"`
-	Role      string                   `json:"role,omitempty"`
-	Content   []openAIResponsesContent `json:"content,omitempty"`
-	CallID    string                   `json:"call_id,omitempty"`
-	Name      string                   `json:"name,omitempty"`
-	Execution string                   `json:"execution,omitempty"`
-	Status    string                   `json:"status,omitempty"`
-	Arguments any                      `json:"arguments,omitempty"`
-	Output    string                   `json:"output,omitempty"`
-	Tools     *[]openAIResponsesTool   `json:"tools,omitempty"`
+	ID               string                             `json:"id,omitempty"`
+	Type             string                             `json:"type,omitempty"`
+	Role             string                             `json:"role,omitempty"`
+	Content          []openAIResponsesContent           `json:"content,omitempty"`
+	CallID           string                             `json:"call_id,omitempty"`
+	Name             string                             `json:"name,omitempty"`
+	Execution        string                             `json:"execution,omitempty"`
+	Status           string                             `json:"status,omitempty"`
+	Arguments        any                                `json:"arguments,omitempty"`
+	Output           string                             `json:"output,omitempty"`
+	Tools            *[]openAIResponsesTool             `json:"tools,omitempty"`
+	EncryptedContent string                             `json:"encrypted_content,omitempty"`
+	Summary          *[]openAIResponsesReasoningSummary `json:"summary,omitempty"`
 }
 
 type openAIResponsesContent struct {
@@ -191,11 +218,15 @@ type openAIResponsesTool struct {
 func buildOpenAIResponsesRequest(ctx context.Context, req *llm.LLMRequest, stream, deferredEnabled bool, capFlags ...bool) ([]byte, error) {
 	structuredOutput := true
 	reasoning := true
+	promptCaching := false
 	if len(capFlags) > 0 {
 		structuredOutput = capFlags[0]
 	}
 	if len(capFlags) > 1 {
 		reasoning = capFlags[1]
+	}
+	if len(capFlags) > 2 {
+		promptCaching = capFlags[2]
 	}
 	deferred, catalog := activeDeferredTools(ctx, req, deferredEnabled)
 	body := openAIResponsesRequest{Model: req.Model, Stream: stream}
@@ -204,6 +235,9 @@ func buildOpenAIResponsesRequest(ctx context.Context, req *llm.LLMRequest, strea
 		body.Temperature = req.Config.Temperature
 		body.TopP = req.Config.TopP
 		body.Stop = req.Config.StopSequences
+		if promptCaching && req.Config.PromptCacheKey != "" {
+			body.PromptCacheKey = req.Config.PromptCacheKey
+		}
 		if structuredOutput {
 			if req.Config.ResponseJsonSchema != nil {
 				body.Text = &openAIResponsesTextFormat{
@@ -227,6 +261,7 @@ func buildOpenAIResponsesRequest(ctx context.Context, req *llm.LLMRequest, strea
 			}
 			if effort != "" {
 				body.Reasoning = &openAIResponsesReasoning{Effort: effort}
+				body.Include = []string{"reasoning.encrypted_content"}
 			}
 		}
 		if req.Config.SystemInstruction != nil {
@@ -293,11 +328,37 @@ func contentToOpenAIResponsesInput(content *llm.Content, deferred *DeferredTools
 	var items []openAIResponsesInput
 	var companionParts []openAIResponsesContent
 	hasToolOutput := false
+	flushAssistantText := func() {
+		if role == "assistant" && len(text) > 0 {
+			items = append(items, openAIResponsesInput{Role: role, Content: text})
+			text = nil
+		}
+	}
 	for _, part := range content.Parts {
 		if part == nil {
 			continue
 		}
 		switch {
+		case part.Thought:
+			if role != "assistant" {
+				continue
+			}
+			if partMetaString(part.PartMetadata, partMetaProviderProtocol) != ProtocolOpenAIResponses ||
+				partMetaString(part.PartMetadata, partMetaProviderBlockType) != blockTypeOpenAIReasoning ||
+				len(part.ThoughtSignature) == 0 {
+				continue
+			}
+			flushAssistantText()
+			summary := []openAIResponsesReasoningSummary{}
+			if part.Text != "" {
+				summary = append(summary, openAIResponsesReasoningSummary{Type: "summary_text", Text: part.Text})
+			}
+			items = append(items, openAIResponsesInput{
+				ID:               partMetaString(part.PartMetadata, partMetaReasoningID),
+				Type:             "reasoning",
+				EncryptedContent: string(part.ThoughtSignature),
+				Summary:          &summary,
+			})
 		case part.Text != "":
 			contentType := "input_text"
 			if role == "assistant" {
@@ -315,6 +376,7 @@ func contentToOpenAIResponsesInput(content *llm.Content, deferred *DeferredTools
 		case part.FileData != nil:
 			return nil, newError(ErrorCodeProtocolInvalid, "", "", "file content reference is not supported")
 		case part.FunctionCall != nil:
+			flushAssistantText()
 			tc, err := toCanonicalToolCall(part.FunctionCall)
 			if err != nil {
 				return nil, err
@@ -391,7 +453,7 @@ func contentToOpenAIResponsesInput(content *llm.Content, deferred *DeferredTools
 		}
 	}
 	if len(text) > 0 {
-		if hasToolOutput {
+		if role == "assistant" || hasToolOutput {
 			items = append(items, openAIResponsesInput{Role: role, Content: text})
 		} else {
 			items = append([]openAIResponsesInput{{Role: role, Content: text}}, items...)
@@ -416,18 +478,31 @@ type openAIResponsesIncomplete struct {
 }
 
 type openAIResponsesOutput struct {
-	Type      string                   `json:"type"`
-	Role      string                   `json:"role,omitempty"`
-	Content   []openAIResponsesContent `json:"content,omitempty"`
-	CallID    string                   `json:"call_id,omitempty"`
-	Name      string                   `json:"name,omitempty"`
-	Arguments json.RawMessage          `json:"arguments,omitempty"`
+	ID               string                            `json:"id,omitempty"`
+	Type             string                            `json:"type"`
+	Role             string                            `json:"role,omitempty"`
+	Content          []openAIResponsesContent          `json:"content,omitempty"`
+	CallID           string                            `json:"call_id,omitempty"`
+	Name             string                            `json:"name,omitempty"`
+	Arguments        json.RawMessage                   `json:"arguments,omitempty"`
+	EncryptedContent string                            `json:"encrypted_content,omitempty"`
+	Summary          []openAIResponsesReasoningSummary `json:"summary,omitempty"`
+}
+
+type openAIResponsesInputTokensDetails struct {
+	CachedTokens int32 `json:"cached_tokens,omitempty"`
+}
+
+type openAIResponsesOutputTokensDetails struct {
+	ReasoningTokens int32 `json:"reasoning_tokens,omitempty"`
 }
 
 type openAIResponsesUsage struct {
-	InputTokens  int32 `json:"input_tokens"`
-	OutputTokens int32 `json:"output_tokens"`
-	TotalTokens  int32 `json:"total_tokens"`
+	InputTokens         int32                               `json:"input_tokens"`
+	OutputTokens        int32                               `json:"output_tokens"`
+	TotalTokens         int32                               `json:"total_tokens"`
+	InputTokensDetails  *openAIResponsesInputTokensDetails  `json:"input_tokens_details,omitempty"`
+	OutputTokensDetails *openAIResponsesOutputTokensDetails `json:"output_tokens_details,omitempty"`
 }
 
 type responsesStreamEvent struct {
@@ -463,8 +538,37 @@ func decodeOpenAIArguments(raw json.RawMessage) json.RawMessage {
 func parseOpenAIResponsesValue(ctx context.Context, response openAIResponsesResponse, deferredEnabled bool) (*llm.LLMResponse, error) {
 	deferred := DeferredToolsFromContext(ctx)
 	content := &llm.Content{Role: "model"}
-	for _, item := range response.Output {
+	for i := range response.Output {
+		item := &response.Output[i]
 		switch item.Type {
+		case "reasoning":
+			var summaryParts []string
+			for _, s := range item.Summary {
+				if s.Text != "" {
+					summaryParts = append(summaryParts, s.Text)
+				}
+			}
+			summaryText := strings.Join(summaryParts, "\n")
+			if item.EncryptedContent == "" && summaryText == "" {
+				continue
+			}
+			meta := map[string]any{
+				partMetaProviderProtocol:  ProtocolOpenAIResponses,
+				partMetaProviderBlockType: blockTypeOpenAIReasoning,
+			}
+			if item.ID != "" {
+				meta[partMetaReasoningID] = item.ID
+			}
+			var sig []byte
+			if item.EncryptedContent != "" {
+				sig = []byte(item.EncryptedContent)
+			}
+			content.Parts = append(content.Parts, &llm.Part{
+				Text:             summaryText,
+				Thought:          true,
+				ThoughtSignature: sig,
+				PartMetadata:     meta,
+			})
 		case "message":
 			for _, part := range item.Content {
 				if part.Text != "" {
@@ -495,10 +599,25 @@ func parseOpenAIResponsesValue(ctx context.Context, response openAIResponsesResp
 	}
 	var usage *llm.UsageMetadata
 	if response.Usage != nil {
+		var cached, reasoning int32
+		if response.Usage.InputTokensDetails != nil {
+			cached = max(0, response.Usage.InputTokensDetails.CachedTokens)
+		}
+		if response.Usage.OutputTokensDetails != nil {
+			reasoning = max(0, response.Usage.OutputTokensDetails.ReasoningTokens)
+		}
+		uncachedIn := max(0, response.Usage.InputTokens-cached)
+		nonReasoningOut := max(0, response.Usage.OutputTokens-reasoning)
+		total := response.Usage.TotalTokens
+		if total == 0 {
+			total = uncachedIn + cached + nonReasoningOut + reasoning
+		}
 		usage = &llm.UsageMetadata{
-			PromptTokenCount:     response.Usage.InputTokens,
-			CandidatesTokenCount: response.Usage.OutputTokens,
-			TotalTokenCount:      response.Usage.TotalTokens,
+			PromptTokenCount:        uncachedIn,
+			CachedContentTokenCount: cached,
+			CandidatesTokenCount:    nonReasoningOut,
+			ThoughtsTokenCount:      reasoning,
+			TotalTokenCount:         total,
 		}
 	}
 	incompleteReason := ""

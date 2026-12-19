@@ -2,6 +2,7 @@ package turnstore
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -210,5 +211,12 @@ func TestTurnMessageEventKindMigration(t *testing.T) {
 	}
 	if decoded.Content == nil || len(decoded.Content.Parts) != 1 || decoded.Content.Parts[0].Text != "hi" {
 		t.Errorf("decoded content = %+v, want text hi", decoded.Content)
+	}
+}
+
+func TestModelTextExcludesThoughtParts(t *testing.T) {
+	payload := json.RawMessage(`{"content":{"role":"model","parts":[{"text":"internal reasoning","thought":true},{"text":"visible reply"}]}}`)
+	if got := ModelText(payload, false); got != "visible reply" {
+		t.Fatalf("ModelText = %q, want %q", got, "visible reply")
 	}
 }

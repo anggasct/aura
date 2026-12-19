@@ -174,6 +174,7 @@ func settleForResponse(reservationID string, resp *llm.LLMResponse) *SettleReque
 		usage.InputTokens = int64(resp.UsageMetadata.PromptTokenCount)
 		usage.OutputTokens = int64(resp.UsageMetadata.CandidatesTokenCount)
 		usage.CacheTokens = int64(resp.UsageMetadata.CachedContentTokenCount)
+		usage.CacheWriteTokens = int64(resp.UsageMetadata.CacheCreationTokenCount)
 		usage.ReasoningTokens = int64(resp.UsageMetadata.ThoughtsTokenCount)
 	}
 	payload, err := json.Marshal(resp.UsageMetadata)

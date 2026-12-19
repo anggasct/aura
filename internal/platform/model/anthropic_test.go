@@ -187,8 +187,13 @@ func TestAnthropic_RequestBuild(t *testing.T) {
 	if _, err := collect(a.GenerateContent(context.Background(), req, false)); err != nil {
 		t.Fatalf("GenerateContent: %v", err)
 	}
-	if captured.System != "you are helpful" {
-		t.Errorf("system = %q", captured.System)
+	sysBlocks, ok := captured.System.([]any)
+	if !ok || len(sysBlocks) != 1 {
+		t.Fatalf("system = %#v, want single-element block array", captured.System)
+	}
+	firstSys, _ := sysBlocks[0].(map[string]any)
+	if firstSys["type"] != "text" || firstSys["text"] != "you are helpful" {
+		t.Errorf("system[0] = %#v", firstSys)
 	}
 	if captured.MaxTokens != 512 {
 		t.Errorf("max_tokens = %d", captured.MaxTokens)
@@ -281,5 +286,288 @@ func TestAnthropic_StreamingStopsWhenCallerStops(t *testing.T) {
 	case <-serverDone:
 	case <-time.After(time.Second):
 		t.Fatal("server did not observe iterator cancellation")
+	}
+}
+
+func TestAnthropicPromptCachingBreakpoints(t *testing.T) {
+	req := &llm.LLMRequest{
+		Model: "claude-sonnet-4-6",
+		Config: &llm.GenerateContentConfig{
+			SystemInstruction: llm.NewContentFromText("You are a helpful assistant.", llm.RoleUser),
+			Tools: []*llm.Tool{{
+				FunctionDeclarations: []*llm.FunctionDeclaration{
+					{Name: "read_file", Description: "Read file"},
+					{Name: "search_ops", Description: "Search ops"},
+				},
+			}},
+		},
+		Contents: []*llm.Content{
+			{Role: "user", Parts: []*llm.Part{{Text: "find logs"}}},
+			{Role: "model", Parts: []*llm.Part{
+				{
+					Text:             "let me check",
+					Thought:          true,
+					ThoughtSignature: []byte("sig-1"),
+					PartMetadata: map[string]any{
+						"provider_protocol":   ProtocolAnthropicMessages,
+						"provider_block_type": "thinking",
+					},
+				},
+				{FunctionCall: &llm.FunctionCall{ID: "toolu_1", Name: "read_file", Args: map[string]any{"path": "a.log"}}},
+			}},
+			{Role: "user", Parts: []*llm.Part{
+				{FunctionResponse: &llm.FunctionResponse{ID: "toolu_1", Name: "read_file", Response: map[string]any{"ok": true}}},
+			}},
+		},
+	}
+
+	ctx := WithDeferredTools(t.Context(), &DeferredTools{
+		SearchToolName: "search_ops",
+		Catalog: []*llm.FunctionDeclaration{
+			{Name: "deferred_tool", Description: "Deferred"},
+		},
+	})
+
+	raw, err := buildAnthropicRequest(ctx, req, false, true, true, true)
+	if err != nil {
+		t.Fatalf("buildAnthropicRequest: %v", err)
+	}
+	var payload struct {
+		System   []anthropicSystemBlock `json:"system"`
+		Tools    []anthropicTool        `json:"tools"`
+		Messages []anthropicMessage     `json:"messages"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+
+	breakpoints := 0
+	if len(payload.System) != 1 || payload.System[0].CacheControl == nil || payload.System[0].CacheControl.Type != "ephemeral" {
+		t.Fatalf("system = %+v, want single ephemeral cache_control block", payload.System)
+	}
+	breakpoints++
+
+	if len(payload.Tools) != 3 {
+		t.Fatalf("tools len = %d, want 3", len(payload.Tools))
+	}
+	if payload.Tools[1].CacheControl == nil || payload.Tools[1].CacheControl.Type != "ephemeral" {
+		t.Fatalf("last core tool cache_control = %+v, want ephemeral", payload.Tools[1].CacheControl)
+	}
+	if payload.Tools[2].CacheControl != nil {
+		t.Fatalf("deferred tool should not carry cache_control: %+v", payload.Tools[2].CacheControl)
+	}
+	breakpoints++
+
+	lastMsg := payload.Messages[len(payload.Messages)-1]
+	if lastMsg.Content[0].CacheControl == nil || lastMsg.Content[0].CacheControl.Type != "ephemeral" {
+		t.Fatalf("last message cache_control = %+v, want ephemeral", lastMsg.Content[0].CacheControl)
+	}
+	breakpoints++
+	if breakpoints > 3 {
+		t.Fatalf("breakpoints = %d, want <= 3", breakpoints)
+	}
+
+	for _, msg := range payload.Messages {
+		for _, block := range msg.Content {
+			if (block.Type == "thinking" || block.Type == "redacted_thinking") && block.CacheControl != nil {
+				t.Fatalf("thinking block %q must never carry cache_control", block.Type)
+			}
+		}
+	}
+
+	thinkingLastReq := &llm.LLMRequest{
+		Model: "claude-sonnet-4-6",
+		Contents: []*llm.Content{
+			{Role: "user", Parts: []*llm.Part{{Text: "hi"}}},
+			{Role: "model", Parts: []*llm.Part{
+				{Text: "visible"},
+				{
+					Text:             "internal",
+					Thought:          true,
+					ThoughtSignature: []byte("sig-tail"),
+					PartMetadata: map[string]any{
+						"provider_protocol":   ProtocolAnthropicMessages,
+						"provider_block_type": "thinking",
+					},
+				},
+			}},
+		},
+	}
+	rawTail, err := buildAnthropicRequest(t.Context(), thinkingLastReq, false, false, true, true)
+	if err != nil {
+		t.Fatalf("buildAnthropicRequest tail: %v", err)
+	}
+	var tailPayload struct {
+		Messages []anthropicMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(rawTail, &tailPayload); err != nil {
+		t.Fatalf("unmarshal tail: %v", err)
+	}
+	tailBlocks := tailPayload.Messages[1].Content
+	if tailBlocks[0].CacheControl == nil || tailBlocks[0].CacheControl.Type != "ephemeral" {
+		t.Fatalf("expected cache_control on text block before trailing thinking block: %+v", tailBlocks)
+	}
+	if tailBlocks[1].CacheControl != nil {
+		t.Fatalf("trailing thinking block must not have cache_control: %+v", tailBlocks[1])
+	}
+
+	disabled := false
+	var capturedDisabled []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rErr error
+		capturedDisabled, rErr = io.ReadAll(r.Body)
+		if rErr != nil {
+			t.Errorf("read body: %v", rErr)
+			return
+		}
+		writeFixture(t, w, []byte(`{"model":"claude-sonnet-4-6","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":2}}`))
+	}))
+	defer srv.Close()
+
+	adapter := newAnthropicAdapter(nil, "claude-sonnet-4-6", srv.URL, "sk-ant", time.Second, time.Second).withCapabilities(&Capabilities{
+		PromptCaching: &disabled,
+		ContextTokens: 200000,
+		Tokenizer:     "cl100k_base",
+	})
+	if _, err := collect(adapter.GenerateContent(t.Context(), req, false)); err != nil {
+		t.Fatalf("GenerateContent disabled caching: %v", err)
+	}
+	if strings.Contains(string(capturedDisabled), "cache_control") {
+		t.Fatalf("expected zero cache_control markers when PromptCaching=false, got: %s", capturedDisabled)
+	}
+}
+
+func TestAnthropicThinkingRedactedAndCacheUsageRoundTrip(t *testing.T) {
+	nonStreamBody := `{
+		"model":"claude-sonnet-4-6",
+		"content":[
+			{"type":"thinking","thinking":"plan step 1","signature":"sig-abc"},
+			{"type":"redacted_thinking","data":"opaque-blob"},
+			{"type":"tool_use","id":"toolu_9","name":"lookup","input":{"q":"x"}}
+		],
+		"stop_reason":"tool_use",
+		"usage":{"input_tokens":100,"cache_read_input_tokens":400,"cache_creation_input_tokens":50,"output_tokens":60}
+	}`
+	resp, err := parseAnthropicResponse([]byte(nonStreamBody))
+	if err != nil {
+		t.Fatalf("parseAnthropicResponse: %v", err)
+	}
+	if len(resp.Content.Parts) != 3 {
+		t.Fatalf("parts = %d, want 3", len(resp.Content.Parts))
+	}
+	if !resp.Content.Parts[0].Thought || resp.Content.Parts[0].Text != "plan step 1" || string(resp.Content.Parts[0].ThoughtSignature) != "sig-abc" {
+		t.Fatalf("part[0] = %+v", resp.Content.Parts[0])
+	}
+	if !resp.Content.Parts[1].Thought || string(resp.Content.Parts[1].ThoughtSignature) != "opaque-blob" || resp.Content.Parts[1].PartMetadata["provider_block_type"] != "redacted_thinking" {
+		t.Fatalf("part[1] = %+v", resp.Content.Parts[1])
+	}
+	if resp.Content.Parts[2].FunctionCall == nil || resp.Content.Parts[2].FunctionCall.ID != "toolu_9" {
+		t.Fatalf("part[2] = %+v", resp.Content.Parts[2])
+	}
+	if resp.UsageMetadata == nil ||
+		resp.UsageMetadata.PromptTokenCount != 100 ||
+		resp.UsageMetadata.CachedContentTokenCount != 400 ||
+		resp.UsageMetadata.CacheCreationTokenCount != 50 ||
+		resp.UsageMetadata.CandidatesTokenCount != 60 ||
+		resp.UsageMetadata.TotalTokenCount != 610 {
+		t.Fatalf("usage = %+v", resp.UsageMetadata)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, ev := range []string{
+			`{"type":"message_start","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":100,"cache_read_input_tokens":400,"cache_creation_input_tokens":50}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan "}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step 1"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"abc"}}`,
+			`{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque-blob"}}`,
+			`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_9","name":"lookup"}}`,
+			`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"q\":\"x\"}"}}`,
+			`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":60}}`,
+			`{"type":"message_stop"}`,
+		} {
+			_, _ = io.WriteString(w, "data: "+ev+"\n\n")
+		}
+	}))
+	defer srv.Close()
+
+	a := mustAnthropicAdapter(t, "claude-sonnet-4-6", srv.URL, "sk-ant", 0)
+	streamed, err := collect(a.GenerateContent(t.Context(), sampleRequest("go"), true))
+	if err != nil {
+		t.Fatalf("streaming GenerateContent: %v", err)
+	}
+	final := streamed[len(streamed)-1]
+	if len(final.Content.Parts) != 3 {
+		t.Fatalf("streamed parts = %d, want 3", len(final.Content.Parts))
+	}
+	if !final.Content.Parts[0].Thought || final.Content.Parts[0].Text != "plan step 1" || string(final.Content.Parts[0].ThoughtSignature) != "sig-abc" {
+		t.Fatalf("streamed part[0] = %+v", final.Content.Parts[0])
+	}
+	if !final.Content.Parts[1].Thought || string(final.Content.Parts[1].ThoughtSignature) != "opaque-blob" || final.Content.Parts[1].PartMetadata["provider_block_type"] != "redacted_thinking" {
+		t.Fatalf("streamed part[1] = %+v", final.Content.Parts[1])
+	}
+	if final.UsageMetadata == nil ||
+		final.UsageMetadata.PromptTokenCount != 100 ||
+		final.UsageMetadata.CachedContentTokenCount != 400 ||
+		final.UsageMetadata.CacheCreationTokenCount != 50 ||
+		final.UsageMetadata.CandidatesTokenCount != 60 ||
+		final.UsageMetadata.TotalTokenCount != 610 {
+		t.Fatalf("streamed usage = %+v", final.UsageMetadata)
+	}
+
+	nextParts := append([]*llm.Part{}, final.Content.Parts...)
+	nextParts = append(nextParts,
+		&llm.Part{Text: "unsigned thought", Thought: true},
+		&llm.Part{Text: "foreign thought", Thought: true, ThoughtSignature: []byte("gem-sig"), PartMetadata: map[string]any{"provider_protocol": ProtocolGeminiNative}},
+	)
+	msgs, err := contentToAnthropicMessages(&llm.Content{Role: "model", Parts: nextParts}, nil, nil)
+	if err != nil {
+		t.Fatalf("contentToAnthropicMessages: %v", err)
+	}
+	if len(msgs) != 1 || len(msgs[0].Content) != 3 {
+		t.Fatalf("encoded blocks = %+v, want exactly 3 (thinking, redacted_thinking, tool_use)", msgs)
+	}
+	if msgs[0].Content[0].Type != "thinking" || msgs[0].Content[0].Thinking == nil || *msgs[0].Content[0].Thinking != "plan step 1" || msgs[0].Content[0].Signature != "sig-abc" {
+		t.Fatalf("encoded[0] = %+v", msgs[0].Content[0])
+	}
+	if msgs[0].Content[1].Type != "redacted_thinking" || msgs[0].Content[1].Data != "opaque-blob" {
+		t.Fatalf("encoded[1] = %+v", msgs[0].Content[1])
+	}
+	if msgs[0].Content[2].Type != "tool_use" {
+		t.Fatalf("encoded[2] = %+v", msgs[0].Content[2])
+	}
+
+	emptyThinkingMsgs, err := contentToAnthropicMessages(&llm.Content{
+		Role: "model",
+		Parts: []*llm.Part{{
+			Text:             "",
+			Thought:          true,
+			ThoughtSignature: []byte("sig-empty"),
+			PartMetadata: map[string]any{
+				"provider_protocol":   ProtocolAnthropicMessages,
+				"provider_block_type": "thinking",
+			},
+		}},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("contentToAnthropicMessages empty thinking: %v", err)
+	}
+	rawEmptyThinking, err := json.Marshal(emptyThinkingMsgs)
+	if err != nil {
+		t.Fatalf("marshal empty thinking: %v", err)
+	}
+	if !strings.Contains(string(rawEmptyThinking), `"thinking":""`) {
+		t.Fatalf("expected explicit empty thinking field in JSON, got: %s", rawEmptyThinking)
+	}
+	clamped := anthropicUsageToMetadata(&anthropicUsage{
+		InputTokens:              -5,
+		OutputTokens:             -3,
+		CacheReadInputTokens:     -2,
+		CacheCreationInputTokens: -1,
+	})
+	if clamped.PromptTokenCount != 0 || clamped.CandidatesTokenCount != 0 || clamped.CachedContentTokenCount != 0 || clamped.CacheCreationTokenCount != 0 || clamped.TotalTokenCount != 0 {
+		t.Fatalf("negative anthropic usage was not clamped: %+v", clamped)
 	}
 }

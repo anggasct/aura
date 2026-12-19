@@ -606,16 +606,8 @@ func openPriceRegistry(ctx context.Context, logger *slog.Logger, cfg *appconfig.
 	if cfg != nil {
 		for name := range cfg.Models.Definitions {
 			def := cfg.Models.Definitions[name]
-			if def.Capabilities.MicrosPerInputToken > 0 || def.Capabilities.MicrosPerOutputToken > 0 {
-				if err := reg.Put(&usage.Price{
-					ModelDefinitionID:    name,
-					Currency:             "USD",
-					MicrosPerInputToken:  def.Capabilities.MicrosPerInputToken,
-					MicrosPerOutputToken: def.Capabilities.MicrosPerOutputToken,
-					EffectiveFrom:        time.Unix(0, 0),
-					MaxReservationRate:   100,
-					Source:               "config",
-				}); err != nil {
+			if price, ok := model.PriceFromCapabilities(name, &def.Capabilities); ok {
+				if err := reg.Put(price); err != nil {
 					return nil, err
 				}
 			}

@@ -157,7 +157,8 @@ func ModelText(payload json.RawMessage, includePartial bool) string {
 		Content *struct {
 			Role  string `json:"role"`
 			Parts []struct {
-				Text *string `json:"text"`
+				Text    *string `json:"text"`
+				Thought bool    `json:"thought"`
 			} `json:"parts"`
 		} `json:"content"`
 		Partial bool `json:"partial"`
@@ -176,7 +177,7 @@ func ModelText(payload json.RawMessage, includePartial bool) string {
 	}
 	var out strings.Builder
 	for _, part := range decoded.Content.Parts {
-		if part.Text == nil {
+		if part.Thought || part.Text == nil {
 			continue
 		}
 		out.WriteString(*part.Text)

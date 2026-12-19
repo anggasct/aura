@@ -923,10 +923,22 @@
                   "usage_reporting": {
                     "type": "boolean"
                   },
+                  "prompt_caching": {
+                    "type": "boolean"
+                  },
                   "micros_per_input_token": {
                     "type": "integer"
                   },
                   "micros_per_output_token": {
+                    "type": "integer"
+                  },
+                  "micros_per_cache_token": {
+                    "type": "integer"
+                  },
+                  "micros_per_cache_write_token": {
+                    "type": "integer"
+                  },
+                  "micros_per_reasoning_token": {
                     "type": "integer"
                   }
                 },

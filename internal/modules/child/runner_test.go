@@ -350,3 +350,15 @@ func TestContainsPseudoToolMarkupAndUTF8Truncation(t *testing.T) {
 		}
 	})
 }
+
+func TestChildTextPartsExcludesThoughtAndUsageIncludesCacheWrite(t *testing.T) {
+	parts := childTextParts([]byte(`{"content":{"role":"model","parts":[{"text":"internal trace","thought":true},{"text":"final output"}]}}`))
+	if len(parts) != 1 || parts[0] != "final output" {
+		t.Fatalf("childTextParts = %v, want [final output]", parts)
+	}
+
+	total, u := childUsageFromRaw(json.RawMessage(`{"promptTokenCount":100,"cachedContentTokenCount":400,"cacheCreationTokenCount":50,"candidatesTokenCount":60,"thoughtsTokenCount":20}`))
+	if u.InputTokens != 100 || u.CacheTokens != 400 || u.CacheWriteTokens != 50 || u.OutputTokens != 60 || u.ReasoningTokens != 20 || total != 630 {
+		t.Fatalf("childUsageFromRaw = (total=%d, usage=%+v)", total, u)
+	}
+}

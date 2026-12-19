@@ -3,6 +3,8 @@ package harness
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"iter"
@@ -117,7 +119,7 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 				return
 			}
 
-			req := l.buildRequest(events, activeTools, toolMap)
+			req := l.buildRequest(sessionID, events, activeTools, toolMap)
 
 			var shortResp *llm.LLMResponse
 			for _, cb := range l.beforeModel {
@@ -352,7 +354,15 @@ func (l *turnLoop) collectTools(ctx context.Context, sessionID string) ([]Tool, 
 	return deduped, byName, nil
 }
 
-func (l *turnLoop) buildRequest(events []*llm.Event, activeTools []Tool, toolMap map[string]Tool) *llm.LLMRequest {
+func buildPromptCacheKey(sessionID, agentName string) string {
+	if sessionID == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(sessionID + "\x00" + agentName))
+	return "aura-v1-" + hex.EncodeToString(sum[:])[:32]
+}
+
+func (l *turnLoop) buildRequest(sessionID string, events []*llm.Event, activeTools []Tool, toolMap map[string]Tool) *llm.LLMRequest {
 	sysText := l.instruction
 	identity := fmt.Sprintf("You are an agent. Your internal name is %q.", l.agentName)
 	if l.description != "" {
@@ -366,6 +376,7 @@ func (l *turnLoop) buildRequest(events []*llm.Event, activeTools []Tool, toolMap
 
 	cfg := &llm.GenerateContentConfig{
 		SystemInstruction: llm.NewContentFromText(sysText, llm.RoleUser),
+		PromptCacheKey:    buildPromptCacheKey(sessionID, l.agentName),
 	}
 
 	var decls []*llm.FunctionDeclaration
@@ -595,22 +606,34 @@ func eventsToContents(events []*llm.Event) []*llm.Content {
 	for i := range cleaned {
 		ev := cleaned[i]
 		kept := make([]*llm.Part, 0, len(ev.parts))
+		hadCalls := false
+		keptCalls := 0
+		hasVisibleNonThought := false
 		for pi, p := range ev.parts {
 			switch {
 			case p.FunctionCall != nil:
+				hadCalls = true
 				key := toolCallMatchKey(p.FunctionCall.ID, p.FunctionCall.Name)
 				_, isLongRunning := ev.longRunningID[p.FunctionCall.ID]
 				if isLongRunning || callAnswered[key][i] {
 					kept = append(kept, p)
+					keptCalls++
 				}
 			case p.FunctionResponse != nil:
 				if !respMatched[i][pi] || respRelocated[i][pi] {
 					continue
 				}
 				kept = append(kept, p)
+				hasVisibleNonThought = true
 			default:
 				kept = append(kept, p)
+				if !p.Thought && (p.Text != "" || p.InlineData != nil || p.FileData != nil) {
+					hasVisibleNonThought = true
+				}
 			}
+		}
+		if hadCalls && keptCalls == 0 && !hasVisibleNonThought {
+			kept = nil
 		}
 		if len(kept) > 0 {
 			contents = append(contents, &llm.Content{

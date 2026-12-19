@@ -3,8 +3,10 @@ package model
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 func TestRegistryResolvesDefinitionsAndRoutes(t *testing.T) {
@@ -161,5 +163,58 @@ func TestRegistryCapabilitiesDirectAndFallbackRoutes(t *testing.T) {
 	fbCaps, ok := adapter.Capabilities()
 	if !ok || fbCaps.ContextTokens != 8192 || fbCaps.Tokenizer != "" {
 		t.Fatalf("FallbackAdapter.Capabilities() = (%+v, %v)", fbCaps, ok)
+	}
+}
+
+func TestRegistryWiresCacheAndReasoningRates(t *testing.T) {
+	prices := usage.NewPriceRegistry()
+	cfg := Config{
+		Definitions: map[string]Definition{
+			"primary": {
+				Protocol: ProtocolAnthropicMessages,
+				Model:    "claude-sonnet-4-6",
+				BaseURL:  "http://127.0.0.1:8080",
+				Capabilities: Capabilities{
+					ContextTokens:            200000,
+					Tokenizer:                "cl100k_base",
+					MicrosPerInputToken:      30,
+					MicrosPerOutputToken:     150,
+					MicrosPerCacheToken:      3,
+					MicrosPerCacheWriteToken: 38,
+					MicrosPerReasoningToken:  150,
+				},
+			},
+		},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if _, err := NewRegistry(t.Context(), &RegistryOptions{Models: cfg, Prices: prices}); err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	p, err := prices.At("primary", "USD", time.Now())
+	if err != nil || p == nil {
+		t.Fatalf("prices.At = (%+v, %v)", p, err)
+	}
+	if p.MicrosPerCacheToken != 3 || p.MicrosPerCacheWriteToken != 38 || p.MicrosPerReasoningToken != 150 {
+		t.Fatalf("wired price rates = %+v, want cache=3 cache_write=38 reasoning=150", p)
+	}
+
+	for _, bad := range []struct {
+		name   string
+		mutate func(*Capabilities)
+	}{
+		{"negative cache rate", func(c *Capabilities) { c.MicrosPerCacheToken = -1 }},
+		{"negative cache write rate", func(c *Capabilities) { c.MicrosPerCacheWriteToken = -1 }},
+		{"negative reasoning rate", func(c *Capabilities) { c.MicrosPerReasoningToken = -1 }},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			def := cfg.Definitions["primary"]
+			bad.mutate(&def.Capabilities)
+			badCfg := Config{Definitions: map[string]Definition{"primary": def}}
+			if err := badCfg.Validate(); err == nil {
+				t.Fatalf("expected validation error for %s", bad.name)
+			}
+		})
 	}
 }

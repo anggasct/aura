@@ -56,18 +56,22 @@ type Definition struct {
 }
 
 type Capabilities struct {
-	Streaming            bool   `json:"streaming"`
-	Tools                bool   `json:"tools"`
-	DeferredTools        bool   `json:"deferred_tools,omitempty"`
-	StructuredOutput     bool   `json:"structured_output"`
-	Vision               bool   `json:"vision"`
-	Audio                bool   `json:"audio"`
-	Reasoning            bool   `json:"reasoning"`
-	ContextTokens        int    `json:"context_tokens"`
-	Tokenizer            string `json:"tokenizer"`
-	UsageReporting       bool   `json:"usage_reporting"`
-	MicrosPerInputToken  int64  `json:"micros_per_input_token"`
-	MicrosPerOutputToken int64  `json:"micros_per_output_token"`
+	Streaming                bool   `json:"streaming"`
+	Tools                    bool   `json:"tools"`
+	DeferredTools            bool   `json:"deferred_tools,omitempty"`
+	StructuredOutput         bool   `json:"structured_output"`
+	Vision                   bool   `json:"vision"`
+	Audio                    bool   `json:"audio"`
+	Reasoning                bool   `json:"reasoning"`
+	ContextTokens            int    `json:"context_tokens"`
+	Tokenizer                string `json:"tokenizer"`
+	UsageReporting           bool   `json:"usage_reporting"`
+	PromptCaching            *bool  `json:"prompt_caching,omitempty"`
+	MicrosPerInputToken      int64  `json:"micros_per_input_token"`
+	MicrosPerOutputToken     int64  `json:"micros_per_output_token"`
+	MicrosPerCacheToken      int64  `json:"micros_per_cache_token,omitempty"`
+	MicrosPerCacheWriteToken int64  `json:"micros_per_cache_write_token,omitempty"`
+	MicrosPerReasoningToken  int64  `json:"micros_per_reasoning_token,omitempty"`
 }
 
 type ProviderPreset struct {
@@ -360,7 +364,11 @@ func capabilityProblems(name, protocol string, definition *Definition) []error {
 	if definition.Capabilities.ContextTokens <= 0 || strings.TrimSpace(definition.Capabilities.Tokenizer) == "" {
 		problems = append(problems, configkit.Field("definitions."+name, fault.New(ErrorCodeCapabilityUnsupported, "requires positive context_tokens and a tokenizer")))
 	}
-	if definition.Capabilities.MicrosPerInputToken < 0 || definition.Capabilities.MicrosPerOutputToken < 0 {
+	if definition.Capabilities.MicrosPerInputToken < 0 ||
+		definition.Capabilities.MicrosPerOutputToken < 0 ||
+		definition.Capabilities.MicrosPerCacheToken < 0 ||
+		definition.Capabilities.MicrosPerCacheWriteToken < 0 ||
+		definition.Capabilities.MicrosPerReasoningToken < 0 {
 		problems = append(problems, configkit.Field("definitions."+name+".capabilities", fault.New(ErrorCodeCapabilityUnsupported, "cost rates must not be negative")))
 	}
 	if definition.Capabilities.DeferredTools {

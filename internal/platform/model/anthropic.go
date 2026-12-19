@@ -23,11 +23,18 @@ type anthropicCodec struct {
 	detail        string
 	deferredTools bool
 	reasoning     bool
+	promptCaching *bool
+	providerName  string
+	baseURL       string
 	capSet        bool
 }
 
 func (c anthropicCodec) supportsReasoning() bool {
 	return !c.capSet || c.reasoning
+}
+
+func (c anthropicCodec) supportsPromptCaching() bool {
+	return PromptCachingEnabled(ProtocolAnthropicMessages, c.providerName, c.baseURL, c.promptCaching)
 }
 
 func (c anthropicCodec) protocol() string { return "anthropic_messages" }
@@ -37,7 +44,7 @@ func (anthropicCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool)
 }
 
 func (c anthropicCodec) buildRequest(ctx context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
-	return buildAnthropicRequest(ctx, req, stream, c.deferredTools, c.supportsReasoning())
+	return buildAnthropicRequest(ctx, req, stream, c.deferredTools, c.supportsReasoning(), c.supportsPromptCaching())
 }
 
 func (anthropicCodec) decodeResponse(_ context.Context, body []byte) (*llm.LLMResponse, error) {
@@ -60,15 +67,25 @@ func (anthropicCodec) decodeStreamEvent(_ context.Context, data []byte) ([]strea
 		if event.Message != nil {
 			ops = append(ops,
 				streamOp{kind: opModel, model: event.Message.Model},
-				streamOp{kind: opUsage, usageIn: event.Message.Usage.InputTokens},
+				streamOp{
+					kind:               opUsage,
+					usageIn:            max(0, event.Message.Usage.InputTokens),
+					usageCached:        max(0, event.Message.Usage.CacheReadInputTokens),
+					usageCacheCreation: max(0, event.Message.Usage.CacheCreationInputTokens),
+				},
 			)
 		}
 	case "content_block_start":
 		if event.ContentBlock == nil {
 			return nil, false, nil
 		}
-		if event.ContentBlock.Type == "tool_use" {
+		switch event.ContentBlock.Type {
+		case "tool_use":
 			ops = append(ops, streamOp{kind: opToolStart, idx: -1, toolID: event.ContentBlock.ID, toolName: event.ContentBlock.Name})
+		case blockTypeThinking:
+			ops = append(ops, streamOp{kind: opThoughtStart, protocol: ProtocolAnthropicMessages})
+		case blockTypeRedactedThinking:
+			ops = append(ops, streamOp{kind: opRedactedThought, signature: []byte(event.ContentBlock.Data), protocol: ProtocolAnthropicMessages})
 		}
 	case "content_block_delta":
 		if event.Delta == nil {
@@ -76,6 +93,12 @@ func (anthropicCodec) decodeStreamEvent(_ context.Context, data []byte) ([]strea
 		}
 		if event.Delta.Text != "" {
 			ops = append(ops, streamOp{kind: opText, text: event.Delta.Text})
+		}
+		if event.Delta.Thinking != "" {
+			ops = append(ops, streamOp{kind: opThought, text: event.Delta.Thinking, protocol: ProtocolAnthropicMessages})
+		}
+		if event.Delta.Signature != "" {
+			ops = append(ops, streamOp{kind: opThoughtSignature, signature: []byte(event.Delta.Signature), protocol: ProtocolAnthropicMessages})
 		}
 		if event.Delta.PartialJSON != "" {
 			ops = append(ops, streamOp{kind: opToolArgs, idx: -1, toolArgs: event.Delta.PartialJSON})
@@ -85,7 +108,13 @@ func (anthropicCodec) decodeStreamEvent(_ context.Context, data []byte) ([]strea
 			ops = append(ops, streamOp{kind: opStop, finish: anthropicFinishReason(event.Delta.StopReason)})
 		}
 		if event.Usage != nil {
-			ops = append(ops, streamOp{kind: opUsage, usageOut: event.Usage.OutputTokens})
+			ops = append(ops, streamOp{
+				kind:               opUsage,
+				usageIn:            max(0, event.Usage.InputTokens),
+				usageOut:           max(0, event.Usage.OutputTokens),
+				usageCached:        max(0, event.Usage.CacheReadInputTokens),
+				usageCacheCreation: max(0, event.Usage.CacheCreationInputTokens),
+			})
 		}
 	case "message_stop":
 		ops = append(ops, streamOp{kind: opDone})
@@ -114,13 +143,20 @@ func newAnthropicAdapter(logger *slog.Logger, name, baseURL, apiKey string, time
 	if len(wire) > 0 {
 		vw = wire[0]
 	}
-	return &AnthropicAdapter{core: newCoreClient(logger, name, baseURL, apiKey, timeout, idleTimeout, anthropicCodec{detail: vw.detail}).withVision(vw)}
+	return &AnthropicAdapter{core: newCoreClient(logger, name, baseURL, apiKey, timeout, idleTimeout, anthropicCodec{detail: vw.detail, baseURL: baseURL}).withVision(vw)}
 }
 
 func (a *AnthropicAdapter) Name() string { return a.core.name }
 
 func (a *AnthropicAdapter) withProvider(resolved ResolvedDefinition) *AnthropicAdapter {
 	a.core.withProvider(resolved)
+	if codec, ok := a.core.codec.(anthropicCodec); ok {
+		codec.providerName = resolved.ProviderName
+		if resolved.BaseURL != "" {
+			codec.baseURL = resolved.BaseURL
+		}
+		a.core.codec = codec
+	}
 	return a
 }
 
@@ -141,12 +177,15 @@ func (a *AnthropicAdapter) withDeferredTools(enabled bool) *AnthropicAdapter {
 	return a
 }
 
-func (a *AnthropicAdapter) withCapabilities(caps Capabilities) *AnthropicAdapter {
+func (a *AnthropicAdapter) withCapabilities(caps *Capabilities) *AnthropicAdapter {
 	a.core.withCapabilities(caps)
-	if codec, ok := a.core.codec.(anthropicCodec); ok {
-		codec.reasoning = caps.Reasoning
-		codec.capSet = true
-		a.core.codec = codec
+	if caps != nil {
+		if codec, ok := a.core.codec.(anthropicCodec); ok {
+			codec.reasoning = caps.Reasoning
+			codec.promptCaching = caps.PromptCaching
+			codec.capSet = true
+			a.core.codec = codec
+		}
 	}
 	return a
 }
@@ -160,10 +199,20 @@ type anthropicThinking struct {
 	BudgetTokens int32  `json:"budget_tokens"`
 }
 
+type anthropicCacheControl struct {
+	Type string `json:"type"`
+}
+
+type anthropicSystemBlock struct {
+	Type         string                 `json:"type"`
+	Text         string                 `json:"text"`
+	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
+}
+
 type anthropicRequest struct {
 	Model         string             `json:"model"`
 	MaxTokens     int32              `json:"max_tokens"`
-	System        string             `json:"system,omitempty"`
+	System        any                `json:"system,omitempty"`
 	Messages      []anthropicMessage `json:"messages"`
 	Tools         []anthropicTool    `json:"tools,omitempty"`
 	Stream        bool               `json:"stream,omitempty"`
@@ -179,15 +228,19 @@ type anthropicMessage struct {
 }
 
 type anthropicContentBlock struct {
-	Type      string                `json:"type"`
-	Text      string                `json:"text,omitempty"`
-	ID        string                `json:"id,omitempty"`
-	Name      string                `json:"name,omitempty"`
-	ToolName  string                `json:"tool_name,omitempty"`
-	Input     json.RawMessage       `json:"input,omitempty"`
-	ToolUseID string                `json:"tool_use_id,omitempty"`
-	Content   any                   `json:"content,omitempty"`
-	Source    *anthropicImageSource `json:"source,omitempty"`
+	Type         string                 `json:"type"`
+	Text         string                 `json:"text,omitempty"`
+	Thinking     *string                `json:"thinking,omitempty"`
+	Signature    string                 `json:"signature,omitempty"`
+	Data         string                 `json:"data,omitempty"`
+	ID           string                 `json:"id,omitempty"`
+	Name         string                 `json:"name,omitempty"`
+	ToolName     string                 `json:"tool_name,omitempty"`
+	Input        json.RawMessage        `json:"input,omitempty"`
+	ToolUseID    string                 `json:"tool_use_id,omitempty"`
+	Content      any                    `json:"content,omitempty"`
+	Source       *anthropicImageSource  `json:"source,omitempty"`
+	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 
 type anthropicImageSource struct {
@@ -197,10 +250,11 @@ type anthropicImageSource struct {
 }
 
 type anthropicTool struct {
-	Name         string          `json:"name"`
-	Description  string          `json:"description,omitempty"`
-	InputSchema  json.RawMessage `json:"input_schema"`
-	DeferLoading bool            `json:"defer_loading,omitempty"`
+	Name         string                 `json:"name"`
+	Description  string                 `json:"description,omitempty"`
+	InputSchema  json.RawMessage        `json:"input_schema"`
+	DeferLoading bool                   `json:"defer_loading,omitempty"`
+	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
 }
 
 type anthropicResponse struct {
@@ -211,8 +265,10 @@ type anthropicResponse struct {
 }
 
 type anthropicUsage struct {
-	InputTokens  int32 `json:"input_tokens"`
-	OutputTokens int32 `json:"output_tokens"`
+	InputTokens              int32 `json:"input_tokens"`
+	OutputTokens             int32 `json:"output_tokens"`
+	CacheCreationInputTokens int32 `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int32 `json:"cache_read_input_tokens,omitempty"`
 }
 
 type anthropicStreamEvent struct {
@@ -227,6 +283,8 @@ type anthropicStreamEvent struct {
 type anthropicDelta struct {
 	Type         string `json:"type,omitempty"`
 	Text         string `json:"text,omitempty"`
+	Thinking     string `json:"thinking,omitempty"`
+	Signature    string `json:"signature,omitempty"`
 	PartialJSON  string `json:"partial_json,omitempty"`
 	StopReason   string `json:"stop_reason,omitempty"`
 	StopSequence string `json:"stop_sequence,omitempty"`
@@ -238,10 +296,14 @@ type anthropicStreamMsg struct {
 	Usage anthropicUsage `json:"usage"`
 }
 
-func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, deferredEnabled bool, reasoningFlags ...bool) ([]byte, error) {
+func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, deferredEnabled bool, flags ...bool) ([]byte, error) {
 	reasoning := true
-	if len(reasoningFlags) > 0 {
-		reasoning = reasoningFlags[0]
+	promptCaching := true
+	if len(flags) > 0 {
+		reasoning = flags[0]
+	}
+	if len(flags) > 1 {
+		promptCaching = flags[1]
 	}
 	deferred, catalog := activeDeferredTools(ctx, req, deferredEnabled)
 	body := anthropicRequest{Model: req.Model, Stream: stream, MaxTokens: 1024}
@@ -262,7 +324,17 @@ func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, def
 			}
 		}
 		if req.Config.SystemInstruction != nil {
-			body.System = contentText(req.Config.SystemInstruction)
+			if sysText := contentText(req.Config.SystemInstruction); sysText != "" {
+				if promptCaching {
+					body.System = []anthropicSystemBlock{{
+						Type:         "text",
+						Text:         sysText,
+						CacheControl: &anthropicCacheControl{Type: "ephemeral"},
+					}}
+				} else {
+					body.System = sysText
+				}
+			}
 		}
 		emitted := map[string]bool{}
 		for _, t := range req.Config.Tools {
@@ -322,7 +394,50 @@ func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, def
 		}
 		body.Messages = append(body.Messages, msgs...)
 	}
+	if promptCaching {
+		applyAnthropicCacheBreakpoints(&body)
+	}
 	return json.Marshal(body)
+}
+
+func applyAnthropicCacheBreakpoints(body *anthropicRequest) {
+	if len(body.Tools) > 0 {
+		targetIdx := len(body.Tools) - 1
+		for i := len(body.Tools) - 1; i >= 0; i-- {
+			if !body.Tools[i].DeferLoading {
+				targetIdx = i
+				break
+			}
+		}
+		body.Tools[targetIdx].CacheControl = &anthropicCacheControl{Type: "ephemeral"}
+	}
+	if len(body.Messages) == 0 {
+		return
+	}
+	lastMsg := &body.Messages[len(body.Messages)-1]
+	if len(body.Messages) < 2 && !anthropicMessageHasToolResult(lastMsg) {
+		return
+	}
+	for i := len(lastMsg.Content) - 1; i >= 0; i-- {
+		t := lastMsg.Content[i].Type
+		if t == blockTypeThinking || t == blockTypeRedactedThinking {
+			continue
+		}
+		lastMsg.Content[i].CacheControl = &anthropicCacheControl{Type: "ephemeral"}
+		break
+	}
+}
+
+func anthropicMessageHasToolResult(msg *anthropicMessage) bool {
+	if msg == nil {
+		return false
+	}
+	for i := range msg.Content {
+		if msg.Content[i].Type == "tool_result" {
+			return true
+		}
+	}
+	return false
 }
 
 func contentToAnthropicMessages(c *llm.Content, deferred *DeferredTools, catalog map[string]*llm.FunctionDeclaration) ([]anthropicMessage, error) {
@@ -339,6 +454,23 @@ func contentToAnthropicMessages(c *llm.Content, deferred *DeferredTools, catalog
 			continue
 		}
 		switch {
+		case p.Thought:
+			if role != "assistant" || !partMatchesProtocol(p.PartMetadata, ProtocolAnthropicMessages) || len(p.ThoughtSignature) == 0 {
+				continue
+			}
+			if partMetaString(p.PartMetadata, partMetaProviderBlockType) == blockTypeRedactedThinking {
+				blocks = append(blocks, anthropicContentBlock{
+					Type: blockTypeRedactedThinking,
+					Data: string(p.ThoughtSignature),
+				})
+				continue
+			}
+			thinkingText := p.Text
+			blocks = append(blocks, anthropicContentBlock{
+				Type:      blockTypeThinking,
+				Thinking:  &thinkingText,
+				Signature: string(p.ThoughtSignature),
+			})
 		case p.Text != "":
 			blocks = append(blocks, anthropicContentBlock{Type: "text", Text: p.Text})
 		case p.InlineData != nil && isSupportedVisionMIME(strings.ToLower(p.InlineData.MIMEType)):
@@ -435,6 +567,29 @@ func anthropicContentToGenai(blocks []anthropicContentBlock) (*llm.Content, erro
 	for i := range blocks {
 		b := &blocks[i]
 		switch b.Type {
+		case blockTypeThinking:
+			thinkingText := ""
+			if b.Thinking != nil {
+				thinkingText = *b.Thinking
+			}
+			c.Parts = append(c.Parts, &llm.Part{
+				Text:             thinkingText,
+				Thought:          true,
+				ThoughtSignature: []byte(b.Signature),
+				PartMetadata: map[string]any{
+					partMetaProviderProtocol:  ProtocolAnthropicMessages,
+					partMetaProviderBlockType: blockTypeThinking,
+				},
+			})
+		case blockTypeRedactedThinking:
+			c.Parts = append(c.Parts, &llm.Part{
+				Thought:          true,
+				ThoughtSignature: []byte(b.Data),
+				PartMetadata: map[string]any{
+					partMetaProviderProtocol:  ProtocolAnthropicMessages,
+					partMetaProviderBlockType: blockTypeRedactedThinking,
+				},
+			})
 		case "text":
 			c.Parts = append(c.Parts, &llm.Part{Text: b.Text})
 		case "tool_use":
@@ -457,9 +612,15 @@ func anthropicUsageToMetadata(u *anthropicUsage) *llm.UsageMetadata {
 	if u == nil {
 		return nil
 	}
+	in := max(0, u.InputTokens)
+	cached := max(0, u.CacheReadInputTokens)
+	cacheCreation := max(0, u.CacheCreationInputTokens)
+	out := max(0, u.OutputTokens)
 	return &llm.UsageMetadata{
-		PromptTokenCount:     u.InputTokens,
-		CandidatesTokenCount: u.OutputTokens,
-		TotalTokenCount:      u.InputTokens + u.OutputTokens,
+		PromptTokenCount:        in,
+		CachedContentTokenCount: cached,
+		CacheCreationTokenCount: cacheCreation,
+		CandidatesTokenCount:    out,
+		TotalTokenCount:         in + cached + cacheCreation + out,
 	}
 }

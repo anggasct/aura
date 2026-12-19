@@ -484,3 +484,132 @@ func TestHighConcurrencyRaceSafety(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestCrossProviderThinkingAndSignatureIsolation(t *testing.T) {
+	anthropicContent := &llm.Content{
+		Role: "model",
+		Parts: []*llm.Part{
+			{
+				Text:             "anthropic-secret-thought",
+				Thought:          true,
+				ThoughtSignature: []byte("anth-sig"),
+				PartMetadata: map[string]any{
+					"provider_protocol":   ProtocolAnthropicMessages,
+					"provider_block_type": "thinking",
+				},
+			},
+			{
+				Thought:          true,
+				ThoughtSignature: []byte("anth-redacted"),
+				PartMetadata: map[string]any{
+					"provider_protocol":   ProtocolAnthropicMessages,
+					"provider_block_type": "redacted_thinking",
+				},
+			},
+			{FunctionCall: &llm.FunctionCall{ID: "c1", Name: "ping", Args: map[string]any{"x": 1}}},
+		},
+	}
+	geminiContent := &llm.Content{
+		Role: "model",
+		Parts: []*llm.Part{
+			{
+				Text:             "gemini-secret-thought",
+				Thought:          true,
+				ThoughtSignature: []byte("gem-thought-sig"),
+				PartMetadata:     map[string]any{"provider_protocol": ProtocolGeminiNative},
+			},
+			{
+				FunctionCall:     &llm.FunctionCall{ID: "c2", Name: "ping", Args: map[string]any{"x": 2}},
+				ThoughtSignature: []byte("gem-call-sig"),
+				PartMetadata:     map[string]any{"provider_protocol": ProtocolGeminiNative},
+			},
+		},
+	}
+	responsesContent := &llm.Content{
+		Role: "model",
+		Parts: []*llm.Part{
+			{
+				Text:             "responses-secret-summary",
+				Thought:          true,
+				ThoughtSignature: []byte("resp-enc-blob"),
+				PartMetadata: map[string]any{
+					"provider_protocol":     ProtocolOpenAIResponses,
+					"provider_block_type":   "openai_reasoning",
+					"provider_reasoning_id": "rs_99",
+				},
+			},
+			{Text: "visible answer"},
+		},
+	}
+	chatContent := &llm.Content{
+		Role: "model",
+		Parts: []*llm.Part{
+			{
+				Text:         "chat-secret-reasoning",
+				Thought:      true,
+				PartMetadata: map[string]any{"provider_protocol": ProtocolOpenAIChatCompat},
+			},
+			{Text: "chat visible"},
+		},
+	}
+
+	reqFor := func(c *llm.Content) *llm.LLMRequest {
+		return &llm.LLMRequest{
+			Model: "test-model",
+			Contents: []*llm.Content{
+				{Role: "user", Parts: []*llm.Part{{Text: "hello"}}},
+				c,
+				{Role: "user", Parts: []*llm.Part{{Text: "continue"}}},
+			},
+		}
+	}
+
+	cases := []struct {
+		name      string
+		source    *llm.Content
+		target    string
+		forbidden []string
+	}{
+		{"anthropic to gemini", anthropicContent, ProtocolGeminiNative, []string{"anthropic-secret-thought", "anth-sig", "anth-redacted", "thoughtSignature"}},
+		{"anthropic to openai chat", anthropicContent, ProtocolOpenAIChatCompat, []string{"anthropic-secret-thought", "anth-sig", "anth-redacted"}},
+		{"anthropic to openai responses", anthropicContent, ProtocolOpenAIResponses, []string{"anthropic-secret-thought", "anth-sig", "anth-redacted", "encrypted_content"}},
+		{"gemini to anthropic", geminiContent, ProtocolAnthropicMessages, []string{"gemini-secret-thought", "gem-thought-sig", "gem-call-sig", `"type":"thinking"`}},
+		{"gemini to openai chat", geminiContent, ProtocolOpenAIChatCompat, []string{"gemini-secret-thought", "gem-thought-sig", "gem-call-sig"}},
+		{"gemini to openai responses", geminiContent, ProtocolOpenAIResponses, []string{"gemini-secret-thought", "gem-thought-sig", "gem-call-sig", "encrypted_content"}},
+		{"responses to anthropic", responsesContent, ProtocolAnthropicMessages, []string{"responses-secret-summary", "resp-enc-blob", `"type":"thinking"`}},
+		{"responses to gemini", responsesContent, ProtocolGeminiNative, []string{"responses-secret-summary", "resp-enc-blob", "thoughtSignature"}},
+		{"responses to openai chat", responsesContent, ProtocolOpenAIChatCompat, []string{"responses-secret-summary", "resp-enc-blob"}},
+		{"openai chat to anthropic", chatContent, ProtocolAnthropicMessages, []string{"chat-secret-reasoning", `"type":"thinking"`}},
+		{"openai chat to gemini", chatContent, ProtocolGeminiNative, []string{"chat-secret-reasoning", "thoughtSignature"}},
+		{"openai chat to openai responses", chatContent, ProtocolOpenAIResponses, []string{"chat-secret-reasoning", "encrypted_content"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := reqFor(tc.source)
+			var (
+				raw []byte
+				err error
+			)
+			switch tc.target {
+			case ProtocolAnthropicMessages:
+				raw, err = buildAnthropicRequest(t.Context(), req, false, false)
+			case ProtocolGeminiNative:
+				raw, err = buildGeminiRequest(req)
+			case ProtocolOpenAIChatCompat:
+				raw, err = buildOpenAIRequest(req, false)
+			case ProtocolOpenAIResponses:
+				raw, err = buildOpenAIResponsesRequest(t.Context(), req, false, false)
+			}
+			if err != nil {
+				t.Fatalf("build %s: %v", tc.target, err)
+			}
+			wire := string(raw)
+			for _, bad := range tc.forbidden {
+				if strings.Contains(wire, bad) {
+					t.Errorf("target %s leaked foreign marker %q in wire payload: %s", tc.target, bad, wire)
+				}
+			}
+		})
+	}
+}

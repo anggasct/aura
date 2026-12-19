@@ -336,3 +336,83 @@ func TestJournaledModelReplaysTheCallIDsItRecorded(t *testing.T) {
 		t.Errorf("model calls = %d, want the bare journal to reach the model", calls)
 	}
 }
+
+func TestDurableModelReplayPreservesThinkingSignatureAndCacheUsage(t *testing.T) {
+	sig := []byte("durable-thought-sig-bytes")
+	inner := &scriptedLLM{
+		responses: []*llm.LLMResponse{{
+			Content: &llm.Content{
+				Role: llm.RoleModel,
+				Parts: []*llm.Part{
+					{
+						Text:             "deep plan",
+						Thought:          true,
+						ThoughtSignature: sig,
+						PartMetadata: map[string]any{
+							"provider_protocol":   "anthropic_messages",
+							"provider_block_type": "thinking",
+						},
+					},
+					{Text: "final answer"},
+				},
+			},
+			UsageMetadata: &llm.UsageMetadata{
+				PromptTokenCount:        100,
+				CachedContentTokenCount: 400,
+				CacheCreationTokenCount: 50,
+				CandidatesTokenCount:    60,
+				ThoughtsTokenCount:      25,
+				TotalTokenCount:         635,
+			},
+			TurnComplete: true,
+		}},
+	}
+	inv := &journalInvocation{}
+	dm := journalModel(inner)
+
+	var first, replayed *llm.LLMResponse
+	for resp, err := range dm.GenerateContent(scopedContext(t, inv), journaledRequest(), false) {
+		if err != nil {
+			t.Fatalf("first GenerateContent: %v", err)
+		}
+		first = resp
+	}
+	for resp, err := range dm.GenerateContent(scopedContext(t, inv), journaledRequest(), false) {
+		if err != nil {
+			t.Fatalf("replay GenerateContent: %v", err)
+		}
+		replayed = resp
+	}
+	if inner.calls != 1 {
+		t.Fatalf("inner calls = %d, want 1 (second served from journal)", inner.calls)
+	}
+	if first == nil || replayed == nil || len(replayed.Content.Parts) != 2 {
+		t.Fatalf("replayed = %+v", replayed)
+	}
+	p0 := replayed.Content.Parts[0]
+	if !p0.Thought || p0.Text != "deep plan" || !slices.Equal(p0.ThoughtSignature, sig) || p0.PartMetadata["provider_protocol"] != "anthropic_messages" {
+		t.Fatalf("replayed thinking part = %+v", p0)
+	}
+	u := replayed.UsageMetadata
+	if u == nil || u.PromptTokenCount != 100 || u.CachedContentTokenCount != 400 || u.CacheCreationTokenCount != 50 || u.CandidatesTokenCount != 60 || u.ThoughtsTokenCount != 25 || u.TotalTokenCount != 635 {
+		t.Fatalf("replayed usage = %+v", u)
+	}
+}
+
+type scriptedLLM struct {
+	calls     int
+	responses []*llm.LLMResponse
+}
+
+func (s *scriptedLLM) Name() string { return "scripted" }
+
+func (s *scriptedLLM) GenerateContent(_ context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		s.calls++
+		for _, r := range s.responses {
+			if !yield(r, nil) {
+				return
+			}
+		}
+	}
+}

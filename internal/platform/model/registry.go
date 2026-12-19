@@ -47,17 +47,9 @@ func NewRegistry(ctx context.Context, opts *RegistryOptions) (*Registry, error) 
 	}
 	for name := range models.Definitions {
 		def := models.Definitions[name]
-		if def.Capabilities.MicrosPerInputToken > 0 || def.Capabilities.MicrosPerOutputToken > 0 {
+		if price, ok := PriceFromCapabilities(name, &def.Capabilities); ok {
 			if existing, _ := prices.At(name, "USD", time.Now()); existing == nil {
-				_ = prices.Put(&usage.Price{
-					ModelDefinitionID:    name,
-					Currency:             "USD",
-					MicrosPerInputToken:  def.Capabilities.MicrosPerInputToken,
-					MicrosPerOutputToken: def.Capabilities.MicrosPerOutputToken,
-					EffectiveFrom:        time.Unix(0, 0),
-					MaxReservationRate:   100,
-					Source:               "config",
-				})
+				_ = prices.Put(price)
 			}
 		}
 	}
@@ -178,6 +170,31 @@ func (s Set) LLM(_ context.Context, name string) (aurallm.LLM, error) {
 		return nil, newError(ErrorCodeNotFound, name, "", fmt.Sprintf("model %q is not registered", name))
 	}
 	return llm, nil
+}
+
+func PriceFromCapabilities(modelDefinitionID string, caps *Capabilities) (*usage.Price, bool) {
+	if caps == nil {
+		return nil, false
+	}
+	if caps.MicrosPerInputToken <= 0 &&
+		caps.MicrosPerOutputToken <= 0 &&
+		caps.MicrosPerCacheToken <= 0 &&
+		caps.MicrosPerCacheWriteToken <= 0 &&
+		caps.MicrosPerReasoningToken <= 0 {
+		return nil, false
+	}
+	return &usage.Price{
+		ModelDefinitionID:        modelDefinitionID,
+		Currency:                 "USD",
+		MicrosPerInputToken:      caps.MicrosPerInputToken,
+		MicrosPerOutputToken:     caps.MicrosPerOutputToken,
+		MicrosPerCacheToken:      caps.MicrosPerCacheToken,
+		MicrosPerCacheWriteToken: caps.MicrosPerCacheWriteToken,
+		MicrosPerReasoningToken:  caps.MicrosPerReasoningToken,
+		EffectiveFrom:            time.Unix(0, 0),
+		MaxReservationRate:       100,
+		Source:                   "config",
+	}, true
 }
 
 func RouteModelDefinition(models Config, routes map[string]ModelRoute, route string) (definitionID, modelName string, err error) {

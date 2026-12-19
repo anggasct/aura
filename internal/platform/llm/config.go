@@ -68,6 +68,7 @@ type GenerateContentConfig struct {
 	ResponseJsonSchema any               `json:"responseJsonSchema,omitempty"`
 	Tools              []*Tool           `json:"tools,omitempty"`
 	CachedContent      string            `json:"cachedContent,omitempty"`
+	PromptCacheKey     string            `json:"promptCacheKey,omitempty"`
 	Labels             map[string]string `json:"labels,omitempty"`
 	ThinkingConfig     *ThinkingConfig   `json:"thinkingConfig,omitempty"`
 	SpeechConfig       *SpeechConfig     `json:"speechConfig,omitempty"`
@@ -78,5 +79,6 @@ type UsageMetadata struct {
 	CandidatesTokenCount    int32 `json:"candidatesTokenCount,omitempty"`
 	TotalTokenCount         int32 `json:"totalTokenCount,omitempty"`
 	CachedContentTokenCount int32 `json:"cachedContentTokenCount,omitempty"`
+	CacheCreationTokenCount int32 `json:"cacheCreationTokenCount,omitempty"`
 	ThoughtsTokenCount      int32 `json:"thoughtsTokenCount,omitempty"`
 }

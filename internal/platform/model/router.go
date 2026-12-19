@@ -227,14 +227,17 @@ func validateRoutingCapabilities(models Config) error {
 		if definition.Protocol == "" {
 			continue
 		}
-		if !modelHasCapability(definition.Capabilities, capability) {
+		if !modelHasCapability(&definition.Capabilities, capability) {
 			return newError(ErrorCodeCapabilityUnsupported, role, capability, fmt.Sprintf("task %q requires capability %q", task, capability))
 		}
 	}
 	return nil
 }
 
-func modelHasCapability(capabilities Capabilities, name string) bool {
+func modelHasCapability(capabilities *Capabilities, name string) bool {
+	if capabilities == nil {
+		return false
+	}
 	switch name {
 	case "streaming":
 		return capabilities.Streaming
@@ -373,13 +376,13 @@ func newAdapter(logger *slog.Logger, name string, spec *Definition, providers ma
 	}
 	switch resolved.Protocol {
 	case ProtocolAnthropicMessages:
-		return newAnthropicAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withDeferredTools(spec.Capabilities.DeferredTools).withCapabilities(spec.Capabilities), true, nil
+		return newAnthropicAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withDeferredTools(spec.Capabilities.DeferredTools).withCapabilities(&spec.Capabilities), true, nil
 	case ProtocolOpenAIChatCompat:
-		return newOpenAIAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withCapabilities(spec.Capabilities), true, nil
+		return newOpenAIAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withCapabilities(&spec.Capabilities), true, nil
 	case ProtocolOpenAIResponses:
-		return newOpenAIResponsesAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withDeferredTools(spec.Capabilities.DeferredTools).withCapabilities(spec.Capabilities), true, nil
+		return newOpenAIResponsesAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withDeferredTools(spec.Capabilities.DeferredTools).withCapabilities(&spec.Capabilities), true, nil
 	case ProtocolGeminiNative:
-		return newGeminiAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withCapabilities(spec.Capabilities), true, nil
+		return newGeminiAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withCapabilities(&spec.Capabilities), true, nil
 	}
 	return nil, false, newError(ErrorCodeProtocolInvalid, name, "", fmt.Sprintf("unsupported protocol %q", resolved.Protocol))
 }

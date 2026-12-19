@@ -88,12 +88,15 @@ const (
 	AttrTerminalKind    = "turn.terminal_kind"
 	AttrAgentID         = "agent.id"
 
-	AttrGenAISystem           = "gen_ai.system"
-	AttrGenAIRequestModel     = "gen_ai.request.model"
-	AttrGenAIResponseModel    = "gen_ai.response.model"
-	AttrGenAIOperationName    = "gen_ai.operation.name"
-	AttrGenAIUsageInputCount  = "gen_ai.usage.input_tokens"
-	AttrGenAIUsageOutputCount = "gen_ai.usage.output_tokens"
+	AttrGenAISystem                  = "gen_ai.system"
+	AttrGenAIRequestModel            = "gen_ai.request.model"
+	AttrGenAIResponseModel           = "gen_ai.response.model"
+	AttrGenAIOperationName           = "gen_ai.operation.name"
+	AttrGenAIUsageInputCount         = "gen_ai.usage.input_tokens"
+	AttrGenAIUsageOutputCount        = "gen_ai.usage.output_tokens"
+	AttrGenAIUsageCachedInputCount   = "gen_ai.usage.cached_input_tokens"
+	AttrGenAIUsageCacheCreationCount = "gen_ai.usage.cache_creation_tokens"
+	AttrGenAIUsageReasoningCount     = "gen_ai.usage.reasoning_tokens"
 
 	AttrToolName   = "tool.name"
 	AttrToolStatus = "tool.status"
@@ -206,6 +209,9 @@ var modelSpanAttrs = []string{
 	AttrGenAIOperationName,
 	AttrGenAIUsageInputCount,
 	AttrGenAIUsageOutputCount,
+	AttrGenAIUsageCachedInputCount,
+	AttrGenAIUsageCacheCreationCount,
+	AttrGenAIUsageReasoningCount,
 }
 
 var toolSpanAttrs = []string{
