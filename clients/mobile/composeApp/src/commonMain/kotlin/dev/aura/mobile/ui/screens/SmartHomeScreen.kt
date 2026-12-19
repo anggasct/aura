@@ -16,22 +16,20 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -41,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -50,10 +49,22 @@ import dev.aura.mobile.protocol.GovernanceParsers
 import dev.aura.mobile.protocol.SmartHomeEntityItem
 import dev.aura.mobile.protocol.SmartHomeOverrideItem
 import dev.aura.mobile.protocol.SmartHomeRuleItem
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraConfirmSheet
+import dev.aura.mobile.ui.components.AuraIconAction
+import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraSegmentOption
+import dev.aura.mobile.ui.components.AuraSegmentedControl
+import dev.aura.mobile.ui.components.AuraTabItem
+import dev.aura.mobile.ui.components.AuraTabStrip
+import dev.aura.mobile.ui.components.AuraTextField
+import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.SmartHomeState
 import dev.aura.mobile.ui.state.SmartHomeTab
 import dev.aura.mobile.ui.theme.AuraRadius
+import dev.aura.mobile.ui.theme.AuraTouchTarget
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
@@ -79,38 +90,26 @@ fun SmartHomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink, modifier = Modifier.size(22.dp))
-                }
-                Column {
-                    Text("Smart Home", style = MaterialTheme.typography.titleMedium, color = c.ink)
-                    Text(
-                        text = if (state.status.online) {
-                            "Online · Presence: ${state.status.presence} · ${state.status.allowedEntities} entities"
-                        } else {
-                            "Home Assistant Offline"
-                        },
-                        fontFamily = mono,
-                        fontSize = 11.sp,
-                        color = if (state.status.online) c.ok else c.warn,
-                    )
-                }
-            }
-            IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.Retry, contentDescription = "Refresh", tint = c.ink2, modifier = Modifier.size(18.dp))
-            }
-        }
+        AuraTopBar(
+            title = "Smart Home",
+            subtitle = if (state.status.online) {
+                "Online · Presence: ${state.status.presence} · ${state.status.allowedEntities} entities"
+            } else {
+                "Home Assistant Offline"
+            },
+            onNavigateBack = onBack,
+            showBottomDivider = false,
+            actions = {
+                AuraIconAction(
+                    icon = AuraIcons.Retry,
+                    contentDescription = "Refresh",
+                    onClick = onRefresh,
+                    tint = c.ink2,
+                )
+            },
+        )
 
         if (!state.status.online) {
             Row(
@@ -170,41 +169,17 @@ fun SmartHomeScreen(
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (tab in SmartHomeTab.entries) {
-                val selected = tab == state.activeTab
-                val label = if (tab == SmartHomeTab.ALLOWLIST && state.pendingCount > 0) {
-                    "${tab.label} (${state.pendingCount})"
-                } else {
-                    tab.label
-                }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(if (selected) c.primaryBg else c.surface)
-                        .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                        .clickable(role = Role.Tab) { onSelectTab(tab) }
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (selected) c.primaryFg else c.ink2,
-                    )
-                }
-            }
-        }
+        AuraTabStrip(
+            tabs = SmartHomeTab.entries.map { tab ->
+                AuraTabItem(
+                    id = tab,
+                    label = tab.label,
+                    badgeCount = if (tab == SmartHomeTab.ALLOWLIST) state.pendingCount else 0,
+                )
+            },
+            selected = state.activeTab,
+            onSelect = onSelectTab,
+        )
 
         HorizontalDivider(color = c.hairline)
 
@@ -337,27 +312,34 @@ private fun SmartHomeControlsTab(
                                     "cover" -> if (entity.state.equals("open", true)) "close_cover" else "open_cover"
                                     else -> "turn_on"
                                 }
-                                Row(
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(AuraRadius.Md))
-                                        .background(if (entityOnline && !busy) c.warnBg else c.surface2)
-                                        .border(1.dp, c.warn.copy(alpha = 0.45f), RoundedCornerShape(AuraRadius.Md))
+                                        .heightIn(min = AuraTouchTarget)
                                         .clickable(enabled = entityOnline && !busy, role = Role.Button) {
                                             onSecurityActuate(entity, actionService)
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
+                                        },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(AuraIcons.Shield, contentDescription = null, tint = c.warn, modifier = Modifier.size(16.dp))
-                                    Box(modifier = Modifier.size(8.dp))
-                                    Text(
-                                        text = "${actionService.replace("_", " ").replaceFirstChar { it.uppercase() }} (Biometric)…",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (entityOnline) c.ink else c.ink3,
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 36.dp)
+                                            .clip(RoundedCornerShape(AuraRadius.Md))
+                                            .background(if (entityOnline && !busy) c.warnBg else c.surface2)
+                                            .border(1.dp, c.warn.copy(alpha = 0.45f), RoundedCornerShape(AuraRadius.Md))
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(AuraIcons.Shield, contentDescription = null, tint = c.warn, modifier = Modifier.size(16.dp))
+                                        Box(modifier = Modifier.size(8.dp))
+                                        Text(
+                                            text = "${actionService.replace("_", " ").replaceFirstChar { it.uppercase() }} (Biometric)…",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (entityOnline) c.ink else c.ink3,
+                                        )
+                                    }
                                 }
                             }
                             entity.hazardClass == "reversible_env" -> {
@@ -370,17 +352,19 @@ private fun SmartHomeControlsTab(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text("Target: ${targetTemp}°C (18–26°C)", fontFamily = mono, fontSize = 12.sp, color = c.ink2)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                HubActionButton(
-                                                    label = "−",
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                ClimateStepperButton(
+                                                    icon = AuraIcons.Minus,
+                                                    contentDescription = "Decrease temperature",
                                                     enabled = entityOnline && !busy && targetTemp > 18,
                                                     onClick = {
                                                         targetTemp = (targetTemp - 1).coerceIn(18, 26)
                                                         onActuateReversible(entity, "set_temperature", mapOf("temperature" to targetTemp))
                                                     },
                                                 )
-                                                HubActionButton(
-                                                    label = "+",
+                                                ClimateStepperButton(
+                                                    icon = AuraIcons.Plus,
+                                                    contentDescription = "Increase temperature",
                                                     enabled = entityOnline && !busy && targetTemp < 26,
                                                     onClick = {
                                                         targetTemp = (targetTemp + 1).coerceIn(18, 26)
@@ -402,6 +386,11 @@ private fun SmartHomeControlsTab(
                                                 },
                                                 valueRange = 0f..100f,
                                                 enabled = entityOnline && !busy,
+                                                colors = SliderDefaults.colors(
+                                                    thumbColor = c.primaryBg,
+                                                    activeTrackColor = c.primaryBg,
+                                                    inactiveTrackColor = c.surface2,
+                                                ),
                                             )
                                         }
                                     }
@@ -437,6 +426,11 @@ private fun SmartHomeControlsTab(
                                                     },
                                                     valueRange = 5f..100f,
                                                     enabled = entityOnline && !busy,
+                                                    colors = SliderDefaults.colors(
+                                                        thumbColor = c.primaryBg,
+                                                        activeTrackColor = c.primaryBg,
+                                                        inactiveTrackColor = c.surface2,
+                                                    ),
                                                 )
                                             }
                                         }
@@ -471,12 +465,13 @@ private fun SmartHomeAllowlistTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            HubActionButton(
+            AuraActionButton(
                 label = "Sync from Home Assistant",
-                primary = true,
+                variant = AuraButtonVariant.Primary,
+                compact = true,
+                fullWidth = true,
                 enabled = !busy,
                 onClick = onSync,
-                modifier = Modifier.fillMaxWidth(),
             )
         }
         items(entities, key = { it.entityId }) { entity ->
@@ -509,9 +504,11 @@ private fun SmartHomeAllowlistTab(
                     )
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HubActionButton(
+                    AuraActionButton(
                         label = "Allow (Biometric)",
-                        primary = entity.status != "allowed",
+                        variant = if (entity.status != "allowed") AuraButtonVariant.Primary else AuraButtonVariant.Secondary,
+                        compact = true,
+                        fullWidth = true,
                         enabled = !busy,
                         onClick = {
                             allowingEntity = entity
@@ -521,9 +518,11 @@ private fun SmartHomeAllowlistTab(
                         modifier = Modifier.weight(1f),
                     )
                     if (entity.status != "revoked") {
-                        HubActionButton(
+                        AuraActionButton(
                             label = "Revoke",
-                            destructive = true,
+                            variant = AuraButtonVariant.Destructive,
+                            compact = true,
+                            fullWidth = true,
                             enabled = !busy,
                             onClick = { onRevoke(entity.entityId) },
                             modifier = Modifier.weight(1f),
@@ -536,52 +535,41 @@ private fun SmartHomeAllowlistTab(
 
     allowingEntity?.let { entity ->
         val allowedHazards = GovernanceParsers.allowedHazardUpgrades(entity.hazardFloor)
-        AlertDialog(
-            onDismissRequest = { allowingEntity = null },
-            title = { Text("Allow ${entity.friendlyName}") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Access mode:")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (mode in listOf("read_only", "control")) {
-                            FilterChipButton(
-                                label = mode.replace("_", " "),
-                                selected = selectedAccess == mode,
-                                onClick = { selectedAccess = mode },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    Text("Hazard class (floor: ${entity.hazardFloor}):")
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (hz in allowedHazards) {
-                            FilterChipButton(
-                                label = hz.replace("_", " "),
-                                selected = selectedHazard == hz,
-                                onClick = { selectedHazard = hz },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
+        AuraConfirmSheet(
+            visible = true,
+            title = "Allow ${entity.friendlyName}",
+            onDismiss = { allowingEntity = null },
+            confirmLabel = "Review & Sign",
+            onConfirm = {
+                val safeHazard = if (GovernanceParsers.isHazardAllowedForFloor(entity.hazardFloor, selectedHazard)) {
+                    selectedHazard
+                } else {
+                    entity.hazardFloor
                 }
+                onAllow(entity.entityId, selectedAccess, safeHazard)
+                allowingEntity = null
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val safeHazard = if (GovernanceParsers.isHazardAllowedForFloor(entity.hazardFloor, selectedHazard)) {
-                            selectedHazard
-                        } else {
-                            entity.hazardFloor
-                        }
-                        onAllow(entity.entityId, selectedAccess, safeHazard)
-                        allowingEntity = null
-                    },
-                ) { Text("Review & Sign") }
-            },
-            dismissButton = {
-                TextButton(onClick = { allowingEntity = null }) { Text("Cancel") }
-            },
-        )
+        ) {
+            Text("Access mode", style = MaterialTheme.typography.labelMedium, color = c.ink2)
+            AuraSegmentedControl(
+                options = listOf(
+                    AuraSegmentOption("read_only", "Read only"),
+                    AuraSegmentOption("control", "Control"),
+                ),
+                selected = selectedAccess,
+                onSelect = { selectedAccess = it },
+            )
+            Text("Hazard class (floor: ${entity.hazardFloor})", style = MaterialTheme.typography.labelMedium, color = c.ink2)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (hz in allowedHazards) {
+                    AuraPillChip(
+                        label = hz.replace("_", " "),
+                        selected = selectedHazard == hz,
+                        onClick = { selectedHazard = hz },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -610,12 +598,13 @@ private fun SmartHomeRulesTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            HubActionButton(
+            AuraActionButton(
                 label = "New Zero-LLM Rule",
-                primary = true,
+                variant = AuraButtonVariant.Primary,
+                compact = true,
+                fullWidth = true,
                 enabled = !busy,
                 onClick = { showCreate = true },
-                modifier = Modifier.fillMaxWidth(),
             )
         }
         if (overrides.isNotEmpty()) {
@@ -655,77 +644,107 @@ private fun SmartHomeRulesTab(
                         fontSize = 11.sp,
                         color = c.ink3,
                     )
-                    HubActionButton(
+                    AuraActionButton(
                         label = "Delete Rule (Biometric)",
-                        destructive = true,
+                        variant = AuraButtonVariant.Destructive,
+                        compact = true,
+                        fullWidth = true,
                         enabled = !busy,
                         onClick = { onDelete(rule.id) },
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
         }
     }
 
-    if (showCreate) {
-        AlertDialog(
-            onDismissRequest = { showCreate = false },
-            title = { Text("Create Zero-LLM Rule") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = ruleName,
-                        onValueChange = { ruleName = it.take(80) },
-                        label = { Text("Rule name") },
-                        singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = targetEntityId,
-                        onValueChange = {
-                            targetEntityId = it.trim()
-                            val ent = entities.firstOrNull { e -> e.entityId == targetEntityId }
-                            if (ent?.isHighHazard == true && actionKind == "direct_actuate") {
-                                actionKind = "direct_notify"
-                            }
-                        },
-                        label = { Text("Target entity_id") },
-                        singleLine = true,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (kind in listOf("direct_notify", "escalate_turn", "direct_actuate")) {
-                            val enabled = !(kind == "direct_actuate" && directActuateBlocked)
-                            FilterChipButton(
-                                label = kind.removePrefix("direct_"),
-                                selected = actionKind == kind,
-                                onClick = { if (enabled) actionKind = kind },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    if (directActuateBlocked) {
-                        Text(
-                            text = "direct_actuate is blocked on security_critical / physical_irreversible entities.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.warn,
-                        )
-                    }
+    AuraConfirmSheet(
+        visible = showCreate,
+        title = "Create Zero-LLM Rule",
+        onDismiss = { showCreate = false },
+        confirmLabel = "Save",
+        confirmEnabled = ruleName.isNotBlank() && targetEntityId.isNotBlank(),
+        onConfirm = {
+            val safeKind = if (directActuateBlocked && actionKind == "direct_actuate") "direct_notify" else actionKind
+            if (ruleName.isNotBlank() && targetEntityId.isNotBlank()) {
+                onUpsert(ruleName.trim(), targetEntityId.trim(), safeKind, true)
+                ruleName = ""
+                showCreate = false
+            }
+        },
+    ) {
+        AuraTextField(
+            value = ruleName,
+            onValueChange = { ruleName = it.take(80) },
+            label = "RULE NAME",
+            placeholder = "Front door alert",
+            singleLine = true,
+        )
+        AuraTextField(
+            value = targetEntityId,
+            onValueChange = {
+                targetEntityId = it.trim()
+                val ent = entities.firstOrNull { e -> e.entityId == targetEntityId }
+                if (ent?.isHighHazard == true && actionKind == "direct_actuate") {
+                    actionKind = "direct_notify"
                 }
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val safeKind = if (directActuateBlocked && actionKind == "direct_actuate") "direct_notify" else actionKind
-                        if (ruleName.isNotBlank() && targetEntityId.isNotBlank()) {
-                            onUpsert(ruleName.trim(), targetEntityId.trim(), safeKind, true)
-                            ruleName = ""
-                            showCreate = false
-                        }
-                    },
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreate = false }) { Text("Cancel") }
+            label = "TARGET ENTITY ID",
+            placeholder = "binary_sensor.front_door",
+            monospace = true,
+            singleLine = true,
+        )
+        AuraSegmentedControl(
+            options = listOf(
+                AuraSegmentOption("direct_notify", "Notify"),
+                AuraSegmentOption("escalate_turn", "Escalate"),
+                AuraSegmentOption("direct_actuate", "Actuate"),
+            ),
+            selected = actionKind,
+            onSelect = { kind ->
+                if (!(kind == "direct_actuate" && directActuateBlocked)) {
+                    actionKind = kind
+                }
             },
         )
+        if (directActuateBlocked) {
+            Text(
+                text = "direct_actuate is blocked on security_critical / physical_irreversible entities.",
+                style = MaterialTheme.typography.labelSmall,
+                color = c.warn,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ClimateStepperButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Box(
+        modifier = Modifier
+            .size(AuraTouchTarget)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.4f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(c.surface2)
+                .border(1.dp, c.hairlineStrong, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = c.ink,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }

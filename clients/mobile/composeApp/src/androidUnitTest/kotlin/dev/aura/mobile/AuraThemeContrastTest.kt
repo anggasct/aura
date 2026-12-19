@@ -3,8 +3,10 @@ package dev.aura.mobile
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.ui.theme.auraColorsFor
+import dev.aura.mobile.ui.theme.buildAuraTypography
 import dev.aura.mobile.ui.theme.toMaterialColorScheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -13,6 +15,62 @@ import org.junit.Test
 import kotlin.math.pow
 
 class AuraThemeContrastTest {
+
+    @Test
+    fun allFifteenTypographySlotsBindExplicitlyToSansFont() {
+        val customSans = FontFamily.Cursive
+        val typography = buildAuraTypography(customSans)
+        val slots = listOf(
+            "displayLarge" to typography.displayLarge,
+            "displayMedium" to typography.displayMedium,
+            "displaySmall" to typography.displaySmall,
+            "headlineLarge" to typography.headlineLarge,
+            "headlineMedium" to typography.headlineMedium,
+            "headlineSmall" to typography.headlineSmall,
+            "titleLarge" to typography.titleLarge,
+            "titleMedium" to typography.titleMedium,
+            "titleSmall" to typography.titleSmall,
+            "bodyLarge" to typography.bodyLarge,
+            "bodyMedium" to typography.bodyMedium,
+            "bodySmall" to typography.bodySmall,
+            "labelLarge" to typography.labelLarge,
+            "labelMedium" to typography.labelMedium,
+            "labelSmall" to typography.labelSmall,
+        )
+        assertEquals(15, slots.size)
+        for ((name, style) in slots) {
+            assertEquals("Expected $name to use custom sansFont", customSans, style.fontFamily)
+        }
+    }
+
+    @Test
+    fun allSixPalettesMeetWcagAaContrastForDangerAndWarnOnSurfaceAndSurface2() {
+        for (palette in AuraPalette.entries) {
+            for (isDark in listOf(true, false)) {
+                val colors = auraColorsFor(palette, isDark)
+                val dangerOnSurface = contrastRatio(colors.danger, colors.surface)
+                val dangerOnSurface2 = contrastRatio(colors.danger, colors.surface2)
+                val warnOnSurface = contrastRatio(colors.warn, colors.surface)
+                val warnOnSurface2 = contrastRatio(colors.warn, colors.surface2)
+                assertTrue(
+                    "Expected danger/surface >= 4.5 for $palette (dark=$isDark), got $dangerOnSurface",
+                    dangerOnSurface >= 4.5,
+                )
+                assertTrue(
+                    "Expected danger/surface2 >= 4.5 for $palette (dark=$isDark), got $dangerOnSurface2",
+                    dangerOnSurface2 >= 4.5,
+                )
+                assertTrue(
+                    "Expected warn/surface >= 4.5 for $palette (dark=$isDark), got $warnOnSurface",
+                    warnOnSurface >= 4.5,
+                )
+                assertTrue(
+                    "Expected warn/surface2 >= 4.5 for $palette (dark=$isDark), got $warnOnSurface2",
+                    warnOnSurface2 >= 4.5,
+                )
+            }
+        }
+    }
 
     @Test
     fun allSixPalettesMeetWcagAaContrastForTertiaryText() {

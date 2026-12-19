@@ -25,18 +25,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,10 +46,22 @@ import dev.aura.mobile.protocol.SecurityStatusView
 import dev.aura.mobile.protocol.UsageEntryItem
 import dev.aura.mobile.protocol.UsagePoolStatusView
 import dev.aura.mobile.protocol.UsageStatusView
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraConfirmSheet
+import dev.aura.mobile.ui.components.AuraIconAction
+import dev.aura.mobile.ui.components.AuraModalBottomSheet
+import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraSegmentOption
+import dev.aura.mobile.ui.components.AuraSegmentedControl
+import dev.aura.mobile.ui.components.AuraTabItem
+import dev.aura.mobile.ui.components.AuraTabStrip
+import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ReviewerSafetyState
 import dev.aura.mobile.ui.state.ReviewerSafetyTab
 import dev.aura.mobile.ui.theme.AuraRadius
+import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
@@ -93,30 +101,21 @@ fun ReviewerSafetyScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink, modifier = Modifier.size(22.dp))
-                }
-                Text(
-                    text = "Reviewer & Safety",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = c.ink,
+        AuraTopBar(
+            title = "Reviewer & Safety",
+            onNavigateBack = onBack,
+            showBottomDivider = false,
+            actions = {
+                AuraIconAction(
+                    icon = AuraIcons.Retry,
+                    contentDescription = "Refresh",
+                    onClick = onRefresh,
+                    tint = c.ink2,
                 )
-            }
-            IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.Retry, contentDescription = "Refresh", tint = c.ink2, modifier = Modifier.size(18.dp))
-            }
-        }
+            },
+        )
 
         if (state.reviewerAvailable && state.status.enabled) {
             val paused = state.status.paused
@@ -171,55 +170,33 @@ fun ReviewerSafetyScreen(
                 }
 
                 if (paused) {
-                    HubActionButton(
+                    AuraActionButton(
                         label = if (state.busyAction == "resume") "Verifying Biometrics…" else "Resume Reviewer (Biometric)",
-                        primary = true,
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
+                        fullWidth = true,
                         enabled = state.busyAction == null,
                         onClick = onResumeReviewer,
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
-                    HubActionButton(
+                    AuraActionButton(
                         label = if (state.busyAction == "pause") "Pausing…" else "Pause Reviewer",
-                        destructive = true,
+                        variant = AuraButtonVariant.Destructive,
+                        compact = true,
+                        fullWidth = true,
                         enabled = state.busyAction == null,
                         onClick = onPauseReviewer,
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
         }
 
         if (tabs.size > 1) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (tab in tabs) {
-                    val selected = tab == state.activeTab
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(if (selected) c.primaryBg else c.surface)
-                            .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                            .clickable(role = Role.Tab) { onSelectTab(tab) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (selected) c.primaryFg else c.ink2,
-                        )
-                    }
-                }
-            }
+            AuraTabStrip(
+                tabs = tabs.map { AuraTabItem(id = it, label = it.label) },
+                selected = state.activeTab,
+                onSelect = onSelectTab,
+            )
         }
 
         HorizontalDivider(color = c.hairline)
@@ -286,7 +263,7 @@ fun ReviewerSafetyScreen(
     }
 
     state.selectedRuleDetail?.let { detail ->
-        RuleDetailDialog(
+        RuleDetailSheet(
             detail = detail,
             onDismiss = onDismissRuleDetail,
             onUndo = { onUndoRule(detail.id) },
@@ -295,20 +272,14 @@ fun ReviewerSafetyScreen(
     }
 
     state.pendingDowngradePrompt?.let { prompt ->
-        AlertDialog(
-            onDismissRequest = onDismissSecurityDowngrade,
-            title = { Text("Lower Protection Level?") },
-            text = { Text(prompt.summary) },
-            confirmButton = {
-                TextButton(onClick = onConfirmSecurityDowngrade) {
-                    Text("Apply Lower Protection", color = c.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissSecurityDowngrade) {
-                    Text("Cancel")
-                }
-            },
+        AuraConfirmSheet(
+            visible = true,
+            title = "Lower Protection Level?",
+            message = prompt.summary,
+            onDismiss = onDismissSecurityDowngrade,
+            confirmLabel = "Apply Lower Protection",
+            confirmVariant = AuraButtonVariant.Destructive,
+            onConfirm = onConfirmSecurityDowngrade,
         )
     }
 }
@@ -339,13 +310,13 @@ private fun ReviewerRulesTab(
             ) {
                 for (effect in listOf("all", "allow", "escalate", "deny")) {
                     val selected = effectFilter == effect
-                    FilterChipButton(
+                    AuraPillChip(
                         label = effect.replaceFirstChar { it.uppercase() },
                         selected = selected,
                         onClick = { onFilterEffect(effect) },
                     )
                 }
-                FilterChipButton(
+                AuraPillChip(
                     label = if (enabledOnly) "Enabled only" else "All states",
                     selected = enabledOnly,
                     onClick = { onToggleEnabledOnly(!enabledOnly) },
@@ -398,16 +369,20 @@ private fun ReviewerRulesTab(
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (rule.enabled) {
-                            HubActionButton(
+                            AuraActionButton(
                                 label = "Undo Rule",
+                                compact = true,
+                                fullWidth = true,
                                 enabled = busyAction == null,
                                 onClick = { onUndo(rule.id) },
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        HubActionButton(
+                        AuraActionButton(
                             label = "Delete",
-                            destructive = true,
+                            variant = AuraButtonVariant.Destructive,
+                            compact = true,
+                            fullWidth = true,
                             enabled = busyAction == null,
                             onClick = { onDelete(rule.id) },
                             modifier = Modifier.weight(1f),
@@ -458,15 +433,19 @@ private fun ReviewerSuggestionsTab(
                     color = c.ink3,
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HubActionButton(
+                    AuraActionButton(
                         label = "Accept as Rule",
-                        primary = true,
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
+                        fullWidth = true,
                         enabled = busyAction == null,
                         onClick = { onAccept(sug) },
                         modifier = Modifier.weight(1f),
                     )
-                    HubActionButton(
+                    AuraActionButton(
                         label = "Dismiss (90d)",
+                        compact = true,
+                        fullWidth = true,
                         enabled = busyAction == null,
                         onClick = { onDismiss(sug.id) },
                         modifier = Modifier.weight(1f),
@@ -515,11 +494,12 @@ private fun ReviewerDecisionsTab(
                     style = MaterialTheme.typography.bodySmall,
                     color = c.ink2,
                 )
-                HubActionButton(
+                AuraActionButton(
                     label = if (busyAction == "digest_send") "Sending…" else "Send Digest Now",
+                    compact = true,
+                    fullWidth = true,
                     enabled = busyAction == null && !digest.empty,
                     onClick = onSendDigestNow,
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -561,11 +541,12 @@ private fun ReviewerDecisionsTab(
                     Text(dec.fallbackReason, style = MaterialTheme.typography.bodySmall, color = c.warn)
                 }
                 if (dec.ruleId.isNotBlank()) {
-                    HubActionButton(
+                    AuraActionButton(
                         label = "Undo Rule",
+                        compact = true,
+                        fullWidth = true,
                         enabled = busyAction == null,
                         onClick = { onUndoRule(dec.ruleId) },
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
@@ -610,33 +591,37 @@ private fun SecurityBudgetTab(
                     color = c.ink3,
                 )
                 Text("Approval Mode", style = MaterialTheme.typography.labelMedium, color = c.ink2)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (mode in listOf("strict", "auto_safe", "bypass")) {
-                        FilterChipButton(
-                            label = mode.replace("_", " "),
-                            selected = security.approvalMode == mode,
-                            onClick = { if (busyAction == null && security.approvalMode != mode) onSelectApprovalMode(mode) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
+                AuraSegmentedControl(
+                    options = listOf(
+                        AuraSegmentOption("strict", "Strict"),
+                        AuraSegmentOption("auto_safe", "Auto Safe"),
+                        AuraSegmentOption("bypass", "Bypass"),
+                    ),
+                    selected = security.approvalMode,
+                    enabled = busyAction == null,
+                    onSelect = { mode ->
+                        if (security.approvalMode != mode) onSelectApprovalMode(mode)
+                    },
+                )
                 Text("Sandbox Mode", style = MaterialTheme.typography.labelMedium, color = c.ink2)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (mode in listOf("enforce", "none")) {
-                        FilterChipButton(
-                            label = mode.replaceFirstChar { it.uppercase() },
-                            selected = security.sandboxMode == mode,
-                            onClick = { if (busyAction == null && security.sandboxMode != mode) onSelectSandboxMode(mode) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
+                AuraSegmentedControl(
+                    options = listOf(
+                        AuraSegmentOption("enforce", "Enforce"),
+                        AuraSegmentOption("none", "None", leadingIcon = AuraIcons.Lock),
+                    ),
+                    selected = security.sandboxMode,
+                    enabled = busyAction == null,
+                    onSelect = { mode ->
+                        if (security.sandboxMode != mode) onSelectSandboxMode(mode)
+                    },
+                )
                 if (security.approvalSource != "config" || security.sandboxSource != "config") {
-                    HubActionButton(
+                    AuraActionButton(
                         label = "Reset to Config Defaults",
+                        compact = true,
+                        fullWidth = true,
                         enabled = busyAction == null,
                         onClick = onResetSecurity,
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
@@ -666,11 +651,12 @@ private fun SecurityBudgetTab(
                 for (pool in pools) {
                     BudgetPoolMeter(pool = pool)
                 }
-                HubActionButton(
+                AuraActionButton(
                     label = if (showEntries) "Hide Recent Spend Entries" else "Show Recent Spend Entries",
+                    compact = true,
+                    fullWidth = true,
                     enabled = busyAction == null,
                     onClick = onToggleEntries,
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -750,7 +736,7 @@ private fun BudgetPoolMeter(pool: UsagePoolStatusView) {
 }
 
 @Composable
-private fun RuleDetailDialog(
+private fun RuleDetailSheet(
     detail: ReviewerRuleDetail,
     onDismiss: () -> Unit,
     onUndo: () -> Unit,
@@ -758,57 +744,59 @@ private fun RuleDetailDialog(
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(detail.name) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (detail.description.isNotBlank()) {
-                    Text(detail.description, style = MaterialTheme.typography.bodySmall, color = c.ink)
-                }
-                Text("Effect: ${detail.effect} · v${detail.version}", fontFamily = mono, fontSize = 11.sp, color = c.ink2)
-                if (detail.ruleSha256.isNotBlank()) {
-                    Text("SHA-256: ${detail.ruleSha256.take(16)}…", fontFamily = mono, fontSize = 11.sp, color = c.ink3)
-                }
-                Text("Scope: ${detail.scope}", fontFamily = mono, fontSize = 11.sp, color = c.ink2)
-                Text("Limits: ${detail.limits}", fontFamily = mono, fontSize = 11.sp, color = c.ink2)
-                Text("Revisions: ${detail.revisions.size}", fontFamily = mono, fontSize = 11.sp, color = c.ink3)
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (detail.enabled) {
-                    TextButton(onClick = onUndo) { Text("Undo") }
-                }
-                TextButton(onClick = onDelete) { Text("Delete", color = c.danger) }
-                TextButton(onClick = onDismiss) { Text("Close") }
-            }
-        },
-    )
-}
-
-@Composable
-internal fun FilterChipButton(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalAuraColors.current
-    Box(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(AuraRadius.Md))
-            .background(if (selected) c.primaryBg else c.surface)
-            .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
+    AuraModalBottomSheet(
+        visible = true,
+        onDismiss = onDismiss,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-            color = if (selected) c.primaryFg else c.ink2,
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AuraSpacing.Xl)
+                .padding(bottom = AuraSpacing.Xl),
+            verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+        ) {
+            Text(detail.name, style = MaterialTheme.typography.titleMedium, color = c.ink)
+            if (detail.description.isNotBlank()) {
+                Text(detail.description, style = MaterialTheme.typography.bodyMedium, color = c.ink2)
+            }
+            Text("Effect: ${detail.effect} · v${detail.version}", fontFamily = mono, fontSize = 11.sp, color = c.ink2)
+            if (detail.ruleSha256.isNotBlank()) {
+                Text("SHA-256: ${detail.ruleSha256.take(16)}…", fontFamily = mono, fontSize = 11.sp, color = c.ink3)
+            }
+            Text("Scope: ${detail.scope}", fontFamily = mono, fontSize = 11.sp, color = c.ink2)
+            Text("Limits: ${detail.limits}", fontFamily = mono, fontSize = 11.sp, color = c.ink2)
+            Text("Revisions: ${detail.revisions.size}", fontFamily = mono, fontSize = 11.sp, color = c.ink3)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = AuraSpacing.Sm),
+                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+            ) {
+                if (detail.enabled) {
+                    AuraActionButton(
+                        label = "Undo",
+                        compact = true,
+                        fullWidth = true,
+                        onClick = onUndo,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                AuraActionButton(
+                    label = "Delete",
+                    variant = AuraButtonVariant.Destructive,
+                    compact = true,
+                    fullWidth = true,
+                    onClick = onDelete,
+                    modifier = Modifier.weight(1f),
+                )
+                AuraActionButton(
+                    label = "Close",
+                    compact = true,
+                    fullWidth = true,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 }

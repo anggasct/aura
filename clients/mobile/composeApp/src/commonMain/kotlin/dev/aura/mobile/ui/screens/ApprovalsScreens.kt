@@ -6,9 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,8 +17,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -48,6 +47,11 @@ import androidx.compose.ui.unit.sp
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ReviewerAssessmentView
 import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraIconAction
+import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.formatRiskClassLabel
 import dev.aura.mobile.ui.state.formatToolDisplayName
@@ -71,30 +75,22 @@ fun ApprovalsInboxScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink2, modifier = Modifier.size(21.dp))
-            }
-            Text("Approvals", style = MaterialTheme.typography.titleMedium, color = c.ink)
-            if (showReviewerAction) {
-                IconButton(onClick = onOpenReviewerSafety, modifier = Modifier.size(48.dp)) {
-                    Icon(AuraIcons.Shield, contentDescription = "Reviewer & Safety", tint = c.ink2, modifier = Modifier.size(19.dp))
+        AuraTopBar(
+            title = "Approvals",
+            onNavigateBack = onBack,
+            actions = {
+                if (showReviewerAction) {
+                    AuraIconAction(
+                        icon = AuraIcons.Shield,
+                        contentDescription = "Reviewer & Safety",
+                        onClick = onOpenReviewerSafety,
+                        tint = c.ink2,
+                    )
                 }
-            } else {
-                Spacer(modifier = Modifier.width(48.dp))
-            }
-        }
-        HorizontalDivider(color = c.hairline)
+            },
+        )
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -218,10 +214,11 @@ fun ApprovalDetailSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
                         .clip(RoundedCornerShape(topEnd = AuraRadius.Sm, bottomEnd = AuraRadius.Sm))
                         .background(c.warnBg),
                 ) {
-                    Box(modifier = Modifier.width(3.dp).heightIn(min = 48.dp).background(c.warn))
+                    Box(modifier = Modifier.width(3.dp).fillMaxHeight().background(c.warn))
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                         Text(
                             text = "External content in chat",
@@ -248,21 +245,16 @@ fun ApprovalDetailSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Action details", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-                    Row(
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Sm))
-                            .clickable(role = Role.Button) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onCopyText(fullArgs)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(AuraIcons.Copy, contentDescription = "Copy details", tint = c.ink2, modifier = Modifier.size(14.dp))
-                        Text("Copy", style = MaterialTheme.typography.labelMedium, color = c.ink2)
-                    }
+                    AuraPillChip(
+                        label = "Copy",
+                        compact = true,
+                        leadingIcon = AuraIcons.Copy,
+                        contentDescription = "Copy details",
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCopyText(fullArgs)
+                        },
+                    )
                 }
                 Box(
                     modifier = Modifier
@@ -335,50 +327,33 @@ fun ApprovalDetailSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(c.primaryBg)
-                        .clickable(enabled = !busy, role = Role.Button) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onApprove("approve")
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = when {
-                            busy -> "Verifying…"
-                            card.unlockRequired -> "Approve with Biometrics"
-                            else -> "Approve"
-                        },
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.primaryFg,
-                    )
-                }
+                AuraActionButton(
+                    label = when {
+                        busy -> "Verifying…"
+                        card.unlockRequired -> "Approve with Biometrics"
+                        else -> "Approve"
+                    },
+                    variant = AuraButtonVariant.Primary,
+                    fullWidth = true,
+                    enabled = !busy,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onApprove("approve")
+                    },
+                )
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                        .clickable(enabled = !busy, role = Role.Button) {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onReject()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Reject",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.danger,
-                    )
-                }
+                AuraActionButton(
+                    label = "Reject",
+                    variant = AuraButtonVariant.Destructive,
+                    fullWidth = true,
+                    enabled = !busy,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onReject()
+                    },
+                )
 
                 Text(
                     text = if (card.unlockRequired) {
