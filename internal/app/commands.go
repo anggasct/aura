@@ -1018,6 +1018,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	privacyOperations, err := privacy.NewOperations(&privacy.OperationDeps{
 		Config:       cfg.Privacy,
 		Models:       cfg.Models,
+		Routes:       cfg.ModelRoutes,
 		Personas:     privacyPersonaModes(cfg.Agents),
 		SecretSource: &strictSecretSource{cfg: cfg},
 	})

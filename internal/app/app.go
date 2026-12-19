@@ -2089,7 +2089,7 @@ func (b *build) buildTurnRuntime() error {
 	b.executor = executor
 	turnHooks := slices.Clone(b.turnHooks)
 	if b.onServer() && b.db != nil {
-		titler, tErr := buildSessionTitler(b.cfg, b.db, b.models, b.server.appHub, b.logger)
+		titler, tErr := buildSessionTitler(b.cfg, b.db, b.backgroundModels(), b.server.appHub, b.logger)
 		if tErr != nil {
 			return tErr
 		}
@@ -2772,6 +2772,7 @@ func (b *build) buildOperations() error {
 	privacyOperations, err := privacy.NewOperations(&privacy.OperationDeps{
 		Config:       b.cfg.Privacy,
 		Models:       b.cfg.Models,
+		Routes:       b.cfg.ModelRoutes,
 		Circuits:     b.models.Circuits(),
 		Personas:     privacyPersonaModes(b.cfg.Agents),
 		Stats:        b.privacyStats,

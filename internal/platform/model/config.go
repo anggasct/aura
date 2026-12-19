@@ -212,7 +212,7 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 		if strings.TrimSpace(def.Protocol) != "" || strings.TrimSpace(def.BaseURL) != "" {
 			return ResolvedDefinition{}, configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "entry with custom must not set protocol or base_url"))
 		}
-		if err := validateProviderShape(where, *def.Custom); err != nil {
+		if err := validateProviderShapeForZone(where, *def.Custom, def.Capabilities.EffectiveEgressZone(), def.Capabilities.AllowLANLocalHTTP); err != nil {
 			return ResolvedDefinition{}, err
 		}
 		return ResolvedDefinition{
@@ -261,13 +261,21 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 }
 
 func validateProviderShape(where string, preset ProviderPreset) error {
+	return validateProviderShapeForZone(where, preset, EgressZoneCloud, false)
+}
+
+func validateProviderShapeForZone(where string, preset ProviderPreset, egressZone string, allowLAN bool) error {
 	if !ValidProtocol(preset.Protocol) {
 		return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "uses unsupported protocol (must be one of "+strings.Join(ProtocolNames(), ", ")+")"))
 	}
 	if strings.TrimSpace(preset.BaseURL) == "" {
 		return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "requires a non-empty base_url"))
 	}
-	if err := egress.ValidateBaseURL(preset.BaseURL); err != nil {
+	if egressZone == EgressZoneLocal {
+		if err := egress.ValidateLocalBaseURL(preset.BaseURL, allowLAN); err != nil {
+			return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "has invalid local base_url: "+err.Error()))
+		}
+	} else if err := egress.ValidateBaseURL(preset.BaseURL); err != nil {
 		return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "has invalid base_url: "+err.Error()))
 	}
 	if preset.AuthScheme != ProviderAuthBearer {

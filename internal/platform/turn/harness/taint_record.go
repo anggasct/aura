@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/toolcall"
 	auratools "github.com/anggasct/aura/internal/platform/tools"
@@ -94,7 +95,8 @@ func (m *taintSnapshotModel) Name() string { return m.inner.Name() }
 
 func (m *taintSnapshotModel) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	m.tracker.snapshotForModelCall()
-	return m.inner.GenerateContent(ctx, req, stream)
+	_, tainted := m.tracker.currentState()
+	return m.inner.GenerateContent(privacy.WithTurnTainted(ctx, tainted), req, stream)
 }
 
 type reliefLimitProvider interface {

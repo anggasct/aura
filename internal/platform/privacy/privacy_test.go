@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"iter"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,7 +80,6 @@ func TestPrivacyScrubbingAdapterMultiTurnAndStreaming(t *testing.T) {
 					_ = resp.Body.Close()
 				}
 
-				// Extract placeholders observed in scrubbed SystemInstruction to echo them back across tiny SSE chunks.
 				sysText := req.Config.SystemInstruction.Parts[0].Text
 				if idx := strings.Index(sysText, ":EMAIL:1>>"); idx >= 0 {
 					start := strings.LastIndex(sysText[:idx], "<<PII:")
@@ -95,7 +95,6 @@ func TestPrivacyScrubbingAdapterMultiTurnAndStreaming(t *testing.T) {
 				}
 
 				reply := "Contact " + capturedEmailPlaceholder + " regarding " + capturedCustomPlaceholder + " and literal <<PII_LIT:spoof:EMAIL:1>>!"
-				// Split across 3-byte SSE chunks to stress the 64-byte holdback buffer across marker boundaries.
 				for i := 0; i < len(reply); i += 3 {
 					end := min(i+3, len(reply))
 					if !yield(&llm.LLMResponse{
@@ -135,7 +134,6 @@ func TestPrivacyScrubbingAdapterMultiTurnAndStreaming(t *testing.T) {
 		t.Fatalf("NewScrubbingAdapter: %v", err)
 	}
 
-	// Multi-turn request with email, phone, normalized Luhn card, mod-97 IBAN, custom term, and spoofed <<PII: literal.
 	req := &llm.LLMRequest{
 		Config: &llm.GenerateContentConfig{
 			SystemInstruction: llm.NewContentFromText("Owner email is alice.smith@example.com for Project Nightingale.", llm.RoleUser),
@@ -177,7 +175,6 @@ func TestPrivacyScrubbingAdapterMultiTurnAndStreaming(t *testing.T) {
 		}
 	}
 
-	// Verify ZERO raw PII crossed the mock HTTP wire.
 	for _, rawPII := range []string{
 		"alice.smith@example.com",
 		"bob.jones@example.org",
@@ -194,7 +191,6 @@ func TestPrivacyScrubbingAdapterMultiTurnAndStreaming(t *testing.T) {
 		t.Fatalf("expected spoofed <<PII: literal to be escaped on wire, got: %s", capturedWireBody)
 	}
 
-	// Verify bounded streaming re-hydration & un-escaping.
 	wantRehydrated := "Contact alice.smith@example.com regarding Project Nightingale and literal <<PII:spoof:EMAIL:1>>!"
 	if streamed.String() != wantRehydrated {
 		t.Fatalf("streamed rehydration mismatch:\n got: %q\nwant: %q", streamed.String(), wantRehydrated)
@@ -211,7 +207,6 @@ func TestPrivacyScrubbingAdapterMultiTurnAndStreaming(t *testing.T) {
 		}
 	}
 
-	// Hard secret block must abort with zero cloud transmission.
 	capturedWireBody = ""
 	secretReq := &llm.LLMRequest{
 		Contents: []*llm.Content{llm.NewContentFromText("my key is vault-super-secret-token", llm.RoleUser)},
@@ -286,7 +281,6 @@ func TestPrivacySinkGuardMediaBlockAndNERFailClosed(t *testing.T) {
 					t.Fatalf("expected privacy_sink_rehydration_blocked for %s, got %v", toolName, gotErr)
 				}
 
-				// Clean turn without owner approval requires approval preview.
 				var cleanErr error
 				for _, genErr := range adapter.GenerateContent(t.Context(), req, false) {
 					cleanErr = genErr
@@ -295,7 +289,6 @@ func TestPrivacySinkGuardMediaBlockAndNERFailClosed(t *testing.T) {
 					t.Fatalf("expected privacy_sink_approval_required on unapproved clean turn for %s, got %v", toolName, cleanErr)
 				}
 
-				// Clean turn with explicit owner approval succeeds and re-hydrates.
 				approvedCtx := WithSinkRehydrationApproved(t.Context(), true)
 				var approvedResp *llm.LLMResponse
 				for resp, genErr := range adapter.GenerateContent(approvedCtx, req, false) {
@@ -484,7 +477,6 @@ func TestAppWSEdgeTriageResultSyncAndTaint(t *testing.T) {
 		Payload: rawPayload,
 	}
 
-	// First delivery succeeds, stamps tainted=true and advisory=true.
 	if err := svc.HandleEdgeTriage(t.Context(), dev, frame); err != nil {
 		t.Fatalf("HandleEdgeTriage first delivery: %v", err)
 	}
@@ -498,7 +490,6 @@ func TestAppWSEdgeTriageResultSyncAndTaint(t *testing.T) {
 		t.Fatal("host canonical state must never be overwritten by offline edge triage")
 	}
 
-	// Duplicate event_id is idempotently deduplicated.
 	if err := svc.HandleEdgeTriage(t.Context(), dev, frame); err != nil {
 		t.Fatalf("HandleEdgeTriage duplicate delivery: %v", err)
 	}
@@ -506,7 +497,6 @@ func TestAppWSEdgeTriageResultSyncAndTaint(t *testing.T) {
 		t.Fatalf("expected duplicate event_id to be deduplicated, got %d ingested events", len(ingested))
 	}
 
-	// Tampered signature is rejected.
 	tampered := *result
 	tampered.EventID = "evt-triage-101"
 	tampered.IntentClass = "forged_intent"
@@ -557,4 +547,168 @@ func TestPrivacyOperationCatalogAndConfigGolden(t *testing.T) {
 	if err := secretTermCfg.Validate(); err == nil {
 		t.Fatal("expected credential literal in custom_terms to fail validation")
 	}
+}
+
+func TestPrivacyHardeningBijectiveEscapingMapKeysAndEdgeTriage(t *testing.T) {
+	t.Parallel()
+
+	t.Run("bijective escaping matches between RehydrateText and StreamRehydrator", func(t *testing.T) {
+		t.Parallel()
+		for _, sample := range []string{
+			"literal <<PII:foo:EMAIL:1>>",
+			"literal <<PII_LIT:foo:EMAIL:1>>",
+			"literal <<PII_LIT_:foo:EMAIL:1>>",
+			"mix <<PII:a>> and <<PII_LIT:b>> and <<PII_LIT__:c>>",
+		} {
+			escaped := EscapeLiteralMarkers(sample)
+			if got := RehydrateText(escaped, nil); got != sample {
+				t.Fatalf("RehydrateText(%q) = %q, want %q", escaped, got, sample)
+			}
+			sr := NewStreamRehydrator(nil)
+			var streamed strings.Builder
+			for i := 0; i < len(escaped); i += 2 {
+				streamed.WriteString(sr.WriteChunk(escaped[i:min(i+2, len(escaped))]))
+			}
+			streamed.WriteString(sr.Flush())
+			if got := streamed.String(); got != sample {
+				t.Fatalf("StreamRehydrator(%q) = %q, want %q", escaped, got, sample)
+			}
+		}
+	})
+
+	t.Run("map keys typed slices and NER model name", func(t *testing.T) {
+		t.Parallel()
+		var nerModel string
+		var nerInput string
+		edge := &stubLLM{
+			name: "local-ner-slm",
+			fn: func(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+				return func(yield func(*llm.LLMResponse, error) bool) {
+					nerModel = req.Model
+					nerInput = req.Contents[0].Parts[0].Text
+					yield(&llm.LLMResponse{Content: llm.NewContentFromText(`["Dr. Evelyn"]`, llm.RoleModel)}, nil)
+				}
+			},
+		}
+		var wireArgs map[string]any
+		inner := &stubLLM{
+			name: "cloud",
+			fn: func(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+				return func(yield func(*llm.LLMResponse, error) bool) {
+					wireArgs = req.Contents[0].Parts[0].FunctionCall.Args
+					yield(&llm.LLMResponse{Content: llm.NewContentFromText("ok", llm.RoleModel)}, nil)
+				}
+			},
+		}
+		cfg := Default()
+		cfg.EgressScrub = true
+		cfg.LocalNEREnabled = true
+		adapter, _ := NewScrubbingAdapter(&ScrubbingAdapterOptions{
+			Inner:       inner,
+			Config:      cfg,
+			EgressZone:  model.EgressZoneCloud,
+			EdgeAdapter: edge,
+		})
+		req := &llm.LLMRequest{
+			Contents: []*llm.Content{
+				{
+					Role: llm.RoleModel,
+					Parts: []*llm.Part{
+						{
+							FunctionCall: &llm.FunctionCall{
+								ID:   "fc-1",
+								Name: "local_note",
+								Args: map[string]any{
+									"alice@example.com": []string{"Dr. Evelyn", "bob@example.org"},
+									"meta":              map[string]string{"owner_alice@example.com": "carol@example.net"},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+		for _, err := range adapter.GenerateContent(t.Context(), req, false) {
+			if err != nil {
+				t.Fatalf("GenerateContent: %v", err)
+			}
+		}
+		if nerModel != "local-ner-slm" {
+			t.Fatalf("nerReq.Model = %q, want local-ner-slm", nerModel)
+		}
+		if !strings.Contains(nerInput, "Dr. Evelyn") {
+			t.Fatalf("expected NER input to include FunctionCall.Args, got %q", nerInput)
+		}
+		wireBytes, _ := json.Marshal(wireArgs)
+		for _, leaked := range []string{"alice@example.com", "bob@example.org", "carol@example.net", "Dr. Evelyn"} {
+			if strings.Contains(string(wireBytes), leaked) {
+				t.Fatalf("leaked %q in scrubbed FunctionCall.Args: %s", leaked, string(wireBytes))
+			}
+		}
+	})
+
+	t.Run("edge triage rejects inactive device NaN confidence and failed onEvent does not poison seen", func(t *testing.T) {
+		t.Parallel()
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		revokedAt := time.Now().UTC()
+		revokedDev := &appdevice.Device{
+			ID:           "dev-revoked",
+			PublicKeyAlg: appdevice.KeyAlgEd25519,
+			PublicKeyB64: base64.StdEncoding.EncodeToString(pub),
+			RevokedAt:    revokedAt,
+		}
+		svc := NewEdgeTriageService(nil, nil)
+		if _, _, err := svc.VerifyAndIngest(t.Context(), revokedDev, &EdgeTriageResult{EventID: "e1", DeviceID: revokedDev.ID}); !fault.HasCode(err, ErrorCodeTriageInvalidPayload) {
+			t.Fatalf("expected revoked device rejection, got %v", err)
+		}
+
+		activeDev := &appdevice.Device{
+			ID:           "dev-active",
+			PublicKeyAlg: appdevice.KeyAlgEd25519,
+			PublicKeyB64: base64.StdEncoding.EncodeToString(pub),
+		}
+		nanRes := &EdgeTriageResult{
+			EventID:         "e-nan",
+			DeviceID:        activeDev.ID,
+			OccurredAt:      "2026-12-19T12:00:00Z",
+			IntentClass:     "triage",
+			Confidence:      math.NaN(),
+			SummaryRedacted: "ok",
+			LocalModelID:    "qwen3",
+			SigAlg:          appdevice.KeyAlgEd25519,
+			SignatureB64:    "AAAA",
+		}
+		if _, _, err := svc.VerifyAndIngest(t.Context(), activeDev, nanRes); !fault.HasCode(err, ErrorCodeTriageInvalidPayload) {
+			t.Fatalf("expected NaN confidence rejection, got %v", err)
+		}
+
+		failOnce := true
+		retrySvc := NewEdgeTriageService(nil, func(_ context.Context, _ EdgeTriageEvent) error {
+			if failOnce {
+				failOnce = false
+				return errors.New("transient sink error")
+			}
+			return nil
+		})
+		goodRes := &EdgeTriageResult{
+			EventID:         "e-retry",
+			DeviceID:        activeDev.ID,
+			OccurredAt:      "2026-12-19T12:00:00Z",
+			IntentClass:     "triage",
+			Confidence:      0.8,
+			SummaryRedacted: "ok",
+			LocalModelID:    "qwen3",
+			SigAlg:          appdevice.KeyAlgEd25519,
+		}
+		goodRes.SignatureB64 = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, CanonicalEdgeTriageSigningPayload(goodRes)))
+		if _, _, err := retrySvc.VerifyAndIngest(t.Context(), activeDev, goodRes); err == nil {
+			t.Fatal("expected first attempt to fail on sink error")
+		}
+		if _, dup, err := retrySvc.VerifyAndIngest(t.Context(), activeDev, goodRes); err != nil || dup {
+			t.Fatalf("expected retry after sink failure to succeed as non-duplicate, got dup=%v err=%v", dup, err)
+		}
+	})
 }

@@ -270,7 +270,7 @@ func (b *build) buildCompaction(ctx context.Context) error {
 	}
 	mod, err := compaction.New(ctx, &compaction.ModuleDeps{
 		Config:      *b.cfg.Context,
-		Models:      b.models,
+		Models:      b.backgroundModels(),
 		ModelConfig: b.cfg.Models,
 		ModelRoutes: b.cfg.ModelRoutes,
 		UsageLedger: b.ledger,
@@ -2226,6 +2226,101 @@ func privacyPersonaModes(agents *auraagent.Config) []privacy.PersonaModeInfo {
 	return out
 }
 
+type funcSecretScreen func() []string
+
+func (f funcSecretScreen) Contains(text string) bool {
+	if f == nil || text == "" {
+		return false
+	}
+	for _, s := range f() {
+		if s != "" && strings.Contains(text, s) {
+			return true
+		}
+	}
+	return false
+}
+
+type privacyModelSource struct {
+	inner         *model.Registry
+	cfg           *appconfig.Config
+	stats         *privacy.Stats
+	scrubObserver privacy.ScrubObserver
+	broker        *toolbroker.Broker
+}
+
+func (s *privacyModelSource) LLM(ctx context.Context, name string) (aurallm.LLM, error) {
+	inner, err := s.inner.LLM(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if s.cfg == nil || !s.cfg.Privacy.EgressScrub {
+		return inner, nil
+	}
+	if zone := modelNameEgressZone(s.cfg, name); zone == model.EgressZoneLocal {
+		return inner, nil
+	}
+	var edgeAdapter aurallm.LLM
+	if s.cfg.Models.Adaptive != nil {
+		if edgeRoute := strings.TrimSpace(s.cfg.Models.Adaptive.EdgeRoute); edgeRoute != "" {
+			if _, edgeModelName, rErr := model.RouteModelDefinition(s.cfg.Models, s.cfg.ModelRoutes, edgeRoute); rErr == nil {
+				if a, aErr := s.inner.LLM(ctx, edgeModelName); aErr == nil {
+					edgeAdapter = a
+				}
+			}
+		}
+	}
+	return privacy.NewScrubbingAdapter(&privacy.ScrubbingAdapterOptions{
+		Inner:        inner,
+		Config:       s.cfg.Privacy,
+		EgressZone:   model.EgressZoneCloud,
+		SecretSource: &strictSecretSource{cfg: s.cfg},
+		EdgeAdapter:  edgeAdapter,
+		Tools:        brokerToolLookup{broker: s.broker},
+		Stats:        s.stats,
+		Observer:     s.scrubObserver,
+	})
+}
+
+func modelNameEgressZone(cfg *appconfig.Config, name string) string {
+	if cfg == nil {
+		return model.EgressZoneCloud
+	}
+	if _, ok := cfg.ModelRoutes[name]; ok {
+		return routeEgressZone(cfg, name)
+	}
+	if def, ok := cfg.Models.Definitions[name]; ok {
+		return def.Capabilities.EffectiveEgressZone()
+	}
+	for defKey := range cfg.Models.Definitions {
+		def := cfg.Models.Definitions[defKey]
+		if def.Model == name {
+			return def.Capabilities.EffectiveEgressZone()
+		}
+	}
+	return model.EgressZoneCloud
+}
+
+func (b *build) backgroundModels() interface {
+	LLM(ctx context.Context, name string) (aurallm.LLM, error)
+} {
+	if b.models == nil || b.cfg == nil || !b.cfg.Privacy.EgressScrub {
+		return b.models
+	}
+	var obs privacy.ScrubObserver
+	if b.privacyRecorder != nil {
+		obs = func(ctx context.Context, class string, count int) {
+			b.privacyRecorder.RecordScrubReplacements(ctx, class, count)
+		}
+	}
+	return &privacyModelSource{
+		inner:         b.models,
+		cfg:           b.cfg,
+		stats:         b.privacyStats,
+		scrubObserver: obs,
+		broker:        b.broker,
+	}
+}
+
 func routeEgressZone(cfg *appconfig.Config, routeName string) string {
 	route := modelRouteFor(cfg, routeName)
 	if len(route.Candidates) == 0 || cfg == nil {
@@ -2309,7 +2404,7 @@ func adaptiveModelResolver(
 				return nil, nil
 			}
 			zone := routeEgressZone(cfg, routeName)
-			if zone == model.EgressZoneLocal || effectivePrivacy == privacy.ModeHybrid {
+			if zone == model.EgressZoneLocal {
 				return inner, nil
 			}
 			return privacy.NewScrubbingAdapter(&privacy.ScrubbingAdapterOptions{
@@ -2334,15 +2429,22 @@ func adaptiveModelResolver(
 		}
 
 		if !enabled || fastRouteName == "" {
-			if effectivePrivacy == privacy.ModeLocalOnly {
+			wrappedDeep, err := wrapCloud(deepModel, deepRouteName)
+			if err != nil {
+				return nil, err
+			}
+			if effectivePrivacy == privacy.ModeLocalOnly || edgeAdapter != nil {
 				return model.NewAdaptiveRouteAdapter(&model.AdaptiveRouteOptions{
 					Name:              deepRouteName,
 					EdgeRouteName:     edgeRouteName,
 					EdgeRoute:         modelRouteFor(cfg, edgeRouteName),
 					EdgeAdapter:       edgeAdapter,
+					FastRouteName:     deepRouteName,
+					FastRoute:         modelRouteFor(cfg, deepRouteName),
+					FastAdapter:       wrappedDeep,
 					DeepRouteName:     deepRouteName,
 					DeepRoute:         modelRouteFor(cfg, deepRouteName),
-					DeepAdapter:       deepModel,
+					DeepAdapter:       wrappedDeep,
 					Definitions:       cfg.Models.Definitions,
 					Providers:         cfg.Models.Providers,
 					Circuits:          registry.Circuits(),
@@ -2354,7 +2456,7 @@ func adaptiveModelResolver(
 					EffortObserver:    effortObserver,
 				})
 			}
-			return wrapCloud(deepModel, deepRouteName)
+			return wrappedDeep, nil
 		}
 		fastModelName, err := routeModel(fastRouteName)
 		if err != nil {
@@ -2437,7 +2539,7 @@ func (b *build) buildMemory(ctx context.Context) error {
 		SecretSource: &strictSecretSource{cfg: cfg},
 		Embedder:     embedClient,
 		Embedding:    embedSettings,
-		Models:       b.models,
+		Models:       b.backgroundModels(),
 		ModelConfig:  &cfg.Models,
 		ModelRoutes:  cfg.ModelRoutes,
 		Observer:     observer,
@@ -2604,7 +2706,7 @@ func (b *build) buildProfile(ctx context.Context) error {
 		Scopes:       b.registry,
 		Episodes:     episodes,
 		UsageLedger:  b.ledger,
-		Models:       b.models,
+		Models:       b.backgroundModels(),
 		ModelConfig:  cfg.Models,
 		ModelRoutes:  cfg.ModelRoutes,
 		Scanner:      resolvedAllSecrets(cfg),
@@ -15263,7 +15365,7 @@ func buildNodesModule(w *nodesModuleWiring) (*nodes.Module, error) {
 	if w.identity != nil {
 		signer = w.identity
 	}
-	edgeTriage := privacy.NewEdgeTriageService(nil, func(ctx context.Context, ev privacy.EdgeTriageEvent) error {
+	edgeTriage := privacy.NewEdgeTriageService(funcSecretScreen(w.secrets), func(ctx context.Context, ev privacy.EdgeTriageEvent) error {
 		if w.logger != nil {
 			w.logger.InfoContext(ctx, "edge triage advisory event received",
 				"component", "privacy",

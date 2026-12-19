@@ -169,11 +169,65 @@ func NewScrubber(cfg Config) *Scrubber {
 }
 
 func EscapeLiteralMarkers(text string) string {
-	return strings.ReplaceAll(text, markerPrefix, escapedMarker)
+	if !strings.Contains(text, "<<PII") {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	i := 0
+	for i < len(text) {
+		if strings.HasPrefix(text[i:], "<<PII_LIT") {
+			j := i + len("<<PII_LIT")
+			for j < len(text) && text[j] == '_' {
+				j++
+			}
+			if j < len(text) && text[j] == ':' {
+				b.WriteString(text[i:j])
+				b.WriteString("_:")
+				i = j + 1
+				continue
+			}
+		}
+		if strings.HasPrefix(text[i:], markerPrefix) {
+			b.WriteString(escapedMarker)
+			i += len(markerPrefix)
+			continue
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
 }
 
 func UnescapeLiteralMarkers(text string) string {
-	return strings.ReplaceAll(text, escapedMarker, markerPrefix)
+	if !strings.Contains(text, "<<PII_LIT") {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	i := 0
+	for i < len(text) {
+		if strings.HasPrefix(text[i:], "<<PII_LIT") {
+			j := i + len("<<PII_LIT")
+			for j < len(text) && text[j] == '_' {
+				j++
+			}
+			if j < len(text) && text[j] == ':' {
+				underscores := j - (i + len("<<PII_LIT"))
+				if underscores == 0 {
+					b.WriteString(markerPrefix)
+				} else {
+					b.WriteString(text[i : j-1])
+					b.WriteByte(':')
+				}
+				i = j + 1
+				continue
+			}
+		}
+		b.WriteByte(text[i])
+		i++
+	}
+	return b.String()
 }
 
 func (s *Scrubber) ScrubText(text string, m *ScrubMap, extraTerms ...string) string {
@@ -237,7 +291,6 @@ func (s *Scrubber) ScrubText(text string, m *ScrubMap, extraTerms ...string) str
 		return escaped
 	}
 
-	// Longest-match-first greedy selection over original-byte spans.
 	mapped := make([]span, 0, len(spans))
 	for _, sp := range spans {
 		if sp.start < 0 || sp.end <= sp.start || sp.end > len(normalized) {
@@ -319,13 +372,30 @@ func (r *StreamRehydrator) WriteChunk(chunk string) string {
 		i += idx
 
 		rem := data[i:]
-		// Check complete escaped literal marker first.
-		if strings.HasPrefix(rem, escapedMarker) {
-			out.WriteString(markerPrefix)
-			i += len(escapedMarker)
+		if strings.HasPrefix(rem, "<<PII_LIT") {
+			j := len("<<PII_LIT")
+			for j < len(rem) && rem[j] == '_' && j < maxHoldbackBytes {
+				j++
+			}
+			if j < len(rem) && rem[j] == ':' {
+				underscores := j - len("<<PII_LIT")
+				if underscores == 0 {
+					out.WriteString(markerPrefix)
+				} else {
+					out.WriteString(rem[:j-1])
+					out.WriteByte(':')
+				}
+				i += j + 1
+				continue
+			}
+			if j == len(rem) && len(rem) < maxHoldbackBytes {
+				r.buf = rem
+				break
+			}
+			out.WriteByte('<')
+			i++
 			continue
 		}
-		// Check complete placeholder token.
 		if r.scrubMap != nil && strings.HasPrefix(rem, markerPrefix) {
 			endIdx := strings.Index(rem, markerSuffix)
 			if endIdx >= 0 && endIdx+len(markerSuffix) <= maxHoldbackBytes {
@@ -335,12 +405,10 @@ func (r *StreamRehydrator) WriteChunk(chunk string) string {
 					i += len(candidate)
 					continue
 				}
-				// Not a known placeholder; emit '<' and advance immediately.
 				out.WriteByte('<')
 				i++
 				continue
 			}
-			// Could still be an incomplete placeholder if within maxHoldbackBytes and valid prefix.
 			if len(rem) < maxHoldbackBytes && isPotentialPlaceholderPrefix(rem, r.scrubMap.Nonce()) {
 				r.buf = rem
 				break
@@ -349,7 +417,6 @@ func (r *StreamRehydrator) WriteChunk(chunk string) string {
 			i++
 			continue
 		}
-		// Check if remaining tail is a strict prefix of <<PII: or <<PII_LIT:
 		if len(rem) < len(escapedMarker) && (strings.HasPrefix(escapedMarker, rem) || strings.HasPrefix(markerPrefix, rem)) {
 			r.buf = rem
 			break
@@ -434,7 +501,6 @@ func findCaseInsensitiveSpans(text, term, class string) []span {
 	lowerText := strings.ToLower(text)
 	lowerTerm := strings.ToLower(term)
 	if len(lowerText) != len(text) {
-		// Fallback to exact rune-safe match if lowercasing changed byte length.
 		var out []span
 		offset := 0
 		for {
@@ -548,7 +614,6 @@ func isValidPhone(raw string) bool {
 	if digits < 7 || digits > 15 {
 		return false
 	}
-	// Avoid matching ISO dates like 2026-12-19.
 	if len(raw) == 10 && raw[4] == '-' && raw[7] == '-' {
 		return false
 	}

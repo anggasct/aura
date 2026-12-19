@@ -215,7 +215,6 @@ func (a *ScrubbingAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequ
 			return
 		}
 
-		// Step 1: Hard secret block (fail-closed) before any cloud egress.
 		vaultScreen, err := a.resolveSecretScreen(ctx)
 		if err != nil {
 			yield(nil, wrapError(ErrorCodeSecretBlocked, "secret screening unavailable", err))
@@ -226,13 +225,11 @@ func (a *ScrubbingAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequ
 			return
 		}
 
-		// Step 2: Non-text media fail-closed block under scrub_cloud.
 		if requestHasNonTextMedia(req) {
 			yield(nil, newError(ErrorCodeMediaBlocked, "non-text media parts are blocked under scrub_cloud; route to a local multimodal model instead"))
 			return
 		}
 
-		// Step 3: Optional secondary local SLM NER pass (fail-closed).
 		var nerTerms []string
 		if a.cfg.LocalNEREnabled {
 			nerTerms, err = a.extractLocalNERTerms(ctx, req)
@@ -242,7 +239,6 @@ func (a *ScrubbingAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequ
 			}
 		}
 
-		// Step 4: Full-request nonced pseudonymization on a deep clone.
 		scrubMap, err := NewScrubMap()
 		if err != nil {
 			yield(nil, err)
@@ -258,7 +254,6 @@ func (a *ScrubbingAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequ
 			}
 		}
 
-		// Step 5: Stream through cloud adapter with bounded SSE re-hydration and universal sink guard.
 		rehydrator := NewStreamRehydrator(scrubMap)
 		emittedAnyPartial := false
 		for resp, genErr := range a.inner.GenerateContent(ctx, scrubbedReq, stream) {
@@ -385,8 +380,26 @@ func screenValueSecrets(v any, vault secret.Screen) error {
 		if pattern, matched := secret.MatchSensitive(val, vault); matched {
 			return errorf(ErrorCodeSecretBlocked, "cloud egress blocked: secret detected (%s)", pattern)
 		}
-	case map[string]any:
+	case []string:
 		for _, elem := range val {
+			if pattern, matched := secret.MatchSensitive(elem, vault); matched {
+				return errorf(ErrorCodeSecretBlocked, "cloud egress blocked: secret detected (%s)", pattern)
+			}
+		}
+	case map[string]string:
+		for k, elem := range val {
+			if pattern, matched := secret.MatchSensitive(k, vault); matched {
+				return errorf(ErrorCodeSecretBlocked, "cloud egress blocked: secret detected (%s)", pattern)
+			}
+			if pattern, matched := secret.MatchSensitive(elem, vault); matched {
+				return errorf(ErrorCodeSecretBlocked, "cloud egress blocked: secret detected (%s)", pattern)
+			}
+		}
+	case map[string]any:
+		for k, elem := range val {
+			if pattern, matched := secret.MatchSensitive(k, vault); matched {
+				return errorf(ErrorCodeSecretBlocked, "cloud egress blocked: secret detected (%s)", pattern)
+			}
 			if err := screenValueSecrets(elem, vault); err != nil {
 				return err
 			}
@@ -447,6 +460,7 @@ func (a *ScrubbingAdapter) extractLocalNERTerms(ctx context.Context, req *llm.LL
 	}
 
 	nerReq := &llm.LLMRequest{
+		Model: a.edgeAdapter.Name(),
 		Contents: []*llm.Content{
 			llm.NewContentFromText(
 				"Extract personal names, home addresses, and sensitive medical/financial entity strings from the following text. Return ONLY a JSON array of strings.\n\n"+textBuf.String(),
@@ -493,22 +507,70 @@ func collectRequestText(req *llm.LLMRequest, out *strings.Builder) {
 		return
 	}
 	if req.Config != nil && req.Config.SystemInstruction != nil {
-		for _, p := range req.Config.SystemInstruction.Parts {
-			if p != nil && p.Text != "" {
-				out.WriteString(p.Text)
-				out.WriteByte('\n')
-			}
-		}
+		collectContentText(req.Config.SystemInstruction, out)
 	}
 	for _, c := range req.Contents {
-		if c == nil {
+		collectContentText(c, out)
+	}
+}
+
+func collectContentText(c *llm.Content, out *strings.Builder) {
+	if c == nil {
+		return
+	}
+	for _, p := range c.Parts {
+		if p == nil {
 			continue
 		}
-		for _, p := range c.Parts {
-			if p != nil && p.Text != "" {
-				out.WriteString(p.Text)
+		if p.Text != "" {
+			out.WriteString(p.Text)
+			out.WriteByte('\n')
+		}
+		if p.FunctionCall != nil && p.FunctionCall.Args != nil {
+			collectValueText(p.FunctionCall.Args, out)
+		}
+		if p.FunctionResponse != nil && p.FunctionResponse.Response != nil {
+			collectValueText(p.FunctionResponse.Response, out)
+		}
+	}
+}
+
+func collectValueText(v any, out *strings.Builder) {
+	switch val := v.(type) {
+	case string:
+		if val != "" {
+			out.WriteString(val)
+			out.WriteByte('\n')
+		}
+	case []string:
+		for _, elem := range val {
+			if elem != "" {
+				out.WriteString(elem)
 				out.WriteByte('\n')
 			}
+		}
+	case map[string]string:
+		for _, k := range slices.Sorted(maps.Keys(val)) {
+			if k != "" {
+				out.WriteString(k)
+				out.WriteByte('\n')
+			}
+			if val[k] != "" {
+				out.WriteString(val[k])
+				out.WriteByte('\n')
+			}
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(val)) {
+			if k != "" {
+				out.WriteString(k)
+				out.WriteByte('\n')
+			}
+			collectValueText(val[k], out)
+		}
+	case []any:
+		for _, elem := range val {
+			collectValueText(elem, out)
 		}
 	}
 }
@@ -576,7 +638,8 @@ func (a *ScrubbingAdapter) scrubMapValues(src map[string]any, m *ScrubMap, extra
 	out := make(map[string]any, len(src))
 	keys := slices.Sorted(maps.Keys(src))
 	for _, k := range keys {
-		out[k] = a.scrubAny(src[k], m, extraTerms)
+		scrubbedKey := a.scrubber.ScrubText(k, m, extraTerms...)
+		out[scrubbedKey] = a.scrubAny(src[k], m, extraTerms)
 	}
 	return out
 }
@@ -585,6 +648,18 @@ func (a *ScrubbingAdapter) scrubAny(v any, m *ScrubMap, extraTerms []string) any
 	switch val := v.(type) {
 	case string:
 		return a.scrubber.ScrubText(val, m, extraTerms...)
+	case []string:
+		out := make([]string, len(val))
+		for i, elem := range val {
+			out[i] = a.scrubber.ScrubText(elem, m, extraTerms...)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(val))
+		for _, k := range slices.Sorted(maps.Keys(val)) {
+			out[a.scrubber.ScrubText(k, m, extraTerms...)] = a.scrubber.ScrubText(val[k], m, extraTerms...)
+		}
+		return out
 	case map[string]any:
 		return a.scrubMapValues(val, m, extraTerms)
 	case []any:
@@ -694,9 +769,21 @@ func containsPlaceholderAny(v any, m *ScrubMap) bool {
 	switch val := v.(type) {
 	case string:
 		return m.ContainsKnownPlaceholder(val)
-	case map[string]any:
+	case []string:
 		for _, elem := range val {
-			if containsPlaceholderAny(elem, m) {
+			if m.ContainsKnownPlaceholder(elem) {
+				return true
+			}
+		}
+	case map[string]string:
+		for k, elem := range val {
+			if m.ContainsKnownPlaceholder(k) || m.ContainsKnownPlaceholder(elem) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, elem := range val {
+			if m.ContainsKnownPlaceholder(k) || containsPlaceholderAny(elem, m) {
 				return true
 			}
 		}
@@ -716,7 +803,7 @@ func rehydrateMapValues(src map[string]any, m *ScrubMap) map[string]any {
 	}
 	out := make(map[string]any, len(src))
 	for k, v := range src {
-		out[k] = rehydrateAny(v, m)
+		out[RehydrateText(k, m)] = rehydrateAny(v, m)
 	}
 	return out
 }
@@ -725,6 +812,18 @@ func rehydrateAny(v any, m *ScrubMap) any {
 	switch val := v.(type) {
 	case string:
 		return RehydrateText(val, m)
+	case []string:
+		out := make([]string, len(val))
+		for i, elem := range val {
+			out[i] = RehydrateText(elem, m)
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(val))
+		for k, elem := range val {
+			out[RehydrateText(k, m)] = RehydrateText(elem, m)
+		}
+		return out
 	case map[string]any:
 		return rehydrateMapValues(val, m)
 	case []any:

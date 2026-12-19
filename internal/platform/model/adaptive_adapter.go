@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
@@ -130,19 +131,35 @@ func (a *AdaptiveRouteAdapter) Capabilities() (Capabilities, bool) {
 	if a == nil {
 		return Capabilities{}, false
 	}
-	if provider, ok := a.deepAdapter.(interface{ Capabilities() (Capabilities, bool) }); ok {
-		if caps, ok := provider.Capabilities(); ok {
+	if a.deepAdapter != nil {
+		if provider, ok := a.deepAdapter.(interface{ Capabilities() (Capabilities, bool) }); ok {
+			if caps, ok := provider.Capabilities(); ok {
+				return caps, true
+			}
+		}
+		if caps, ok := routeCapabilities(a.deepRoute, a.definitions); ok {
 			return caps, true
 		}
 	}
-	return routeCapabilities(a.deepRoute, a.definitions)
+	if a.edgeAdapter != nil {
+		if provider, ok := a.edgeAdapter.(interface{ Capabilities() (Capabilities, bool) }); ok {
+			if caps, ok := provider.Capabilities(); ok {
+				return caps, true
+			}
+		}
+		if caps, ok := routeCapabilities(a.edgeRoute, a.definitions); ok {
+			return caps, true
+		}
+	}
+	return Capabilities{}, false
 }
 
 func (a *AdaptiveRouteAdapter) SupportsVision() bool {
 	if a == nil {
 		return false
 	}
-	return adapterSupportsVision(a.fastAdapter, a.fastRoute, a.definitions) ||
+	return adapterSupportsVision(a.edgeAdapter, a.edgeRoute, a.definitions) ||
+		adapterSupportsVision(a.fastAdapter, a.fastRoute, a.definitions) ||
 		adapterSupportsVision(a.deepAdapter, a.deepRoute, a.definitions)
 }
 
@@ -429,8 +446,24 @@ func (a *AdaptiveRouteAdapter) canFallbackToEdge(err error) bool {
 	return isOfflineFailoverError(err)
 }
 
-func isOfflineFailoverError(err error) bool {
+func isNonEscalatablePrivacyError(err error) bool {
 	if err == nil {
+		return false
+	}
+	if fault.HasCode(err, ErrorCodePrivacyLocalRedirectBlock) ||
+		fault.HasCode(err, ErrorCodeLocalModelUnavailable) ||
+		fault.HasCode(err, egress.ErrorCodeEgressDenied) {
+		return true
+	}
+	var rawCode interface{ FaultCode() string }
+	if errors.As(err, &rawCode) && strings.HasPrefix(rawCode.FaultCode(), "privacy_") {
+		return true
+	}
+	return strings.Contains(err.Error(), "privacy_")
+}
+
+func isOfflineFailoverError(err error) bool {
+	if err == nil || isNonEscalatablePrivacyError(err) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) {
@@ -763,7 +796,7 @@ func isComplexLatestUserPrompt(contents []*llm.Content, maxRunes int) bool {
 }
 
 func isEscalatableFastError(err error) bool {
-	if err == nil {
+	if err == nil || isNonEscalatablePrivacyError(err) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

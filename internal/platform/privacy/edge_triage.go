@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -44,19 +45,35 @@ type EdgeTriageEvent struct {
 
 type EdgeTriageSink func(ctx context.Context, event EdgeTriageEvent) error
 
+type canonicalEdgeTriagePayload struct {
+	Type            string `json:"type"`
+	EventID         string `json:"event_id"`
+	DeviceID        string `json:"device_id"`
+	OccurredAt      string `json:"occurred_at"`
+	IntentClass     string `json:"intent_class"`
+	Confidence      string `json:"confidence"`
+	SummaryRedacted string `json:"summary_redacted"`
+	LocalModelID    string `json:"local_model_id"`
+}
+
 func CanonicalEdgeTriageSigningPayload(res *EdgeTriageResult) []byte {
 	if res == nil {
 		return nil
 	}
-	return fmt.Appendf(nil, "device.edge_triage_result\n%s\n%s\n%s\n%s\n%.6f\n%s\n%s",
-		strings.TrimSpace(res.EventID),
-		strings.TrimSpace(res.DeviceID),
-		strings.TrimSpace(res.OccurredAt),
-		strings.TrimSpace(res.IntentClass),
-		res.Confidence,
-		res.SummaryRedacted,
-		strings.TrimSpace(res.LocalModelID),
-	)
+	raw, err := json.Marshal(canonicalEdgeTriagePayload{
+		Type:            FrameEdgeTriageResult,
+		EventID:         strings.TrimSpace(res.EventID),
+		DeviceID:        strings.TrimSpace(res.DeviceID),
+		OccurredAt:      strings.TrimSpace(res.OccurredAt),
+		IntentClass:     strings.TrimSpace(res.IntentClass),
+		Confidence:      fmt.Sprintf("%.6f", res.Confidence),
+		SummaryRedacted: res.SummaryRedacted,
+		LocalModelID:    strings.TrimSpace(res.LocalModelID),
+	})
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 func sigFormatForAlg(keyAlg, sigAlg string) string {
@@ -92,8 +109,8 @@ func NewEdgeTriageService(secretScreen secret.Screen, onEvent EdgeTriageSink) *E
 }
 
 func (s *EdgeTriageService) VerifyAndIngest(ctx context.Context, dev *appdevice.Device, res *EdgeTriageResult) (event EdgeTriageEvent, duplicate bool, err error) {
-	if dev == nil {
-		return EdgeTriageEvent{}, false, newError(ErrorCodeTriageInvalidPayload, "authenticated device is required")
+	if dev == nil || strings.TrimSpace(dev.ID) == "" || !dev.Active() {
+		return EdgeTriageEvent{}, false, newError(ErrorCodeTriageInvalidPayload, "active authenticated device is required")
 	}
 	if res == nil {
 		return EdgeTriageEvent{}, false, newError(ErrorCodeTriageInvalidPayload, "edge triage payload is required")
@@ -112,8 +129,8 @@ func (s *EdgeTriageService) VerifyAndIngest(ctx context.Context, dev *appdevice.
 	if strings.TrimSpace(res.IntentClass) == "" {
 		return EdgeTriageEvent{}, false, newError(ErrorCodeTriageInvalidPayload, "intent_class is required")
 	}
-	if res.Confidence < 0 || res.Confidence > 1 {
-		return EdgeTriageEvent{}, false, newError(ErrorCodeTriageInvalidPayload, "confidence must be between 0 and 1")
+	if math.IsNaN(res.Confidence) || math.IsInf(res.Confidence, 0) || res.Confidence < 0 || res.Confidence > 1 {
+		return EdgeTriageEvent{}, false, newError(ErrorCodeTriageInvalidPayload, "confidence must be a finite number between 0 and 1")
 	}
 	if strings.TrimSpace(res.LocalModelID) == "" {
 		return EdgeTriageEvent{}, false, newError(ErrorCodeTriageInvalidPayload, "local_model_id is required")
@@ -131,30 +148,7 @@ func (s *EdgeTriageService) VerifyAndIngest(ctx context.Context, dev *appdevice.
 		return EdgeTriageEvent{}, false, wrapError(ErrorCodeTriageInvalidSignature, "edge triage signature verification failed", err)
 	}
 
-	s.mu.Lock()
-	if _, exists := s.seen[eventID]; exists {
-		s.mu.Unlock()
-		return EdgeTriageEvent{
-			EventID:         eventID,
-			DeviceID:        dev.ID,
-			OccurredAt:      occurredAt,
-			IntentClass:     strings.TrimSpace(res.IntentClass),
-			Confidence:      res.Confidence,
-			SummaryRedacted: res.SummaryRedacted,
-			LocalModelID:    strings.TrimSpace(res.LocalModelID),
-			Tainted:         true,
-			Advisory:        true,
-		}, true, nil
-	}
-	s.seen[eventID] = struct{}{}
-	s.seenOrder = append(s.seenOrder, eventID)
-	if len(s.seenOrder) > maxSeenTriageEvents {
-		evict := s.seenOrder[0]
-		s.seenOrder = s.seenOrder[1:]
-		delete(s.seen, evict)
-	}
-	s.mu.Unlock()
-
+	seenKey := dev.ID + "\x00" + eventID
 	ev := EdgeTriageEvent{
 		EventID:         eventID,
 		DeviceID:        dev.ID,
@@ -166,11 +160,32 @@ func (s *EdgeTriageService) VerifyAndIngest(ctx context.Context, dev *appdevice.
 		Tainted:         true,
 		Advisory:        true,
 	}
+
+	s.mu.Lock()
+	if _, exists := s.seen[seenKey]; exists {
+		s.mu.Unlock()
+		return ev, true, nil
+	}
+	s.mu.Unlock()
+
 	if s.onEvent != nil {
 		if err := s.onEvent(ctx, ev); err != nil {
 			return EdgeTriageEvent{}, false, err
 		}
 	}
+
+	s.mu.Lock()
+	if _, exists := s.seen[seenKey]; !exists {
+		s.seen[seenKey] = struct{}{}
+		s.seenOrder = append(s.seenOrder, seenKey)
+		if len(s.seenOrder) > maxSeenTriageEvents {
+			evict := s.seenOrder[0]
+			s.seenOrder = s.seenOrder[1:]
+			delete(s.seen, evict)
+		}
+	}
+	s.mu.Unlock()
+
 	return ev, false, nil
 }
 

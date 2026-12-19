@@ -199,7 +199,6 @@ func TestLocalOnlyZeroEgressAndDialTimePinning(t *testing.T) {
 			t.Fatalf("expected 1 edge call and 0 cloud calls, got edge=%d cloud=%d", edgeCalls.Load(), cloudCalls.Load())
 		}
 
-		// Now simulate offline local model: must fail closed with local_model_unavailable and never call cloud.
 		offlineEdge := &edgeStubLLM{
 			name: "local_slm",
 			fn: func(_ context.Context, _ *llm.LLMRequest, _ bool) (*llm.LLMResponse, error) {
@@ -319,5 +318,56 @@ func TestAdaptiveRouterOfflineFailoverToEdge(t *testing.T) {
 	}
 	if observed.Tier != TierHintEdge || observed.Reason != AdaptiveReasonEdgeOfflineFailover || !observed.Escalated {
 		t.Fatalf("unexpected adaptive decision: %+v", observed)
+	}
+}
+
+func TestLocalEgressDisablesProxyAndValidatesCustomProvider(t *testing.T) {
+	t.Parallel()
+
+	spec := &Definition{
+		Protocol: ProtocolOpenAIChatCompat,
+		Model:    "qwen3-8b",
+		BaseURL:  "http://127.0.0.1:11434/v1",
+		Capabilities: Capabilities{
+			ContextTokens: 32768,
+			Tokenizer:     "cl100k",
+			EgressZone:    EgressZoneLocal,
+		},
+	}
+	adapter, configured, err := newAdapter(nil, "local_slm", spec, nil, 5*time.Second, 5*time.Second)
+	if err != nil || !configured {
+		t.Fatalf("newAdapter: err=%v configured=%v", err, configured)
+	}
+	oa, ok := adapter.(*OpenAIAdapter)
+	if !ok {
+		t.Fatalf("expected *OpenAIAdapter, got %T", adapter)
+	}
+	if tr, ok := oa.core.httpClient.Transport.(*http.Transport); !ok || tr.Proxy != nil {
+		t.Fatalf("expected local httpClient transport Proxy to be nil, got %+v", tr)
+	}
+	if tr, ok := oa.core.streamClient.Transport.(*http.Transport); !ok || tr.Proxy != nil {
+		t.Fatalf("expected local streamClient transport Proxy to be nil, got %+v", tr)
+	}
+
+	badCustom := Config{
+		Definitions: map[string]Definition{
+			"bad_custom_local": {
+				Model: "qwen3-8b",
+				Custom: &CustomProvider{
+					Protocol:        ProtocolOpenAIChatCompat,
+					BaseURL:         "https://api.openai.com/v1",
+					AuthScheme:      ProviderAuthBearer,
+					SessionBehavior: ProviderSessionNone,
+				},
+				Capabilities: Capabilities{
+					ContextTokens: 32768,
+					Tokenizer:     "cl100k",
+					EgressZone:    EgressZoneLocal,
+				},
+			},
+		},
+	}
+	if err := badCustom.Validate(); err == nil {
+		t.Fatal("expected custom provider with public base_url under egress_zone: local to fail validation")
 	}
 }

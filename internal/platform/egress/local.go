@@ -163,8 +163,8 @@ func ValidateLocalBaseURL(raw string, allowLAN bool) error {
 		if !IsAllowedLocalIP(ip, true) {
 			return fmt.Errorf("public or non-local address %s is not allowed under egress_zone local", host)
 		}
-		if u.Scheme == "http" && !allowLAN {
-			return errors.New("allow_lan_local_http is required for RFC1918/ULA HTTP endpoints")
+		if !allowLAN {
+			return errors.New("allow_lan_local_http is required for RFC1918/ULA local endpoints")
 		}
 		return nil
 	}

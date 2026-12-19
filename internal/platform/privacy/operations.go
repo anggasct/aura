@@ -19,6 +19,7 @@ type PersonaModeInfo struct {
 type OperationDeps struct {
 	Config       Config
 	Models       model.Config
+	Routes       map[string]model.ModelRoute
 	Circuits     *model.CircuitManager
 	Personas     []PersonaModeInfo
 	Stats        *Stats
@@ -29,6 +30,7 @@ type OperationDeps struct {
 type Operations struct {
 	cfg          Config
 	models       model.Config
+	routes       map[string]model.ModelRoute
 	circuits     *model.CircuitManager
 	personas     []PersonaModeInfo
 	stats        *Stats
@@ -43,6 +45,7 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	return &Operations{
 		cfg:          deps.Config,
 		models:       deps.Models,
+		routes:       deps.Routes,
 		circuits:     deps.Circuits,
 		personas:     slices.Clone(deps.Personas),
 		stats:        deps.Stats,
@@ -81,21 +84,7 @@ func (o *Operations) status(ctx context.Context, _ *operation.Call) (operation.R
 	if o.models.Adaptive != nil {
 		edgeRoute = strings.TrimSpace(o.models.Adaptive.EdgeRoute)
 	}
-	edgeHealthy := false
-	if edgeRoute != "" {
-		if def, ok := o.models.Definitions[edgeRoute]; ok && def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
-			edgeHealthy = true
-			if o.circuits != nil {
-				statuses := o.circuits.Inspect()
-				for i := range statuses {
-					if strings.HasPrefix(statuses[i].Key, edgeRoute+"|") && string(statuses[i].State) == "open" {
-						edgeHealthy = false
-						break
-					}
-				}
-			}
-		}
-	}
+	edgeHealthy := o.isEdgeRouteHealthy(edgeRoute)
 
 	counts := map[string]int64{}
 	if o.stats != nil {
@@ -111,6 +100,40 @@ func (o *Operations) status(ctx context.Context, _ *operation.Call) (operation.R
 		"persona_modes":      personaModes,
 		"replacement_counts": counts,
 	})
+}
+
+func (o *Operations) isEdgeRouteHealthy(edgeRoute string) bool {
+	if edgeRoute == "" {
+		return false
+	}
+	var candidates []string
+	if r, ok := o.routes[edgeRoute]; ok && len(r.Candidates) > 0 {
+		candidates = r.Candidates
+	} else {
+		candidates = []string{edgeRoute}
+	}
+	healthyLocal := false
+	var statuses []model.CircuitStatus
+	if o.circuits != nil {
+		statuses = o.circuits.Inspect()
+	}
+	for _, candidate := range candidates {
+		def, ok := o.models.Definitions[candidate]
+		if !ok || def.Capabilities.EffectiveEgressZone() != model.EgressZoneLocal {
+			return false
+		}
+		open := false
+		for i := range statuses {
+			if strings.HasPrefix(statuses[i].Key, candidate+"|") && string(statuses[i].State) == "open" {
+				open = true
+				break
+			}
+		}
+		if !open {
+			healthyLocal = true
+		}
+	}
+	return healthyLocal
 }
 
 func (o *Operations) testScrub(ctx context.Context, call *operation.Call) (operation.Result, error) {
