@@ -73,6 +73,21 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 			secrets = append(secrets, referenceSecret("telegram_webhook_secret_"+account.Name, ref))
 		}
 	}
+	if ref := cfg.Channels.Slack.BotTokenRef.Reference(); ref.IsSet() {
+		entry := referenceSecret("slack_bot_token_"+cfg.Channels.Slack.Instance, ref)
+		entry.Optional = !cfg.Channels.Slack.Enabled
+		secrets = append(secrets, entry)
+	}
+	if ref := cfg.Channels.Slack.AppTokenRef.Reference(); ref.IsSet() {
+		entry := referenceSecret("slack_app_token_"+cfg.Channels.Slack.Instance, ref)
+		entry.Optional = !cfg.Channels.Slack.Enabled || !cfg.Channels.Slack.SocketMode()
+		secrets = append(secrets, entry)
+	}
+	if ref := cfg.Channels.Slack.SigningSecretRef.Reference(); ref.IsSet() {
+		entry := referenceSecret("slack_signing_secret_"+cfg.Channels.Slack.Instance, ref)
+		entry.Optional = !cfg.Channels.Slack.Enabled || !cfg.Channels.Slack.HTTPMode()
+		secrets = append(secrets, entry)
+	}
 	if ref := cfg.Channels.App.Push.APNs.PrivateKeyRef.Reference(); ref.IsSet() {
 		entry := referenceSecret("app_push_apns_private_key", ref)
 		entry.Optional = !cfg.Channels.App.Enabled || !cfg.Channels.App.Push.APNs.Enabled

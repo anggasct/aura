@@ -170,6 +170,7 @@ internal/channels/
   internal/channels/kit/clarify
   internal/channels/kit/media
   internal/channels/kit/status
+  internal/channels/slack
   internal/channels/telegram
   internal/channels/terminal
   internal/channels/webhook
