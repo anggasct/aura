@@ -450,7 +450,11 @@ func (c *Consolidator) isProactiveBudgetExhausted(ctx context.Context) (bool, er
 	if c.budget == nil {
 		return false, nil
 	}
-	st, err := c.budget.PoolStatus(ctx, platformusage.PoolProactive)
+	pool := platformusage.PoolProactive
+	if attr, ok := platformusage.AttributionFromContext(ctx); ok && strings.TrimSpace(attr.BudgetPool) != "" {
+		pool = attr.BudgetPool
+	}
+	st, err := c.budget.PoolStatus(ctx, pool)
 	if err != nil {
 		return false, err
 	}

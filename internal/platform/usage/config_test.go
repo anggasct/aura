@@ -26,7 +26,8 @@ func TestUsageConfigValidate(t *testing.T) {
 			}
 		})
 	}
-	if err := Default().Validate(); err != nil {
+	defaults := Default()
+	if err := defaults.Validate(); err != nil {
 		t.Errorf("Default().Validate() = %v, want nil", err)
 	}
 }

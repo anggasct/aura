@@ -14,6 +14,8 @@ type Config struct {
 	ProactiveMonthlyBudgetMicros       int64              `json:"proactive_monthly_budget_micros"`
 	SelfImprovementDailyBudgetMicros   int64              `json:"self_improvement_daily_budget_micros"`
 	SelfImprovementMonthlyBudgetMicros int64              `json:"self_improvement_monthly_budget_micros"`
+	ConsolidationDailyBudgetMicros     int64              `json:"consolidation_daily_budget_micros"`
+	ConsolidationMonthlyBudgetMicros   int64              `json:"consolidation_monthly_budget_micros"`
 	ReservationTTL                     configkit.Duration `json:"reservation_ttl"`
 }
 
@@ -26,11 +28,16 @@ func Default() Config {
 		ProactiveMonthlyBudgetMicros:       20000000,
 		SelfImprovementDailyBudgetMicros:   1000000,
 		SelfImprovementMonthlyBudgetMicros: 15000000,
+		ConsolidationDailyBudgetMicros:     500000,
+		ConsolidationMonthlyBudgetMicros:   10000000,
 		ReservationTTL:                     configkit.Duration(time.Hour),
 	}
 }
 
-func (c Config) Validate() error {
+func (c *Config) Validate() error {
+	if c == nil {
+		return configkit.Invalid("", "must not be nil")
+	}
 	if c.Currency == "" {
 		return configkit.Invalid("currency", "must not be empty")
 	}
@@ -51,6 +58,12 @@ func (c Config) Validate() error {
 	}
 	if c.SelfImprovementMonthlyBudgetMicros < 0 {
 		return configkit.Invalid("self_improvement_monthly_budget_micros", "must not be negative")
+	}
+	if c.ConsolidationDailyBudgetMicros < 0 {
+		return configkit.Invalid("consolidation_daily_budget_micros", "must not be negative")
+	}
+	if c.ConsolidationMonthlyBudgetMicros < 0 {
+		return configkit.Invalid("consolidation_monthly_budget_micros", "must not be negative")
 	}
 	if c.ReservationTTL <= 0 {
 		return configkit.Invalid("reservation_ttl", "must be positive")

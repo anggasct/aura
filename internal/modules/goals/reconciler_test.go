@@ -425,7 +425,7 @@ func TestModelPlannerBillingFramingCapAndMonotonicTaint(t *testing.T) {
 	uCfg := usage.Default()
 	uCfg.ProactiveDailyBudgetMicros = 10_000_000
 	uCfg.ProactiveMonthlyBudgetMicros = 50_000_000
-	ledger, err := usage.NewTurnLedger(uCfg, nil, db, prices, nil)
+	ledger, err := usage.NewTurnLedger(&uCfg, nil, db, prices, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
