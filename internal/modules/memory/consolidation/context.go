@@ -85,6 +85,7 @@ func formatGraphContext(rels []Relation, maxBytes int) string {
 	}
 	var b strings.Builder
 	b.WriteString("Consolidated temporal memory relations (advisory, derived):\n")
+	written := 0
 	for i := range rels {
 		r := rels[i]
 		target := r.ObjectLiteral
@@ -96,6 +97,10 @@ func formatGraphContext(rels []Relation, maxBytes int) string {
 			break
 		}
 		b.WriteString(line)
+		written++
+	}
+	if written == 0 {
+		return ""
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -106,6 +111,7 @@ func formatPlaybookContext(playbooks []Playbook, maxBytes int) string {
 	}
 	var b strings.Builder
 	b.WriteString("Approved procedural playbooks (advisory guidance only; all tool approvals and sandbox policies still apply):\n")
+	written := 0
 	for i := range playbooks {
 		pb := playbooks[i]
 		var entry strings.Builder
@@ -121,6 +127,10 @@ func formatPlaybookContext(playbooks []Playbook, maxBytes int) string {
 			break
 		}
 		b.WriteString(entry.String())
+		written++
+	}
+	if written == 0 {
+		return ""
 	}
 	return strings.TrimSpace(b.String())
 }

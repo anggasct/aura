@@ -1262,6 +1262,23 @@ func (s *SQLiteStore) CascadeForgetDocuments(ctx context.Context, ownerID string
 	return out, nil
 }
 
+func (s *SQLiteStore) listAllPlaybooksForOwner(ctx context.Context, ownerID string) ([]Playbook, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT id, owner_id, agent_id, slug, title, trigger_pattern,
+		        steps_json, status, tainted, source_session_ids_json,
+		        benchmark_run_id, verified_by, created_at, updated_at
+		 FROM memory_playbook
+		 WHERE owner_id = ?
+		 ORDER BY updated_at DESC, id DESC`,
+		ownerID,
+	)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list all owner playbooks: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	return scanPlaybooks(rows)
+}
+
 func (s *SQLiteStore) CascadeForgetSessions(ctx context.Context, ownerID string, sessionIDs []string, now time.Time) (ForgetResult, error) {
 	if s == nil || s.db == nil {
 		return ForgetResult{}, fault.New(ErrorCodeInvalidArgument, "consolidation store must not be nil")
@@ -1280,7 +1297,7 @@ func (s *SQLiteStore) CascadeForgetSessions(ctx context.Context, ownerID string,
 	}
 	var out ForgetResult
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		playbooks, err := s.ListPlaybooks(txCtx, &PlaybookFilter{OwnerID: owner, Limit: maxQueryLimit})
+		playbooks, err := s.listAllPlaybooksForOwner(txCtx, owner)
 		if err != nil {
 			return err
 		}

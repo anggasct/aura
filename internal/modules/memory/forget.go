@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 const (
@@ -155,16 +156,31 @@ func (s *Service) Forget(ctx context.Context, ownerID string, documents []Stored
 			sessionIDs = append(sessionIDs, sid)
 		}
 	}
-	deleted, err := s.documents.DeleteDocumentsByIDsOwned(ctx, ownerID, ids)
-	if err != nil {
-		return 0, err
-	}
-	if s.onForget != nil && deleted > 0 {
-		if cerr := s.onForget(ctx, ownerID, ids, sessionIDs); cerr != nil {
-			return deleted, cerr
+	run := func(runCtx context.Context) (int, error) {
+		deleted, err := s.documents.DeleteDocumentsByIDsOwned(runCtx, ownerID, ids)
+		if err != nil {
+			return 0, err
 		}
+		if s.onForget != nil && deleted > 0 {
+			if cerr := s.onForget(runCtx, ownerID, ids, sessionIDs); cerr != nil {
+				return 0, cerr
+			}
+		}
+		return deleted, nil
 	}
-	return deleted, nil
+	if sqlStore, ok := s.documents.(*SQLiteStore); ok && sqlStore != nil && sqlStore.db != nil && s.onForget != nil {
+		var deleted int
+		err := sqlite.RunInTx(ctx, sqlStore.db, func(txCtx context.Context) error {
+			var rerr error
+			deleted, rerr = run(txCtx)
+			return rerr
+		})
+		if err != nil {
+			return 0, err
+		}
+		return deleted, nil
+	}
+	return run(ctx)
 }
 
 func (s *Service) PreviewPurge(ctx context.Context, now time.Time, limit int) ([]StoredDocument, error) {

@@ -1,14 +1,22 @@
 package consolidation_test
 
 import (
+	"context"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sqlite"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
@@ -135,13 +143,13 @@ func TestConsolidationOperationCatalogAndConfigValidation(t *testing.T) {
 		byID[d.ID] = d
 	}
 
-	if d := byID[consolidation.OperationConsolidate]; d.Exposure != operation.ExposureOwner || d.Risk != operation.RiskChange || d.Commit != operation.CommitTransactional || d.Preview {
+	if d := byID[consolidation.OperationConsolidate]; d.Exposure != operation.ExposureOwner || d.Risk != operation.RiskChange || d.Commit != operation.CommitExternalIdempotent || !d.ReachesNetwork || d.Preview {
 		t.Fatalf("unexpected memory.consolidate descriptor: %+v", d)
 	}
 	if d := byID[consolidation.OperationGraphSearch]; d.Exposure != operation.ExposureAgent || d.Risk != operation.RiskRead || d.Commit != operation.CommitNone || d.ResultTaint == nil {
 		t.Fatalf("unexpected memory.graph-search descriptor: %+v", d)
 	}
-	if d := byID[consolidation.OperationGraphRebuild]; d.Exposure != operation.ExposureOwner || d.Risk != operation.RiskDestructive || d.Commit != operation.CommitTransactional || !d.Preview || d.Confirmation != operation.ConfirmPreviewUntilApply {
+	if d := byID[consolidation.OperationGraphRebuild]; d.Exposure != operation.ExposureOwner || d.Risk != operation.RiskDestructive || d.Commit != operation.CommitExternalIdempotent || !d.ReachesNetwork || !d.Preview || d.Confirmation != operation.ConfirmPreviewUntilApply {
 		t.Fatalf("unexpected memory.graph-rebuild descriptor: %+v", d)
 	}
 	if d := byID[consolidation.OperationPlaybooksList]; d.Exposure != operation.ExposureAgent || d.Risk != operation.RiskRead || d.Commit != operation.CommitNone || d.ResultTaint == nil {
@@ -176,5 +184,176 @@ func TestConsolidationOperationCatalogAndConfigValidation(t *testing.T) {
 	uCfg.ConsolidationDailyBudgetMicros = -1
 	if err := uCfg.Validate(); err == nil {
 		t.Fatal("expected negative consolidation_daily_budget_micros validation error")
+	}
+}
+
+func TestConsolidationOperationsThroughRegistry(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	history, err := sqlite.History(
+		turnstore.Schema(),
+		effect.Schema(),
+		operation.Schema(),
+		usage.Schema(),
+		memory.Schema(),
+		testProfileEntitySchema(),
+		consolidation.Schema(),
+	)
+	if err != nil {
+		t.Fatalf("sqlite.History: %v", err)
+	}
+	db, err := sqlite.OpenAndMigrate(ctx, filepath.Join(t.TempDir(), "registry.db"), sqlite.Options{}, history)
+	if err != nil {
+		t.Fatalf("OpenAndMigrate: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	store, err := consolidation.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	now := time.Date(2026, 6, 15, 14, 0, 0, 0, time.UTC)
+	entities := &testEntityStore{db: db}
+	epReader := &stubEpisodeReader{
+		episodes: map[string][]consolidation.Episode{
+			"main": {
+				{ID: "doc-1", OwnerID: operationtest.OwnerID, AgentID: "main", SessionID: "s1", Content: "Alice builds Aura", CreatedAt: now.Add(-time.Hour)},
+			},
+		},
+	}
+	caller := &stubCaller{
+		fn: func(_ context.Context, _ *consolidation.ExtractionInput) (consolidation.ExtractionResult, error) {
+			return consolidation.ExtractionResult{
+				Relations: []consolidation.ExtractedRelation{
+					{
+						SubjectKind:  "person",
+						SubjectName:  "Alice",
+						Predicate:    "builds",
+						ObjectKind:   "project",
+						ObjectName:   "Aura",
+						Confidence:   0.95,
+						SourceDocIDs: []string{"doc-1"},
+					},
+				},
+			}, nil
+		},
+	}
+
+	cfg := consolidation.Default()
+	cfg.Enabled = true
+	svc, err := consolidation.NewService(&consolidation.ServiceDeps{
+		Config:   cfg,
+		Store:    store,
+		Episodes: epReader,
+		Entities: entities,
+		Caller:   caller,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	consOps, err := consolidation.NewOperations(&consolidation.OperationDeps{
+		Service: svc,
+		Scopes:  staticScopes{"main": {"main"}},
+	})
+	if err != nil {
+		t.Fatalf("NewOperations: %v", err)
+	}
+
+	consCatalog := operation.Catalog{
+		Group:       operation.Group{Name: memory.GroupName, Summary: "Inspect and forget projected session memory"},
+		Descriptors: consolidation.Descriptors(),
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{consCatalog},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return consOps.Bindings() },
+	})
+
+	ownerCall := func(input, key string) *operation.Call {
+		return &operation.Call{
+			Caller:         operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner, SessionID: operationtest.SessionID, Direct: true},
+			Input:          json.RawMessage(input),
+			IdempotencyKey: key,
+			RequestDigest:  operation.Digest(json.RawMessage(input)),
+		}
+	}
+
+	if _, err := rig.Registry.Invoke(ctx, consolidation.OperationConsolidate, ownerCall(`{"ignore_idle":true}`, "k-cons-1")); err != nil {
+		t.Fatalf("Invoke(memory.consolidate): %v", err)
+	}
+
+	if _, err := rig.InvokePreviewed(t, consolidation.OperationGraphRebuild, ownerCall(`{}`, "k-reb-1")); err != nil {
+		t.Fatalf("InvokePreviewed(memory.graph-rebuild): %v", err)
+	}
+
+	pb, _, err := store.UpsertPlaybook(ctx, &consolidation.Playbook{
+		OwnerID:          operationtest.OwnerID,
+		AgentID:          "main",
+		Slug:             "deploy-flow",
+		Title:            "Deploy Flow",
+		TriggerPattern:   "deploy flow",
+		Steps:            []consolidation.PlaybookStep{{Tool: "shell", Summary: "run deploy"}},
+		Tainted:          false,
+		SourceSessionIDs: []string{"s1", "s2"},
+	}, now)
+	if err != nil {
+		t.Fatalf("UpsertPlaybook: %v", err)
+	}
+
+	approveInput := `{"id":"deploy-flow"}`
+	preview, err := rig.Registry.Preview(ctx, consolidation.OperationPlaybooksApprove, ownerCall(approveInput, "k-app-prev"))
+	if err != nil {
+		t.Fatalf("Preview(memory.playbooks-approve): %v", err)
+	}
+	if preview.Code == "" || preview.Digest == "" {
+		t.Fatalf("expected preview code and digest, got %+v", preview)
+	}
+
+	if _, _, err := store.UpsertPlaybook(ctx, &consolidation.Playbook{
+		OwnerID:          operationtest.OwnerID,
+		AgentID:          "main",
+		Slug:             "deploy-flow",
+		Title:            "Deploy Flow Updated",
+		TriggerPattern:   "deploy flow",
+		Steps:            []consolidation.PlaybookStep{{Tool: "shell", Summary: "run deploy v2"}},
+		Tainted:          false,
+		SourceSessionIDs: []string{"s1", "s2"},
+	}, now.Add(time.Minute)); err != nil {
+		t.Fatalf("mutate playbook after preview: %v", err)
+	}
+
+	staleCall := ownerCall(approveInput, "k-app-stale")
+	staleCall.PreviewDigest = preview.Digest
+	staleCall.Confirmation = preview.Code
+	if _, err := rig.Registry.Invoke(ctx, consolidation.OperationPlaybooksApprove, staleCall); !fault.HasCode(err, operation.ErrorCodePreviewStale) {
+		t.Fatalf("expected preview_stale when playbook mutated after preview, got %v", err)
+	}
+
+	preview2, err := rig.Registry.Preview(ctx, consolidation.OperationPlaybooksApprove, ownerCall(approveInput, "k-app-prev2"))
+	if err != nil {
+		t.Fatalf("Preview #2(memory.playbooks-approve): %v", err)
+	}
+	applyCall := ownerCall(approveInput, "k-app-apply")
+	applyCall.PreviewDigest = preview2.Digest
+	applyCall.Confirmation = preview2.Code
+	if _, err := rig.Registry.Invoke(ctx, consolidation.OperationPlaybooksApprove, applyCall); err != nil {
+		t.Fatalf("Invoke(memory.playbooks-approve): %v", err)
+	}
+	gotApproved, found, err := store.GetPlaybook(ctx, operationtest.OwnerID, pb.ID)
+	if err != nil || !found || gotApproved.Status != consolidation.PlaybookStatusActive {
+		t.Fatalf("playbook after approve = %+v (found=%v err=%v), want active", gotApproved, found, err)
+	}
+
+	if _, err := rig.Registry.Preview(ctx, consolidation.OperationPlaybooksApprove, ownerCall(approveInput, "k-app-again")); err == nil {
+		t.Fatal("expected preview of already-active playbook to fail")
+	}
+
+	if _, err := rig.Registry.Invoke(ctx, consolidation.OperationPlaybooksRetire, ownerCall(approveInput, "k-retire-1")); err != nil {
+		t.Fatalf("Invoke(memory.playbooks-retire): %v", err)
+	}
+	gotRetired, found, err := store.GetPlaybook(ctx, operationtest.OwnerID, pb.ID)
+	if err != nil || !found || gotRetired.Status != consolidation.PlaybookStatusRetired {
+		t.Fatalf("playbook after retire = %+v (found=%v err=%v), want retired", gotRetired, found, err)
 	}
 }

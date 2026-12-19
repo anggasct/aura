@@ -79,7 +79,7 @@ type BudgetStatusReader interface {
 }
 
 type TaintSpanReader interface {
-	HasTaintInSpan(ctx context.Context, sessionID string, fromSeq, toSeq int64) (bool, error)
+	HasTaintInSpan(ctx context.Context, ownerID, sessionID string, fromSeq, toSeq int64) (bool, error)
 }
 
 type SecretScanner interface {
@@ -91,7 +91,7 @@ type BenchmarkVerifier interface {
 }
 
 type IdleTracker interface {
-	LastInteractiveTurn(ownerID string) (time.Time, bool)
+	LastInteractiveTurn(ctx context.Context, ownerID string) (time.Time, bool)
 }
 
 type RecallScopes interface {

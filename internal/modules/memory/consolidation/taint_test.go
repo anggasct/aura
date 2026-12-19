@@ -13,7 +13,7 @@ type stubTaintSpanReader struct {
 	taintedSessions map[string]bool
 }
 
-func (r *stubTaintSpanReader) HasTaintInSpan(_ context.Context, sessionID string, _, _ int64) (bool, error) {
+func (r *stubTaintSpanReader) HasTaintInSpan(_ context.Context, _, sessionID string, _, _ int64) (bool, error) {
 	return r.taintedSessions[sessionID], nil
 }
 

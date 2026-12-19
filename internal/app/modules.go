@@ -207,9 +207,10 @@ func composeOutcomeHooks(hooks []turn.OutcomeHook) func(ctx context.Context, req
 }
 
 type moduleParts struct {
-	skillRenderer runtimeengine.SkillRenderer
-	skills        command.Skills
-	memoryMod     *memory.Module
+	skillRenderer    runtimeengine.SkillRenderer
+	skills           command.Skills
+	memoryMod        *memory.Module
+	stage1ProfileCon *stage1ProfileConsolidatorHolder
 }
 
 func (b *build) buildModules(ctx context.Context) error {
@@ -2549,7 +2550,9 @@ func (b *build) buildMemory(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	consSvc, err := buildMemoryConsolidation(ctx, cfg, b.db, b.models, b.ledger, logger)
+	stage1Holder := &stage1ProfileConsolidatorHolder{}
+	b.modules.stage1ProfileCon = stage1Holder
+	consSvc, err := buildMemoryConsolidation(ctx, cfg, b.db, b.models, b.ledger, stage1Holder, logger)
 	if err != nil {
 		return err
 	}
@@ -2693,18 +2696,88 @@ func (a consolidationEntityAdapter) ListEntities(ctx context.Context, ownerID st
 	return out, nil
 }
 
+type stage1ProfileConsolidatorHolder struct {
+	target atomic.Pointer[profile.Consolidator]
+}
+
+func (h *stage1ProfileConsolidatorHolder) ConsolidateStage1(ctx context.Context, ownerID string, agents []string) error {
+	if h == nil {
+		return nil
+	}
+	c := h.target.Load()
+	if c == nil {
+		return nil
+	}
+	_, err := c.RunOnce(ctx, profile.ConsolidateOptions{
+		OwnerID: ownerID,
+		Agents:  agents,
+	}, time.Now().UTC())
+	return err
+}
+
+type consolidationIdleTracker struct {
+	db *sql.DB
+}
+
+func (t consolidationIdleTracker) LastInteractiveTurn(ctx context.Context, ownerID string) (time.Time, bool) {
+	if t.db == nil || strings.TrimSpace(ownerID) == "" {
+		return time.Time{}, false
+	}
+	var raw sql.NullString
+	err := sqlite.Conn(ctx, t.db).QueryRowContext(ctx,
+		`SELECT MAX(updated_at) FROM session
+		 WHERE owner_id = ?
+		   AND origin NOT IN ('cron','proactive','workflow','child','self_improvement')`,
+		strings.TrimSpace(ownerID),
+	).Scan(&raw)
+	if err != nil || !raw.Valid || strings.TrimSpace(raw.String) == "" {
+		return time.Time{}, false
+	}
+	parsed, perr := sqlite.ParseTime(raw.String)
+	if perr != nil {
+		return time.Time{}, false
+	}
+	return parsed.UTC(), true
+}
+
 type consolidationTaintSpanAdapter struct {
+	db     *sql.DB
 	reader turnstore.TaintReader
 }
 
-func (a consolidationTaintSpanAdapter) HasTaintInSpan(ctx context.Context, sessionID string, _, toSeq int64) (bool, error) {
-	if a.reader == nil || strings.TrimSpace(sessionID) == "" {
-		return false, nil
+func (a consolidationTaintSpanAdapter) HasTaintInSpan(ctx context.Context, ownerID, sessionID string, _, toSeq int64) (bool, error) {
+	sid := strings.TrimSpace(sessionID)
+	owner := strings.TrimSpace(ownerID)
+	if a.db == nil || a.reader == nil || sid == "" || owner == "" {
+		return true, nil
 	}
-	if toSeq <= 0 {
-		toSeq = 1
+	conn := sqlite.Conn(ctx, a.db)
+	var sessionOwner string
+	err := conn.QueryRowContext(ctx, `SELECT owner_id FROM session WHERE id = ?`, sid).Scan(&sessionOwner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
 	}
-	_, tainted, err := a.reader.SessionTaintAt(ctx, sessionID, uint64(toSeq), principal.OwnerID)
+	if err != nil {
+		return true, sqlite.Classify(fmt.Errorf("check consolidation session owner: %w", err))
+	}
+	if sessionOwner != owner {
+		return true, nil
+	}
+	var taintedDocs int
+	if err := conn.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM memory_document WHERE owner_id = ? AND session_id = ? AND (tainted IS NULL OR tainted != 0)`,
+		owner, sid,
+	).Scan(&taintedDocs); err != nil {
+		return true, sqlite.Classify(fmt.Errorf("check consolidation session tainted documents: %w", err))
+	}
+	if taintedDocs > 0 {
+		return true, nil
+	}
+	checkSeq := uint64(math.MaxInt64)
+	if toSeq > 0 {
+		checkSeq = uint64(toSeq)
+	}
+	_, tainted, err := a.reader.SessionTaintAt(ctx, sid, checkSeq, owner)
 	return tainted, err
 }
 
@@ -2714,6 +2787,7 @@ func buildMemoryConsolidation(
 	db *sql.DB,
 	models *model.Registry,
 	ledger *usage.Ledger,
+	stage1 memoryconsolidation.ProfileConsolidator,
 	logger *slog.Logger,
 ) (*memoryconsolidation.Service, error) {
 	store, err := memoryconsolidation.NewSQLiteStore(db)
@@ -2730,36 +2804,42 @@ func buildMemoryConsolidation(
 	}
 	var caller memoryconsolidation.ModelCaller
 	if models != nil {
-		role := cmp.Or(strings.TrimSpace(cfg.Models.Routing["auxiliary"]), strings.TrimSpace(cfg.Models.Routing["agent"]))
+		role := strings.TrimSpace(cfg.Models.Routing["auxiliary"])
 		if role != "" {
 			if rawLLM, lerr := models.LLM(ctx, role); lerr == nil && rawLLM != nil {
 				consLLM := rawLLM
 				if ledger != nil {
 					defID := resolveModelDefID(cfg, role)
-					if budgeted, berr := usage.NewBudgeted(rawLLM, ledger, cmp.Or(defID, role), &usage.Attribution{
+					budgeted, berr := usage.NewBudgeted(rawLLM, ledger, cmp.Or(defID, role), &usage.Attribution{
 						BudgetPool:     usage.PoolConsolidation,
 						PrincipalID:    principal.OwnerID,
 						PrincipalClass: string(principal.ClassOwner),
-					}, logger); berr == nil {
-						consLLM = budgeted
+					}, logger)
+					if berr != nil {
+						return nil, berr
 					}
+					consLLM = budgeted
 				}
-				if ext, eerr := memoryconsolidation.NewLLMExtractor(consLLM); eerr == nil {
-					caller = ext
+				ext, eerr := memoryconsolidation.NewLLMExtractor(consLLM)
+				if eerr != nil {
+					return nil, eerr
 				}
+				caller = ext
 			}
 		}
 	}
 	return memoryconsolidation.NewService(&memoryconsolidation.ServiceDeps{
-		Config:    cfg.Memory.Consolidation,
-		Store:     store,
-		Episodes:  consolidationEpisodeAdapter{store: memStore},
-		Entities:  consolidationEntityAdapter{store: profStore},
-		Budget:    ledger,
-		TaintSpan: consolidationTaintSpanAdapter{reader: turnstore.NewTaintReader(db)},
-		Caller:    caller,
-		Secrets:   resolvedAllSecrets(cfg),
-		Logger:    logger,
+		Config:              cfg.Memory.Consolidation,
+		Store:               store,
+		Episodes:            consolidationEpisodeAdapter{store: memStore},
+		Entities:            consolidationEntityAdapter{store: profStore},
+		ProfileConsolidator: stage1,
+		Budget:              ledger,
+		TaintSpan:           consolidationTaintSpanAdapter{db: db, reader: turnstore.NewTaintReader(db)},
+		Caller:              caller,
+		Secrets:             resolvedAllSecrets(cfg),
+		Idle:                consolidationIdleTracker{db: db},
+		Logger:              logger,
 	})
 }
 
@@ -2918,6 +2998,9 @@ func (b *build) buildProfile(ctx context.Context) error {
 	b.profileStore = mod.Store()
 	if err := b.registerModule("profile", mod); err != nil {
 		return err
+	}
+	if b.modules.stage1ProfileCon != nil {
+		b.modules.stage1ProfileCon.target.Store(mod.Consolidator())
 	}
 	if err := b.group.Add(server.Background("profile_extraction", mod.Run)); err != nil {
 		return err
@@ -5449,8 +5532,58 @@ func (a *appSessionStoreAdapter) SetSessionTitle(ctx context.Context, sessionID,
 	return a.ts.SetSessionTitle(ctx, sessionID, title, manual)
 }
 
+func listSessionMemoryDocIDs(ctx context.Context, conn sqlite.Querier, ownerID, sessionID string) ([]string, error) {
+	rows, err := conn.QueryContext(ctx,
+		`SELECT id FROM memory_document WHERE owner_id = ? AND session_id = ?`,
+		ownerID, sessionID,
+	)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list session memory documents: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan session memory document: %w", err))
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (a *appSessionStoreAdapter) DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error) {
-	return a.ts.DeleteOwnerSession(ctx, req)
+	if a.db == nil || req == nil {
+		return a.ts.DeleteOwnerSession(ctx, req)
+	}
+	consStore, err := memoryconsolidation.NewSQLiteStore(a.db)
+	if err != nil {
+		return turnstore.DeleteSessionResult{}, err
+	}
+	var out turnstore.DeleteSessionResult
+	err = sqlite.RunInTx(ctx, a.db, func(txCtx context.Context) error {
+		docIDs, derr := listSessionMemoryDocIDs(txCtx, sqlite.Conn(txCtx, a.db), req.OwnerID, req.SessionID)
+		if derr != nil {
+			return derr
+		}
+		var delErr error
+		out, delErr = a.ts.DeleteOwnerSession(txCtx, req)
+		if delErr != nil {
+			return delErr
+		}
+		now := time.Now().UTC()
+		if _, cerr := consStore.CascadeForgetDocuments(txCtx, req.OwnerID, docIDs, now); cerr != nil {
+			return cerr
+		}
+		if _, cerr := consStore.CascadeForgetSessions(txCtx, req.OwnerID, []string{req.SessionID}, now); cerr != nil {
+			return cerr
+		}
+		return nil
+	})
+	if err != nil {
+		return turnstore.DeleteSessionResult{}, err
+	}
+	return out, nil
 }
 
 func buildSessionTitler(

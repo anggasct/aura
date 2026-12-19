@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -111,6 +112,30 @@ func (s *Service) Config() Config {
 	return s.cfg
 }
 
+func (s *Service) Now() time.Time {
+	if s == nil || s.now == nil {
+		return time.Now().UTC()
+	}
+	return s.now().UTC()
+}
+
+func (s *Service) VerifyPlaybookBenchmark(ctx context.Context, pb *Playbook) (string, error) {
+	if s == nil || pb == nil {
+		return "", fault.New(ErrorCodeInvalidArgument, "playbook must not be nil")
+	}
+	if s.benchmark == nil {
+		return pb.BenchmarkRunID, nil
+	}
+	runID, passed, berr := s.benchmark.VerifyPlaybook(ctx, pb)
+	if berr != nil {
+		return "", fault.Wrap(ErrorCodeBenchmarkFailed, "playbook benchmark verification failed", berr)
+	}
+	if !passed {
+		return "", fault.New(ErrorCodeBenchmarkFailed, "playbook did not pass replay trajectory benchmark gate")
+	}
+	return runID, nil
+}
+
 type RunRequest struct {
 	OwnerID     string
 	Agents      []string
@@ -175,7 +200,7 @@ func (s *Service) RunOnce(ctx context.Context, req *RunRequest) (RunSummary, err
 	}
 	now := s.now().UTC()
 	if trigger == TriggerIdle && !req.IgnoreIdle && s.idle != nil {
-		if lastTurn, ok := s.idle.LastInteractiveTurn(ownerID); ok {
+		if lastTurn, ok := s.idle.LastInteractiveTurn(ctx, ownerID); ok {
 			if now.Sub(lastTurn.UTC()) < time.Duration(s.cfg.IdleWindow) {
 				return RunSummary{SkippedIdle: true}, nil
 			}
@@ -480,39 +505,42 @@ func (s *Service) runScopeBatch(ctx context.Context, ownerID, agentID, trigger s
 		}
 	}
 
-	var extracted ExtractionResult
-	if s.caller != nil {
-		extractCtx := platformusage.WithAttribution(runCtx, &platformusage.Attribution{
-			AgentID:        agentID,
-			PrincipalID:    ownerID,
-			PrincipalClass: string(principal.ClassOwner),
-			BudgetPool:     platformusage.PoolConsolidation,
-		})
-		extracted, err = s.caller.Extract(extractCtx, &ExtractionInput{
-			OwnerID:          ownerID,
-			AgentID:          agentID,
-			Episodes:         episodes,
-			ExistingEntities: existingEntities,
-			ExtractPlaybooks: s.cfg.ExtractPlaybooks && trigger != TriggerRebuild,
-		})
-		if err != nil {
-			if fault.HasCode(err, platformusage.ErrorCodePoolBudgetExceeded) || fault.HasCode(err, platformusage.ErrorCodeBudgetExceeded) {
-				rec.Status = RunStatusBudgetPaused
-				rec.ErrorCode = string(ErrorCodeBudgetPaused)
-				_ = s.store.FinishRun(context.WithoutCancel(ctx), &rec)
-				return rec, true, nil
-			}
-			if errors.Is(err, context.Canceled) && ctx.Err() == nil {
-				rec.Status = RunStatusSuperseded
-				rec.ErrorCode = string(ErrorCodeSuperseded)
-				_ = s.store.FinishRun(context.WithoutCancel(ctx), &rec)
-				return rec, false, nil
-			}
-			rec.Status = RunStatusFailed
-			rec.ErrorCode = "extraction_failed"
+	if s.caller == nil {
+		rec.Status = RunStatusFailed
+		rec.ErrorCode = string(ErrorCodeUnavailable)
+		_ = s.store.FinishRun(context.WithoutCancel(ctx), &rec)
+		return rec, false, fault.New(ErrorCodeUnavailable, "consolidation model caller is not configured")
+	}
+	extractCtx := platformusage.WithAttribution(runCtx, &platformusage.Attribution{
+		AgentID:        agentID,
+		PrincipalID:    ownerID,
+		PrincipalClass: string(principal.ClassOwner),
+		BudgetPool:     platformusage.PoolConsolidation,
+	})
+	extracted, err := s.caller.Extract(extractCtx, &ExtractionInput{
+		OwnerID:          ownerID,
+		AgentID:          agentID,
+		Episodes:         episodes,
+		ExistingEntities: existingEntities,
+		ExtractPlaybooks: s.cfg.ExtractPlaybooks && trigger != TriggerRebuild,
+	})
+	if err != nil {
+		if fault.HasCode(err, platformusage.ErrorCodePoolBudgetExceeded) || fault.HasCode(err, platformusage.ErrorCodeBudgetExceeded) {
+			rec.Status = RunStatusBudgetPaused
+			rec.ErrorCode = string(ErrorCodeBudgetPaused)
 			_ = s.store.FinishRun(context.WithoutCancel(ctx), &rec)
-			return rec, false, err
+			return rec, true, nil
 		}
+		if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			rec.Status = RunStatusSuperseded
+			rec.ErrorCode = string(ErrorCodeSuperseded)
+			_ = s.store.FinishRun(context.WithoutCancel(ctx), &rec)
+			return rec, false, nil
+		}
+		rec.Status = RunStatusFailed
+		rec.ErrorCode = "extraction_failed"
+		_ = s.store.FinishRun(context.WithoutCancel(ctx), &rec)
+		return rec, false, err
 	}
 
 	rec.TokensUsed = extracted.TokensUsed
@@ -522,12 +550,14 @@ func (s *Service) runScopeBatch(ctx context.Context, ownerID, agentID, trigger s
 	rec.WatermarkDocID = lastEp.ID
 
 	epByID := make(map[string]Episode, len(episodes))
+	batchHasTainted := false
 	taintedSessions := make(map[string]bool)
 	sessionSpans := make(map[string][2]int64)
 	for i := range episodes {
 		ep := episodes[i]
 		epByID[ep.ID] = ep
 		if ep.Tainted {
+			batchHasTainted = true
 			taintedSessions[ep.SessionID] = true
 		}
 		if ep.SessionID != "" {
@@ -564,9 +594,13 @@ func (s *Service) runScopeBatch(ctx context.Context, ownerID, agentID, trigger s
 				sourceIDs := dedupeStrings(er.SourceDocIDs)
 				if len(sourceIDs) == 0 {
 					sourceIDs = []string{lastEp.ID}
+					if batchHasTainted {
+						relTainted = true
+					}
 				}
 				for _, docID := range sourceIDs {
-					if ep, ok := epByID[docID]; ok && ep.Tainted {
+					ep, ok := epByID[docID]
+					if !ok || ep.Tainted {
 						relTainted = true
 					}
 				}
@@ -637,10 +671,13 @@ func (s *Service) runScopeBatch(ctx context.Context, ownerID, agentID, trigger s
 			for i := range extracted.Playbooks {
 				epb := extracted.Playbooks[i]
 				sessions := dedupeStrings(epb.SourceSessionIDs)
-				if len(sessions) < 2 || len(epb.Steps) == 0 {
+				if len(sessions) < 2 || len(epb.Steps) == 0 ||
+					strings.TrimSpace(epb.Slug) == "" ||
+					strings.TrimSpace(epb.Title) == "" ||
+					strings.TrimSpace(epb.TriggerPattern) == "" {
 					continue
 				}
-				pbTainted, terr := s.isTrajectoryTainted(txCtx, sessions, taintedSessions, sessionSpans, epb.FromSequence, epb.ToSequence)
+				pbTainted, terr := s.isTrajectoryTainted(txCtx, ownerID, sessions, taintedSessions, sessionSpans, epb.FromSequence, epb.ToSequence)
 				if terr != nil {
 					return terr
 				}
@@ -656,6 +693,9 @@ func (s *Service) runScopeBatch(ctx context.Context, ownerID, agentID, trigger s
 					SourceSessionIDs: sessions,
 				}, now)
 				if perr != nil {
+					if fault.HasCode(perr, ErrorCodeInvalidArgument) {
+						continue
+					}
 					return perr
 				}
 				if created {
@@ -695,6 +735,7 @@ func (s *Service) runScopeBatch(ctx context.Context, ownerID, agentID, trigger s
 
 func (s *Service) isTrajectoryTainted(
 	ctx context.Context,
+	ownerID string,
 	sessions []string,
 	taintedSessions map[string]bool,
 	sessionSpans map[string][2]int64,
@@ -717,10 +758,12 @@ func (s *Service) isTrajectoryTainted(
 			if fromSeq <= 0 {
 				fromSeq = 1
 			}
-			if toSeq < fromSeq {
+			if toSeq <= 0 {
+				toSeq = math.MaxInt64
+			} else if toSeq < fromSeq {
 				toSeq = fromSeq
 			}
-			tainted, err := s.taintSpan.HasTaintInSpan(ctx, sid, fromSeq, toSeq)
+			tainted, err := s.taintSpan.HasTaintInSpan(ctx, ownerID, sid, fromSeq, toSeq)
 			if err != nil {
 				return true, err
 			}

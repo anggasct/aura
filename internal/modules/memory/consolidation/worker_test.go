@@ -20,7 +20,7 @@ type stubIdleTracker struct {
 	last map[string]time.Time
 }
 
-func (s *stubIdleTracker) LastInteractiveTurn(ownerID string) (time.Time, bool) {
+func (s *stubIdleTracker) LastInteractiveTurn(_ context.Context, ownerID string) (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.last[ownerID]
@@ -375,5 +375,100 @@ func TestConsolidationBudgetPoolIsolation(t *testing.T) {
 	})
 	if !fault.HasCode(err, usage.ErrorCodePoolBudgetExceeded) {
 		t.Fatalf("expected consolidation pool exhaustion error, got %v", err)
+	}
+}
+
+func TestConsolidationFailClosedAndBatchResilience(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openConsolidationTestDB(t)
+	store, err := consolidation.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	now := time.Date(2026, 6, 15, 14, 0, 0, 0, time.UTC)
+	epReader := &stubEpisodeReader{
+		episodes: map[string][]consolidation.Episode{
+			"main": {
+				{ID: "doc-clean", OwnerID: principal.OwnerID, AgentID: "main", SessionID: "s1", Content: "Alice builds Aura", Tainted: false, CreatedAt: now.Add(-time.Hour)},
+			},
+		},
+	}
+
+	nilCallerSvc, err := consolidation.NewService(&consolidation.ServiceDeps{
+		Config:   consolidation.Default(),
+		Store:    store,
+		Episodes: epReader,
+		Entities: &testEntityStore{db: db},
+		Caller:   nil,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService(nil caller): %v", err)
+	}
+	if _, err := nilCallerSvc.RunOnce(ctx, &consolidation.RunRequest{
+		OwnerID:     principal.OwnerID,
+		TriggerKind: consolidation.TriggerManual,
+		IgnoreIdle:  true,
+	}); !fault.HasCode(err, consolidation.ErrorCodeUnavailable) {
+		t.Fatalf("RunOnce(nil caller) err = %v, want %s", err, consolidation.ErrorCodeUnavailable)
+	}
+	cur, found, err := store.GetCursor(ctx, principal.OwnerID, "main")
+	if err != nil || !found || cur.LastDocID != "" {
+		t.Fatalf("cursor must not advance when caller is nil: cur=%+v found=%v err=%v", cur, found, err)
+	}
+
+	cfg := consolidation.Default()
+	cfg.Enabled = true
+	cfg.ExtractPlaybooks = true
+	resilientSvc, err := consolidation.NewService(&consolidation.ServiceDeps{
+		Config:   cfg,
+		Store:    store,
+		Episodes: epReader,
+		Entities: &testEntityStore{db: db},
+		Caller: &stubCaller{
+			fn: func(_ context.Context, _ *consolidation.ExtractionInput) (consolidation.ExtractionResult, error) {
+				return consolidation.ExtractionResult{
+					Relations: []consolidation.ExtractedRelation{
+						{
+							SubjectKind:   "person",
+							SubjectName:   "Alice",
+							Predicate:     "builds",
+							ObjectLiteral: "Aura",
+							Confidence:    0.9,
+							SourceDocIDs:  []string{"unknown-doc-id"},
+						},
+					},
+					Playbooks: []consolidation.ExtractedPlaybook{
+						{
+							Slug:             "",
+							Title:            "Malformed",
+							TriggerPattern:   "bad",
+							Steps:            []consolidation.PlaybookStep{{Tool: "shell", Summary: "x"}},
+							SourceSessionIDs: []string{"s1", "s2"},
+						},
+					},
+				}, nil
+			},
+		},
+		Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService(resilient): %v", err)
+	}
+	sum, err := resilientSvc.RunOnce(ctx, &consolidation.RunRequest{
+		OwnerID:     principal.OwnerID,
+		TriggerKind: consolidation.TriggerManual,
+		IgnoreIdle:  true,
+	})
+	if err != nil {
+		t.Fatalf("RunOnce(resilient): %v", err)
+	}
+	if sum.RelationsUpserted != 1 {
+		t.Fatalf("expected valid relation committed despite malformed playbook, got %+v", sum)
+	}
+	rels, err := store.ListRelations(ctx, &consolidation.RelationFilter{OwnerID: principal.OwnerID})
+	if err != nil || len(rels) != 1 || !rels[0].Tainted {
+		t.Fatalf("unknown source_doc_id must fail closed with tainted=true, got %+v (err=%v)", rels, err)
 	}
 }

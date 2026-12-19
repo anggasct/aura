@@ -2,7 +2,10 @@ package consolidation
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -47,6 +50,43 @@ func (o *Operations) Bindings() []operation.Binding {
 
 func moduleFailure(err error) error {
 	return operation.ModuleFailure[ErrorCode](err)
+}
+
+func stalePreview(detail string) error {
+	return operation.NotPerformed(operation.ErrorCodePreviewStale, operation.NewError(operation.ErrorCodePreviewStale, detail))
+}
+
+func requirePreview(call *operation.Call) error {
+	if call == nil || strings.TrimSpace(call.PreviewDigest) == "" {
+		return stalePreview("no preview binds this call")
+	}
+	return nil
+}
+
+func digestStrings(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		_, _ = h.Write([]byte(p))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func rebuildDigest(scopeLabel string, count int) string {
+	return digestStrings("rebuild", scopeLabel, strconv.Itoa(count))
+}
+
+func approveDigest(pb *Playbook) string {
+	if pb == nil {
+		return ""
+	}
+	return digestStrings(
+		"approve",
+		pb.ID,
+		pb.Status,
+		strconv.FormatBool(pb.Tainted),
+		pb.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z"),
+	)
 }
 
 func (o *Operations) ready(call *operation.Call, into any) error {
@@ -198,17 +238,12 @@ func (o *Operations) graphSearch(ctx context.Context, call *operation.Call) (ope
 	})
 }
 
-func (o *Operations) previewGraphRebuild(ctx context.Context, call *operation.Call) (operation.Preview, error) {
-	var in struct {
-		Agent string `json:"agent"`
-	}
-	if err := o.ready(call, &in); err != nil {
-		return operation.Preview{}, moduleFailure(err)
-	}
-	ownerID := callerOwnerID(call)
+func (o *Operations) rebuildPreviewState(ctx context.Context, ownerID, agent string) (scopeLabel string, count int, digest string, err error) {
 	var agents []string
-	if trimmed := strings.TrimSpace(in.Agent); trimmed != "" {
+	scopeLabel = "all personas"
+	if trimmed := strings.TrimSpace(agent); trimmed != "" {
 		agents = []string{trimmed}
+		scopeLabel = "persona " + trimmed
 	}
 	rels, err := o.service.Store().ListRelations(ctx, &RelationFilter{
 		OwnerID:           ownerID,
@@ -217,15 +252,25 @@ func (o *Operations) previewGraphRebuild(ctx context.Context, call *operation.Ca
 		Limit:             maxQueryLimit,
 	})
 	if err != nil {
+		return "", 0, "", err
+	}
+	return scopeLabel, len(rels), rebuildDigest(scopeLabel, len(rels)), nil
+}
+
+func (o *Operations) previewGraphRebuild(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	var in struct {
+		Agent string `json:"agent"`
+	}
+	if err := o.ready(call, &in); err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
-	scopeLabel := "all personas"
-	if len(agents) == 1 {
-		scopeLabel = "persona " + agents[0]
+	scopeLabel, count, digest, err := o.rebuildPreviewState(ctx, callerOwnerID(call), in.Agent)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
 	}
 	return operation.Preview{
-		Lines:  []string{fmt.Sprintf("Rebuild derived memory relation graph for %s (%d existing relation(s) will be truncated and replayed; playbooks preserved)", scopeLabel, len(rels))},
-		Digest: fmt.Sprintf("rebuild:%s:%d", scopeLabel, len(rels)),
+		Lines:  []string{fmt.Sprintf("Rebuild derived memory relation graph for %s (%d existing relation(s) will be truncated and replayed; playbooks preserved)", scopeLabel, count)},
+		Digest: digest,
 	}, nil
 }
 
@@ -236,11 +281,22 @@ func (o *Operations) graphRebuild(ctx context.Context, call *operation.Call) (op
 	if err := o.ready(call, &in); err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
+	if err := requirePreview(call); err != nil {
+		return operation.Result{}, err
+	}
+	ownerID := callerOwnerID(call)
+	_, _, currentDigest, err := o.rebuildPreviewState(ctx, ownerID, in.Agent)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	if call.PreviewDigest != currentDigest {
+		return operation.Result{}, stalePreview("graph state changed since preview; rerun preview before rebuilding")
+	}
 	var agents []string
 	if trimmed := strings.TrimSpace(in.Agent); trimmed != "" {
 		agents = []string{trimmed}
 	}
-	summary, err := o.service.RebuildGraph(ctx, callerOwnerID(call), agents)
+	summary, err := o.service.RebuildGraph(ctx, ownerID, agents)
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
@@ -303,6 +359,9 @@ func (o *Operations) previewPlaybooksApprove(ctx context.Context, call *operatio
 	if !found {
 		return operation.Preview{}, moduleFailure(fault.New(ErrorCodeNotFound, "playbook not found"))
 	}
+	if pb.Status != PlaybookStatusQuarantined && pb.Status != PlaybookStatusVerified {
+		return operation.Preview{}, moduleFailure(fault.New(ErrorCodeConflict, "playbook must be quarantined or verified to approve"))
+	}
 	if pb.Tainted {
 		return operation.Preview{}, moduleFailure(fault.New(ErrorCodePlaybookTainted, "cannot approve a tainted playbook"))
 	}
@@ -311,7 +370,7 @@ func (o *Operations) previewPlaybooksApprove(ctx context.Context, call *operatio
 	}
 	return operation.Preview{
 		Lines:  []string{fmt.Sprintf("Approve procedural playbook %q (%s, %d step(s), status=%s -> active)", pb.Title, pb.Slug, len(pb.Steps), pb.Status)},
-		Digest: fmt.Sprintf("approve:%s:%s", pb.ID, pb.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z")),
+		Digest: approveDigest(&pb),
 	}, nil
 }
 
@@ -322,12 +381,57 @@ func (o *Operations) playbooksApprove(ctx context.Context, call *operation.Call)
 	if err := o.ready(call, &in); err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
+	if err := requirePreview(call); err != nil {
+		return operation.Result{}, err
+	}
 	ownerID := callerOwnerID(call)
-	pb, err := o.service.ApprovePlaybook(ctx, ownerID, in.ID, ownerID)
+	pb, found, err := o.service.Store().GetPlaybook(ctx, ownerID, in.ID)
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	return operation.JSONResult(map[string]any{"text": fmt.Sprintf("approved playbook %q (%s)", pb.Title, pb.Slug)})
+	if !found {
+		return operation.Result{}, moduleFailure(fault.New(ErrorCodeNotFound, "playbook not found"))
+	}
+	if pb.Status != PlaybookStatusQuarantined && pb.Status != PlaybookStatusVerified {
+		return operation.Result{}, moduleFailure(fault.New(ErrorCodeConflict, "playbook must be quarantined or verified to approve"))
+	}
+	if pb.Tainted {
+		return operation.Result{}, moduleFailure(fault.New(ErrorCodePlaybookTainted, "cannot approve a tainted playbook"))
+	}
+	if PlaybookContainsSecret(&pb, o.service.secrets) {
+		return operation.Result{}, moduleFailure(fault.New(ErrorCodePlaybookSecretDetected, "cannot approve a playbook containing secret or credential material"))
+	}
+	benchmarkRunID, err := o.service.VerifyPlaybookBenchmark(ctx, &pb)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+
+	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		current, exists, gerr := o.service.Store().GetPlaybook(txCtx, ownerID, in.ID)
+		if gerr != nil {
+			return operation.Result{}, moduleFailure(gerr)
+		}
+		if !exists {
+			return operation.Result{}, moduleFailure(fault.New(ErrorCodeNotFound, "playbook not found"))
+		}
+		if call.PreviewDigest != approveDigest(&current) {
+			return operation.Result{}, stalePreview("playbook changed since preview; rerun preview before approving")
+		}
+		if current.Status != PlaybookStatusQuarantined && current.Status != PlaybookStatusVerified {
+			return operation.Result{}, moduleFailure(fault.New(ErrorCodeConflict, "playbook must be quarantined or verified to approve"))
+		}
+		if current.Tainted {
+			return operation.Result{}, moduleFailure(fault.New(ErrorCodePlaybookTainted, "cannot approve a tainted playbook"))
+		}
+		if PlaybookContainsSecret(&current, o.service.secrets) {
+			return operation.Result{}, moduleFailure(fault.New(ErrorCodePlaybookSecretDetected, "cannot approve a playbook containing secret or credential material"))
+		}
+		approved, serr := o.service.Store().SetPlaybookActive(txCtx, ownerID, current.ID, benchmarkRunID, ownerID, o.service.Now())
+		if serr != nil {
+			return operation.Result{}, moduleFailure(serr)
+		}
+		return operation.JSONResult(map[string]any{"text": fmt.Sprintf("approved playbook %q (%s)", approved.Title, approved.Slug)})
+	})
 }
 
 func (o *Operations) playbooksRetire(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -337,9 +441,12 @@ func (o *Operations) playbooksRetire(ctx context.Context, call *operation.Call) 
 	if err := o.ready(call, &in); err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	pb, err := o.service.RetirePlaybook(ctx, callerOwnerID(call), in.ID)
-	if err != nil {
-		return operation.Result{}, moduleFailure(err)
-	}
-	return operation.JSONResult(map[string]any{"text": fmt.Sprintf("retired playbook %q (%s)", pb.Title, pb.Slug)})
+	ownerID := callerOwnerID(call)
+	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		retired, rerr := o.service.RetirePlaybook(txCtx, ownerID, in.ID)
+		if rerr != nil {
+			return operation.Result{}, moduleFailure(rerr)
+		}
+		return operation.JSONResult(map[string]any{"text": fmt.Sprintf("retired playbook %q (%s)", retired.Title, retired.Slug)})
+	})
 }

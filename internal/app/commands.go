@@ -650,9 +650,13 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	memoryOperations := memory.UnavailableOperations()
 	if a.memory != nil {
-		var consOps *memoryconsolidation.Operations
-		if consSvc, cerr := buildMemoryConsolidation(ctx, cfg, a.db, a.models, usageLedger, a.logger); cerr == nil && consSvc != nil {
-			consOps, _ = memoryconsolidation.NewOperations(&memoryconsolidation.OperationDeps{Service: consSvc})
+		consSvc, cerr := buildMemoryConsolidation(ctx, cfg, a.db, a.models, usageLedger, nil, a.logger)
+		if cerr != nil {
+			return nil, cerr
+		}
+		consOps, oerr := memoryconsolidation.NewOperations(&memoryconsolidation.OperationDeps{Service: consSvc})
+		if oerr != nil {
+			return nil, oerr
 		}
 		memoryOperations, err = memory.NewOperations(&memory.OperationDeps{
 			Service:       a.memory,
