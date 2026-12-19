@@ -42,6 +42,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/constitution"
+	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/devices"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/federation"
@@ -954,6 +955,7 @@ type serverBuild struct {
 	unclaimedSetupMode       bool
 	devicesMod               *devices.Module
 	nodesMod                 *nodes.Module
+	desktopMod               *desktop.Module
 	nodeTransport            *deferredAppNodeTransport
 	canvasMod                *canvas.Module
 	imageGenMod              *imagegenmod.Module
@@ -2563,6 +2565,41 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if err := b.group.Add(server.Background("nodes_retention", s.nodesMod.Service().RunRetentionLoop)); err != nil {
 		return err
 	}
+	var desktopMeter metric.Meter
+	if mp := b.meters(); mp != nil {
+		desktopMeter = mp.Meter("aura.desktop")
+	}
+	desktopMod, err := desktop.New(&desktop.Deps{
+		Config:        cfg.Desktop,
+		DB:            db,
+		NodeBackend:   &appDesktopNodeBackend{},
+		NodeInspector: &appDesktopNodeInspector{devices: s.appStore},
+		Artifacts:     b.artifacts,
+		ApprovalCards: nodeApprovalCards,
+		SecretSource:  &strictSecretSource{cfg: cfg},
+		VaultResolver: desktopVaultResolver{},
+		Hub:           s.appHub,
+		Meter:         desktopMeter,
+		Logger:        logger,
+		Now:           b.clock.Now,
+	})
+	if err != nil {
+		return err
+	}
+	s.desktopMod = desktopMod
+	if s.approvalSettlement != nil {
+		s.approvalSettlement.BindDesktop(s.desktopMod.Service())
+	}
+	if err := b.registerModule("desktop", s.desktopMod); err != nil {
+		return err
+	}
+	if cfg.Desktop.Enabled {
+		if err := b.group.Defer("desktop", func(ctx context.Context) error {
+			return s.desktopMod.Close(ctx)
+		}); err != nil {
+			return err
+		}
+	}
 	s.proactiveMod, err = buildProactiveModule(&proactiveModuleWiring{
 		cfg:           cfg,
 		db:            db,
@@ -3625,6 +3662,10 @@ func (b *build) buildProbe() error {
 		if s.nodesMod != nil && cfg.Nodes.EffectiveEnabled(cfg.Channels.App.Enabled) {
 			nodesSvc = s.nodesMod.Service()
 		}
+		var desktopSvc *desktop.Service
+		if s.desktopMod != nil && cfg.Desktop.Enabled {
+			desktopSvc = s.desktopMod.Service()
+		}
 		appEffects, effErr := newChannelEffects(b.db, b.logger)
 		if effErr != nil {
 			return effErr
@@ -3685,7 +3726,7 @@ func (b *build) buildProbe() error {
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			s.canvasMod.Service(), imagesSvc, s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), meetingsSvc, s.reviewerMod, nodesSvc, purchasesSvc,
+			s.canvasMod.Service(), imagesSvc, s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), meetingsSvc, s.reviewerMod, nodesSvc, purchasesSvc, desktopSvc,
 			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			b.logger,

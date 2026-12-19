@@ -117,6 +117,7 @@ internal/modules/
   internal/modules/commandcenter
   internal/modules/compaction
   internal/modules/constitution
+  internal/modules/desktop
   internal/modules/devices
   internal/modules/eval
   internal/modules/eval/benchmark
@@ -167,6 +168,7 @@ internal/modules/
 
 internal/nodeclient/
   internal/nodeclient
+  internal/nodeclient/desktop
 
 internal/channels/
   internal/channels/app (package appchannel)

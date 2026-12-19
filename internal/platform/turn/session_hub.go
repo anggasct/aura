@@ -14,6 +14,7 @@ const (
 	HubStreamApproval = "approval"
 	HubStreamCanvas   = "canvas"
 	HubStreamNode     = "node"
+	HubStreamDesktop  = "desktop"
 	HubStreamAudio    = "audio"
 	HubStreamMeeting  = "meeting"
 	HubStreamActivity = "activity"

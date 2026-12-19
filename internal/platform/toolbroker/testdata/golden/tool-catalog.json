@@ -2927,6 +2927,462 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_desktop_commit@v1",
+      "name": "aura_desktop_commit",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Execute consequential desktop commit action\n\nExecutes a commit-tier desktop click, shortcut, or form submission after fresh owner approval with screenshot crosshair.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/desktop.commit/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "desktop session id"
+          },
+          "action_kind": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "commit action kind (click, double_click, key, submit)"
+          },
+          "node_ref_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "target accessibility node ref id"
+          },
+          "x": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8192,
+            "description": "x coordinate"
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8192,
+            "description": "y coordinate"
+          },
+          "key_combo": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "key combination"
+          }
+        },
+        "required": [
+          "session_id",
+          "action_kind"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "session_id",
+        "action_kind",
+        "node_ref_id",
+        "x",
+        "y",
+        "key_combo"
+      ],
+      "has_validator": false,
+      "risk": "destructive",
+      "operation": "desktop.commit",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_desktop_inspect@v1",
+      "name": "aura_desktop_inspect",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Inspect desktop accessibility tree\n\nReturns a bounded accessibility snapshot with password values redacted.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/desktop.inspect/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "desktop session id"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "session_id"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "desktop.inspect",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_desktop_navigate@v1",
+      "name": "aura_desktop_navigate",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Perform non-commit desktop navigation\n\nPerforms non-commit focus, scroll, hover, or navigation clicks verified against the accessibility tree.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/desktop.navigate/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "desktop session id"
+          },
+          "action_kind": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "navigation action kind (click, focus, hover, scroll, key)"
+          },
+          "node_ref_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "accessibility node ref id"
+          },
+          "x": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8192,
+            "description": "x coordinate"
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8192,
+            "description": "y coordinate"
+          },
+          "key_combo": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "non-commit key combination"
+          },
+          "scroll_delta_x": {
+            "type": "integer",
+            "minimum": -2000,
+            "maximum": 2000,
+            "description": "horizontal scroll delta"
+          },
+          "scroll_delta_y": {
+            "type": "integer",
+            "minimum": -2000,
+            "maximum": 2000,
+            "description": "vertical scroll delta"
+          }
+        },
+        "required": [
+          "session_id",
+          "action_kind"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "session_id",
+        "action_kind",
+        "node_ref_id",
+        "x",
+        "y",
+        "key_combo",
+        "scroll_delta_x",
+        "scroll_delta_y"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "desktop.navigate",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_desktop_screenshot@v1",
+      "name": "aura_desktop_screenshot",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Capture password-masked desktop screenshot\n\nCaptures a password-masked PNG screenshot into ArtifactStore.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/desktop.screenshot/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "desktop session id"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "session_id"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "desktop.screenshot",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_desktop_session_start@v1",
+      "name": "aura_desktop_session_start",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Start an isolated virtual or opt-in live desktop session\n\nStarts an isolated Linux virtual desktop by default, or requests a freshly approved opt-in live DeviceNode lease.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/desktop.session.start/v1",
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "enum": [
+              "virtual",
+              "node"
+            ],
+            "description": "desktop target (virtual or node)"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "paired desktop device id when target is node"
+          },
+          "resolution": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "virtual display resolution WxH"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "target",
+        "device_id",
+        "resolution"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "desktop.session.start",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_desktop_session_stop@v1",
+      "name": "aura_desktop_session_stop",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Stop an active desktop session\n\nTears down the virtual desktop cgroup or releases the live node lease.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/desktop.session.stop/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "desktop session id"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "session_id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "desktop.session.stop",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_desktop_type@v1",
+      "name": "aura_desktop_type",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Type non-secret text into desktop field\n\nTypes screened non-secret text into a verified non-password accessibility element.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/desktop.type/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "desktop session id"
+          },
+          "node_ref_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "target accessibility node ref id"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "non-secret text to type"
+          }
+        },
+        "required": [
+          "session_id",
+          "node_ref_id",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "session_id",
+        "node_ref_id",
+        "text"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "desktop.type",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_desktop_type_secret@v1",
+      "name": "aura_desktop_type_secret",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Inject vault secret into password field\n\nResolves a vault:// reference on the host and injects it into a verified password field after fresh owner approval.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/desktop.type-secret/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "desktop session id"
+          },
+          "node_ref_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "target password field node ref id"
+          },
+          "secret_ref": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "vault:// secret reference"
+          }
+        },
+        "required": [
+          "session_id",
+          "node_ref_id",
+          "secret_ref"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "session_id",
+        "node_ref_id",
+        "secret_ref"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "desktop.type-secret",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "aura_effects_list@v1",
       "name": "aura_effects_list",
       "version": "v1",
@@ -15724,6 +16180,134 @@
       "tool_name": "aura_cron_runs",
       "tool_version": "v1",
       "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_desktop_commit",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_desktop_inspect",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_desktop_navigate",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_desktop_screenshot",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_desktop_session_start",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_desktop_session_stop",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_desktop_type",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_desktop_type_secret",
+      "tool_version": "v1",
+      "requires_approval": true,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",

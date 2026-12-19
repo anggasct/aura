@@ -1,0 +1,236 @@
+package desktop
+
+import (
+	"context"
+	"image"
+	"time"
+)
+
+type TargetKind string
+
+const (
+	TargetVirtual TargetKind = "virtual"
+	TargetNode    TargetKind = "node"
+)
+
+type SessionState string
+
+const (
+	StateStarting               SessionState = "starting"
+	StateActive                 SessionState = "active"
+	StatePausedOwner            SessionState = "paused_owner"
+	StatePausedDoomLoop         SessionState = "paused_doom_loop"
+	StatePausedUnexpectedDialog SessionState = "paused_unexpected_dialog"
+	StateAbortedPanic           SessionState = "aborted_panic"
+	StateCompleted              SessionState = "completed"
+	StateFailed                 SessionState = "failed"
+)
+
+type CommitClass string
+
+const (
+	CommitClassRead         CommitClass = "read"
+	CommitClassNavigate     CommitClass = "navigate"
+	CommitClassType         CommitClass = "type"
+	CommitClassSecretInject CommitClass = "secret_inject"
+	CommitClassCommit       CommitClass = "commit"
+)
+
+type ActionOutcome string
+
+const (
+	OutcomeSucceeded ActionOutcome = "succeeded"
+	OutcomeDenied    ActionOutcome = "denied"
+	OutcomePaused    ActionOutcome = "paused"
+	OutcomeAborted   ActionOutcome = "aborted"
+	OutcomeFailed    ActionOutcome = "failed"
+	OutcomeUnknown   ActionOutcome = "unknown"
+)
+
+type A11yNode struct {
+	RefID         string          `json:"ref_id"`
+	Role          string          `json:"role"`
+	Name          string          `json:"name"`
+	AppID         string          `json:"app_id"`
+	WindowTitle   string          `json:"window_title"`
+	Bounds        image.Rectangle `json:"bounds"`
+	States        []string        `json:"states,omitempty"`
+	Editable      bool            `json:"editable"`
+	PasswordField bool            `json:"password_field"`
+	Children      []A11yNode      `json:"children,omitempty"`
+}
+
+type AccessibilitySnapshot struct {
+	CapturedAt      time.Time         `json:"captured_at"`
+	DisplayWidth    int               `json:"display_width"`
+	DisplayHeight   int               `json:"display_height"`
+	FocusedAppID    string            `json:"focused_app_id"`
+	FocusedWindow   string            `json:"focused_window"`
+	FocusedRefID    string            `json:"focused_ref_id,omitempty"`
+	UnexpectedModal bool              `json:"unexpected_modal"`
+	MaskedRects     []image.Rectangle `json:"masked_rects,omitempty"`
+	Nodes           []A11yNode        `json:"nodes"`
+	Truncated       bool              `json:"truncated"`
+}
+
+type MaskedCapture struct {
+	PNGBytes    []byte
+	Width       int
+	Height      int
+	Perceptual  string
+	MaskedCount int
+	CapturedAt  time.Time
+}
+
+type StartBackendRequest struct {
+	SessionID   string
+	OwnerID     string
+	Target      TargetKind
+	DeviceID    string
+	AllowedApps []string
+	Resolution  string
+	PanicHotkey string
+}
+
+type BackendSession struct {
+	SessionID     string
+	Target        TargetKind
+	DeviceID      string
+	DisplayWidth  int
+	DisplayHeight int
+	StartedAt     time.Time
+}
+
+type ActionRequest struct {
+	SessionID      string
+	EffectIntentID string
+	ActionKind     string
+	NodeRefID      string
+	X              int
+	Y              int
+	Text           string
+	KeyCombo       string
+	ScrollDeltaX   int
+	ScrollDeltaY   int
+	TargetAppID    string
+}
+
+type SecretInjectRequest struct {
+	SessionID      string
+	EffectIntentID string
+	NodeRefID      string
+	TargetAppID    string
+	VaultKeyName   string
+	SealedPayload  []byte
+	PlaintextBytes []byte
+}
+
+type PreviewFrame struct {
+	SessionID  string
+	Seq        uint64
+	MediaType  string
+	Bytes      []byte
+	Width      int
+	Height     int
+	Crosshair  *image.Point
+	StepLabel  string
+	CapturedAt time.Time
+}
+
+type DesktopBackend interface {
+	Start(ctx context.Context, req *StartBackendRequest) (BackendSession, error)
+	Inspect(ctx context.Context, sessionID string) (*AccessibilitySnapshot, error)
+	CaptureMasked(ctx context.Context, sessionID string) (*MaskedCapture, error)
+	PerformAction(ctx context.Context, req *ActionRequest) error
+	InjectSecret(ctx context.Context, req *SecretInjectRequest) error
+	SubscribePreview(ctx context.Context, sessionID string, fps int) (<-chan PreviewFrame, error)
+	Abort(ctx context.Context, sessionID, reason string) error
+	Close(ctx context.Context, sessionID string) error
+}
+
+type CommitClassification struct {
+	IsCommitStep bool
+	ReasonCode   string
+	Summary      string
+}
+
+type CommitClassifier interface {
+	Classify(req *ActionRequest, snap *AccessibilitySnapshot) CommitClassification
+}
+
+type DoomLoopDetector interface {
+	RecordAndCheck(sessionID, actionSig, preHash, postHash string) (tripped bool, reason string)
+	Reset(sessionID string)
+}
+
+type VaultSecretResolver interface {
+	LookupVaultSecret(ctx context.Context, vaultName string) ([]byte, error)
+}
+
+type NodeDeviceStatus struct {
+	DeviceID                 string
+	OwnerID                  string
+	Active                   bool
+	HasDesktopUseCapability  bool
+	ManifestSHA256           string
+	AccessibilityPermission  string
+	ScreenRecordingPerm      string
+	ScreenUnlocked           bool
+	InputMonitoringAvailable bool
+	EncryptionPublicKey      []byte
+}
+
+type NodeDeviceInspector interface {
+	InspectDesktopNode(ctx context.Context, deviceID string) (NodeDeviceStatus, error)
+}
+
+type NodePolicy struct {
+	DeviceID              string    `json:"device_id"`
+	OwnerID               string    `json:"owner_id"`
+	OwnerEnabled          bool      `json:"owner_enabled"`
+	AllowedApps           []string  `json:"allowed_apps"`
+	ManifestSHA256        string    `json:"manifest_sha256"`
+	RequireScreenUnlocked bool      `json:"require_screen_unlocked"`
+	PanicHotkey           string    `json:"panic_hotkey"`
+	ApprovedAt            time.Time `json:"approved_at,omitempty"`
+	ApprovedBy            string    `json:"approved_by,omitempty"`
+	ApprovalTokenID       string    `json:"approval_token_id,omitempty"`
+	RevokedAt             time.Time `json:"revoked_at,omitempty"`
+	UpdatedAt             time.Time `json:"updated_at"`
+}
+
+type SessionRecord struct {
+	ID                    string       `json:"id"`
+	OwnerID               string       `json:"owner_id"`
+	ConversationSessionID string       `json:"conversation_session_id"`
+	TargetKind            TargetKind   `json:"target_kind"`
+	DeviceID              string       `json:"device_id,omitempty"`
+	State                 SessionState `json:"state"`
+	StepCount             int          `json:"step_count"`
+	MaxSteps              int          `json:"max_steps"`
+	AbortReason           string       `json:"abort_reason,omitempty"`
+	StartedAt             time.Time    `json:"started_at"`
+	EndedAt               time.Time    `json:"ended_at,omitempty"`
+	UpdatedAt             time.Time    `json:"updated_at"`
+}
+
+type ActionAuditEntry struct {
+	ID                       string        `json:"id"`
+	SessionID                string        `json:"session_id"`
+	StepSeq                  int           `json:"step_seq"`
+	EffectIntentID           string        `json:"effect_intent_id,omitempty"`
+	OperationID              string        `json:"operation_id"`
+	ActionKind               string        `json:"action_kind"`
+	TargetAppID              string        `json:"target_app_id,omitempty"`
+	TargetSummaryRedacted    string        `json:"target_summary_redacted,omitempty"`
+	CommitClass              CommitClass   `json:"commit_class"`
+	ApprovalTokenID          string        `json:"approval_token_id,omitempty"`
+	PreScreenshotArtifactID  string        `json:"pre_screenshot_artifact_id,omitempty"`
+	PostScreenshotArtifactID string        `json:"post_screenshot_artifact_id,omitempty"`
+	PreScreenHash            string        `json:"pre_screen_hash,omitempty"`
+	PostScreenHash           string        `json:"post_screen_hash,omitempty"`
+	Outcome                  ActionOutcome `json:"outcome"`
+	ErrorCode                string        `json:"error_code,omitempty"`
+	DurationMs               int64         `json:"duration_ms"`
+	CreatedAt                time.Time     `json:"created_at"`
+}

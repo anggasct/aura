@@ -9,6 +9,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
+	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/devices"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
@@ -62,6 +63,7 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		commandcenter.Catalog(),
 		child.Catalog(),
 		delegation.Catalog(),
+		desktop.Catalog(),
 		devices.Catalog(),
 		effectops.Catalog(),
 		capabilityeval.Catalog(),

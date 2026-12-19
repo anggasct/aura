@@ -56,6 +56,7 @@ const (
 	TaintSourceCanvasInteraction  TaintSource = "canvas_interaction"
 	TaintSourceMCPApp             TaintSource = "mcp_app"
 	TaintSourceTelephonyCallee    TaintSource = "telephony_callee"
+	TaintSourceDesktop            TaintSource = "desktop"
 )
 
 const MaxTaintDetailBytes = 120
@@ -150,6 +151,11 @@ func (m TaintMark) label() string {
 		return "a sandboxed MCP app"
 	case TaintSourceTelephonyCallee:
 		return "a telephony callee"
+	case TaintSourceDesktop:
+		if m.Detail != "" {
+			return "desktop screen content from " + tools.EscapeDisplayText(m.Detail)
+		}
+		return "desktop screen or accessibility content"
 	default:
 		return "content from outside your control"
 	}
@@ -224,7 +230,8 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceAmbient,
 		TaintSourceCanvasInteraction,
 		TaintSourceMCPApp,
-		TaintSourceTelephonyCallee:
+		TaintSourceTelephonyCallee,
+		TaintSourceDesktop:
 		return true
 	default:
 		return false
@@ -255,7 +262,8 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceAmbient,
 		TaintSourceCanvasInteraction,
 		TaintSourceMCPApp,
-		TaintSourceTelephonyCallee:
+		TaintSourceTelephonyCallee,
+		TaintSourceDesktop:
 		return true
 	default:
 		return false

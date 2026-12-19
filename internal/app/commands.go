@@ -33,6 +33,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/constitution"
+	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/devices"
 	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -234,6 +235,7 @@ func operationCatalogs() []operation.Catalog {
 		constitution.Catalog(),
 		secretsCatalog(),
 		delegation.Catalog(),
+		desktop.Catalog(),
 		devices.Catalog(),
 		effectops.Catalog(),
 		capabilityeval.Catalog(),
@@ -861,6 +863,20 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		return nil, err
 	}
 	approvalSettlement.BindNodes(nodesMod.Service().Store())
+	desktopMod, err := desktop.New(&desktop.Deps{
+		Config:        cfg.Desktop,
+		DB:            a.db,
+		NodeBackend:   &appDesktopNodeBackend{},
+		NodeInspector: &appDesktopNodeInspector{devices: appStore},
+		ApprovalCards: approvalCardsStore,
+		SecretSource:  &strictSecretSource{cfg: cfg},
+		VaultResolver: desktopVaultResolver{},
+		Logger:        a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	approvalSettlement.BindDesktop(desktopMod.Service())
 	effectOperations, err := effectops.NewOperations(&effectops.OperationDeps{
 		Journal:     effects.Journal(),
 		Executor:    effects,
@@ -1615,6 +1631,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		privacyOperations.Bindings(),
 		nodeclient.Bindings(),
 		nodesMod.Bindings(),
+		desktopMod.Bindings(),
 		personaOperations.Bindings(),
 		planMod.Bindings(),
 		pluginOperations.Bindings(),

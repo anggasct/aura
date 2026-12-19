@@ -32,6 +32,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/constitution"
+	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/devices"
 	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -213,7 +214,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), constitution.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), meetings.Schema(), memory.Schema(), mesh.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), purchases.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), telephony.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), constitution.Schema(), desktop.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), meetings.Schema(), memory.Schema(), mesh.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), purchases.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), telephony.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -1369,6 +1370,48 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			}); err != nil {
 				t.Fatalf("seed attachment: %v", err)
 			}
+			desktopCfg := desktop.Default()
+			desktopCfg.Enabled = true
+			desktopMod, err := desktop.New(&desktop.Deps{
+				Config:         desktopCfg,
+				DB:             db,
+				VirtualBackend: &rulesDesktopBackend{},
+				VaultResolver:  rulesDesktopVault{},
+				Artifacts:      rulesArtifacts,
+				Now:            clock.Now,
+			})
+			if err != nil {
+				t.Fatalf("desktop.New: %v", err)
+			}
+			seededDesktop, err := desktopMod.Service().StartSession(t.Context(), &desktop.StartSessionInput{
+				OwnerID:               operationtest.OwnerID,
+				ConversationSessionID: operationtest.SessionID,
+				Target:                desktop.TargetVirtual,
+				Origin:                "direct",
+				IsOwnerPersona:        true,
+			})
+			if err != nil {
+				t.Fatalf("seed desktop session: %v", err)
+			}
+			desktopBindings := desktopMod.Bindings()
+			for i := range desktopBindings {
+				orig := desktopBindings[i].Handle
+				origPreview := desktopBindings[i].Preview
+				if orig != nil {
+					desktopBindings[i].Handle = func(ctx context.Context, call *operation.Call) (operation.Result, error) {
+						patched := *call
+						patched.Input = []byte(strings.ReplaceAll(string(call.Input), "dsess_rules_1", seededDesktop.ID))
+						return orig(ctx, &patched)
+					}
+				}
+				if origPreview != nil {
+					desktopBindings[i].Preview = func(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+						patched := *call
+						patched.Input = []byte(strings.ReplaceAll(string(call.Input), "dsess_rules_1", seededDesktop.ID))
+						return origPreview(ctx, &patched)
+					}
+				}
+			}
 			bindings := slices.Concat(
 				auraBindings(nil, nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
@@ -1389,6 +1432,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				devicesMod.Bindings(),
 				nodeclient.Bindings(),
 				nodesMod.Bindings(),
+				desktopBindings,
 				effectOperations.Bindings(),
 				capEvalOperations.Bindings(),
 				benchmarkOperations.Bindings(),
@@ -1696,6 +1740,14 @@ var registrySampleInput = map[string]string{
 	"aura_broadcast_status":              `{}`,
 	"aura_browser_close":                 `{}`,
 	"aura_browser_status":                `{}`,
+	"aura_desktop_session_start":         `{"target":"virtual"}`,
+	"aura_desktop_session_stop":          `{"session_id":"dsess_rules_1"}`,
+	"aura_desktop_inspect":               `{"session_id":"dsess_rules_1"}`,
+	"aura_desktop_screenshot":            `{"session_id":"dsess_rules_1"}`,
+	"aura_desktop_navigate":              `{"session_id":"dsess_rules_1","action_kind":"focus","node_ref_id":"n_1"}`,
+	"aura_desktop_type":                  `{"session_id":"dsess_rules_1","node_ref_id":"n_1","text":"hello"}`,
+	"aura_desktop_type_secret":           `{"session_id":"dsess_rules_1","node_ref_id":"n_pwd","secret_ref":"vault://demo"}`,
+	"aura_desktop_commit":                `{"session_id":"dsess_rules_1","action_kind":"click","node_ref_id":"n_submit"}`,
 	"aura_canvas_dismiss":                `{"panel_id":"pnl_rules_1"}`,
 	"aura_canvas_list":                   `{}`,
 	"aura_canvas_present":                `{"panel_id":"pnl_rules_new","title":"Build Status","components":[{"type":"text","markdown":"All green"}]}`,
@@ -2401,4 +2453,69 @@ func (*rulesMeetingDispatcher) SendExternal(_ context.Context, _ string, _ *meet
 
 func (*rulesMeetingDispatcher) ApplyOwnerItem(_ context.Context, _ string, _ *meetings.FollowUpDraft) (string, error) {
 	return "eff_rules_own_1", nil
+}
+
+type rulesDesktopVault struct{}
+
+func (rulesDesktopVault) LookupVaultSecret(_ context.Context, _ string) ([]byte, error) {
+	return []byte("rules-vault-secret"), nil
+}
+
+type rulesDesktopBackend struct{}
+
+func (*rulesDesktopBackend) Start(_ context.Context, req *desktop.StartBackendRequest) (desktop.BackendSession, error) {
+	return desktop.BackendSession{SessionID: req.SessionID, Target: req.Target, DisplayWidth: 64, DisplayHeight: 64, StartedAt: time.Now().UTC()}, nil
+}
+
+func (*rulesDesktopBackend) Inspect(_ context.Context, _ string) (*desktop.AccessibilitySnapshot, error) {
+	return &desktop.AccessibilitySnapshot{
+		DisplayWidth:  64,
+		DisplayHeight: 64,
+		FocusedAppID:  "org.app.Demo",
+		Nodes: []desktop.A11yNode{
+			{RefID: "n_1", Role: "entry", Name: "Memo", Editable: true, AppID: "org.app.Demo"},
+			{RefID: "n_pwd", Role: "entry", Name: "Password", Editable: true, PasswordField: true, AppID: "org.app.Demo"},
+			{RefID: "n_submit", Role: "button", Name: "Submit", AppID: "org.app.Demo"},
+		},
+	}, nil
+}
+
+func (*rulesDesktopBackend) CaptureMasked(_ context.Context, _ string) (*desktop.MaskedCapture, error) {
+	oneByOnePNG := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+		0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+		0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+		0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+	return &desktop.MaskedCapture{
+		PNGBytes:   oneByOnePNG,
+		Width:      1,
+		Height:     1,
+		Perceptual: "0000000000000000",
+		CapturedAt: time.Now().UTC(),
+	}, nil
+}
+
+func (*rulesDesktopBackend) PerformAction(_ context.Context, _ *desktop.ActionRequest) error {
+	return nil
+}
+
+func (*rulesDesktopBackend) InjectSecret(_ context.Context, _ *desktop.SecretInjectRequest) error {
+	return nil
+}
+
+func (*rulesDesktopBackend) SubscribePreview(_ context.Context, _ string, _ int) (<-chan desktop.PreviewFrame, error) {
+	ch := make(chan desktop.PreviewFrame)
+	close(ch)
+	return ch, nil
+}
+
+func (*rulesDesktopBackend) Abort(_ context.Context, _, _ string) error {
+	return nil
+}
+
+func (*rulesDesktopBackend) Close(_ context.Context, _ string) error {
+	return nil
 }

@@ -177,6 +177,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		validateKnowledge(cfg.Knowledge),
 		configkit.Under("interpreter", cfg.Interpreter.Validate()),
 		configkit.Under("browser", cfg.Browser.Validate()),
+		configkit.Under("desktop", cfg.Desktop.Validate()),
 		validateCodeMode(cfg.CodeMode),
 		configkit.Under("runtime", cfg.Runtime.Validate()),
 		configkit.Under("replay", cfg.Replay.Validate(cfg.Storage.ArtifactQuota)),

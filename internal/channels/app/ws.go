@@ -186,6 +186,8 @@ func allowedOutboundStream(dev *appdevice.Device, stream string) bool {
 		return dev.HasCapability(appdevice.CapabilityCanvas)
 	case turn.HubStreamNode:
 		return dev.HasCapability(appdevice.CapabilityNodes)
+	case turn.HubStreamDesktop:
+		return hasDesktopControlCap(dev)
 	default:
 		return false
 	}
@@ -627,6 +629,31 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 			return
 		}
 		h.handleInboundWSMeeting(ctx, client, dev, &frame)
+	case turn.HubStreamDesktop:
+		if !hasDesktopControlCap(dev) {
+			h.writeWSError(ctx, client, turn.HubStreamDesktop, "capability_denied", "missing desktop-use or approvals capability")
+			return
+		}
+		if h.desktop == nil {
+			h.writeWSError(ctx, client, turn.HubStreamDesktop, string(ErrorCodeUnavailable), "desktop service is unavailable")
+			return
+		}
+		switch frame.Type {
+		case "desktop.control.abort":
+			if _, err := h.desktop.AbortSession(ctx, dev, frame.SessionID, "ws", "owner_ws_panic"); err != nil {
+				h.writeWSError(ctx, client, turn.HubStreamDesktop, "desktop_error", err.Error())
+			}
+		case "desktop.control.pause":
+			if _, err := h.desktop.PauseSession(ctx, dev, frame.SessionID); err != nil {
+				h.writeWSError(ctx, client, turn.HubStreamDesktop, "desktop_error", err.Error())
+			}
+		case "desktop.control.resume":
+			if _, err := h.desktop.ResumeSession(ctx, dev, frame.SessionID); err != nil {
+				h.writeWSError(ctx, client, turn.HubStreamDesktop, "desktop_error", err.Error())
+			}
+		default:
+			h.writeWSError(ctx, client, turn.HubStreamDesktop, string(ErrorCodeInvalidArgument), "unsupported desktop control frame")
+		}
 	default:
 		h.writeWSError(ctx, client, turn.HubStreamSystem, string(ErrorCodeInvalidArgument), "unsupported stream")
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/constitution"
+	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
@@ -152,6 +153,7 @@ type Config struct {
 	Resilience      *resilience.Config          `json:"resilience,omitempty"`
 	Interpreter     codeexec.Config             `json:"interpreter"`
 	Browser         browser.Config              `json:"browser"`
+	Desktop         desktop.Config              `json:"desktop"`
 	LSP             lsptools.Config             `json:"lsp"`
 	CodeMode        *codemode.Config            `json:"code_mode,omitempty"`
 	Channels        Channels                    `json:"channels"`
@@ -217,6 +219,7 @@ func Default() Config {
 		Memory:          memory.Default(),
 		Interpreter:     codeexec.Default(),
 		Browser:         browser.Default(),
+		Desktop:         desktop.Default(),
 		LSP:             lsptools.Default(),
 		CodeMode:        codemode.Default(),
 		Skills:          &defaultSkills,

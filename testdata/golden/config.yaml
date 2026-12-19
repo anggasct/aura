@@ -693,6 +693,47 @@ browser:
     - application/pdf
     - image/png
     - image/jpeg
+desktop:
+  enabled: false
+  default_target: virtual
+  virtual:
+    display_backend: xvfb
+    resolution: 1280x800
+    session_idle_timeout: 5m0s
+    session_max_duration: 30m0s
+    queue_capacity: 2
+    max_memory_bytes: 1536MiB
+    max_processes: 256
+    max_run_dir_bytes: 512MiB
+    cpu_quota_percent: 200
+    allowed_ports:
+      - 80
+      - 443
+    allowed_hosts: []
+  live_node:
+    enabled: false
+    command_timeout: 15s
+    lease_ttl: 30s
+    panic_hotkey: Ctrl+Alt+Esc
+    physical_override_px: 16
+  perception:
+    max_a11y_nodes: 250
+    max_a11y_depth: 12
+    max_a11y_bytes: 48KiB
+    max_screenshot_bytes: 16MiB
+    mask_padding_px: 4
+  preview:
+    enabled: true
+    fps: 2
+    max_width: 1280
+    max_height: 720
+    max_frame_bytes: 256KiB
+  safety:
+    max_steps_per_session: 60
+    max_actions_per_minute: 20
+    doom_loop_window: 5
+    doom_loop_repeat_limit: 3
+    audit_artifact_retention: 168h0m0s
 lsp:
   enabled: false
   profiles:

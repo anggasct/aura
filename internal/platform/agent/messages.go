@@ -101,6 +101,7 @@ const (
 	MessageCommandSummaryAttachments   = "command_summary_attachments"
 	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
 	MessageCommandSummaryBrowser       = "command_summary_browser"
+	MessageCommandSummaryDesktop       = "command_summary_desktop"
 	MessageCommandSummaryCanvas        = "command_summary_canvas"
 	MessageCommandSummaryImages        = "command_summary_images"
 	MessageCommandSummaryCenter        = "command_summary_center"
@@ -309,6 +310,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryAttachments:   "List, read, and share file attachments across owner sessions",
 		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
 		MessageCommandSummaryBrowser:       "Manage pinned headless browser runtime and active session",
+		MessageCommandSummaryDesktop:       "Operate virtual or opt-in desktop GUIs safely",
 		MessageCommandSummaryCanvas:        "Present, update, list, and dismiss native interactive canvas panels",
 		MessageCommandSummaryImages:        "Generate, edit, list, and inspect AI-generated image artifacts",
 		MessageCommandSummaryCenter:        "Inspect, steer, and cancel Command Center runs",
@@ -460,6 +462,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryAttachments:   "Lihat, baca, dan bagikan lampiran file antar sesi pemilik",
 		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
 		MessageCommandSummaryBrowser:       "Kelola runtime browser headless dan sesi aktif",
+		MessageCommandSummaryDesktop:       "Operasikan GUI desktop virtual atau opt-in secara aman",
 		MessageCommandSummaryCanvas:        "Tampilkan, perbarui, lihat, dan tutup panel kanvas interaktif native",
 		MessageCommandSummaryImages:        "Buat, edit, lihat daftar, dan periksa artefak gambar buatan AI",
 		MessageCommandSummaryCenter:        "Periksa, arahkan, dan batalkan run Command Center",

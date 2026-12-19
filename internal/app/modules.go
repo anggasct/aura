@@ -69,6 +69,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/constitution"
+	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/devices"
 	"github.com/anggasct/aura/internal/modules/eval"
 	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
@@ -6137,6 +6138,7 @@ func buildAppChannel(
 	reviewerMod *reviewer.Module,
 	nodesSvc *nodes.Service,
 	purchasesSvc *purchases.Service,
+	desktopSvc *desktop.Service,
 	activitySvc appchannel.ActivityService,
 	staffClarifications appchannel.StaffClarificationService,
 	activityEmitter *appchannel.ActivityEmitter,
@@ -6197,6 +6199,7 @@ func buildAppChannel(
 			Nodes:               newAppNodeServiceAdapter(nodesSvc),
 			NodeHandler:         newAppNodeFrameHandler(nodesSvc),
 			NodeLifecycle:       newAppNodeLifecycleAdapter(nodesSvc),
+			Desktop:             newAppDesktopServiceAdapter(desktopSvc),
 			Commands:            commands.dispatcher,
 			CommandEffects:      commands.effects,
 			Skills:              commands.skills,
@@ -14428,6 +14431,7 @@ type compositeApprovalSettlementHook struct {
 	appDevice   durable.ApprovalSettlementHook
 	selfImprove durable.ApprovalSettlementHook
 	nodes       durable.ApprovalSettlementHook
+	desktop     durable.ApprovalSettlementHook
 }
 
 func (c *compositeApprovalSettlementHook) BindSelfImprove(hook durable.ApprovalSettlementHook) {
@@ -14442,6 +14446,12 @@ func (c *compositeApprovalSettlementHook) BindNodes(hook durable.ApprovalSettlem
 	c.nodes = hook
 }
 
+func (c *compositeApprovalSettlementHook) BindDesktop(hook durable.ApprovalSettlementHook) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.desktop = hook
+}
+
 func (c *compositeApprovalSettlementHook) targetFor(card *durable.ApprovalCard) durable.ApprovalSettlementHook {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -14452,6 +14462,10 @@ func (c *compositeApprovalSettlementHook) targetFor(card *durable.ApprovalCard) 
 		if card.EffectiveKind() == durable.ApprovalKindDeviceGrant &&
 			(strings.HasPrefix(card.ApprovalID, "node_cap:") || strings.HasPrefix(card.ToolName, "node_cap:")) {
 			return c.nodes
+		}
+		if card.EffectiveKind() == durable.ApprovalKindDeviceGrant &&
+			(strings.HasPrefix(card.ApprovalID, "desktop_policy:") || strings.HasPrefix(card.ToolName, "desktop_policy:")) {
+			return c.desktop
 		}
 	}
 	return c.appDevice
@@ -20270,4 +20284,183 @@ func (a *appPurchasesServiceAdapter) ReconcileOrder(ctx context.Context, ownerID
 		return nil, err
 	}
 	return raw, nil
+}
+
+type desktopVaultResolver struct{}
+
+func (desktopVaultResolver) LookupVaultSecret(_ context.Context, vaultName string) ([]byte, error) {
+	if !secret.ValidVaultName(vaultName) {
+		return nil, desktop.Errorf(desktop.ErrorCodeInvalidArgument, "invalid vault secret name")
+	}
+	val, err := (secret.Reference{Vault: vaultName}).Resolve()
+	if err != nil {
+		return nil, desktop.Wrapf(desktop.ErrorCodePolicyDenied, err, "resolve vault secret")
+	}
+	return []byte(val), nil
+}
+
+type appDesktopNodeInspector struct {
+	devices *appdevice.Store
+}
+
+func (i *appDesktopNodeInspector) InspectDesktopNode(ctx context.Context, deviceID string) (desktop.NodeDeviceStatus, error) {
+	if i == nil || i.devices == nil {
+		return desktop.NodeDeviceStatus{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "device store unavailable")
+	}
+	dev, found, err := i.devices.GetDevice(ctx, deviceID)
+	if err != nil {
+		return desktop.NodeDeviceStatus{}, desktop.Wrapf(desktop.ErrorCodePolicyDenied, err, "lookup desktop device")
+	}
+	if !found {
+		return desktop.NodeDeviceStatus{}, desktop.Errorf(desktop.ErrorCodePolicyDenied, "desktop device not found")
+	}
+	return desktop.NodeDeviceStatus{
+		DeviceID:                dev.ID,
+		OwnerID:                 dev.OwnerID,
+		Active:                  dev.Active(),
+		HasDesktopUseCapability: dev.HasCapability(appdevice.CapabilityDesktopUse),
+	}, nil
+}
+
+type appDesktopNodeBackend struct{}
+
+func (*appDesktopNodeBackend) Start(_ context.Context, _ *desktop.StartBackendRequest) (desktop.BackendSession, error) {
+	return desktop.BackendSession{}, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
+}
+
+func (*appDesktopNodeBackend) Inspect(_ context.Context, _ string) (*desktop.AccessibilitySnapshot, error) {
+	return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
+}
+
+func (*appDesktopNodeBackend) CaptureMasked(_ context.Context, _ string) (*desktop.MaskedCapture, error) {
+	return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
+}
+
+func (*appDesktopNodeBackend) PerformAction(_ context.Context, _ *desktop.ActionRequest) error {
+	return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
+}
+
+func (*appDesktopNodeBackend) InjectSecret(_ context.Context, _ *desktop.SecretInjectRequest) error {
+	return desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
+}
+
+func (*appDesktopNodeBackend) SubscribePreview(_ context.Context, _ string, _ int) (<-chan desktop.PreviewFrame, error) {
+	return nil, desktop.Errorf(desktop.ErrorCodeCapabilityUnavailable, "live desktop node transport is not connected")
+}
+
+func (*appDesktopNodeBackend) Abort(_ context.Context, _, _ string) error {
+	return nil
+}
+
+func (*appDesktopNodeBackend) Close(_ context.Context, _ string) error {
+	return nil
+}
+
+type appDesktopServiceAdapter struct {
+	svc *desktop.Service
+}
+
+func newAppDesktopServiceAdapter(svc *desktop.Service) appchannel.DesktopService {
+	if svc == nil {
+		return nil
+	}
+	return &appDesktopServiceAdapter{svc: svc}
+}
+
+func (a *appDesktopServiceAdapter) AbortSession(ctx context.Context, dev *appdevice.Device, sessionID, source, reason string) (json.RawMessage, error) {
+	if dev == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
+	}
+	rec, err := a.svc.AbortSessionForOwner(ctx, dev.OwnerID, sessionID, source, reason)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(rec)
+}
+
+func (a *appDesktopServiceAdapter) PauseSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error) {
+	if dev == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
+	}
+	rec, err := a.svc.PauseSessionForOwner(ctx, dev.OwnerID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(rec)
+}
+
+func (a *appDesktopServiceAdapter) ResumeSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error) {
+	if dev == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
+	}
+	rec, err := a.svc.ResumeSessionForOwner(ctx, dev.OwnerID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(rec)
+}
+
+func (a *appDesktopServiceAdapter) RelayOwnerInput(ctx context.Context, dev *appdevice.Device, sessionID string, input *appchannel.DesktopInputRelay) error {
+	if dev == nil {
+		return desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
+	}
+	if input == nil {
+		return desktop.Errorf(desktop.ErrorCodeInvalidArgument, "input payload is required")
+	}
+	return a.svc.RelayOwnerInputForOwner(ctx, dev.OwnerID, sessionID, &desktop.ActionRequest{
+		SessionID:    sessionID,
+		ActionKind:   input.ActionKind,
+		NodeRefID:    input.NodeRefID,
+		X:            input.X,
+		Y:            input.Y,
+		Text:         input.Text,
+		KeyCombo:     input.KeyCombo,
+		ScrollDeltaX: input.ScrollDeltaX,
+		ScrollDeltaY: input.ScrollDeltaY,
+	})
+}
+
+func (a *appDesktopServiceAdapter) ListAudit(ctx context.Context, dev *appdevice.Device, sessionID string, limit int) (json.RawMessage, error) {
+	if dev == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
+	}
+	entries, err := a.svc.ListAuditForOwner(ctx, dev.OwnerID, sessionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if entries == nil {
+		entries = []desktop.ActionAuditEntry{}
+	}
+	return json.Marshal(entries)
+}
+
+func (a *appDesktopServiceAdapter) RequestPolicyUpdate(ctx context.Context, dev *appdevice.Device, deviceID string, req *appchannel.DesktopPolicyRequest) (json.RawMessage, error) {
+	if dev == nil || req == nil {
+		return nil, desktop.Errorf(desktop.ErrorCodeInvalidArgument, "device and policy request are required")
+	}
+	requireUnlocked := true
+	if req.RequireScreenUnlocked != nil {
+		requireUnlocked = *req.RequireScreenUnlocked
+	}
+	pending, err := a.svc.RequestNodePolicyUpdate(ctx, &desktop.NodePolicy{
+		DeviceID:              deviceID,
+		OwnerID:               dev.OwnerID,
+		OwnerEnabled:          true,
+		AllowedApps:           req.AllowedApps,
+		ManifestSHA256:        req.ManifestSHA256,
+		RequireScreenUnlocked: requireUnlocked,
+		PanicHotkey:           req.PanicHotkey,
+		ApprovedBy:            dev.PrincipalID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(pending)
+}
+
+func (a *appDesktopServiceAdapter) RevokePolicy(ctx context.Context, dev *appdevice.Device, deviceID string) error {
+	if dev == nil {
+		return desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
+	}
+	return a.svc.RevokeNodePolicyForOwner(ctx, dev.OwnerID, deviceID)
 }

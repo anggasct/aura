@@ -19,6 +19,7 @@ const (
 	CapabilityVision        = "vision"
 	CapabilityCanvas        = "canvas"
 	CapabilityNodes         = "nodes"
+	CapabilityDesktopUse    = "desktop-use"
 	CapabilityConfigAdmin   = "config_admin"
 
 	PlatformIOS     = "ios"
@@ -86,6 +87,7 @@ var validCapabilities = map[string]bool{
 	CapabilityVision:        true,
 	CapabilityCanvas:        true,
 	CapabilityNodes:         true,
+	CapabilityDesktopUse:    true,
 	CapabilityConfigAdmin:   true,
 }
 
