@@ -373,6 +373,21 @@ CREATE TABLE session_handoff (session_id TEXT PRIMARY KEY REFERENCES session(id)
 table skill_package on skill_package
 CREATE TABLE skill_package (id TEXT PRIMARY KEY, canonical_name TEXT NOT NULL, origin_json TEXT NOT NULL, content_digest TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('quarantined','active','disabled','rejected','conflict')), validation_json TEXT NOT NULL, requested_capabilities_json TEXT NOT NULL DEFAULT '[]', granted_capabilities_json TEXT NOT NULL DEFAULT '[]', reviewed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, accepted_taint_source TEXT, activation_count INTEGER NOT NULL DEFAULT 0 CHECK (activation_count >= 0), last_activated_at TEXT, retired_reason TEXT NOT NULL DEFAULT '' CHECK (length(retired_reason) <= 512), UNIQUE (canonical_name, origin_json, content_digest))
 
+table smarthome_action_receipt on smarthome_action_receipt
+CREATE TABLE smarthome_action_receipt (idempotency_key TEXT PRIMARY KEY CHECK (length(trim(idempotency_key)) > 0), operation_id TEXT NOT NULL CHECK (length(trim(operation_id)) > 0), entity_id TEXT NOT NULL CHECK (length(trim(entity_id)) > 0), domain TEXT NOT NULL CHECK (length(trim(domain)) > 0), service TEXT NOT NULL CHECK (length(trim(service)) > 0), pre_call_state TEXT NOT NULL DEFAULT '', expected_state TEXT NOT NULL DEFAULT '', pre_call_last_changed TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0))
+
+table smarthome_entity on smarthome_entity
+CREATE TABLE smarthome_entity (entity_id TEXT PRIMARY KEY CHECK (length(trim(entity_id)) > 0), domain TEXT NOT NULL CHECK (length(trim(domain)) > 0), device_class TEXT NOT NULL DEFAULT '', area_id TEXT NOT NULL DEFAULT '', area_name TEXT NOT NULL DEFAULT '', friendly_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'allowed', 'revoked')), access_mode TEXT NOT NULL DEFAULT 'none' CHECK (access_mode IN ('none', 'read_only', 'control')), hazard_floor TEXT NOT NULL CHECK (hazard_floor IN ('informational', 'reversible_env', 'security_critical', 'physical_irreversible')), hazard_class TEXT NOT NULL CHECK (hazard_class IN ('informational', 'reversible_env', 'security_critical', 'physical_irreversible')), last_state TEXT NOT NULL DEFAULT '', last_attributes_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(last_attributes_json)), last_changed_at TEXT NOT NULL DEFAULT '', synced_at TEXT NOT NULL CHECK (length(trim(synced_at)) > 0), approved_at TEXT NOT NULL DEFAULT '', approved_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0), CHECK (status = 'allowed' OR access_mode = 'none'), CHECK (status <> 'allowed' OR access_mode IN ('read_only', 'control')))
+
+table smarthome_entity_override on smarthome_entity_override
+CREATE TABLE smarthome_entity_override (entity_id TEXT PRIMARY KEY REFERENCES smarthome_entity(entity_id) ON DELETE CASCADE, reason TEXT NOT NULL DEFAULT '', overridden_by TEXT NOT NULL CHECK (length(trim(overridden_by)) > 0), override_until TEXT NOT NULL CHECK (length(trim(override_until)) > 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0))
+
+table smarthome_event_log on smarthome_event_log
+CREATE TABLE smarthome_event_log (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0), node_id TEXT NOT NULL DEFAULT 'smarthome:ha' CHECK (length(trim(node_id)) > 0), entity_id TEXT NOT NULL REFERENCES smarthome_entity(entity_id) ON DELETE CASCADE, event_kind TEXT NOT NULL CHECK (length(trim(event_kind)) > 0), dedupe_key TEXT NOT NULL CHECK (length(trim(dedupe_key)) > 0), outcome TEXT NOT NULL CHECK (outcome IN ('dropped', 'noop', 'notified', 'actuated', 'escalated')), rule_id TEXT NOT NULL DEFAULT '', payload_sha256 TEXT NOT NULL CHECK (length(payload_sha256) = 64), occurred_at TEXT NOT NULL CHECK (length(trim(occurred_at)) > 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), UNIQUE(node_id, dedupe_key))
+
+table smarthome_rule on smarthome_rule
+CREATE TABLE smarthome_rule (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0), owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), name TEXT NOT NULL CHECK (length(trim(name)) > 0), priority INTEGER NOT NULL DEFAULT 100 CHECK (priority >= 0 AND priority <= 10000), entity_filter_json TEXT NOT NULL CHECK (json_valid(entity_filter_json)), event_kind TEXT NOT NULL DEFAULT 'state_changed' CHECK (length(trim(event_kind)) > 0), predicate_json TEXT NOT NULL CHECK (json_valid(predicate_json)), script_skill_ref TEXT NOT NULL DEFAULT '', script_rel_path TEXT NOT NULL DEFAULT '', script_sha256 TEXT NOT NULL DEFAULT '' CHECK (script_sha256 = '' OR length(script_sha256) = 64), action_kind TEXT NOT NULL CHECK (action_kind IN ('noop', 'direct_notify', 'direct_actuate', 'escalate_turn')), action_config_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(action_config_json)), cooldown_seconds INTEGER NOT NULL DEFAULT 60 CHECK (cooldown_seconds >= 0 AND cooldown_seconds <= 86400), debounce_seconds INTEGER NOT NULL DEFAULT 0 CHECK (debounce_seconds >= 0 AND debounce_seconds <= 3600), enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)), last_fired_at TEXT NOT NULL DEFAULT '', fire_count INTEGER NOT NULL DEFAULT 0 CHECK (fire_count >= 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
+
 table staff_clarification on staff_clarification
 CREATE TABLE staff_clarification (token_id TEXT PRIMARY KEY CHECK (length(trim(token_id)) > 0), clarification_id TEXT NOT NULL UNIQUE CHECK (length(trim(clarification_id)) > 0), run_key TEXT NOT NULL CHECK (length(trim(run_key)) > 0), signal_name TEXT NOT NULL CHECK (length(trim(signal_name)) > 0), child_id TEXT NOT NULL REFERENCES child_run(id) ON DELETE CASCADE, child_session_id TEXT NOT NULL CHECK (length(trim(child_session_id)) > 0), specialist_agent_id TEXT NOT NULL CHECK (length(trim(specialist_agent_id)) > 0), parent_session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, parent_turn_id TEXT NOT NULL DEFAULT '', parent_agent_id TEXT NOT NULL CHECK (length(trim(parent_agent_id)) > 0), parent_origin TEXT NOT NULL DEFAULT '', parent_reply_context_json TEXT NOT NULL DEFAULT '', parent_wakeup_depth INTEGER NOT NULL DEFAULT 0 CHECK (parent_wakeup_depth >= 0), question TEXT NOT NULL CHECK (length(trim(question)) > 0), context_summary TEXT NOT NULL DEFAULT '', tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0, 1)), state TEXT NOT NULL CHECK (state IN ('pending', 'answered', 'expired', 'cancelled')), answer TEXT, answered_by TEXT, wakeup_attempts INTEGER NOT NULL DEFAULT 0 CHECK (wakeup_attempts >= 0), wakeup_claimed_at TEXT, wakeup_delivered_at TEXT, created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0), resolved_at TEXT, CHECK ((state = 'answered' AND answer IS NOT NULL AND length(trim(answer)) > 0 AND answered_by IS NOT NULL AND resolved_at IS NOT NULL) OR (state IN ('expired', 'cancelled') AND answer IS NULL AND answered_by IS NULL AND resolved_at IS NOT NULL) OR (state = 'pending' AND answer IS NULL AND answered_by IS NULL AND resolved_at IS NULL)))
 
@@ -846,6 +861,21 @@ CREATE INDEX session_owner_origin_updated_idx ON session(owner_id, origin, updat
 
 index skill_state_name_idx on skill_package
 CREATE INDEX skill_state_name_idx ON skill_package(state, canonical_name, id)
+
+index smarthome_action_receipt_created_idx on smarthome_action_receipt
+CREATE INDEX smarthome_action_receipt_created_idx ON smarthome_action_receipt(created_at ASC)
+
+index smarthome_entity_status_area_idx on smarthome_entity
+CREATE INDEX smarthome_entity_status_area_idx ON smarthome_entity(status, area_id, domain)
+
+index smarthome_event_log_created_idx on smarthome_event_log
+CREATE INDEX smarthome_event_log_created_idx ON smarthome_event_log(created_at DESC, id DESC)
+
+index smarthome_event_log_entity_idx on smarthome_event_log
+CREATE INDEX smarthome_event_log_entity_idx ON smarthome_event_log(entity_id, occurred_at DESC)
+
+index smarthome_rule_enabled_priority_idx on smarthome_rule
+CREATE INDEX smarthome_rule_enabled_priority_idx ON smarthome_rule(enabled, priority ASC, id ASC)
 
 index staff_clarification_expires_idx on staff_clarification
 CREATE INDEX staff_clarification_expires_idx ON staff_clarification(state, expires_at)

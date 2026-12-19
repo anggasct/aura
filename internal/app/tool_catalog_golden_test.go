@@ -51,6 +51,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/workflow"
@@ -421,6 +422,13 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("attachments.New: %v", err)
 	}
+	smarthomeMod, err := smarthome.New(&smarthome.ModuleDeps{
+		Config: smarthome.Default(),
+		DB:     db,
+	})
+	if err != nil {
+		t.Fatalf("smarthome.New: %v", err)
+	}
 	bindings := slices.Concat(
 		auraBindings(nil, nil, capability.Report{}, nil),
 		agentOps.Bindings(),
@@ -440,6 +448,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		benchmark.UnavailableOperations().Bindings(),
 		shellexec.UnavailableOperations().Bindings(),
 		goalsMod.Bindings(),
+		smarthomeMod.Bindings(),
 		handoffOps.Bindings(),
 		codeexec.UnavailableOperations(nil).Bindings(),
 		operations.Bindings(),

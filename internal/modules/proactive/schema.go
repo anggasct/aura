@@ -157,6 +157,17 @@ WHERE id = 1
   );
 `
 
+const smartHomeSourceStepVersion = 97
+
+const schemaStep97SQL = `
+UPDATE proactive_state
+SET enabled_sources_json = json_insert(enabled_sources_json, '$[#]', 'smart_home')
+WHERE id = 1
+  AND NOT EXISTS (
+      SELECT 1 FROM json_each(proactive_state.enabled_sources_json) WHERE value = 'smart_home'
+  );
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "proactive",
@@ -165,6 +176,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: goalsHandoffStepVersion, SQL: schemaStep63SQL},
 			{Version: personalSourceStepVersion, SQL: schemaStep67SQL},
 			{Version: nodesSourceStepVersion, SQL: schemaStep95SQL},
+			{Version: smartHomeSourceStepVersion, SQL: schemaStep97SQL},
 		},
 	}
 }

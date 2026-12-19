@@ -29,6 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/voice"
@@ -94,6 +95,7 @@ func Schemas() []sqlite.SchemaOwner {
 		reviewer.Schema(),
 		delegation.Schema(),
 		nodes.Schema(),
+		smarthome.Schema(),
 	}
 }
 

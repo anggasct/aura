@@ -102,9 +102,6 @@ func ParsePrivateServiceEndpoint(raw string) (ServiceEndpoint, error) {
 		return ServiceEndpoint{}, err
 	}
 	if endpoint.Host == serviceLoopbackIPv4 || endpoint.Host == serviceLoopbackIPv6 {
-		if u.Scheme != "http" {
-			return ServiceEndpoint{}, errors.New("must use http for a loopback host")
-		}
 		endpoint.Loopback = true
 		return endpoint, nil
 	}
