@@ -2,7 +2,7 @@ package consolidation
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const schemaStepVersion = 94
+const schemaStepVersion = 104
 
 const schemaDDL = `
 CREATE TABLE memory_relation (

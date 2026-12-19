@@ -660,7 +660,7 @@ DROP TABLE profile_fact_keep;
 
 const temporalMemoryStepVersion = 60
 
-const entityKindExpansionStepVersion = 93
+const entityKindExpansionStepVersion = 103
 
 const entityKindExpansionStepSQL = `
 DROP TRIGGER IF EXISTS profile_entity_fts_insert;
