@@ -92,6 +92,10 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
 	case strings.HasPrefix(p, "channels.app."):
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "channels"}, true
+	case strings.HasPrefix(p, "smarthome.base_url"),
+		strings.HasPrefix(p, "smarthome.allow_private_endpoint"),
+		strings.HasPrefix(p, "smarthome.tls_ca_file"):
+		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "smarthome"}, true
 	case isSensitiveModelBaseURL(p):
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricSensitive, MeshScope: MeshScopeGlobal, Group: "models"}, true
 	case isSensitiveAgentField(p):
@@ -147,6 +151,8 @@ func sectionMeta(section string) FieldMeta {
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "channels"}
 	case "nodes":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "nodes"}
+	case "smarthome":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "smarthome"}
 	case "tools", "workflows":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "tools"}
 	case "security":

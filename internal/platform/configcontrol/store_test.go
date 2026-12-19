@@ -25,7 +25,7 @@ func openTestDB(t *testing.T) *sql.DB {
 	if _, err := db.ExecContext(t.Context(), `CREATE TABLE app_device (id TEXT PRIMARY KEY)`); err != nil {
 		t.Fatalf("create stub app_device: %v", err)
 	}
-	if _, err := db.ExecContext(t.Context(), schemaStep96SQL); err != nil {
+	if _, err := db.ExecContext(t.Context(), schemaStep98SQL); err != nil {
 		t.Fatalf("apply v94 schema: %v", err)
 	}
 	return db
