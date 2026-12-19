@@ -260,34 +260,45 @@ private fun ScopeTogglePill(
         modifier = Modifier.heightIn(min = AuraTouchTarget),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .height(30.dp)
+                .matchParentSize()
+                .padding(vertical = 9.dp)
                 .clip(RoundedCornerShape(AuraRadius.Md))
                 .background(c.surface)
-                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                .padding(2.dp),
+                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md)),
+        )
+        Row(
+            modifier = Modifier
+                .heightIn(min = AuraTouchTarget)
+                .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ActivityScopeFilter.entries.forEach { scope ->
                 val isSel = selected == scope
                 Box(
                     modifier = Modifier
-                        .height(26.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .background(if (isSel) c.surface2 else Color.Transparent)
-                        .clickable(role = Role.RadioButton) { onSelect(scope) }
-                        .padding(horizontal = 8.dp),
+                        .heightIn(min = AuraTouchTarget)
+                        .clickable(role = Role.RadioButton) { onSelect(scope) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = scope.label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (isSel) c.ink else c.ink3,
-                        maxLines = 1,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Sm))
+                            .background(if (isSel) c.surface2 else Color.Transparent)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = scope.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (isSel) c.ink else c.ink3,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

@@ -243,6 +243,7 @@ fun AuraAppRoot(
             state.route == AppRoute.SETTINGS ||
             state.route == AppRoute.CONFIG_CONTROL ||
             state.route == AppRoute.SETUP_WIZARD ||
+            state.route == AppRoute.WORKSPACE_HUB ||
             state.route == AppRoute.INBOX ||
             state.route == AppRoute.LIVE_AGENTS ||
             state.route == AppRoute.OPERATIONS ||
@@ -296,6 +297,7 @@ fun AuraAppRoot(
                 controller.navigate(if (state.paired != null) AppRoute.CHAT else AppRoute.ONBOARDING)
             }
             state.route == AppRoute.SETTINGS ||
+                state.route == AppRoute.WORKSPACE_HUB ||
                 state.route == AppRoute.INBOX ||
                 state.route == AppRoute.LIVE_AGENTS ||
                 state.route == AppRoute.OPERATIONS ||

@@ -554,29 +554,14 @@ fun CommandTimelineCard(
                 }
 
                 if (entry.confirmationRequired && !entry.operationId.isNullOrBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.primaryBg)
-                            .clickable(role = Role.Button) { onReviewAndConfirm(entry) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    ) {
-                        Icon(
-                            imageVector = if (entry.unlockRequired) AuraIcons.Lock else AuraIcons.Shield,
-                            contentDescription = null,
-                            tint = c.primaryFg,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Review & Confirm",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.primaryFg,
-                        )
-                    }
+                    AuraActionButton(
+                        label = "Review & Confirm",
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
+                        fullWidth = true,
+                        leadingIcon = if (entry.unlockRequired) AuraIcons.Lock else AuraIcons.Shield,
+                        onClick = { onReviewAndConfirm(entry) },
+                    )
                 }
             }
         }

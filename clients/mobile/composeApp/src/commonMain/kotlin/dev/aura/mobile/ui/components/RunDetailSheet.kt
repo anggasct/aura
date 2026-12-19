@@ -134,21 +134,11 @@ fun RunDetailSheetContent(
                 if (run.agentId.isNotBlank()) MetadataTag(text = run.agentId)
                 if (run.tainted) MetadataTag(text = "External content", warn = true)
                 if (run.parentSessionId.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Sm))
-                            .background(c.surface2)
-                            .clickable(role = Role.Button) { onOpenParentSession(run.parentSessionId) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Parent session",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.ink2,
-                        )
-                    }
+                    AuraPillChip(
+                        label = "Parent session",
+                        compact = true,
+                        onClick = { onOpenParentSession(run.parentSessionId) },
+                    )
                 }
             }
         }

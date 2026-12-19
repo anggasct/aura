@@ -210,6 +210,7 @@ fun DrawerContent(
         state.activity.waitingCount,
         state.operationsBadgeCount,
         state.canvasPanels.size,
+        state.commandCatalog,
         state.reviewerAvailable,
         state.healthEvolutionAvailable,
         state.smartHomeAvailable,
@@ -273,7 +274,7 @@ fun DrawerContent(
                     .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.bg)
                     .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                    .padding(start = 12.dp, end = if (query.isNotEmpty()) 0.dp else 12.dp),
+                    .padding(start = 12.dp, end = if (query.isNotEmpty()) 44.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -291,27 +292,28 @@ fun DrawerContent(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                if (query.isNotEmpty()) {
+            }
+            if (query.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .size(AuraTouchTarget)
+                        .clickable(role = Role.Button) { query = "" },
+                    contentAlignment = Alignment.Center,
+                ) {
                     Box(
                         modifier = Modifier
-                            .size(AuraTouchTarget)
-                            .clickable(role = Role.Button) { query = "" },
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(c.surface2),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .background(c.surface2),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                AuraIcons.Close,
-                                contentDescription = "Clear search",
-                                tint = c.ink2,
-                                modifier = Modifier.size(11.dp),
-                            )
-                        }
+                        Icon(
+                            AuraIcons.Close,
+                            contentDescription = "Clear search",
+                            tint = c.ink2,
+                            modifier = Modifier.size(11.dp),
+                        )
                     }
                 }
             }

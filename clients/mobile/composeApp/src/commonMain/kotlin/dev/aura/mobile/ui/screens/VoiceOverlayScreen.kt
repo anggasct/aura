@@ -74,6 +74,8 @@ import dev.aura.mobile.protocol.TalkPhase
 import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkTtsMode
 import dev.aura.mobile.protocol.TalkVisionSource
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
 import dev.aura.mobile.ui.components.AuraPillChip
 import dev.aura.mobile.ui.components.PlatformBackHandler
@@ -276,17 +278,12 @@ fun VoiceOverlayScreen(
                                 }
                             }
                             if (isCameraLive || isScreenLive) {
-                                Box(
-                                    modifier = Modifier
-                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                                        .background(c.surface)
-                                        .clickable(role = Role.Button, onClick = onStopVision)
-                                        .padding(horizontal = 10.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text("Stop", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
-                                }
+                                AuraActionButton(
+                                    label = "Stop",
+                                    variant = AuraButtonVariant.Destructive,
+                                    dense = true,
+                                    onClick = onStopVision,
+                                )
                             }
                         }
                     }
