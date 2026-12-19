@@ -876,6 +876,12 @@ fun AuraAppRoot(
 @Composable
 private fun AppLockOverlay(onUnlock: () -> Unit) {
     val c = LocalAuraColors.current
+    val autoPromptGate = remember { dev.aura.mobile.security.AppLockAutoPromptGate() }
+    LaunchedEffect(Unit) {
+        if (autoPromptGate.onLockStateChanged(appLocked = true)) {
+            onUnlock()
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()

@@ -557,4 +557,16 @@ class SlashCommandsAndOperationsTest {
         assertTrue(lastSent.contains("\"tier_hint\":\"deep\""))
         assertTrue(lastSent.contains("\"skill\":\"review\""))
     }
+
+    @Test
+    fun appLockAutoPromptTriggersOncePerLockEpisodeAndNeverLoopsOnCancel() {
+        val gate = dev.aura.mobile.security.AppLockAutoPromptGate()
+        assertFalse(gate.onLockStateChanged(appLocked = false))
+        assertTrue(gate.onLockStateChanged(appLocked = true))
+        assertFalse(gate.onLockStateChanged(appLocked = true))
+        assertFalse(gate.onLockStateChanged(appLocked = true))
+        assertFalse(gate.onLockStateChanged(appLocked = false))
+        assertTrue(gate.onLockStateChanged(appLocked = true))
+        assertFalse(gate.onLockStateChanged(appLocked = true))
+    }
 }
