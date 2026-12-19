@@ -53,15 +53,6 @@ sealed interface ChatTimelineItem {
     ) : ChatTimelineItem
 }
 
-fun formatToolDisplayName(raw: String): String {
-    val clean = raw.trim()
-    return if (clean.startsWith("aura_") && clean.length > 5) {
-        clean.removePrefix("aura_")
-    } else {
-        clean
-    }
-}
-
 fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
     if (events.isEmpty()) return emptyList()
 

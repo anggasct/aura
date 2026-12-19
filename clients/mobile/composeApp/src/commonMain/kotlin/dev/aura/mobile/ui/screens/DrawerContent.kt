@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -42,12 +43,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.ui.components.currentEpochMillis
 import dev.aura.mobile.ui.icons.AuraIcons
@@ -98,7 +103,15 @@ fun DrawerContent(
         modifier = Modifier
             .fillMaxHeight()
             .width(312.dp)
-            .background(c.bg)
+            .background(c.surface)
+            .drawBehind {
+                drawLine(
+                    color = c.hairlineStrong,
+                    start = Offset(size.width, 0f),
+                    end = Offset(size.width, size.height),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
@@ -119,8 +132,9 @@ fun DrawerContent(
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onNewSession()
                 },
+                modifier = Modifier.size(48.dp),
             ) {
-                Icon(AuraIcons.EditNew, contentDescription = "New session", tint = c.ink2, modifier = Modifier.size(20.dp))
+                Icon(AuraIcons.ComposeNew, contentDescription = "New session", tint = c.ink2, modifier = Modifier.size(20.dp))
             }
         }
 
@@ -405,24 +419,24 @@ fun DrawerContent(
                                 ) {
                                     IconButton(
                                         onClick = { onRenameSession(session) },
-                                        modifier = Modifier.size(28.dp),
+                                        modifier = Modifier.size(48.dp),
                                     ) {
                                         Icon(
-                                            AuraIcons.EditNew,
+                                            AuraIcons.RenamePencil,
                                             contentDescription = "Rename session",
                                             tint = c.ink3,
-                                            modifier = Modifier.size(14.dp),
+                                            modifier = Modifier.size(16.dp),
                                         )
                                     }
                                     IconButton(
                                         onClick = { onDeleteSession(session) },
-                                        modifier = Modifier.size(28.dp),
+                                        modifier = Modifier.size(48.dp),
                                     ) {
                                         Icon(
                                             AuraIcons.Trash,
                                             contentDescription = "Delete session",
                                             tint = c.ink3,
-                                            modifier = Modifier.size(14.dp),
+                                            modifier = Modifier.size(16.dp),
                                         )
                                     }
                                 }
@@ -433,25 +447,44 @@ fun DrawerContent(
             }
         }
 
+        val hostLabel = remember(state.paired?.baseUrl) {
+            state.paired?.baseUrl
+                ?.removePrefix("https://")
+                ?.removePrefix("http://")
+                ?.substringBefore('/')
+                ?.ifBlank { "Local server" }
+                ?: "Not connected"
+        }
+        val statusText = when (state.connectionState) {
+            RealtimeConnectionState.CONNECTED -> "Connected · $hostLabel"
+            RealtimeConnectionState.CONNECTING -> "Reconnecting · $hostLabel"
+            RealtimeConnectionState.DISCONNECTED -> "Offline · $hostLabel"
+            RealtimeConnectionState.REVOKED -> "Signed out"
+        }
         HorizontalDivider(color = c.hairline)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpenSettings)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .sizeIn(minHeight = 56.dp)
+                .clickable(role = Role.Button, onClick = onOpenSettings)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = state.paired?.deviceName ?: "Owner",
+                    text = state.paired?.deviceName ?: "Settings",
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Ed25519 verified",
+                    text = statusText,
                     style = MaterialTheme.typography.labelSmall,
                     color = c.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Icon(AuraIcons.Settings, contentDescription = "Settings", tint = c.ink2, modifier = Modifier.size(19.dp))

@@ -36,23 +36,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.ui.state.AuraUiState
+import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
+import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
 @Composable
 fun OnboardingScreen(
     state: AuraUiState,
-    qrScannerSlot: @Composable (onScanned: (String) -> Unit) -> Unit,
+    qrScannerSlot: @Composable (onScanned: (String) -> Unit, onClose: () -> Unit) -> Unit,
     onSubmitUri: (String) -> Unit,
     onCancelPairing: () -> Unit = {},
     onRequestNotificationsAndFinish: () -> Unit,
     onSkipNotificationsAndFinish: () -> Unit,
 ) {
     val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
     var manualUri by remember { mutableStateOf("") }
     var showScanner by remember { mutableStateOf(false) }
 
@@ -91,24 +94,27 @@ fun OnboardingScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(240.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(16.dp)),
+                            .height(280.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Lg))
+                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Lg)),
                     ) {
-                        qrScannerSlot { scanned ->
-                            showScanner = false
-                            manualUri = scanned
-                            onSubmitUri(scanned)
-                        }
+                        qrScannerSlot(
+                            { scanned ->
+                                showScanner = false
+                                manualUri = scanned
+                                onSubmitUri(scanned)
+                            },
+                            { showScanner = false },
+                        )
                     }
                 } else {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .clip(RoundedCornerShape(13.dp))
+                            .clip(RoundedCornerShape(AuraRadius.Md))
                             .background(c.primaryBg)
-                            .clickable { showScanner = true },
+                            .clickable(role = Role.Button) { showScanner = true },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -124,15 +130,15 @@ fun OnboardingScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(AuraRadius.Md))
                             .background(c.surface)
-                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
+                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
                             .padding(12.dp),
                     ) {
                         if (manualUri.isEmpty()) {
                             Text(
                                 text = "aura://pair?code=...&fp=sha256:...&url=https://...&v=1",
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = monoFont,
                                 fontSize = 12.sp,
                                 color = c.ink3,
                             )
@@ -141,7 +147,7 @@ fun OnboardingScreen(
                             value = manualUri,
                             onValueChange = { manualUri = it },
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = monoFont,
                                 color = c.ink,
                             ),
                             cursorBrush = SolidColor(c.ink),
@@ -152,16 +158,16 @@ fun OnboardingScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(13.dp))
-                            .clickable(enabled = manualUri.isNotBlank() && !state.onboardingBusy) {
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Md))
+                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                            .clickable(enabled = manualUri.isNotBlank() && !state.onboardingBusy, role = Role.Button) {
                                 onSubmitUri(manualUri)
                             },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (state.onboardingBusy) "Verifying Ed25519 identity…" else "Verify & Pair",
+                            text = if (state.onboardingBusy) "Verifying server identity…" else "Verify & Pair",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = c.ink,
                         )
@@ -200,11 +206,11 @@ fun OnboardingScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Md))
                         .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(13.dp))
-                        .clickable(onClick = onCancelPairing),
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                        .clickable(role = Role.Button, onClick = onCancelPairing),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -227,9 +233,9 @@ fun OnboardingScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .clip(RoundedCornerShape(AuraRadius.Md))
                         .background(c.primaryBg)
-                        .clickable(onClick = onRequestNotificationsAndFinish),
+                        .clickable(role = Role.Button, onClick = onRequestNotificationsAndFinish),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -241,10 +247,10 @@ fun OnboardingScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(13.dp))
-                        .clickable(onClick = onSkipNotificationsAndFinish),
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Md))
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                        .clickable(role = Role.Button, onClick = onSkipNotificationsAndFinish),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("Not Now", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
@@ -257,12 +263,13 @@ fun OnboardingScreen(
 @Composable
 private fun PairingInfoRow(label: String, value: String) {
     val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = c.ink3)
-        Text(value, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = c.ink)
+        Text(value, fontFamily = monoFont, fontSize = 12.sp, color = c.ink)
     }
     HorizontalDivider(color = c.hairline)
 }

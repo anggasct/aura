@@ -22,12 +22,14 @@ import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.PushWakeupPayload
 import dev.aura.mobile.security.AndroidSecureCredentialStore
 import dev.aura.mobile.security.PairedDeviceState
+import dev.aura.mobile.security.QuietHoursPolicy
 import dev.aura.mobile.security.SecureCredentialStore
 import dev.aura.mobile.security.UnifiedPushValidator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.Calendar
 
 object AndroidPushNotifications {
     const val CHANNEL_APPROVALS = "aura_approvals"
@@ -87,7 +89,66 @@ object AndroidPushNotifications {
         context.sendBroadcast(registerIntent)
     }
 
-    fun showContentFreeNotification(context: Context, payload: PushWakeupPayload) {
+    internal fun resolveNotificationDelivery(
+        payload: PushWakeupPayload,
+        paired: PairedDeviceState?,
+        nowMinutes: Int,
+    ): NotificationSpec {
+        val quietActive = paired != null && QuietHoursPolicy.isQuietNow(
+            nowMinutes = nowMinutes,
+            startMinutes = paired.quietHoursStartMinutes,
+            endMinutes = paired.quietHoursEndMinutes,
+            enabled = paired.quietHoursEnabled,
+        )
+        val base = when (payload.eventType) {
+            "approval" -> NotificationSpec(
+                channelId = CHANNEL_APPROVALS,
+                title = "Approval required",
+                body = "Open Aura to inspect full arguments and decide.",
+                priority = NotificationCompat.PRIORITY_HIGH,
+                silent = false,
+            )
+            "clarification" -> NotificationSpec(
+                channelId = CHANNEL_TASKS,
+                title = "Aura has a question",
+                body = "Tap to answer and resume your turn.",
+                priority = NotificationCompat.PRIORITY_HIGH,
+                silent = false,
+            )
+            "turn_completed" -> NotificationSpec(
+                channelId = CHANNEL_TASKS,
+                title = "Task finished",
+                body = "Tap to view the result in Aura.",
+                priority = NotificationCompat.PRIORITY_DEFAULT,
+                silent = false,
+            )
+            "incoming_call" -> NotificationSpec(
+                channelId = CHANNEL_APPROVALS,
+                title = "Aura Voice",
+                body = "Tap to open voice session.",
+                priority = NotificationCompat.PRIORITY_HIGH,
+                silent = false,
+            )
+            else -> NotificationSpec(
+                channelId = CHANNEL_PROACTIVE,
+                title = "Aura update",
+                body = "Tap to open in Aura.",
+                priority = NotificationCompat.PRIORITY_DEFAULT,
+                silent = false,
+            )
+        }
+        return if (quietActive) {
+            base.copy(priority = NotificationCompat.PRIORITY_LOW, silent = true)
+        } else {
+            base
+        }
+    }
+
+    fun showContentFreeNotification(
+        context: Context,
+        payload: PushWakeupPayload,
+        paired: PairedDeviceState? = null,
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
@@ -95,38 +156,9 @@ object AndroidPushNotifications {
         }
         ensureChannels(context)
 
-        val (channelId, title, body, priority) = when (payload.eventType) {
-            "approval" -> NotificationSpec(
-                channelId = CHANNEL_APPROVALS,
-                title = "Approval required",
-                body = "Open Aura to inspect full arguments and decide.",
-                priority = NotificationCompat.PRIORITY_HIGH,
-            )
-            "clarification" -> NotificationSpec(
-                channelId = CHANNEL_TASKS,
-                title = "Aura has a question",
-                body = "Tap to answer and resume your turn.",
-                priority = NotificationCompat.PRIORITY_HIGH,
-            )
-            "turn_completed" -> NotificationSpec(
-                channelId = CHANNEL_TASKS,
-                title = "Task finished",
-                body = "Tap to view the result in Aura.",
-                priority = NotificationCompat.PRIORITY_DEFAULT,
-            )
-            "incoming_call" -> NotificationSpec(
-                channelId = CHANNEL_APPROVALS,
-                title = "Aura Voice",
-                body = "Tap to open voice session.",
-                priority = NotificationCompat.PRIORITY_HIGH,
-            )
-            else -> NotificationSpec(
-                channelId = CHANNEL_PROACTIVE,
-                title = "Aura update",
-                body = "Tap to open in Aura.",
-                priority = NotificationCompat.PRIORITY_DEFAULT,
-            )
-        }
+        val cal = Calendar.getInstance()
+        val nowMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val spec = resolveNotificationDelivery(payload, paired, nowMinutes)
 
         val tapIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -141,11 +173,12 @@ object AndroidPushNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, channelId)
+        val notification = NotificationCompat.Builder(context, spec.channelId)
             .setSmallIcon(R.drawable.ic_aura_notification)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setPriority(priority)
+            .setContentTitle(spec.title)
+            .setContentText(spec.body)
+            .setPriority(spec.priority)
+            .setSilent(spec.silent)
             .setCategory(
                 if (payload.eventType == "approval") {
                     NotificationCompat.CATEGORY_ALARM
@@ -163,11 +196,12 @@ object AndroidPushNotifications {
         }
     }
 
-    private data class NotificationSpec(
+    internal data class NotificationSpec(
         val channelId: String,
         val title: String,
         val body: String,
         val priority: Int,
+        val silent: Boolean,
     )
 }
 
@@ -225,7 +259,7 @@ class AndroidUnifiedPushReceiver : BroadcastReceiver() {
                             AuraWireJson.decodeFromString(PushWakeupPayload.serializer(), raw)
                         }.getOrNull() ?: return@launch
                         if (payload.v == 1) {
-                            AndroidPushNotifications.showContentFreeNotification(context, payload)
+                            AndroidPushNotifications.showContentFreeNotification(context, payload, authorized)
                         }
                     }
 

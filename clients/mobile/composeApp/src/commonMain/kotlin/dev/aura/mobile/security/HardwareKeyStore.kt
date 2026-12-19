@@ -59,6 +59,8 @@ data class PairedDeviceState(
     val palette: AuraPalette = AuraPalette.MONOCHROME,
     val themeMode: AuraThemeMode = AuraThemeMode.SYSTEM,
     val quietHoursEnabled: Boolean = true,
+    val quietHoursStartMinutes: Int = QuietHoursPolicy.DEFAULT_START_MINUTES,
+    val quietHoursEndMinutes: Int = QuietHoursPolicy.DEFAULT_END_MINUTES,
     val talkPreferences: TalkPreferences = TalkPreferences(),
 )
 
@@ -72,6 +74,15 @@ interface SecureCredentialStore {
         themeMode: AuraThemeMode? = null,
         quietHoursEnabled: Boolean? = null,
     )
+    suspend fun updateQuietHoursSchedule(startMinutes: Int, endMinutes: Int) {
+        val current = load() ?: return
+        save(
+            current.copy(
+                quietHoursStartMinutes = QuietHoursPolicy.normalizeMinutes(startMinutes),
+                quietHoursEndMinutes = QuietHoursPolicy.normalizeMinutes(endMinutes),
+            ),
+        )
+    }
     suspend fun updateTalkPreferences(preferences: TalkPreferences) {
         val current = load() ?: return
         save(current.copy(talkPreferences = preferences))

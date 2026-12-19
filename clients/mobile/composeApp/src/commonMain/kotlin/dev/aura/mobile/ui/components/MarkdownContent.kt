@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +36,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -63,6 +65,7 @@ import com.mikepenz.markdown.model.markdownPadding
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.theme.AuraColors
 import dev.aura.mobile.ui.theme.LocalAuraColors
+import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 import dev.snipme.highlights.Highlights
 import dev.snipme.highlights.model.BoldHighlight
 import dev.snipme.highlights.model.ColorHighlight
@@ -213,6 +216,7 @@ fun MarkdownContent(
         shouldHighlightCodeBlock(displayText, isStreaming)
     }
     val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
     val textColor = if (muted) c.ink2 else c.ink
 
     val bodyStyle = if (muted) {
@@ -295,14 +299,14 @@ fun MarkdownContent(
         ),
         text = bodyStyle,
         code = TextStyle(
-            fontFamily = FontFamily.Monospace,
+            fontFamily = monoFont,
             fontWeight = FontWeight.Normal,
             fontSize = 12.5.sp,
             lineHeight = 19.sp,
             color = c.ink,
         ),
         inlineCode = bodyStyle.copy(
-            fontFamily = FontFamily.Monospace,
+            fontFamily = monoFont,
             fontSize = if (muted) 12.sp else 13.sp,
             color = textColor,
         ),
@@ -463,13 +467,14 @@ private fun AuraCodeCard(
                 )
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable {
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onCopyCode(code)
                             copied = true
                         }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {

@@ -178,25 +178,54 @@ object AuraIcons {
         }
     }
 
-    val EditNew: ImageVector by lazy {
-        strokeIcon("EditNew") {
+    val ComposeNew: ImageVector by lazy {
+        strokeIcon("ComposeNew") {
             path(
                 stroke = stroke,
                 strokeLineWidth = 1.7f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             ) {
-                moveTo(12f, 20f)
-                lineTo(20f, 20f)
+                moveTo(11f, 4f)
+                lineTo(5.5f, 4f)
+                curveTo(4.7f, 4f, 4f, 4.7f, 4f, 5.5f)
+                lineTo(4f, 18.5f)
+                curveTo(4f, 19.3f, 4.7f, 20f, 5.5f, 20f)
+                lineTo(18.5f, 20f)
+                curveTo(19.3f, 20f, 20f, 19.3f, 20f, 18.5f)
+                lineTo(20f, 13f)
+                moveTo(18.5f, 3.5f)
+                lineTo(20.5f, 5.5f)
+                lineTo(12f, 14f)
+                lineTo(9.5f, 14.5f)
+                lineTo(10f, 12f)
+                close()
+            }
+        }
+    }
+
+    val RenamePencil: ImageVector by lazy {
+        strokeIcon("RenamePencil") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
                 moveTo(16.5f, 3.5f)
                 lineTo(20.5f, 7.5f)
                 lineTo(8f, 20f)
                 lineTo(4f, 20f)
                 lineTo(4f, 16f)
                 close()
+                moveTo(14f, 6f)
+                lineTo(18f, 10f)
             }
         }
     }
+
+    val EditNew: ImageVector
+        get() = ComposeNew
 
     val Search: ImageVector by lazy {
         strokeIcon("Search") {
@@ -217,16 +246,41 @@ object AuraIcons {
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             ) {
-                moveTo(12f, 9f)
-                arcTo(3f, 3f, 0f, true, true, 11.99f, 9f)
-                moveTo(12f, 3f); lineTo(12f, 5f)
-                moveTo(12f, 19f); lineTo(12f, 21f)
-                moveTo(3f, 12f); lineTo(5f, 12f)
-                moveTo(19f, 12f); lineTo(21f, 12f)
-                moveTo(5.6f, 5.6f); lineTo(7.1f, 7.1f)
-                moveTo(16.9f, 16.9f); lineTo(18.4f, 18.4f)
-                moveTo(18.4f, 5.6f); lineTo(16.9f, 7.1f)
-                moveTo(7.1f, 16.9f); lineTo(5.6f, 18.4f)
+                moveTo(12f, 9.2f)
+                arcTo(2.8f, 2.8f, 0f, true, true, 11.99f, 9.2f)
+                moveTo(19.4f, 15f)
+                lineTo(21f, 13.7f)
+                lineTo(21f, 10.3f)
+                lineTo(19.4f, 9f)
+                lineTo(18.7f, 7.3f)
+                lineTo(19.3f, 5.3f)
+                lineTo(16.9f, 3.9f)
+                lineTo(15.2f, 5f)
+                lineTo(13.5f, 4.3f)
+                lineTo(12.8f, 2.5f)
+                lineTo(11.2f, 2.5f)
+                lineTo(10.5f, 4.3f)
+                lineTo(8.8f, 5f)
+                lineTo(7.1f, 3.9f)
+                lineTo(4.7f, 5.3f)
+                lineTo(5.3f, 7.3f)
+                lineTo(4.6f, 9f)
+                lineTo(3f, 10.3f)
+                lineTo(3f, 13.7f)
+                lineTo(4.6f, 15f)
+                lineTo(5.3f, 16.7f)
+                lineTo(4.7f, 18.7f)
+                lineTo(7.1f, 20.1f)
+                lineTo(8.8f, 19f)
+                lineTo(10.5f, 19.7f)
+                lineTo(11.2f, 21.5f)
+                lineTo(12.8f, 21.5f)
+                lineTo(13.5f, 19.7f)
+                lineTo(15.2f, 19f)
+                lineTo(16.9f, 20.1f)
+                lineTo(19.3f, 18.7f)
+                lineTo(18.7f, 16.7f)
+                close()
             }
         }
     }
@@ -265,6 +319,10 @@ object AuraIcons {
                 arcTo(3f, 3f, 0f, false, false, 14.1f, 13.1f)
                 moveTo(15f, 10f); lineTo(15f, 6f)
                 arcTo(3f, 3f, 0f, false, false, 9.6f, 4.2f)
+                moveTo(5f, 11f)
+                arcTo(7f, 7f, 0f, false, false, 16.4f, 16.4f)
+                moveTo(18.7f, 13f)
+                arcTo(7f, 7f, 0f, false, false, 19f, 11f)
                 moveTo(12f, 18f); lineTo(12f, 21f)
             }
         }
@@ -325,9 +383,33 @@ object AuraIcons {
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             ) {
-                moveTo(12f, 3f); lineTo(12f, 15f)
-                moveTo(7f, 8f); lineTo(12f, 3f); lineTo(17f, 8f)
-                moveTo(5f, 15f); lineTo(5f, 20f); lineTo(19f, 20f); lineTo(19f, 15f)
+                moveTo(18f, 6f)
+                arcTo(2.2f, 2.2f, 0f, true, true, 17.99f, 6f)
+                moveTo(6f, 12f)
+                arcTo(2.2f, 2.2f, 0f, true, true, 5.99f, 12f)
+                moveTo(18f, 18f)
+                arcTo(2.2f, 2.2f, 0f, true, true, 17.99f, 18f)
+                moveTo(8f, 10.9f); lineTo(16f, 7.1f)
+                moveTo(8f, 13.1f); lineTo(16f, 16.9f)
+            }
+        }
+    }
+
+    val Flash: ImageVector by lazy {
+        strokeIcon("Flash") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(13f, 2.5f)
+                lineTo(5.5f, 13f)
+                lineTo(12f, 13f)
+                lineTo(11f, 21.5f)
+                lineTo(18.5f, 11f)
+                lineTo(12f, 11f)
+                close()
             }
         }
     }

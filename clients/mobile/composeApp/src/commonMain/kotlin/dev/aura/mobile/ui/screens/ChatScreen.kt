@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -88,7 +89,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -114,11 +115,16 @@ import dev.aura.mobile.ui.state.AssistantSegment
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.state.ChatTimelineItem
 import dev.aura.mobile.ui.state.buildChatTimeline
+import dev.aura.mobile.ui.state.formatApprovalBadgeText
+import dev.aura.mobile.ui.state.formatRiskClassLabel
+import dev.aura.mobile.ui.state.formatToolDisplayName
 import dev.aura.mobile.ui.state.panelHudIsIndeterminate
 import dev.aura.mobile.ui.state.panelHudProgressFraction
 import dev.aura.mobile.ui.state.panelHudSubtitle
 import dev.aura.mobile.ui.state.panelsForSession
+import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
+import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -212,6 +218,9 @@ fun ChatScreen(
     val personaTitle = state.activePersonaDisplayName
     val personaDescription = state.activePersonaSummary?.description.orEmpty()
     val timeline = remember(state.events) { buildChatTimeline(state.events) }
+    val latestAssistantTurnKey = remember(timeline) {
+        timeline.lastOrNull { it is ChatTimelineItem.AssistantTurn }?.key
+    }
 
     LaunchedEffect(state.activeSessionId, forceScrollTrigger) {
         val count = listState.layoutInfo.totalItemsCount
@@ -258,26 +267,31 @@ fun ChatScreen(
             .background(c.bg)
             .statusBarsPadding(),
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 4.dp),
         ) {
-            IconButton(onClick = onOpenDrawer) {
+            IconButton(
+                onClick = onOpenDrawer,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(48.dp),
+            ) {
                 Icon(AuraIcons.Menu, contentDescription = "Menu", tint = c.ink2, modifier = Modifier.size(21.dp))
             }
 
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 4.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenPersonaSheet)
+                    .align(Alignment.Center)
+                    .padding(horizontal = 104.dp)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
+                    .clickable(role = Role.Button, onClick = onOpenPersonaSheet)
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -317,34 +331,41 @@ fun ChatScreen(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 IconButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onNewSession()
                     },
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Icon(AuraIcons.EditNew, contentDescription = "New chat", tint = c.ink2, modifier = Modifier.size(19.dp))
+                    Icon(AuraIcons.ComposeNew, contentDescription = "New chat", tint = c.ink2, modifier = Modifier.size(19.dp))
                 }
-                Box {
-                    IconButton(onClick = onOpenInbox) {
+                Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    IconButton(onClick = onOpenInbox, modifier = Modifier.size(48.dp)) {
                         Icon(AuraIcons.Shield, contentDescription = "Approvals", tint = c.ink2, modifier = Modifier.size(20.dp))
                     }
                     if (state.openApprovalsCount > 0) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 6.dp, end = 6.dp)
-                                .size(16.dp)
+                                .padding(top = 5.dp, end = 4.dp)
+                                .heightIn(min = 18.dp)
+                                .widthIn(min = 18.dp)
                                 .clip(CircleShape)
-                                .background(c.primaryBg),
+                                .background(c.primaryBg)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = state.openApprovalsCount.toString(),
+                                text = formatApprovalBadgeText(state.openApprovalsCount),
                                 color = c.primaryFg,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
                             )
                         }
                     }
@@ -352,36 +373,36 @@ fun ChatScreen(
             }
         }
 
-        if (state.connectionState == RealtimeConnectionState.DISCONNECTED) {
-            StripBanner(
-                text = "Offline — messages queue locally",
-                actionLabel = null,
-                warn = true,
-                onAction = {},
-            )
-        }
-
-        if (state.isReadOnlyCrossChannel) {
-            StripBanner(
-                text = "${state.activeSessionOrigin.replaceFirstChar { it.uppercase() }} session · read-only",
-                actionLabel = "Continue in App",
-                warn = false,
-                onAction = onContinueCrossChannel,
-            )
+        val streamRefreshError = state.streamRefreshError
+        when {
+            state.connectionState == RealtimeConnectionState.DISCONNECTED -> {
+                StripBanner(
+                    text = "Offline — messages queue locally",
+                    actionLabel = null,
+                    warn = true,
+                    onAction = {},
+                )
+            }
+            !streamRefreshError.isNullOrBlank() -> {
+                StripBanner(
+                    text = streamRefreshError,
+                    actionLabel = "Retry",
+                    warn = true,
+                    onAction = onRetryRefreshSession,
+                )
+            }
+            state.isReadOnlyCrossChannel -> {
+                StripBanner(
+                    text = "${state.activeSessionOrigin.replaceFirstChar { it.uppercase() }} session · read-only",
+                    actionLabel = "Continue in App",
+                    warn = false,
+                    onAction = onContinueCrossChannel,
+                )
+            }
         }
 
         if (state.activeSessionTainted) {
             TaintedHairlineNotice()
-        }
-
-        val streamRefreshError = state.streamRefreshError
-        if (!streamRefreshError.isNullOrBlank()) {
-            StripBanner(
-                text = streamRefreshError,
-                actionLabel = "Retry",
-                warn = true,
-                onAction = onRetryRefreshSession,
-            )
         }
 
         LiveCanvasHudStrip(
@@ -413,17 +434,23 @@ fun ChatScreen(
                     }
                 } else if (timeline.isEmpty() && state.outbox.isEmpty() && state.streamingBuffer.isEmpty() && !state.turnRunning) {
                     item(key = "empty") {
-                        CalmEmptyState(
-                            persona = state.activePersona,
-                            personaTitle = personaTitle,
-                            personaDescription = personaDescription,
-                            readOnly = state.isReadOnlyCrossChannel,
-                            onPickStarter = { prompt ->
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSendMessage(prompt)
-                                forceScrollTrigger++
-                            },
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillParentMaxHeight()
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CalmEmptyState(
+                                persona = state.activePersona,
+                                personaTitle = personaTitle,
+                                personaDescription = personaDescription,
+                                readOnly = state.isReadOnlyCrossChannel,
+                                onPickStarter = { prompt ->
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onDraftChange(prompt)
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -448,6 +475,7 @@ fun ChatScreen(
 
                         is ChatTimelineItem.AssistantTurn -> {
                             val retryText = item.retryPrompt
+                            val isLatestAssistantTurn = item.key == latestAssistantTurnKey
                             AssistantTurnItem(
                                 item = item,
                                 attachmentPreviews = state.attachmentPreviews,
@@ -459,7 +487,7 @@ fun ChatScreen(
                                 onShareAttachment = onShareAttachment,
                                 onCopyText = onCopyText,
                                 onShareText = onShareText,
-                                onRetry = if (!state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
+                                onRetry = if (isLatestAssistantTurn && !state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
                                     {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSendMessage(retryText)
@@ -561,11 +589,11 @@ fun ChatScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(c.surface2)
                         .border(1.dp, c.hairlineStrong, CircleShape)
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             scope.launch {
                                 val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
@@ -618,9 +646,9 @@ fun ChatScreen(
                     ) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(AuraRadius.Sm))
                                 .background(c.surface)
-                                .border(1.dp, c.hairline, RoundedCornerShape(8.dp))
+                                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
                                 .padding(2.dp),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
@@ -628,10 +656,12 @@ fun ChatScreen(
                                 val selected = state.deliveryMode.equals(mode, ignoreCase = true)
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(AuraRadius.Sm))
                                         .background(if (selected) c.surface2 else c.bg.copy(alpha = 0f))
-                                        .clickable { onSetDeliveryMode(mode) }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                        .clickable(role = Role.Button) { onSetDeliveryMode(mode) }
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = mode.replaceFirstChar { it.uppercase() },
@@ -646,11 +676,12 @@ fun ChatScreen(
                         if (hasInput) {
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(AuraRadius.Sm))
                                     .background(c.surface)
-                                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(8.dp))
-                                    .clickable(onClick = stopCurrentTurn)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Sm))
+                                    .clickable(role = Role.Button, onClick = stopCurrentTurn)
+                                    .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
@@ -714,11 +745,12 @@ fun ChatScreen(
                             val previewBytes = state.attachmentPreviews[att.artifactId]
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(AuraRadius.Md))
                                     .background(c.surface)
-                                    .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
-                                    .clickable { onRemoveAttachment(att.artifactId) }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                                    .clickable(role = Role.Button) { onRemoveAttachment(att.artifactId) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -764,18 +796,18 @@ fun ChatScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(26.dp))
+                        .clip(RoundedCornerShape(AuraRadius.Xl))
                         .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(26.dp))
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Xl))
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    IconButton(onClick = onOpenAttachSheet, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = onOpenAttachSheet, modifier = Modifier.size(48.dp)) {
                         Icon(AuraIcons.Plus, contentDescription = "Attach", tint = c.ink2, modifier = Modifier.size(19.dp))
                     }
 
-                    Box(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Box(modifier = Modifier.weight(1f).padding(vertical = 12.dp)) {
                         if (draft.isEmpty()) {
                             Text(
                                 text = if (state.turnRunning) "Send follow-up…" else "Message $personaTitle",
@@ -856,7 +888,7 @@ private fun CalmEmptyState(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 64.dp, bottom = 24.dp),
+            .padding(vertical = 24.dp),
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -882,11 +914,13 @@ private fun CalmEmptyState(
                 starters.forEach { prompt ->
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Md))
                             .background(c.surface)
-                            .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
-                            .clickable { onPickStarter(prompt) }
-                            .padding(horizontal = 13.dp, vertical = 9.dp),
+                            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                            .clickable(role = Role.Button) { onPickStarter(prompt) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
                             text = prompt,
@@ -948,15 +982,23 @@ private fun StripBanner(
                 modifier = Modifier.weight(1f),
             )
             if (actionLabel != null) {
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        textDecoration = TextDecoration.Underline,
-                    ),
-                    color = c.ink,
-                    modifier = Modifier.clickable(onClick = onAction).padding(start = 12.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .clickable(role = Role.Button, onClick = onAction)
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            textDecoration = TextDecoration.Underline,
+                        ),
+                        color = c.ink,
+                    )
+                }
             }
         }
         HorizontalDivider(color = c.hairline)
@@ -983,7 +1025,7 @@ private fun TaintedHairlineNotice() {
                     .background(c.warn),
             )
             Text(
-                text = "Tainted session · untrusted content entered",
+                text = "External content in chat · review actions carefully",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                 color = c.ink2,
                 maxLines = 1,
@@ -1182,7 +1224,7 @@ private fun AssistantTurnItem(
         if (item.copyableText.isNotBlank()) {
             Row(
                 modifier = Modifier.padding(top = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 QuietMessageAction(
@@ -1224,8 +1266,9 @@ private fun FileAttachmentCard(
     onShare: (FileAttachmentRef) -> Unit,
 ) {
     val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
     val haptics = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(AuraRadius.Md)
     val badgeLabel = remember(file.filename, file.mediaType) {
         fileExtensionBadge(file.filename, file.mediaType)
     }
@@ -1263,7 +1306,7 @@ private fun FileAttachmentCard(
             if (badgeLabel != null) {
                 Text(
                     text = badgeLabel,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = monoFont,
                     fontWeight = FontWeight.Bold,
                     fontSize = if (badgeLabel.length >= 4) 9.5.sp else 10.5.sp,
                     letterSpacing = 0.2.sp,
@@ -1317,40 +1360,33 @@ private fun FileAttachmentCard(
         } else {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSave(file)
-                        },
-                    contentAlignment = Alignment.Center,
+                IconButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSave(file)
+                    },
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = AuraIcons.Download,
                         contentDescription = "Save to Downloads",
                         tint = c.ink2,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onShare(file)
-                        },
-                    contentAlignment = Alignment.Center,
+                IconButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onShare(file)
+                    },
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = AuraIcons.Share,
                         contentDescription = "Share file",
                         tint = c.ink2,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -1412,14 +1448,15 @@ private fun CompletedToolsPill(
 
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(AuraRadius.Md))
             .background(c.surface)
-            .border(1.dp, c.hairline, RoundedCornerShape(10.dp)),
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md)),
     ) {
         Row(
             modifier = Modifier
-                .clickable { expanded = !expanded }
-                .padding(horizontal = 11.dp, vertical = 7.dp),
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1469,9 +1506,8 @@ private fun CompletedToolsPill(
                                     modifier = Modifier.size(12.dp),
                                 )
                                 Text(
-                                    text = tool.name,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
+                                    text = formatToolDisplayName(tool.name),
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = c.ink2,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1524,19 +1560,20 @@ private fun FailureNoticeItem(
         if (onRetry != null) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Sm))
                     .background(c.surface)
-                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onRetry)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Sm))
+                    .clickable(role = Role.Button, onClick = onRetry)
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Icon(
                     imageVector = AuraIcons.Retry,
                     contentDescription = "Retry",
                     tint = c.ink,
-                    modifier = Modifier.size(12.dp),
+                    modifier = Modifier.size(13.dp),
                 )
                 Text(
                     text = "Retry",
@@ -1557,13 +1594,14 @@ private fun QuietMessageAction(
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 3.dp, horizontal = 2.dp),
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(AuraRadius.Sm))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(13.dp))
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(14.dp))
         Text(label, style = MaterialTheme.typography.labelSmall, color = tint)
     }
 }
@@ -1700,21 +1738,25 @@ private fun OutboxItem(
             if (failed) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
                         .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(7.dp))
-                        .clickable(onClick = onRetry)
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Sm))
+                        .clickable(role = Role.Button, onClick = onRetry)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text("Retry", style = MaterialTheme.typography.labelSmall, color = c.ink)
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
                         .background(c.dangerBg)
-                        .border(1.dp, c.danger.copy(alpha = 0.3f), RoundedCornerShape(7.dp))
-                        .clickable(onClick = onDiscard)
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                        .border(1.dp, c.danger.copy(alpha = 0.3f), RoundedCornerShape(AuraRadius.Sm))
+                        .clickable(role = Role.Button, onClick = onDiscard)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text("Discard", style = MaterialTheme.typography.labelSmall, color = c.danger)
                 }
@@ -1749,18 +1791,25 @@ private fun ComposerActionButton(
             ComposerActionMode.SEND -> {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(c.primaryBg)
-                        .clickable(onClick = onSend),
+                        .clickable(role = Role.Button, onClick = onSend),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        AuraIcons.ArrowUp,
-                        contentDescription = "Send",
-                        tint = c.primaryFg,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(c.primaryBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            AuraIcons.ArrowUp,
+                            contentDescription = "Send",
+                            tint = c.primaryFg,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
 
@@ -1777,61 +1826,75 @@ private fun ComposerActionButton(
                 )
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(c.surface2)
-                        .clickable(onClick = onStop),
+                        .clickable(role = Role.Button, onClick = onStop),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val strokePx = 2.dp.toPx()
-                        val inset = strokePx / 2f + 1.dp.toPx()
-                        val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
-                        val topLeft = Offset(inset, inset)
-                        drawArc(
-                            color = c.hairlineStrong,
-                            startAngle = 0f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            topLeft = topLeft,
-                            size = arcSize,
-                            style = Stroke(width = strokePx),
-                        )
-                        drawArc(
-                            color = c.ink,
-                            startAngle = sweepAngle,
-                            sweepAngle = 110f,
-                            useCenter = false,
-                            topLeft = topLeft,
-                            size = arcSize,
-                            style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                        )
-                    }
                     Box(
                         modifier = Modifier
-                            .size(11.dp)
-                            .clip(RoundedCornerShape(2.5.dp))
-                            .background(c.ink),
-                    )
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(c.surface2),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val strokePx = 2.dp.toPx()
+                            val inset = strokePx / 2f + 1.dp.toPx()
+                            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                            val topLeft = Offset(inset, inset)
+                            drawArc(
+                                color = c.hairlineStrong,
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = Stroke(width = strokePx),
+                            )
+                            drawArc(
+                                color = c.ink,
+                                startAngle = sweepAngle,
+                                sweepAngle = 110f,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(RoundedCornerShape(2.5.dp))
+                                .background(c.ink),
+                        )
+                    }
                 }
             }
 
             ComposerActionMode.VOICE -> {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(c.surface2)
-                        .border(1.dp, c.hairline, CircleShape)
-                        .clickable(onClick = onVoice),
+                        .clickable(role = Role.Button, onClick = onVoice),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        AuraIcons.Waveform,
-                        contentDescription = "Voice chat",
-                        tint = c.ink,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(c.surface2)
+                            .border(1.dp, c.hairline, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            AuraIcons.Waveform,
+                            contentDescription = "Voice chat",
+                            tint = c.ink,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1847,9 +1910,10 @@ private fun WorkingActivityBlock(
     onToggle: () -> Unit,
 ) {
     val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
     val activeStep = steps.lastOrNull { it.running }
     val title = when {
-        activeStep != null -> "Running ${activeStep.toolName}"
+        activeStep != null -> formatToolDisplayName(activeStep.toolName)
         streaming -> "Writing response"
         steps.isNotEmpty() -> "Working · ${steps.size} ${if (steps.size == 1) "step" else "steps"}"
         else -> "Thinking"
@@ -1874,14 +1938,15 @@ private fun WorkingActivityBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(AuraRadius.Lg))
             .background(c.surface)
-            .border(1.dp, c.hairline, RoundedCornerShape(14.dp)),
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg)),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(enabled = steps.isNotEmpty(), onClick = onToggle)
+                .heightIn(min = 48.dp)
+                .clickable(enabled = steps.isNotEmpty(), role = Role.Button, onClick = onToggle)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1909,11 +1974,7 @@ private fun WorkingActivityBlock(
                 }
                 Text(
                     text = title,
-                    style = if (activeStep != null) {
-                        MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                    } else {
-                        MaterialTheme.typography.bodyMedium
-                    },
+                    style = MaterialTheme.typography.bodyMedium,
                     color = c.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1927,7 +1988,7 @@ private fun WorkingActivityBlock(
                 if (elapsedLabel.isNotEmpty()) {
                     Text(
                         text = elapsedLabel,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = monoFont,
                         fontSize = 11.sp,
                         color = c.ink3,
                     )
@@ -1979,9 +2040,8 @@ private fun WorkingActivityBlock(
                                     )
                                 }
                                 Text(
-                                    text = step.toolName,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
+                                    text = formatToolDisplayName(step.toolName),
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = if (step.running) c.ink else c.ink2,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -2006,21 +2066,22 @@ fun InlineApprovalBlock(
     onClick: () -> Unit,
 ) {
     val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
     val settled = card.state != "opening" && card.state != "pending"
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(AuraRadius.Lg))
             .background(c.surface)
-            .border(1.dp, c.hairlineStrong, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Lg))
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             val kicker = when {
                 settled -> "${card.decision ?: card.state} · ${card.resolvedSurface ?: "synced"}"
-                !card.taintSource.isNullOrBlank() -> "APPROVAL REQUIRED · TAINTED"
+                !card.taintSource.isNullOrBlank() -> "APPROVAL REQUIRED · EXTERNAL CONTENT"
                 else -> "APPROVAL REQUIRED"
             }
             Text(
@@ -2029,15 +2090,15 @@ fun InlineApprovalBlock(
                 color = if (settled) c.ok else c.warn,
             )
             Text(
-                text = card.riskClass.replaceFirstChar { it.uppercase() },
+                text = formatRiskClassLabel(card.riskClass),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (card.riskClass == "destructive" || card.riskClass == "trust_grant") c.danger else c.ink3,
             )
         }
 
         Text(
-            text = card.cardText.ifBlank { "${card.toolName}@${card.toolVersion}" },
-            fontFamily = FontFamily.Monospace,
+            text = card.cardText.ifBlank { formatToolDisplayName(card.toolName) },
+            fontFamily = monoFont,
             fontSize = 12.sp,
             lineHeight = 18.sp,
             color = c.ink,
@@ -2048,7 +2109,7 @@ fun InlineApprovalBlock(
         HorizontalDivider(color = c.hairline)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
-                text = if (card.unlockRequired && !settled) "Biometric unlock required" else "Exact digest bound",
+                text = if (card.unlockRequired && !settled) "Biometric unlock required" else "Verified action details",
                 style = MaterialTheme.typography.labelMedium,
                 color = c.ink2,
             )
@@ -2100,17 +2161,19 @@ private fun InlineClarificationBlock(
                 val isPicked = opt.label in selected
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
                         .background(if (isPicked) c.primaryBg else c.bg)
-                        .border(1.dp, if (isPicked) c.primaryBg else c.hairlineStrong, RoundedCornerShape(99.dp))
-                        .clickable {
+                        .border(1.dp, if (isPicked) c.primaryBg else c.hairlineStrong, CircleShape)
+                        .clickable(role = Role.Button) {
                             if (q.multiSelect) {
                                 selected = if (isPicked) selected - opt.label else selected + opt.label
                             } else {
                                 onSubmitSelected(card, q.id, q.prompt, listOf(opt.label))
                             }
                         }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = opt.label,
@@ -2122,10 +2185,12 @@ private fun InlineClarificationBlock(
 
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(99.dp))
-                    .border(1.dp, c.hairline, RoundedCornerShape(99.dp))
-                    .clickable { showOther = !showOther }
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, c.hairline, CircleShape)
+                    .clickable(role = Role.Button) { showOther = !showOther }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text("Other…", style = MaterialTheme.typography.labelMedium, color = c.ink2)
             }
@@ -2134,10 +2199,12 @@ private fun InlineClarificationBlock(
         if (q.multiSelect && selected.isNotEmpty()) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.primaryBg)
-                    .clickable { onSubmitSelected(card, q.id, q.prompt, selected.toList()) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .clickable(role = Role.Button) { onSubmitSelected(card, q.id, q.prompt, selected.toList()) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = "Submit (${selected.size})",
@@ -2151,14 +2218,15 @@ private fun InlineClarificationBlock(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.bg)
-                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                    .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(modifier = Modifier.weight(1f)) {
+                Box(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
                     if (otherText.isEmpty()) {
                         Text("Write custom answer", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
                     }
@@ -2170,15 +2238,23 @@ private fun InlineClarificationBlock(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Text(
-                    text = "Send",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (otherText.isNotBlank()) c.ink else c.ink3,
-                    modifier = Modifier.clickable(enabled = otherText.isNotBlank()) {
-                        onSubmitFreeText(card, otherText)
-                        otherText = ""
-                    },
-                )
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .clickable(enabled = otherText.isNotBlank(), role = Role.Button) {
+                            onSubmitFreeText(card, otherText)
+                            otherText = ""
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Send",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (otherText.isNotBlank()) c.ink else c.ink3,
+                    )
+                }
             }
         }
     }

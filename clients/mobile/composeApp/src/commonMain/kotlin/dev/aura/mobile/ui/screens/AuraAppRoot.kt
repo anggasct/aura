@@ -14,18 +14,26 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -41,12 +49,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,23 +67,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TalkBargeInAction
+import dev.aura.mobile.protocol.TalkPhase
 import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkSessionState
-import dev.aura.mobile.ui.components.AuraBottomSheet
+import dev.aura.mobile.ui.components.AuraModalBottomSheet
 import dev.aura.mobile.ui.components.CanvasPanelContent
 import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.ImageLightboxOverlay
@@ -90,15 +102,20 @@ import dev.aura.mobile.ui.state.monogramLetter
 import dev.aura.mobile.ui.state.orderPersonas
 import dev.aura.mobile.ui.state.panelsForSession
 import dev.aura.mobile.ui.state.sortCanvasPanels
+import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.AuraTheme
 import dev.aura.mobile.ui.theme.LocalAuraColors
+import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun AuraAppRoot(
     controller: AuraAppController,
-    qrScannerSlot: @Composable (onScanned: (String) -> Unit) -> Unit,
+    appVersion: String = "0.1.0",
+    qrScannerSlot: @Composable (onScanned: (String) -> Unit, onClose: () -> Unit) -> Unit,
     onPickPhoto: () -> Unit,
     onPickFile: () -> Unit,
     onTakePhoto: () -> Unit = {},
@@ -129,37 +146,15 @@ fun AuraAppRoot(
     var lightboxArtifactId by remember { mutableStateOf<String?>(null) }
     var crashReport by remember(initialCrashReport) { mutableStateOf(initialCrashReport) }
 
-    var lastApprovalCard by remember { mutableStateOf<ApprovalCardView?>(null) }
-    if (state.inspectingApproval != null) {
-        lastApprovalCard = state.inspectingApproval
-    }
-    var lastRenameSession by remember { mutableStateOf<SessionSummary?>(null) }
-    if (renamingSession != null) {
-        lastRenameSession = renamingSession
-    }
-    var lastActionsSession by remember { mutableStateOf<SessionSummary?>(null) }
-    if (actionsSession != null) {
-        lastActionsSession = actionsSession
-    }
-    var lastDeletingSession by remember { mutableStateOf<SessionSummary?>(null) }
-    if (deletingSession != null) {
-        lastDeletingSession = deletingSession
-    }
     val cascadeSession = remember(state.pendingCascadeDeleteSessionId, state.sessions) {
         val id = state.pendingCascadeDeleteSessionId ?: return@remember null
         state.sessions.firstOrNull { it.id == id } ?: SessionSummary(id = id, title = id)
     }
-    var lastCascadeSession by remember { mutableStateOf<SessionSummary?>(null) }
-    if (cascadeSession != null) {
-        lastCascadeSession = cascadeSession
-    }
-    var lastCrashReport by remember { mutableStateOf<String?>(null) }
-    if (crashReport != null) {
-        lastCrashReport = crashReport
-    }
     var lastToastText by remember { mutableStateOf("") }
+    var lastToastIsError by remember { mutableStateOf(false) }
     if (state.toastMessage != null) {
         lastToastText = state.toastMessage.orEmpty()
+        lastToastIsError = state.toastIsError
     }
     val sessionCanvasPanels = remember(state.canvasPanels, state.activeSessionId) {
         panelsForSession(state.canvasPanels, state.activeSessionId)
@@ -176,12 +171,6 @@ fun AuraAppRoot(
         val targetId = state.inspectingCanvasPanelId ?: return@remember null
         canvasSheetPanels.firstOrNull { it.id == targetId } ?: canvasSheetPanels.firstOrNull()
     }
-    var lastCanvasPanel by remember { mutableStateOf<CanvasPanel?>(null) }
-    var lastCanvasTabs by remember { mutableStateOf<List<CanvasPanel>>(emptyList()) }
-    if (activeCanvasPanel != null) {
-        lastCanvasPanel = activeCanvasPanel
-        lastCanvasTabs = canvasSheetPanels
-    }
 
     LaunchedEffect(
         state.route,
@@ -193,13 +182,14 @@ fun AuraAppRoot(
         state.talk.deviceTtsSpeaking,
         state.talkPreferences.language,
         state.talkPreferences.bargeInEnabled,
+        state.talkPreferences.wakeWordEnabled,
     ) {
         onTalkStateChanged(state.route, state.talk, state.talkPreferences)
     }
 
-    LaunchedEffect(state.toastMessage) {
+    LaunchedEffect(state.toastMessage, state.toastIsError) {
         if (state.toastMessage != null) {
-            delay(2_400L)
+            delay(if (state.toastIsError) 4_500L else 2_400L)
             controller.clearToast()
         }
     }
@@ -327,9 +317,12 @@ fun AuraAppRoot(
                                 playbackRmsFlow = controller.talkPlaybackRmsFlow,
                                 onToggleMute = { controller.toggleVoiceMute() },
                                 onToggleStandby = { controller.toggleTalkStandby() },
-                                onInterruptSpeech = {
-                                    onStopVoicePlayback()
-                                    controller.triggerBargeIn(TalkBargeInAction.INTERRUPT_SPEECH)
+                                onPrimaryTalkAction = {
+                                    val t = state.talk
+                                    if (t.isSpeaking || t.phase == TalkPhase.THINKING || t.phase == TalkPhase.WORKING || t.workRunning) {
+                                        onStopVoicePlayback()
+                                    }
+                                    controller.handleTalkPrimaryAction()
                                 },
                                 onCancelTurn = {
                                     onStopVoicePlayback()
@@ -340,14 +333,13 @@ fun AuraAppRoot(
                                     controller.endTalkMode()
                                 },
                                 onInspectApproval = {
-                                    val firstOpen = state.approvals.firstOrNull {
+                                    val hasOpen = state.approvals.any {
                                         it.state == "opening" || it.state == "pending"
                                     }
-                                    if (firstOpen != null) {
-                                        controller.inspectApproval(firstOpen.tokenId)
-                                    } else {
-                                        controller.navigate(AppRoute.INBOX)
+                                    if (!hasOpen) {
+                                        onStopVoicePlayback()
                                     }
+                                    controller.openApprovalsFromTalk()
                                 },
                                 onInspectCanvas = {
                                     controller.openCanvasPanel()
@@ -362,11 +354,15 @@ fun AuraAppRoot(
                         AppRoute.SETTINGS -> {
                             SettingsScreen(
                                 state = state,
+                                appVersion = appVersion,
                                 onBack = { controller.navigate(AppRoute.CHAT) },
                                 onSelectPalette = { controller.updatePalette(it) },
                                 onSelectThemeMode = { controller.updateThemeMode(it) },
                                 onToggleAppLock = { controller.setAppLockEnabled(it) },
                                 onToggleQuietHours = { controller.setQuietHoursEnabled(it) },
+                                onUpdateQuietHoursSchedule = { start, end -> controller.updateQuietHoursSchedule(start, end) },
+                                onUpdateTalkPreferences = { transform -> controller.updateTalkPreferences(transform) },
+                                onReconnect = { controller.reconnectNow() },
                                 onRegisterUnifiedPush = { url -> controller.registerPushTarget("unifiedpush", url) },
                                 onUnregisterPush = { controller.unregisterPush() },
                                 onRotateCredential = { controller.rotateCredentialNow() },
@@ -464,17 +460,15 @@ fun AuraAppRoot(
                 }
             }
 
-            // Bottom sheets (layered in reverse back-dismissal priority)
-            AuraBottomSheet(
+            AuraModalBottomSheet(
                 visible = state.inspectingCanvasPanelId != null && activeCanvasPanel != null,
                 onDismiss = { controller.dismissCanvasSheet() },
             ) {
-                val panel = activeCanvasPanel ?: lastCanvasPanel
-                val tabs = if (activeCanvasPanel != null) canvasSheetPanels else lastCanvasTabs
+                val panel = activeCanvasPanel
                 if (panel != null) {
                     CanvasInspectorSheetContent(
                         panel = panel,
-                        tabs = tabs,
+                        tabs = canvasSheetPanels,
                         personas = state.personas,
                         busy = state.canvasBusyPanelId == panel.id,
                         onSelectTab = { panelId -> controller.openCanvasPanel(panelId) },
@@ -494,11 +488,11 @@ fun AuraAppRoot(
                 }
             }
 
-            AuraBottomSheet(
+            AuraModalBottomSheet(
                 visible = state.inspectingApproval != null,
                 onDismiss = { controller.dismissApprovalSheet() },
             ) {
-                val card = state.inspectingApproval ?: lastApprovalCard
+                val card = state.inspectingApproval
                 if (card != null) {
                     ApprovalDetailSheet(
                         card = card,
@@ -506,11 +500,15 @@ fun AuraAppRoot(
                         onDismiss = { controller.dismissApprovalSheet() },
                         onApprove = { action -> controller.approveInspecting(action) },
                         onReject = { controller.rejectInspecting() },
+                        onCopyText = { text ->
+                            onCopyText(text)
+                            controller.showToast("Copied")
+                        },
                     )
                 }
             }
 
-            AuraBottomSheet(
+            AuraModalBottomSheet(
                 visible = showSignOutConfirm,
                 onDismiss = { showSignOutConfirm = false },
             ) {
@@ -523,7 +521,7 @@ fun AuraAppRoot(
                 )
             }
 
-            AuraBottomSheet(
+            AuraModalBottomSheet(
                 visible = showPersonaSheet,
                 onDismiss = { showPersonaSheet = false },
             ) {
@@ -539,7 +537,7 @@ fun AuraAppRoot(
                 )
             }
 
-            AuraBottomSheet(
+            AuraModalBottomSheet(
                 visible = showAttachSheet,
                 onDismiss = { showAttachSheet = false },
             ) {
@@ -556,11 +554,11 @@ fun AuraAppRoot(
                 )
             }
 
-            AuraBottomSheet(
+            AuraModalBottomSheet(
                 visible = actionsSession != null,
                 onDismiss = { actionsSession = null },
             ) {
-                val session = actionsSession ?: lastActionsSession
+                val session = actionsSession
                 if (session != null) {
                     SessionActionsSheetContent(
                         session = session,
@@ -576,11 +574,11 @@ fun AuraAppRoot(
                 }
             }
 
-            AuraBottomSheet(
+            AuraModalBottomSheet(
                 visible = deletingSession != null,
                 onDismiss = { deletingSession = null },
             ) {
-                val session = deletingSession ?: lastDeletingSession
+                val session = deletingSession
                 if (session != null) {
                     ConfirmDeleteSessionSheetContent(
                         title = "Delete session?",
@@ -595,11 +593,11 @@ fun AuraAppRoot(
                 }
             }
 
-            AuraBottomSheet(
+            AuraModalBottomSheet(
                 visible = state.pendingCascadeDeleteSessionId != null,
                 onDismiss = { controller.dismissCascadeDeletePrompt() },
             ) {
-                val session = cascadeSession ?: lastCascadeSession
+                val session = cascadeSession
                 if (session != null) {
                     ConfirmDeleteSessionSheetContent(
                         title = "Session has forked chats",
@@ -630,11 +628,11 @@ fun AuraAppRoot(
                 )
             }
 
-            AuraBottomSheet(
+            AuraModalBottomSheet(
                 visible = renamingSession != null,
                 onDismiss = { renamingSession = null },
             ) {
-                val session = renamingSession ?: lastRenameSession
+                val session = renamingSession
                 if (session != null) {
                     RenameSessionSheetContent(
                         session = session,
@@ -647,14 +645,14 @@ fun AuraAppRoot(
                 }
             }
 
-            AuraBottomSheet(
+            AuraModalBottomSheet(
                 visible = crashReport != null,
                 onDismiss = {
                     crashReport = null
                     onDismissCrashReport()
                 },
             ) {
-                val report = crashReport ?: lastCrashReport
+                val report = crashReport
                 if (report != null) {
                     CrashReportSheetContent(
                         report = report,
@@ -670,26 +668,65 @@ fun AuraAppRoot(
                 }
             }
 
+            var snackbarDragX by remember(state.toastMessage) { mutableFloatStateOf(0f) }
+            val bottomOffset = if (state.route == AppRoute.CHAT && !state.isReadOnlyCrossChannel) 82.dp else 20.dp
             AnimatedVisibility(
                 visible = state.toastMessage != null,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 56.dp, start = 20.dp, end = 20.dp),
-                enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it / 2 },
-                exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 2 },
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                    .padding(start = 16.dp, end = 16.dp, bottom = bottomOffset),
+                enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+                exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 2 },
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.primaryBg)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .offset { IntOffset(snackbarDragX.roundToInt(), 0) }
+                        .pointerInput(state.toastMessage) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    if (abs(snackbarDragX) > 120f) {
+                                        controller.clearToast()
+                                    } else {
+                                        snackbarDragX = 0f
+                                    }
+                                },
+                                onDragCancel = { snackbarDragX = 0f },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    snackbarDragX += dragAmount
+                                },
+                            )
+                        },
                 ) {
-                    Text(
-                        text = lastToastText,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = c.primaryFg,
-                    )
+                    Snackbar(
+                        shape = RoundedCornerShape(AuraRadius.Md),
+                        containerColor = if (lastToastIsError) c.surface2 else c.primaryBg,
+                        contentColor = if (lastToastIsError) c.ink else c.primaryFg,
+                        modifier = if (lastToastIsError) {
+                            Modifier.border(1.dp, c.danger, RoundedCornerShape(AuraRadius.Md))
+                        } else {
+                            Modifier
+                        },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (lastToastIsError) {
+                                Icon(
+                                    imageVector = AuraIcons.AlertTriangle,
+                                    contentDescription = "Error",
+                                    tint = c.danger,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            Text(
+                                text = lastToastText,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = if (lastToastIsError) c.ink else c.primaryFg,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -858,20 +895,24 @@ private fun PersonaPickerSheetContent(
                     )
                 }
                 if (searchQuery.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(c.surface2)
-                            .clickable { searchQuery = "" },
-                        contentAlignment = Alignment.Center,
+                    IconButton(
+                        onClick = { searchQuery = "" },
+                        modifier = Modifier.size(48.dp),
                     ) {
-                        Icon(
-                            imageVector = AuraIcons.Close,
-                            contentDescription = "Clear search",
-                            tint = c.ink2,
-                            modifier = Modifier.size(11.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(c.surface2),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = AuraIcons.Close,
+                                contentDescription = "Clear search",
+                                tint = c.ink2,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -898,14 +939,15 @@ private fun PersonaPickerSheetContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(13.dp))
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Md))
                             .background(if (selected) c.surface2 else c.surface)
                             .border(
                                 width = 1.dp,
                                 color = if (selected) c.hairlineStrong else c.hairline,
-                                shape = RoundedCornerShape(13.dp),
+                                shape = RoundedCornerShape(AuraRadius.Md),
                             )
-                            .clickable { onPick(persona.id) }
+                            .clickable(role = Role.Button) { onPick(persona.id) }
                             .padding(horizontal = 12.dp, vertical = 11.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1006,9 +1048,10 @@ private fun AttachSheetContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(13.dp))
+                    .heightIn(min = 56.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.surface)
-                    .clickable { onPick(opt.key) }
+                    .clickable(role = Role.Button) { onPick(opt.key) }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1071,22 +1114,24 @@ private fun SessionActionsSheetContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(13.dp))
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(AuraRadius.Md))
                 .background(c.surface)
-                .clickable(onClick = onRename)
+                .clickable(role = Role.Button, onClick = onRename)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(AuraIcons.EditNew, contentDescription = null, tint = c.ink, modifier = Modifier.size(18.dp))
+            Icon(AuraIcons.RenamePencil, contentDescription = null, tint = c.ink, modifier = Modifier.size(18.dp))
             Text("Rename", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(13.dp))
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(AuraRadius.Md))
                 .background(c.dangerBg)
-                .clickable(onClick = onDelete)
+                .clickable(role = Role.Button, onClick = onDelete)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1124,11 +1169,11 @@ private fun ConfirmDeleteSessionSheetContent(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.surface)
-                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
-                    .clickable(onClick = onCancel),
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                    .clickable(role = Role.Button, onClick = onCancel),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
@@ -1136,11 +1181,11 @@ private fun ConfirmDeleteSessionSheetContent(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.dangerBg)
-                    .border(1.dp, c.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                    .clickable {
+                    .border(1.dp, c.danger.copy(alpha = 0.35f), RoundedCornerShape(AuraRadius.Md))
+                    .clickable(role = Role.Button) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onConfirm()
                     },
@@ -1211,11 +1256,11 @@ private fun ConfirmSignOutSheetContent(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.surface)
-                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
-                    .clickable(onClick = onCancel),
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                    .clickable(role = Role.Button, onClick = onCancel),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
@@ -1223,11 +1268,11 @@ private fun ConfirmSignOutSheetContent(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.dangerBg)
-                    .border(1.dp, c.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                    .clickable {
+                    .border(1.dp, c.danger.copy(alpha = 0.35f), RoundedCornerShape(AuraRadius.Md))
+                    .clickable(role = Role.Button) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onConfirmSignOut()
                     },
@@ -1250,6 +1295,7 @@ private fun CrashReportSheetContent(
     onDismiss: () -> Unit,
 ) {
     val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1266,15 +1312,15 @@ private fun CrashReportSheetContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(220.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(AuraRadius.Md))
                 .background(c.surface)
-                .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
                 .verticalScroll(rememberScrollState())
                 .padding(12.dp),
         ) {
             Text(
                 text = report,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = monoFont,
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
                 color = c.ink,
@@ -1287,11 +1333,11 @@ private fun CrashReportSheetContent(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.surface)
-                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
-                    .clickable(onClick = onDismiss),
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                    .clickable(role = Role.Button, onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("Dismiss", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
@@ -1299,10 +1345,10 @@ private fun CrashReportSheetContent(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.primaryBg)
-                    .clickable(onClick = onCopy),
+                    .clickable(role = Role.Button, onClick = onCopy),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1364,11 +1410,11 @@ private fun RenameSessionSheetContent(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.surface)
-                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(12.dp))
-                    .clickable(onClick = onDismiss),
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                    .clickable(role = Role.Button, onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("Cancel", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
@@ -1376,10 +1422,10 @@ private fun RenameSessionSheetContent(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(if (valid) c.primaryBg else c.surface2)
-                    .clickable(enabled = valid) { submit() },
+                    .clickable(enabled = valid, role = Role.Button) { submit() },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1419,7 +1465,11 @@ private fun CanvasInspectorSheetContent(
         panel.kind.ifBlank { "status" }.replaceFirstChar { it.uppercase() }
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.75f),
+    ) {
         if (tabs.size > 1) {
             Row(
                 modifier = Modifier
@@ -1431,9 +1481,10 @@ private fun CanvasInspectorSheetContent(
             ) {
                 tabs.forEach { tab ->
                     val selected = tab.id == panel.id
-                    val tabShape = RoundedCornerShape(99.dp)
+                    val tabShape = CircleShape
                     Row(
                         modifier = Modifier
+                            .heightIn(min = 48.dp)
                             .clip(tabShape)
                             .background(if (selected) c.primaryBg else c.surface)
                             .border(
@@ -1441,13 +1492,13 @@ private fun CanvasInspectorSheetContent(
                                 color = if (selected) c.primaryBg else c.hairline,
                                 shape = tabShape,
                             )
-                            .clickable {
+                            .clickable(role = Role.Button) {
                                 if (!selected) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelectTab(tab.id)
                                 }
                             }
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -1540,12 +1591,14 @@ private fun CanvasInspectorSheetContent(
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = !busy) {
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .clickable(enabled = !busy, role = Role.Button) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onDismissPanel()
                         }
-                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "Dismiss",
@@ -1553,7 +1606,7 @@ private fun CanvasInspectorSheetContent(
                         color = c.ink3,
                     )
                 }
-                IconButton(onClick = onCloseSheet) {
+                IconButton(onClick = onCloseSheet, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = AuraIcons.Close,
                         contentDescription = "Close canvas",
@@ -1569,7 +1622,7 @@ private fun CanvasInspectorSheetContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp),
         ) {

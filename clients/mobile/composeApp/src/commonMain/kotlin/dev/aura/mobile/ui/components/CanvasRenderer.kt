@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -179,21 +180,24 @@ fun CanvasPanelContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CanvasMetricRowBlock(
     component: CanvasComponent.MetricRow,
     c: AuraColors,
 ) {
     if (component.items.isEmpty()) return
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         component.items.forEach { item ->
             val cardShape = RoundedCornerShape(12.dp)
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .widthIn(min = 120.dp)
                     .clip(cardShape)
                     .background(c.surface)
                     .border(1.dp, c.hairline, cardShape)

@@ -166,6 +166,8 @@ data class AuraUiState(
     val talk: TalkSessionState = TalkSessionState(),
 
     val toastMessage: String? = null,
+    val toastIsError: Boolean = false,
+    val rotatingCredential: Boolean = false,
 ) {
     val openApprovalsCount: Int
         get() = approvals.count { it.state == "opening" || it.state == "pending" }
@@ -371,11 +373,21 @@ class AuraAppController(
     }
 
     fun clearToast() {
-        _state.update { it.copy(toastMessage = null) }
+        _state.update { it.copy(toastMessage = null, toastIsError = false) }
     }
 
-    fun showToast(message: String) {
-        _state.update { it.copy(toastMessage = message) }
+    fun showToast(message: String, isError: Boolean = false) {
+        _state.update { it.copy(toastMessage = message, toastIsError = isError) }
+    }
+
+    fun reconnectNow() {
+        val paired = _state.value.paired ?: return
+        if (_state.value.connectionState == RealtimeConnectionState.DISCONNECTED) {
+            connectAndSync(paired)
+        } else {
+            realtime.reconnectIfNeeded()
+        }
+        showToast("Reconnecting…")
     }
 
     fun verifyPairingUri(rawUri: String) {
@@ -1447,6 +1459,10 @@ class AuraAppController(
 
     fun toggleTalkStandby() {
         val enteringStandby = !_state.value.talk.standby
+        if (enteringStandby && !_state.value.talkPreferences.wakeWordEnabled) {
+            showToast("Enable Wake Word in Talk settings to use Standby", isError = false)
+            return
+        }
         if (enteringStandby) {
             stopLocalSpeechPlayback()
             _talkPlaybackRmsFlow.value = 0f
@@ -1477,6 +1493,31 @@ class AuraAppController(
         }
     }
 
+    fun handleTalkPrimaryAction() {
+        val cur = _state.value
+        val talk = cur.talk
+        if (!talk.active) return
+        when {
+            talk.isSpeaking -> triggerBargeIn(TalkBargeInAction.INTERRUPT_SPEECH)
+            talk.phase == TalkPhase.THINKING || talk.phase == TalkPhase.WORKING || talk.workRunning ->
+                triggerBargeIn(TalkBargeInAction.CANCEL_TURN)
+            talk.standby -> toggleTalkStandby()
+            talk.muted -> toggleVoiceMute()
+            else -> toggleVoiceMute()
+        }
+    }
+
+    fun openApprovalsFromTalk() {
+        val firstOpen = _state.value.approvals.firstOrNull {
+            it.state == "opening" || it.state == "pending"
+        }
+        if (firstOpen != null) {
+            inspectApproval(firstOpen.tokenId)
+        } else {
+            endTalkMode(returnTo = AppRoute.INBOX)
+        }
+    }
+
     fun switchTalkMode(mode: TalkMode) {
         updateTalkPreferences { it.copy(mode = mode) }
     }
@@ -1494,17 +1535,24 @@ class AuraAppController(
             )
 
         _state.update { st ->
+            val exitStandby = !updated.wakeWordEnabled && st.talk.standby
+            val baseTalk = if (exitStandby) {
+                val resumed = st.talk.copy(standby = false)
+                resumed.copy(phase = resolveIdleOrActivePhase(resumed))
+            } else {
+                st.talk
+            }
             st.copy(
                 talkPreferences = updated,
                 paired = st.paired?.copy(talkPreferences = updated),
                 talk = if (needsRenegotiate) {
-                    st.talk.copy(
+                    baseTalk.copy(
                         requestedMode = updated.mode,
                         fallbackNotice = null,
                         lastError = null,
                     )
                 } else {
-                    st.talk
+                    baseTalk
                 },
             )
         }
@@ -1821,6 +1869,22 @@ class AuraAppController(
         }
     }
 
+    fun updateQuietHoursSchedule(startMinutes: Int, endMinutes: Int) {
+        val normStart = dev.aura.mobile.security.QuietHoursPolicy.normalizeMinutes(startMinutes)
+        val normEnd = dev.aura.mobile.security.QuietHoursPolicy.normalizeMinutes(endMinutes)
+        scope.launch {
+            credentialStore.updateQuietHoursSchedule(normStart, normEnd)
+            _state.update {
+                it.copy(
+                    paired = it.paired?.copy(
+                        quietHoursStartMinutes = normStart,
+                        quietHoursEndMinutes = normEnd,
+                    ),
+                )
+            }
+        }
+    }
+
     fun registerPushTarget(provider: String, target: String) {
         scope.launch {
             val paired = _state.value.paired ?: return@launch
@@ -1840,8 +1904,10 @@ class AuraAppController(
     }
 
     fun rotateCredentialNow() {
+        if (_state.value.rotatingCredential) return
         scope.launch {
             val paired = _state.value.paired ?: return@launch
+            _state.update { it.copy(rotatingCredential = true) }
             try {
                 val rotated = api.rotateCredential(
                     baseUrl = paired.baseUrl,
@@ -1850,10 +1916,18 @@ class AuraAppController(
                 )
                 val updated = paired.copy(credential = rotated.credential)
                 credentialStore.save(updated)
-                _state.update { it.copy(paired = updated, toastMessage = "Device credential rotated") }
+                _state.update {
+                    it.copy(
+                        paired = updated,
+                        rotatingCredential = false,
+                        toastMessage = "Device credential rotated",
+                        toastIsError = false,
+                    )
+                }
                 connectAndSync(updated)
             } catch (e: Exception) {
-                showToast(e.message ?: "Credential rotation failed")
+                _state.update { it.copy(rotatingCredential = false) }
+                showToast(e.message ?: "Credential rotation failed", isError = true)
             }
         }
     }

@@ -92,7 +92,11 @@ fun resolveDesiredTalkAudioOwner(
         return if (talk.isSpeaking) TalkAudioOwner.PLAYBACK_ONLY else TalkAudioOwner.IDLE
     }
     if (talk.standby) {
-        return if (isDeviceSpeechAvailable) TalkAudioOwner.ON_DEVICE_STT else TalkAudioOwner.IDLE
+        return if (prefs.wakeWordEnabled && isDeviceSpeechAvailable) {
+            TalkAudioOwner.ON_DEVICE_STT
+        } else {
+            TalkAudioOwner.IDLE
+        }
     }
     if (talk.effectiveStt == TalkBackend.SERVER) {
         return TalkAudioOwner.STREAM_TWO_WAY
