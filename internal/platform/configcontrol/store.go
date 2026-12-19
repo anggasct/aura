@@ -326,6 +326,46 @@ func (s *Store) ClearPendingRestart(ctx context.Context) error {
 	return nil
 }
 
+func (s *Store) RevertActive(ctx context.Context, prev *ActiveState) error {
+	if s == nil || s.db == nil || prev == nil {
+		return nil
+	}
+	return dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		if prev.ActiveRevision == 0 {
+			_, err := conn.ExecContext(txCtx, `DELETE FROM config_active WHERE id = 1`)
+			if err != nil {
+				return wrapError(ErrorCodeUnavailable, "revert config_active delete", err)
+			}
+			return nil
+		}
+		fields := prev.PendingRestartFields
+		if fields == nil {
+			fields = []string{}
+		}
+		fieldsJSON, err := json.Marshal(fields)
+		if err != nil {
+			return wrapError(ErrorCodeUnavailable, "marshal revert pending restart fields", err)
+		}
+		pendingInt := 0
+		if prev.PendingRestart {
+			pendingInt = 1
+		}
+		_, err = conn.ExecContext(txCtx, `
+			UPDATE config_active
+			SET active_revision = ?, global_revision = ?, node_local_revision = ?,
+				pending_restart = ?, pending_restart_fields_json = ?, updated_at = ?
+			WHERE id = 1`,
+			prev.ActiveRevision, prev.GlobalRevision, prev.NodeLocalRevision,
+			pendingInt, string(fieldsJSON), formatUTCNano(s.nowUTC()),
+		)
+		if err != nil {
+			return wrapError(ErrorCodeUnavailable, "revert config_active", err)
+		}
+		return nil
+	})
+}
+
 func loadActiveState(ctx context.Context, conn dbsqlite.Querier) (ActiveState, error) {
 	var state ActiveState
 	var pendingInt int

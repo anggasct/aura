@@ -100,8 +100,10 @@ func (s *Store) IssueChallenge(ctx context.Context, deviceID, ownerID, actionKin
 	nonce := hex.EncodeToString(raw[:])
 	now := s.nowUTC()
 	expiresAt := now.Add(ChallengeTTL)
+	conn := dbsqlite.Conn(ctx, s.db)
+	_, _ = conn.ExecContext(ctx, `DELETE FROM app_config_challenge WHERE consumed_at <> '' OR expires_at < ?`, formatUTCNano(now))
 
-	if _, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+	if _, err := conn.ExecContext(ctx, `
 		INSERT INTO app_config_challenge (nonce, device_id, owner_id, action_kind, base_revision, payload_sha256, expires_at, consumed_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, '', ?)`,
 		nonce, deviceID, ownerID, actionKind, baseRevision, digest, formatUTCNano(expiresAt), formatUTCNano(now),

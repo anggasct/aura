@@ -113,7 +113,7 @@ func (c *testConfigControl) DeleteSecret(_ context.Context, _ *appdevice.Device,
 	return c.secretErr
 }
 
-func (c *testConfigControl) TestConnection(context.Context, *appchannel.TestConnectionRequest) (*appchannel.TestConnectionResponse, error) {
+func (c *testConfigControl) TestConnection(context.Context, *appdevice.Device, *appchannel.TestConnectionRequest) (*appchannel.TestConnectionResponse, error) {
 	return &appchannel.TestConnectionResponse{OK: true, Status: 200, LatencyMS: 5}, nil
 }
 

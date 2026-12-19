@@ -67,6 +67,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
@@ -84,8 +85,10 @@ import (
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
 	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/sandbox"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/security"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
+	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	"github.com/anggasct/aura/internal/platform/telemetry"
@@ -219,6 +222,7 @@ func operationCatalogs() []operation.Catalog {
 		commandcenter.Catalog(),
 		child.Catalog(),
 		configCatalog(),
+		secretsCatalog(),
 		delegation.Catalog(),
 		devices.Catalog(),
 		effectops.Catalog(),
@@ -428,7 +432,7 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 				return err
 			}
 			return run(cmd.Context(), invoker)
-		case "config.inspect":
+		case "config.inspect", "config.export", "config.rollback":
 			configPath := ""
 			if gf != nil {
 				configPath = gf.ConfigPath
@@ -438,6 +442,20 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 				return err
 			}
 			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{configCatalog()}, configBindings(loaded.Config, loaded.Path, loaded.CapabilityReport))
+			if err != nil {
+				return err
+			}
+			return run(cmd.Context(), invoker)
+		case "secrets.rotate-kek":
+			configPath := ""
+			if gf != nil {
+				configPath = gf.ConfigPath
+			}
+			loaded, err := appconfig.Load(configPath)
+			if err != nil {
+				return err
+			}
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{secretsCatalog()}, secretsBindings(loaded.Config))
 			if err != nil {
 				return err
 			}
@@ -1458,6 +1476,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		commandCenterOperations.Bindings(),
 		childOperations.Bindings(),
 		configBindings(cfg, a.result.Path, a.result.CapabilityReport),
+		secretsBindings(cfg),
 		delegationStore.Bindings(),
 		devicesMod.Bindings(),
 		effectOperations.Bindings(),
@@ -1851,6 +1870,77 @@ func configCatalog() operation.Catalog {
 				Commit:      operation.CommitNone,
 				Output:      operation.Output{Kind: operation.OutputText},
 			},
+			{
+				ID:          "config.export",
+				Summary:     "Export deterministic effective configuration YAML with secret references only",
+				Description: "Render the effective configuration as deterministic YAML containing vault://, env://, or file:// references and never raw secret material.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Output:      operation.Output{Kind: operation.OutputText},
+			},
+			{
+				ID:          "config.rollback",
+				Summary:     "Roll back the SQLite configuration overlay to a prior revision",
+				Description: "Append a forward configuration revision restoring the snapshot of a target revision without deleting revision history.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{
+						Name:     "revision",
+						Kind:     operation.KindInteger,
+						Required: true,
+						Summary:  "target configuration revision number to restore (0 resets overlay)",
+					},
+					{
+						Name:      "reason",
+						Kind:      operation.KindString,
+						MaxLength: 256,
+						Summary:   "audit reason recorded on the forward rollback revision",
+					},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "revision"},
+						{Name: "target_revision"},
+					},
+				},
+			},
+		},
+	}
+}
+
+func secretsCatalog() operation.Catalog {
+	return operation.Catalog{
+		Group: operation.Group{
+			Name:    "secrets",
+			Summary: "Manage encrypted vault secret key wrapping on the host",
+		},
+		Descriptors: []operation.Descriptor{
+			{
+				ID:          "secrets.rotate-kek",
+				Summary:     "Re-wrap encrypted vault DEKs under a new host master key reference",
+				Description: "Transactionally re-wrap every secret_vault DEK under the new master_key_ref (or default app-identity.key HKDF KEK) at key_version + 1.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskTrustGrant,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{
+						Name:      "new_master_key_ref",
+						Kind:      operation.KindString,
+						MaxLength: 4096,
+						Summary:   "new master_key_ref (env:// or file://) to wrap vault DEKs with",
+					},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "rotated"},
+					},
+				},
+			},
 		},
 	}
 }
@@ -2080,6 +2170,176 @@ func configBindings(cfg *appconfig.Config, configPath string, report capability.
 					return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "failed to encode config schema")
 				}
 				return operation.Result{Data: raw}, nil
+			},
+		},
+		{
+			ID: "config.export",
+			Handle: func(ctx context.Context, _ *operation.Call) (operation.Result, error) {
+				target := cfg
+				if target == nil {
+					loaded, err := appconfig.Load(configPath)
+					if err != nil {
+						return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+					}
+					target = loaded.Config
+				}
+				dbPath, _, _, err := storage.ResolvePaths(&target.Storage)
+				if err == nil && dbPath != "" {
+					if _, statErr := os.Stat(dbPath); statErr == nil {
+						if db, openErr := dbsqlite.Open(ctx, dbPath, dbsqlite.Options{BusyTimeout: time.Duration(target.Storage.BusyTimeout), MaxOpenConnections: 1}); openErr == nil {
+							defer func() { _ = db.Close() }()
+							if st, stErr := configcontrol.NewStore(db, configcontrol.StoreOptions{}); stErr == nil {
+								if svc, svcErr := appconfig.NewControlService(&appconfig.ControlServiceOptions{BaseYAMLPath: configPath, Store: st}); svcErr == nil {
+									if out, _, expErr := svc.ExportYAML(ctx); expErr == nil {
+										raw, mErr := json.Marshal(map[string]any{"text": string(out)})
+										if mErr != nil {
+											return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "failed to encode exported config")
+										}
+										return operation.Result{Data: raw}, nil
+									}
+								}
+							}
+						}
+					}
+				}
+				out, err := appconfig.ExportDeterministicYAML(target)
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				raw, err := json.Marshal(map[string]any{"text": string(out)})
+				if err != nil {
+					return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "failed to encode exported config")
+				}
+				return operation.Result{Data: raw}, nil
+			},
+		},
+		{
+			ID: "config.rollback",
+			Handle: func(ctx context.Context, call *operation.Call) (operation.Result, error) {
+				var in struct {
+					Revision int64  `json:"revision"`
+					Reason   string `json:"reason"`
+				}
+				if err := call.Decode(&in); err != nil {
+					return operation.Result{}, err
+				}
+				if in.Revision < 0 {
+					return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "revision must be non-negative")
+				}
+				target := cfg
+				if target == nil {
+					loaded, err := appconfig.Load(configPath)
+					if err != nil {
+						return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+					}
+					target = loaded.Config
+				}
+				dbPath, _, _, err := storage.ResolvePaths(&target.Storage)
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				db, err := dbsqlite.Open(ctx, dbPath, dbsqlite.Options{BusyTimeout: time.Duration(target.Storage.BusyTimeout), MaxOpenConnections: 1})
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				defer func() { _ = db.Close() }()
+				if err := dbsqlite.Migrate(ctx, db, Migrations()); err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				st, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				active, _, err := st.Active(ctx)
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				targetSnapshot := "{}"
+				if in.Revision > 0 {
+					rev, revErr := st.GetRevision(ctx, in.Revision)
+					if revErr != nil {
+						return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, revErr.Error(), revErr)
+					}
+					targetSnapshot = rev.SnapshotJSON
+				}
+				reason := strings.TrimSpace(in.Reason)
+				if reason == "" {
+					reason = fmt.Sprintf("host cli rollback to revision %d", in.Revision)
+				}
+				committed, _, err := st.CommitRevision(ctx, &configcontrol.CommitRequest{
+					BaseRevision:         active.ActiveRevision,
+					MeshScope:            configcontrol.MeshScopeGlobal,
+					PatchJSON:            "{}",
+					SnapshotJSON:         targetSnapshot,
+					TierApplied:          2,
+					RestartRequired:      true,
+					Reason:               reason,
+					ActorPrincipalID:     "host",
+					RollbackFromRevision: in.Revision,
+				})
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				return operation.JSONResult(map[string]any{
+					"revision":        committed.Revision,
+					"target_revision": in.Revision,
+				})
+			},
+		},
+	}
+}
+
+func secretsBindings(cfg *appconfig.Config) []operation.Binding {
+	return []operation.Binding{
+		{
+			ID: "secrets.rotate-kek",
+			Handle: func(ctx context.Context, call *operation.Call) (operation.Result, error) {
+				var in struct {
+					NewMasterKeyRef string `json:"new_master_key_ref"`
+				}
+				if err := call.Decode(&in); err != nil {
+					return operation.Result{}, err
+				}
+				if cfg == nil {
+					return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "config is required")
+				}
+				dbPath, _, _, err := storage.ResolvePaths(&cfg.Storage)
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				db, err := dbsqlite.Open(ctx, dbPath, dbsqlite.Options{BusyTimeout: time.Duration(cfg.Storage.BusyTimeout), MaxOpenConnections: 1})
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				defer func() { _ = db.Close() }()
+				if err := dbsqlite.Migrate(ctx, db, Migrations()); err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				identity, err := appdevice.LoadOrCreateIdentity(filepath.Dir(dbPath))
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				oldKEK, err := secret.ResolveMasterKEKWithDefault(cfg.MasterKeyRef, identity.DeriveSecretVaultKEK)
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				newRef, err := secret.ParseRef(strings.TrimSpace(in.NewMasterKeyRef))
+				if err != nil {
+					return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, err.Error())
+				}
+				newKEK, err := secret.ResolveMasterKEKWithDefault(newRef, identity.DeriveSecretVaultKEK)
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				ss, err := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{KEK: oldKEK})
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				rotated, err := ss.RotateKEK(ctx, newKEK, "host:cli")
+				if err != nil {
+					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
+				}
+				return operation.JSONResult(map[string]any{"rotated": rotated})
 			},
 		},
 	}

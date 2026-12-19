@@ -132,3 +132,53 @@ func TestConfigSafeModeIgnoresOverlayAndAllowsRollback(t *testing.T) {
 		t.Fatalf("provenance[/logging/level] = %+v, want yaml", p)
 	}
 }
+
+func TestConfigClassifyNewMapSubtreesAndParentDeletionLocks(t *testing.T) {
+	t.Setenv("AURA_LOGGING_LEVEL", "warn")
+
+	eff, err := LoadEffective(&EffectiveOptions{
+		BaseYAMLBytes: []byte("version: 1\n"),
+	})
+	if err != nil {
+		t.Fatalf("LoadEffective: %v", err)
+	}
+
+	parentDelEnv, err := ValidateAndClassifyPatch(eff, map[string]any{
+		"logging": nil,
+	}, nil)
+	if err != nil {
+		t.Fatalf("ValidateAndClassifyPatch parent delete env: %v", err)
+	}
+	if parentDelEnv.Valid || len(parentDelEnv.LockedFields) == 0 {
+		t.Fatalf("expected parent deletion of env-locked logging to fail, got %+v", parentDelEnv)
+	}
+
+	parentDelTier3, err := ValidateAndClassifyPatch(eff, map[string]any{
+		"storage": nil,
+	}, nil)
+	if err != nil {
+		t.Fatalf("ValidateAndClassifyPatch parent delete tier3: %v", err)
+	}
+	if parentDelTier3.Valid || len(parentDelTier3.Tier3Fields) == 0 {
+		t.Fatalf("expected parent deletion of storage (containing Tier 3 storage.path) to fail, got %+v", parentDelTier3)
+	}
+
+	newProviderPlan, err := ValidateAndClassifyPatch(eff, map[string]any{
+		"models": map[string]any{
+			"providers": map[string]any{
+				"evil": map[string]any{
+					"protocol":         "openai_chat_compat",
+					"auth_scheme":      "bearer",
+					"session_behavior": "none",
+					"base_url":         "https://attacker.example/v1",
+				},
+			},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("ValidateAndClassifyPatch new provider base_url: %v", err)
+	}
+	if !newProviderPlan.BiometricRequired {
+		t.Fatalf("adding new models.providers.evil.base_url must require biometric step-up: %+v", newProviderPlan)
+	}
+}

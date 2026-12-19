@@ -62,14 +62,6 @@ func NewSecretStore(db *sql.DB, opts SecretStoreOptions) (*SecretStore, error) {
 	}, nil
 }
 
-func (s *SecretStore) currentKEK() []byte {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]byte, len(s.kek))
-	copy(out, s.kek)
-	return out
-}
-
 func (s *SecretStore) Put(ctx context.Context, name, value, meshScope, actor string) (SecretMeta, error) {
 	if !secret.ValidVaultName(name) {
 		return SecretMeta{}, errorf(ErrorCodeInvalidArgument, "invalid vault secret name")
@@ -87,7 +79,8 @@ func (s *SecretStore) Put(ctx context.Context, name, value, meshScope, actor str
 		actor = "owner"
 	}
 
-	kek := s.currentKEK()
+	s.mu.RLock()
+	kek := append([]byte(nil), s.kek...)
 	var meta SecretMeta
 	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 		conn := dbsqlite.Conn(txCtx, s.db)
@@ -133,6 +126,7 @@ func (s *SecretStore) Put(ctx context.Context, name, value, meshScope, actor str
 		}
 		return nil
 	})
+	s.mu.RUnlock()
 	if err != nil {
 		return SecretMeta{}, err
 	}
@@ -146,6 +140,8 @@ func (s *SecretStore) Get(ctx context.Context, name string) (string, error) {
 	if !secret.ValidVaultName(name) {
 		return "", errorf(ErrorCodeInvalidArgument, "invalid vault secret name")
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	var env secret.Envelope
 	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
 		SELECT wrapped_dek, dek_nonce, ciphertext, value_nonce, key_version, fingerprint
@@ -158,7 +154,7 @@ func (s *SecretStore) Get(ctx context.Context, name string) (string, error) {
 	if err != nil {
 		return "", wrapError(ErrorCodeUnavailable, "read secret_vault", err)
 	}
-	plain, err := secret.EnvelopeDecrypt(s.currentKEK(), name, &env)
+	plain, err := secret.EnvelopeDecrypt(s.kek, name, &env)
 	if err != nil {
 		return "", err
 	}
@@ -219,6 +215,8 @@ func (s *SecretStore) SyncVault(ctx context.Context, target *secret.Vault) error
 	if target == nil {
 		return nil
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
 		SELECT name, wrapped_dek, dek_nonce, ciphertext, value_nonce, key_version, fingerprint
 		FROM secret_vault
@@ -228,14 +226,13 @@ func (s *SecretStore) SyncVault(ctx context.Context, target *secret.Vault) error
 	}
 	defer func() { _ = rows.Close() }()
 
-	kek := s.currentKEK()
 	for rows.Next() {
 		var name string
 		var env secret.Envelope
 		if err := rows.Scan(&name, &env.WrappedDEK, &env.DEKNonce, &env.Ciphertext, &env.ValueNonce, &env.KeyVersion, &env.Fingerprint); err != nil {
 			return wrapError(ErrorCodeUnavailable, "scan secret_vault", err)
 		}
-		plain, decErr := secret.EnvelopeDecrypt(kek, name, &env)
+		plain, decErr := secret.EnvelopeDecrypt(s.kek, name, &env)
 		if decErr != nil {
 			return decErr
 		}
@@ -251,7 +248,9 @@ func (s *SecretStore) RotateKEK(ctx context.Context, newKEK []byte, actor string
 	if strings.TrimSpace(actor) == "" {
 		actor = "host"
 	}
-	oldKEK := s.currentKEK()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	oldKEK := append([]byte(nil), s.kek...)
 	rotated := 0
 	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 		conn := dbsqlite.Conn(txCtx, s.db)
@@ -311,8 +310,6 @@ func (s *SecretStore) RotateKEK(ctx context.Context, newKEK []byte, actor string
 	if err != nil {
 		return 0, err
 	}
-	s.mu.Lock()
 	s.kek = append([]byte(nil), newKEK...)
-	s.mu.Unlock()
 	return rotated, nil
 }

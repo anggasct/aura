@@ -35,21 +35,27 @@ func ParseFormat(s string) (string, error) {
 
 type handlerBox struct {
 	handler slog.Handler
+	format  string
+}
+
+type handlerOp struct {
+	group string
+	attrs []slog.Attr
 }
 
 type atomicHandler struct {
-	box    *atomic.Pointer[handlerBox]
-	attrs  []slog.Attr
-	groups []string
+	box *atomic.Pointer[handlerBox]
+	ops []handlerOp
 }
 
 func (h *atomicHandler) current() slog.Handler {
 	base := h.box.Load().handler
-	for _, g := range h.groups {
-		base = base.WithGroup(g)
-	}
-	if len(h.attrs) > 0 {
-		base = base.WithAttrs(h.attrs)
+	for _, op := range h.ops {
+		if op.group != "" {
+			base = base.WithGroup(op.group)
+		} else if len(op.attrs) > 0 {
+			base = base.WithAttrs(op.attrs)
+		}
 	}
 	return base
 }
@@ -64,27 +70,31 @@ func (h *atomicHandler) Handle(ctx context.Context, record slog.Record) error {
 }
 
 func (h *atomicHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	merged := make([]slog.Attr, len(h.attrs)+len(attrs))
-	copy(merged, h.attrs)
-	copy(merged[len(h.attrs):], attrs)
-	return &atomicHandler{box: h.box, attrs: merged, groups: h.groups}
+	if len(attrs) == 0 {
+		return h
+	}
+	merged := make([]handlerOp, len(h.ops)+1)
+	copy(merged, h.ops)
+	copied := make([]slog.Attr, len(attrs))
+	copy(copied, attrs)
+	merged[len(h.ops)] = handlerOp{attrs: copied}
+	return &atomicHandler{box: h.box, ops: merged}
 }
 
 func (h *atomicHandler) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return h
 	}
-	merged := make([]string, len(h.groups)+1)
-	copy(merged, h.groups)
-	merged[len(h.groups)] = name
-	return &atomicHandler{box: h.box, attrs: h.attrs, groups: merged}
+	merged := make([]handlerOp, len(h.ops)+1)
+	copy(merged, h.ops)
+	merged[len(h.ops)] = handlerOp{group: name}
+	return &atomicHandler{box: h.box, ops: merged}
 }
 
 type Controller struct {
 	levelVar *slog.LevelVar
 	writer   io.Writer
 	box      atomic.Pointer[handlerBox]
-	format   atomic.Value
 	logger   *slog.Logger
 }
 
@@ -103,8 +113,7 @@ func NewController(level, format string, w io.Writer) (*Controller, error) {
 		levelVar: lv,
 		writer:   w,
 	}
-	c.box.Store(&handlerBox{handler: buildHandler(name, w, lv)})
-	c.format.Store(name)
+	c.box.Store(&handlerBox{handler: buildHandler(name, w, lv), format: name})
 	c.logger = slog.New(&atomicHandler{box: &c.box})
 	return c, nil
 }
@@ -135,8 +144,8 @@ func (c *Controller) Format() string {
 	if c == nil {
 		return "text"
 	}
-	if v, ok := c.format.Load().(string); ok {
-		return v
+	if b := c.box.Load(); b != nil && b.format != "" {
+		return b.format
 	}
 	return "text"
 }
@@ -155,8 +164,7 @@ func (c *Controller) Update(level, format string) error {
 	}
 	c.levelVar.Set(lvl)
 	if name != c.Format() {
-		c.box.Store(&handlerBox{handler: buildHandler(name, c.writer, c.levelVar)})
-		c.format.Store(name)
+		c.box.Store(&handlerBox{handler: buildHandler(name, c.writer, c.levelVar), format: name})
 	}
 	return nil
 }

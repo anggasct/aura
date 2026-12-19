@@ -98,12 +98,13 @@ type SecretDeleteRequest struct {
 }
 
 type TestConnectionRequest struct {
-	Kind                 string `json:"kind"`
-	Provider             string `json:"provider,omitempty"`
-	BaseURL              string `json:"base_url,omitempty"`
-	CredentialRef        string `json:"credential_ref,omitempty"`
-	TransientCredential  string `json:"transient_credential,omitempty"`
-	AllowPrivateEndpoint bool   `json:"allow_private_endpoint,omitempty"`
+	Kind                 string                     `json:"kind"`
+	Provider             string                     `json:"provider,omitempty"`
+	BaseURL              string                     `json:"base_url,omitempty"`
+	CredentialRef        string                     `json:"credential_ref,omitempty"`
+	TransientCredential  string                     `json:"transient_credential,omitempty"`
+	AllowPrivateEndpoint bool                       `json:"allow_private_endpoint,omitempty"`
+	UnlockProof          *configcontrol.UnlockProof `json:"unlock_proof,omitempty"`
 }
 
 type TestConnectionResponse struct {
@@ -136,7 +137,7 @@ type ConfigControl interface {
 	ListSecrets(ctx context.Context) ([]configcontrol.SecretMeta, error)
 	PutSecret(ctx context.Context, dev *appdevice.Device, req SecretWriteRequest) (configcontrol.SecretMeta, error)
 	DeleteSecret(ctx context.Context, dev *appdevice.Device, name string, req SecretDeleteRequest) error
-	TestConnection(ctx context.Context, req *TestConnectionRequest) (*TestConnectionResponse, error)
+	TestConnection(ctx context.Context, dev *appdevice.Device, req *TestConnectionRequest) (*TestConnectionResponse, error)
 	Restart(ctx context.Context, dev *appdevice.Device, req SystemRestartRequest) (*SystemRestartResponse, error)
 }
 
@@ -354,7 +355,7 @@ func (h *Handler) routeConfig(w http.ResponseWriter, r *http.Request, dev *appde
 		if !decodeJSONBody(w, r, &req) {
 			return
 		}
-		res, err := h.configControl.TestConnection(r.Context(), &req)
+		res, err := h.configControl.TestConnection(r.Context(), dev, &req)
 		if err != nil {
 			writeConfigControlError(w, err)
 			return

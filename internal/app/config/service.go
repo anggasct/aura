@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +31,7 @@ type ControlServiceOptions struct {
 	SafeMode        bool
 	Store           *configcontrol.Store
 	Secrets         *configcontrol.SecretStore
+	Vault           *secret.Vault
 	Reload          *ReloadCoordinator
 	DomainOverrides DomainOverridesProvider
 	EgressResolver  egress.Resolver
@@ -43,6 +46,7 @@ type ControlService struct {
 	safeMode        bool
 	store           *configcontrol.Store
 	secrets         *configcontrol.SecretStore
+	vault           *secret.Vault
 	reload          *ReloadCoordinator
 	domainOverrides DomainOverridesProvider
 	egressResolver  egress.Resolver
@@ -64,6 +68,7 @@ func NewControlService(opts *ControlServiceOptions) (*ControlService, error) {
 		safeMode:        opts.SafeMode,
 		store:           opts.Store,
 		secrets:         opts.Secrets,
+		vault:           opts.Vault,
 		reload:          opts.Reload,
 		domainOverrides: opts.DomainOverrides,
 		egressResolver:  opts.EgressResolver,
@@ -190,7 +195,7 @@ func (s *ControlService) Apply(ctx context.Context, dev *appdevice.Device, req a
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.applyPatchLocked(ctx, dev, req.BaseRevision, req.Patch, req.MeshScope, req.Reason, configcontrol.ActionConfigApply, 0, req.UnlockProof)
+	return s.applyPatchLocked(ctx, dev, req.BaseRevision, req.Patch, req.MeshScope, req.Reason, configcontrol.ActionConfigApply, 0, "", req.UnlockProof)
 }
 
 func (s *ControlService) applyPatchLocked(
@@ -202,6 +207,7 @@ func (s *ControlService) applyPatchLocked(
 	reason string,
 	actionKind string,
 	rollbackFrom int64,
+	challengePayloadSHA string,
 	unlockProof *configcontrol.UnlockProof,
 ) (*appchannel.ConfigApplyResponse, error) {
 	eff, active, err := s.currentEffectiveLocked(ctx)
@@ -282,9 +288,13 @@ func (s *ControlService) applyPatchLocked(
 		RollbackFromRevision: rollbackFrom,
 	}
 	if plan.BiometricRequired || unlockProof != nil {
+		payloadSHA := challengePayloadSHA
+		if payloadSHA == "" {
+			payloadSHA = plan.CanonicalPatchSHA256
+		}
 		commitReq.UnlockDevice = dev
 		commitReq.UnlockActionKind = actionKind
-		commitReq.UnlockPayloadSHA256 = plan.CanonicalPatchSHA256
+		commitReq.UnlockPayloadSHA256 = payloadSHA
 		commitReq.UnlockProof = unlockProof
 	}
 
@@ -297,7 +307,8 @@ func (s *ControlService) applyPatchLocked(
 	if s.reload != nil && plan.ResultEffective != nil && !s.safeMode {
 		reloaded, err = s.reload.Apply(ctx, eff.Config, plan.ResultEffective.Config)
 		if err != nil {
-			return nil, fmt.Errorf("hot reload after revision %d: %w", committed.Revision, err)
+			_ = s.store.RevertActive(ctx, &active)
+			return nil, fmt.Errorf("hot reload after revision %d (reverted active revision): %w", committed.Revision, err)
 		}
 	}
 
@@ -316,7 +327,17 @@ func (s *ControlService) applyPatchLocked(
 }
 
 func (s *ControlService) ListRevisions(ctx context.Context, limit int, beforeRevision int64) ([]configcontrol.Revision, error) {
-	return s.store.ListRevisions(ctx, limit, beforeRevision)
+	revs, err := s.store.ListRevisions(ctx, limit, beforeRevision)
+	if err != nil {
+		return nil, err
+	}
+	if s.vault != nil {
+		for i := range revs {
+			revs[i].PatchJSON = s.vault.Redact(revs[i].PatchJSON)
+			revs[i].SnapshotJSON = s.vault.Redact(revs[i].SnapshotJSON)
+		}
+	}
+	return revs, nil
 }
 
 func (s *ControlService) Rollback(ctx context.Context, dev *appdevice.Device, req appchannel.ConfigRollbackRequest) (*appchannel.ConfigApplyResponse, error) {
@@ -353,7 +374,15 @@ func (s *ControlService) Rollback(ctx context.Context, dev *appdevice.Device, re
 	if reason == "" {
 		reason = fmt.Sprintf("rollback to revision %d", req.TargetRevision)
 	}
-	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, "", reason, configcontrol.ActionConfigRollback, req.TargetRevision, req.UnlockProof)
+	challengeSHA, err := configcontrol.CanonicalSHA256(map[string]any{
+		"action":          configcontrol.ActionConfigRollback,
+		"target_revision": req.TargetRevision,
+		"reason":          req.Reason,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, "", reason, configcontrol.ActionConfigRollback, req.TargetRevision, challengeSHA, req.UnlockProof)
 }
 
 func (s *ControlService) ExportYAML(ctx context.Context) (yamlBytes []byte, revision int64, err error) {
@@ -392,7 +421,14 @@ func (s *ControlService) ImportYAML(ctx context.Context, dev *appdevice.Device, 
 	if reason == "" {
 		reason = "yaml import"
 	}
-	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, "", reason, configcontrol.ActionConfigImport, 0, req.UnlockProof)
+	challengeSHA, err := configcontrol.CanonicalSHA256(map[string]any{
+		"action": configcontrol.ActionConfigImport,
+		"yaml":   req.YAML,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, "", reason, configcontrol.ActionConfigImport, 0, challengeSHA, req.UnlockProof)
 }
 
 func (s *ControlService) ListSecrets(ctx context.Context) ([]configcontrol.SecretMeta, error) {
@@ -470,7 +506,26 @@ func (s *ControlService) DeleteSecret(ctx context.Context, dev *appdevice.Device
 	return s.secrets.Delete(ctx, name)
 }
 
-func (s *ControlService) TestConnection(ctx context.Context, req *appchannel.TestConnectionRequest) (*appchannel.TestConnectionResponse, error) {
+func canonicalProviderHost(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "openai":
+		return "api.openai.com"
+	case "anthropic":
+		return "api.anthropic.com"
+	case "gemini":
+		return "generativelanguage.googleapis.com"
+	case "openrouter":
+		return "openrouter.ai"
+	case "discord":
+		return "discord.com"
+	case "telegram":
+		return "api.telegram.org"
+	default:
+		return ""
+	}
+}
+
+func (s *ControlService) TestConnection(ctx context.Context, dev *appdevice.Device, req *appchannel.TestConnectionRequest) (*appchannel.TestConnectionResponse, error) {
 	if req == nil {
 		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "test connection request is required")
 	}
@@ -494,11 +549,46 @@ func (s *ControlService) TestConnection(ctx context.Context, req *appchannel.Tes
 		}
 	}
 
+	parsedTarget, parseErr := url.Parse(probeURL)
+	if parseErr != nil || parsedTarget.Hostname() == "" {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "invalid target URL")
+	}
+	targetHost := strings.ToLower(parsedTarget.Hostname())
+	canonicalHost := canonicalProviderHost(req.Provider)
+	isCanonical := canonicalHost != "" && targetHost == canonicalHost
+
+	credRefStr := strings.TrimSpace(req.CredentialRef)
+	requiresBiometric := req.AllowPrivateEndpoint || (credRefStr != "" && !isCanonical)
+	if requiresBiometric {
+		if req.UnlockProof == nil {
+			return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required for private or custom-host credential probe")
+		}
+		active, _, actErr := s.store.Active(ctx)
+		if actErr != nil {
+			return nil, actErr
+		}
+		payloadSHA, shaErr := configcontrol.CanonicalSHA256(map[string]any{
+			"action":                 "test_connection",
+			"base_url":               probeURL,
+			"credential_ref":         credRefStr,
+			"allow_private_endpoint": req.AllowPrivateEndpoint,
+		})
+		if shaErr != nil {
+			return nil, shaErr
+		}
+		if err := s.store.VerifyAndConsumeChallenge(ctx, dev, configcontrol.ActionConfigApply, active.ActiveRevision, payloadSHA, req.UnlockProof); err != nil {
+			return nil, err
+		}
+	}
+
 	credential := req.TransientCredential
-	if credential == "" && strings.TrimSpace(req.CredentialRef) != "" {
-		parsed, err := secret.ParseRef(strings.TrimSpace(req.CredentialRef))
+	if credential == "" && credRefStr != "" {
+		parsed, err := secret.ParseRef(credRefStr)
 		if err != nil {
 			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "invalid credential_ref", err)
+		}
+		if _, isVault := parsed.VaultName(); !isVault {
+			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "test-connection credential_ref must use vault:// scheme")
 		}
 		resolved, err := parsed.Reference().Resolve()
 		if err != nil {
@@ -620,7 +710,7 @@ func buildMergePatchDiff(current, target map[string]any) map[string]any {
 			}
 			continue
 		}
-		if fmt.Sprintf("%#v", cv) != fmt.Sprintf("%#v", tv) {
+		if !reflect.DeepEqual(cv, tv) {
 			patch[k] = cloneAnyValue(tv)
 		}
 	}
@@ -644,7 +734,7 @@ func buildImportDelta(current, imported map[string]any) map[string]any {
 			}
 			continue
 		}
-		if fmt.Sprintf("%#v", cv) != fmt.Sprintf("%#v", iv) {
+		if !reflect.DeepEqual(cv, iv) {
 			patch[k] = cloneAnyValue(iv)
 		}
 	}

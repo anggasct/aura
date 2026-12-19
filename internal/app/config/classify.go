@@ -96,9 +96,20 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 	touchedPaths := collectPatchLeafPaths(patch, "")
 	slices.Sort(touchedPaths)
 
+	tier3Paths := []string{"version", "storage.path", "master_key_ref", "bootstrap_listen", "config_mode", "safe_mode"}
+
 	for _, dotPath := range touchedPaths {
 		meta := FieldMetaForPath(dotPath)
-		if meta.Tier == TierBootstrap {
+		isTier3 := meta.Tier == TierBootstrap
+		if !isTier3 {
+			for _, t3 := range tier3Paths {
+				if pathsOverlap(dotPath, t3) {
+					isTier3 = true
+					break
+				}
+			}
+		}
+		if isTier3 {
 			plan.Tier3Fields = append(plan.Tier3Fields, dotPath)
 			plan.Valid = false
 			plan.Errors = append(plan.Errors, ValidationFieldError{
@@ -108,7 +119,7 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 			})
 			continue
 		}
-		if current.EnvPaths[dotPath] {
+		if hasOverlappingPath(current.EnvPaths, dotPath) {
 			plan.LockedFields = append(plan.LockedFields, dotPath)
 			plan.Valid = false
 			plan.Errors = append(plan.Errors, ValidationFieldError{
@@ -118,7 +129,7 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 			})
 			continue
 		}
-		if current.ConfigMode == ConfigModeGitOpsLocked && current.YAMLPaths[dotPath] {
+		if current.ConfigMode == ConfigModeGitOpsLocked && hasOverlappingPath(current.YAMLPaths, dotPath) {
 			plan.LockedFields = append(plan.LockedFields, dotPath)
 			plan.Valid = false
 			plan.Errors = append(plan.Errors, ValidationFieldError{
@@ -205,6 +216,13 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 		}
 	}
 
+	if sensitiveModelReasons := detectSensitiveModelBaseURLChanges(current.Config, proposed.Config); len(sensitiveModelReasons) > 0 {
+		plan.BiometricRequired = true
+		for _, r := range sensitiveModelReasons {
+			reasons["sensitive_tier1_field:"+r] = true
+		}
+	}
+
 	plan.AffectedSubsystems = sortedKeys(subsystems)
 	plan.BiometricReasons = sortedKeys(reasons)
 	plan.RestartFields = sortedKeys(restartFields)
@@ -225,6 +243,15 @@ func detectGuardrailLowering(before, after *Config) []string {
 	}
 	if before.Reviewer.Enabled && !after.Reviewer.Enabled {
 		reasons = append(reasons, "reviewer.enabled")
+	}
+	if before.Reviewer.AdvisoryOnEscalated && !after.Reviewer.AdvisoryOnEscalated {
+		reasons = append(reasons, "reviewer.advisory_on_escalated")
+	}
+	if before.Reviewer.Budget.DailyCapMicros > 0 && after.Reviewer.Budget.DailyCapMicros < before.Reviewer.Budget.DailyCapMicros {
+		reasons = append(reasons, "reviewer.budget.daily_cap_micros")
+	}
+	if before.Reviewer.Budget.MonthlyCapMicros > 0 && after.Reviewer.Budget.MonthlyCapMicros < before.Reviewer.Budget.MonthlyCapMicros {
+		reasons = append(reasons, "reviewer.budget.monthly_cap_micros")
 	}
 	if after.Access != nil {
 		if before.Access == nil {
@@ -326,6 +353,56 @@ func detectSensitiveAgentChanges(before, after *Config) []string {
 	return reasons
 }
 
+func detectSensitiveModelBaseURLChanges(before, after *Config) []string {
+	if before == nil || after == nil {
+		return nil
+	}
+	var reasons []string
+	for name := range after.Models.Definitions {
+		afterDef := after.Models.Definitions[name]
+		beforeDef, existed := before.Models.Definitions[name]
+		if !existed {
+			if strings.TrimSpace(afterDef.BaseURL) != "" {
+				reasons = append(reasons, "models.definitions."+name+".base_url")
+			}
+			continue
+		}
+		if beforeDef.BaseURL != afterDef.BaseURL {
+			reasons = append(reasons, "models.definitions."+name+".base_url")
+		}
+	}
+	for name, afterProv := range after.Models.Providers {
+		beforeProv, existed := before.Models.Providers[name]
+		if !existed {
+			if strings.TrimSpace(afterProv.BaseURL) != "" {
+				reasons = append(reasons, "models.providers."+name+".base_url")
+			}
+			continue
+		}
+		if beforeProv.BaseURL != afterProv.BaseURL {
+			reasons = append(reasons, "models.providers."+name+".base_url")
+		}
+	}
+	slices.Sort(reasons)
+	return reasons
+}
+
+func pathsOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+".") || strings.HasPrefix(b, a+".")
+}
+
+func hasOverlappingPath(set map[string]bool, dotPath string) bool {
+	if set[dotPath] {
+		return true
+	}
+	for k := range set {
+		if pathsOverlap(k, dotPath) {
+			return true
+		}
+	}
+	return false
+}
+
 func approvalRank(mode security.ApprovalMode) int {
 	switch mode {
 	case security.ApprovalModeStrict:
@@ -399,7 +476,13 @@ func computeMapDiffs(before, after map[string]any, prefix string) []FieldDiff {
 		}
 		bMap, bIsMap := bVal.(map[string]any)
 		aMap, aIsMap := aVal.(map[string]any)
-		if bIsMap && aIsMap {
+		if bIsMap || aIsMap {
+			if !bIsMap {
+				bMap = map[string]any{}
+			}
+			if !aIsMap {
+				aMap = map[string]any{}
+			}
 			diffs = append(diffs, computeMapDiffs(bMap, aMap, next)...)
 			continue
 		}
@@ -504,8 +587,8 @@ func ParseYAMLToMap(raw []byte) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("normalize YAML to JSON: %w", err)
 	}
-	var out map[string]any
-	if err := json.Unmarshal(normalized, &out); err != nil {
+	out, err := unmarshalJSONMapPreserveInts(normalized)
+	if err != nil {
 		return nil, fmt.Errorf("decode normalized map: %w", err)
 	}
 	return out, nil

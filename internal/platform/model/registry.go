@@ -75,9 +75,7 @@ func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registr
 	for name := range models.Definitions {
 		def := models.Definitions[name]
 		if price, ok := PriceFromCapabilities(name, &def.Capabilities); ok {
-			if existing, _ := prices.At(name, "USD", time.Now()); existing == nil {
-				_ = prices.Put(price)
-			}
+			_ = prices.Put(price)
 		}
 	}
 

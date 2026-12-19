@@ -405,15 +405,7 @@ func configuredSecretValues(cfg *Config) []string {
 	}
 	for name := range cfg.Models.Definitions {
 		definition := cfg.Models.Definitions[name]
-		source := definition.APIKeyRef.Reference()
-		if source.Env != "" {
-			add(os.Getenv(source.Env))
-		}
-		if source.File != "" {
-			if data, err := os.ReadFile(source.File); err == nil {
-				add(string(data))
-			}
-		}
+		add(resolveSecretRef(definition.APIKeyRef))
 	}
 	if cfg.Tools != nil {
 		for _, entry := range cfg.Tools.WebSearch.EffectiveProviders() {

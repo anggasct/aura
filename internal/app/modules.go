@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -17692,19 +17693,20 @@ func (h usageReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) e
 	if h.ledger == nil || cfg == nil {
 		return nil
 	}
-	var principalCaps map[string]int64
-	if cfg.Access != nil {
-		principalCaps = map[string]int64{
-			string(principal.ClassTrusted): cfg.Access.Budgets.Trusted.MaxTokensPerDay,
-			string(principal.ClassPublic):  cfg.Access.Budgets.Public.MaxTokensPerDay,
-		}
-	}
 	return h.ledger.ApplyCaps(&usage.LedgerOptions{
 		Currency:         cfg.Usage.Currency,
 		DailyCapMicros:   cfg.Usage.DailyBudgetMicros,
 		MonthlyCapMicros: cfg.Usage.MonthlyBudgetMicros,
-		ReservationTTL:   time.Duration(cfg.Usage.ReservationTTL),
-		PrincipalCaps:    principalCaps,
+		Pools: &usage.PoolCaps{
+			ProactiveDailyMicros:         cfg.Usage.ProactiveDailyBudgetMicros,
+			ProactiveMonthlyMicros:       cfg.Usage.ProactiveMonthlyBudgetMicros,
+			SelfImprovementDailyMicros:   cfg.Usage.SelfImprovementDailyBudgetMicros,
+			SelfImprovementMonthlyMicros: cfg.Usage.SelfImprovementMonthlyBudgetMicros,
+			ReviewerDailyMicros:          cfg.Reviewer.Budget.DailyCapMicros,
+			ReviewerMonthlyMicros:        cfg.Reviewer.Budget.MonthlyCapMicros,
+		},
+		ReservationTTL: time.Duration(cfg.Usage.ReservationTTL),
+		PrincipalCaps:  usage.PrincipalTokenCaps(cfg.Access),
 	})
 }
 
@@ -17755,63 +17757,23 @@ type agentReloadHook struct {
 func (h agentReloadHook) Name() string { return "agents" }
 
 func (h agentReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
-	if h.registry == nil || cfg == nil || cfg.Agents == nil {
+	if h.registry == nil || cfg == nil {
 		return nil
 	}
-	existing := h.registry.Definitions()
-	byID := make(map[string]auraagent.Definition, len(existing))
-	for i := range existing {
-		byID[existing[i].ID] = existing[i]
+	rebuilt, err := buildAgentRegistry(cfg)
+	if err != nil {
+		return err
 	}
-	updated := make([]auraagent.Definition, 0, len(cfg.Agents.Definitions))
-	for i := range cfg.Agents.Definitions {
-		p := &cfg.Agents.Definitions[i]
-		base, ok := byID[p.ID]
-		if !ok {
-			base = auraagent.Definition{ID: p.ID}
-		}
-		if p.Name != "" {
-			base.Name = p.Name
-		}
-		if p.Description != "" {
-			base.Description = p.Description
-		}
-		if p.ModelRoute != "" {
-			base.ModelRoute = p.ModelRoute
-		}
-		if p.ReasoningEffort != "" {
-			base.ReasoningEffort = p.ReasoningEffort
-		}
-		if p.MemoryScope != "" {
-			base.MemoryScope = p.MemoryScope
-		}
-		if p.Limits.TurnTimeout > 0 {
-			base.Limits.TurnTimeout = time.Duration(p.Limits.TurnTimeout)
-		}
-		if p.Limits.BudgetTokens > 0 {
-			base.Limits.BudgetTokens = p.Limits.BudgetTokens
-		}
-		if p.Soul != "" {
-			base.Instructions = p.Soul
-			base.SoulFile = p.SoulFile
-		} else if p.Instructions != "" {
-			base.Instructions = p.Instructions
-		}
-		if len(p.Tools) > 0 {
-			base.Tools = slices.Clone(p.Tools)
-		}
-		updated = append(updated, base)
-	}
-	if len(updated) > 0 {
-		h.registry.ReloadDefinitions(updated)
-	}
+	h.registry.ReloadDefinitions(rebuilt.Definitions())
 	return nil
 }
 
 type modelReloadHook struct {
-	registry *model.Registry
-	prices   *usage.PriceRegistry
-	logger   *slog.Logger
+	registry     *model.Registry
+	db           *sql.DB
+	artifactRoot string
+	prices       *usage.PriceRegistry
+	logger       *slog.Logger
 }
 
 func (h modelReloadHook) Name() string { return "models" }
@@ -17820,11 +17782,17 @@ func (h modelReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config)
 	if h.registry == nil || cfg == nil {
 		return nil
 	}
+	var checkpoint model.CircuitCheckpointStore
+	if h.db != nil {
+		checkpoint = model.NewSQLiteCircuitCheckpointStore(h.db)
+	}
 	return h.registry.Reload(ctx, &model.RegistryOptions{
-		Logger: h.logger,
-		Models: cfg.Models,
-		Routes: cfg.ModelRoutes,
-		Prices: h.prices,
+		Logger:     h.logger,
+		Models:     cfg.Models,
+		Routes:     cfg.ModelRoutes,
+		Checkpoint: checkpoint,
+		Prices:     h.prices,
+		Vision:     visionWiringForConfig(cfg, h.db, h.artifactRoot),
 	})
 }
 
@@ -17841,6 +17809,8 @@ func buildConfigControlService(
 	agentReg *auraagent.Registry,
 	modelReg *model.Registry,
 	prices *usage.PriceRegistry,
+	artifactRoot string,
+	securityPolicy *security.Policy,
 	logger *slog.Logger,
 ) (*appconfig.ControlService, func(), error) {
 	if db == nil {
@@ -17850,24 +17820,33 @@ func buildConfigControlService(
 	if err != nil {
 		return nil, nil, err
 	}
-	_ = store.ClearPendingRestart(ctx)
+	if !safeMode {
+		_ = store.ClearPendingRestart(ctx)
+	}
 
+	memVault := secret.New()
 	var secretStore *configcontrol.SecretStore
 	cleanup := func() {}
 	if identity != nil {
 		kek, kekErr := secret.ResolveMasterKEKWithDefault(cfg.MasterKeyRef, identity.DeriveSecretVaultKEK)
-		if kekErr == nil {
-			ss, ssErr := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{
-				KEK: kek,
-			})
-			if ssErr == nil {
-				secretStore = ss
-				baseCtx := context.WithoutCancel(ctx)
-				cleanup = secret.RegisterVaultResolver(func(name string) (string, error) {
-					return ss.Get(baseCtx, name)
-				})
-			}
+		if kekErr != nil {
+			return nil, nil, fmt.Errorf("resolve secret vault KEK: %w", kekErr)
 		}
+		ss, ssErr := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{
+			KEK:   kek,
+			Vault: memVault,
+		})
+		if ssErr != nil {
+			return nil, nil, fmt.Errorf("init secret vault store: %w", ssErr)
+		}
+		if syncErr := ss.SyncVault(ctx, memVault); syncErr != nil {
+			return nil, nil, fmt.Errorf("sync secret vault: %w", syncErr)
+		}
+		secretStore = ss
+		baseCtx := context.WithoutCancel(ctx)
+		cleanup = secret.RegisterVaultResolver(func(name string) (string, error) {
+			return ss.Get(baseCtx, name)
+		})
 	}
 
 	var bcaster *broadcast.Broadcaster
@@ -17879,19 +17858,137 @@ func buildConfigControlService(
 		usageReloadHook{ledger: ledger},
 		broadcastReloadHook{broadcaster: bcaster},
 		agentReloadHook{registry: agentReg},
-		modelReloadHook{registry: modelReg, prices: prices, logger: logger},
+		modelReloadHook{registry: modelReg, db: db, artifactRoot: artifactRoot, prices: prices, logger: logger},
 	)
 
+	var domainOverrides appconfig.DomainOverridesProvider
+	if securityPolicy != nil {
+		domainOverrides = func(dCtx context.Context) map[string]any {
+			st, stErr := securityPolicy.Status(dCtx)
+			if stErr != nil {
+				return nil
+			}
+			secMap := map[string]any{}
+			if st.ApprovalSource == security.SourceOverride {
+				secMap["approval_mode"] = string(st.ApprovalMode)
+			}
+			if st.SandboxSource == security.SourceOverride {
+				secMap["sandbox_mode"] = string(st.SandboxMode)
+			}
+			if len(secMap) == 0 {
+				return nil
+			}
+			return map[string]any{"security": secMap}
+		}
+	}
+
+	restartFn := func(context.Context) error {
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		}()
+		return nil
+	}
+
 	svc, err := appconfig.NewControlService(&appconfig.ControlServiceOptions{
-		BaseYAMLPath: configPath,
-		SafeMode:     safeMode,
-		Store:        store,
-		Secrets:      secretStore,
-		Reload:       coordinator,
+		BaseYAMLPath:    configPath,
+		SafeMode:        safeMode,
+		Store:           store,
+		Secrets:         secretStore,
+		Vault:           memVault,
+		Reload:          coordinator,
+		DomainOverrides: domainOverrides,
+		RestartFunc:     restartFn,
 	})
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
 	return svc, cleanup, nil
+}
+
+func applyStartupConfigOverlay(ctx context.Context, loaded *appconfig.LoadResult, safeMode bool) (func(), error) {
+	noop := func() {}
+	if loaded == nil || loaded.Config == nil {
+		return noop, nil
+	}
+	if safeMode {
+		loaded.Config.Plugins = nil
+	}
+	dbPath, _, _, err := storage.ResolvePaths(&loaded.Config.Storage)
+	if err != nil || strings.TrimSpace(dbPath) == "" || dbPath == ":memory:" {
+		return noop, nil
+	}
+	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
+		return noop, nil
+	}
+	db, err := sqlite.Open(ctx, dbPath, sqlite.Options{
+		BusyTimeout:        time.Duration(loaded.Config.Storage.BusyTimeout),
+		MaxOpenConnections: 1,
+	})
+	if err != nil {
+		return noop, err
+	}
+	defer func() { _ = db.Close() }()
+	if err := sqlite.Migrate(ctx, db, Migrations()); err != nil {
+		return noop, err
+	}
+
+	cleanup := noop
+	identityDir := filepath.Dir(dbPath)
+	if identity, idErr := appdevice.LoadOrCreateIdentity(identityDir); idErr == nil {
+		if kek, kekErr := secret.ResolveMasterKEKWithDefault(loaded.Config.MasterKeyRef, identity.DeriveSecretVaultKEK); kekErr == nil {
+			if ss, ssErr := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{KEK: kek}); ssErr == nil {
+				// Load all vault secrets into a snapshot map so the early resolver
+				// does not retain a reference to this short-lived startup DB handle.
+				resolved := map[string]string{}
+				if metas, listErr := ss.List(ctx); listErr == nil {
+					for _, m := range metas {
+						if val, getErr := ss.Get(ctx, m.Name); getErr == nil {
+							resolved[m.Name] = val
+						}
+					}
+				}
+				cleanup = secret.RegisterVaultResolver(func(name string) (string, error) {
+					if val, ok := resolved[name]; ok {
+						return val, nil
+					}
+					return "", secret.Errorf(secret.ErrorCodeScopeViolation, "vault secret %q not found", name)
+				})
+			}
+		}
+	}
+
+	if safeMode {
+		return cleanup, nil
+	}
+	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+	if err != nil {
+		cleanup()
+		return noop, err
+	}
+	active, rev, err := store.Active(ctx)
+	if err != nil {
+		cleanup()
+		return noop, err
+	}
+	if active.ActiveRevision == 0 || rev == nil || strings.TrimSpace(rev.SnapshotJSON) == "" {
+		return cleanup, nil
+	}
+	var overlayMap map[string]any
+	if err := json.Unmarshal([]byte(rev.SnapshotJSON), &overlayMap); err != nil {
+		cleanup()
+		return noop, fmt.Errorf("decode startup config overlay revision %d: %w", rev.Revision, err)
+	}
+	eff, err := appconfig.LoadEffective(&appconfig.EffectiveOptions{
+		BaseYAMLPath: loaded.Path,
+		OverlayMap:   overlayMap,
+		SafeMode:     false,
+	})
+	if err != nil {
+		cleanup()
+		return noop, fmt.Errorf("apply startup config overlay revision %d: %w", rev.Revision, err)
+	}
+	loaded.Config = eff.Config
+	return cleanup, nil
 }

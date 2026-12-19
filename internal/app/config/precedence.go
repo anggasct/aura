@@ -93,6 +93,9 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 	if rawMode, ok := yamlMap["config_mode"].(string); ok && strings.TrimSpace(rawMode) != "" {
 		configMode = strings.TrimSpace(rawMode)
 	}
+	if envMode := strings.TrimSpace(os.Getenv("AURA_CONFIG_MODE")); envMode != "" {
+		configMode = envMode
+	}
 
 	overlayMap := cloneAnyMap(opts.OverlayMap)
 	if overlayMap == nil {
@@ -139,6 +142,9 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 		return nil, positionProblems(doc, err)
 	}
 	deriveDefaults(cfg)
+	if !doc.setByFileOrEnvironment("replay.max_transcript_bytes") && cfg.Storage.ArtifactQuota > 0 && cfg.Replay.MaxTranscriptBytes > cfg.Storage.ArtifactQuota {
+		cfg.Replay.MaxTranscriptBytes = cfg.Storage.ArtifactQuota
+	}
 
 	build := opts.Build
 	if build.Profile() == "" {

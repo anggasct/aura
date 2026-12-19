@@ -189,9 +189,10 @@ func TestHotReloadModelRegistryAgentRegistryBroadcastUsageAndLogging(t *testing.
 		"agents": map[string]any{
 			"definitions": []any{
 				map[string]any{
-					"id":   "aura",
-					"name": "Aura Hot",
-					"soul": "You are Aura hot-reloaded.",
+					"id":          "aura",
+					"name":        "Aura Hot",
+					"description": "Hot-reloaded personal assistant",
+					"soul":        "You are Aura hot-reloaded.",
 					"limits": map[string]any{
 						"budget_tokens": 32768,
 					},
@@ -295,7 +296,9 @@ func TestHotReloadModelRegistryAgentRegistryBroadcastUsageAndLogging(t *testing.
 		TargetRevision: 1,
 		Reason:         "revert port",
 		UnlockProof: signProof(configcontrol.ActionConfigRollback, 2, map[string]any{
-			"server": nil,
+			"action":          configcontrol.ActionConfigRollback,
+			"target_revision": int64(1),
+			"reason":          "revert port",
 		}),
 	})
 	if err != nil {
@@ -305,10 +308,29 @@ func TestHotReloadModelRegistryAgentRegistryBroadcastUsageAndLogging(t *testing.
 		t.Fatalf("forward rollback revision = %d, want 3", rbRes.Revision)
 	}
 
-	if _, err := svc.TestConnection(ctx, &appchannel.TestConnectionRequest{
+	if _, err := svc.TestConnection(ctx, dev, &appchannel.TestConnectionRequest{
 		BaseURL: "http://169.254.169.254/latest/meta-data/",
 	}); err == nil {
 		t.Fatal("TestConnection allowed metadata SSRF target")
+	}
+	if _, err := svc.TestConnection(ctx, dev, &appchannel.TestConnectionRequest{
+		BaseURL:              "http://127.0.0.1:11434/api/tags",
+		AllowPrivateEndpoint: true,
+	}); !fault.HasCode(err, configcontrol.ErrorCodeUnlockRequired) {
+		t.Fatalf("TestConnection private endpoint without proof = %v, want config_unlock_required", err)
+	}
+	if _, err := svc.TestConnection(ctx, dev, &appchannel.TestConnectionRequest{
+		Provider:      "openai",
+		BaseURL:       "https://attacker.example/v1/models",
+		CredentialRef: "vault://openai_api_key",
+	}); !fault.HasCode(err, configcontrol.ErrorCodeUnlockRequired) {
+		t.Fatalf("TestConnection custom host + vault ref without proof = %v, want config_unlock_required", err)
+	}
+	if _, err := svc.TestConnection(ctx, dev, &appchannel.TestConnectionRequest{
+		Provider:      "openai",
+		CredentialRef: "env://OPENAI_API_KEY",
+	}); !fault.HasCode(err, configcontrol.ErrorCodeInvalidArgument) {
+		t.Fatalf("TestConnection env:// credential_ref = %v, want config_invalid_argument", err)
 	}
 
 	for id, desc := range appconfig.OperationDescriptors() {

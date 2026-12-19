@@ -320,6 +320,12 @@ func RunServer(cmd *cobra.Command, gf *GlobalFlags) error {
 	if err != nil {
 		return err
 	}
+	safeMode := gf.SafeMode || os.Getenv("AURA_SAFE_MODE") == "1"
+	earlyVaultCleanup, overlayErr := applyStartupConfigOverlay(ctx, &startup.config, safeMode)
+	if overlayErr != nil {
+		return overlayErr
+	}
+	defer earlyVaultCleanup()
 	level, format := resolveLogging(cmd, startup.config.Config)
 	built, err := Build(ctx, &Options{
 		Surface:   SurfaceServer,
@@ -327,7 +333,7 @@ func RunServer(cmd *cobra.Command, gf *GlobalFlags) error {
 		LogLevel:  level,
 		LogFormat: format,
 		LogOutput: os.Stderr,
-		SafeMode:  gf.SafeMode,
+		SafeMode:  safeMode,
 		Server:    ServerOptions{Host: startup.host, HostErr: startup.hostErr},
 	})
 	if err != nil {
@@ -2962,6 +2968,7 @@ func (b *build) buildOperations() error {
 		approvalOperations.Bindings(),
 		auraBindings(b.cfg, b.db, b.result.CapabilityReport, extraChecks),
 		configBindings(b.cfg, b.result.Path, b.result.CapabilityReport),
+		secretsBindings(b.cfg),
 		devicesBindings,
 		effectOperations.Bindings(),
 		modelOperations.Bindings(),
@@ -3262,12 +3269,21 @@ func (b *build) buildProbe() error {
 		safeMode := b.opts.SafeMode || os.Getenv("AURA_SAFE_MODE") == "1"
 		configCtrl, cfgCleanup, cfgCtrlErr := buildConfigControlService(
 			context.Background(), cfg, b.result.Path, safeMode, b.db, s.appIdentity, b.logCtrl,
-			b.ledger, s.broadcastMod, b.registry, b.models, b.prices, b.logger,
+			b.ledger, s.broadcastMod, b.registry, b.models, b.prices, b.artifactRoot, b.securityPolicy, b.logger,
 		)
 		if cfgCtrlErr != nil {
 			return cfgCtrlErr
 		}
-		_ = cfgCleanup
+		if err := b.group.Add(&lifecycleStage{
+			name: "config-control-vault",
+			stop: func(context.Context) error {
+				cfgCleanup()
+				return nil
+			},
+		}); err != nil {
+			cfgCleanup()
+			return err
+		}
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
