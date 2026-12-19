@@ -1450,6 +1450,54 @@
       },
       "additionalProperties": false
     },
+    "archive": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "key_path": {
+          "type": "string"
+        },
+        "default_encrypted": {
+          "type": "boolean"
+        },
+        "default_sig_alg": {
+          "type": "string"
+        },
+        "default_enc_alg": {
+          "type": "string"
+        },
+        "chunk_size": {
+          "type": "integer"
+        },
+        "rebuild_batch_size": {
+          "type": "integer"
+        },
+        "retired_public_keys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key_id": {
+                "type": "string"
+              },
+              "sig_alg": {
+                "type": "string"
+              },
+              "public_key_b64": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "telemetry": {
       "type": "object",
       "properties": {

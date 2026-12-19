@@ -15,6 +15,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/email"
+	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
@@ -420,6 +421,13 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("buildNodesModule: %v", err)
 	}
+	archiveMod, err := archive.New(&archive.ModuleDeps{
+		DB:       db,
+		DataRoot: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("archive.New: %v", err)
+	}
 	attachmentsMod, err := attachments.New(&attachments.ModuleDeps{
 		DB:        db,
 		Artifacts: storage.NewArtifactStore(db, filepath.Join(t.TempDir(), "artifacts"), storage.DefaultArtifactQuotaBytes),
@@ -438,6 +446,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		auraBindings(nil, nil, capability.Report{}, nil),
 		agentOps.Bindings(),
 		approvalOps.Bindings(),
+		archiveMod.Bindings(),
 		attachmentsMod.Bindings(),
 		broadcastOps.Bindings(),
 		browser.UnavailableOperations(nil).Bindings(),

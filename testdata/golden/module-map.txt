@@ -93,6 +93,7 @@ internal/platform/
   internal/platform/workspace/ops (package workspaceops)
 
 internal/modules/
+  internal/modules/archive
   internal/modules/artifacts
   internal/modules/attachments
   internal/modules/broadcast

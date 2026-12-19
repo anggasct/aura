@@ -7,6 +7,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/httpchat"
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
+	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/child"
@@ -90,6 +91,7 @@ type Config struct {
 	ModelRoutes     map[string]model.ModelRoute `json:"model_routes,omitempty"`
 	Privacy         privacy.Config              `json:"privacy"`
 	Storage         storage.Config              `json:"storage"`
+	Archive         archive.Config              `json:"archive"`
 	Telemetry       telemetry.Config            `json:"telemetry"`
 	Usage           usage.Config                `json:"usage"`
 	Health          health.Config               `json:"health"`
@@ -157,6 +159,7 @@ func Default() Config {
 		Models:       model.Default(),
 		Privacy:      privacy.Default(),
 		Storage:      storage.Default(),
+		Archive:      archive.Default(),
 		Telemetry:    telemetry.Default(),
 		Usage:        usage.Default(),
 		Health:       health.Default(),

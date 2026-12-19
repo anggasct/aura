@@ -230,6 +230,13 @@ func (m *Module) Service() *Service {
 	return m.service
 }
 
+func (m *Module) Store() *SQLiteStore {
+	if m == nil {
+		return nil
+	}
+	return m.store
+}
+
 func (m *Module) Extractor() *Extractor {
 	if m == nil {
 		return nil
