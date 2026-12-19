@@ -152,6 +152,8 @@ class OutboxCoordinator(
         text: String,
         attachmentIds: List<String> = emptyList(),
         tierHint: String? = null,
+        effortHint: String? = null,
+        skill: String? = null,
     ): OutboxMessage {
         val key = "msg_${HexCodec.encodeLower(PlatformCrypto.randomBytes(16))}"
         val message = OutboxMessage(
@@ -160,6 +162,8 @@ class OutboxCoordinator(
             text = text,
             attachmentIds = attachmentIds,
             tierHint = tierHint,
+            effortHint = effortHint,
+            skill = skill,
             state = OutboxState.QUEUED,
             attempts = 0,
             createdAtMs = nowMs(),
@@ -184,6 +188,8 @@ class OutboxCoordinator(
                         text = item.text.ifBlank { null },
                         attachmentIds = item.attachmentIds.ifEmpty { null },
                         tierHint = item.tierHint,
+                        effortHint = item.effortHint,
+                        skill = item.skill,
                     ),
                     idempotencyKey = item.idempotencyKey,
                 )

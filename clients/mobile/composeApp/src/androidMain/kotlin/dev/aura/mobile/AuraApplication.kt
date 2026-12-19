@@ -13,6 +13,7 @@ import dev.aura.mobile.android.AndroidTalkAudioCoordinator
 import dev.aura.mobile.android.AndroidVoicePlayer
 import dev.aura.mobile.android.AndroidVoiceRecorder
 import dev.aura.mobile.domain.ApprovalCoordinator
+import dev.aura.mobile.domain.OperationCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairingCoordinator
 import dev.aura.mobile.domain.RevocationCoordinator
@@ -80,6 +81,7 @@ class AuraAppContainer(
             val pairing = PairingCoordinator(apiClient, hardwareKeyStore, credentialStore)
             val outbox = OutboxCoordinator(apiClient, localStore, credentialStore) { System.currentTimeMillis() }
             val approvals = ApprovalCoordinator(apiClient, hardwareKeyStore, credentialStore, localStore)
+            val operations = OperationCoordinator(apiClient, hardwareKeyStore, credentialStore, localStore) { System.currentTimeMillis() }
             val revocation = RevocationCoordinator(realtimeClient, localStore, credentialStore, hardwareKeyStore)
 
             appController = AuraAppController(
@@ -92,6 +94,7 @@ class AuraAppContainer(
                 outboxCoordinator = outbox,
                 approvalCoordinator = approvals,
                 revocationCoordinator = revocation,
+                operationCoordinator = operations,
                 deviceNameProvider = { "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80) },
                 platformName = "android",
                 onOutboundAudioFrame = { frame -> voicePlayer.playFrame(frame) },

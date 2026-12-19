@@ -2,6 +2,7 @@ package dev.aura.mobile.storage
 
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.CommandCatalogSnapshot
 import dev.aura.mobile.protocol.NodeEventFrame
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TurnEvent
@@ -22,6 +23,8 @@ data class OutboxMessage(
     val text: String,
     val attachmentIds: List<String> = emptyList(),
     val tierHint: String? = null,
+    val effortHint: String? = null,
+    val skill: String? = null,
     val state: OutboxState = OutboxState.QUEUED,
     val attempts: Int = 0,
     val createdAtMs: Long,
@@ -53,6 +56,9 @@ interface AuraLocalStore {
     suspend fun enqueueNodeEvent(event: NodeEventFrame) = Unit
     suspend fun listPendingNodeEvents(limit: Int = 100): List<NodeEventFrame> = emptyList()
     suspend fun deleteNodeEvent(dedupeKey: String) = Unit
+
+    suspend fun saveCommandCatalog(snapshot: CommandCatalogSnapshot) = Unit
+    suspend fun loadCommandCatalog(): CommandCatalogSnapshot? = null
 
     suspend fun wipeAll()
 }

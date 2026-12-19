@@ -72,6 +72,7 @@ fun SettingsScreen(
     state: AuraUiState,
     appVersion: String = "0.1.0",
     onBack: () -> Unit,
+    onOpenIntegrations: () -> Unit = {},
     onSelectPalette: (AuraPalette) -> Unit,
     onSelectThemeMode: (AuraThemeMode) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
@@ -164,6 +165,30 @@ fun SettingsScreen(
                         }
                     },
                 )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .sizeIn(minHeight = 48.dp)
+                        .clickable(role = Role.Button, onClick = onOpenIntegrations)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Integrations & Trust",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = c.ink,
+                        )
+                        Text(
+                            text = "Manage installed plugins and MCP trust",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.ink3,
+                        )
+                    }
+                    Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(16.dp))
+                }
             }
 
             SettingsSection("APPEARANCE") {

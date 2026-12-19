@@ -1389,6 +1389,13 @@ func (s *Store) ScrubExpired(ctx context.Context) (int64, error) {
 		n, _ = res.RowsAffected()
 		total += n
 
+		res, err = conn.ExecContext(txCtx, `DELETE FROM app_operation_challenge WHERE expires_at <= ?`, nowStr)
+		if err != nil {
+			return fmt.Errorf("purge expired operation challenges: %w", err)
+		}
+		n, _ = res.RowsAffected()
+		total += n
+
 		res, err = conn.ExecContext(txCtx, `
 			DELETE FROM app_pairing_code
 			WHERE expires_at <= ?

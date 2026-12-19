@@ -475,7 +475,7 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 				AttachmentIDs: body.AttachmentIDs,
 				TierHint:      body.TierHint,
 				EffortHint:    body.EffortHint,
-			})
+			}, nil)
 			if err != nil {
 				h.writeWSError(ctx, client, turn.HubStreamChat, wsErrorCode(err, "message_rejected"), err.Error())
 				return

@@ -182,16 +182,58 @@ data class SendMessageRequest(
     val text: String? = null,
     @SerialName("attachment_ids") val attachmentIds: List<String>? = null,
     @SerialName("tier_hint") val tierHint: String? = null,
+    @SerialName("effort_hint") val effortHint: String? = null,
+    val skill: String? = null,
 )
 
 @Serializable
 data class SendMessageResponse(
+    val kind: String = "turn",
     @SerialName("turn_id") val turnId: String,
     @SerialName("session_id") val sessionId: String,
     val state: String,
     val steered: Boolean = false,
     @SerialName("steer_id") val steerId: String? = null,
+    @SerialName("skill_name") val skillName: String? = null,
+    @SerialName("tier_hint") val tierHint: String? = null,
+    @SerialName("effort_hint") val effortHint: String? = null,
 )
+
+@Serializable
+data class CommandResponsePayload(
+    val kind: String = "command",
+    @SerialName("command_id") val commandId: String = "",
+    @SerialName("intent_id") val intentId: String? = null,
+    @SerialName("session_id") val sessionId: String = "",
+    val command: String = "",
+    @SerialName("operation_id") val operationId: String? = null,
+    val lines: List<String> = emptyList(),
+    val code: String? = null,
+    val diagnostic: Boolean = false,
+    @SerialName("switch_session_id") val switchSessionId: String? = null,
+    @SerialName("confirmation_required") val confirmationRequired: Boolean = false,
+    @SerialName("unlock_required") val unlockRequired: Boolean = false,
+    @SerialName("request_digest") val requestDigest: String? = null,
+    @SerialName("preview_digest") val previewDigest: String? = null,
+    @SerialName("operation_input") val operationInput: JsonElement? = null,
+    @SerialName("untrusted_output") val untrustedOutput: Boolean = false,
+    val data: JsonElement? = null,
+)
+
+@Serializable
+data class CommandProgressPayload(
+    @SerialName("command_id") val commandId: String = "",
+    @SerialName("session_id") val sessionId: String = "",
+    val command: String = "",
+    @SerialName("operation_id") val operationId: String? = null,
+    val message: String = "",
+)
+
+sealed interface SendMessageOutcome {
+    data class Turn(val response: SendMessageResponse) : SendMessageOutcome
+    data class Command(val response: CommandResponsePayload) : SendMessageOutcome
+    data class CommandAsync(val response: CommandResponsePayload) : SendMessageOutcome
+}
 
 @Serializable
 data class SetDeliveryModeRequest(
@@ -623,6 +665,141 @@ data class CanvasPanelDismissedPayload(
     @SerialName("session_id") val sessionId: String = "",
     val version: Long = 0,
 )
+
+@Serializable
+data class CatalogCommand(
+    val name: String,
+    val usage: String = "",
+    val summary: String = "",
+    @SerialName("turn_starting") val turnStarting: Boolean = false,
+)
+
+@Serializable
+data class CatalogParam(
+    val name: String,
+    val flag: String = "",
+    val kind: String = "string",
+    val summary: String = "",
+    val required: Boolean = false,
+    val position: Int = 0,
+    val rest: Boolean = false,
+    val enum: List<String> = emptyList(),
+    val default: JsonElement? = null,
+    val prompt: String = "",
+)
+
+@Serializable
+data class CatalogOperation(
+    val id: String,
+    val verb: String = "",
+    val command: String = "",
+    val usage: String = "",
+    val summary: String = "",
+    val risk: String = "read",
+    @SerialName("fresh_approval") val freshApproval: Boolean = false,
+    @SerialName("unlock_required") val unlockRequired: Boolean = false,
+    val confirmation: String = "",
+    val preview: Boolean = false,
+    @SerialName("long_running") val longRunning: Boolean = false,
+    @SerialName("untrusted_output") val untrustedOutput: Boolean = false,
+    val params: List<CatalogParam> = emptyList(),
+)
+
+@Serializable
+data class CatalogOperationGroup(
+    val name: String,
+    val summary: String = "",
+    val operations: List<CatalogOperation> = emptyList(),
+)
+
+@Serializable
+data class CommandCatalog(
+    val commands: List<CatalogCommand> = emptyList(),
+    val groups: List<CatalogOperationGroup> = emptyList(),
+)
+
+@Serializable
+data class CommandCatalogSnapshot(
+    val etag: String,
+    val catalog: CommandCatalog,
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+data class OperationPreviewRequest(
+    val input: JsonElement? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+)
+
+@Serializable
+data class OperationChallengeRequest(
+    @SerialName("request_digest") val requestDigest: String,
+    @SerialName("preview_digest") val previewDigest: String,
+)
+
+@Serializable
+data class OperationChallengeView(
+    val nonce: String,
+    @SerialName("operation_id") val operationId: String,
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("request_digest") val requestDigest: String,
+    @SerialName("preview_digest") val previewDigest: String = "",
+    @SerialName("expires_at") val expiresAt: String = "",
+)
+
+@Serializable
+data class OperationPreviewView(
+    @SerialName("operation_id") val operationId: String,
+    @SerialName("request_digest") val requestDigest: String,
+    @SerialName("preview_digest") val previewDigest: String,
+    val lines: List<String> = emptyList(),
+    val empty: Boolean = false,
+    @SerialName("unlock_required") val unlockRequired: Boolean = false,
+    val risk: String = "change",
+    val summary: String = "",
+    val input: JsonElement? = null,
+    @SerialName("unlock_challenge") val unlockChallenge: OperationChallengeView? = null,
+)
+
+@Serializable
+data class OperationExecuteRequest(
+    val input: JsonElement? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("preview_digest") val previewDigest: String? = null,
+    @SerialName("unlock_proof") val unlockProof: UnlockProof? = null,
+)
+
+@Serializable
+data class OperationResultView(
+    val kind: String = "operation",
+    @SerialName("operation_id") val operationId: String = "",
+    val data: JsonElement? = null,
+    val lines: List<String> = emptyList(),
+    @SerialName("untrusted_output") val untrustedOutput: Boolean = false,
+    @SerialName("request_digest") val requestDigest: String = "",
+    val performed: Boolean = false,
+)
+
+@Serializable
+data class PreviewStaleEnvelope(
+    val error: ApiErrorBody,
+    val preview: OperationPreviewView,
+)
+
+class OperationPreviewStaleException(
+    val refreshedPreview: OperationPreviewView,
+    override val message: String = "Preview changed; please review again",
+) : Exception(message)
+
+sealed interface OperationExecuteOutcome {
+    data class Completed(val result: OperationResultView) : OperationExecuteOutcome
+    data class Async(val accepted: CommandResponsePayload) : OperationExecuteOutcome
+}
+
+sealed interface CommandCatalogFetchResult {
+    data object NotModified : CommandCatalogFetchResult
+    data class Updated(val etag: String, val catalog: CommandCatalog) : CommandCatalogFetchResult
+}
 
 object NativeSessionId {
     private const val BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"

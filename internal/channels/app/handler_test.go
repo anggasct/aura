@@ -185,6 +185,11 @@ func newTestRig(t *testing.T) *testRig {
 
 func newTestRigWithPersonas(t *testing.T, personas appchannel.PersonaLookup) *testRig {
 	t.Helper()
+	return newTestRigWithOptions(t, personas, nil)
+}
+
+func newTestRigWithOptions(t *testing.T, personas appchannel.PersonaLookup, customize func(opts *appchannel.HandlerOptions)) *testRig {
+	t.Helper()
 	ctx := t.Context()
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "app.db")
@@ -226,7 +231,7 @@ func newTestRigWithPersonas(t *testing.T, personas appchannel.PersonaLookup) *te
 	cfg.PublicBaseURL = "https://aura.example.com"
 	cfg.MaxWSPerDevice = 1
 
-	handler, err := appchannel.NewHandler(&appchannel.HandlerOptions{
+	opts := &appchannel.HandlerOptions{
 		Config:           &cfg,
 		Identity:         identity,
 		Store:            store,
@@ -242,7 +247,11 @@ func newTestRigWithPersonas(t *testing.T, personas appchannel.PersonaLookup) *te
 			MaxBytes:  cfg.MaxUploadBytes,
 		},
 		RealtimeSpeech: rtSpeech,
-	})
+	}
+	if customize != nil {
+		customize(opts)
+	}
+	handler, err := appchannel.NewHandler(opts)
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}

@@ -90,8 +90,11 @@ import dev.aura.mobile.ui.components.DeliveryModeSelector
 import dev.aura.mobile.ui.components.CanvasPanelContent
 import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.ImageLightboxOverlay
+import dev.aura.mobile.ui.components.OperationConfirmSheet
+import dev.aura.mobile.ui.components.OperationDetailSheet
 import dev.aura.mobile.ui.components.PlatformBackHandler
 import dev.aura.mobile.ui.components.PlatformSystemBarEffect
+import dev.aura.mobile.ui.components.SkillPickerSheet
 import dev.aura.mobile.ui.components.canvasStatusColor
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AppRoute
@@ -140,6 +143,7 @@ fun AuraAppRoot(
 
     var showPersonaSheet by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
+    var showSkillSheet by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var renamingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var actionsSession by remember { mutableStateOf<SessionSummary?>(null) }
@@ -203,13 +207,18 @@ fun AuraAppRoot(
             actionsSession != null ||
             renamingSession != null ||
             showAttachSheet ||
+            showSkillSheet ||
             showPersonaSheet ||
             showSignOutConfirm ||
+            state.confirmingOperation != null ||
+            state.operationDetailSheet != null ||
             state.inspectingApproval != null ||
             state.inspectingCanvasPanelId != null ||
             drawerState.isOpen ||
             state.route == AppRoute.SETTINGS ||
             state.route == AppRoute.INBOX ||
+            state.route == AppRoute.OPERATIONS ||
+            state.route == AppRoute.INTEGRATIONS ||
             state.route == AppRoute.VOICE
         )
 
@@ -225,8 +234,11 @@ fun AuraAppRoot(
             actionsSession != null -> actionsSession = null
             renamingSession != null -> renamingSession = null
             showAttachSheet -> showAttachSheet = false
+            showSkillSheet -> showSkillSheet = false
             showPersonaSheet -> showPersonaSheet = false
             showSignOutConfirm -> showSignOutConfirm = false
+            state.confirmingOperation != null -> controller.dismissOperationConfirm()
+            state.operationDetailSheet != null -> controller.dismissOperationDetail()
             state.inspectingApproval != null -> controller.dismissApprovalSheet()
             state.inspectingCanvasPanelId != null -> controller.dismissCanvasSheet()
             drawerState.isOpen -> scope.launch { drawerState.close() }
@@ -234,7 +246,10 @@ fun AuraAppRoot(
                 onStopVoicePlayback()
                 controller.endTalkMode()
             }
-            state.route == AppRoute.SETTINGS || state.route == AppRoute.INBOX -> {
+            state.route == AppRoute.SETTINGS ||
+                state.route == AppRoute.INBOX ||
+                state.route == AppRoute.OPERATIONS ||
+                state.route == AppRoute.INTEGRATIONS -> {
                 controller.navigate(AppRoute.CHAT)
             }
         }
@@ -261,11 +276,21 @@ fun AuraAppRoot(
                                 fadeIn(tween(180))
                                     .togetherWith(fadeOut(tween(170)) + slideOutVertically(animSpec) { it / 8 })
                             }
-                            initialState == AppRoute.CHAT && (targetState == AppRoute.SETTINGS || targetState == AppRoute.INBOX) -> {
+                            initialState == AppRoute.CHAT && (
+                                targetState == AppRoute.SETTINGS ||
+                                    targetState == AppRoute.INBOX ||
+                                    targetState == AppRoute.OPERATIONS ||
+                                    targetState == AppRoute.INTEGRATIONS
+                                ) -> {
                                 (fadeIn(tween(200)) + slideInHorizontally(animSpec) { it / 10 })
                                     .togetherWith(fadeOut(tween(150)) + slideOutHorizontally(animSpec) { -it / 14 })
                             }
-                            (initialState == AppRoute.SETTINGS || initialState == AppRoute.INBOX) && targetState == AppRoute.CHAT -> {
+                            (
+                                initialState == AppRoute.SETTINGS ||
+                                    initialState == AppRoute.INBOX ||
+                                    initialState == AppRoute.OPERATIONS ||
+                                    initialState == AppRoute.INTEGRATIONS
+                                ) && targetState == AppRoute.CHAT -> {
                                 (fadeIn(tween(200)) + slideInHorizontally(animSpec) { -it / 10 })
                                     .togetherWith(fadeOut(tween(150)) + slideOutHorizontally(animSpec) { it / 14 })
                             }
@@ -352,11 +377,55 @@ fun AuraAppRoot(
                             )
                         }
 
+                        AppRoute.OPERATIONS -> {
+                            OperationsHubScreen(
+                                state = state.operationsHub,
+                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onSelectTab = { controller.selectOperationsTab(it) },
+                                onRefresh = { controller.refreshOperationsHub() },
+                                onReplyHandoff = { id, msg, onSuccess -> controller.replyHandoff(id, msg, onSuccess) },
+                                onReleaseHandoff = { controller.releaseHandoff(it) },
+                                onInspectWorkflowRun = { controller.inspectWorkflowRun(it) },
+                                onApproveWorkflowRun = { runId, step -> controller.approveWorkflowRun(runId, step) },
+                                onCancelWorkflowRun = { controller.cancelWorkflowRun(it) },
+                                onShowWorkflowProposal = { controller.showWorkflowProposal(it) },
+                                onApproveWorkflowProposal = { controller.approveWorkflowProposal(it) },
+                                onRejectWorkflowProposal = { controller.rejectWorkflowProposal(it) },
+                                onLoadCronRuns = { controller.loadCronRuns(it) },
+                                onPauseCronJob = { controller.pauseCronJob(it) },
+                                onResumeCronJob = { controller.resumeCronJob(it) },
+                                onRunCronJobNow = { controller.runCronJobNow(it) },
+                                onConfirmCronJob = { controller.confirmCronJob(it) },
+                                onMemoryQueryChange = { controller.updateMemoryQuery(it) },
+                                onSearchMemory = { controller.searchMemory() },
+                                onForgetMemory = { controller.forgetMemory(it) },
+                                onAcceptProfileFact = { controller.acceptProfileFact(it) },
+                                onRejectProfileFact = { controller.rejectProfileFact(it) },
+                                onForgetProfileFact = { controller.forgetProfileFact(it) },
+                            )
+                        }
+
+                        AppRoute.INTEGRATIONS -> {
+                            IntegrationsScreen(
+                                state = state.integrationsHub,
+                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onSelectTab = { controller.selectIntegrationsTab(it) },
+                                onRefresh = { controller.refreshIntegrationsHub() },
+                                onReviewPlugin = { controller.reviewPlugin(it) },
+                                onApprovePlugin = { id, digest -> controller.approvePlugin(id, digest) },
+                                onDisablePlugin = { controller.disablePlugin(it) },
+                                onRemovePlugin = { controller.removePlugin(it) },
+                                onApproveMcpTrust = { controller.approveMcpTrust(it) },
+                                onRevokeMcpTrust = { controller.revokeMcpTrust(it) },
+                            )
+                        }
+
                         AppRoute.SETTINGS -> {
                             SettingsScreen(
                                 state = state,
                                 appVersion = appVersion,
                                 onBack = { controller.navigate(AppRoute.CHAT) },
+                                onOpenIntegrations = { controller.openIntegrationsHub() },
                                 onSelectPalette = { controller.updatePalette(it) },
                                 onSelectThemeMode = { controller.updateThemeMode(it) },
                                 onToggleAppLock = { controller.setAppLockEnabled(it) },
@@ -412,6 +481,14 @@ fun AuraAppRoot(
                                         onOpenInbox = {
                                             scope.launch { drawerState.close() }
                                             controller.navigate(AppRoute.INBOX)
+                                        },
+                                        onOpenOperationsHub = {
+                                            scope.launch { drawerState.close() }
+                                            controller.openOperationsHub()
+                                        },
+                                        onOpenIntegrations = {
+                                            scope.launch { drawerState.close() }
+                                            controller.openIntegrationsHub()
                                         },
                                         onOpenCanvas = {
                                             scope.launch { drawerState.close() }
@@ -481,12 +558,45 @@ fun AuraAppRoot(
                                         controller.showToast("Copied")
                                     },
                                     onShareText = onShareText,
+                                    onSelectTierHint = { controller.setTierHint(it) },
+                                    onOpenSkillPicker = {
+                                        showSkillSheet = true
+                                        controller.loadAvailableSkills()
+                                    },
+                                    onClearSkill = { controller.selectSkill(null) },
+                                    onReviewAndConfirmCommand = { entry ->
+                                        controller.openOperationConfirmFromCommand(entry)
+                                    },
                                 )
                             }
                         }
                     }
                 }
             }
+
+            SkillPickerSheet(
+                visible = showSkillSheet,
+                skills = state.availableSkills,
+                selectedSkill = state.selectedSkill,
+                loading = state.skillsLoading,
+                onSelect = { controller.selectSkill(it) },
+                onDismiss = { showSkillSheet = false },
+            )
+
+            OperationConfirmSheet(
+                sheet = state.confirmingOperation,
+                onConfirm = { controller.confirmOperationWithBiometrics() },
+                onDismiss = { controller.dismissOperationConfirm() },
+            )
+
+            OperationDetailSheet(
+                sheet = state.operationDetailSheet,
+                onCopy = { text ->
+                    onCopyText(text)
+                    controller.showToast("Copied")
+                },
+                onDismiss = { controller.dismissOperationDetail() },
+            )
 
             AuraModalBottomSheet(
                 visible = state.inspectingCanvasPanelId != null && activeCanvasPanel != null,
@@ -766,6 +876,12 @@ fun AuraAppRoot(
 @Composable
 private fun AppLockOverlay(onUnlock: () -> Unit) {
     val c = LocalAuraColors.current
+    val autoPromptGate = remember { dev.aura.mobile.security.AppLockAutoPromptGate() }
+    LaunchedEffect(Unit) {
+        if (autoPromptGate.onLockStateChanged(appLocked = true)) {
+            onUnlock()
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()

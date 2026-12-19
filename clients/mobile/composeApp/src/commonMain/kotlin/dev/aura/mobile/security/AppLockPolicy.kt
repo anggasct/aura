@@ -24,6 +24,27 @@ object AppLockPolicy {
         if (!appLockEnabled || lastBackgroundedAtMs == null) return false
         return (nowMs - lastBackgroundedAtMs) >= graceMs
     }
+
+    fun shouldAutoPromptBiometric(
+        appLocked: Boolean,
+        promptedForCurrentLock: Boolean,
+    ): Boolean = appLocked && !promptedForCurrentLock
+}
+
+class AppLockAutoPromptGate {
+    private var promptedForCurrentLock: Boolean = false
+
+    fun onLockStateChanged(appLocked: Boolean): Boolean {
+        if (!appLocked) {
+            promptedForCurrentLock = false
+            return false
+        }
+        if (!AppLockPolicy.shouldAutoPromptBiometric(appLocked = true, promptedForCurrentLock = promptedForCurrentLock)) {
+            return false
+        }
+        promptedForCurrentLock = true
+        return true
+    }
 }
 
 object UnifiedPushValidator {

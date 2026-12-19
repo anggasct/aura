@@ -5,6 +5,8 @@ import android.content.Context
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.CommandCatalog
+import dev.aura.mobile.protocol.CommandCatalogSnapshot
 import dev.aura.mobile.protocol.NodeEventFrame
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TurnEvent
@@ -355,6 +357,34 @@ class AndroidEncryptedLocalStore(
         }
     }
 
+    override suspend fun saveCommandCatalog(snapshot: CommandCatalogSnapshot) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val cv = ContentValues().apply {
+                put("id", "default")
+                put("etag", snapshot.etag)
+                put("payload_json", AuraWireJson.encodeToString(CommandCatalog.serializer(), snapshot.catalog))
+                put("updated_at_ms", snapshot.updatedAtMs)
+            }
+            db().insertWithOnConflict("command_catalog_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            Unit
+        }
+    }
+
+    override suspend fun loadCommandCatalog(): CommandCatalogSnapshot? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            db().rawQuery(
+                "SELECT etag, payload_json, updated_at_ms FROM command_catalog_cache WHERE id = 'default'",
+                null,
+            ).use { c ->
+                if (!c.moveToFirst()) return@use null
+                val etag = c.getString(0)
+                val catalog = AuraWireJson.decodeFromString(CommandCatalog.serializer(), c.getString(1))
+                val updatedAtMs = c.getLong(2)
+                CommandCatalogSnapshot(etag = etag, catalog = catalog, updatedAtMs = updatedAtMs)
+            }
+        }
+    }
+
     override suspend fun wipeAll() = mutex.withLock {
         withContext(Dispatchers.IO) {
             close()
@@ -410,6 +440,9 @@ class AndroidEncryptedLocalStore(
         private fun ensureIndexes(db: SQLiteDatabase) {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_outbox_session_state ON outbox(session_id, state)")
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_approvals_state ON approvals(state)")
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS command_catalog_cache (id TEXT PRIMARY KEY, etag TEXT NOT NULL, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)",
+            )
         }
     }
 }

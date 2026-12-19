@@ -47,6 +47,7 @@ class IdentityVerificationException(message: String) : SecurityException(message
 object AuraCrypto {
     private const val IDENTITY_CHALLENGE_PREFIX = "aura-app-identity-v1"
     private const val APPROVAL_UNLOCK_PREFIX = "aura-approval-unlock-v1"
+    private const val OPERATION_UNLOCK_PREFIX = "aura-operation-unlock-v1"
     private val VALID_UNLOCK_ACTIONS = setOf("approve", "allow_standing", "allow_scoped")
 
     fun generateChallengeNonceHex(numBytes: Int = 16): String {
@@ -149,6 +150,37 @@ object AuraCrypto {
             nonce.encodeToByteArray(),
             action.encodeToByteArray(),
         )
+        return joinNullDelimited(parts)
+    }
+
+    fun buildOperationUnlockMessage(
+        operationId: String,
+        deviceId: String,
+        requestDigest: String,
+        previewDigest: String,
+        nonce: String,
+    ): ByteArray {
+        require(operationId.isNotEmpty() && '\u0000' !in operationId) { "invalid operation_id" }
+        require(deviceId.isNotEmpty() && '\u0000' !in deviceId) { "invalid device_id" }
+        require(requestDigest.length == 64 && '\u0000' !in requestDigest) { "invalid request_digest" }
+        require((previewDigest.isEmpty() || previewDigest.length == 64) && '\u0000' !in previewDigest) {
+            "invalid preview_digest"
+        }
+        require(nonce.length >= 32 && '\u0000' !in nonce) { "invalid challenge nonce" }
+
+        return joinNullDelimited(
+            listOf(
+                OPERATION_UNLOCK_PREFIX.encodeToByteArray(),
+                operationId.encodeToByteArray(),
+                deviceId.encodeToByteArray(),
+                requestDigest.encodeToByteArray(),
+                previewDigest.encodeToByteArray(),
+                nonce.encodeToByteArray(),
+            ),
+        )
+    }
+
+    private fun joinNullDelimited(parts: List<ByteArray>): ByteArray {
         val totalLen = parts.sumOf { it.size } + (parts.size - 1)
         val out = ByteArray(totalLen)
         var pos = 0

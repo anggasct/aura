@@ -3,6 +3,7 @@ package dev.aura.mobile.ui.state
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
 import dev.aura.mobile.domain.ApprovalCoordinator
+import dev.aura.mobile.domain.OperationCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairPollOutcome
 import dev.aura.mobile.domain.PairingCoordinator
@@ -26,14 +27,24 @@ import dev.aura.mobile.protocol.CanvasPanelUpsertedPayload
 import dev.aura.mobile.protocol.ClarificationAnswerEntry
 import dev.aura.mobile.protocol.ClarificationSettledPayload
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.CommandCatalog
+import dev.aura.mobile.protocol.CommandProgressPayload
+import dev.aura.mobile.protocol.CommandResponsePayload
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.NativeSessionId
+import dev.aura.mobile.protocol.OperationDataParser
+import dev.aura.mobile.protocol.OperationExecuteOutcome
+import dev.aura.mobile.protocol.OperationPreviewStaleException
+import dev.aura.mobile.protocol.OperationPreviewView
 import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.PushRegistrationRequest
+import dev.aura.mobile.protocol.SendMessageOutcome
+import dev.aura.mobile.protocol.SendMessageRequest
 import dev.aura.mobile.protocol.SessionDeletedPayload
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.SessionUpdatedPayload
+import dev.aura.mobile.protocol.SkillListItem
 import dev.aura.mobile.protocol.TalkAudioEndPayload
 import dev.aura.mobile.protocol.TalkBackend
 import dev.aura.mobile.protocol.TalkBargeInAction
@@ -82,7 +93,10 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.put
 
 enum class AppRoute {
     LOADING,
@@ -90,6 +104,8 @@ enum class AppRoute {
     SIGNED_OUT_REVOKED,
     CHAT,
     INBOX,
+    OPERATIONS,
+    INTEGRATIONS,
     VOICE,
     SETTINGS,
     DEVICE_CAPABILITIES,
@@ -156,6 +172,17 @@ data class AuraUiState(
     val inspectingCanvasPanelId: String? = null,
     val canvasBusyPanelId: String? = null,
 
+    val commandCatalog: CommandCatalog? = null,
+    val selectedTierHint: String? = null,
+    val selectedSkill: String? = null,
+    val availableSkills: List<SkillListItem> = emptyList(),
+    val skillsLoading: Boolean = false,
+    val commandEntriesBySession: Map<String, List<CommandTimelineEntry>> = emptyMap(),
+    val operationsHub: OperationsHubState = OperationsHubState(),
+    val integrationsHub: IntegrationsHubState = IntegrationsHubState(),
+    val confirmingOperation: OperationConfirmSheetState? = null,
+    val operationDetailSheet: OperationDetailSheetState? = null,
+
     val onboardingStep: Int = 1,
     val verifiedServer: VerifiedPairingServer? = null,
     val pendingPairing: PendingPairingRequest? = null,
@@ -193,6 +220,12 @@ data class AuraUiState(
     val activeDraft: String
         get() = sessionDrafts[activeSessionId].orEmpty()
 
+    val activeCommandEntries: List<CommandTimelineEntry>
+        get() = commandEntriesBySession[activeSessionId].orEmpty()
+
+    val operationsBadgeCount: Int
+        get() = operationsHub.badgeCount
+
     val turnRunning: Boolean
         get() = activeSessionId.isNotBlank() && activeSessionId in runningTurnSessionIds
 
@@ -213,6 +246,7 @@ class AuraAppController(
     private val outboxCoordinator: OutboxCoordinator,
     private val approvalCoordinator: ApprovalCoordinator,
     private val revocationCoordinator: RevocationCoordinator,
+    private val operationCoordinator: OperationCoordinator? = null,
     private val deviceNameProvider: () -> String = { "Android Device" },
     private val platformName: String = "android",
     private val onOutboundAudioFrame: (BinaryAudioFrame) -> Unit = {},
@@ -620,12 +654,61 @@ class AuraAppController(
         val attachments = _state.value.pendingAttachments
         if (clean.isEmpty() && attachments.isEmpty()) return
         val sessionId = _state.value.activeSessionId.ifBlank { NativeSessionId.generate(_state.value.activePersona) }
+        val tierHint = _state.value.selectedTierHint
+        val pinnedSkill = _state.value.selectedSkill
+
+        if (attachments.isEmpty() && pinnedSkill.isNullOrBlank() && SlashCommandEngine.isRecognizedSlashCommand(clean, _state.value.commandCatalog)) {
+            val paired = _state.value.paired
+            if (paired != null) {
+                scope.launch {
+                    _state.update { st ->
+                        val nextDrafts = LinkedHashMap<String, String>(st.sessionDrafts).apply { remove(sessionId) }
+                        st.copy(activeSessionId = sessionId, sessionDrafts = nextDrafts)
+                    }
+                    try {
+                        val key = "cmd_${HexCodec.encodeLower(PlatformCrypto.randomBytes(12))}"
+                        val outcome = api.sendMessageOutcome(
+                            baseUrl = paired.baseUrl,
+                            credential = paired.credential,
+                            sessionId = sessionId,
+                            request = SendMessageRequest(
+                                text = clean,
+                                tierHint = tierHint,
+                            ),
+                            idempotencyKey = key,
+                        )
+                        handleSendMessageOutcome(sessionId, outcome)
+                    } catch (e: AppApiException) {
+                        if (e.isRevokedOrExpired) {
+                            handleRevoked()
+                            return@launch
+                        }
+                        appendCommandEntry(
+                            CommandTimelineEntry(
+                                commandId = "err_${HexCodec.encodeLower(PlatformCrypto.randomBytes(6))}",
+                                sessionId = sessionId,
+                                command = clean.takeWhile { !it.isWhitespace() },
+                                lines = listOf(e.message.ifBlank { "Command failed" }),
+                                code = e.errorCode,
+                                diagnostic = true,
+                                createdAtMs = nowMs(),
+                            ),
+                        )
+                    } catch (e: Exception) {
+                        showToast(e.message ?: "Command failed", isError = true)
+                    }
+                }
+                return
+            }
+        }
 
         scope.launch {
             outboxCoordinator.enqueue(
                 sessionId = sessionId,
                 text = clean,
                 attachmentIds = attachments.map { it.artifactId },
+                tierHint = tierHint,
+                skill = pinnedSkill,
             )
             val isOnline = _state.value.connectionState != RealtimeConnectionState.DISCONNECTED
             _state.update {
@@ -633,6 +716,7 @@ class AuraAppController(
                 it.copy(
                     activeSessionId = sessionId,
                     pendingAttachments = emptyList(),
+                    selectedSkill = null,
                     sessionDrafts = nextDrafts,
                     outbox = localStore.listOutboxForSession(sessionId),
                     streamingBuffer = if (isOnline) "" else it.streamingBuffer,
@@ -2079,6 +2163,8 @@ class AuraAppController(
                     inspectingCanvasPanelId = resolvedInspectingCanvas,
                 )
             }
+            refreshCommandCatalogSafe()
+            refreshOperationsBadgeSummarySafe()
         } catch (c: CancellationException) {
             throw c
         } catch (_: Exception) {
@@ -2305,6 +2391,38 @@ class AuraAppController(
                         } ?: listOfNotNull(frame.sessionId?.takeIf { it.isNotBlank() })
                         if (deletedIds.isNotEmpty()) {
                             scope.launch { applyDeletedSessions(deletedIds) }
+                        }
+                    }
+                    "command.progress" -> {
+                        val prog = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement<CommandProgressPayload>(it) }.getOrNull()
+                        }
+                        if (prog != null && prog.commandId.isNotBlank()) {
+                            val targetSid = prog.sessionId.ifBlank { frame.sessionId.orEmpty() }
+                            upsertCommandEntry(
+                                CommandTimelineEntry(
+                                    commandId = prog.commandId,
+                                    sessionId = targetSid,
+                                    command = prog.command,
+                                    operationId = prog.operationId,
+                                    inProgress = true,
+                                    progressMessage = prog.message,
+                                    createdAtMs = nowMs(),
+                                ),
+                            )
+                        }
+                    }
+                    "command.result" -> {
+                        val res = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement<CommandResponsePayload>(it) }.getOrNull()
+                        }
+                        if (res != null && res.commandId.isNotBlank()) {
+                            val targetSid = res.sessionId.ifBlank { frame.sessionId.orEmpty() }
+                            upsertCommandEntry(res.toTimelineEntry(targetSid, inProgress = false, createdAtMs = nowMs()))
+                            val switchId = res.switchSessionId?.takeIf { it.isNotBlank() }
+                            if (switchId != null && isCurrent) {
+                                switchToSessionId(switchId)
+                            }
                         }
                     }
                     "message.completed", "turn.completed", "turn.failed", "turn.cancelled" -> {
@@ -2921,6 +3039,873 @@ class AuraAppController(
                     }
                     st.copy(nodeUiState = st.nodeUiState.copy(capabilities = updated, errorMessage = null))
                 }
+            }
+        }
+    }
+
+    fun setTierHint(tierHint: String?) {
+        val normalized = tierHint?.trim()?.lowercase()?.takeIf { it == "fast" || it == "deep" }
+        _state.update { it.copy(selectedTierHint = normalized) }
+    }
+
+    fun selectSkill(skillName: String?) {
+        val normalized = skillName?.trim()?.takeIf { it.isNotEmpty() }
+        _state.update { it.copy(selectedSkill = normalized) }
+    }
+
+    fun loadAvailableSkills() {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(skillsLoading = true) }
+            try {
+                val input = buildJsonObject { put("state", "active") }
+                when (val outcome = ops.execute("skills.list", input = input, sessionId = _state.value.activeSessionId)) {
+                    is OperationExecuteOutcome.Completed -> {
+                        val skills = OperationDataParser.parseSkills(outcome.result.data)
+                        _state.update { it.copy(availableSkills = skills, skillsLoading = false) }
+                    }
+                    is OperationExecuteOutcome.Async -> {
+                        _state.update { it.copy(skillsLoading = false) }
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(skillsLoading = false) }
+                showToast(e.message ?: "Failed to load skills", isError = true)
+            }
+        }
+    }
+
+    internal suspend fun refreshOperationsBadgeSummarySafe() {
+        val ops = operationCoordinator ?: return
+        try {
+            val (handoffs, proposals, facts) = coroutineScope {
+                val hDef = async { runCatching { ops.execute("handoff.list") }.getOrNull() }
+                val pDef = async { runCatching { ops.execute("workflow.proposals") }.getOrNull() }
+                val fDef = async {
+                    runCatching { ops.execute("profile.review") }.getOrNull()
+                }
+                val h = (hDef.await() as? OperationExecuteOutcome.Completed)?.result?.data
+                val p = (pDef.await() as? OperationExecuteOutcome.Completed)?.result?.data
+                val f = (fDef.await() as? OperationExecuteOutcome.Completed)?.result?.data
+                Triple(
+                    OperationDataParser.parseHandoffs(h),
+                    OperationDataParser.parseWorkflowProposals(p),
+                    OperationDataParser.parseProfileFacts(f),
+                )
+            }
+            _state.update { st ->
+                st.copy(
+                    operationsHub = st.operationsHub.copy(
+                        handoffs = handoffs,
+                        workflowProposals = proposals,
+                        profileFacts = facts,
+                    ),
+                )
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+        }
+    }
+
+    fun refreshCommandCatalog() {
+        scope.launch { refreshCommandCatalogSafe() }
+    }
+
+    internal suspend fun refreshCommandCatalogSafe() {
+        val ops = operationCoordinator
+        val cached = localStore.loadCommandCatalog()
+        if (cached != null && _state.value.commandCatalog == null) {
+            _state.update { it.copy(commandCatalog = cached.catalog) }
+        }
+        val paired = _state.value.paired ?: return
+        try {
+            val catalog = if (ops != null) {
+                ops.refreshCommandCatalog()
+            } else {
+                when (val res = api.getCommandCatalog(paired.baseUrl, paired.credential, cached?.etag)) {
+                    dev.aura.mobile.protocol.CommandCatalogFetchResult.NotModified -> cached?.catalog
+                    is dev.aura.mobile.protocol.CommandCatalogFetchResult.Updated -> {
+                        localStore.saveCommandCatalog(
+                            dev.aura.mobile.protocol.CommandCatalogSnapshot(
+                                etag = res.etag,
+                                catalog = res.catalog,
+                                updatedAtMs = nowMs(),
+                            ),
+                        )
+                        res.catalog
+                    }
+                }
+            }
+            if (catalog != null) {
+                _state.update { it.copy(commandCatalog = catalog) }
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+        }
+    }
+
+    private suspend fun handleSendMessageOutcome(sessionId: String, outcome: SendMessageOutcome) {
+        when (outcome) {
+            is SendMessageOutcome.Turn -> {
+                val targetSid = outcome.response.sessionId.ifBlank { sessionId }
+                _state.update {
+                    it.copy(
+                        activeSessionId = targetSid,
+                        streamingBuffer = "",
+                        streamRefreshError = null,
+                        activeToolSteps = emptyList(),
+                    ).withTurnRunning(targetSid, true)
+                }
+            }
+            is SendMessageOutcome.Command -> {
+                val targetSid = outcome.response.sessionId.ifBlank { sessionId }
+                upsertCommandEntry(outcome.response.toTimelineEntry(targetSid, inProgress = false, createdAtMs = nowMs()))
+                val switchId = outcome.response.switchSessionId?.takeIf { it.isNotBlank() }
+                if (switchId != null) {
+                    switchToSessionId(switchId)
+                }
+            }
+            is SendMessageOutcome.CommandAsync -> {
+                val targetSid = outcome.response.sessionId.ifBlank { sessionId }
+                upsertCommandEntry(
+                    outcome.response.toTimelineEntry(targetSid, inProgress = true, createdAtMs = nowMs())
+                        .copy(progressMessage = "Running…"),
+                )
+            }
+        }
+    }
+
+    private fun switchToSessionId(targetSessionId: String) {
+        scope.launch {
+            val existing = _state.value.sessions.firstOrNull { it.id == targetSessionId }
+            val cached = localStore.listEvents(targetSessionId)
+            val queued = localStore.listOutboxForSession(targetSessionId)
+            _state.update {
+                it.copy(
+                    route = AppRoute.CHAT,
+                    activeSessionId = targetSessionId,
+                    activePersona = existing?.agentId?.ifBlank { it.activePersona } ?: it.activePersona,
+                    activeSessionOrigin = existing?.origin?.ifBlank { "app" } ?: "app",
+                    activeSessionTainted = existing?.tainted ?: false,
+                    events = cached,
+                    outbox = queued,
+                    streamingBuffer = "",
+                    streamRefreshError = null,
+                    activeToolSteps = emptyList(),
+                    toastMessage = "Switched session",
+                )
+            }
+            refreshSessionEvents(targetSessionId)
+            _state.value.paired?.let { refreshSessionsAndApprovals(it) }
+        }
+    }
+
+    private fun appendCommandEntry(entry: CommandTimelineEntry) = upsertCommandEntry(entry)
+
+    private fun upsertCommandEntry(entry: CommandTimelineEntry) {
+        val sid = entry.sessionId.ifBlank { _state.value.activeSessionId }
+        if (sid.isBlank()) return
+        _state.update { st ->
+            val current = st.commandEntriesBySession[sid].orEmpty().toMutableList()
+            val idx = current.indexOfFirst { it.commandId == entry.commandId }
+            if (idx >= 0) {
+                val prev = current[idx]
+                current[idx] = if (entry.inProgress && !prev.inProgress) prev else entry.copy(
+                    createdAtMs = if (prev.createdAtMs > 0L) prev.createdAtMs else entry.createdAtMs,
+                )
+            } else {
+                current.add(entry)
+            }
+            val bounded = if (current.size > 50) current.takeLast(50) else current
+            val nextMap = LinkedHashMap<String, List<CommandTimelineEntry>>(st.commandEntriesBySession)
+            nextMap[sid] = bounded
+            st.copy(commandEntriesBySession = nextMap)
+        }
+    }
+
+    private fun CommandResponsePayload.toTimelineEntry(
+        targetSessionId: String,
+        inProgress: Boolean,
+        createdAtMs: Long,
+    ): CommandTimelineEntry = CommandTimelineEntry(
+        commandId = commandId.ifBlank { "cmd_$createdAtMs" },
+        sessionId = targetSessionId,
+        command = command,
+        operationId = operationId,
+        lines = lines,
+        code = code,
+        diagnostic = diagnostic,
+        inProgress = inProgress,
+        confirmationRequired = confirmationRequired,
+        unlockRequired = unlockRequired,
+        requestDigest = requestDigest,
+        previewDigest = previewDigest,
+        operationInput = operationInput,
+        untrustedOutput = untrustedOutput,
+        createdAtMs = createdAtMs,
+    )
+
+    fun openOperationsHub(tab: OperationsHubTab = _state.value.operationsHub.activeTab) {
+        _state.update {
+            it.copy(
+                route = AppRoute.OPERATIONS,
+                operationsHub = it.operationsHub.copy(activeTab = tab),
+            )
+        }
+        refreshOperationsHub(tab)
+    }
+
+    fun selectOperationsTab(tab: OperationsHubTab) {
+        _state.update { it.copy(operationsHub = it.operationsHub.copy(activeTab = tab)) }
+        refreshOperationsHub(tab)
+    }
+
+    fun refreshOperationsHub(tab: OperationsHubTab = _state.value.operationsHub.activeTab) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(operationsHub = it.operationsHub.copy(loading = true, error = null)) }
+            try {
+                when (tab) {
+                    OperationsHubTab.HANDOFFS -> {
+                        val res = ops.execute("handoff.list")
+                        if (res is OperationExecuteOutcome.Completed) {
+                            val items = OperationDataParser.parseHandoffs(res.result.data)
+                            _state.update { it.copy(operationsHub = it.operationsHub.copy(handoffs = items, loading = false)) }
+                        }
+                    }
+                    OperationsHubTab.WORKFLOWS -> {
+                        val (runs, proposals) = coroutineScope {
+                            val rDef = async {
+                                runCatching { ops.execute("workflow.runs") }.getOrNull()
+                            }
+                            val pDef = async {
+                                runCatching { ops.execute("workflow.proposals") }.getOrNull()
+                            }
+                            val r = (rDef.await() as? OperationExecuteOutcome.Completed)?.result?.data
+                            val p = (pDef.await() as? OperationExecuteOutcome.Completed)?.result?.data
+                            OperationDataParser.parseWorkflowRuns(r) to OperationDataParser.parseWorkflowProposals(p)
+                        }
+                        _state.update {
+                            it.copy(
+                                operationsHub = it.operationsHub.copy(
+                                    workflowRuns = runs,
+                                    workflowProposals = proposals,
+                                    loading = false,
+                                ),
+                            )
+                        }
+                    }
+                    OperationsHubTab.SCHEDULES -> {
+                        val res = ops.execute("cron.list")
+                        if (res is OperationExecuteOutcome.Completed) {
+                            val jobs = OperationDataParser.parseCronJobs(res.result.data)
+                            _state.update { it.copy(operationsHub = it.operationsHub.copy(cronJobs = jobs, loading = false)) }
+                        }
+                    }
+                    OperationsHubTab.MEMORY_PROFILE -> {
+                        val res = runCatching { ops.execute("profile.review") }.getOrElse { ops.execute("profile.list") }
+                        val facts = if (res is OperationExecuteOutcome.Completed) {
+                            OperationDataParser.parseProfileFacts(res.result.data)
+                        } else {
+                            emptyList()
+                        }
+                        _state.update { it.copy(operationsHub = it.operationsHub.copy(profileFacts = facts, loading = false)) }
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(operationsHub = it.operationsHub.copy(loading = false, error = e.message ?: "Failed to load"))
+                }
+            }
+        }
+    }
+
+    fun replyHandoff(session: String, message: String, onSuccess: () -> Unit = {}) {
+        val clean = message.trim()
+        if (session.isBlank() || clean.isEmpty()) return
+        runSimpleHubAction(
+            busyId = "handoff:$session",
+            operationId = "handoff.reply",
+            input = buildJsonObject {
+                put("session", session)
+                put("text", clean)
+            },
+            successToast = "Reply sent to handoff",
+            refreshTarget = "operations:${OperationsHubTab.HANDOFFS.name}",
+            onSuccess = onSuccess,
+        )
+    }
+
+    fun releaseHandoff(session: String) {
+        if (session.isBlank()) return
+        runSimpleHubAction(
+            busyId = "handoff:$session",
+            operationId = "handoff.release",
+            input = buildJsonObject { put("session", session) },
+            successToast = "Handoff released",
+            refreshTarget = "operations:${OperationsHubTab.HANDOFFS.name}",
+        )
+    }
+
+    fun inspectWorkflowRun(runId: String) {
+        loadOperationDetail(
+            title = "Workflow Run",
+            subtitle = runId,
+            operationId = "workflow.inspect",
+            input = buildJsonObject { put("run_id", runId) },
+        )
+    }
+
+    fun cancelWorkflowRun(runId: String) {
+        runSimpleHubAction(
+            busyId = "wf:$runId",
+            operationId = "workflow.cancel",
+            input = buildJsonObject { put("run_id", runId) },
+            successToast = "Workflow cancelled",
+            refreshTarget = "operations:${OperationsHubTab.WORKFLOWS.name}",
+        )
+    }
+
+    fun approveWorkflowRun(runId: String, stepHint: String = "") {
+        val ops = operationCoordinator ?: return
+        val knownStep = stepHint.trim()
+        if (knownStep.isNotEmpty()) {
+            openOperationConfirm(
+                operationId = "workflow.approve",
+                title = "Approve workflow step",
+                input = buildJsonObject {
+                    put("run_id", runId)
+                    put("step", knownStep)
+                },
+                refreshTarget = "operations:${OperationsHubTab.WORKFLOWS.name}",
+            )
+            return
+        }
+        scope.launch {
+            try {
+                val inspected = ops.execute("workflow.inspect", input = buildJsonObject { put("run_id", runId) })
+                val stepId = (inspected as? OperationExecuteOutcome.Completed)
+                    ?.let { OperationDataParser.parseWaitingWorkflowStep(it.result.data) }
+                    ?.takeIf { it.isNotBlank() }
+                if (stepId == null) {
+                    showToast("No waiting approval step found for run $runId", isError = true)
+                    return@launch
+                }
+                openOperationConfirm(
+                    operationId = "workflow.approve",
+                    title = "Approve workflow step $stepId",
+                    input = buildJsonObject {
+                        put("run_id", runId)
+                        put("step", stepId)
+                    },
+                    refreshTarget = "operations:${OperationsHubTab.WORKFLOWS.name}",
+                )
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to inspect workflow run", isError = true)
+            }
+        }
+    }
+
+    fun showWorkflowProposal(proposalId: String) {
+        loadOperationDetail(
+            title = "Workflow Proposal",
+            subtitle = proposalId,
+            operationId = "workflow.proposal.show",
+            input = buildJsonObject { put("id", proposalId) },
+        )
+    }
+
+    fun approveWorkflowProposal(proposalId: String) {
+        openOperationConfirm(
+            operationId = "workflow.proposal.approve",
+            title = "Approve workflow proposal",
+            input = buildJsonObject { put("id", proposalId) },
+            refreshTarget = "operations:${OperationsHubTab.WORKFLOWS.name}",
+        )
+    }
+
+    fun rejectWorkflowProposal(proposalId: String) {
+        runSimpleHubAction(
+            busyId = "prop:$proposalId",
+            operationId = "workflow.proposal.reject",
+            input = buildJsonObject { put("id", proposalId) },
+            successToast = "Proposal rejected",
+            refreshTarget = "operations:${OperationsHubTab.WORKFLOWS.name}",
+        )
+    }
+
+    fun loadCronRuns(jobId: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(operationsHub = it.operationsHub.copy(loadingCronRunsJobId = jobId)) }
+            try {
+                val res = ops.execute("cron.runs", input = buildJsonObject { put("id", jobId) })
+                if (res is OperationExecuteOutcome.Completed) {
+                    val runs = OperationDataParser.parseCronRuns(res.result.data)
+                    _state.update { st ->
+                        val next = LinkedHashMap(st.operationsHub.cronRunsByJobId)
+                        next[jobId] = runs
+                        st.copy(operationsHub = st.operationsHub.copy(cronRunsByJobId = next, loadingCronRunsJobId = null))
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(operationsHub = it.operationsHub.copy(loadingCronRunsJobId = null)) }
+                showToast(e.message ?: "Failed to load run history", isError = true)
+            }
+        }
+    }
+
+    fun pauseCronJob(jobId: String) {
+        runSimpleHubAction(
+            busyId = "cron:$jobId",
+            operationId = "cron.pause",
+            input = buildJsonObject { put("id", jobId) },
+            successToast = "Schedule paused",
+            refreshTarget = "operations:${OperationsHubTab.SCHEDULES.name}",
+        )
+    }
+
+    fun resumeCronJob(jobId: String) {
+        runSimpleHubAction(
+            busyId = "cron:$jobId",
+            operationId = "cron.resume",
+            input = buildJsonObject { put("id", jobId) },
+            successToast = "Schedule resumed",
+            refreshTarget = "operations:${OperationsHubTab.SCHEDULES.name}",
+        )
+    }
+
+    fun runCronJobNow(jobId: String) {
+        runSimpleHubAction(
+            busyId = "cron:$jobId",
+            operationId = "cron.run-now",
+            input = buildJsonObject { put("id", jobId) },
+            successToast = "Schedule triggered",
+            refreshTarget = "operations:${OperationsHubTab.SCHEDULES.name}",
+        )
+    }
+
+    fun confirmCronJob(jobId: String) {
+        openOperationConfirm(
+            operationId = "cron.confirm",
+            title = "Confirm tainted schedule",
+            input = buildJsonObject { put("id", jobId) },
+            refreshTarget = "operations:${OperationsHubTab.SCHEDULES.name}",
+        )
+    }
+
+    fun updateMemoryQuery(query: String) {
+        _state.update { it.copy(operationsHub = it.operationsHub.copy(memoryQuery = query)) }
+    }
+
+    fun searchMemory(query: String = _state.value.operationsHub.memoryQuery) {
+        val ops = operationCoordinator ?: return
+        val clean = query.trim()
+        scope.launch {
+            _state.update { it.copy(operationsHub = it.operationsHub.copy(memoryQuery = query, memorySearching = true)) }
+            try {
+                val res = if (clean.isEmpty()) {
+                    ops.execute("memory.inspect")
+                } else {
+                    ops.execute("memory.search", input = buildJsonObject { put("query", clean) })
+                }
+                if (res is OperationExecuteOutcome.Completed) {
+                    val entries = OperationDataParser.parseMemoryEntries(res.result.data)
+                    _state.update {
+                        it.copy(operationsHub = it.operationsHub.copy(memoryEntries = entries, memorySearching = false))
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(operationsHub = it.operationsHub.copy(memorySearching = false)) }
+                showToast(e.message ?: "Memory search failed", isError = true)
+            }
+        }
+    }
+
+    fun forgetMemory(memoryId: String) {
+        openOperationConfirm(
+            operationId = "memory.forget",
+            title = "Forget memory",
+            input = buildJsonObject { put("id", memoryId) },
+            refreshTarget = "memory_search",
+        )
+    }
+
+    fun acceptProfileFact(factId: String) {
+        openOperationConfirm(
+            operationId = "profile.accept",
+            title = "Accept profile fact",
+            input = buildJsonObject { put("id", factId) },
+            refreshTarget = "operations:${OperationsHubTab.MEMORY_PROFILE.name}",
+        )
+    }
+
+    fun rejectProfileFact(factId: String) {
+        runSimpleHubAction(
+            busyId = "prof:$factId",
+            operationId = "profile.reject",
+            input = buildJsonObject { put("id", factId) },
+            successToast = "Profile fact rejected",
+            refreshTarget = "operations:${OperationsHubTab.MEMORY_PROFILE.name}",
+        )
+    }
+
+    fun forgetProfileFact(factId: String) {
+        openOperationConfirm(
+            operationId = "profile.forget",
+            title = "Forget profile fact",
+            input = buildJsonObject { put("id", factId) },
+            refreshTarget = "operations:${OperationsHubTab.MEMORY_PROFILE.name}",
+        )
+    }
+
+    fun openIntegrationsHub(tab: IntegrationsTab = _state.value.integrationsHub.activeTab) {
+        _state.update {
+            it.copy(
+                route = AppRoute.INTEGRATIONS,
+                integrationsHub = it.integrationsHub.copy(activeTab = tab),
+            )
+        }
+        refreshIntegrationsHub(tab)
+    }
+
+    fun selectIntegrationsTab(tab: IntegrationsTab) {
+        _state.update { it.copy(integrationsHub = it.integrationsHub.copy(activeTab = tab)) }
+        refreshIntegrationsHub(tab)
+    }
+
+    fun refreshIntegrationsHub(tab: IntegrationsTab = _state.value.integrationsHub.activeTab) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(integrationsHub = it.integrationsHub.copy(loading = true, error = null)) }
+            try {
+                when (tab) {
+                    IntegrationsTab.PLUGINS -> {
+                        val res = ops.execute("plugin.list")
+                        if (res is OperationExecuteOutcome.Completed) {
+                            val plugins = OperationDataParser.parsePlugins(res.result.data)
+                            _state.update { it.copy(integrationsHub = it.integrationsHub.copy(plugins = plugins, loading = false)) }
+                        }
+                    }
+                    IntegrationsTab.MCP -> {
+                        val res = ops.execute("mcp.list")
+                        if (res is OperationExecuteOutcome.Completed) {
+                            val servers = OperationDataParser.parseMcpServers(res.result.data)
+                            _state.update { it.copy(integrationsHub = it.integrationsHub.copy(mcpServers = servers, loading = false)) }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(integrationsHub = it.integrationsHub.copy(loading = false, error = e.message ?: "Failed to load"))
+                }
+            }
+        }
+    }
+
+    fun reviewPlugin(pluginId: String) {
+        loadOperationDetail(
+            title = "Plugin Review",
+            subtitle = pluginId,
+            operationId = "plugin.review",
+            input = buildJsonObject { put("id", pluginId) },
+        )
+    }
+
+    fun approvePlugin(pluginId: String, digestPrefix: String = "") {
+        val cleanDigest = digestPrefix.trim()
+        if (cleanDigest.length >= 12) {
+            openOperationConfirm(
+                operationId = "plugin.approve",
+                title = "Approve plugin $pluginId",
+                input = buildJsonObject {
+                    put("id", pluginId)
+                    put("digest", cleanDigest)
+                },
+                refreshTarget = "integrations:${IntegrationsTab.PLUGINS.name}",
+            )
+            return
+        }
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            try {
+                val reviewed = ops.execute("plugin.review", input = buildJsonObject { put("id", pluginId) })
+                val obj = (reviewed as? OperationExecuteOutcome.Completed)?.result?.data as? JsonObject
+                val resolvedDigest = (obj?.get("digest") as? JsonPrimitive)?.content
+                    ?: (obj?.get("digest_prefix") as? JsonPrimitive)?.content
+                    ?: cleanDigest
+                if (resolvedDigest.length < 12) {
+                    showToast("Plugin digest unavailable for $pluginId", isError = true)
+                    return@launch
+                }
+                openOperationConfirm(
+                    operationId = "plugin.approve",
+                    title = "Approve plugin $pluginId",
+                    input = buildJsonObject {
+                        put("id", pluginId)
+                        put("digest", resolvedDigest)
+                    },
+                    refreshTarget = "integrations:${IntegrationsTab.PLUGINS.name}",
+                )
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to load plugin digest", isError = true)
+            }
+        }
+    }
+
+    fun disablePlugin(pluginId: String) {
+        runSimpleHubAction(
+            busyId = "plugin:$pluginId",
+            operationId = "plugin.disable",
+            input = buildJsonObject { put("id", pluginId) },
+            successToast = "Plugin disabled",
+            refreshTarget = "integrations:${IntegrationsTab.PLUGINS.name}",
+        )
+    }
+
+    fun removePlugin(pluginId: String) {
+        openOperationConfirm(
+            operationId = "plugin.remove",
+            title = "Remove plugin $pluginId",
+            input = buildJsonObject { put("id", pluginId) },
+            refreshTarget = "integrations:${IntegrationsTab.PLUGINS.name}",
+        )
+    }
+
+    fun approveMcpTrust(server: String) {
+        openOperationConfirm(
+            operationId = "mcp.trust.approve",
+            title = "Approve MCP trust for $server",
+            input = buildJsonObject { put("server", server) },
+            refreshTarget = "integrations:${IntegrationsTab.MCP.name}",
+        )
+    }
+
+    fun revokeMcpTrust(server: String) {
+        runSimpleHubAction(
+            busyId = "mcp:$server",
+            operationId = "mcp.trust.revoke",
+            input = buildJsonObject { put("server", server) },
+            successToast = "MCP trust revoked",
+            refreshTarget = "integrations:${IntegrationsTab.MCP.name}",
+        )
+    }
+
+    fun openOperationConfirmFromCommand(entry: CommandTimelineEntry) {
+        val opId = entry.operationId?.takeIf { it.isNotBlank() } ?: return
+        openOperationConfirm(
+            operationId = opId,
+            title = "Confirm $opId",
+            input = entry.operationInput,
+            sessionId = entry.sessionId,
+        )
+    }
+
+    fun openOperationConfirm(
+        operationId: String,
+        title: String = "Confirm $operationId",
+        input: JsonElement? = null,
+        sessionId: String? = _state.value.activeSessionId.ifBlank { null },
+        refreshTarget: String? = null,
+    ) {
+        val ops = operationCoordinator ?: return
+        _state.update {
+            it.copy(
+                confirmingOperation = OperationConfirmSheetState(
+                    operationId = operationId,
+                    title = title,
+                    loadingPreview = true,
+                    input = input,
+                    sessionId = sessionId,
+                    onSuccessRefreshTarget = refreshTarget,
+                ),
+            )
+        }
+        scope.launch {
+            try {
+                val preview = ops.preview(operationId = operationId, input = input, sessionId = sessionId)
+                _state.update { st ->
+                    val cur = st.confirmingOperation ?: return@update st
+                    if (cur.operationId != operationId) return@update st
+                    st.copy(confirmingOperation = cur.copy(preview = preview, loadingPreview = false, error = null))
+                }
+            } catch (e: Exception) {
+                _state.update { st ->
+                    val cur = st.confirmingOperation ?: return@update st
+                    st.copy(confirmingOperation = cur.copy(loadingPreview = false, error = e.message ?: "Preview failed"))
+                }
+            }
+        }
+    }
+
+    fun confirmOperationWithBiometrics() {
+        val ops = operationCoordinator ?: return
+        val sheet = _state.value.confirmingOperation ?: return
+        val preview = sheet.preview ?: return
+        if (sheet.submitting) return
+        _state.update { st ->
+            st.copy(confirmingOperation = st.confirmingOperation?.copy(submitting = true, error = null))
+        }
+        scope.launch {
+            try {
+                val outcome = ops.confirmAndExecute(
+                    preview = preview,
+                    sessionId = sheet.sessionId,
+                    forceRefreshChallenge = sheet.forceRefreshChallenge,
+                )
+                _state.update { it.copy(confirmingOperation = null) }
+                when (outcome) {
+                    is OperationExecuteOutcome.Completed -> {
+                        showToast(outcome.result.lines.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Operation completed")
+                    }
+                    is OperationExecuteOutcome.Async -> {
+                        showToast("Operation started in background")
+                    }
+                }
+                applyRefreshTarget(sheet.onSuccessRefreshTarget)
+            } catch (stale: OperationPreviewStaleException) {
+                _state.update { st ->
+                    val cur = st.confirmingOperation ?: return@update st
+                    st.copy(
+                        confirmingOperation = cur.copy(
+                            preview = stale.refreshedPreview,
+                            submitting = false,
+                            forceRefreshChallenge = false,
+                            staleWarning = stale.message.ifBlank { "The preview changed. Review the updated details before confirming." },
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                val expiredChallenge = e.errorCode == "unlock_proof_invalid"
+                _state.update { st ->
+                    val cur = st.confirmingOperation ?: return@update st
+                    st.copy(
+                        confirmingOperation = cur.copy(
+                            submitting = false,
+                            forceRefreshChallenge = expiredChallenge,
+                            error = if (expiredChallenge) {
+                                "Unlock challenge expired. Tap Confirm with Biometrics to issue a fresh challenge."
+                            } else {
+                                e.message ?: "Operation failed"
+                            },
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { st ->
+                    val cur = st.confirmingOperation ?: return@update st
+                    st.copy(confirmingOperation = cur.copy(submitting = false, error = e.message ?: "Confirmation cancelled"))
+                }
+            }
+        }
+    }
+
+    fun dismissOperationConfirm() {
+        _state.update { it.copy(confirmingOperation = null) }
+    }
+
+    fun dismissOperationDetail() {
+        _state.update { it.copy(operationDetailSheet = null) }
+    }
+
+    private fun loadOperationDetail(
+        title: String,
+        subtitle: String,
+        operationId: String,
+        input: JsonElement? = null,
+    ) {
+        val ops = operationCoordinator ?: return
+        _state.update {
+            it.copy(operationDetailSheet = OperationDetailSheetState(title = title, subtitle = subtitle, loading = true))
+        }
+        scope.launch {
+            try {
+                val outcome = ops.execute(operationId = operationId, input = input)
+                val lines = when (outcome) {
+                    is OperationExecuteOutcome.Completed -> outcome.result.lines
+                    is OperationExecuteOutcome.Async -> outcome.accepted.lines
+                }
+                val untrusted = (outcome as? OperationExecuteOutcome.Completed)?.result?.untrustedOutput ?: false
+                _state.update {
+                    it.copy(
+                        operationDetailSheet = OperationDetailSheetState(
+                            title = title,
+                            subtitle = subtitle,
+                            lines = lines.ifEmpty { listOf("No details returned.") },
+                            untrusted = untrusted,
+                            loading = false,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        operationDetailSheet = OperationDetailSheetState(
+                            title = title,
+                            subtitle = subtitle,
+                            lines = listOf(e.message ?: "Failed to load details"),
+                            loading = false,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun runSimpleHubAction(
+        busyId: String,
+        operationId: String,
+        input: JsonElement? = null,
+        successToast: String,
+        refreshTarget: String? = null,
+        onSuccess: () -> Unit = {},
+    ) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update {
+                it.copy(
+                    operationsHub = it.operationsHub.copy(busyActionId = busyId),
+                    integrationsHub = it.integrationsHub.copy(busyItemId = busyId),
+                )
+            }
+            try {
+                ops.execute(operationId = operationId, input = input)
+                onSuccess()
+                showToast(successToast)
+                applyRefreshTarget(refreshTarget)
+            } catch (e: Exception) {
+                showToast(e.message ?: "Action failed", isError = true)
+            } finally {
+                _state.update {
+                    it.copy(
+                        operationsHub = it.operationsHub.copy(busyActionId = null),
+                        integrationsHub = it.integrationsHub.copy(busyItemId = null),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyRefreshTarget(target: String?) {
+        if (target.isNullOrBlank()) return
+        when {
+            target == "memory_search" -> searchMemory()
+            target.startsWith("operations:") -> {
+                val tabName = target.removePrefix("operations:")
+                val tab = OperationsHubTab.entries.firstOrNull { it.name == tabName } ?: _state.value.operationsHub.activeTab
+                refreshOperationsHub(tab)
+            }
+            target.startsWith("integrations:") -> {
+                val tabName = target.removePrefix("integrations:")
+                val tab = IntegrationsTab.entries.firstOrNull { it.name == tabName } ?: _state.value.integrationsHub.activeTab
+                refreshIntegrationsHub(tab)
             }
         }
     }

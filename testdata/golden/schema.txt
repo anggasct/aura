@@ -22,6 +22,9 @@ CREATE TABLE app_device (id TEXT PRIMARY KEY CHECK (length(id) = 12 AND id = low
 table app_grant_request on app_grant_request
 CREATE TABLE app_grant_request (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0), device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE, requested_capabilities_json TEXT NOT NULL CHECK (json_valid(requested_capabilities_json)), approval_token_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'rejected', 'expired')), requested_by TEXT NOT NULL CHECK (length(trim(requested_by)) > 0), expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), decided_at TEXT NOT NULL DEFAULT '')
 
+table app_operation_challenge on app_operation_challenge
+CREATE TABLE app_operation_challenge (nonce TEXT PRIMARY KEY CHECK (length(nonce) >= 32), operation_id TEXT NOT NULL CHECK (length(trim(operation_id)) > 0), device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE, request_digest TEXT NOT NULL CHECK (length(request_digest) = 64), preview_digest TEXT NOT NULL DEFAULT '' CHECK (preview_digest = '' OR length(preview_digest) = 64), expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0), consumed_at TEXT NOT NULL DEFAULT '')
+
 table app_pairing_code on app_pairing_code
 CREATE TABLE app_pairing_code (id TEXT PRIMARY KEY CHECK (length(id) = 8 AND id = lower(id)), secret_sha256 TEXT NOT NULL CHECK (length(secret_sha256) = 64), owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), created_by TEXT NOT NULL CHECK (length(trim(created_by)) > 0), failed_attempts INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0), locked_until TEXT NOT NULL DEFAULT '', consumed_at TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0))
 
@@ -453,6 +456,9 @@ CREATE INDEX app_device_owner_active_idx ON app_device(owner_id, revoked_at)
 
 index app_grant_request_state_idx on app_grant_request
 CREATE INDEX app_grant_request_state_idx ON app_grant_request(state, expires_at)
+
+index app_operation_challenge_expires_idx on app_operation_challenge
+CREATE INDEX app_operation_challenge_expires_idx ON app_operation_challenge(expires_at)
 
 index app_pairing_code_expires_idx on app_pairing_code
 CREATE INDEX app_pairing_code_expires_idx ON app_pairing_code(expires_at)
