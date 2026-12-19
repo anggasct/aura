@@ -117,6 +117,11 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 			}
 		}
 	}
+	if ref := cfg.Talk.Realtime.OmniWS.APIKeyRef.Reference(); ref.Env != "" || ref.File != "" {
+		entry := referenceSecret("talk_realtime_omni_ws_api_key", ref)
+		entry.Optional = cfg.Talk.Realtime.Adapter == "" || cfg.Talk.Realtime.Adapter == "cascade"
+		secrets = append(secrets, entry)
+	}
 	if len(cfg.Speech.Providers) > 0 {
 		ids := make([]string, 0, len(cfg.Speech.Providers))
 		for id := range cfg.Speech.Providers {

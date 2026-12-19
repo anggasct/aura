@@ -2321,15 +2321,17 @@ func (b *build) buildSchedule() error {
 		return err
 	}
 	talkMod, err := buildTalkModule(&talkModuleWiring{
-		db:        db,
-		speechCfg: cfg.Speech,
-		stt:       b.speechService,
-		tts:       b.speechService,
-		hub:       s.appHub,
-		engine:    b.engine,
-		registry:  b.registry,
-		now:       b.clock.Now,
-		logger:    logger,
+		db:          db,
+		talkCfg:     cfg.Talk,
+		speechCfg:   cfg.Speech,
+		stt:         b.speechService,
+		tts:         b.speechService,
+		usageLedger: b.ledger,
+		hub:         s.appHub,
+		engine:      b.engine,
+		registry:    b.registry,
+		now:         b.clock.Now,
+		logger:      logger,
 	})
 	if err != nil {
 		return err

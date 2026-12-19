@@ -5092,15 +5092,17 @@ func buildAttachmentsModule(w *attachmentsModuleWiring) (*attachments.Module, er
 }
 
 type talkModuleWiring struct {
-	db        *sql.DB
-	speechCfg speech.Config
-	stt       speech.SpeechToTextPort
-	tts       speech.TextToSpeechPort
-	hub       *turn.SessionHub
-	engine    *runtimeengine.Engine
-	registry  *auraagent.Registry
-	now       func() time.Time
-	logger    *slog.Logger
+	db          *sql.DB
+	talkCfg     talk.Config
+	speechCfg   speech.Config
+	stt         speech.SpeechToTextPort
+	tts         speech.TextToSpeechPort
+	usageLedger *usage.Ledger
+	hub         *turn.SessionHub
+	engine      *runtimeengine.Engine
+	registry    *auraagent.Registry
+	now         func() time.Time
+	logger      *slog.Logger
 }
 
 func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
@@ -5122,15 +5124,44 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 		}
 	}
 	return talk.New(&talk.ModuleDeps{
-		DB:           w.db,
-		SpeechConfig: w.speechCfg,
-		STT:          w.stt,
-		TTS:          w.tts,
-		Turns:        turnSubmitter,
-		Hub:          hubSub,
-		Now:          w.now,
-		Logger:       w.logger,
+		DB:            w.db,
+		Config:        w.talkCfg,
+		SpeechConfig:  w.speechCfg,
+		STT:           w.stt,
+		TTS:           w.tts,
+		UsageLedger:   w.usageLedger,
+		TaintRecorder: &appTalkTaintRecorder{events: turnstore.NewEventStore(w.db), now: w.now},
+		Turns:         turnSubmitter,
+		Hub:           hubSub,
+		Now:           w.now,
+		Logger:        w.logger,
 	})
+}
+
+type appTalkTaintRecorder struct {
+	events turnstore.EventStore
+	now    func() time.Time
+}
+
+func (r *appTalkTaintRecorder) RecordSessionTaint(ctx context.Context, sessionID string, mark turn.TaintMark) error {
+	if r == nil || r.events == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	payload, err := turn.EncodeTaintMark(mark)
+	if err != nil {
+		return err
+	}
+	nowFn := r.now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	_, err = r.events.AppendSequenced(ctx, sessionID, &turn.Event{
+		SessionID: sessionID,
+		Kind:      turn.EventKindSessionTainted,
+		Payload:   payload,
+		CreatedAt: nowFn().UTC(),
+	})
+	return err
 }
 
 type appTalkHubSubscriber struct {
@@ -5230,14 +5261,16 @@ func (s *appTalkTurnSubmitter) Submit(ctx context.Context, req *talk.TurnRequest
 	}
 	reqTurnID := "talkturn_" + hex.EncodeToString(turnRand[:])
 	res, err := s.submitter.Submit(ctx, &turn.TurnRequest{
-		TurnID:         reqTurnID,
-		SessionID:      sess.ID,
-		PrincipalID:    req.OwnerID,
-		PrincipalClass: principal.ClassOwner,
-		Origin:         turn.OriginApp,
-		Parts:          []runtimeingress.InputPart{{Text: req.Text}},
-		AgentID:        cmp.Or(sess.AgentID, agentID),
-		StreamPartial:  true,
+		TurnID:           reqTurnID,
+		SessionID:        sess.ID,
+		PrincipalID:      req.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           turn.OriginApp,
+		Parts:            []runtimeingress.InputPart{{Text: req.Text}},
+		AgentID:          cmp.Or(sess.AgentID, agentID),
+		StreamPartial:    true,
+		InputTainted:     req.InputTainted,
+		InputTaintSource: req.InputTaintSource,
 	})
 	if err != nil {
 		return talk.TurnSubmission{}, err

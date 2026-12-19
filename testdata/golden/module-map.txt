@@ -42,6 +42,9 @@ internal/platform/
   internal/platform/llm
   internal/platform/logging
   internal/platform/model
+  internal/platform/multimodal
+  internal/platform/multimodal/adapters/cascade
+  internal/platform/multimodal/adapters/omniws
   internal/platform/operation
   internal/platform/operation/operationtest
   internal/platform/principal

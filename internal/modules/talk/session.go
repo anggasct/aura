@@ -12,8 +12,11 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/multimodal"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/usage"
+	"github.com/anggasct/aura/internal/platform/vision"
 )
 
 const (
@@ -39,6 +42,9 @@ type sessionConfig struct {
 	mode           string
 	effectiveSTT   string
 	effectiveTTS   string
+	adapter        string
+	visionActive   bool
+	realtimeCfg    RealtimeConfig
 	language       string
 	voice          string
 	speed          float64
@@ -49,6 +55,11 @@ type sessionConfig struct {
 	stt            speech.SpeechToTextPort
 	tts            speech.TextToSpeechPort
 	speechCfg      speech.Config
+	realtimePort   multimodal.RealtimeMultimodalPort
+	toolExecutor   ToolExecutor
+	taintRecorder  SessionTaintRecorder
+	usageLedger    *usage.Ledger
+	modelDefID     string
 	turns          TurnSubmitter
 	clock          func() time.Time
 	logger         *slog.Logger
@@ -63,21 +74,28 @@ type TalkSession struct {
 	mode           string
 	effectiveSTT   string
 	effectiveTTS   string
+	adapter        string
+	realtimeCfg    RealtimeConfig
 	language       string
 	voice          string
 	speed          float64
 	bargeInEnabled bool
 	startedAt      time.Time
 
-	sink      FrameSink
-	hub       HubSubscriber
-	stt       speech.SpeechToTextPort
-	tts       speech.TextToSpeechPort
-	speechCfg speech.Config
-	turns     TurnSubmitter
-	clock     func() time.Time
-	logger    *slog.Logger
-	onClosed  func(talkID string)
+	sink          FrameSink
+	hub           HubSubscriber
+	stt           speech.SpeechToTextPort
+	tts           speech.TextToSpeechPort
+	speechCfg     speech.Config
+	realtimePort  multimodal.RealtimeMultimodalPort
+	toolExecutor  ToolExecutor
+	taintRecorder SessionTaintRecorder
+	usageLedger   *usage.Ledger
+	modelDefID    string
+	turns         TurnSubmitter
+	clock         func() time.Time
+	logger        *slog.Logger
+	onClosed      func(talkID string)
 
 	ttsQueue chan ttsJob
 	sttQueue chan []byte
@@ -100,6 +118,15 @@ type TalkSession struct {
 	speakCancel    context.CancelFunc
 	runCancel      context.CancelFunc
 	hubSub         HubEventSubscription
+	liveSession    multimodal.LiveSession
+	visionActive   bool
+	visionTainted  bool
+	visionRing     []vision.EphemeralJPEG
+	visionBucket   *visionTokenBucket
+	workers        map[string]*activeWorker
+	usageSeq       uint64
+	spentMicros    int64
+	terminated     bool
 	closed         bool
 
 	wg        sync.WaitGroup
@@ -124,6 +151,8 @@ func newTalkSession(cfg *sessionConfig) *TalkSession {
 		mode:           cfg.mode,
 		effectiveSTT:   cfg.effectiveSTT,
 		effectiveTTS:   cfg.effectiveTTS,
+		adapter:        cfg.adapter,
+		realtimeCfg:    cfg.realtimeCfg,
 		language:       cfg.language,
 		voice:          cfg.voice,
 		speed:          cfg.speed,
@@ -134,6 +163,11 @@ func newTalkSession(cfg *sessionConfig) *TalkSession {
 		stt:            cfg.stt,
 		tts:            cfg.tts,
 		speechCfg:      cfg.speechCfg,
+		realtimePort:   cfg.realtimePort,
+		toolExecutor:   cfg.toolExecutor,
+		taintRecorder:  cfg.taintRecorder,
+		usageLedger:    cfg.usageLedger,
+		modelDefID:     cfg.modelDefID,
 		turns:          cfg.turns,
 		clock:          clock,
 		logger:         logger,
@@ -144,6 +178,9 @@ func newTalkSession(cfg *sessionConfig) *TalkSession {
 		generationID:   1,
 		vad:            NewVAD(DefaultVADConfig()),
 		chunker:        NewSentenceChunker(DefaultChunkRunes),
+		visionActive:   cfg.visionActive,
+		visionRing:     make([]vision.EphemeralJPEG, 0, defaultVisionRingCapacity),
+		workers:        map[string]*activeWorker{},
 	}
 }
 
@@ -167,6 +204,7 @@ func (s *TalkSession) start(parentCtx context.Context) {
 	go s.runTTSLoop(runCtx)
 	s.wg.Add(1)
 	go s.runSTTLoop(runCtx)
+	s.startRealtime(runCtx)
 }
 
 func (s *TalkSession) ID() string {
@@ -209,6 +247,8 @@ func (s *TalkSession) StartedPayload() StartedPayload {
 		EffectiveSTT: s.effectiveSTT,
 		EffectiveTTS: s.effectiveTTS,
 		GenerationID: s.generationID,
+		Adapter:      s.adapter,
+		VisionActive: s.visionActive,
 	}
 }
 
@@ -262,6 +302,7 @@ func (s *TalkSession) submitUtterance(ctx context.Context, rawText, lang, delive
 	s.activeTool = ""
 	sessionID := s.sessionID
 	agentID := s.agentID
+	visionTainted := s.visionTainted
 	if trimmedLang := strings.TrimSpace(lang); trimmedLang != "" {
 		s.language = trimmedLang
 	}
@@ -281,13 +322,19 @@ func (s *TalkSession) submitUtterance(ctx context.Context, rawText, lang, delive
 		return errorf(ErrorCodeUnavailable, "turn runtime is unavailable")
 	}
 
-	subRes, err := s.turns.Submit(ctx, &TurnRequest{
+	turnReq := &TurnRequest{
 		OwnerID:      s.ownerID,
 		SessionID:    sessionID,
 		AgentID:      agentID,
 		Text:         text,
 		DeliveryMode: deliveryMode,
-	})
+	}
+	if visionTainted {
+		turnReq.InputTainted = true
+		turnReq.InputTaintSource = turn.TaintSourceLiveVision
+		turnReq.InputTaintDetail = "live_vision_session"
+	}
+	subRes, err := s.turns.Submit(ctx, turnReq)
 	if err != nil {
 		s.mu.Lock()
 		if s.generationID == gen {
@@ -352,11 +399,22 @@ func (s *TalkSession) HandleBargeIn(ctx context.Context, payload *BargeInPayload
 		s.activeTool = ""
 		s.activeTurnID = ""
 	}
-	workRunning := s.workRunning
+	workRunning := s.workRunning || len(s.workers) > 0
 	activeTool := s.activeTool
+	live := s.liveSession
 	s.state = StateListening
 	s.mu.Unlock()
 
+	if live != nil {
+		if liveGen, intErr := live.Interrupt(ctx); intErr == nil && liveGen > newGen {
+			s.mu.Lock()
+			if liveGen > s.generationID {
+				s.generationID = liveGen
+				newGen = liveGen
+			}
+			s.mu.Unlock()
+		}
+	}
 	s.emitAudioEnd(ctx, newGen)
 	if action == BargeInCancelTurn && s.turns != nil && sessionID != "" {
 		if _, cancelErr := s.turns.Cancel(ctx, sessionID); cancelErr != nil {
@@ -367,11 +425,23 @@ func (s *TalkSession) HandleBargeIn(ctx context.Context, payload *BargeInPayload
 	return nil
 }
 
-func (s *TalkSession) PushAudio(ctx context.Context, pcm16 []byte, _ uint32, _, endOfUtterance bool) error {
+func (s *TalkSession) PushAudio(ctx context.Context, pcm16 []byte, seq uint32, gap, endOfUtterance bool) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return notFoundErr("talk session is closed")
+	}
+	live := s.liveSession
+	if live != nil {
+		s.mu.Unlock()
+		return live.SendAudio(ctx, multimodal.PCM16Frame{
+			PCM16:          pcm16,
+			SampleRate:     PCM16SampleRate,
+			Channels:       PCM16Channels,
+			Seq:            seq,
+			Gap:            gap,
+			EndOfUtterance: endOfUtterance,
+		})
 	}
 	utterance, triggered, _ := s.vad.Push(pcm16, endOfUtterance)
 	effSTT := s.effectiveSTT
@@ -428,10 +498,15 @@ func (s *TalkSession) stopLocked() uint64 {
 	}
 	cancel := s.runCancel
 	sub := s.hubSub
+	live := s.liveSession
+	s.liveSession = nil
 	s.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
+	}
+	if live != nil {
+		_ = live.Close()
 	}
 	if sub != nil {
 		sub.Close()

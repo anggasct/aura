@@ -3,10 +3,12 @@ package talk
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/anggasct/aura/internal/platform/multimodal"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
@@ -30,16 +32,28 @@ const (
 	FallbackOnDevice  = "on_device"
 	FallbackTextOnly  = "text_only"
 
-	FrameTypeTalkStart      = "talk.start"
-	FrameTypeTalkUtterance  = "talk.utterance"
-	FrameTypeTalkBargeIn    = "talk.barge_in"
-	FrameTypeTalkEnd        = "talk.end"
-	FrameTypeTalkStarted    = "talk.started"
-	FrameTypeTalkState      = "talk.state"
-	FrameTypeTalkTranscript = "talk.transcript"
-	FrameTypeTalkSpeakText  = "talk.speak_text"
-	FrameTypeTalkAudioEnd   = "talk.audio_end"
-	FrameTypeTalkError      = "talk.error"
+	FrameTypeTalkStart        = "talk.start"
+	FrameTypeTalkUtterance    = "talk.utterance"
+	FrameTypeTalkBargeIn      = "talk.barge_in"
+	FrameTypeTalkEnd          = "talk.end"
+	FrameTypeTalkStarted      = "talk.started"
+	FrameTypeTalkState        = "talk.state"
+	FrameTypeTalkTranscript   = "talk.transcript"
+	FrameTypeTalkSpeakText    = "talk.speak_text"
+	FrameTypeTalkAudioEnd     = "talk.audio_end"
+	FrameTypeTalkError        = "talk.error"
+	FrameTypeTalkWorkerStatus = "talk.worker_status"
+	FrameTypeTalkWorkerCancel = "talk.worker_cancel"
+	FrameTypeTalkTerminated   = "talk.terminated"
+
+	TerminateReasonBudgetExceeded   = "budget_exceeded"
+	TerminateReasonDurationExceeded = "session_duration_exceeded"
+
+	WorkerStateRunning          = "running"
+	WorkerStateCompleted        = "completed"
+	WorkerStateFailed           = "failed"
+	WorkerStateCancelled        = "cancelled"
+	WorkerStateAwaitingApproval = "awaiting_approval"
 
 	DefaultWakePhrase   = "Hey Aura"
 	DefaultSpeed        = 1.0
@@ -78,6 +92,8 @@ type Preference struct {
 	WakeWordEnabled bool      `json:"wake_word_enabled"`
 	WakePhrase      string    `json:"wake_phrase"`
 	BargeInEnabled  bool      `json:"barge_in_enabled"`
+	VisionEnabled   bool      `json:"vision_enabled"`
+	RealtimeAdapter string    `json:"realtime_adapter"`
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
@@ -92,6 +108,8 @@ func DefaultPreference(ownerID string) Preference {
 		WakeWordEnabled: false,
 		WakePhrase:      DefaultWakePhrase,
 		BargeInEnabled:  true,
+		VisionEnabled:   false,
+		RealtimeAdapter: "",
 	}
 }
 
@@ -104,15 +122,19 @@ type ConfigureRequest struct {
 	WakeWordEnabled *bool    `json:"wake_word_enabled,omitempty"`
 	WakePhrase      *string  `json:"wake_phrase,omitempty"`
 	BargeInEnabled  *bool    `json:"barge_in_enabled,omitempty"`
+	VisionEnabled   *bool    `json:"vision_enabled,omitempty"`
+	RealtimeAdapter *string  `json:"realtime_adapter,omitempty"`
 }
 
 type StartPayload struct {
-	SessionID string `json:"session_id"`
-	AgentID   string `json:"agent_id"`
-	Mode      string `json:"mode"`
-	TTSMode   string `json:"tts_mode"`
-	Language  string `json:"language"`
-	Voice     string `json:"voice"`
+	SessionID     string `json:"session_id"`
+	AgentID       string `json:"agent_id"`
+	Mode          string `json:"mode"`
+	TTSMode       string `json:"tts_mode"`
+	Language      string `json:"language"`
+	Voice         string `json:"voice"`
+	VisionEnabled bool   `json:"vision_enabled,omitempty"`
+	Adapter       string `json:"adapter,omitempty"`
 }
 
 type UtterancePayload struct {
@@ -140,6 +162,28 @@ type StartedPayload struct {
 	EffectiveSTT string `json:"effective_stt"`
 	EffectiveTTS string `json:"effective_tts"`
 	GenerationID uint64 `json:"generation_id"`
+	Adapter      string `json:"adapter,omitempty"`
+	VisionActive bool   `json:"vision_active,omitempty"`
+}
+
+type WorkerStatusPayload struct {
+	TalkID       string `json:"talk_id"`
+	CallID       string `json:"call_id"`
+	GenerationID uint64 `json:"generation_id"`
+	ToolName     string `json:"tool_name"`
+	State        string `json:"state"`
+	Summary      string `json:"summary,omitempty"`
+}
+
+type WorkerCancelPayload struct {
+	TalkID string `json:"talk_id"`
+	CallID string `json:"call_id"`
+}
+
+type TerminatedPayload struct {
+	TalkID  string `json:"talk_id"`
+	Reason  string `json:"reason"`
+	Message string `json:"message,omitempty"`
 }
 
 type StatePayload struct {
@@ -199,15 +243,50 @@ type StatusSummary struct {
 	EffectiveDefaultMode string     `json:"effective_default_mode"`
 	EffectiveDefaultSTT  string     `json:"effective_default_stt"`
 	EffectiveDefaultTTS  string     `json:"effective_default_tts"`
+	Adapter              string     `json:"adapter"`
+	VisionActive         bool       `json:"vision_active"`
+	ActiveWorkers        int        `json:"active_workers"`
 	Preference           Preference `json:"preference"`
 }
 
 type TurnRequest struct {
-	OwnerID      string
-	SessionID    string
-	AgentID      string
-	Text         string
-	DeliveryMode turn.DeliveryMode
+	OwnerID          string
+	SessionID        string
+	AgentID          string
+	Text             string
+	DeliveryMode     turn.DeliveryMode
+	InputTainted     bool
+	InputTaintSource turn.TaintSource
+	InputTaintDetail string
+}
+
+type ToolCallRequest struct {
+	SessionID        string
+	OwnerID          string
+	AgentID          string
+	CallID           string
+	GenerationID     uint64
+	ToolName         string
+	ArgumentsJSON    json.RawMessage
+	InputTainted     bool
+	InputTaintSource turn.TaintSource
+	InputTaintDetail string
+}
+
+type ToolCallResult struct {
+	OutputJSON       json.RawMessage
+	Error            string
+	ApprovalRequired bool
+	ApprovalTokenID  string
+	Summary          string
+}
+
+type ToolExecutor interface {
+	ExecuteTool(ctx context.Context, req *ToolCallRequest) (ToolCallResult, error)
+}
+
+type SessionTaintRecorder interface {
+	RecordSessionTaint(ctx context.Context, sessionID string, mark turn.TaintMark) error
 }
 
 type TurnSubmission struct {
@@ -312,6 +391,17 @@ func ValidateWakePhrase(phrase string) (string, error) {
 	return p, nil
 }
 
+func ValidateRealtimeAdapter(adapter string) (string, error) {
+	a := strings.ToLower(strings.TrimSpace(adapter))
+	if a == "" {
+		return "", nil
+	}
+	if !multimodal.IsValidAdapterName(a) {
+		return "", validationErr("realtime_adapter must be empty or one of cascade, openai_realtime, gemini_live, generic_omni_ws")
+	}
+	return a, nil
+}
+
 func ValidatePreference(pref *Preference) error {
 	if pref == nil {
 		return errorf(ErrorCodeInvalidArgument, "preference must not be nil")
@@ -343,6 +433,10 @@ func ValidatePreference(pref *Preference) error {
 	if err != nil {
 		return err
 	}
+	adapter, err := ValidateRealtimeAdapter(pref.RealtimeAdapter)
+	if err != nil {
+		return err
+	}
 	pref.OwnerID = strings.TrimSpace(pref.OwnerID)
 	pref.Mode = mode
 	pref.TTSMode = ttsMode
@@ -350,6 +444,7 @@ func ValidatePreference(pref *Preference) error {
 	pref.Speed = speed
 	pref.Language = lang
 	pref.WakePhrase = phrase
+	pref.RealtimeAdapter = adapter
 	return nil
 }
 

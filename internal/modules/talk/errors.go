@@ -17,6 +17,11 @@ const (
 	ErrorCodeUnavailable       ErrorCode = "talk_unavailable"
 	ErrorCodeForbidden         ErrorCode = "talk_forbidden"
 	ErrorCodeStorageFailed     ErrorCode = "storage_failed"
+	ErrorCodeVisionNotEnabled  ErrorCode = "vision_not_enabled"
+	ErrorCodeVideoInvalid      ErrorCode = "invalid_video_frame"
+	ErrorCodeVisionRateLimited ErrorCode = "vision_rate_limited"
+	ErrorCodeBudgetExceeded    ErrorCode = "budget_exceeded"
+	ErrorCodeDurationExceeded  ErrorCode = "session_duration_exceeded"
 )
 
 var (

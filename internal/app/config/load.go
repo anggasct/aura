@@ -196,6 +196,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		configkit.Under("goals", cfg.Goals.Validate()),
 		configkit.Under("memory", cfg.Memory.Validate()),
 		configkit.Under("speech", cfg.Speech.Validate()),
+		configkit.Under("talk", cfg.Talk.Validate()),
 		configkit.Under("owner", principal.ValidateOwner(cfg.Owner)),
 		validateAgents(cfg.Agents),
 		configkit.Under("bindings", auraagent.ValidateBindings(cfg.Bindings)),
@@ -429,6 +430,7 @@ func configuredSecretValues(cfg *Config) []string {
 	for id := range cfg.Speech.Providers {
 		add(resolveSecretRef(cfg.Speech.Providers[id].CredentialRef))
 	}
+	add(resolveSecretRef(cfg.Talk.Realtime.OmniWS.APIKeyRef))
 	if cfg.MCP != nil {
 		for i := range cfg.MCP.Servers {
 			auth := cfg.MCP.Servers[i].Auth

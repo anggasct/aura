@@ -2114,6 +2114,77 @@
       },
       "additionalProperties": false
     },
+    "talk": {
+      "type": "object",
+      "properties": {
+        "realtime": {
+          "type": "object",
+          "properties": {
+            "adapter": {
+              "type": "string"
+            },
+            "full_duplex": {
+              "type": "boolean"
+            },
+            "vision_enabled": {
+              "type": "boolean"
+            },
+            "vision_max_fps": {
+              "type": "integer"
+            },
+            "vision_max_frame_bytes": {
+              "type": "integer"
+            },
+            "barge_in_cutoff_ms": {
+              "type": "integer"
+            },
+            "max_session_usd": {
+              "type": "number"
+            },
+            "max_session_duration": {
+              "type": "string",
+              "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+            },
+            "omni_ws": {
+              "type": "object",
+              "properties": {
+                "endpoint_url": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "api_key_ref": {
+                  "type": "string",
+                  "pattern": "^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*)$"
+                },
+                "connect_timeout": {
+                  "type": "string",
+                  "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                },
+                "reconnect_max_attempts": {
+                  "type": "integer"
+                },
+                "reconnect_backoff_base": {
+                  "type": "string",
+                  "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                },
+                "circuit_breaker_failures": {
+                  "type": "integer"
+                },
+                "circuit_breaker_cooldown": {
+                  "type": "string",
+                  "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "knowledge": {
       "type": "object",
       "properties": {

@@ -66,10 +66,11 @@ func (s *SQLiteStore) GetPreference(ctx context.Context, ownerID string) (Prefer
 		pref         Preference
 		wakeWordInt  int
 		bargeInInt   int
+		visionInt    int
 		updatedAtRaw string
 	)
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT owner_id, mode, tts_mode, voice, speed, language, wake_word_enabled, wake_phrase, barge_in_enabled, updated_at
+		SELECT owner_id, mode, tts_mode, voice, speed, language, wake_word_enabled, wake_phrase, barge_in_enabled, vision_enabled, realtime_adapter, updated_at
 		FROM talk_preference
 		WHERE owner_id = ?`, ownerID).Scan(
 		&pref.OwnerID,
@@ -81,6 +82,8 @@ func (s *SQLiteStore) GetPreference(ctx context.Context, ownerID string) (Prefer
 		&wakeWordInt,
 		&pref.WakePhrase,
 		&bargeInInt,
+		&visionInt,
+		&pref.RealtimeAdapter,
 		&updatedAtRaw,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -95,6 +98,7 @@ func (s *SQLiteStore) GetPreference(ctx context.Context, ownerID string) (Prefer
 	}
 	pref.WakeWordEnabled = wakeWordInt != 0
 	pref.BargeInEnabled = bargeInInt != 0
+	pref.VisionEnabled = visionInt != 0
 	pref.UpdatedAt = parsedTime.UTC()
 	return pref, nil
 }
@@ -115,8 +119,8 @@ func (s *SQLiteStore) UpsertPreference(ctx context.Context, pref *Preference) (P
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO talk_preference (
 			owner_id, mode, tts_mode, voice, speed, language,
-			wake_word_enabled, wake_phrase, barge_in_enabled, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			wake_word_enabled, wake_phrase, barge_in_enabled, vision_enabled, realtime_adapter, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(owner_id) DO UPDATE SET
 			mode = excluded.mode,
 			tts_mode = excluded.tts_mode,
@@ -126,6 +130,8 @@ func (s *SQLiteStore) UpsertPreference(ctx context.Context, pref *Preference) (P
 			wake_word_enabled = excluded.wake_word_enabled,
 			wake_phrase = excluded.wake_phrase,
 			barge_in_enabled = excluded.barge_in_enabled,
+			vision_enabled = excluded.vision_enabled,
+			realtime_adapter = excluded.realtime_adapter,
 			updated_at = excluded.updated_at`,
 		copied.OwnerID,
 		copied.Mode,
@@ -136,6 +142,8 @@ func (s *SQLiteStore) UpsertPreference(ctx context.Context, pref *Preference) (P
 		boolToInt(copied.WakeWordEnabled),
 		copied.WakePhrase,
 		boolToInt(copied.BargeInEnabled),
+		boolToInt(copied.VisionEnabled),
+		copied.RealtimeAdapter,
 		formatTime(now),
 	)
 	if err != nil {

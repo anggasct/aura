@@ -340,6 +340,25 @@ speech:
     utterance_silence: 1.2s
     max_session_duration: 1h0m0s
     max_reconnect_time: 2m0s
+talk:
+  realtime:
+    adapter: cascade
+    full_duplex: true
+    vision_enabled: false
+    vision_max_fps: 1
+    vision_max_frame_bytes: 131072
+    barge_in_cutoff_ms: 250
+    max_session_usd: 1
+    max_session_duration: 30m0s
+    omni_ws:
+      endpoint_url: ""
+      model: ""
+      api_key_ref: ""
+      connect_timeout: 10s
+      reconnect_max_attempts: 3
+      reconnect_backoff_base: 500ms
+      circuit_breaker_failures: 5
+      circuit_breaker_cooldown: 1m0s
 limitations:
   enabled: true
   agent_reports_per_hour: 20

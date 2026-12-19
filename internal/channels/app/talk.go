@@ -21,6 +21,7 @@ type TalkSink interface {
 type TalkConnection interface {
 	HandleJSON(ctx context.Context, frame *turn.HubFrame) error
 	HandleAudio(ctx context.Context, pcm16 []byte, seq uint32, gap, endOfUtterance bool) error
+	HandleVideo(ctx context.Context, jpegBytes []byte, width, height uint16, seq uint32, snapshot, screenShare bool) error
 	HasActiveTalk() bool
 	Close()
 }
