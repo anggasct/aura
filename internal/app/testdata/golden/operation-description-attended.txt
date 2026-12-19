@@ -24,7 +24,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - interpreter: Manage pinned code interpreter runtimes: install (host), list, remove (host)
 - kb: Manage knowledge collections: list, show, check, rebuild (owner), add?, refresh?, remove^, embed^, unembed^, trust (host), untrust (owner), folder add (host), folder list (host), folder sync?, folder remove (host)
 - limitations: Inspect, report, and triage recorded Aura limitations: list, show, summary, report?, add (owner), triage (owner), promote-eval (owner)
-- mcp: Review configured MCP servers and their trust state: list, trust approve^, trust revoke?
+- mcp: Review configured MCP servers and their trust state: list, trust approve^, trust revoke?, serve (host)
 - memory: Inspect and forget projected session memory: inspect, search, forget^, purge^
 - models: Inspect model routes and circuit breaker states: routes, circuits, circuit-reset?
 - owner: Inspect the owner principal and migrate owner keys: rekey (host), whoami

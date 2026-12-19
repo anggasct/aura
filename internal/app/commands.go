@@ -38,6 +38,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
+	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -913,9 +914,11 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	var mcpRegistryRef *operation.Registry
 	mcpOperations, err := mcp.NewOperations(&mcp.OperationDeps{
 		Servers:  configuredMCPServers(cfg),
 		Registry: mcpRegistry,
+		Serve:    newMCPServeHandler(cfg, &mcpRegistryRef, a.logger),
 	})
 	if err != nil {
 		return nil, err
@@ -1240,7 +1243,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		workflowOperations.Bindings(),
 		workspaceOperations.Bindings(),
 	)
-	return operation.NewRegistry(operationCatalogs(), bindings, &operation.Deps{
+	reg, err := operation.NewRegistry(operationCatalogs(), bindings, &operation.Deps{
 		DB:        a.db,
 		Effects:   effects,
 		Tools:     lookup,
@@ -1248,6 +1251,83 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		Logger:    a.logger,
 		Confirmer: confirmer,
 	})
+	if err != nil {
+		return nil, err
+	}
+	mcpRegistryRef = reg
+	return reg, nil
+}
+
+type operationRegistryExecutor struct {
+	registry *operation.Registry
+}
+
+func (e *operationRegistryExecutor) Execute(ctx context.Context, opID string, call *operation.Call) (operation.Result, error) {
+	if e == nil || e.registry == nil {
+		return operation.Result{}, fault.New(mcpserver.ErrorCodeInternal, "operation registry is not initialized")
+	}
+	return e.registry.Invoke(ctx, opID, call)
+}
+
+func (e *operationRegistryExecutor) ReadResource(ctx context.Context, uri string, caller *operation.Caller) (json.RawMessage, error) {
+	if e == nil || e.registry == nil {
+		return nil, fault.New(mcpserver.ErrorCodeInternal, "operation registry is not initialized")
+	}
+	var opID string
+	var input json.RawMessage
+	switch uri {
+	case mcpserver.ResourceURIBlockGoals:
+		opID = "goals.list"
+		input = json.RawMessage(`{}`)
+	case mcpserver.ResourceURIBlockMemoryRecent:
+		opID = "memory.search"
+		input = json.RawMessage(`{"query":"recent"}`)
+	default:
+		return nil, fault.New(mcpserver.ErrorCodeOperationForbidden, "resource uri is not allowlisted")
+	}
+	res, err := e.registry.Invoke(ctx, opID, &operation.Call{
+		Caller: *caller,
+		Input:  input,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Data, nil
+}
+
+func newMCPServeHandler(cfg *appconfig.Config, regRef **operation.Registry, logger *slog.Logger) operation.Handler {
+	return func(ctx context.Context, call *operation.Call) (operation.Result, error) {
+		if cfg == nil || !cfg.MCPServer.Enabled {
+			return operation.Result{}, fault.New(mcpserver.ErrorCodeOperationForbidden, "mcp_server is disabled in config")
+		}
+		if call == nil || call.Terminal == nil || call.Terminal.In == nil || call.Terminal.Out == nil {
+			return operation.Result{}, fault.New(mcpserver.ErrorCodeInvalidArgument, "mcp.serve requires interactive stdio")
+		}
+		var reg *operation.Registry
+		if regRef != nil {
+			reg = *regRef
+		}
+		descs := make([]operation.Descriptor, 0, len(appconfig.OperationDescriptors()))
+		for _, d := range appconfig.OperationDescriptors() {
+			descs = append(descs, d)
+		}
+		exec := &operationRegistryExecutor{registry: reg}
+		srv, err := mcpserver.New(&mcpserver.Options{
+			Config:      cfg.MCPServer,
+			Descriptors: descs,
+			Executor:    exec,
+			Resources:   exec,
+			DaemonProxy: &mcpserver.HTTPDaemonProxy{URL: cfg.MCPServer.DaemonURL},
+			Logger:      logger,
+		})
+		if err != nil {
+			return operation.Result{}, err
+		}
+		if err := srv.ServeStdio(ctx, call.Terminal.In, call.Terminal.Out); err != nil {
+			return operation.Result{}, err
+		}
+		return operation.JSONResult(map[string]any{"status": "stopped"})
+	}
 }
 
 func buildCLIInterpreterOperations(report capability.Report, dataRoot string, logger *slog.Logger) *codeexec.Operations {

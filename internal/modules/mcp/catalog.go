@@ -10,6 +10,7 @@ const (
 	operationList         = "mcp.list"
 	operationTrustApprove = "mcp.trust.approve"
 	operationTrustRevoke  = "mcp.trust.revoke"
+	OperationServe        = "mcp.serve"
 
 	maxServerNameBytes = 128
 )
@@ -68,6 +69,18 @@ func Catalog() operation.Catalog {
 				Commit:      operation.CommitTransactional,
 				Params:      []operation.Param{serverParam()},
 				Output:      fieldsOutput(operation.OutputRecord, "server", "removed", "notice"),
+			},
+			{
+				ID:            OperationServe,
+				Summary:       "Serve allowlisted Aura operations over MCP stdio",
+				Description:   "Runs the default-deny Aura MCP server over standard input and output for local IDE and agent integrations.",
+				Exposure:      operation.ExposureHost,
+				Surfaces:      []operation.Surface{operation.SurfaceCLI},
+				SurfaceReason: "stdio transport is only available on the local CLI",
+				Risk:          operation.RiskRead,
+				Commit:        operation.CommitNone,
+				Interactive:   true,
+				Output:        fieldsOutput(operation.OutputText, "status"),
 			},
 		},
 	}

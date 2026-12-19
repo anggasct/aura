@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"os/user"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -133,10 +135,13 @@ func apiKeyAction(action string, key *principal.APIKey) *principal.OwnerAction {
 
 func (o *Operations) apiKeyCreate(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	var in struct {
-		Persona      string `json:"persona"`
-		Class        string `json:"class"`
-		Label        string `json:"label"`
-		ConfirmOwner bool   `json:"confirm_owner"`
+		Persona        string   `json:"persona"`
+		Class          string   `json:"class"`
+		Label          string   `json:"label"`
+		ConfirmOwner   bool     `json:"confirm_owner"`
+		Scopes         []string `json:"scopes"`
+		MaxRPM         int      `json:"max_rpm"`
+		DailyBudgetUSD string   `json:"daily_budget_usd"`
 	}
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
@@ -156,6 +161,27 @@ func (o *Operations) apiKeyCreate(ctx context.Context, call *operation.Call) (op
 	if in.Class != string(principal.ClassOwner) && in.ConfirmOwner {
 		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "--confirm-owner only applies to class owner")
 	}
+	if in.MaxRPM < 0 {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "max_rpm must not be negative")
+	}
+	var dailyBudgetMicros int64
+	if rawBudget := strings.TrimSpace(in.DailyBudgetUSD); rawBudget != "" {
+		usd, err := strconv.ParseFloat(rawBudget, 64)
+		if err != nil || math.IsNaN(usd) || math.IsInf(usd, 0) || usd < 0 {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "daily_budget_usd must be a non-negative number")
+		}
+		dailyBudgetMicros = int64(math.Round(usd * 1_000_000))
+	}
+	scopes := make([]string, 0, len(in.Scopes))
+	for _, sc := range in.Scopes {
+		trimmed := strings.TrimSpace(sc)
+		if trimmed == "" {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "scopes must not contain blank entries")
+		}
+		if !slices.Contains(scopes, trimmed) {
+			scopes = append(scopes, trimmed)
+		}
+	}
 	if o.personas == nil {
 		return operation.Result{}, moduleFailure(fault.New(principal.ErrorCodeInvalidArgument, "persona checker must not be nil"))
 	}
@@ -172,12 +198,15 @@ func (o *Operations) apiKeyCreate(ctx context.Context, call *operation.Call) (op
 		}
 		now := o.now().UTC()
 		record := &principal.APIKey{
-			ID:        issued.ID,
-			KeySHA256: issued.Digest,
-			PersonaID: in.Persona,
-			Class:     in.Class,
-			Label:     strings.TrimSpace(in.Label),
-			CreatedAt: now,
+			ID:                   issued.ID,
+			KeySHA256:            issued.Digest,
+			PersonaID:            in.Persona,
+			Class:                in.Class,
+			Label:                strings.TrimSpace(in.Label),
+			Scopes:               scopes,
+			MaxRequestsPerMinute: in.MaxRPM,
+			DailyBudgetMicros:    dailyBudgetMicros,
+			CreatedAt:            now,
 		}
 		if err := principal.NewAPIKeyStore(o.db).Create(ctx, record); err != nil {
 			return operation.Result{}, err
@@ -188,12 +217,15 @@ func (o *Operations) apiKeyCreate(ctx context.Context, call *operation.Call) (op
 			}
 		}
 		return operation.JSONResult(map[string]any{
-			"id":      issued.ID,
-			"key":     issued.Plaintext,
-			"persona": record.PersonaID,
-			"class":   record.Class,
-			"label":   record.Label,
-			"note":    "store this key now; it is not shown again",
+			"id":                  issued.ID,
+			"key":                 issued.Plaintext,
+			"persona":             record.PersonaID,
+			"class":               record.Class,
+			"label":               record.Label,
+			"scopes":              record.Scopes,
+			"max_rpm":             record.MaxRequestsPerMinute,
+			"daily_budget_micros": record.DailyBudgetMicros,
+			"note":                "store this key now; it is not shown again",
 		})
 	})
 	if err != nil {

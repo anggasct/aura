@@ -17,11 +17,13 @@ const restartNotice = "takes effect at the next server start"
 type OperationDeps struct {
 	Servers  []ServerConfig
 	Registry TrustRegistry
+	Serve    operation.Handler
 }
 
 type Operations struct {
 	servers  []ServerConfig
 	registry TrustRegistry
+	serveFn  operation.Handler
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -31,6 +33,7 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	return &Operations{
 		servers:  slices.Clone(deps.Servers),
 		registry: deps.Registry,
+		serveFn:  deps.Serve,
 	}, nil
 }
 
@@ -39,7 +42,15 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationList, Handle: o.list},
 		{ID: operationTrustApprove, Handle: o.approve, Preview: o.previewApprove},
 		{ID: operationTrustRevoke, Handle: o.revoke},
+		{ID: OperationServe, Handle: o.serve},
 	}
+}
+
+func (o *Operations) serve(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o.serveFn == nil {
+		return operation.Result{}, moduleFailure(Errorf(ErrServerUnavailable, "mcp server is not configured"))
+	}
+	return o.serveFn(ctx, call)
 }
 
 func moduleFailure(err error) error {

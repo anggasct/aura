@@ -724,6 +724,36 @@
       },
       "additionalProperties": false
     },
+    "mcp_server": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "http_enabled": {
+          "type": "boolean"
+        },
+        "allow_non_loopback": {
+          "type": "boolean"
+        },
+        "daemon_url": {
+          "type": "string"
+        },
+        "allow_operations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allow_approval_gated": {
+          "type": "boolean"
+        },
+        "max_requests_per_minute": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
     "plugins": {
       "type": "object",
       "properties": {

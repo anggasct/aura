@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 const (
 	routeModels          = "/v1/models"
 	routeChatCompletions = "/v1/chat/completions"
+	routeMCP             = "/v1/mcp"
 
 	authorizationHeader = "Authorization"
 	bearerScheme        = "Bearer"
@@ -28,12 +30,15 @@ const (
 )
 
 type Key struct {
-	ID        string
-	Digest    string
-	PersonaID string
-	Class     principal.Class
-	CreatedAt time.Time
-	Revoked   bool
+	ID                   string
+	Digest               string
+	PersonaID            string
+	Class                principal.Class
+	Scopes               []string
+	MaxRequestsPerMinute int
+	DailyBudgetMicros    int64
+	CreatedAt            time.Time
+	Revoked              bool
 }
 
 type KeyStore interface {
@@ -41,11 +46,22 @@ type KeyStore interface {
 }
 
 type Principal struct {
-	ID           string
-	Class        principal.Class
-	PersonaID    string
-	KeyID        string
-	KeyCreatedAt time.Time
+	ID                   string
+	Class                principal.Class
+	PersonaID            string
+	KeyID                string
+	Scopes               []string
+	MaxRequestsPerMinute int
+	DailyBudgetMicros    int64
+	KeyCreatedAt         time.Time
+}
+
+func (p *Principal) HasScope(scope string) bool {
+	return p != nil && slices.Contains(p.Scopes, scope)
+}
+
+type MCPHandler interface {
+	ServeMCP(w http.ResponseWriter, r *http.Request, caller *Principal)
 }
 
 type Call struct {
@@ -66,6 +82,7 @@ type Options struct {
 	ClarificationResolver  durable.ClarificationResolver
 	CommandCenter          cc.ControlService
 	CommandCenterKeepalive time.Duration
+	MCP                    MCPHandler
 	MaxBodyBytes           int64
 	RequestsPerMinute      int
 	MaxConcurrentPerKey    int
@@ -73,9 +90,11 @@ type Options struct {
 }
 
 type route struct {
-	method    string
-	skipSlots bool
-	serve     func(w http.ResponseWriter, r *http.Request, caller *Principal)
+	method     string
+	methods    []string
+	authExempt bool
+	skipSlots  bool
+	serve      func(w http.ResponseWriter, r *http.Request, caller *Principal)
 }
 
 type Handler struct {
@@ -143,6 +162,14 @@ func NewHandler(opts *Options) (*Handler, error) {
 			serve:     opts.DurableApprovals.ServeList,
 		}
 	}
+	if opts.MCP != nil {
+		mcpHandler := opts.MCP
+		h.routes[routeMCP] = route{
+			methods:   []string{http.MethodPost, http.MethodGet, http.MethodDelete},
+			skipSlots: true,
+			serve:     mcpHandler.ServeMCP,
+		}
+	}
 	return h, nil
 }
 
@@ -197,9 +224,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.reject(ctx, w, &errNotFound, "route")
 		return
 	}
-	if r.Method != target.method {
-		w.Header().Set("Allow", target.method)
+	if !target.allowsMethod(r.Method) {
+		w.Header().Set("Allow", target.allowHeader())
 		h.reject(ctx, w, &errMethodNotAllowed, "method")
+		return
+	}
+	if target.authExempt {
+		target.serve(w, r, nil)
 		return
 	}
 	key, spec, reason := h.authenticate(r)
@@ -265,7 +296,30 @@ func principalFor(key *Key) Principal {
 	if key.Class == principal.ClassOwner {
 		id = principal.OwnerID
 	}
-	return Principal{ID: id, Class: key.Class, PersonaID: key.PersonaID, KeyID: key.ID, KeyCreatedAt: key.CreatedAt}
+	return Principal{
+		ID:                   id,
+		Class:                key.Class,
+		PersonaID:            key.PersonaID,
+		KeyID:                key.ID,
+		Scopes:               slices.Clone(key.Scopes),
+		MaxRequestsPerMinute: key.MaxRequestsPerMinute,
+		DailyBudgetMicros:    key.DailyBudgetMicros,
+		KeyCreatedAt:         key.CreatedAt,
+	}
+}
+
+func (rt route) allowsMethod(method string) bool {
+	if len(rt.methods) > 0 {
+		return slices.Contains(rt.methods, method)
+	}
+	return method == rt.method
+}
+
+func (rt route) allowHeader() string {
+	if len(rt.methods) > 0 {
+		return strings.Join(rt.methods, ", ")
+	}
+	return rt.method
 }
 
 func (h *Handler) serveChat(chat ChatHandler, w http.ResponseWriter, r *http.Request, caller *Principal) {

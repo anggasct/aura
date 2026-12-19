@@ -50,6 +50,23 @@ CREATE INDEX pairing_request_account_idx ON pairing_request(account, expires_at)
 CREATE INDEX standing_grant_lookup_idx ON standing_grant(principal_id, agent_id, tool_name, expires_at);
 `
 
+const apiKeyScopesStepVersion = 86
+
+const schemaStep86SQL = `
+ALTER TABLE api_key ADD COLUMN scopes_json TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_valid(scopes_json));
+ALTER TABLE api_key ADD COLUMN max_requests_per_minute INTEGER NOT NULL DEFAULT 0
+    CHECK (max_requests_per_minute >= 0);
+ALTER TABLE api_key ADD COLUMN daily_budget_micros INTEGER NOT NULL DEFAULT 0
+    CHECK (daily_budget_micros >= 0);
+`
+
 func Schema() sqlite.SchemaOwner {
-	return sqlite.StaticSchema{Name: "principal", SQL: schemaSQL}
+	return sqlite.StaticSchema{
+		Name: "principal",
+		SQL:  schemaSQL,
+		Steps: []sqlite.Step{
+			{Version: apiKeyScopesStepVersion, SQL: schemaStep86SQL},
+		},
+	}
 }
