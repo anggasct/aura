@@ -68,12 +68,25 @@ type CommitRequest struct {
 }
 
 type Store struct {
-	db    *sql.DB
-	clock func() time.Time
+	db              *sql.DB
+	clock           func() time.Time
+	webauthnRPID    string
+	webauthnOrigins []string
+	webauthnRegs    *webAuthnRegStore
+	hlc             *HLCGenerator
+	envelopeSigner  EnvelopeSigner
+}
+
+type WebAuthnOptions struct {
+	RPID    string
+	Origins []string
 }
 
 type StoreOptions struct {
-	Clock func() time.Time
+	Clock          func() time.Time
+	WebAuthn       *WebAuthnOptions
+	NodeID         string
+	EnvelopeSigner EnvelopeSigner
 }
 
 func NewStore(db *sql.DB, opts StoreOptions) (*Store, error) {
@@ -84,7 +97,21 @@ func NewStore(db *sql.DB, opts StoreOptions) (*Store, error) {
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
-	return &Store{db: db, clock: clock}, nil
+	var rpID string
+	var origins []string
+	if opts.WebAuthn != nil {
+		rpID = strings.TrimSpace(opts.WebAuthn.RPID)
+		origins = append([]string(nil), opts.WebAuthn.Origins...)
+	}
+	return &Store{
+		db:              db,
+		clock:           clock,
+		webauthnRPID:    rpID,
+		webauthnOrigins: origins,
+		webauthnRegs:    newWebAuthnRegStore(),
+		hlc:             NewHLCGenerator(opts.NodeID),
+		envelopeSigner:  opts.EnvelopeSigner,
+	}, nil
 }
 
 func (s *Store) nowUTC() time.Time {
@@ -217,6 +244,12 @@ func (s *Store) CommitRevision(ctx context.Context, req *CommitRequest) (*Revisi
 
 		now := s.nowUTC()
 		nowStr := formatUTCNano(now)
+		hlcTS := strings.TrimSpace(req.HLCTS)
+		if req.MeshScope == MeshScopeGlobal && hlcTS == "" && s.hlc != nil {
+			hlcTS = s.hlc.Next(now)
+		}
+		ownerSigAlg := strings.TrimSpace(req.OwnerSigAlg)
+		ownerSigB64 := strings.TrimSpace(req.OwnerSigB64)
 		restartInt := 0
 		if req.RestartRequired {
 			restartInt = 1
@@ -234,7 +267,7 @@ func (s *Store) CommitRevision(ctx context.Context, req *CommitRequest) (*Revisi
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			current.ActiveRevision, req.MeshScope, req.PatchJSON, req.SnapshotJSON, snapSHA,
 			req.TierApplied, restartInt, bioInt, req.Reason, req.ActorPrincipalID,
-			req.ActorDeviceID, req.RollbackFromRevision, req.HLCTS, req.OwnerSigAlg, req.OwnerSigB64, nowStr,
+			req.ActorDeviceID, req.RollbackFromRevision, hlcTS, ownerSigAlg, ownerSigB64, nowStr,
 		)
 		if err != nil {
 			return wrapError(ErrorCodeUnavailable, "insert config_revision", err)
@@ -242,6 +275,31 @@ func (s *Store) CommitRevision(ctx context.Context, req *CommitRequest) (*Revisi
 		newRevID, err := res.LastInsertId()
 		if err != nil {
 			return wrapError(ErrorCodeUnavailable, "read inserted revision id", err)
+		}
+
+		if req.MeshScope == MeshScopeGlobal && ownerSigB64 == "" && s.envelopeSigner != nil {
+			env := &GlobalRevisionEnvelope{
+				StreamKind:     StreamKindConfigGlobal,
+				Revision:       newRevID,
+				ParentRevision: current.ActiveRevision,
+				MeshScope:      req.MeshScope,
+				HLCTS:          hlcTS,
+				PatchJSON:      req.PatchJSON,
+				SnapshotSHA256: snapSHA,
+				ActorPrincipal: req.ActorPrincipalID,
+				ActorDeviceID:  req.ActorDeviceID,
+			}
+			if signErr := SignGlobalEnvelope(env, s.envelopeSigner); signErr != nil {
+				return signErr
+			}
+			ownerSigAlg = env.OwnerSigAlg
+			ownerSigB64 = env.OwnerSigB64
+			if _, updErr := conn.ExecContext(txCtx, `
+				UPDATE config_revision
+				SET owner_sig_alg = ?, owner_sig_b64 = ?
+				WHERE revision = ?`, ownerSigAlg, ownerSigB64, newRevID); updErr != nil {
+				return wrapError(ErrorCodeUnavailable, "persist global envelope signature", updErr)
+			}
 		}
 
 		globalRev := current.GlobalRevision
@@ -291,9 +349,9 @@ func (s *Store) CommitRevision(ctx context.Context, req *CommitRequest) (*Revisi
 			ActorPrincipalID:     req.ActorPrincipalID,
 			ActorDeviceID:        req.ActorDeviceID,
 			RollbackFromRevision: req.RollbackFromRevision,
-			HLCTS:                req.HLCTS,
-			OwnerSigAlg:          req.OwnerSigAlg,
-			OwnerSigB64:          req.OwnerSigB64,
+			HLCTS:                hlcTS,
+			OwnerSigAlg:          ownerSigAlg,
+			OwnerSigB64:          ownerSigB64,
 			CreatedAt:            now,
 		}
 		nextState = ActiveState{
@@ -310,6 +368,27 @@ func (s *Store) CommitRevision(ctx context.Context, req *CommitRequest) (*Revisi
 		return nil, ActiveState{}, err
 	}
 	return committed, nextState, nil
+}
+
+func (s *Store) LatestNodeLocalPatch(ctx context.Context) (string, error) {
+	if s == nil || s.db == nil {
+		return "", nil
+	}
+	var patchJSON string
+	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT patch_json
+		FROM config_revision
+		WHERE mesh_scope = ?
+		ORDER BY revision DESC
+		LIMIT 1`, MeshScopeNodeLocal,
+	).Scan(&patchJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", wrapError(ErrorCodeUnavailable, "read latest node_local revision", err)
+	}
+	return patchJSON, nil
 }
 
 func (s *Store) ClearPendingRestart(ctx context.Context) error {

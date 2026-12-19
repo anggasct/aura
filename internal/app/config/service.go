@@ -94,13 +94,22 @@ func (s *ControlService) currentEffectiveLocked(ctx context.Context) (*Effective
 	if s.domainOverrides != nil {
 		domainOverrides = s.domainOverrides(ctx)
 	}
+	var nodeLocalPaths map[string]bool
+	if !s.safeMode {
+		if rawNodePatch, nErr := s.store.LatestNodeLocalPatch(ctx); nErr == nil && strings.TrimSpace(rawNodePatch) != "" {
+			if decodedNodePatch, decErr := unmarshalJSONMapPreserveInts([]byte(rawNodePatch)); decErr == nil {
+				nodeLocalPaths = collectLeafPaths(decodedNodePatch)
+			}
+		}
+	}
 	eff, err := LoadEffective(&EffectiveOptions{
-		BaseYAMLPath:         s.baseYAMLPath,
-		BaseYAMLBytes:        s.baseYAMLBytes,
-		OverlayMap:           overlayMap,
-		DomainTableOverrides: domainOverrides,
-		SafeMode:             s.safeMode,
-		PendingRestartFields: active.PendingRestartFields,
+		BaseYAMLPath:           s.baseYAMLPath,
+		BaseYAMLBytes:          s.baseYAMLBytes,
+		OverlayMap:             overlayMap,
+		DomainTableOverrides:   domainOverrides,
+		NodeLocalOverridePaths: nodeLocalPaths,
+		SafeMode:               s.safeMode,
+		PendingRestartFields:   active.PendingRestartFields,
 	})
 	if err != nil {
 		return nil, configcontrol.ActiveState{}, err
@@ -181,7 +190,20 @@ func (s *ControlService) Validate(ctx context.Context, req appchannel.ConfigVali
 	if s.domainOverrides != nil {
 		domainOverrides = s.domainOverrides(ctx)
 	}
-	return ValidateAndClassifyPatch(eff, req.Patch, domainOverrides)
+	plan, err := ValidateAndClassifyPatch(eff, req.Patch, domainOverrides)
+	if err != nil {
+		return nil, err
+	}
+	if req.MeshScope != "" && req.MeshScope != MeshScopeGlobal && req.MeshScope != MeshScopeNodeLocal {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("invalid mesh_scope %q", req.MeshScope))
+	}
+	if req.MeshScope == MeshScopeGlobal {
+		if scopeErrs := ValidateMeshScopePartition(req.MeshScope, req.Patch, plan.Diff, s.secretScopeLookup(ctx)); len(scopeErrs) > 0 {
+			plan.Valid = false
+			plan.Errors = append(plan.Errors, scopeErrs...)
+		}
+	}
+	return plan, nil
 }
 
 func (s *ControlService) IssueChallenge(ctx context.Context, dev *appdevice.Device, req appchannel.ConfigChallengeRequest) (*configcontrol.Challenge, error) {
@@ -232,6 +254,20 @@ func (s *ControlService) applyPatchLocked(
 	if len(plan.LockedFields) > 0 {
 		return nil, fault.New(configcontrol.ErrorCodeFieldLocked, "cannot modify locked fields: "+strings.Join(plan.LockedFields, ", "))
 	}
+	if meshScope != "" && meshScope != configcontrol.MeshScopeGlobal && meshScope != configcontrol.MeshScopeNodeLocal {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("invalid mesh_scope %q", meshScope))
+	}
+	secretLookup := s.secretScopeLookup(ctx)
+	if meshScope == configcontrol.MeshScopeGlobal {
+		if scopeErrs := ValidateMeshScopePartition(meshScope, patch, plan.Diff, secretLookup); len(scopeErrs) > 0 {
+			msgs := make([]string, 0, len(scopeErrs))
+			for _, se := range scopeErrs {
+				msgs = append(msgs, se.Path+": "+se.Message)
+			}
+			return nil, fault.New(configcontrol.ErrorCodeMeshScopeViolation, strings.Join(msgs, "; "))
+		}
+	}
+
 	if !plan.Valid {
 		msgs := make([]string, 0, len(plan.Errors))
 		for _, fe := range plan.Errors {
@@ -251,6 +287,9 @@ func (s *ControlService) applyPatchLocked(
 				meshScope = configcontrol.MeshScopeNodeLocal
 				break
 			}
+		}
+		if meshScope == configcontrol.MeshScopeGlobal && PatchContainsNodeLocalRefs(patch, secretLookup) {
+			meshScope = configcontrol.MeshScopeNodeLocal
 		}
 	}
 
@@ -686,6 +725,28 @@ func (s *ControlService) Restart(ctx context.Context, dev *appdevice.Device, req
 		Restarting:  true,
 		ScheduledAt: s.clock().UTC(),
 	}, nil
+}
+
+func (s *ControlService) Store() *configcontrol.Store {
+	return s.store
+}
+
+func (s *ControlService) secretScopeLookup(ctx context.Context) SecretScopeLookup {
+	if s.secrets == nil {
+		return nil
+	}
+	items, err := s.secrets.List(ctx)
+	if err != nil {
+		return nil
+	}
+	scopes := make(map[string]string, len(items))
+	for i := range items {
+		scopes[items[i].Name] = items[i].MeshScope
+	}
+	return func(name string) (string, bool) {
+		sc, ok := scopes[name]
+		return sc, ok
+	}
 }
 
 func buildMergePatchDiff(current, target map[string]any) map[string]any {

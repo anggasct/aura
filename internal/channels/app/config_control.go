@@ -174,6 +174,12 @@ func writeConfigControlError(w http.ResponseWriter, err error) {
 		writeAppError(w, http.StatusNotFound, ErrorCode(configcontrol.ErrorCodeRevisionNotFound), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeSecretNotFound):
 		writeAppError(w, http.StatusNotFound, ErrorCode(configcontrol.ErrorCodeSecretNotFound), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeMeshScopeViolation):
+		writeAppError(w, http.StatusBadRequest, ErrorCode(configcontrol.ErrorCodeMeshScopeViolation), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeEnvelopeInvalid):
+		writeAppError(w, http.StatusForbidden, ErrorCode(configcontrol.ErrorCodeEnvelopeInvalid), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeWebAuthnInvalid):
+		writeAppError(w, http.StatusBadRequest, ErrorCode(configcontrol.ErrorCodeWebAuthnInvalid), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeInvalidArgument):
 		writeAppError(w, http.StatusBadRequest, ErrorCode(configcontrol.ErrorCodeInvalidArgument), err.Error())
 	default:

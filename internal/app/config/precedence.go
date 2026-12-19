@@ -33,16 +33,18 @@ type FieldProvenance struct {
 	PendingRestart bool   `json:"pending_restart"`
 	Tier           int    `json:"tier"`
 	MeshScope      string `json:"mesh_scope"`
+	NodeOverride   bool   `json:"node_override"`
 }
 
 type EffectiveOptions struct {
-	BaseYAMLPath         string
-	BaseYAMLBytes        []byte
-	OverlayMap           map[string]any
-	DomainTableOverrides map[string]any
-	SafeMode             bool
-	PendingRestartFields []string
-	Build                capability.Build
+	BaseYAMLPath           string
+	BaseYAMLBytes          []byte
+	OverlayMap             map[string]any
+	DomainTableOverrides   map[string]any
+	NodeLocalOverridePaths map[string]bool
+	SafeMode               bool
+	PendingRestartFields   []string
+	Build                  capability.Build
 }
 
 type EffectiveConfig struct {
@@ -222,12 +224,17 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 			src = SourceYAML
 		}
 
+		nodeOverride := (meta.MeshScope == MeshScopeNodeLocal && src != SourceDefault) ||
+			opts.NodeLocalOverridePaths[dotPath] ||
+			src == SourceEnv
+
 		provenance[ptr] = FieldProvenance{
 			Source:         src,
 			Locked:         locked,
 			PendingRestart: pendingSet[dotPath] || pendingSet[ptr],
 			Tier:           meta.Tier,
 			MeshScope:      meta.MeshScope,
+			NodeOverride:   nodeOverride,
 		}
 	}
 
