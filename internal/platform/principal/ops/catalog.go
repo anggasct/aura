@@ -109,6 +109,23 @@ func APIKeyCatalog() operation.Catalog {
 						Kind:    operation.KindBoolean,
 						Summary: "acknowledge that an owner key bypasses guest gates",
 					},
+					{
+						Name:    "scopes",
+						Kind:    operation.KindStrings,
+						Summary: "optional access scopes granted to this key",
+					},
+					{
+						Name:    "max_rpm",
+						Kind:    operation.KindInteger,
+						Minimum: new(int64(0)),
+						Summary: "optional per-key requests per minute cap",
+					},
+					{
+						Name:      "daily_budget_usd",
+						Kind:      operation.KindString,
+						MaxLength: 32,
+						Summary:   "optional per-key daily budget in USD",
+					},
 				},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
@@ -118,6 +135,9 @@ func APIKeyCatalog() operation.Catalog {
 						{Name: "persona"},
 						{Name: "class"},
 						{Name: "label"},
+						{Name: "scopes"},
+						{Name: "max_rpm"},
+						{Name: "daily_budget_micros"},
 						{Name: "note"},
 					},
 				},
@@ -129,7 +149,7 @@ func APIKeyCatalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Output:      fieldsOutput(operation.OutputTable, "id", "persona", "class", "label", "created", "revoked"),
+				Output:      fieldsOutput(operation.OutputTable, "id", "persona", "class", "label", "scopes", "max_rpm", "daily_budget_micros", "created", "revoked"),
 			},
 			{
 				ID:          operationAPIKeyRevoke,

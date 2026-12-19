@@ -92,11 +92,17 @@ type Persona struct {
 	Workflows       []string                `json:"workflows,omitempty"`
 	Plugins         []string                `json:"plugins,omitempty"`
 
-	Knowledge            []string `json:"knowledge,omitempty"`
-	PrincipalKnowledge   []string `json:"principal_knowledge,omitempty"`
-	PublicKnowledge      []string `json:"public_knowledge,omitempty"`
-	KnowledgeContextMode string   `json:"knowledge_context_mode,omitempty"`
-	DelegatesTo          []string `json:"delegates_to,omitempty"`
+	Knowledge            []string    `json:"knowledge,omitempty"`
+	PrincipalKnowledge   []string    `json:"principal_knowledge,omitempty"`
+	PublicKnowledge      []string    `json:"public_knowledge,omitempty"`
+	KnowledgeContextMode string      `json:"knowledge_context_mode,omitempty"`
+	DelegatesTo          []string    `json:"delegates_to,omitempty"`
+	A2A                  *PersonaA2A `json:"a2a,omitempty"`
+}
+
+type PersonaA2A struct {
+	Expose bool     `json:"expose,omitempty"`
+	Skills []string `json:"skills,omitempty"`
 }
 
 type PersonaAdaptiveRouting struct {
@@ -226,6 +232,23 @@ func (c Config) validateAccess() error {
 		}
 		if err := validateMessages(field, definition.Messages); err != nil {
 			return err
+		}
+		if definition.A2A != nil {
+			audience := cmp.Or(definition.Audience, AudienceOwner)
+			if definition.A2A.Expose && audience == AudienceOwner {
+				return configkit.Field(field+".a2a.expose", fault.New(ErrorCodePersonaInvalid, "requires audience \"trusted\" or \"public\""))
+			}
+			seenSkills := make(map[string]struct{}, len(definition.A2A.Skills))
+			for _, sk := range definition.A2A.Skills {
+				trimmed := strings.TrimSpace(sk)
+				if trimmed == "" || trimmed != sk {
+					return configkit.Field(field+".a2a.skills", fault.New(ErrorCodePersonaInvalid, "entries must be non-empty without surrounding whitespace"))
+				}
+				if _, dup := seenSkills[sk]; dup {
+					return configkit.Field(field+".a2a.skills", fault.New(ErrorCodePersonaInvalid, "must not list a skill twice"))
+				}
+				seenSkills[sk] = struct{}{}
+			}
 		}
 	}
 	return nil

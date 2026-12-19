@@ -60,6 +60,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/eval"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
 	"github.com/anggasct/aura/internal/modules/gittools"
@@ -69,6 +70,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/lsptools"
 	"github.com/anggasct/aura/internal/modules/mcp"
+	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
@@ -4511,6 +4513,7 @@ func (d *apiKeyDirectory) GetByID(ctx context.Context, id string) (httpchat.Key,
 	}
 	return httpchat.Key{
 		ID: key.ID, Digest: key.KeySHA256, PersonaID: key.PersonaID, Class: class,
+		Scopes: key.Scopes, MaxRequestsPerMinute: key.MaxRequestsPerMinute, DailyBudgetMicros: key.DailyBudgetMicros,
 		CreatedAt: key.CreatedAt, Revoked: !key.Active(),
 	}, true, nil
 }
@@ -4584,6 +4587,35 @@ func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime,
 			opt(deps)
 		}
 	}
+	if deps.MCP == nil && cfg.MCPServer.Enabled && cfg.MCPServer.HTTPEnabled {
+		transport, err := httpchat.NewMCPTransport(&httpchat.MCPTransportOptions{
+			Backend:              &appMCPBackend{cfg: cfg},
+			ListenAddress:        settings.ListenAddress,
+			AllowNonLoopback:     cfg.MCPServer.AllowNonLoopback,
+			AllowApprovalGated:   cfg.MCPServer.AllowApprovalGated,
+			MaxRequestsPerMinute: cfg.MCPServer.MaxRequestsPerMinute,
+			MaxBodyBytes:         settings.MaxBodyBytes,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		deps.MCP = transport
+	}
+	if deps.A2A == nil && cfg.Federation.A2AServerEnabled {
+		a2aTransport, err := httpchat.NewA2ATransport(&httpchat.A2ATransportOptions{
+			Personas:        registry,
+			Runtime:         backend,
+			Sessions:        deps.Sessions,
+			Budgets:         deps.Access.Budgets,
+			Evals:           deps.Access.Evals,
+			AnswerTexts:     deps.AnswerTexts,
+			MaxPayloadBytes: cfg.Federation.MaxPayloadBytes,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		deps.A2A = a2aTransport
+	}
 	srv, err := httpchat.New(deps)
 	if err != nil {
 		return nil, nil, err
@@ -4595,6 +4627,94 @@ func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime,
 		}
 	}
 	return srv, checks, nil
+}
+
+type appMCPBackend struct {
+	cfg      *appconfig.Config
+	registry *operation.Registry
+}
+
+func (b *appMCPBackend) AllowedOperations() []httpchat.MCPOperationInfo {
+	if b == nil || b.cfg == nil {
+		return nil
+	}
+	descs := appconfig.OperationDescriptors()
+	out := make([]httpchat.MCPOperationInfo, 0, len(b.cfg.MCPServer.AllowOperations))
+	for _, id := range b.cfg.MCPServer.AllowOperations {
+		desc, ok := descs[id]
+		if !ok || mcpserver.OperationForbiddenReason(&desc) != "" {
+			continue
+		}
+		out = append(out, httpchat.MCPOperationInfo{
+			ID:          desc.ID,
+			Summary:     desc.Summary,
+			Risk:        desc.Risk,
+			InputSchema: mcpserver.DescriptorInputSchema(&desc),
+		})
+	}
+	return out
+}
+
+func (b *appMCPBackend) Execute(ctx context.Context, opID string, caller *httpchat.Principal, arguments json.RawMessage, idempotencyKey string) (json.RawMessage, error) {
+	if b == nil || b.registry == nil {
+		return nil, fault.New(mcpserver.ErrorCodeInternal, "operation registry is not configured")
+	}
+	res, err := b.registry.Invoke(ctx, opID, &operation.Call{
+		Caller: operation.Caller{
+			Surface:     operation.SurfaceChat,
+			PrincipalID: caller.ID,
+			Class:       caller.Class,
+			AgentID:     caller.PersonaID,
+			Channel:     principal.ChannelHTTP,
+			Direct:      true,
+		},
+		Input:          arguments,
+		IdempotencyKey: idempotencyKey,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Data, nil
+}
+
+func (b *appMCPBackend) ReadResource(ctx context.Context, uri string, caller *httpchat.Principal) (json.RawMessage, error) {
+	opExec := &operationRegistryExecutor{registry: b.registry}
+	return opExec.ReadResource(ctx, uri, &operation.Caller{
+		Surface:     operation.SurfaceChat,
+		PrincipalID: caller.ID,
+		Class:       caller.Class,
+		AgentID:     caller.PersonaID,
+		Channel:     principal.ChannelHTTP,
+		Direct:      true,
+	})
+}
+
+type a2aTaskLedgerAdapter struct {
+	store *federation.Store
+}
+
+func (a *a2aTaskLedgerAdapter) RecordInboundTask(ctx context.Context, id, personaID, state string, at time.Time) error {
+	if a == nil || a.store == nil {
+		return nil
+	}
+	return a.store.CreateTask(ctx, &federation.Task{
+		ID:          id,
+		OwnerID:     principal.OwnerID,
+		Direction:   federation.DirectionInbound,
+		PersonaID:   personaID,
+		State:       state,
+		Tainted:     true,
+		TaintSource: string(turn.TaintSourceA2AInbound),
+		CreatedAt:   at,
+		UpdatedAt:   at,
+	})
+}
+
+func (a *a2aTaskLedgerAdapter) UpdateInboundTaskState(ctx context.Context, id, state string, at time.Time) error {
+	if a == nil || a.store == nil {
+		return nil
+	}
+	return a.store.UpdateTaskState(ctx, id, state, "", "", at)
 }
 
 type appSessionStoreAdapter struct {

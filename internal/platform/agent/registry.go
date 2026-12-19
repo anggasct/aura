@@ -75,6 +75,24 @@ func (r *Registry) Lookup(id string) (Definition, bool) {
 	return r.definitions[index].clone(), true
 }
 
+func (r *Registry) ExposedA2APersonas() []Definition {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []Definition
+	for i := range r.definitions {
+		if r.definitions[i].ExposesA2A() {
+			out = append(out, r.definitions[i].clone())
+		}
+	}
+	slices.SortFunc(out, func(a, b Definition) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
 func (r *Registry) BaseInstructions(id string) (string, bool) {
 	if r == nil {
 		return "", false
@@ -433,6 +451,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		return nil, codedError(ErrorCodePersonaInvalid, field+"."+path+": "+detail)
 	}
 	definition.RoutingTags = append([]string(nil), override.RoutingTags...)
+	definition.A2A = clonePersonaA2A(override.A2A)
 	definition.Name = cmp.Or(override.Name, definition.Name, definition.ID)
 
 	if !isBuiltin && strings.TrimSpace(definition.Instructions) == "" {

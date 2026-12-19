@@ -135,6 +135,7 @@ const (
 	MessageCommandSummaryProactive     = "command_summary_proactive"
 	MessageCommandSummaryGoals         = "command_summary_goals"
 	MessageCommandSummaryTalk          = "command_summary_talk"
+	MessageCommandSummaryFederation    = "command_summary_federation"
 	MessageCommandSummaryVoice         = "command_summary_voice"
 	MessageCommandSummaryDevices       = "command_summary_devices"
 	MessageCommandSummaryImprove       = "command_summary_improve"
@@ -324,6 +325,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryProactive:     "Manage proactive checks, briefs, triggers, and budget",
 		MessageCommandSummaryGoals:         "Manage lasting owner goals, plans, approval envelopes, and execution status",
 		MessageCommandSummaryTalk:          "Manage realtime Talk Mode preferences and active voice sessions",
+		MessageCommandSummaryFederation:    "Manage A2A federation peers and delegated tasks",
 		MessageCommandSummaryVoice:         "Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences",
 		MessageCommandSummaryDevices:       "Pair, inspect, rename, grant capabilities, and revoke first-party app devices",
 		MessageCommandSummaryImprove:       "Inspect and control Aura's measured runtime self-improvement loop",
@@ -456,6 +458,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryProactive:     "Kelola pemeriksaan proaktif, ringkasan, pemicu, dan anggaran",
 		MessageCommandSummaryGoals:         "Kelola tujuan jangka panjang, rencana, amplop persetujuan, dan status eksekusi",
 		MessageCommandSummaryTalk:          "Kelola preferensi Talk Mode real-time dan sesi suara aktif",
+		MessageCommandSummaryFederation:    "Kelola peer federasi A2A dan tugas yang didelegasikan",
 		MessageCommandSummaryVoice:         "Lihat konfigurasi suara, transkripsi audio, sintesis ucapan, dan atur preferensi balasan suara",
 		MessageCommandSummaryDevices:       "Pasangkan, periksa, ubah nama, beri izin, dan cabut perangkat aplikasi pihak pertama",
 		MessageCommandSummaryImprove:       "Periksa dan kendalikan loop self-improvement runtime terukur Aura",

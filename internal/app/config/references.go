@@ -13,6 +13,7 @@ import (
 	broadcastpkg "github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/limitation"
+	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/configkit"
@@ -41,6 +42,7 @@ func validateReferences(cfg *Config, doc *document) error {
 		configkit.Under("agents", auraagent.ValidateKnowledgeTools(cfg.Agents, BuiltinToolDefinitions())),
 		embeddingReferenceProblems(cfg),
 		limitationEvalRouteProblem(cfg, doc),
+		mcpServerReferenceProblems(cfg),
 		screenOwnerSecrets(cfg.Owner, cfg),
 	)
 }
@@ -398,4 +400,20 @@ func goalsDestinationProblem(cfg *goals.Config, bc *broadcastpkg.Config) error {
 		return configkit.Invalid("goals.destination_alias", "references unknown broadcast destination")
 	}
 	return nil
+}
+
+func mcpServerReferenceProblems(cfg *Config) error {
+	if cfg == nil {
+		return nil
+	}
+	var problems []error
+	if err := mcpserver.ValidateAllowOperations(cfg.MCPServer.AllowOperations, OperationDescriptors()); err != nil {
+		problems = append(problems, configkit.Under("mcp_server", err))
+	}
+	if cfg.MCPServer.Enabled && cfg.MCPServer.HTTPEnabled && !cfg.MCPServer.AllowNonLoopback {
+		if !mcpserver.IsLoopbackListenAddress(cfg.Channels.HTTP.ListenAddress) {
+			problems = append(problems, configkit.Invalid("mcp_server.allow_non_loopback", "must be true when channels.http.listen_address is not loopback"))
+		}
+	}
+	return errors.Join(problems...)
 }

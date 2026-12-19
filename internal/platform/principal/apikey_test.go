@@ -1,6 +1,7 @@
 package principal
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,10 @@ func TestAPIKeyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetByID: %v", err)
 	}
-	if got != *want || !got.Active() {
+	if got.ID != want.ID || got.KeySHA256 != want.KeySHA256 || got.PersonaID != want.PersonaID ||
+		got.Class != want.Class || got.Label != want.Label || !slices.Equal(got.Scopes, want.Scopes) ||
+		got.MaxRequestsPerMinute != want.MaxRequestsPerMinute || got.DailyBudgetMicros != want.DailyBudgetMicros ||
+		!got.CreatedAt.Equal(want.CreatedAt) || !got.RevokedAt.Equal(want.RevokedAt) || !got.Active() {
 		t.Fatalf("GetByID = %+v, want %+v active", got, *want)
 	}
 }

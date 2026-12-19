@@ -12,6 +12,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
@@ -84,6 +85,7 @@ func Schemas() []sqlite.SchemaOwner {
 		selfimprove.Schema(),
 		canvas.Schema(),
 		talk.Schema(),
+		federation.Schema(),
 	}
 }
 

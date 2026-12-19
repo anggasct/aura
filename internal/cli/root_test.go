@@ -12,7 +12,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 
 	wantTop := []string{
 		"agents", "apikey", "approvals", "attachments", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "devices", "doctor",
-		"effects", "evals", "exec", "goals", "grants", "handoff", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
+		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
 		"models", "owner", "pairing", "persona", "plan", "plugin", "principal", "proactive", "profile",
 		"security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "todo", "usage", "version", "voice", "workflow", "workspace",
 	}
@@ -48,6 +48,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"effects":     {"approve", "list", "mark", "prune", "reconcile", "retry"},
 		"evals":       {"activate", "compare", "list", "propose", "results", "retire", "run", "show", "update"},
 		"exec":        {"allow-add", "allow-list", "allow-revoke", "jobs-list", "jobs-status"},
+		"federation":  {"peers-add", "peers-approve", "peers-list", "peers-revoke", "tasks-cancel", "tasks-list"},
 		"goals":       {"approve", "cancel", "check", "create", "edit", "list", "pause", "plan", "resume", "show"},
 		"grants":      {"list", "revoke"},
 		"handoff":     {"list", "release", "reply"},
@@ -55,7 +56,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"interpreter": {"install", "list", "remove"},
 		"kb":          {"add", "check", "embed", "folder", "list", "rebuild", "refresh", "remove", "show", "trust", "unembed", "untrust"},
 		"limitations": {"add", "list", "promote-eval", "show", "summary", "triage"},
-		"mcp":         {"list", "trust"},
+		"mcp":         {"list", "serve", "trust"},
 		"memory":      {"forget", "inspect", "purge", "search"},
 		"models":      {"circuit-reset", "circuits", "routes"},
 		"owner":       {"rekey", "whoami"},

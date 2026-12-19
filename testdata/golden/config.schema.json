@@ -548,6 +548,21 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "a2a": {
+                "type": "object",
+                "properties": {
+                  "expose": {
+                    "type": "boolean"
+                  },
+                  "skills": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
               }
             },
             "additionalProperties": false
@@ -738,6 +753,55 @@
             },
             "additionalProperties": false
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "mcp_server": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "http_enabled": {
+          "type": "boolean"
+        },
+        "allow_non_loopback": {
+          "type": "boolean"
+        },
+        "daemon_url": {
+          "type": "string"
+        },
+        "allow_operations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allow_approval_gated": {
+          "type": "boolean"
+        },
+        "max_requests_per_minute": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "federation": {
+      "type": "object",
+      "properties": {
+        "a2a_server_enabled": {
+          "type": "boolean"
+        },
+        "a2a_client_enabled": {
+          "type": "boolean"
+        },
+        "max_payload_bytes": {
+          "type": "integer"
+        },
+        "default_task_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
         }
       },
       "additionalProperties": false

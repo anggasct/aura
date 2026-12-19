@@ -8,6 +8,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
 	"github.com/anggasct/aura/internal/modules/gittools"
@@ -41,6 +42,7 @@ func BuiltinToolDefinitions() []tools.Definition {
 		knowledge.ReadToolDefinition(),
 		handoff.ToolDefinition(),
 		clarify.ToolDefinition(),
+		federation.ToolDefinition(),
 		email.SendToolDefinition(),
 	)
 	definitions = append(definitions, workflow.ToolDefinitions()...)

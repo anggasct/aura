@@ -182,6 +182,8 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		configkit.Under("terminal", cfg.Terminal.Validate()),
 		validateWorkflows(cfg.Workflows),
 		validateMCP(cfg.MCP),
+		configkit.Under("mcp_server", cfg.MCPServer.Validate()),
+		configkit.Under("federation", cfg.Federation.Validate()),
 		validatePlugins(cfg.Plugins),
 		validateRegistry(cfg.Registry),
 		configkit.Under("webhook", cfg.Webhook.Validate()),

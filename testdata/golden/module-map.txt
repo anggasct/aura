@@ -107,6 +107,7 @@ internal/modules/
   internal/modules/eval
   internal/modules/eval/capability
   internal/modules/eval/persona (package personaeval)
+  internal/modules/federation
   internal/modules/fetch
   internal/modules/filesystem
   internal/modules/gitsync
@@ -118,6 +119,7 @@ internal/modules/
   internal/modules/limitation
   internal/modules/lsptools
   internal/modules/mcp
+  internal/modules/mcp/server (package mcpserver)
   internal/modules/memory
   internal/modules/memory/memorytest
   internal/modules/plan

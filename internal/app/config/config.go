@@ -14,12 +14,14 @@ import (
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/lsptools"
 	"github.com/anggasct/aura/internal/modules/mcp"
+	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -70,6 +72,8 @@ type Config struct {
 	Agents          *auraagent.Config           `json:"agents,omitempty"`
 	Workflows       *workflow.Config            `json:"workflows,omitempty"`
 	MCP             *mcp.Config                 `json:"mcp,omitempty"`
+	MCPServer       mcpserver.Config            `json:"mcp_server"`
+	Federation      federation.Config           `json:"federation"`
 	Plugins         *plugin.Config              `json:"plugins,omitempty"`
 	Registry        *registry.Config            `json:"registry,omitempty"`
 	Server          server.Config               `json:"server"`
@@ -130,6 +134,8 @@ func Default() Config {
 		Plan:         plan.Default(),
 		Agents:       &defaultAgents,
 		Workflows:    &defaultWorkflows,
+		MCPServer:    mcpserver.Default(),
+		Federation:   federation.Default(),
 		Tools:        DefaultTools(),
 		Registry:     registry.Default(),
 		Server:       server.Default(),

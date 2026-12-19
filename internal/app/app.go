@@ -39,6 +39,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/devices"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -853,6 +854,8 @@ type serverBuild struct {
 	devicesMod             *devices.Module
 	canvasMod              *canvas.Module
 	talkMod                *talk.Module
+	federationMod          *federation.Module
+	operations             *operation.Registry
 	attachmentsMod         *attachments.Module
 	emailMailboxes         []*email.Adapter
 	ownerRoute             *approval.OwnerRoute
@@ -2360,6 +2363,20 @@ func (b *build) buildSchedule() error {
 	}); err != nil {
 		return err
 	}
+	federationMod, err := federation.New(&federation.ModuleDeps{
+		Config:  cfg.Federation,
+		DB:      db,
+		Journal: b.broker.Effects().Journal(),
+		Secrets: &strictSecretSource{cfg: cfg},
+		Logger:  logger,
+	})
+	if err != nil {
+		return err
+	}
+	s.federationMod = federationMod
+	if err := b.registerModule("federation", s.federationMod); err != nil {
+		return err
+	}
 	attachmentsWorkspace := ""
 	if cfg.Tools != nil {
 		attachmentsWorkspace = cfg.Tools.Workspace
@@ -2407,6 +2424,10 @@ func operationConfirmer(cfg *appconfig.Config) (*operation.Confirmer, error) {
 }
 
 func buildEffectReconcilers(db *sql.DB, journal *effect.Journal, clock durable.Clock) (*effect.ReconcilerRegistry, error) {
+	return buildEffectReconcilersWithFederation(db, journal, clock, federation.Default(), nil)
+}
+
+func buildEffectReconcilersWithFederation(db *sql.DB, journal *effect.Journal, clock durable.Clock, fedCfg federation.Config, logger *slog.Logger) (*effect.ReconcilerRegistry, error) {
 	reg := effect.NewReconcilerRegistry()
 	opRec, err := operation.NewReconciler(db, operationCatalogs(), clock)
 	if err != nil {
@@ -2420,6 +2441,25 @@ func buildEffectReconcilers(db *sql.DB, journal *effect.Journal, clock durable.C
 		return nil, err
 	}
 	if err := reg.Register("builtin-tools", email.SendToolName, nil, emailRec); err != nil {
+		return nil, err
+	}
+	fedStore, err := federation.NewStore(db)
+	if err != nil {
+		return nil, err
+	}
+	var nowFn func() time.Time
+	if clock != nil {
+		nowFn = clock.Now
+	}
+	if _, err := federation.NewClient(&federation.ClientOptions{
+		Store:           fedStore,
+		Journal:         journal,
+		Reconcilers:     reg,
+		MaxPayloadBytes: fedCfg.MaxPayloadBytes,
+		DefaultTimeout:  time.Duration(fedCfg.DefaultTaskTimeout),
+		Now:             nowFn,
+		Logger:          logger,
+	}); err != nil {
 		return nil, err
 	}
 	return reg, nil
@@ -2463,7 +2503,7 @@ func (b *build) buildOperations() error {
 	if err != nil {
 		return err
 	}
-	reconcilers, err := buildEffectReconcilers(b.db, b.broker.Effects().Journal(), b.clock)
+	reconcilers, err := buildEffectReconcilersWithFederation(b.db, b.broker.Effects().Journal(), b.clock, b.cfg.Federation, b.logger)
 	if err != nil {
 		return err
 	}
@@ -2631,6 +2671,7 @@ func (b *build) buildOperations() error {
 	if err != nil {
 		return err
 	}
+	b.server.operations = registry
 	if err := b.broker.RegisterProvider(registry); err != nil {
 		return err
 	}
@@ -2775,6 +2816,32 @@ func (b *build) buildProbe() error {
 		deps.ClarificationResolver = s.clarificationResolver
 		if b.commandCenterMod != nil {
 			deps.CommandCenter = b.commandCenterMod.Control()
+		}
+		if cfg.MCPServer.Enabled && cfg.MCPServer.HTTPEnabled && s.operations != nil {
+			if transport, tErr := httpchat.NewMCPTransport(&httpchat.MCPTransportOptions{
+				Backend:              &appMCPBackend{cfg: cfg, registry: s.operations},
+				ListenAddress:        cfg.Channels.HTTP.ListenAddress,
+				AllowNonLoopback:     cfg.MCPServer.AllowNonLoopback,
+				AllowApprovalGated:   cfg.MCPServer.AllowApprovalGated,
+				MaxRequestsPerMinute: cfg.MCPServer.MaxRequestsPerMinute,
+				MaxBodyBytes:         cfg.Channels.HTTP.MaxBodyBytes,
+			}); tErr == nil {
+				deps.MCP = transport
+			}
+		}
+		if cfg.Federation.A2AServerEnabled && s.federationMod != nil {
+			if a2aTransport, aErr := httpchat.NewA2ATransport(&httpchat.A2ATransportOptions{
+				Personas:        b.registry,
+				Runtime:         b.engine,
+				Sessions:        deps.Sessions,
+				Budgets:         deps.Access.Budgets,
+				Evals:           deps.Access.Evals,
+				Ledger:          &a2aTaskLedgerAdapter{store: s.federationMod.Store()},
+				AnswerTexts:     deps.AnswerTexts,
+				MaxPayloadBytes: cfg.Federation.MaxPayloadBytes,
+			}); aErr == nil {
+				deps.A2A = a2aTransport
+			}
 		}
 		if b.speechIntake != nil && b.speechService != nil {
 			deps.Speech = &httpchat.SpeechDeps{

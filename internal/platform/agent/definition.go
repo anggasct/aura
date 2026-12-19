@@ -43,6 +43,7 @@ type Definition struct {
 	PublicKnowledge      []string
 	KnowledgeContextMode string
 	DelegatesTo          []string
+	A2A                  *PersonaA2A
 
 	bundle map[string]string
 }
@@ -322,6 +323,7 @@ func (d *Definition) clone() Definition {
 		PublicKnowledge:      slices.Clone(d.PublicKnowledge),
 		KnowledgeContextMode: d.KnowledgeContextMode,
 		DelegatesTo:          slices.Clone(d.DelegatesTo),
+		A2A:                  clonePersonaA2A(d.A2A),
 		bundle:               d.bundle,
 	}
 }
@@ -356,6 +358,20 @@ func cloneAdaptiveRouting(r *PersonaAdaptiveRouting) *PersonaAdaptiveRouting {
 		copied.Enabled = &enabled
 	}
 	return &copied
+}
+
+func clonePersonaA2A(a *PersonaA2A) *PersonaA2A {
+	if a == nil {
+		return nil
+	}
+	return &PersonaA2A{
+		Expose: a.Expose,
+		Skills: slices.Clone(a.Skills),
+	}
+}
+
+func (d *Definition) ExposesA2A() bool {
+	return d != nil && d.A2A != nil && d.A2A.Expose
 }
 
 func (b *EvalBehavior) clone() *EvalBehavior {
