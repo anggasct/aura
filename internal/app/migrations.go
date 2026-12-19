@@ -20,6 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
@@ -92,6 +93,7 @@ func Schemas() []sqlite.SchemaOwner {
 		benchmark.Schema(),
 		reviewer.Schema(),
 		delegation.Schema(),
+		nodes.Schema(),
 	}
 }
 

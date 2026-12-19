@@ -368,7 +368,35 @@ fun AuraAppRoot(
                                 onUnregisterPush = { controller.unregisterPush() },
                                 onRotateCredential = { controller.rotateCredentialNow() },
                                 onRequestSignOut = { showSignOutConfirm = true },
+                                onOpenDeviceCapabilities = {
+                                    controller.refreshNodeCapabilities()
+                                    controller.navigate(AppRoute.DEVICE_CAPABILITIES)
+                                },
                             )
+                        }
+
+                        AppRoute.DEVICE_CAPABILITIES -> {
+                            DeviceCapabilitiesScreen(
+                                state = state.nodeUiState,
+                                onToggleCapability = { cap, enabled ->
+                                    if (enabled) {
+                                        controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
+                                    } else {
+                                        controller.disableNodeCapability(cap.capabilityId)
+                                    }
+                                },
+                                onSelectPolicy = { cap, policy ->
+                                    controller.requestEnableNodeCapability(cap.capabilityId, policy)
+                                },
+                                onOpenActivityLog = {
+                                    controller.refreshNodeAudit()
+                                    controller.navigate(AppRoute.DEVICE_ACTIVITY_LOG)
+                                },
+                            )
+                        }
+
+                        AppRoute.DEVICE_ACTIVITY_LOG -> {
+                            DeviceActivityLogScreen(entries = state.nodeUiState.auditEntries)
                         }
 
                         AppRoute.CHAT -> {

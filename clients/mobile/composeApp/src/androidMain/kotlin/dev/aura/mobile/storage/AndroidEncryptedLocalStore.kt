@@ -5,6 +5,7 @@ import android.content.Context
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.NodeEventFrame
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.security.AndroidSecureCredentialStore
@@ -22,7 +23,7 @@ class AndroidEncryptedLocalStore(
 ) : AuraLocalStore, AutoCloseable {
     companion object {
         private const val DB_NAME = "aura_mobile_encrypted.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 
     private val appContext = context.applicationContext
@@ -320,6 +321,40 @@ class AndroidEncryptedLocalStore(
         }
     }
 
+    override suspend fun enqueueNodeEvent(event: NodeEventFrame) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val cv = ContentValues().apply {
+                put("dedupe_key", event.dedupeKey)
+                put("occurred_at", event.occurredAt)
+                put("payload_json", AuraWireJson.encodeToString(NodeEventFrame.serializer(), event))
+            }
+            db().insertWithOnConflict("node_event_outbox", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            Unit
+        }
+    }
+
+    override suspend fun listPendingNodeEvents(limit: Int): List<NodeEventFrame> = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val out = mutableListOf<NodeEventFrame>()
+            db().rawQuery(
+                "SELECT payload_json FROM node_event_outbox ORDER BY occurred_at ASC LIMIT ?",
+                arrayOf(limit.coerceIn(1, 100).toString()),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out += AuraWireJson.decodeFromString(NodeEventFrame.serializer(), c.getString(0))
+                }
+            }
+            out
+        }
+    }
+
+    override suspend fun deleteNodeEvent(dedupeKey: String) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            db().delete("node_event_outbox", "dedupe_key = ?", arrayOf(dedupeKey))
+            Unit
+        }
+    }
+
     override suspend fun wipeAll() = mutex.withLock {
         withContext(Dispatchers.IO) {
             close()
@@ -352,6 +387,9 @@ class AndroidEncryptedLocalStore(
             db.execSQL(
                 "CREATE TABLE outbox (idempotency_key TEXT PRIMARY KEY, session_id TEXT NOT NULL, state TEXT NOT NULL, created_at_ms INTEGER NOT NULL, payload_json TEXT NOT NULL)",
             )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS node_event_outbox (dedupe_key TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, payload_json TEXT NOT NULL)",
+            )
             ensureIndexes(db)
         }
 
@@ -361,7 +399,13 @@ class AndroidEncryptedLocalStore(
             ensureIndexes(db)
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS node_event_outbox (dedupe_key TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, payload_json TEXT NOT NULL)",
+                )
+            }
+        }
 
         private fun ensureIndexes(db: SQLiteDatabase) {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_outbox_session_state ON outbox(session_id, state)")

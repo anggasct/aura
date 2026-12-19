@@ -83,6 +83,7 @@ fun SettingsScreen(
     onUnregisterPush: () -> Unit,
     onRotateCredential: () -> Unit,
     onRequestSignOut: () -> Unit,
+    onOpenDeviceCapabilities: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val monoFont = LocalAuraMonoFont.current
@@ -489,6 +490,21 @@ fun SettingsScreen(
                         }
                     },
                 )
+            }
+
+            SettingsSection("DEVICE NODE") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClick = onOpenDeviceCapabilities)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Device Capabilities", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                    Text("Manage", style = MaterialTheme.typography.labelMedium, color = c.ink3)
+                }
             }
 
             SettingsSection("ABOUT & SECURITY") {

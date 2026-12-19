@@ -142,6 +142,7 @@ const (
 	MessageCommandSummaryDelegation    = "command_summary_delegation"
 	MessageCommandSummaryVoice         = "command_summary_voice"
 	MessageCommandSummaryDevices       = "command_summary_devices"
+	MessageCommandSummaryNodes         = "command_summary_nodes"
 	MessageCommandSummaryImprove       = "command_summary_improve"
 	MessageCommandSummaryReviewer      = "command_summary_reviewer"
 	MessageApprovalSummary             = "approval_summary"
@@ -337,6 +338,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryDelegation:    "Manage delegated agent grants, ephemeral tokens, and signed action receipts",
 		MessageCommandSummaryVoice:         "Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences",
 		MessageCommandSummaryDevices:       "Pair, inspect, rename, grant capabilities, and revoke first-party app devices",
+		MessageCommandSummaryNodes:         "Use paired phone and desktop device capabilities",
 		MessageCommandSummaryImprove:       "Inspect and control Aura's measured runtime self-improvement loop",
 		MessageCommandSummaryReviewer:      "Manage independent action reviewer rules and digests",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
@@ -475,6 +477,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryDelegation:    "Kelola izin delegasi agen, token sementara, dan tanda terima tindakan bertanda tangan",
 		MessageCommandSummaryVoice:         "Lihat konfigurasi suara, transkripsi audio, sintesis ucapan, dan atur preferensi balasan suara",
 		MessageCommandSummaryDevices:       "Pasangkan, periksa, ubah nama, beri izin, dan cabut perangkat aplikasi pihak pertama",
+		MessageCommandSummaryNodes:         "Gunakan kapabilitas perangkat ponsel dan desktop yang terpasang",
 		MessageCommandSummaryImprove:       "Periksa dan kendalikan loop self-improvement runtime terukur Aura",
 		MessageCommandSummaryReviewer:      "Kelola aturan dan ringkasan peninjau aksi independen",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",

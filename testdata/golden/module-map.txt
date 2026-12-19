@@ -127,6 +127,7 @@ internal/modules/
   internal/modules/mcp/server (package mcpserver)
   internal/modules/memory
   internal/modules/memory/memorytest
+  internal/modules/nodes
   internal/modules/plan
   internal/modules/plugin
   internal/modules/plugin/auth
@@ -146,6 +147,9 @@ internal/modules/
   internal/modules/talk
   internal/modules/voice
   internal/modules/workflow
+
+internal/nodeclient/
+  internal/nodeclient
 
 internal/channels/
   internal/channels/app (package appchannel)

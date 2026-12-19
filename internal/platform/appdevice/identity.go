@@ -226,6 +226,13 @@ func buildIdentityChallengeMessage(nonceBytes []byte, canonicalURL string) ([]by
 	return msg, nil
 }
 
+func (id *ServerIdentity) Sign(payload []byte) []byte {
+	if id == nil || len(id.privateKey) != ed25519.PrivateKeySize {
+		return nil
+	}
+	return ed25519.Sign(id.privateKey, payload)
+}
+
 func (id *ServerIdentity) SignIdentityChallenge(nonceHex, rawBaseURL string) (IdentityProof, error) {
 	if id == nil {
 		return IdentityProof{}, invalidArg("server identity is not initialized")

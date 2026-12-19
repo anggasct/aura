@@ -74,6 +74,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
 	"github.com/anggasct/aura/internal/modules/plugin/connector"
@@ -5399,6 +5400,7 @@ func buildAppChannel(
 	canvasSvc *canvas.Service,
 	talkMgr *talk.Manager,
 	reviewerMod *reviewer.Module,
+	nodesSvc *nodes.Service,
 	onPairingOpened func(context.Context, *durable.ApprovalCard),
 	logger *slog.Logger,
 ) (*appchannel.Server, []health.RegisteredCheck, error) {
@@ -5438,6 +5440,9 @@ func buildAppChannel(
 			Canvas:          newAppCanvasServiceAdapter(canvasSvc),
 			CanvasHandler:   newAppCanvasFrameHandler(canvasSvc),
 			Reviewer:        newAppReviewerControlAdapter(reviewerMod),
+			Nodes:           newAppNodeServiceAdapter(nodesSvc),
+			NodeHandler:     newAppNodeFrameHandler(nodesSvc),
+			NodeLifecycle:   newAppNodeLifecycleAdapter(nodesSvc),
 			Logger:          logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
@@ -10833,6 +10838,7 @@ type proactiveModuleWiring struct {
 	broker        *toolbroker.Broker
 	workflowStore *workflow.Store
 	scheduleStore *schedule.SQLiteStore
+	nodesMod      *nodes.Module
 	logger        *slog.Logger
 }
 
@@ -10849,6 +10855,9 @@ func buildProactiveModule(w *proactiveModuleWiring) (*proactive.Module, error) {
 	}
 	if w.scheduleStore != nil {
 		sources = append(sources, &scheduleProactiveSource{store: w.scheduleStore})
+	}
+	if w.nodesMod != nil {
+		sources = append(sources, &nodesProactiveSource{mod: w.nodesMod})
 	}
 	var budget proactive.BudgetLedger
 	if w.ledger != nil {
@@ -12721,6 +12730,7 @@ type compositeApprovalSettlementHook struct {
 	mu          sync.RWMutex
 	appDevice   durable.ApprovalSettlementHook
 	selfImprove durable.ApprovalSettlementHook
+	nodes       durable.ApprovalSettlementHook
 }
 
 func (c *compositeApprovalSettlementHook) BindSelfImprove(hook durable.ApprovalSettlementHook) {
@@ -12729,11 +12739,23 @@ func (c *compositeApprovalSettlementHook) BindSelfImprove(hook durable.ApprovalS
 	c.selfImprove = hook
 }
 
+func (c *compositeApprovalSettlementHook) BindNodes(hook durable.ApprovalSettlementHook) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.nodes = hook
+}
+
 func (c *compositeApprovalSettlementHook) targetFor(card *durable.ApprovalCard) durable.ApprovalSettlementHook {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if card != nil && card.EffectiveKind() == durable.ApprovalKindSelfImprove {
-		return c.selfImprove
+	if card != nil {
+		if card.EffectiveKind() == durable.ApprovalKindSelfImprove {
+			return c.selfImprove
+		}
+		if card.EffectiveKind() == durable.ApprovalKindDeviceGrant &&
+			(strings.HasPrefix(card.ApprovalID, "node_cap:") || strings.HasPrefix(card.ToolName, "node_cap:")) {
+			return c.nodes
+		}
 	}
 	return c.appDevice
 }
@@ -14801,4 +14823,219 @@ func (l *lateActionReviewer) ObserveOwnerDecision(ctx context.Context, prompt *t
 	if mod != nil {
 		mod.ObserveOwnerDecision(ctx, prompt, approved)
 	}
+}
+
+type deferredAppNodeTransport struct {
+	srv atomic.Pointer[appchannel.Server]
+}
+
+func (d *deferredAppNodeTransport) SendToDevice(ctx context.Context, deviceID string, frame *turn.HubFrame) error {
+	if s := d.srv.Load(); s != nil && s.Handler() != nil {
+		return s.Handler().SendToDevice(ctx, deviceID, frame)
+	}
+	return fault.New(nodes.ErrorCodeNodeOffline, "app server is not running")
+}
+
+func (d *deferredAppNodeTransport) IsDeviceOnline(deviceID string) bool {
+	if s := d.srv.Load(); s != nil && s.Handler() != nil {
+		return s.Handler().IsDeviceOnline(deviceID)
+	}
+	return false
+}
+
+type appPersonaAudienceLookup struct {
+	registry *auraagent.Registry
+}
+
+func (l *appPersonaAudienceLookup) IsOwnerAudience(personaID string) bool {
+	if l == nil || l.registry == nil || strings.TrimSpace(personaID) == "" {
+		return true
+	}
+	def, ok := l.registry.Lookup(personaID)
+	return ok && def.Audience == auraagent.AudienceOwner
+}
+
+type nodesModuleWiring struct {
+	cfg           nodes.Config
+	db            *sql.DB
+	devices       *appdevice.Store
+	identity      *appdevice.ServerIdentity
+	transport     nodes.Transport
+	approvalCards durable.ApprovalCardStore
+	artifacts     storage.ArtifactStore
+	registry      *auraagent.Registry
+	secrets       func() []string
+	clock         func() time.Time
+	logger        *slog.Logger
+}
+
+func buildNodesModule(w *nodesModuleWiring) (*nodes.Module, error) {
+	if w == nil || w.db == nil {
+		return nil, errors.New("nodes wiring requires database")
+	}
+	var pushCallback func(ctx context.Context, deviceID, reason string)
+	store, err := nodes.NewStore(w.db, nodes.StoreOptions{
+		ApprovalCards: w.approvalCards,
+		Clock:         w.clock,
+		OnPolicyUpdated: func(ctx context.Context, deviceID, reason string) {
+			if pushCallback != nil {
+				pushCallback(ctx, deviceID, reason)
+			}
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var devLookup nodes.DeviceLookup
+	if w.devices != nil {
+		devLookup = w.devices
+	}
+	var signer nodes.Signer
+	if w.identity != nil {
+		signer = w.identity
+	}
+	svc, err := nodes.NewService(&nodes.ServiceOptions{
+		Config:          w.cfg,
+		Store:           store,
+		Devices:         devLookup,
+		Transport:       w.transport,
+		Signer:          signer,
+		Artifacts:       w.artifacts,
+		PersonaAudience: &appPersonaAudienceLookup{registry: w.registry},
+		Secrets:         w.secrets,
+		Clock:           w.clock,
+		Logger:          w.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	pushCallback = svc.PushPolicyUpdated
+	return nodes.NewModule(svc)
+}
+
+type appNodeServiceAdapter struct {
+	svc *nodes.Service
+}
+
+func newAppNodeServiceAdapter(svc *nodes.Service) appchannel.NodeService {
+	if svc == nil {
+		return nil
+	}
+	return &appNodeServiceAdapter{svc: svc}
+}
+
+func (a *appNodeServiceAdapter) ListCapabilities(ctx context.Context, dev *appdevice.Device, targetDeviceID string) (string, json.RawMessage, error) {
+	deviceID, caps, err := a.svc.ListCapabilitiesAppAPI(ctx, dev, targetDeviceID)
+	if err != nil {
+		return "", nil, err
+	}
+	if caps == nil {
+		caps = []nodes.CapabilityRecord{}
+	}
+	raw, err := json.Marshal(caps)
+	if err != nil {
+		return "", nil, err
+	}
+	return deviceID, raw, nil
+}
+
+func (a *appNodeServiceAdapter) EnableCapability(ctx context.Context, dev *appdevice.Device, targetDeviceID, capabilityID, policy string, cfg json.RawMessage) (json.RawMessage, error) {
+	rec, _, err := a.svc.EnableCapabilityAppAPI(ctx, dev, targetDeviceID, capabilityID, policy, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(rec)
+}
+
+func (a *appNodeServiceAdapter) DisableCapability(ctx context.Context, dev *appdevice.Device, targetDeviceID, capabilityID string) (string, error) {
+	return a.svc.DisableCapabilityAppAPI(ctx, dev, targetDeviceID, capabilityID)
+}
+
+func (a *appNodeServiceAdapter) ListAudit(ctx context.Context, dev *appdevice.Device, deviceID, capabilityID string, limit int) (json.RawMessage, error) {
+	entries, err := a.svc.ListAuditAppAPI(ctx, dev, deviceID, capabilityID, limit)
+	if err != nil {
+		return nil, err
+	}
+	if entries == nil {
+		entries = []nodes.UsageLogRecord{}
+	}
+	return json.Marshal(entries)
+}
+
+func (a *appNodeServiceAdapter) UploadCaptureArtifact(ctx context.Context, dev *appdevice.Device, intentID, commandID, mediaType string, body io.Reader) (json.RawMessage, error) {
+	res, err := a.svc.UploadCaptureArtifact(ctx, dev, intentID, commandID, mediaType, body)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(res)
+}
+
+func (a *appNodeServiceAdapter) IngestEventBatch(ctx context.Context, dev *appdevice.Device, rawEvents json.RawMessage) (json.RawMessage, error) {
+	var events []nodes.EventFrame
+	if err := json.Unmarshal(rawEvents, &events); err != nil {
+		return nil, fault.New(nodes.ErrorCodeInvalidArgument, "invalid events array")
+	}
+	results, err := a.svc.IngestEventBatch(ctx, dev, events)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(results)
+}
+
+func newAppNodeFrameHandler(svc *nodes.Service) appchannel.StreamFrameHandler {
+	if svc == nil {
+		return nil
+	}
+	return svc.HandleNodeFrame
+}
+
+func newAppNodeLifecycleAdapter(svc *nodes.Service) appchannel.NodeLifecycleHandler {
+	if svc == nil {
+		return nil
+	}
+	return svc
+}
+
+type nodesProactiveSource struct {
+	mod *nodes.Module
+}
+
+func (s *nodesProactiveSource) Name() string { return proactive.SourceNodes }
+
+func (s *nodesProactiveSource) Observe(ctx context.Context, _ time.Time) ([]proactive.Observation, error) {
+	if s == nil || s.mod == nil {
+		return nil, nil
+	}
+	events, err := s.mod.ConsumeProactiveEvents(ctx, principal.OwnerID, 100)
+	if err != nil || len(events) == 0 {
+		return nil, err
+	}
+	out := make([]proactive.Observation, 0, len(events))
+	for i := range events {
+		ev := &events[i]
+		occ, pErr := time.Parse(time.RFC3339Nano, ev.OccurredAt)
+		if pErr != nil {
+			occ = time.Now().UTC()
+		}
+		var attrs map[string]any
+		_ = json.Unmarshal(ev.PayloadJSON, &attrs)
+		if attrs == nil {
+			attrs = map[string]any{}
+		}
+		attrs["device_id"] = ev.DeviceID
+		attrs["event_kind"] = ev.EventKind
+		out = append(out, proactive.Observation{
+			Source:     proactive.SourceNodes,
+			ExternalID: ev.DeviceID + ":" + ev.DedupeKey,
+			Category:   ev.EventKind,
+			StateKey:   ev.PayloadSHA256,
+			Priority:   proactive.PriorityInfo,
+			Title:      "Device event: " + ev.EventKind,
+			Summary:    string(ev.PayloadJSON),
+			Attributes: attrs,
+			OccurredAt: occ,
+			Untrusted:  true,
+		})
+	}
+	return out, nil
 }
