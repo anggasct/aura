@@ -38,7 +38,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - principal: Inspect and erase people who talk to your personas: forget (owner), list (owner), show (owner)
 - proactive: Manage proactive checks, briefs, triggers, and budget: status, configure?, budget?, trigger-add?, trigger-list, trigger-update?, suppress?, runs, run?
 - profile: Inspect and manage the learned owner profile: accept^, consolidate (owner), date^, entities, forget^, list, query, reject?, review (owner), set^, show, timeline
-- reviewer: Manage independent action reviewer rules and digests: status (owner), rule list (owner), rule show (owner), rule add^, rule update^, rule delete^, rule undo (owner), pause (owner), resume (owner), decisions (owner), digest (owner), digest send (owner), suggestions (owner), suggestion dismiss (owner)
+- reviewer: Manage independent action reviewer rules and digests: status (owner), rule list (owner), rule show (owner), rule add^, rule update^, rule delete^, rule undo (owner), pause (owner), resume (owner), decisions (owner), digest show (owner), digest send (owner), suggestions (owner), suggestion dismiss (owner)
 - security: Manage owner approval and sandbox modes: status (owner), approval (owner), sandbox (owner), reset (owner)
 - sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?, mode (owner)
 - skills: Inspect and review agent skills: accept^, create?, disable?, doctor, install (owner), list, reject?, review, search, show, validate

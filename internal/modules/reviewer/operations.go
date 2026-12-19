@@ -32,7 +32,7 @@ const (
 	OpPause             = "reviewer.pause"
 	OpResume            = "reviewer.resume"
 	OpDecisions         = "reviewer.decisions"
-	OpDigest            = "reviewer.digest"
+	OpDigest            = "reviewer.digest.show"
 	OpDigestSend        = "reviewer.digest.send"
 	OpSuggestions       = "reviewer.suggestions"
 	OpSuggestionDismiss = "reviewer.suggestion.dismiss"

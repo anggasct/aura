@@ -142,6 +142,7 @@ const (
 	MessageCommandSummaryVoice         = "command_summary_voice"
 	MessageCommandSummaryDevices       = "command_summary_devices"
 	MessageCommandSummaryImprove       = "command_summary_improve"
+	MessageCommandSummaryReviewer      = "command_summary_reviewer"
 	MessageApprovalSummary             = "approval_summary"
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
@@ -335,6 +336,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryVoice:         "Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences",
 		MessageCommandSummaryDevices:       "Pair, inspect, rename, grant capabilities, and revoke first-party app devices",
 		MessageCommandSummaryImprove:       "Inspect and control Aura's measured runtime self-improvement loop",
+		MessageCommandSummaryReviewer:      "Manage independent action reviewer rules and digests",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
@@ -471,6 +473,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryVoice:         "Lihat konfigurasi suara, transkripsi audio, sintesis ucapan, dan atur preferensi balasan suara",
 		MessageCommandSummaryDevices:       "Pasangkan, periksa, ubah nama, beri izin, dan cabut perangkat aplikasi pihak pertama",
 		MessageCommandSummaryImprove:       "Periksa dan kendalikan loop self-improvement runtime terukur Aura",
+		MessageCommandSummaryReviewer:      "Kelola aturan dan ringkasan peninjau aksi independen",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",
