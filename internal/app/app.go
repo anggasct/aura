@@ -2798,11 +2798,13 @@ func (b *build) buildSchedule() error {
 	if err := b.registerModule("telephony", s.telephonyMod); err != nil {
 		return err
 	}
-	if err := b.group.Defer("telephony", func(context.Context) error {
-		s.telephonyMod.Close()
-		return nil
-	}); err != nil {
-		return err
+	if cfg.Telephony.Enabled {
+		if err := b.group.Defer("telephony", func(context.Context) error {
+			s.telephonyMod.Close()
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 	federationMod, err := federation.New(&federation.ModuleDeps{
 		Config:  cfg.Federation,

@@ -145,6 +145,7 @@ const (
 	MessageCommandSummaryHome          = "command_summary_home"
 	MessageCommandSummaryAmbient       = "command_summary_ambient"
 	MessageCommandSummaryTalk          = "command_summary_talk"
+	MessageCommandSummaryTelephony     = "command_summary_telephony"
 	MessageCommandSummaryFederation    = "command_summary_federation"
 	MessageCommandSummaryDelegation    = "command_summary_delegation"
 	MessageCommandSummaryVoice         = "command_summary_voice"
@@ -348,6 +349,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryHome:          "Observe and control allowed Home Assistant devices",
 		MessageCommandSummaryAmbient:       "Manage ambient device and spatial nodes, zero-LLM rules, and safe actuation",
 		MessageCommandSummaryTalk:          "Manage realtime Talk Mode preferences and active voice sessions",
+		MessageCommandSummaryTelephony:     "Manage two-direction voice telephony calls, disclosure policies, and live call controls",
 		MessageCommandSummaryFederation:    "Manage A2A federation peers and delegated tasks",
 		MessageCommandSummaryDelegation:    "Manage delegated agent grants, ephemeral tokens, and signed action receipts",
 		MessageCommandSummaryVoice:         "Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences",
@@ -494,6 +496,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryHome:          "Pantau dan kendalikan perangkat Home Assistant yang diizinkan",
 		MessageCommandSummaryAmbient:       "Kelola node perangkat dan spasial ambien, aturan tanpa LLM, dan aktuasi aman",
 		MessageCommandSummaryTalk:          "Kelola preferensi Talk Mode real-time dan sesi suara aktif",
+		MessageCommandSummaryTelephony:     "Kelola panggilan telepon suara dua arah, kebijakan pengungkapan AI, dan kontrol panggilan langsung",
 		MessageCommandSummaryFederation:    "Kelola peer federasi A2A dan tugas yang didelegasikan",
 		MessageCommandSummaryDelegation:    "Kelola izin delegasi agen, token sementara, dan tanda terima tindakan bertanda tangan",
 		MessageCommandSummaryVoice:         "Lihat konfigurasi suara, transkripsi audio, sintesis ucapan, dan atur preferensi balasan suara",

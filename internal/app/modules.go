@@ -6332,14 +6332,14 @@ type appTelephonySynthesizerAdapter struct {
 
 func (a *appTelephonySynthesizerAdapter) SynthesizePCM16K(ctx context.Context, text string) ([]byte, error) {
 	if a == nil || a.tts == nil {
-		return nil, fmt.Errorf("speech synthesizer unavailable")
+		return nil, errors.New("speech synthesizer unavailable")
 	}
 	stream, err := a.tts.Synthesize(ctx, text, &speech.SynthesizeOptions{Format: "pcm16"})
 	if err != nil {
 		return nil, err
 	}
 	if stream == nil || stream.Body == nil {
-		return nil, fmt.Errorf("speech synthesizer returned empty stream")
+		return nil, errors.New("speech synthesizer returned empty stream")
 	}
 	defer func() { _ = stream.Body.Close() }()
 	const maxDisclosureBytes = 4 << 20
