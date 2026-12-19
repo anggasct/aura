@@ -385,6 +385,238 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_ambient_actuate@v1",
+      "name": "aura_ambient_actuate",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Actuate an informational or reversible ambient node actuator via signed lease",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/ambient.actuate/v1",
+        "type": "object",
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "target ambient node id"
+          },
+          "actuator_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "target actuator id"
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "actuator action name"
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "node_id",
+          "actuator_id",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "node_id",
+        "actuator_id",
+        "action",
+        "params"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "ambient.actuate",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_ambient_actuate_critical@v1",
+      "name": "aura_ambient_actuate_critical",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Actuate a security-critical or irreversible node actuator with fresh owner approval",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/ambient.actuate-critical/v1",
+        "type": "object",
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "target ambient node id"
+          },
+          "actuator_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "target critical actuator id"
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "actuator action name"
+          },
+          "params": {
+            "type": "object"
+          },
+          "preconditions": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "node_id",
+          "actuator_id",
+          "action",
+          "preconditions"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "node_id",
+        "actuator_id",
+        "action",
+        "params",
+        "preconditions"
+      ],
+      "has_validator": false,
+      "risk": "destructive",
+      "operation": "ambient.actuate-critical",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_ambient_nodes_list@v1",
+      "name": "aura_ambient_nodes_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List registered ambient device and spatial nodes",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/ambient.nodes-list/v1",
+        "type": "object",
+        "properties": {
+          "node_class": {
+            "type": "string",
+            "enum": [
+              "mobile",
+              "desktop",
+              "wearable",
+              "spatial_ar",
+              "smart_home",
+              "embodied_robot"
+            ],
+            "description": "filter by node class"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "active",
+              "revoked"
+            ],
+            "description": "filter by node status"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "node_class",
+        "status"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "ambient.nodes-list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_ambient_rules_list@v1",
+      "name": "aura_ambient_rules_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List deterministic ambient context bus rules",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/ambient.rules-list/v1",
+        "type": "object",
+        "properties": {
+          "event_kind": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional event kind filter"
+          },
+          "enabled_only": {
+            "type": "boolean",
+            "description": "return only enabled rules",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "event_kind",
+        "enabled_only"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "ambient.rules-list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_attachments_list@v1",
       "name": "aura_attachments_list",
       "version": "v1",
@@ -13399,6 +13631,70 @@
     },
     {
       "tool_name": "aura_agents_show",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_ambient_actuate",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_ambient_actuate_critical",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_ambient_nodes_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_ambient_rules_list",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

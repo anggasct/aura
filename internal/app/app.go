@@ -26,6 +26,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
+	"github.com/anggasct/aura/internal/modules/ambient"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
@@ -969,6 +970,7 @@ type serverBuild struct {
 	scheduleMod            *schedule.Module
 	proactiveMod           *proactive.Module
 	smarthomeMod           *smarthome.Module
+	ambientMod             *ambient.Module
 	selfImproveMod         *selfimprove.Module
 	reviewerMod            *reviewer.Module
 	actionReviewer         *lateActionReviewer
@@ -2610,6 +2612,31 @@ func (b *build) buildSchedule() error {
 			return err
 		}
 	}
+	s.ambientMod, err = buildAmbientModule(&ambientModuleWiring{
+		cfg:         cfg,
+		db:          db,
+		broadcaster: s.broadcastMod.Broadcaster(),
+		effects:     b.broker.Effects(),
+		sessions:    b.sessions,
+		engine:      b.engine,
+		scripts:     triggerRunner,
+		triggerPin:  scriptSource,
+		now:         b.clock.Now,
+		logger:      logger,
+	})
+	if err != nil {
+		return err
+	}
+	if operationGroupEnabled(cfg, ambient.GroupName) {
+		if err := b.registerModule("ambient", s.ambientMod); err != nil {
+			return err
+		}
+		if err := b.group.Add(server.Background("ambient_bus", func(ctx context.Context) {
+			_ = s.ambientMod.Run(ctx)
+		})); err != nil {
+			return err
+		}
+	}
 	var talkModel llm.LLM
 	talkModelID := b.primaryModel()
 	if b.models != nil && talkModelID != "" {
@@ -2833,6 +2860,9 @@ func (b *build) buildOperations() error {
 	}
 	if b.server != nil {
 		if err := registerSmartHomeReconcilers(reconcilers, b.server.smarthomeMod); err != nil {
+			return err
+		}
+		if err := registerAmbientReconcilers(reconcilers, b.server.ambientMod); err != nil {
 			return err
 		}
 	}

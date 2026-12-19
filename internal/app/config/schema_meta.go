@@ -151,6 +151,8 @@ func sectionMeta(section string) FieldMeta {
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "channels"}
 	case "nodes":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "nodes"}
+	case "ambient":
+		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "nodes"}
 	case "smarthome":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "smarthome"}
 	case "tools", "workflows":

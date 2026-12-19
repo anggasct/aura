@@ -52,6 +52,7 @@ const (
 	TaintSourceA2AInbound         TaintSource = "a2a_inbound"
 	TaintSourceA2APeerResponse    TaintSource = "a2a_peer_response"
 	TaintSourceSmartHome          TaintSource = "smart_home"
+	TaintSourceAmbient            TaintSource = "ambient_node"
 )
 
 const MaxTaintDetailBytes = 120
@@ -138,6 +139,8 @@ func (m TaintMark) label() string {
 		return "an external A2A peer response"
 	case TaintSourceSmartHome:
 		return "a smart home device state or event"
+	case TaintSourceAmbient:
+		return "an ambient device or spatial node event"
 	default:
 		return "content from outside your control"
 	}
@@ -208,7 +211,8 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceLiveVision,
 		TaintSourceA2AInbound,
 		TaintSourceA2APeerResponse,
-		TaintSourceSmartHome:
+		TaintSourceSmartHome,
+		TaintSourceAmbient:
 		return true
 	default:
 		return false
@@ -235,7 +239,8 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceStaffClarification,
 		TaintSourceLiveVision,
 		TaintSourceA2AInbound,
-		TaintSourceSmartHome:
+		TaintSourceSmartHome,
+		TaintSourceAmbient:
 		return true
 	default:
 		return false

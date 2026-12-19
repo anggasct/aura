@@ -265,6 +265,17 @@ smarthome:
   canvas_refresh_min_interval: 5s
   destination_alias: ""
   sync_presence_to_ha_entity: ""
+ambient:
+  enabled: false
+  max_payload_bytes: 65536
+  per_node_rate_per_sec: 5
+  per_node_burst: 20
+  global_queue_cap: 1024
+  max_escalations_per_hour: 60
+  event_retention_ttl: 24h0m0s
+  max_clock_skew: 1m0s
+  actuation_timeout: 10s
+  lease_max_ttl: 1m0s
 goals:
   enabled: false
   check_interval: 2m0s

@@ -7,6 +7,15 @@ CREATE TABLE a2a_task (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, direction TE
 table action_receipt on action_receipt
 CREATE TABLE action_receipt (id TEXT PRIMARY KEY, receipt_version TEXT NOT NULL DEFAULT 'aura-receipt.v1', owner_id TEXT NOT NULL, effect_intent_id TEXT NOT NULL UNIQUE, grant_id TEXT NOT NULL DEFAULT '', actor_chain_json TEXT NOT NULL CHECK (json_valid(actor_chain_json)), request_digest TEXT NOT NULL, outcome TEXT NOT NULL, settled_at TEXT NOT NULL, sig_alg TEXT NOT NULL CHECK (sig_alg IN ('ed25519', 'ecdsa_p256', 'ml_dsa_65')), signer_key_id TEXT NOT NULL, signer_pubkey_b64 TEXT NOT NULL, signature_b64 TEXT NOT NULL, created_at TEXT NOT NULL)
 
+table ambient_event_log on ambient_event_log
+CREATE TABLE ambient_event_log (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0), owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), node_id TEXT NOT NULL REFERENCES ambient_node(id) ON DELETE CASCADE, event_kind TEXT NOT NULL CHECK (length(trim(event_kind)) > 0), dedupe_key TEXT NOT NULL CHECK (length(trim(dedupe_key)) > 0), occurred_at TEXT NOT NULL CHECK (length(trim(occurred_at)) > 0), outcome TEXT NOT NULL CHECK (outcome IN ('dropped', 'noop', 'notified', 'actuated', 'escalated')), payload_sha256 TEXT NOT NULL CHECK (length(payload_sha256) = 64), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), UNIQUE (node_id, dedupe_key))
+
+table ambient_node on ambient_node
+CREATE TABLE ambient_node (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0), owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), device_id TEXT NOT NULL DEFAULT '', name TEXT NOT NULL CHECK (length(trim(name)) > 0), node_class TEXT NOT NULL CHECK (node_class IN ('mobile', 'desktop', 'wearable', 'spatial_ar', 'smart_home', 'embodied_robot')), pubkey_alg TEXT NOT NULL CHECK (pubkey_alg IN ('ed25519', 'ecdsa_p256', 'ml_dsa_65')), pubkey_b64 TEXT NOT NULL CHECK (length(trim(pubkey_b64)) > 0), capabilities_sha256 TEXT NOT NULL CHECK (length(capabilities_sha256) = 64), capabilities_json TEXT NOT NULL CHECK (json_valid(capabilities_json)), status TEXT NOT NULL CHECK (status IN ('pending', 'active', 'revoked')), last_seen_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
+
+table ambient_rule on ambient_rule
+CREATE TABLE ambient_rule (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0), owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), name TEXT NOT NULL CHECK (length(trim(name)) > 0), node_filter_json TEXT NOT NULL CHECK (json_valid(node_filter_json)), event_kind TEXT NOT NULL CHECK (length(trim(event_kind)) > 0), predicate_json TEXT NOT NULL CHECK (json_valid(predicate_json)), script_skill_ref TEXT NOT NULL DEFAULT '', action_kind TEXT NOT NULL CHECK (action_kind IN ('noop', 'direct_notify', 'direct_actuate', 'escalate_turn')), action_config_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(action_config_json)), cooldown_seconds INTEGER NOT NULL DEFAULT 60 CHECK (cooldown_seconds >= 0), last_fired_at TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
+
 table api_key on api_key
 CREATE TABLE api_key (id TEXT PRIMARY KEY CHECK (length(id) = 12), key_sha256 TEXT NOT NULL UNIQUE CHECK (length(key_sha256) = 64), persona_id TEXT NOT NULL, class TEXT NOT NULL CHECK (class IN ('owner','trusted','public')), label TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT, scopes_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(scopes_json)), max_requests_per_minute INTEGER NOT NULL DEFAULT 0 CHECK (max_requests_per_minute >= 0), daily_budget_micros INTEGER NOT NULL DEFAULT 0 CHECK (daily_budget_micros >= 0))
 
@@ -489,6 +498,15 @@ CREATE INDEX action_receipt_grant_idx ON action_receipt(grant_id)
 
 index action_receipt_owner_settled_idx on action_receipt
 CREATE INDEX action_receipt_owner_settled_idx ON action_receipt(owner_id, settled_at DESC)
+
+index ambient_event_log_created_idx on ambient_event_log
+CREATE INDEX ambient_event_log_created_idx ON ambient_event_log(created_at)
+
+index ambient_node_owner_status_idx on ambient_node
+CREATE INDEX ambient_node_owner_status_idx ON ambient_node(owner_id, status)
+
+index ambient_rule_owner_event_idx on ambient_rule
+CREATE INDEX ambient_rule_owner_event_idx ON ambient_rule(owner_id, event_kind, enabled)
 
 index app_approval_challenge_expires_idx on app_approval_challenge
 CREATE INDEX app_approval_challenge_expires_idx ON app_approval_challenge(expires_at)

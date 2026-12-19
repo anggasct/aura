@@ -7,6 +7,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/httpchat"
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
+	"github.com/anggasct/aura/internal/modules/ambient"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
@@ -110,6 +111,7 @@ type Config struct {
 	Scheduler       schedule.Config             `json:"scheduler"`
 	Proactive       proactive.Config            `json:"proactive"`
 	SmartHome       smarthome.Config            `json:"smarthome"`
+	Ambient         ambient.Config              `json:"ambient"`
 	Goals           goals.Config                `json:"goals"`
 	Nodes           nodes.Config                `json:"nodes"`
 	Memory          memory.Config               `json:"memory"`
@@ -185,6 +187,7 @@ func Default() Config {
 		Scheduler:       schedule.Default(),
 		Proactive:       proactive.Default(),
 		SmartHome:       smarthome.Default(),
+		Ambient:         ambient.Default(),
 		Goals:           goals.Default(),
 		Nodes:           nodes.Default(),
 		Memory:          memory.Default(),

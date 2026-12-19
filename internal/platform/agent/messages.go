@@ -141,6 +141,7 @@ const (
 	MessageCommandSummaryProactive     = "command_summary_proactive"
 	MessageCommandSummaryGoals         = "command_summary_goals"
 	MessageCommandSummaryHome          = "command_summary_home"
+	MessageCommandSummaryAmbient       = "command_summary_ambient"
 	MessageCommandSummaryTalk          = "command_summary_talk"
 	MessageCommandSummaryFederation    = "command_summary_federation"
 	MessageCommandSummaryDelegation    = "command_summary_delegation"
@@ -341,6 +342,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryProactive:     "Manage proactive checks, briefs, triggers, and budget",
 		MessageCommandSummaryGoals:         "Manage lasting owner goals, plans, approval envelopes, and execution status",
 		MessageCommandSummaryHome:          "Observe and control allowed Home Assistant devices",
+		MessageCommandSummaryAmbient:       "Manage ambient device and spatial nodes, zero-LLM rules, and safe actuation",
 		MessageCommandSummaryTalk:          "Manage realtime Talk Mode preferences and active voice sessions",
 		MessageCommandSummaryFederation:    "Manage A2A federation peers and delegated tasks",
 		MessageCommandSummaryDelegation:    "Manage delegated agent grants, ephemeral tokens, and signed action receipts",
@@ -484,6 +486,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryProactive:     "Kelola pemeriksaan proaktif, ringkasan, pemicu, dan anggaran",
 		MessageCommandSummaryGoals:         "Kelola tujuan jangka panjang, rencana, amplop persetujuan, dan status eksekusi",
 		MessageCommandSummaryHome:          "Pantau dan kendalikan perangkat Home Assistant yang diizinkan",
+		MessageCommandSummaryAmbient:       "Kelola node perangkat dan spasial ambien, aturan tanpa LLM, dan aktuasi aman",
 		MessageCommandSummaryTalk:          "Kelola preferensi Talk Mode real-time dan sesi suara aktif",
 		MessageCommandSummaryFederation:    "Kelola peer federasi A2A dan tugas yang didelegasikan",
 		MessageCommandSummaryDelegation:    "Kelola izin delegasi agen, token sementara, dan tanda terima tindakan bertanda tangan",

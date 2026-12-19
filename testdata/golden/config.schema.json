@@ -5132,6 +5132,112 @@
       "x-aura-tier": 1,
       "x-aura-widget": "section"
     },
+    "ambient": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "x-aura-biometric": "always",
+          "x-aura-group": "nodes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "toggle"
+        },
+        "max_payload_bytes": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "nodes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "per_node_rate_per_sec": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "nodes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "per_node_burst": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "nodes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "global_queue_cap": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "nodes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "max_escalations_per_hour": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "nodes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "event_retention_ttl": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+          "x-aura-biometric": "always",
+          "x-aura-group": "nodes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "duration"
+        },
+        "max_clock_skew": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+          "x-aura-biometric": "always",
+          "x-aura-group": "nodes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "duration"
+        },
+        "actuation_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+          "x-aura-biometric": "always",
+          "x-aura-group": "nodes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "duration"
+        },
+        "lease_max_ttl": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+          "x-aura-biometric": "always",
+          "x-aura-group": "nodes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "duration"
+        }
+      },
+      "additionalProperties": false,
+      "x-aura-biometric": "always",
+      "x-aura-group": "nodes",
+      "x-aura-mesh-scope": "global",
+      "x-aura-reload": "restart",
+      "x-aura-tier": 2,
+      "x-aura-widget": "section"
+    },
     "goals": {
       "type": "object",
       "properties": {

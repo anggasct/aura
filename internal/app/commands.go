@@ -19,6 +19,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/terminal"
+	"github.com/anggasct/aura/internal/modules/ambient"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
@@ -231,6 +232,7 @@ func operationCatalogs() []operation.Catalog {
 		federation.Catalog(),
 		goals.Catalog(),
 		smarthome.Catalog(),
+		ambient.Catalog(),
 		principalops.GrantsCatalog(),
 		handoff.Catalog(),
 		hooksops.Catalog(),
@@ -279,6 +281,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Goals.Enabled
 	case smarthome.GroupName:
 		return cfg.SmartHome.Enabled
+	case ambient.GroupName:
+		return cfg.Ambient.Enabled
 	case limitation.GroupName, capabilityeval.GroupName:
 		return cfg.Limitations == nil || cfg.Limitations.Enabled
 	case benchmark.GroupName:
@@ -1350,6 +1354,21 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			return status.ActiveTurnID != "" || status.QueueDepth > 0, nil
 		}
 	}
+	ambientMod, err := buildAmbientModule(&ambientModuleWiring{
+		cfg:         cfg,
+		db:          a.db,
+		broadcaster: broadcaster,
+		effects:     effects,
+		sessions:    turnstore.NewSessionService(a.db),
+		triggerPin:  cliScriptSource,
+		logger:      a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := registerAmbientReconcilers(reconcilers, ambientMod); err != nil {
+		return nil, err
+	}
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
 		DB:                  a.db,
 		Config:              &cfg.Replay,
@@ -1486,6 +1505,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		federationMod.Bindings(),
 		goalsMod.Bindings(),
 		smarthomeMod.Bindings(),
+		ambientMod.Bindings(),
 		handoffOperations.Bindings(),
 		interpreterOperations.Bindings(),
 		browserOperations.Bindings(),
