@@ -405,3 +405,83 @@ func TestCheckpointRetentionAndTaintPreservation(t *testing.T) {
 		t.Fatalf("List negative limit err = %v, want invalid_argument", err)
 	}
 }
+
+func TestCheckpointRestoreMaxPerSessionOneAndFileDirTransitions(t *testing.T) {
+	t.Parallel()
+	db := openCheckpointTestDB(t)
+	insertTestSession(t, db, "sess-edge")
+
+	ws := t.TempDir()
+	writeTestFile(t, filepath.Join(ws, "swap"), "originally-a-file\n")
+	writeTestFile(t, filepath.Join(ws, "dirswap", "nested.txt"), "originally-a-dir\n")
+
+	cfg := workspace.DefaultCheckpointConfig()
+	cfg.MaxPerSession = 1
+	mgr, err := workspace.NewCheckpointManager(&workspace.CheckpointManagerDeps{
+		DB:       db,
+		DataRoot: t.TempDir(),
+		Config:   cfg,
+		LatestEventSequence: func(_ context.Context, _ string) (uint64, error) {
+			return 42, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCheckpointManager: %v", err)
+	}
+
+	chk, err := mgr.Capture(t.Context(), &workspace.CaptureCheckpointRequest{
+		SessionID:     "sess-edge",
+		TurnID:        "turn-1",
+		EventSequence: 5,
+		Kind:          workspace.CheckpointKindPreTurn,
+		WorkspaceRoot: ws,
+	})
+	if err != nil {
+		t.Fatalf("Capture: %v", err)
+	}
+
+	if err := os.Remove(filepath.Join(ws, "swap")); err != nil {
+		t.Fatalf("remove swap file: %v", err)
+	}
+	writeTestFile(t, filepath.Join(ws, "swap", "child.txt"), "now-a-dir\n")
+
+	if err := os.RemoveAll(filepath.Join(ws, "dirswap")); err != nil {
+		t.Fatalf("remove dirswap dir: %v", err)
+	}
+	writeTestFile(t, filepath.Join(ws, "dirswap"), "now-a-file\n")
+
+	res, err := mgr.Restore(t.Context(), chk.ID)
+	if err != nil {
+		t.Fatalf("Restore with MaxPerSession=1 and file<->dir transitions: %v", err)
+	}
+	gotSwap, err := os.ReadFile(filepath.Join(ws, "swap"))
+	if err != nil || string(gotSwap) != "originally-a-file\n" {
+		t.Fatalf("swap = %q (err=%v), want originally-a-file", string(gotSwap), err)
+	}
+	gotNested, err := os.ReadFile(filepath.Join(ws, "dirswap", "nested.txt"))
+	if err != nil || string(gotNested) != "originally-a-dir\n" {
+		t.Fatalf("dirswap/nested.txt = %q (err=%v), want originally-a-dir", string(gotNested), err)
+	}
+
+	safety, found, err := mgr.Get(t.Context(), res.SafetyCheckpointID)
+	if err != nil || !found {
+		t.Fatalf("safety checkpoint missing: found=%v err=%v", found, err)
+	}
+	if safety.EventSequence != 42 {
+		t.Fatalf("safety checkpoint event_sequence = %d, want 42", safety.EventSequence)
+	}
+
+	if _, err := db.ExecContext(t.Context(), `UPDATE workspace_checkpoint SET shadow_repo = ? WHERE id = ?`, "/tmp/outside-shadow", safety.ID); err != nil {
+		t.Fatalf("corrupt shadow_repo: %v", err)
+	}
+	if _, err := mgr.Diff(t.Context(), safety.ID); !fault.HasCode(err, workspace.ErrorCodeCheckpointCorrupt) {
+		t.Fatalf("escaped shadow_repo err = %v, want workspace_checkpoint_corrupt", err)
+	}
+
+	if _, err := db.ExecContext(t.Context(), `UPDATE workspace_checkpoint SET tree_oid = ? WHERE id = ?`, "-badflag"+strings.Repeat("0", 32), safety.ID); err != nil {
+		t.Fatalf("corrupt tree_oid: %v", err)
+	}
+	if _, err := mgr.Diff(t.Context(), safety.ID); !fault.HasCode(err, workspace.ErrorCodeCheckpointCorrupt) {
+		t.Fatalf("non-hex tree_oid err = %v, want workspace_checkpoint_corrupt", err)
+	}
+}

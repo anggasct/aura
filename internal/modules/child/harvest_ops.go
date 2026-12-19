@@ -4,12 +4,12 @@ import (
 	stdcontext "context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
@@ -70,27 +70,25 @@ func isRunTainted(run *Run) bool {
 }
 
 func (o *Operations) authorizeRunAccess(ctx stdcontext.Context, call *operation.Call, run *Run) error {
-	if call == nil || run == nil {
+	if call == nil || run == nil || o.sessions == nil {
 		return Errorf(ErrorCodeChildForbidden, "child access denied")
 	}
+	callerPrincipal := strings.TrimSpace(call.Caller.PrincipalID)
+	if callerPrincipal == "" {
+		return Errorf(ErrorCodeChildForbidden, "caller principal is required")
+	}
+	sess, err := o.sessions.Get(ctx, run.ParentSessionID)
+	if err != nil || strings.TrimSpace(sess.OwnerID) == "" || sess.OwnerID != callerPrincipal {
+		return Errorf(ErrorCodeChildForbidden, "caller does not own this child run")
+	}
 	if call.Caller.Surface == operation.SurfaceAgent {
-		if strings.TrimSpace(call.Caller.SessionID) != "" && call.Caller.SessionID == run.ParentSessionID {
-			return nil
+		if strings.TrimSpace(call.Caller.SessionID) == "" || call.Caller.SessionID != run.ParentSessionID {
+			return Errorf(ErrorCodeChildForbidden, "agent caller must match parent session")
 		}
-		if o.sessions != nil && strings.TrimSpace(call.Caller.PrincipalID) != "" {
-			if sess, err := o.sessions.Get(ctx, run.ParentSessionID); err == nil && sess.OwnerID == call.Caller.PrincipalID {
-				return nil
-			}
-		}
-		return Errorf(ErrorCodeChildForbidden, "caller is not authorized to access this child run")
+		return nil
 	}
 	if call.Caller.Class != "" && call.Caller.Class != principal.ClassOwner {
 		return Errorf(ErrorCodeChildForbidden, "only the owner may access this child run")
-	}
-	if o.sessions != nil && strings.TrimSpace(call.Caller.PrincipalID) != "" {
-		if sess, err := o.sessions.Get(ctx, run.ParentSessionID); err == nil && sess.OwnerID != "" && sess.OwnerID != call.Caller.PrincipalID {
-			return Errorf(ErrorCodeChildForbidden, "caller does not own this child run")
-		}
 	}
 	return nil
 }
@@ -120,10 +118,14 @@ func (o *Operations) loadWorktreeRun(ctx stdcontext.Context, call *operation.Cal
 }
 
 func (o *Operations) redactText(text string) string {
-	if o == nil || o.vault == nil || text == "" {
-		return text
+	if text == "" {
+		return ""
 	}
-	return o.vault.Redact(text)
+	var vault *secret.Vault
+	if o != nil {
+		vault = o.vault
+	}
+	return secret.RedactSensitive(text, vault)
 }
 
 func (o *Operations) diff(ctx stdcontext.Context, call *operation.Call) (operation.Result, error) {
@@ -197,7 +199,10 @@ func (o *Operations) previewMerge(ctx stdcontext.Context, call *operation.Call) 
 	if isRunTainted(&run) {
 		lines = append(lines, "WARNING: TAINTED child run (merging will propagate workspace taint)")
 	}
-	return operation.Preview{Lines: lines}, nil
+	return operation.Preview{
+		Lines:  lines,
+		Digest: operation.Digest([]byte(strings.Join(lines, "\n"))),
+	}, nil
 }
 
 func (o *Operations) merge(ctx stdcontext.Context, call *operation.Call) (operation.Result, error) {
@@ -229,8 +234,15 @@ func (o *Operations) merge(ctx stdcontext.Context, call *operation.Call) (operat
 
 	var safetyCheckpointID string
 	if o.checkpoints != nil && o.checkpoints.Enabled() {
+		var eventSeq uint64
+		if o.latestEventSequence != nil {
+			if latest, seqErr := o.latestEventSequence(ctx, run.ParentSessionID); seqErr == nil {
+				eventSeq = latest
+			}
+		}
 		chk, chkErr := o.checkpoints.Capture(ctx, &workspace.CaptureCheckpointRequest{
 			SessionID:     run.ParentSessionID,
+			EventSequence: eventSeq,
 			Kind:          workspace.CheckpointKindPreHarvest,
 			WorkspaceRoot: run.WorktreeRepo,
 			Label:         "pre-harvest child " + run.ID,
@@ -261,8 +273,17 @@ func (o *Operations) merge(ctx stdcontext.Context, call *operation.Call) (operat
 
 	cleanedUp := false
 	if cleanup {
-		if rmErr := workspace.RemoveWorktree(ctx, run.WorktreeRepo, run.WorkspaceRoot, run.WorktreeBranch, true); rmErr == nil {
-			cleanedUp = true
+		removedWT, deletedBr, rmErr := workspace.RemoveWorktreeDetailed(ctx, run.WorktreeRepo, run.WorkspaceRoot, run.WorktreeBranch, true)
+		if rmErr != nil {
+			if o.logger != nil {
+				o.logger.WarnContext(ctx, "child worktree cleanup after merge failed",
+					"component", "child",
+					"child_id", run.ID,
+					"error", rmErr,
+				)
+			}
+		} else {
+			cleanedUp = removedWT || deletedBr
 		}
 	}
 
@@ -305,14 +326,16 @@ func (o *Operations) previewDiscard(ctx stdcontext.Context, call *operation.Call
 	if err != nil {
 		return operation.Preview{}, moduleFailure(Errorf(ErrorCodeChildInvalid, "%v", err))
 	}
+	lines := []string{
+		"child_id: " + run.ID,
+		"branch: " + run.WorktreeBranch,
+		fmt.Sprintf("dirty: %v", diff.Dirty),
+		fmt.Sprintf("commits_ahead: %d", diff.CommitsAhead),
+		fmt.Sprintf("force: %v", in.Force),
+	}
 	return operation.Preview{
-		Lines: []string{
-			"child_id: " + run.ID,
-			"branch: " + run.WorktreeBranch,
-			fmt.Sprintf("dirty: %v", diff.Dirty),
-			fmt.Sprintf("commits_ahead: %d", diff.CommitsAhead),
-			fmt.Sprintf("force: %v", in.Force),
-		},
+		Lines:  lines,
+		Digest: operation.Digest([]byte(strings.Join(lines, "\n"))),
 	}, nil
 }
 
@@ -342,11 +365,8 @@ func (o *Operations) discard(ctx stdcontext.Context, call *operation.Call) (oper
 		return operation.Result{}, moduleFailure(Errorf(ErrorCodeChildInvalid, "worktree has uncommitted changes or commits ahead; set force=true to discard"))
 	}
 
-	wtExisted := false
-	if _, statErr := os.Stat(run.WorkspaceRoot); statErr == nil {
-		wtExisted = true
-	}
-	if err := workspace.RemoveWorktree(ctx, run.WorktreeRepo, run.WorkspaceRoot, run.WorktreeBranch, true); err != nil {
+	removedWT, deletedBr, err := workspace.RemoveWorktreeDetailed(ctx, run.WorktreeRepo, run.WorkspaceRoot, run.WorktreeBranch, true)
+	if err != nil {
 		return operation.Result{}, moduleFailure(Errorf(ErrorCodeChildInvalid, "remove worktree: %v", err))
 	}
 
@@ -357,8 +377,8 @@ func (o *Operations) discard(ctx stdcontext.Context, call *operation.Call) (oper
 		return operation.JSONResult(discardOutput{
 			ID:              run.ID,
 			Branch:          run.WorktreeBranch,
-			RemovedWorktree: wtExisted,
-			DeletedBranch:   true,
+			RemovedWorktree: removedWT,
+			DeletedBranch:   deletedBr,
 			HarvestState:    HarvestStateDiscarded,
 		})
 	})

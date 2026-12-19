@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -297,7 +298,10 @@ func HarvestWorktree(ctx context.Context, opts *HarvestWorktreeOptions) (Harvest
 	case HarvestStrategyFF:
 		_, execErr = runGitHelper(ctx, canonicalRepo, timeout, "merge", "--ff-only", branchName)
 	case HarvestStrategySquash:
-		_, execErr = runGitHelper(ctx, canonicalRepo, timeout, "merge", "--squash", branchName)
+		squashArgs := make([]string, 0, len(authorArgs)+3)
+		squashArgs = append(squashArgs, authorArgs...)
+		squashArgs = append(squashArgs, "merge", "--squash", branchName)
+		_, execErr = runGitHelper(ctx, canonicalRepo, timeout, squashArgs...)
 		if execErr == nil {
 			commitArgs := make([]string, 0, len(authorArgs)+4)
 			commitArgs = append(commitArgs, authorArgs...)
@@ -318,7 +322,9 @@ func HarvestWorktree(ctx context.Context, opts *HarvestWorktreeOptions) (Harvest
 
 	if execErr != nil {
 		conflicted := collectConflictedFiles(ctx, canonicalRepo)
-		rollbackHarvest(ctx, canonicalRepo, strategy, preHead)
+		if rbErr := rollbackHarvest(ctx, canonicalRepo, strategy, preHead); rbErr != nil {
+			return HarvestResult{}, fault.Wrap(ErrorCodeHarvestFailed, "worktree harvest rollback verification failed", rbErr)
+		}
 		if len(conflicted) > 0 {
 			return HarvestResult{}, &HarvestConflictError{
 				ConflictedFiles: conflicted,
@@ -365,12 +371,42 @@ func collectConflictedFiles(ctx context.Context, repoRoot string) []string {
 	return out
 }
 
-func rollbackHarvest(ctx context.Context, repoRoot, strategy, preHead string) {
+func rollbackHarvest(ctx context.Context, repoRoot, strategy, preHead string) error {
 	cleanCtx := context.WithoutCancel(ctx)
 	if strategy == HarvestStrategyCherryPick {
 		_, _ = runGitHelper(cleanCtx, repoRoot, defaultInspectTimeout, "cherry-pick", "--abort")
 	} else {
 		_, _ = runGitHelper(cleanCtx, repoRoot, defaultInspectTimeout, "merge", "--abort")
 	}
-	_, _ = runGitHelper(cleanCtx, repoRoot, defaultInspectTimeout, "reset", "--hard", preHead)
+	if gitDirRaw, err := runGitHelper(cleanCtx, repoRoot, defaultInspectTimeout, "rev-parse", "--git-dir"); err == nil {
+		gitDir := strings.TrimSpace(gitDirRaw)
+		if !filepath.IsAbs(gitDir) {
+			gitDir = filepath.Join(repoRoot, gitDir)
+		}
+		if root, rootErr := os.OpenRoot(filepath.Clean(gitDir)); rootErr == nil {
+			_ = root.Remove("SQUASH_MSG")
+			_ = root.Close()
+		}
+	}
+	if _, err := runGitHelper(cleanCtx, repoRoot, defaultWorktreeTimeout, "reset", "--hard", preHead); err != nil {
+		return fmt.Errorf("reset to pre-harvest HEAD: %w", err)
+	}
+	if _, err := runGitHelper(cleanCtx, repoRoot, defaultWorktreeTimeout, "clean", "-fd"); err != nil {
+		return fmt.Errorf("clean untracked merge artifacts: %w", err)
+	}
+	postHead, err := runGitHelper(cleanCtx, repoRoot, defaultInspectTimeout, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return fmt.Errorf("verify post-rollback HEAD: %w", err)
+	}
+	if strings.TrimSpace(postHead) != preHead {
+		return fmt.Errorf("post-rollback HEAD mismatch: got %s want %s", strings.TrimSpace(postHead), preHead)
+	}
+	statusRaw, err := runGitHelper(cleanCtx, repoRoot, defaultInspectTimeout, "status", "--porcelain=v1")
+	if err != nil {
+		return fmt.Errorf("verify post-rollback status: %w", err)
+	}
+	if strings.TrimSpace(statusRaw) != "" {
+		return errors.New("working tree remained dirty after rollback")
+	}
+	return nil
 }

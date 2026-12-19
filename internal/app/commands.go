@@ -884,11 +884,12 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			if cfg.Tools.Checkpoints.Enabled {
 				if dataRoot, dErr := storage.ResolveDataRoot(&cfg.Storage); dErr == nil && strings.TrimSpace(dataRoot) != "" {
 					if chkMgr, chkErr := workspace.NewCheckpointManager(&workspace.CheckpointManagerDeps{
-						DB:       a.db,
-						DataRoot: dataRoot,
-						Config:   cfg.Tools.Checkpoints,
-						Tracker:  cliTracker,
-						Logger:   a.logger,
+						DB:                  a.db,
+						DataRoot:            dataRoot,
+						Config:              cfg.Tools.Checkpoints,
+						Tracker:             cliTracker,
+						LatestEventSequence: turnstore.NewEventStore(a.db).LastSequence,
+						Logger:              a.logger,
 					}); chkErr == nil {
 						cliCheckpoints = chkMgr
 					}
@@ -896,14 +897,16 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			}
 		}
 		childOperations, err = child.NewOperations(&child.OperationDeps{
-			Store:       childStore,
-			Harvests:    childStore,
-			Sessions:    turnstore.NewSessionService(a.db),
-			Registry:    childRegistry,
-			Runs:        childRuns,
-			Checkpoints: cliCheckpoints,
-			Tracker:     cliTracker,
-			Vault:       resolvedAllSecrets(cfg),
+			Store:               childStore,
+			Harvests:            childStore,
+			Sessions:            turnstore.NewSessionService(a.db),
+			Registry:            childRegistry,
+			Runs:                childRuns,
+			Checkpoints:         cliCheckpoints,
+			Tracker:             cliTracker,
+			Vault:               resolvedAllSecrets(cfg),
+			LatestEventSequence: turnstore.NewEventStore(a.db).LastSequence,
+			Logger:              a.logger,
 		})
 		if err != nil {
 			return nil, err
@@ -1210,14 +1213,25 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		if dataRoot, dErr := storage.ResolveDataRoot(&cfg.Storage); dErr == nil && strings.TrimSpace(dataRoot) != "" {
 			cliTracker := workspace.NewTracker(cfg.Tools.Workspace, workspace.NewTaintStore(a.db), cfg.Tools.WorkspaceTaintScanEntries, nil, a.logger)
 			if chkMgr, chkErr := workspace.NewCheckpointManager(&workspace.CheckpointManagerDeps{
-				DB:       a.db,
-				DataRoot: dataRoot,
-				Config:   cfg.Tools.Checkpoints,
-				Tracker:  cliTracker,
-				Logger:   a.logger,
+				DB:                  a.db,
+				DataRoot:            dataRoot,
+				Config:              cfg.Tools.Checkpoints,
+				Tracker:             cliTracker,
+				LatestEventSequence: turnstore.NewEventStore(a.db).LastSequence,
+				Logger:              a.logger,
 			}); chkErr == nil {
 				cliTurnCheckpoints = chkMgr
 			}
+		}
+	}
+	var cliHasActiveTurn func(ctx context.Context, sessionID string) (bool, error)
+	if durableSessions, dErr := durablesqlite.NewSessionStore(&durablesqlite.SessionStoreOptions{DB: a.db}); dErr == nil {
+		cliHasActiveTurn = func(ctx context.Context, sessionID string) (bool, error) {
+			status, sErr := durableSessions.Status(ctx, sessionID)
+			if sErr != nil {
+				return false, sErr
+			}
+			return status.ActiveTurnID != "" || status.QueueDepth > 0, nil
 		}
 	}
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
@@ -1227,6 +1241,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		Vault:               resolvedAllSecrets(cfg),
 		Compactor:           sessionCompactorOrNil(compactionMod),
 		Checkpoints:         cliTurnCheckpoints,
+		HasActiveTurn:       cliHasActiveTurn,
 		Logger:              a.logger,
 	})
 	voiceMod, _, speechSvc, err := buildSpeechAndVoice(cfg, a.db, artifactRoot, usageLedger, nil, nil, voiceNativeCapabilityStatus(a.result.CapabilityReport), a.logger)

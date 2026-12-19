@@ -370,7 +370,7 @@ const maxCheckpointedTurnEntries = 1024
 func isWorkspaceMutatingTool(name string) bool {
 	switch name {
 	case "write_file", "edit_file", "multi_edit", "delete_file", "move_file",
-		"exec", "git_branch", "git_commit", "git_push", "code_mode_run":
+		"exec", "git_branch", "git_commit", "git_push", "code_mode_run", "skill_run_script":
 		return true
 	default:
 		return false

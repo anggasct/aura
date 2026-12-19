@@ -3,6 +3,7 @@ package child
 import (
 	stdcontext "context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -14,27 +15,31 @@ import (
 )
 
 type OperationDeps struct {
-	Store       Store
-	Harvests    HarvestRecorder
-	Sessions    SessionStore
-	Registry    CancelRegistry
-	Runs        Canceller
-	Checkpoints *workspace.CheckpointManager
-	Tracker     *workspace.Tracker
-	Vault       *secret.Vault
-	Now         func() time.Time
+	Store               Store
+	Harvests            HarvestRecorder
+	Sessions            SessionStore
+	Registry            CancelRegistry
+	Runs                Canceller
+	Checkpoints         *workspace.CheckpointManager
+	Tracker             *workspace.Tracker
+	Vault               *secret.Vault
+	LatestEventSequence func(ctx stdcontext.Context, sessionID string) (uint64, error)
+	Logger              *slog.Logger
+	Now                 func() time.Time
 }
 
 type Operations struct {
-	store       Store
-	harvests    HarvestRecorder
-	sessions    SessionStore
-	registry    CancelRegistry
-	runs        Canceller
-	checkpoints *workspace.CheckpointManager
-	tracker     *workspace.Tracker
-	vault       *secret.Vault
-	now         func() time.Time
+	store               Store
+	harvests            HarvestRecorder
+	sessions            SessionStore
+	registry            CancelRegistry
+	runs                Canceller
+	checkpoints         *workspace.CheckpointManager
+	tracker             *workspace.Tracker
+	vault               *secret.Vault
+	latestEventSequence func(ctx stdcontext.Context, sessionID string) (uint64, error)
+	logger              *slog.Logger
+	now                 func() time.Time
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -45,6 +50,10 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if now == nil {
 		now = time.Now
 	}
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	harvests := deps.Harvests
 	if harvests == nil {
 		if hr, ok := deps.Store.(HarvestRecorder); ok {
@@ -52,15 +61,17 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		}
 	}
 	return &Operations{
-		store:       deps.Store,
-		harvests:    harvests,
-		sessions:    deps.Sessions,
-		registry:    deps.Registry,
-		runs:        deps.Runs,
-		checkpoints: deps.Checkpoints,
-		tracker:     deps.Tracker,
-		vault:       deps.Vault,
-		now:         now,
+		store:               deps.Store,
+		harvests:            harvests,
+		sessions:            deps.Sessions,
+		registry:            deps.Registry,
+		runs:                deps.Runs,
+		checkpoints:         deps.Checkpoints,
+		tracker:             deps.Tracker,
+		vault:               deps.Vault,
+		latestEventSequence: deps.LatestEventSequence,
+		logger:              logger,
+		now:                 now,
 	}, nil
 }
 

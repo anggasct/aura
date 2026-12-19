@@ -1,6 +1,7 @@
 package child_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
@@ -60,7 +62,7 @@ func TestChildrenDiffInspectionAuthorizationAndSecretRedaction(t *testing.T) {
 	vault.Set("API_KEY", fakeSecret)
 
 	ctx := t.Context()
-	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), operation.Schema(), workspace.Schema(), child.Schema())
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), effect.Schema(), operation.Schema(), workspace.Schema(), child.Schema())
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	parentSess := "main/terminal/owner"
 	sessSvc := turnstore.NewSessionService(db)
@@ -89,7 +91,8 @@ func TestChildrenDiffInspectionAuthorizationAndSecretRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWorktree: %v", err)
 	}
-	writeChildFile(t, filepath.Join(wt.Path, "secret_file.txt"), "token="+fakeSecret+"\n")
+	const fakeAWSKey = "AKIAIOSFODNN7EXAMPLE"
+	writeChildFile(t, filepath.Join(wt.Path, "secret_file.txt"), "token="+fakeSecret+"\naws="+fakeAWSKey+"\n")
 	runChildGit(t, wt.Path, "add", "secret_file.txt")
 	runChildGit(t, wt.Path, "commit", "-m", "add secret file")
 	writeChildFile(t, filepath.Join(wt.Path, "README.md"), "dirty edit\n")
@@ -154,6 +157,14 @@ func TestChildrenDiffInspectionAuthorizationAndSecretRedaction(t *testing.T) {
 		t.Fatalf("unauthorized children.diff: class=%s err=%v, want policy_denied", execOut.Class, execOut.Err)
 	}
 
+	crossSessReq := operationtest.RequestFor(operation.ToolName("children.diff"), json.RawMessage(`{"id":"c-diff"}`), "cross-sess-diff")
+	crossSessReq.PrincipalID = principal.OwnerID
+	crossSessReq.PrincipalClass = principal.ClassOwner
+	crossSessReq.SessionID = "other-owner-session"
+	if execOut := rig.Execute(ctx, crossSessReq); execOut.Class != toolbroker.ResultPolicyDenied && !fault.HasCode(execOut.Err, operation.ErrorCodePolicyDenied) {
+		t.Fatalf("cross-session agent children.diff: class=%s err=%v, want policy_denied", execOut.Class, execOut.Err)
+	}
+
 	agentReq := operationtest.RequestFor(operation.ToolName("children.diff"), json.RawMessage(`{"id":"c-diff"}`), "auth-diff")
 	agentReq.PrincipalID = principal.OwnerID
 	agentReq.PrincipalClass = principal.ClassOwner
@@ -178,15 +189,15 @@ func TestChildrenDiffInspectionAuthorizationAndSecretRedaction(t *testing.T) {
 	if !slices.Contains(out.ChangedFiles, "secret_file.txt") || !slices.Contains(out.ChangedFiles, "README.md") {
 		t.Fatalf("changed_files = %v", out.ChangedFiles)
 	}
-	if strings.Contains(out.Patch, fakeSecret) {
-		t.Fatalf("children.diff leaked configured secret in patch")
+	if strings.Contains(out.Patch, fakeSecret) || strings.Contains(out.Patch, fakeAWSKey) {
+		t.Fatalf("children.diff leaked secret or built-in credential pattern in patch")
 	}
 }
 
 func TestChildrenMergeStrategiesCheckpointConflictTaintAndDiscard(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), operation.Schema(), workspace.Schema(), child.Schema())
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), effect.Schema(), operation.Schema(), workspace.Schema(), child.Schema())
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	parentSess := "main/terminal/owner"
 	sessSvc := turnstore.NewSessionService(db)
@@ -435,4 +446,63 @@ func TestChildrenMergeStrategiesCheckpointConflictTaintAndDiscard(t *testing.T) 
 	if _, err := os.Stat(wtDiscard.Path); !os.IsNotExist(err) {
 		t.Fatalf("discarded worktree directory still exists")
 	}
+
+	t.Run("agent broker requires owner approval for merge and discard under AutoSafe", func(t *testing.T) {
+		wtAgentMerge := seedChild("c-agent-merge", child.StatusSucceeded, false)
+		writeChildFile(t, filepath.Join(wtAgentMerge.Path, "agent_merge.txt"), "agent\n")
+		runChildGit(t, wtAgentMerge.Path, "add", "agent_merge.txt")
+		runChildGit(t, wtAgentMerge.Path, "commit", "-m", "agent merge commit")
+
+		wtAgentDiscard := seedChild("c-agent-discard", child.StatusSucceeded, false)
+		writeChildFile(t, filepath.Join(wtAgentDiscard.Path, "agent_wip.txt"), "wip\n")
+
+		var approvalPrompts int
+		allowApproval := false
+		agentRig := operationtest.NewRig(t, &operationtest.Options{
+			DB:       db,
+			Catalogs: []operation.Catalog{child.Catalog()},
+			Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+			AnswerCards: func(_ context.Context, _ *toolbroker.ApprovalPrompt) (bool, error) {
+				approvalPrompts++
+				return allowApproval, nil
+			},
+		})
+
+		mergeReq := operationtest.RequestFor(operation.ToolName("children.merge"), json.RawMessage(`{"id":"c-agent-merge","strategy":"squash"}`), "agent-merge-deny")
+		mergeReq.PrincipalID = principal.OwnerID
+		mergeReq.PrincipalClass = principal.ClassOwner
+		mergeReq.Origin = turn.OriginTerminal
+		mergeReq.SessionID = parentSess
+		if out := agentRig.Execute(t.Context(), mergeReq); out.Class == toolbroker.ResultOK {
+			t.Fatalf("rejected agent merge unexpectedly succeeded: %s", out.Output)
+		} else if approvalPrompts != 1 {
+			t.Fatalf("merge approval prompts = %d, want 1 (class=%s err=%v output=%s)", approvalPrompts, out.Class, out.Err, out.Output)
+		}
+
+		allowApproval = true
+		mergeReq2 := operationtest.RequestFor(operation.ToolName("children.merge"), json.RawMessage(`{"id":"c-agent-merge","strategy":"squash"}`), "agent-merge-allow")
+		mergeReq2.PrincipalID = principal.OwnerID
+		mergeReq2.PrincipalClass = principal.ClassOwner
+		mergeReq2.Origin = turn.OriginTerminal
+		mergeReq2.SessionID = parentSess
+		if out := agentRig.Execute(t.Context(), mergeReq2); out.Err != nil || out.Class != toolbroker.ResultOK {
+			t.Fatalf("approved agent merge failed: class=%s err=%v output=%s", out.Class, out.Err, out.Output)
+		}
+		if approvalPrompts != 2 {
+			t.Fatalf("merge approval prompts after allow = %d, want 2", approvalPrompts)
+		}
+
+		allowApproval = false
+		discReq := operationtest.RequestFor(operation.ToolName("children.discard"), json.RawMessage(`{"id":"c-agent-discard","force":true}`), "agent-discard-deny")
+		discReq.PrincipalID = principal.OwnerID
+		discReq.PrincipalClass = principal.ClassOwner
+		discReq.Origin = turn.OriginTerminal
+		discReq.SessionID = parentSess
+		if out := agentRig.Execute(t.Context(), discReq); out.Class == toolbroker.ResultOK {
+			t.Fatalf("rejected agent discard unexpectedly succeeded: %s", out.Output)
+		}
+		if approvalPrompts != 3 {
+			t.Fatalf("discard approval prompts = %d, want 3", approvalPrompts)
+		}
+	})
 }

@@ -1420,12 +1420,13 @@ func (b *build) buildKernel(ctx context.Context) error {
 		if b.cfg.Tools.Checkpoints.Enabled {
 			if dataRoot, dErr := storage.ResolveDataRoot(&b.cfg.Storage); dErr == nil && strings.TrimSpace(dataRoot) != "" {
 				chkMgr, chkErr := workspace.NewCheckpointManager(&workspace.CheckpointManagerDeps{
-					DB:       b.db,
-					DataRoot: dataRoot,
-					Config:   b.cfg.Tools.Checkpoints,
-					Tracker:  b.workspaceTracker,
-					Logger:   b.logger,
-					Clock:    b.clock.Now,
+					DB:                  b.db,
+					DataRoot:            dataRoot,
+					Config:              b.cfg.Tools.Checkpoints,
+					Tracker:             b.workspaceTracker,
+					LatestEventSequence: turnstore.NewEventStore(b.db).LastSequence,
+					Logger:              b.logger,
+					Clock:               b.clock.Now,
 				})
 				if chkErr != nil {
 					return chkErr
@@ -3535,6 +3536,37 @@ func (b *build) buildChatSurface() error {
 	if b.commandCenterMod != nil {
 		commandCenter = b.commandCenterMod.Control()
 	}
+	var chatOps command.Operations
+	if b.db != nil {
+		var hasActiveTurn func(ctx context.Context, sessionID string) (bool, error)
+		if b.engine != nil {
+			hasActiveTurn = b.engine.HasActiveTurn
+		}
+		turnOperations := turnops.NewOperations(&turnops.OperationDeps{
+			DB:                  b.db,
+			Config:              &cfg.Replay,
+			DefaultDeliveryMode: cfg.Runtime.DeliveryMode,
+			Vault:               resolvedAllSecrets(cfg),
+			Compactor:           sessionCompactorOrNil(b.compaction),
+			Checkpoints:         b.checkpoints,
+			HasActiveTurn:       hasActiveTurn,
+			Logger:              b.logger,
+			Clock:               b.clock,
+		})
+		if opReg, opErr := operation.NewRegistry([]operation.Catalog{turnops.Catalog()}, turnOperations.Bindings(), &operation.Deps{
+			DB:     b.db,
+			Files:  b.operationFiles(),
+			Clock:  b.clock,
+			Logger: b.logger,
+		}); opErr == nil {
+			if opChat, cErr := operation.NewChat(&operation.ChatDeps{
+				Registry:     opReg,
+				Capabilities: b.result.CapabilityReport.Active(),
+			}); cErr == nil {
+				chatOps = opChat
+			}
+		}
+	}
 	console, err := terminal.New(&terminal.Deps{
 		Runner:          runner,
 		Sessions:        sessions,
@@ -3547,6 +3579,7 @@ func (b *build) buildChatSurface() error {
 		SessionID:       opts.SessionID,
 		AgentID:         chat.agentID,
 		Skills:          skillList,
+		Operations:      chatOps,
 		CommandRecorder: commandRecorder,
 		CloseInput:      closeInput,
 		TTY:             tty,
