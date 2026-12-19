@@ -45,7 +45,7 @@ const childMultiStepVersion = 41
 const childSuppressWakeupVersion = 51
 const childAttributionVersion = 65
 const childWorktreeVersion = 79
-const childDiagnosticsVersion = 96
+const childDiagnosticsVersion = 98
 
 const childDiagnosticsSQL = `
 ALTER TABLE child_run ADD COLUMN error_code TEXT NOT NULL DEFAULT '';
