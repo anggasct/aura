@@ -200,81 +200,87 @@ type ApprovalScope struct {
 type ApprovalScoper func(ctx context.Context, request *ToolRequest) (ApprovalScope, error)
 
 type Options struct {
-	Policy                   approval.Policy
-	Adapters                 map[string]Adapter
-	Secrets                  []string
-	MaxInlineResultBytes     int64
-	Artifacts                storage.ArtifactStore
-	Effects                  *effect.Executor
-	Observer                 Observer
-	ApprovalDecider          ApprovalDecider
-	DurableApprovals         DurableApprovalBridge
-	Access                   AccessPolicy
-	ApprovalGuards           map[string]ApprovalGuard
-	ApprovalScopers          map[string]ApprovalScoper
-	ApprovalReachable        func(sessionID string) bool
-	ApprovalFullViewLimit    func(sessionID string) int
-	ApprovalMode             func(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode
-	PlanningReadOnly         func(ctx context.Context, sessionID string) bool
-	HostCapabilities         []string
-	ArgumentChecks           map[string]ArgumentCheck
-	Clock                    durable.Clock
-	FinalizationTimeout      time.Duration
-	WebOnly                  WebOnlyLimits
-	Tainted                  TaintedLimits
-	ObserveTaintRelief       func(ctx context.Context, toolName, relief, outcome string)
-	ObserveTaintedTrustGrant func(ctx context.Context, outcome string)
-	Retry                    RetryConfig
-	Resilience               RetryRecorder
-	RandFloat64              func() float64
-	Sleep                    func(context.Context, time.Duration) error
-	ReadCache                *ReadCacheConfig
-	ObserveReadCache         func(ctx context.Context, outcome, domain string)
-	PolicyPreGate            PolicyPreGate
-	ActionReviewer           ActionReviewer
+	Policy                       approval.Policy
+	Adapters                     map[string]Adapter
+	Secrets                      []string
+	MaxInlineResultBytes         int64
+	Artifacts                    storage.ArtifactStore
+	Effects                      *effect.Executor
+	Observer                     Observer
+	ApprovalDecider              ApprovalDecider
+	DurableApprovals             DurableApprovalBridge
+	Access                       AccessPolicy
+	ApprovalGuards               map[string]ApprovalGuard
+	ApprovalScopers              map[string]ApprovalScoper
+	ApprovalReachable            func(sessionID string) bool
+	ApprovalFullViewLimit        func(sessionID string) int
+	ApprovalMode                 func(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode
+	PlanningReadOnly             func(ctx context.Context, sessionID string) bool
+	HostCapabilities             []string
+	ArgumentChecks               map[string]ArgumentCheck
+	Clock                        durable.Clock
+	FinalizationTimeout          time.Duration
+	WebOnly                      WebOnlyLimits
+	Tainted                      TaintedLimits
+	ObserveTaintRelief           func(ctx context.Context, toolName, relief, outcome string)
+	ObserveTaintedTrustGrant     func(ctx context.Context, outcome string)
+	Retry                        RetryConfig
+	Resilience                   RetryRecorder
+	RandFloat64                  func() float64
+	Sleep                        func(context.Context, time.Duration) error
+	ReadCache                    *ReadCacheConfig
+	ObserveReadCache             func(ctx context.Context, outcome, domain string)
+	PolicyPreGate                PolicyPreGate
+	ActionReviewer               ActionReviewer
+	BeforeFirstWorkspaceMutation PreMutationCheckpoint
 }
+
+type PreMutationCheckpoint func(ctx context.Context, request *ToolRequest) error
 
 type ArgumentCheck func(arguments json.RawMessage) error
 
 type Broker struct {
-	mu                       sync.RWMutex
-	definitions              map[string]*tools.Definition
-	engine                   *approval.Engine
-	adapters                 map[string]Adapter
-	secretMu                 sync.RWMutex
-	secrets                  []string
-	maxInlineResultBytes     int64
-	artifacts                storage.ArtifactStore
-	effects                  *effect.Executor
-	observer                 Observer
-	decider                  ApprovalDecider
-	durableApprovals         DurableApprovalBridge
-	access                   AccessPolicy
-	guards                   map[string]ApprovalGuard
-	scopers                  map[string]ApprovalScoper
-	approvalReachable        func(sessionID string) bool
-	approvalFullViewLimit    func(sessionID string) int
-	approvalMode             func(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode
-	planningReadOnly         func(ctx context.Context, sessionID string) bool
-	argumentChecks           map[string]ArgumentCheck
-	previewers               map[string]Previewer
-	recoveries               map[string]Recovery
-	durableWaits             map[string]DurableWaitHandler
-	clock                    durable.Clock
-	finalizationTimeout      time.Duration
-	webOnly                  WebOnlyLimits
-	tainted                  TaintedLimits
-	observeTaintRelief       func(ctx context.Context, toolName, relief, outcome string)
-	observeTaintedTrustGrant func(ctx context.Context, outcome string)
-	readCache                *ReadCache
-	batchGrants              batchGrantStore
-	retry                    RetryConfig
-	resilience               RetryRecorder
-	randFloat64              func() float64
-	sleep                    func(context.Context, time.Duration) error
-	catalogVersion           atomic.Uint64
-	preGate                  PolicyPreGate
-	reviewer                 ActionReviewer
+	mu                           sync.RWMutex
+	definitions                  map[string]*tools.Definition
+	engine                       *approval.Engine
+	adapters                     map[string]Adapter
+	secretMu                     sync.RWMutex
+	secrets                      []string
+	maxInlineResultBytes         int64
+	artifacts                    storage.ArtifactStore
+	effects                      *effect.Executor
+	observer                     Observer
+	decider                      ApprovalDecider
+	durableApprovals             DurableApprovalBridge
+	access                       AccessPolicy
+	guards                       map[string]ApprovalGuard
+	scopers                      map[string]ApprovalScoper
+	approvalReachable            func(sessionID string) bool
+	approvalFullViewLimit        func(sessionID string) int
+	approvalMode                 func(ctx context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode
+	planningReadOnly             func(ctx context.Context, sessionID string) bool
+	argumentChecks               map[string]ArgumentCheck
+	previewers                   map[string]Previewer
+	recoveries                   map[string]Recovery
+	durableWaits                 map[string]DurableWaitHandler
+	clock                        durable.Clock
+	finalizationTimeout          time.Duration
+	webOnly                      WebOnlyLimits
+	tainted                      TaintedLimits
+	observeTaintRelief           func(ctx context.Context, toolName, relief, outcome string)
+	observeTaintedTrustGrant     func(ctx context.Context, outcome string)
+	readCache                    *ReadCache
+	batchGrants                  batchGrantStore
+	retry                        RetryConfig
+	resilience                   RetryRecorder
+	randFloat64                  func() float64
+	sleep                        func(context.Context, time.Duration) error
+	beforeFirstWorkspaceMutation PreMutationCheckpoint
+	checkpointMu                 sync.Mutex
+	checkpointedTurns            map[string]struct{}
+	catalogVersion               atomic.Uint64
+	preGate                      PolicyPreGate
+	reviewer                     ActionReviewer
 }
 
 func New(options *Options) (*Broker, error) {
@@ -320,41 +326,90 @@ func New(options *Options) (*Broker, error) {
 		}
 	}
 	return &Broker{
-		definitions:              definitions,
-		engine:                   engine,
-		adapters:                 cloneAdapters(options.Adapters),
-		secrets:                  slices.Clone(options.Secrets),
-		maxInlineResultBytes:     options.MaxInlineResultBytes,
-		artifacts:                options.Artifacts,
-		effects:                  options.Effects,
-		observer:                 options.Observer,
-		decider:                  options.ApprovalDecider,
-		durableApprovals:         options.DurableApprovals,
-		access:                   options.Access,
-		guards:                   guards,
-		scopers:                  scopers,
-		approvalReachable:        options.ApprovalReachable,
-		approvalFullViewLimit:    options.ApprovalFullViewLimit,
-		approvalMode:             options.ApprovalMode,
-		planningReadOnly:         options.PlanningReadOnly,
-		argumentChecks:           argumentChecks,
-		previewers:               map[string]Previewer{},
-		recoveries:               map[string]Recovery{},
-		durableWaits:             map[string]DurableWaitHandler{},
-		clock:                    clock,
-		finalizationTimeout:      finalizationTimeout,
-		webOnly:                  options.WebOnly,
-		tainted:                  options.Tainted,
-		observeTaintRelief:       options.ObserveTaintRelief,
-		observeTaintedTrustGrant: options.ObserveTaintedTrustGrant,
-		retry:                    options.Retry.normalized(),
-		resilience:               options.Resilience,
-		randFloat64:              options.RandFloat64,
-		sleep:                    options.Sleep,
-		readCache:                readCache,
-		preGate:                  options.PolicyPreGate,
-		reviewer:                 options.ActionReviewer,
+		definitions:                  definitions,
+		engine:                       engine,
+		adapters:                     cloneAdapters(options.Adapters),
+		secrets:                      slices.Clone(options.Secrets),
+		maxInlineResultBytes:         options.MaxInlineResultBytes,
+		artifacts:                    options.Artifacts,
+		effects:                      options.Effects,
+		observer:                     options.Observer,
+		decider:                      options.ApprovalDecider,
+		durableApprovals:             options.DurableApprovals,
+		access:                       options.Access,
+		guards:                       guards,
+		scopers:                      scopers,
+		approvalReachable:            options.ApprovalReachable,
+		approvalFullViewLimit:        options.ApprovalFullViewLimit,
+		approvalMode:                 options.ApprovalMode,
+		planningReadOnly:             options.PlanningReadOnly,
+		argumentChecks:               argumentChecks,
+		previewers:                   map[string]Previewer{},
+		recoveries:                   map[string]Recovery{},
+		durableWaits:                 map[string]DurableWaitHandler{},
+		clock:                        clock,
+		finalizationTimeout:          finalizationTimeout,
+		webOnly:                      options.WebOnly,
+		tainted:                      options.Tainted,
+		observeTaintRelief:           options.ObserveTaintRelief,
+		observeTaintedTrustGrant:     options.ObserveTaintedTrustGrant,
+		retry:                        options.Retry.normalized(),
+		resilience:                   options.Resilience,
+		randFloat64:                  options.RandFloat64,
+		sleep:                        options.Sleep,
+		readCache:                    readCache,
+		preGate:                      options.PolicyPreGate,
+		reviewer:                     options.ActionReviewer,
+		beforeFirstWorkspaceMutation: options.BeforeFirstWorkspaceMutation,
+		checkpointedTurns:            make(map[string]struct{}),
 	}, nil
+}
+
+const maxCheckpointedTurnEntries = 1024
+
+func isWorkspaceMutatingTool(name string) bool {
+	switch name {
+	case "write_file", "edit_file", "multi_edit", "delete_file", "move_file",
+		"exec", "git_branch", "git_commit", "git_push", "code_mode_run":
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *Broker) maybeCapturePreMutationCheckpoint(ctx context.Context, req *ToolRequest, settled bool) error {
+	if b == nil || b.beforeFirstWorkspaceMutation == nil || req == nil || settled {
+		return nil
+	}
+	if !isWorkspaceMutatingTool(req.ToolName) {
+		return nil
+	}
+	if req.Delegation != nil || req.Unattended || req.PrincipalClass != principal.ClassOwner {
+		return nil
+	}
+	if req.Origin == turn.OriginChild || req.Origin == turn.OriginWorkflow {
+		return nil
+	}
+	if req.SessionID == "" || req.TurnID == "" {
+		return nil
+	}
+	key := req.SessionID + "\x00" + req.TurnID
+	b.checkpointMu.Lock()
+	_, already := b.checkpointedTurns[key]
+	b.checkpointMu.Unlock()
+	if already {
+		return nil
+	}
+	if err := b.beforeFirstWorkspaceMutation(ctx, req); err != nil {
+		return err
+	}
+	b.checkpointMu.Lock()
+	if len(b.checkpointedTurns) >= maxCheckpointedTurnEntries {
+		clear(b.checkpointedTurns)
+	}
+	b.checkpointedTurns[key] = struct{}{}
+	b.checkpointMu.Unlock()
+	return nil
 }
 
 func isMutatingTool(def *tools.Definition) bool {
@@ -1117,6 +1172,9 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		if err := slot.AwaitExecution(ctx); err != nil {
 			return ToolResult{}, b.contextError(ctx, entryDeadline)
 		}
+	}
+	if err := b.maybeCapturePreMutationCheckpoint(ctx, &canonical, settled); err != nil {
+		return ToolResult{}, err
 	}
 	if b.readCache != nil {
 		if domains := cacheDomainsToInvalidate(definition); len(domains) > 0 {

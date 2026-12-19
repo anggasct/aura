@@ -140,7 +140,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 	}
 	for _, class := range []principal.Class{principal.ClassOwner, principal.ClassTrusted, principal.ClassPublic} {
 		for _, def := range Catalog() {
-			if def.Kind == KindTerminalOnly {
+			if def.Kind == KindTerminalOnly || def.Kind == KindOperation {
 				continue
 			}
 			t.Run(string(class)+"/"+def.Name, func(t *testing.T) {

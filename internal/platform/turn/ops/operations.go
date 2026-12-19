@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 const (
@@ -29,6 +30,8 @@ type OperationDeps struct {
 	Vault               *secret.Vault
 	Effects             EffectStateReader
 	Compactor           SessionCompactor
+	Checkpoints         *workspace.CheckpointManager
+	HasActiveTurn       func(ctx context.Context, sessionID string) (bool, error)
 	Logger              *slog.Logger
 	Clock               durable.Clock
 }
@@ -40,6 +43,8 @@ type Operations struct {
 	vault               *secret.Vault
 	effects             EffectStateReader
 	compactor           SessionCompactor
+	checkpoints         *workspace.CheckpointManager
+	hasActiveTurn       func(ctx context.Context, sessionID string) (bool, error)
 	logger              *slog.Logger
 	clock               durable.Clock
 }
@@ -51,6 +56,8 @@ func NewOperations(deps *OperationDeps) *Operations {
 	var vault *secret.Vault
 	var effects EffectStateReader
 	var compactor SessionCompactor
+	var checkpoints *workspace.CheckpointManager
+	var hasActiveTurn func(ctx context.Context, sessionID string) (bool, error)
 	var logger *slog.Logger
 	var clock durable.Clock
 	if deps != nil {
@@ -64,6 +71,8 @@ func NewOperations(deps *OperationDeps) *Operations {
 		vault = deps.Vault
 		effects = deps.Effects
 		compactor = deps.Compactor
+		checkpoints = deps.Checkpoints
+		hasActiveTurn = deps.HasActiveTurn
 		logger = deps.Logger
 		clock = deps.Clock
 	}
@@ -83,6 +92,8 @@ func NewOperations(deps *OperationDeps) *Operations {
 		vault:               vault,
 		effects:             effects,
 		compactor:           compactor,
+		checkpoints:         checkpoints,
+		hasActiveTurn:       hasActiveTurn,
 		logger:              logger,
 		clock:               clock,
 	}
@@ -96,6 +107,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: OperationExport, Handle: o.handleExport},
 		{ID: OperationCompact, Handle: o.handleCompact},
 		{ID: OperationMode, Handle: o.handleMode},
+		{ID: OperationRewind, Handle: o.handleRewind},
 	}
 }
 
@@ -111,6 +123,9 @@ func moduleFailure(err error) error {
 	}
 	if _, ok := fault.CodeOf[turnstore.ErrorCode](err); ok {
 		return operation.ModuleFailure[turnstore.ErrorCode](err)
+	}
+	if _, ok := fault.CodeOf[workspace.ErrorCode](err); ok {
+		return operation.ModuleFailure[workspace.ErrorCode](err)
 	}
 	return err
 }
