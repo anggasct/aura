@@ -76,7 +76,7 @@ func TestNodesSchemaMigration(t *testing.T) {
 	allMigs := Migrations()
 	var upTo85 []dbsqlite.Migration
 	for _, m := range allMigs {
-		if m.Version <= 88 {
+		if m.Version <= 92 {
 			upTo85 = append(upTo85, m)
 		}
 	}

@@ -2,9 +2,9 @@ package nodes
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const schemaStepVersion = 89
+const schemaStepVersion = 93
 
-const schemaStep89SQL = `
+const schemaStep93SQL = `
 CREATE TABLE device_node (
     device_id                  TEXT PRIMARY KEY REFERENCES app_device(id) ON DELETE CASCADE,
     owner_id                   TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
@@ -125,7 +125,7 @@ func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "nodes",
 		Steps: []sqlite.Step{
-			{Version: schemaStepVersion, SQL: schemaStep89SQL},
+			{Version: schemaStepVersion, SQL: schemaStep93SQL},
 		},
 	}
 }
