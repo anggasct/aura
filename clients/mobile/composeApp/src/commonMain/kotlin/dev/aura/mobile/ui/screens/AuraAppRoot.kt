@@ -19,7 +19,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -87,7 +91,11 @@ import dev.aura.mobile.protocol.TalkBargeInAction
 import dev.aura.mobile.protocol.TalkPhase
 import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkSessionState
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
+import dev.aura.mobile.ui.components.AuraTabItem
+import dev.aura.mobile.ui.components.AuraTabStrip
 import dev.aura.mobile.ui.components.CanvasPanelContent
 import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.ImageLightboxOverlay
@@ -706,6 +714,28 @@ fun AuraAppRoot(
                             )
                         }
 
+                        AppRoute.WORKSPACE_HUB -> {
+                            WorkspaceHubScreen(
+                                state = buildWorkspaceHubState(state),
+                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onOpenApprovals = { controller.navigate(AppRoute.INBOX) },
+                                onSelectModule = { module ->
+                                    when (module) {
+                                        WorkspaceModuleId.LIVE_AGENTS -> controller.openLiveAgents()
+                                        WorkspaceModuleId.OPERATIONS_HUB -> controller.openOperationsHub()
+                                        WorkspaceModuleId.LIVE_CANVAS -> {
+                                            controller.navigate(AppRoute.CHAT)
+                                            controller.openCanvasPanel()
+                                        }
+                                        WorkspaceModuleId.INTEGRATIONS -> controller.openIntegrationsHub()
+                                        WorkspaceModuleId.REVIEWER_SAFETY -> controller.openReviewerSafety()
+                                        WorkspaceModuleId.HEALTH_EVOLUTION -> controller.openHealthEvolution()
+                                        WorkspaceModuleId.SMART_HOME -> controller.openSmartHome()
+                                    }
+                                },
+                            )
+                        }
+
                         AppRoute.CHAT -> {
                             ModalNavigationDrawer(
                                 drawerState = drawerState,
@@ -720,49 +750,13 @@ fun AuraAppRoot(
                                             scope.launch { drawerState.close() }
                                             controller.navigate(AppRoute.INBOX)
                                         },
-                                        onOpenLiveAgents = {
+                                        onOpenWorkspaceHub = {
                                             scope.launch { drawerState.close() }
-                                            controller.openLiveAgents()
-                                        },
-                                        onOpenOperationsHub = {
-                                            scope.launch { drawerState.close() }
-                                            controller.openOperationsHub()
-                                        },
-                                        onOpenIntegrations = {
-                                            scope.launch { drawerState.close() }
-                                            controller.openIntegrationsHub()
-                                        },
-                                        onOpenReviewerSafety = {
-                                            scope.launch { drawerState.close() }
-                                            controller.openReviewerSafety()
-                                        },
-                                        onOpenHealthEvolution = {
-                                            scope.launch { drawerState.close() }
-                                            controller.openHealthEvolution()
-                                        },
-                                        onOpenSmartHome = {
-                                            scope.launch { drawerState.close() }
-                                            controller.openSmartHome()
-                                        },
-                                        onOpenCanvas = {
-                                            scope.launch { drawerState.close() }
-                                            controller.openCanvasPanel()
-                                        },
-                                        onOpenPersonaPicker = {
-                                            scope.launch { drawerState.close() }
-                                            showPersonaSheet = true
+                                            controller.navigate(AppRoute.WORKSPACE_HUB)
                                         },
                                         onSelectSession = { s ->
                                             scope.launch { drawerState.close() }
                                             controller.openSession(s)
-                                        },
-                                        onRenameSession = { s ->
-                                            scope.launch { drawerState.close() }
-                                            renamingSession = s
-                                        },
-                                        onDeleteSession = { s ->
-                                            scope.launch { drawerState.close() }
-                                            deletingSession = s
                                         },
                                         onOpenSessionActions = { s ->
                                             scope.launch { drawerState.close() }
@@ -1232,6 +1226,8 @@ private fun AppLockOverlay(onUnlock: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1243,22 +1239,15 @@ private fun AppLockOverlay(onUnlock: () -> Unit) {
             color = c.ink,
             modifier = Modifier.padding(top = 14.dp),
         )
-        Box(
+        AuraActionButton(
+            label = "Unlock",
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
+            onClick = onUnlock,
             modifier = Modifier
                 .padding(top = 20.dp)
-                .fillMaxWidth()
-                .height(48.dp)
-                .clip(RoundedCornerShape(13.dp))
-                .background(c.primaryBg)
-                .clickable(onClick = onUnlock),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "Unlock",
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = c.primaryFg,
-            )
-        }
+                .widthIn(max = 320.dp),
+        )
     }
 }
 
@@ -1269,6 +1258,8 @@ private fun SignedOutRevokedScreen(onPairAgain: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(28.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1281,21 +1272,13 @@ private fun SignedOutRevokedScreen(onPairAgain: () -> Unit) {
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 10.dp, bottom = 24.dp),
         )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .clip(RoundedCornerShape(13.dp))
-                .background(c.primaryBg)
-                .clickable(onClick = onPairAgain),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "Pair Again",
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = c.primaryFg,
-            )
-        }
+        AuraActionButton(
+            label = "Pair Again",
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
+            onClick = onPairAgain,
+            modifier = Modifier.widthIn(max = 320.dp),
+        )
     }
 }
 
@@ -1964,52 +1947,22 @@ private fun CanvasInspectorSheetContent(
             .fillMaxHeight(0.75f),
     ) {
         if (tabs.size > 1) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                tabs.forEach { tab ->
-                    val selected = tab.id == panel.id
-                    val tabShape = CircleShape
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(tabShape)
-                            .background(if (selected) c.primaryBg else c.surface)
-                            .border(
-                                width = 1.dp,
-                                color = if (selected) c.primaryBg else c.hairline,
-                                shape = tabShape,
-                            )
-                            .clickable(role = Role.Button) {
-                                if (!selected) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectTab(tab.id)
-                                }
-                            }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (!selected) {
-                            CanvasStatusDot(status = tab.status, sizeDp = 6f)
-                        }
-                        Text(
-                            text = tab.title.ifBlank { tab.kind.replaceFirstChar { it.uppercase() } },
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (selected) c.primaryFg else c.ink2,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+            AuraTabStrip(
+                tabs = tabs.map { tab ->
+                    AuraTabItem(
+                        id = tab.id,
+                        label = tab.title.ifBlank { tab.kind.replaceFirstChar { it.uppercase() } },
+                    )
+                },
+                selected = panel.id,
+                onSelect = { tabId ->
+                    if (tabId != panel.id) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectTab(tabId)
                     }
-                }
-            }
+                },
+                contentPadding = PaddingValues(horizontal = 20.dp),
+            )
         }
 
         Row(
@@ -2082,23 +2035,16 @@ private fun CanvasInspectorSheetContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .clickable(enabled = !busy, role = Role.Button) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onDismissPanel()
-                        }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Dismiss",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.ink3,
-                    )
-                }
+                AuraActionButton(
+                    label = "Dismiss",
+                    variant = AuraButtonVariant.Subtle,
+                    dense = true,
+                    enabled = !busy,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onDismissPanel()
+                    },
+                )
                 IconButton(onClick = onCloseSheet, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = AuraIcons.Close,

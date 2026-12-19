@@ -154,7 +154,11 @@ fun OnboardingScreen(
                     PairingInfoRow("Unlock Key", state.pendingPairing?.publicKeyAlg ?: "ecdsa_p256")
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IndeterminateProgressBar(modifier = Modifier.fillMaxWidth())
+                    IndeterminateProgressBar(
+                        trackColor = c.surface2,
+                        fillColor = c.primaryBg,
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                    )
                     Text("Waiting for owner confirmation…", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
                 }
                 AuraActionButton(

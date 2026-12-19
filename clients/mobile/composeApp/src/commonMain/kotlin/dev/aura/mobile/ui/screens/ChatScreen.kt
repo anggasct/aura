@@ -110,14 +110,25 @@ import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
+import dev.aura.mobile.ui.components.ActiveTurnOverridesStrip
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraIconAction
+import dev.aura.mobile.ui.components.AuraModalBottomSheet
+import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraSegmentOption
+import dev.aura.mobile.ui.components.AuraSegmentedControl
+import dev.aura.mobile.ui.components.AuraTextField
+import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.CommandTimelineCard
-import dev.aura.mobile.ui.components.ComposerControlsBar
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.components.MarkdownContent
 import dev.aura.mobile.ui.components.PlatformImagePreview
 import dev.aura.mobile.ui.components.SlashAutocompleteSheet
+import dev.aura.mobile.ui.components.TurnControlsSheetContent
 import dev.aura.mobile.ui.components.buildLinkifiedText
+import dev.aura.mobile.ui.components.hasActiveTurnOverrides
 import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ActiveToolActivity
@@ -366,7 +377,7 @@ fun ChatScreen(
         }
     }
 
-    val connDotAlpha = if (state.connectionState == RealtimeConnectionState.CONNECTED) {
+    val connDotAlpha = if (reducedMotion || state.connectionState == RealtimeConnectionState.CONNECTED) {
         1f
     } else {
         val pulse = rememberInfiniteTransition(label = "conn-pulse")
@@ -381,129 +392,89 @@ fun ChatScreen(
         )
         a
     }
+    var showTurnControlsSheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.bg)
-            .statusBarsPadding(),
+            .background(c.bg),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 4.dp),
-        ) {
-            IconButton(
-                onClick = onOpenDrawer,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .size(48.dp),
-            ) {
-                Icon(AuraIcons.Menu, contentDescription = "Menu", tint = c.ink2, modifier = Modifier.size(21.dp))
-            }
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 104.dp)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Md))
-                    .clickable(role = Role.Button, onClick = onOpenPersonaSheet)
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+        AuraTopBar(
+            title = personaTitle,
+            onNavigateBack = onOpenDrawer,
+            navigationIcon = AuraIcons.Menu,
+            navigationContentDescription = "Menu",
+            showBottomDivider = false,
+            titleContent = {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Md))
+                        .clickable(role = Role.Button, onClick = onOpenPersonaSheet)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .alpha(connDotAlpha)
-                            .clip(CircleShape)
-                            .background(
-                                if (state.connectionState == RealtimeConnectionState.CONNECTED) c.ok else c.warn,
-                            ),
-                    )
-                    Text(
-                        text = personaTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = c.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                        AuraIcons.ChevronDown,
-                        contentDescription = "Switch persona",
-                        tint = c.ink3,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-                if (activeSessionTitle.isNotBlank()) {
-                    Text(
-                        text = activeSessionTitle,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
-                        color = c.ink3,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.align(Alignment.CenterEnd),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!state.isReadOnlyCrossChannel && timeline.isNotEmpty()) {
-                    IconButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenRewind()
-                        },
-                        modifier = Modifier.size(48.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(AuraIcons.History, contentDescription = "Rewind checkpoint", tint = c.ink2, modifier = Modifier.size(18.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .alpha(connDotAlpha)
+                                .clip(CircleShape)
+                                .background(
+                                    if (state.connectionState == RealtimeConnectionState.CONNECTED) c.ok else c.warn,
+                                ),
+                        )
+                        Text(
+                            text = personaTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Icon(
+                            AuraIcons.ChevronDown,
+                            contentDescription = "Switch persona",
+                            tint = c.ink3,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    if (activeSessionTitle.isNotBlank()) {
+                        Text(
+                            text = activeSessionTitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                            color = c.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                IconButton(
+            },
+            actions = {
+                AuraIconAction(
+                    icon = AuraIcons.ComposeNew,
+                    contentDescription = "New chat",
+                    tint = c.ink2,
+                    iconSize = 19.dp,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onNewSession()
                     },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(AuraIcons.ComposeNew, contentDescription = "New chat", tint = c.ink2, modifier = Modifier.size(19.dp))
-                }
-                Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    IconButton(onClick = onOpenInbox, modifier = Modifier.size(48.dp)) {
-                        Icon(AuraIcons.Shield, contentDescription = "Approvals", tint = c.ink2, modifier = Modifier.size(20.dp))
-                    }
-                    if (state.openApprovalsCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 5.dp, end = 4.dp)
-                                .heightIn(min = 18.dp)
-                                .widthIn(min = 18.dp)
-                                .clip(CircleShape)
-                                .background(c.primaryBg)
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = formatApprovalBadgeText(state.openApprovalsCount),
-                                color = c.primaryFg,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-        }
+                )
+                AuraIconAction(
+                    icon = AuraIcons.Shield,
+                    contentDescription = "Approvals",
+                    tint = c.ink2,
+                    iconSize = 20.dp,
+                    badgeCount = state.openApprovalsCount,
+                    onClick = onOpenInbox,
+                )
+            },
+        )
 
         val streamRefreshError = state.streamRefreshError
         when {
@@ -767,9 +738,6 @@ fun ChatScreen(
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(CircleShape)
-                        .background(c.surface2)
-                        .border(1.dp, c.hairlineStrong, CircleShape)
                         .clickable(role = Role.Button) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             scope.launch {
@@ -779,12 +747,21 @@ fun ChatScreen(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        AuraIcons.ArrowDown,
-                        contentDescription = "Scroll to latest",
-                        tint = c.ink,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(c.surface)
+                            .border(1.dp, c.hairlineStrong, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            AuraIcons.ArrowDown,
+                            contentDescription = "Scroll to latest",
+                            tint = c.ink,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                 }
             }
         }
@@ -826,13 +803,12 @@ fun ChatScreen(
                     )
                 }
 
-                ComposerControlsBar(
+                ActiveTurnOverridesStrip(
                     selectedTierHint = state.selectedTierHint,
                     selectedEffortHint = state.selectedEffortHint,
                     selectedSkill = state.selectedSkill,
-                    onSelectTierHint = onSelectTierHint,
-                    onSelectEffortHint = onSelectEffortHint,
-                    onOpenSkillPicker = onOpenSkillPicker,
+                    onClearTier = { onSelectTierHint(null) },
+                    onClearEffort = { onSelectEffortHint(null) },
                     onClearSkill = onClearSkill,
                 )
 
@@ -841,14 +817,13 @@ fun ChatScreen(
                     enter = fadeIn(tween(150)) + expandVertically(tween(180)),
                     exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
                 ) {
-                    ActiveTurnDeliveryStrip(
-                        currentMode = state.deliveryMode,
-                        expanded = showActiveDeliveryPicker,
-                        onToggleExpanded = { showActiveDeliveryPicker = !showActiveDeliveryPicker },
-                        onSelectMode = { mode ->
-                            onSelectDeliveryMode(mode)
-                            showActiveDeliveryPicker = false
-                        },
+                    AuraSegmentedControl(
+                        options = DeliveryModeOptions.map { AuraSegmentOption(it.mode, it.title) },
+                        selected = DeliveryModeOptions.firstOrNull {
+                            it.mode.equals(state.deliveryMode, ignoreCase = true)
+                        }?.mode ?: DeliveryModeOptions.first().mode,
+                        onSelect = onSelectDeliveryMode,
+                        compact = true,
                     )
                 }
 
@@ -893,51 +868,57 @@ fun ChatScreen(
                                 }
                             }
                             val previewBytes = state.attachmentPreviews[att.artifactId]
-                            Row(
+                            Box(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(AuraRadius.Md))
-                                    .background(c.surface)
-                                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                                    .clickable(role = Role.Button) { onRemoveAttachment(att.artifactId) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    .clickable(role = Role.Button) { onRemoveAttachment(att.artifactId) },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                if (previewBytes != null) {
-                                    PlatformImagePreview(
-                                        bytes = previewBytes,
-                                        contentDescription = att.filename,
-                                        contentScale = ContentScale.Crop,
-                                        maxWidthPx = 128,
-                                        maxHeightPx = 128,
-                                        cacheKey = att.artifactId,
-                                        modifier = Modifier
-                                            .size(26.dp)
-                                            .clip(RoundedCornerShape(6.dp)),
+                                Row(
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(AuraRadius.Md))
+                                        .background(c.surface)
+                                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                                        .padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (previewBytes != null) {
+                                        PlatformImagePreview(
+                                            bytes = previewBytes,
+                                            contentDescription = att.filename,
+                                            contentScale = ContentScale.Crop,
+                                            maxWidthPx = 128,
+                                            maxHeightPx = 128,
+                                            cacheKey = att.artifactId,
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(RoundedCornerShape(5.dp)),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isImage) AuraIcons.Image else AuraIcons.File,
+                                            contentDescription = null,
+                                            tint = c.ink3,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = att.filename,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = c.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 140.dp),
                                     )
-                                } else {
                                     Icon(
-                                        imageVector = if (isImage) AuraIcons.Image else AuraIcons.File,
-                                        contentDescription = null,
+                                        AuraIcons.Close,
+                                        contentDescription = "Remove",
                                         tint = c.ink3,
-                                        modifier = Modifier.size(15.dp),
+                                        modifier = Modifier.size(12.dp),
                                     )
                                 }
-                                Text(
-                                    text = att.filename,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = c.ink2,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 140.dp),
-                                )
-                                Icon(
-                                    AuraIcons.Close,
-                                    contentDescription = "Remove",
-                                    tint = c.ink3,
-                                    modifier = Modifier.size(12.dp),
-                                )
                             }
                         }
                     }
@@ -956,6 +937,19 @@ fun ChatScreen(
                     IconButton(onClick = onOpenAttachSheet, modifier = Modifier.size(48.dp)) {
                         Icon(AuraIcons.Plus, contentDescription = "Attach", tint = c.ink2, modifier = Modifier.size(19.dp))
                     }
+                    AuraIconAction(
+                        icon = AuraIcons.Sliders,
+                        contentDescription = "Turn controls",
+                        tint = c.ink2,
+                        iconSize = 18.dp,
+                        showDot = hasActiveTurnOverrides(
+                            selectedTierHint = state.selectedTierHint,
+                            selectedEffortHint = state.selectedEffortHint,
+                            selectedSkill = state.selectedSkill,
+                        ),
+                        dotColor = c.ok,
+                        onClick = { showTurnControlsSheet = true },
+                    )
 
                     Box(modifier = Modifier.weight(1f).padding(vertical = 12.dp)) {
                         if (draft.isEmpty()) {
@@ -1004,7 +998,11 @@ fun ChatScreen(
                         onLongPressSend = if (state.turnRunning) {
                             {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                showActiveDeliveryPicker = !showActiveDeliveryPicker
+                                val idx = DeliveryModeOptions.indexOfFirst {
+                                    it.mode.equals(state.deliveryMode, ignoreCase = true)
+                                }.coerceAtLeast(0)
+                                val nextMode = DeliveryModeOptions[(idx + 1) % DeliveryModeOptions.size].mode
+                                onSelectDeliveryMode(nextMode)
                             }
                         } else {
                             null
@@ -1017,6 +1015,34 @@ fun ChatScreen(
         } else {
             Spacer(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars))
         }
+    }
+
+    AuraModalBottomSheet(
+        visible = showTurnControlsSheet,
+        onDismiss = { showTurnControlsSheet = false },
+    ) {
+        TurnControlsSheetContent(
+            selectedTierHint = state.selectedTierHint,
+            selectedEffortHint = state.selectedEffortHint,
+            selectedSkill = state.selectedSkill,
+            hasTimeline = !state.isReadOnlyCrossChannel && timeline.isNotEmpty(),
+            onSelectTierHint = onSelectTierHint,
+            onSelectEffortHint = onSelectEffortHint,
+            onOpenSkillPicker = {
+                showTurnControlsSheet = false
+                onOpenSkillPicker()
+            },
+            onClearSkill = onClearSkill,
+            onOpenRewind = {
+                showTurnControlsSheet = false
+                onOpenRewind()
+            },
+            onResetAll = {
+                onSelectTierHint(null)
+                onSelectEffortHint(null)
+                onClearSkill()
+            },
+        )
     }
 }
 
@@ -1083,22 +1109,28 @@ private fun CalmEmptyState(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                starters.forEach { prompt ->
+                starters.take(3).forEach { prompt ->
                     Box(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.surface)
-                            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                            .clickable(role = Role.Button) { onPickStarter(prompt) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .clickable(role = Role.Button) { onPickStarter(prompt) },
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        Text(
-                            text = prompt,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.ink2,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(AuraRadius.Md))
+                                .background(c.surface)
+                                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = prompt,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.ink2,
+                            )
+                        }
                     }
                 }
             }
@@ -1109,16 +1141,22 @@ private fun CalmEmptyState(
 @Composable
 private fun StreamingCursor() {
     val c = LocalAuraColors.current
-    val infinite = rememberInfiniteTransition(label = "stream-cursor")
-    val alpha by infinite.animateFloat(
-        initialValue = 0.2f,
-        targetValue = 0.9f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 650, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "stream-cursor-alpha",
-    )
+    val reducedMotion = rememberReducedMotionEnabled()
+    val alpha = if (reducedMotion) {
+        0.8f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "stream-cursor")
+        val animated by infinite.animateFloat(
+            initialValue = 0.2f,
+            targetValue = 0.9f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 650, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "stream-cursor-alpha",
+        )
+        animated
+    }
     Box(
         modifier = Modifier
             .width(7.dp)
@@ -1143,7 +1181,7 @@ private fun StripBanner(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(if (warn) c.warnBg else c.surface)
-                .padding(horizontal = 18.dp, vertical = 9.dp),
+                .padding(horizontal = 18.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1154,23 +1192,12 @@ private fun StripBanner(
                 modifier = Modifier.weight(1f),
             )
             if (actionLabel != null) {
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .clickable(role = Role.Button, onClick = onAction)
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = actionLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            textDecoration = TextDecoration.Underline,
-                        ),
-                        color = c.ink,
-                    )
-                }
+                AuraActionButton(
+                    label = actionLabel,
+                    variant = AuraButtonVariant.Subtle,
+                    dense = true,
+                    onClick = onAction,
+                )
             }
         }
         HorizontalDivider(color = c.hairline)
@@ -1620,42 +1647,51 @@ private fun CompletedToolsPill(
     var expanded by remember(key) { mutableStateOf(false) }
     val label = "Used ${summary.totalCalls} ${if (summary.totalCalls == 1) "tool" else "tools"}"
 
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(AuraRadius.Md))
-            .background(c.surface)
-            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md)),
-    ) {
-        Row(
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(
             modifier = Modifier
                 .heightIn(min = 48.dp)
-                .clickable(role = Role.Button) { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .clickable(role = Role.Button) { expanded = !expanded },
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Icon(
-                imageVector = AuraIcons.Check,
-                contentDescription = null,
-                tint = c.ok,
-                modifier = Modifier.size(12.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = c.ink2,
-            )
-            Icon(
-                imageVector = if (expanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
-                contentDescription = if (expanded) "Collapse tools" else "Expand tools",
-                tint = c.ink3,
-                modifier = Modifier.size(13.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
+                    .background(c.surface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = AuraIcons.Check,
+                    contentDescription = null,
+                    tint = c.ok,
+                    modifier = Modifier.size(12.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = c.ink2,
+                )
+                Icon(
+                    imageVector = if (expanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
+                    contentDescription = if (expanded) "Collapse tools" else "Expand tools",
+                    tint = c.ink3,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
         }
 
         AnimatedVisibility(visible = expanded) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                HorizontalDivider(color = c.hairline)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AuraRadius.Md))
+                    .background(c.surface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md)),
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1732,29 +1768,12 @@ private fun FailureNoticeItem(
             modifier = Modifier.weight(1f),
         )
         if (onRetry != null) {
-            Row(
-                modifier = Modifier
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                    .background(c.surface)
-                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Sm))
-                    .clickable(role = Role.Button, onClick = onRetry)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    imageVector = AuraIcons.Retry,
-                    contentDescription = "Retry",
-                    tint = c.ink,
-                    modifier = Modifier.size(13.dp),
-                )
-                Text(
-                    text = "Retry",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = c.ink,
-                )
-            }
+            AuraActionButton(
+                label = "Retry",
+                dense = true,
+                leadingIcon = AuraIcons.Retry,
+                onClick = onRetry,
+            )
         }
     }
 }
@@ -1771,7 +1790,7 @@ private fun QuietMessageAction(
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(AuraRadius.Sm))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -1783,16 +1802,22 @@ private fun QuietMessageAction(
 @Composable
 private fun SessionLoadingSkeleton() {
     val c = LocalAuraColors.current
-    val infinite = rememberInfiniteTransition(label = "session-skeleton")
-    val alpha by infinite.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.78f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 820, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "session-skeleton-alpha",
-    )
+    val reducedMotion = rememberReducedMotionEnabled()
+    val alpha = if (reducedMotion) {
+        0.55f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "session-skeleton")
+        val animated by infinite.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.78f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 820, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "session-skeleton-alpha",
+        )
+        animated
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1852,16 +1877,22 @@ private fun SessionLoadingSkeleton() {
 @Composable
 private fun ImageLoadingPlaceholder(modifier: Modifier = Modifier) {
     val c = LocalAuraColors.current
-    val infinite = rememberInfiniteTransition(label = "img-skeleton")
-    val alpha by infinite.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.8f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "img-skeleton-alpha",
-    )
+    val reducedMotion = rememberReducedMotionEnabled()
+    val alpha = if (reducedMotion) {
+        0.55f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "img-skeleton")
+        val animated by infinite.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.8f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "img-skeleton-alpha",
+        )
+        animated
+    }
     Box(
         modifier = modifier
             .alpha(alpha)
@@ -1910,30 +1941,17 @@ private fun OutboxItem(
                 color = if (hasProblem) c.warn else c.ink3,
             )
             if (failed) {
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Sm))
-                        .clickable(role = Role.Button, onClick = onRetry)
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Retry", style = MaterialTheme.typography.labelSmall, color = c.ink)
-                }
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .background(c.dangerBg)
-                        .border(1.dp, c.danger.copy(alpha = 0.3f), RoundedCornerShape(AuraRadius.Sm))
-                        .clickable(role = Role.Button, onClick = onDiscard)
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Discard", style = MaterialTheme.typography.labelSmall, color = c.danger)
-                }
+                AuraActionButton(
+                    label = "Retry",
+                    dense = true,
+                    onClick = onRetry,
+                )
+                AuraActionButton(
+                    label = "Discard",
+                    variant = AuraButtonVariant.Destructive,
+                    dense = true,
+                    onClick = onDiscard,
+                )
             }
         }
     }
@@ -1994,16 +2012,22 @@ private fun ComposerActionButton(
             }
 
             ComposerActionMode.WORKING_STOP -> {
-                val infinite = rememberInfiniteTransition(label = "stop-ring")
-                val sweepAngle by infinite.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 360f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 1050, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart,
-                    ),
-                    label = "stop-ring-rot",
-                )
+                val reducedMotion = rememberReducedMotionEnabled()
+                val sweepAngle = if (reducedMotion) {
+                    0f
+                } else {
+                    val infinite = rememberInfiniteTransition(label = "stop-ring")
+                    val animated by infinite.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1050, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "stop-ring-rot",
+                    )
+                    animated
+                }
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -2147,19 +2171,27 @@ private fun WorkingActivityBlock(
         )
     }
 
+    val hasSteps = steps.isNotEmpty()
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(AuraRadius.Lg))
-            .then(surfaceModifier)
-            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg)),
+            .then(
+                if (hasSteps) {
+                    Modifier
+                        .clip(RoundedCornerShape(AuraRadius.Lg))
+                        .then(surfaceModifier)
+                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clickable(enabled = steps.isNotEmpty(), role = Role.Button, onClick = onToggle)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .heightIn(min = if (hasSteps) 42.dp else 36.dp)
+                .clickable(enabled = hasSteps, role = Role.Button, onClick = onToggle)
+                .padding(horizontal = if (hasSteps) 14.dp else 4.dp, vertical = if (hasSteps) 10.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -2372,106 +2404,62 @@ private fun InlineClarificationBlock(
 
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             q.options.forEach { opt ->
                 val isPicked = opt.label in selected
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(CircleShape)
-                        .background(if (isPicked) c.primaryBg else c.bg)
-                        .border(1.dp, if (isPicked) c.primaryBg else c.hairlineStrong, CircleShape)
-                        .clickable(role = Role.Button) {
-                            if (q.multiSelect) {
-                                selected = if (isPicked) selected - opt.label else selected + opt.label
-                            } else {
-                                onSubmitSelected(card, q.id, q.prompt, listOf(opt.label))
-                            }
+                AuraPillChip(
+                    label = opt.label,
+                    selected = isPicked,
+                    onClick = {
+                        if (q.multiSelect) {
+                            selected = if (isPicked) selected - opt.label else selected + opt.label
+                        } else {
+                            onSubmitSelected(card, q.id, q.prompt, listOf(opt.label))
                         }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = opt.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isPicked) c.primaryFg else c.ink,
-                    )
-                }
+                    },
+                )
             }
 
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(CircleShape)
-                    .border(1.dp, c.hairline, CircleShape)
-                    .clickable(role = Role.Button) { showOther = !showOther }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Other…", style = MaterialTheme.typography.labelMedium, color = c.ink2)
-            }
+            AuraPillChip(
+                label = "Other…",
+                selected = showOther,
+                onClick = { showOther = !showOther },
+            )
         }
 
         if (q.multiSelect && selected.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Md))
-                    .background(c.primaryBg)
-                    .clickable(role = Role.Button) { onSubmitSelected(card, q.id, q.prompt, selected.toList()) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "Submit (${selected.size})",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.primaryFg,
-                )
-            }
+            AuraActionButton(
+                label = "Submit (${selected.size})",
+                variant = AuraButtonVariant.Primary,
+                compact = true,
+                onClick = { onSubmitSelected(card, q.id, q.prompt, selected.toList()) },
+            )
         }
 
         if (showOther) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Md))
-                    .background(c.bg)
-                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                    .padding(start = 12.dp, end = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
-                    if (otherText.isEmpty()) {
-                        Text("Write custom answer", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
-                    }
-                    BasicTextField(
-                        value = otherText,
-                        onValueChange = { otherText = it },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
-                        cursorBrush = SolidColor(c.ink),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .clickable(enabled = otherText.isNotBlank(), role = Role.Button) {
-                            onSubmitFreeText(card, otherText)
-                            otherText = ""
-                        }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Send",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (otherText.isNotBlank()) c.ink else c.ink3,
-                    )
-                }
+                AuraTextField(
+                    value = otherText,
+                    onValueChange = { otherText = it },
+                    placeholder = "Write custom answer",
+                    containerColor = c.bg,
+                    modifier = Modifier.weight(1f),
+                )
+                AuraActionButton(
+                    label = "Send",
+                    variant = AuraButtonVariant.Primary,
+                    compact = true,
+                    enabled = otherText.isNotBlank(),
+                    onClick = {
+                        onSubmitFreeText(card, otherText)
+                        otherText = ""
+                    },
+                )
             }
         }
     }
@@ -2541,7 +2529,7 @@ private fun LiveActivityPillDock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp)
+                .heightIn(min = 40.dp)
                 .clickable(role = Role.Button) {
                     if (banner.runs.isNotEmpty()) {
                         expanded = !expanded
@@ -2549,7 +2537,7 @@ private fun LiveActivityPillDock(
                         onOpenLiveAgents()
                     }
                 }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -2594,13 +2582,21 @@ private fun LiveActivityPillDock(
             if (isFailure && banner.runs.isNotEmpty()) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .background(c.surface)
-                        .border(1.dp, c.danger.copy(alpha = 0.5f), RoundedCornerShape(AuraRadius.Sm))
-                        .clickable(role = Role.Button) { onOpenRunDetail(banner.runs.first()) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .heightIn(min = 44.dp)
+                        .clickable(role = Role.Button) { onOpenRunDetail(banner.runs.first()) },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text("Why?", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
+                    Box(
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Sm))
+                            .background(c.surface)
+                            .border(1.dp, c.danger.copy(alpha = 0.5f), RoundedCornerShape(AuraRadius.Sm))
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Why?", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
+                    }
                 }
             }
             Icon(
@@ -2805,124 +2801,26 @@ private fun InlineFailureDiagnosticCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                    .background(c.surface)
-                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Sm))
-                    .clickable(role = Role.Button) { onInspectTrace(primaryRun) }
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Inspect Trace", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink, maxLines = 1)
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                    .background(c.surface)
-                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Sm))
-                    .clickable(role = Role.Button) { onCopyDiagnostics(formatFailureDiagnosticsBundle(group)) }
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Copy Diagnostics", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink, maxLines = 1)
-            }
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                    .background(c.primaryBg)
-                    .clickable(role = Role.Button) { onRetry(primaryRun) }
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Retry", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.primaryFg)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ActiveTurnDeliveryStrip(
-    currentMode: String,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
-    onSelectMode: (String) -> Unit,
-) {
-    val c = LocalAuraColors.current
-    val currentTitle = DeliveryModeOptions.firstOrNull { it.mode.equals(currentMode, ignoreCase = true) }?.title ?: "Queue"
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(AuraRadius.Md))
-                .background(c.surface)
-                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                .clickable(role = Role.Button, onClick = onToggleExpanded)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "Follow-up mode: $currentTitle",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = c.ink2,
+            AuraActionButton(
+                label = "Trace",
+                compact = true,
+                fullWidth = true,
+                onClick = { onInspectTrace(primaryRun) },
+                modifier = Modifier.weight(1f),
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = if (expanded) "Hide" else "Change",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.ink,
-                )
-                Icon(
-                    imageVector = if (expanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
-                    contentDescription = "Change follow-up delivery mode",
-                    tint = c.ink3,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
-
-        AnimatedVisibility(visible = expanded) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                DeliveryModeOptions.forEach { option ->
-                    val selected = currentMode.equals(option.mode, ignoreCase = true)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(if (selected) c.primaryBg else c.surface)
-                            .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                            .clickable(role = Role.RadioButton) { onSelectMode(option.mode) }
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = option.title,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (selected) c.primaryFg else c.ink2,
-                        )
-                    }
-                }
-            }
+            AuraActionButton(
+                label = "Copy",
+                compact = true,
+                fullWidth = true,
+                onClick = { onCopyDiagnostics(formatFailureDiagnosticsBundle(group)) },
+                modifier = Modifier.weight(1f),
+            )
+            AuraActionButton(
+                label = "Retry",
+                variant = AuraButtonVariant.Primary,
+                compact = true,
+                onClick = { onRetry(primaryRun) },
+            )
         }
     }
 }
@@ -3067,23 +2965,24 @@ private fun LoadEarlierMessagesBanner(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(
+                enabled = !loading,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .padding(top = 2.dp, bottom = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier
-                .heightIn(min = 48.dp)
+                .heightIn(min = 32.dp)
                 .clip(RoundedCornerShape(99.dp))
                 .background(c.surface)
                 .border(1.dp, c.hairline, RoundedCornerShape(99.dp))
-                .clickable(
-                    enabled = !loading,
-                    role = Role.Button,
-                    onClick = onClick,
-                )
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
             Text(
                 text = if (loading) "Loading earlier messages" else "Load earlier messages",
