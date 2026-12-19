@@ -68,6 +68,7 @@ fun DrawerContent(
     state: AuraUiState,
     onNewSession: () -> Unit,
     onOpenInbox: () -> Unit,
+    onOpenLiveAgents: () -> Unit = {},
     onOpenOperationsHub: () -> Unit = {},
     onOpenIntegrations: () -> Unit = {},
     onOpenReviewerSafety: () -> Unit = {},
@@ -212,6 +213,39 @@ fun DrawerContent(
                     text = "${state.openApprovalsCount} open",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = c.warn,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp)
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onOpenLiveAgents)
+                .padding(horizontal = 10.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(AuraIcons.Activity, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
+                Text("Live Agents", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+            }
+            val statusLabel = state.activity.drawerStatusLabel
+            if (statusLabel != null) {
+                val statusColor = when {
+                    state.activity.failedRunCount > 0 -> c.danger
+                    state.activity.waitingCount > 0 -> c.warn
+                    else -> c.ok
+                }
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = statusColor,
                 )
             }
         }

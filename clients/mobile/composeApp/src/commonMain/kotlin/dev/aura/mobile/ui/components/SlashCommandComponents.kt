@@ -164,16 +164,34 @@ fun SlashAutocompleteSheet(
     }
 }
 
+private val EffortHintOptions = listOf(
+    null to "Auto",
+    "off" to "Off",
+    "low" to "Low",
+    "medium" to "Med",
+    "high" to "High",
+    "max" to "Max",
+)
+
 @Composable
 fun ComposerControlsBar(
     selectedTierHint: String?,
+    selectedEffortHint: String? = null,
     selectedSkill: String?,
     onSelectTierHint: (String?) -> Unit,
+    onSelectEffortHint: (String?) -> Unit = {},
     onOpenSkillPicker: () -> Unit,
     onClearSkill: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
+    val nextEffort = remember(selectedEffortHint) {
+        val idx = EffortHintOptions.indexOfFirst { it.first == selectedEffortHint }
+        EffortHintOptions[(idx + 1) % EffortHintOptions.size].first
+    }
+    val effortLabel = remember(selectedEffortHint) {
+        EffortHintOptions.firstOrNull { it.first == selectedEffortHint }?.second ?: "Auto"
+    }
 
     Row(
         modifier = modifier
@@ -206,6 +224,34 @@ fun ComposerControlsBar(
                 label = "Deep",
                 selected = selectedTierHint == "deep",
                 onClick = { onSelectTierHint("deep") },
+            )
+        }
+
+        val effortCustom = selectedEffortHint != null
+        Row(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(AuraRadius.Md))
+                .background(if (effortCustom) c.primaryBg else c.surface)
+                .border(1.dp, if (effortCustom) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
+                .clickable(role = Role.Button) { onSelectEffortHint(nextEffort) }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                AuraIcons.Gauge,
+                contentDescription = "Reasoning effort",
+                tint = if (effortCustom) c.primaryFg else c.ink2,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = "Effort: $effortLabel",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (effortCustom) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = if (effortCustom) c.primaryFg else c.ink2,
+                maxLines = 1,
             )
         }
 

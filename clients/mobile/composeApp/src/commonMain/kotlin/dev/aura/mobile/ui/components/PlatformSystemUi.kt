@@ -11,6 +11,9 @@ expect fun PlatformBackHandler(
 @Composable
 expect fun PlatformSystemBarEffect(isDark: Boolean)
 
+@Composable
+expect fun rememberReducedMotionEnabled(): Boolean
+
 expect fun currentEpochMillis(): Long
 
 expect fun localTimezoneOffsetMillis(epochMillis: Long): Long

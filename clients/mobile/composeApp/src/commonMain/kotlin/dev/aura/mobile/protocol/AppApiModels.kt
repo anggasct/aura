@@ -402,6 +402,11 @@ data class ClarificationQuestion(
 data class ClarificationView(
     @SerialName("token_id") val tokenId: String,
     @SerialName("clarification_id") val clarificationId: String = "",
+    val kind: String = "durable",
+    @SerialName("child_id") val childId: String? = null,
+    @SerialName("specialist_id") val specialistId: String? = null,
+    @SerialName("specialist_name") val specialistName: String? = null,
+    @SerialName("parent_session_id") val parentSessionId: String? = null,
     @SerialName("session_id") val sessionId: String = "",
     @SerialName("turn_id") val turnId: String = "",
     val questions: List<ClarificationQuestion> = emptyList(),

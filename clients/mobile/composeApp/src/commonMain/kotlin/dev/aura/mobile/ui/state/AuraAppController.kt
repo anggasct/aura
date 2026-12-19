@@ -20,16 +20,24 @@ import dev.aura.mobile.node.NodeApiPort
 import dev.aura.mobile.node.NodeRuntimeController
 import dev.aura.mobile.node.NoopPlatformNodeExecutor
 import dev.aura.mobile.node.PlatformNodeExecutor
+import dev.aura.mobile.protocol.ActivityCenterMessagePayload
+import dev.aura.mobile.protocol.ActivityCenterSnapshotPayload
+import dev.aura.mobile.protocol.ActivityChildUpdatedPayload
+import dev.aura.mobile.protocol.ActivityRunItem
+import dev.aura.mobile.protocol.ActivityRunsResponse
+import dev.aura.mobile.protocol.ActivityStaffClarificationPayload
 import dev.aura.mobile.protocol.AnswerClarificationRequest
 import dev.aura.mobile.protocol.AppApiException
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ApprovalSettledPayload
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.BinaryAudioFrame
+import dev.aura.mobile.protocol.BinaryVideoFrame
 import dev.aura.mobile.protocol.CanvasActionRequest
 import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.CanvasPanelDismissedPayload
 import dev.aura.mobile.protocol.CanvasPanelUpsertedPayload
+import dev.aura.mobile.protocol.ChildDiffOutput
 import dev.aura.mobile.protocol.ClarificationAnswerEntry
 import dev.aura.mobile.protocol.ClarificationSettledPayload
 import dev.aura.mobile.protocol.ClarificationView
@@ -62,6 +70,7 @@ import dev.aura.mobile.protocol.OperationPreviewView
 import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.ReviewerSuggestionItem
+import dev.aura.mobile.protocol.RewindResult
 import dev.aura.mobile.protocol.SendMessageOutcome
 import dev.aura.mobile.protocol.SendMessageRequest
 import dev.aura.mobile.protocol.SessionDeletedPayload
@@ -85,11 +94,17 @@ import dev.aura.mobile.protocol.TalkSpeakTextPayload
 import dev.aura.mobile.protocol.TalkStartPayload
 import dev.aura.mobile.protocol.TalkStartedPayload
 import dev.aura.mobile.protocol.TalkStatePayload
+import dev.aura.mobile.protocol.TalkTerminatedPayload
 import dev.aura.mobile.protocol.TalkTranscriptPayload
 import dev.aura.mobile.protocol.TalkTtsMode
 import dev.aura.mobile.protocol.TalkUtterancePayload
+import dev.aura.mobile.protocol.TalkVisionSource
+import dev.aura.mobile.protocol.TalkWorkerCancelPayload
+import dev.aura.mobile.protocol.TalkWorkerEntry
+import dev.aura.mobile.protocol.TalkWorkerStatusPayload
 import dev.aura.mobile.protocol.TranscriptPayload
 import dev.aura.mobile.protocol.TurnEvent
+import dev.aura.mobile.protocol.VideoFrameRateLimiter
 import dev.aura.mobile.protocol.asStringOrNull
 import dev.aura.mobile.security.AppLockPolicy
 import dev.aura.mobile.security.AuraPalette
@@ -135,6 +150,7 @@ enum class AppRoute {
     SIGNED_OUT_REVOKED,
     CHAT,
     INBOX,
+    LIVE_AGENTS,
     OPERATIONS,
     INTEGRATIONS,
     REVIEWER_SAFETY,
@@ -180,6 +196,7 @@ data class AuraUiState(
     val activeSessionOrigin: String = "app",
     val activeSessionTainted: Boolean = false,
     val deliveryMode: String = "queue",
+    val defaultDeliveryMode: String = "queue",
     val runningTurnSessionIds: Set<String> = emptySet(),
     val streamingBuffer: String = "",
     val streamRefreshError: String? = null,
@@ -208,6 +225,7 @@ data class AuraUiState(
 
     val commandCatalog: CommandCatalog? = null,
     val selectedTierHint: String? = null,
+    val selectedEffortHint: String? = null,
     val selectedSkill: String? = null,
     val availableSkills: List<SkillListItem> = emptyList(),
     val skillsLoading: Boolean = false,
@@ -221,6 +239,8 @@ data class AuraUiState(
     val smartHome: SmartHomeState = SmartHomeState(),
     val confirmingOperation: OperationConfirmSheetState? = null,
     val operationDetailSheet: OperationDetailSheetState? = null,
+    val activity: ActivityUiState = ActivityUiState(),
+    val rewindSheet: RewindSheetState? = null,
 
     val onboardingStep: Int = 1,
     val verifiedServer: VerifiedPairingServer? = null,
@@ -311,6 +331,9 @@ class AuraAppController(
     private val sendAudioBinaryFrame: suspend (BinaryAudioFrame) -> Boolean = { frame ->
         realtime.sendAudioFrame(frame)
     },
+    private val sendVideoBinaryFrame: suspend (BinaryVideoFrame) -> Boolean = { frame ->
+        realtime.sendVideoFrame(frame)
+    },
     private val nowMs: () -> Long = { 0L },
     private val appLockGraceMs: Long = AppLockPolicy.DEFAULT_BACKGROUND_GRACE_MS,
 ) {
@@ -348,6 +371,8 @@ class AuraAppController(
     private var assistantTranscriptGenerationId: Long = -1L
     private var talkStartInFlight: Boolean = false
     private var hasStarted: Boolean = false
+    private var videoFrameSeq: UInt = 0u
+    private val videoRateLimiter = VideoFrameRateLimiter(maxFps = 1)
     private var lastBackgroundedAtMs: Long? = null
     private var pendingDeepLink: PendingDeepLink? = null
     private var pendingShare: PendingIncomingShare? = null
@@ -417,7 +442,9 @@ class AuraAppController(
             val cachedOutbox = localStore.listOutboxForSession(activeId)
             val cachedApprovals = localStore.listApprovals()
             val cachedClarifications = localStore.listClarifications()
+            val cachedActivity = localStore.loadActivitySnapshot()
             val fallbackPersonas = synthesizeFallbackPersonas(cachedSessions, activePersonaId)
+            val hasVisionCap = paired.capabilities.any { it.equals("vision", ignoreCase = true) }
 
             _state.update {
                 it.copy(
@@ -432,12 +459,24 @@ class AuraAppController(
                     activeSessionId = activeId,
                     activeSessionOrigin = firstSession?.origin?.ifBlank { "app" } ?: "app",
                     activeSessionTainted = firstSession?.tainted ?: false,
-                    deliveryMode = firstSession?.deliveryMode ?: "queue",
+                    deliveryMode = firstSession?.deliveryMode ?: paired.defaultDeliveryMode,
+                    defaultDeliveryMode = paired.defaultDeliveryMode,
                     sessions = cachedSessions,
                     events = cachedEvents,
                     outbox = cachedOutbox,
                     approvals = cachedApprovals,
                     clarifications = cachedClarifications,
+                    activity = if (cachedActivity != null) {
+                        it.activity.copy(
+                            runs = cachedActivity.runs,
+                            pendingStaffClarifications = cachedActivity.pendingStaffClarifications,
+                            showingCachedOffline = true,
+                            lastSyncedAt = cachedActivity.generatedAt,
+                        )
+                    } else {
+                        it.activity
+                    },
+                    talk = it.talk.copy(visionCapabilityGranted = hasVisionCap),
                 )
             }
 
@@ -639,6 +678,12 @@ class AuraAppController(
         switchPersona(_state.value.activePersona)
     }
 
+    fun openSession(sessionId: String) {
+        if (sessionId.isBlank()) return
+        val existing = _state.value.sessions.firstOrNull { it.id == sessionId } ?: SessionSummary(id = sessionId)
+        openSession(existing)
+    }
+
     fun openSession(session: SessionSummary) {
         scope.launch {
             val cached = localStore.listEvents(session.id)
@@ -716,7 +761,17 @@ class AuraAppController(
         if (clean.isEmpty() && attachments.isEmpty()) return
         val sessionId = _state.value.activeSessionId.ifBlank { NativeSessionId.generate(_state.value.activePersona) }
         val tierHint = _state.value.selectedTierHint
+        val effortHint = _state.value.selectedEffortHint
         val pinnedSkill = _state.value.selectedSkill
+
+        if (attachments.isEmpty() && pinnedSkill.isNullOrBlank() && clean.equals("/rewind", ignoreCase = true)) {
+            _state.update { st ->
+                val nextDrafts = LinkedHashMap<String, String>(st.sessionDrafts).apply { remove(sessionId) }
+                st.copy(activeSessionId = sessionId, sessionDrafts = nextDrafts)
+            }
+            openRewindSheet()
+            return
+        }
 
         if (attachments.isEmpty() && pinnedSkill.isNullOrBlank() && SlashCommandEngine.isRecognizedSlashCommand(clean, _state.value.commandCatalog)) {
             val paired = _state.value.paired
@@ -735,6 +790,7 @@ class AuraAppController(
                             request = SendMessageRequest(
                                 text = clean,
                                 tierHint = tierHint,
+                                effortHint = effortHint,
                             ),
                             idempotencyKey = key,
                         )
@@ -769,6 +825,7 @@ class AuraAppController(
                 text = clean,
                 attachmentIds = attachments.map { it.artifactId },
                 tierHint = tierHint,
+                effortHint = effortHint,
                 skill = pinnedSkill,
             )
             val isOnline = _state.value.connectionState != RealtimeConnectionState.DISCONNECTED
@@ -915,6 +972,38 @@ class AuraAppController(
         _state.update { st ->
             st.copy(pendingAttachments = st.pendingAttachments.filterNot { it.artifactId == artifactId })
         }
+    }
+
+    fun setDefaultDeliveryMode(mode: String) {
+        val normalized = when (mode.trim().lowercase()) {
+            "steer", "queue", "interrupt" -> mode.trim().lowercase()
+            else -> "queue"
+        }
+        scope.launch {
+            credentialStore.updateDefaultDeliveryMode(normalized)
+            _state.update { st ->
+                st.copy(
+                    defaultDeliveryMode = normalized,
+                    deliveryMode = normalized,
+                    paired = st.paired?.copy(defaultDeliveryMode = normalized),
+                )
+            }
+            val paired = _state.value.paired ?: return@launch
+            val sessionId = _state.value.activeSessionId
+            if (sessionId.isNotBlank()) {
+                runCatching {
+                    api.setDeliveryMode(paired.baseUrl, paired.credential, sessionId, normalized)
+                }
+            }
+            showToast("Default mode: $normalized")
+        }
+    }
+
+    fun selectEffortHint(hint: String?) {
+        val normalized = hint?.trim()?.lowercase()?.takeIf {
+            it in setOf("off", "low", "medium", "high", "max")
+        }
+        _state.update { it.copy(selectedEffortHint = normalized) }
     }
 
     fun setDeliveryMode(mode: String) {
@@ -1477,6 +1566,9 @@ class AuraAppController(
                 "incoming_call" -> {
                     enterTalkMode()
                 }
+                "live_agents", "staff_clarification", "child_failed", "worktree_ready" -> {
+                    openLiveAgents()
+                }
                 "clarification", "turn_completed", "proactive_alert" -> {
                     val target = _state.value.sessions.firstOrNull { it.id == deepLink.refId }
                     if (target != null) {
@@ -1544,9 +1636,16 @@ class AuraAppController(
                     serverSpeechDone = false,
                     pendingTtsUtterances = 0,
                     micPermissionGranted = st.talk.micPermissionGranted,
+                    cameraPermissionGranted = st.talk.cameraPermissionGranted,
+                    visionCapabilityGranted = st.paired?.capabilities?.any { it.equals("vision", ignoreCase = true) } == true,
+                    visionActive = false,
+                    visionSource = TalkVisionSource.NONE,
+                    visionTainted = st.activeSessionTainted,
                 ),
             )
         }
+        videoFrameSeq = 0u
+        videoRateLimiter.reset()
         scope.launch {
             sendTalkStartFrame(sessionId, persona, prefs)
         }
@@ -1576,9 +1675,14 @@ class AuraAppController(
                     serverSpeechDone = false,
                     pendingTtsUtterances = 0,
                     micPermissionGranted = st.talk.micPermissionGranted,
+                    cameraPermissionGranted = st.talk.cameraPermissionGranted,
+                    visionCapabilityGranted = st.paired?.capabilities?.any { it.equals("vision", ignoreCase = true) } == true,
+                    visionActive = false,
+                    visionSource = TalkVisionSource.NONE,
                 ),
             )
         }
+        videoRateLimiter.reset()
         if (talkId.isNotBlank()) {
             scope.launch {
                 val payload = AuraWireJson.encodeToJsonElement(
@@ -1927,7 +2031,10 @@ class AuraAppController(
         sessionId: String,
         agentId: String,
         prefs: TalkPreferences,
+        visionEnabledOverride: Boolean? = null,
     ): Boolean {
+        val hasVisionCap = _state.value.paired?.capabilities?.any { it.equals("vision", ignoreCase = true) } == true
+        val requestVision = hasVisionCap && (visionEnabledOverride ?: prefs.visionEnabled)
         val payload = AuraWireJson.encodeToJsonElement(
             TalkStartPayload.serializer(),
             TalkStartPayload(
@@ -1937,6 +2044,7 @@ class AuraAppController(
                 ttsMode = prefs.ttsMode.wireValue,
                 language = prefs.language.ifBlank { "auto" },
                 voice = prefs.voice,
+                visionEnabled = requestVision,
             ),
         )
         talkStartInFlight = true
@@ -2181,11 +2289,41 @@ class AuraAppController(
                         null
                     }
                 }
+                val activityDeferred = async {
+                    try {
+                        api.listActivityRuns(paired.baseUrl, paired.credential)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
                 val sessions = sessionsDeferred.await()
                 val approvals = approvalsDeferred.await()
                 val clarifications = clarificationsDeferred.await()
                 val personasResp = personasDeferred.await()
                 val canvasResp = canvasDeferred.await()
+                val activityResp = activityDeferred.await()
+                if (activityResp != null) {
+                    localStore.saveActivitySnapshot(activityResp, nowMs())
+                    _state.update { st ->
+                        val nextDetail = st.activity.detail?.let { d ->
+                            val refreshed = activityResp.runs.firstOrNull { it.stableKey == d.run.stableKey }
+                            if (refreshed != null) d.copy(run = refreshed) else d
+                        }
+                        st.copy(
+                            activity = st.activity.copy(
+                                runs = activityResp.runs,
+                                pendingStaffClarifications = activityResp.pendingStaffClarifications,
+                                loading = false,
+                                showingCachedOffline = false,
+                                lastSyncedAt = activityResp.generatedAt,
+                                error = null,
+                                detail = nextDetail,
+                            ),
+                        )
+                    }
+                }
                 SyncSnapshot(sessions, approvals, clarifications, personasResp, canvasResp)
             }
             localStore.upsertSessions(snapshot.sessions)
@@ -2586,6 +2724,9 @@ class AuraAppController(
             "audio" -> {
                 handleAudioHubFrame(frame)
             }
+            "activity" -> {
+                handleActivityHubFrame(frame)
+            }
             "node" -> {
                 handleNodeHubFrame(paired, frame)
             }
@@ -2685,6 +2826,11 @@ class AuraAppController(
                             pendingTtsUtterances = 0,
                             lastError = null,
                             fallbackNotice = notice,
+                            visionActive = payload.visionActive,
+                            visionSource = if (payload.visionActive) st.talk.visionSource else TalkVisionSource.NONE,
+                            visionTainted = st.talk.visionTainted || payload.visionActive,
+                            terminatedReason = null,
+                            terminatedMessage = null,
                         ),
                     )
                 }
@@ -2962,12 +3108,93 @@ class AuraAppController(
                 }
             }
 
+            "talk.worker_status" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<TalkWorkerStatusPayload>(it) }.getOrNull()
+                } ?: return
+                val curTalk = _state.value.talk
+                if (curTalk.talkId.isNotBlank() && payload.talkId.isNotBlank() && payload.talkId != curTalk.talkId) {
+                    return
+                }
+                if (payload.callId.isBlank()) return
+                val terminal = payload.state.lowercase() in setOf("completed", "failed", "cancelled")
+                _state.update { st ->
+                    val existing = st.talk.activeWorkers.filterNot { it.callId == payload.callId }
+                    val nextWorkers = if (terminal) {
+                        existing
+                    } else {
+                        existing + TalkWorkerEntry(
+                            callId = payload.callId,
+                            generationId = payload.generationId,
+                            toolName = payload.toolName,
+                            state = payload.state,
+                            summary = payload.summary,
+                        )
+                    }
+                    st.copy(
+                        talk = st.talk.copy(
+                            activeWorkers = nextWorkers,
+                            workRunning = nextWorkers.isNotEmpty() || st.talk.workRunning && !terminal,
+                        ),
+                    )
+                }
+            }
+
+            "talk.terminated" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<TalkTerminatedPayload>(it) }.getOrNull()
+                } ?: return
+                val curTalk = _state.value.talk
+                if (curTalk.talkId.isNotBlank() && payload.talkId.isNotBlank() && payload.talkId != curTalk.talkId) {
+                    return
+                }
+                stopLocalSpeechPlayback()
+                val msg = payload.message.ifBlank {
+                    when (payload.reason.lowercase()) {
+                        "budget_exceeded" -> "Talk session ended: budget limit reached."
+                        "session_duration_exceeded" -> "Talk session ended: maximum session duration reached."
+                        else -> "Talk session terminated (${payload.reason})."
+                    }
+                }
+                _state.update { st ->
+                    st.copy(
+                        talk = st.talk.copy(
+                            active = false,
+                            phase = TalkPhase.ENDED,
+                            visionActive = false,
+                            visionSource = TalkVisionSource.NONE,
+                            activeWorkers = emptyList(),
+                            terminatedReason = payload.reason,
+                            terminatedMessage = msg,
+                            lastError = msg,
+                        ),
+                    )
+                }
+            }
+
             "talk.error" -> {
                 val payload = frame.payload?.let {
                     runCatching { AuraWireJson.decodeFromJsonElement<TalkErrorPayload>(it) }.getOrNull()
                 } ?: return
                 val curTalk = _state.value.talk
                 if (curTalk.talkId.isNotBlank() && payload.talkId.isNotBlank() && payload.talkId != curTalk.talkId) {
+                    return
+                }
+                val errorCode = payload.code.trim().lowercase()
+                if (errorCode in setOf("vision_not_enabled", "capability_denied", "vision_rate_limited", "vision_invalid")) {
+                    videoRateLimiter.reset()
+                    val msg = payload.message.ifBlank { "Live vision is unavailable on this server." }
+                    _state.update { st ->
+                        st.copy(
+                            talk = st.talk.copy(
+                                visionActive = false,
+                                visionSource = TalkVisionSource.NONE,
+                                lastError = msg,
+                            ),
+                            toastMessage = msg,
+                            toastIsError = true,
+                        )
+                    }
                     return
                 }
                 when (payload.fallback.trim().lowercase()) {
@@ -3853,7 +4080,20 @@ class AuraAppController(
                 _state.update { it.copy(confirmingOperation = null) }
                 when (outcome) {
                     is OperationExecuteOutcome.Completed -> {
-                        showToast(outcome.result.lines.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Operation completed")
+                        val opId = preview.operationId
+                        if (opId == "sessions.rewind" && outcome.result.data != null) {
+                            val rewound = runCatching {
+                                AuraWireJson.decodeFromJsonElement<RewindResult>(outcome.result.data)
+                            }.getOrNull()
+                            val newSid = rewound?.newSessionId?.trim().orEmpty()
+                            _state.update { it.copy(rewindSheet = null) }
+                            if (newSid.isNotBlank()) {
+                                openSession(newSid)
+                            }
+                            showToast(outcome.result.lines.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Session rewound")
+                        } else {
+                            showToast(outcome.result.lines.firstOrNull()?.takeIf { it.isNotBlank() } ?: "Operation completed")
+                        }
                     }
                     is OperationExecuteOutcome.Async -> {
                         showToast("Operation started in background")
@@ -3992,6 +4232,7 @@ class AuraAppController(
         if (target.isNullOrBlank()) return
         when {
             target == "memory_search" -> searchMemory()
+            target == "activity" -> refreshActivityRuns()
             target.startsWith("operations:") -> {
                 val tabName = target.removePrefix("operations:")
                 val tab = OperationsHubTab.entries.firstOrNull { it.name == tabName } ?: _state.value.operationsHub.activeTab
@@ -5297,5 +5538,672 @@ class AuraAppController(
         val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
         val days = era * 146_097L + doe - 719_468L
         return ((days * 86_400L) + (hour * 3_600L) + (minute * 60L) + second) * 1_000L + frac
+    }
+
+    private suspend fun handleActivityHubFrame(frame: HubFrame) {
+        when (frame.type) {
+            "activity.child.updated" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<ActivityChildUpdatedPayload>(it) }.getOrNull()
+                } ?: return
+                _state.update { st ->
+                    val nextRuns = applyChildUpdated(st.activity.runs, payload)
+                    val nextDetail = st.activity.detail?.let { d ->
+                        val updated = nextRuns.firstOrNull { it.stableKey == d.run.stableKey }
+                        if (updated != null) d.copy(run = updated) else d
+                    }
+                    st.copy(
+                        activity = st.activity.copy(
+                            runs = nextRuns,
+                            showingCachedOffline = false,
+                            detail = nextDetail,
+                        ),
+                    )
+                }
+                persistActivityCache()
+            }
+            "activity.center.snapshot" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<ActivityCenterSnapshotPayload>(it) }.getOrNull()
+                } ?: return
+                _state.update { st ->
+                    val nextRuns = applyCenterSnapshot(st.activity.runs, payload)
+                    val nextDetail = st.activity.detail?.let { d ->
+                        val updated = nextRuns.firstOrNull { it.stableKey == d.run.stableKey }
+                        if (updated != null) d.copy(run = updated) else d
+                    }
+                    st.copy(
+                        activity = st.activity.copy(
+                            runs = nextRuns,
+                            showingCachedOffline = false,
+                            detail = nextDetail,
+                        ),
+                    )
+                }
+                persistActivityCache()
+            }
+            "activity.center.message" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<ActivityCenterMessagePayload>(it) }.getOrNull()
+                } ?: return
+                _state.update { st ->
+                    val detail = st.activity.detail ?: return@update st
+                    if (!detail.run.kind.equals("center", ignoreCase = true) || detail.run.id != payload.runId) {
+                        return@update st
+                    }
+                    st.copy(
+                        activity = st.activity.copy(
+                            detail = detail.copy(
+                                boardMessages = appendBoardMessage(detail.boardMessages, payload),
+                            ),
+                        ),
+                    )
+                }
+            }
+            "activity.staff.clarification" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<ActivityStaffClarificationPayload>(it) }.getOrNull()
+                } ?: return
+                _state.update { st ->
+                    val nextClarifications = applyStaffClarification(st.activity.pendingStaffClarifications, payload)
+                    st.copy(
+                        activity = st.activity.copy(
+                            pendingStaffClarifications = nextClarifications,
+                            showingCachedOffline = false,
+                        ),
+                    )
+                }
+                persistActivityCache()
+            }
+        }
+    }
+
+    private suspend fun persistActivityCache() {
+        val act = _state.value.activity
+        localStore.saveActivitySnapshot(
+            ActivityRunsResponse(
+                generatedAt = act.lastSyncedAt,
+                runs = act.runs,
+                pendingStaffClarifications = act.pendingStaffClarifications,
+            ),
+            nowMs(),
+        )
+    }
+
+    fun openLiveAgents() {
+        _state.update { it.copy(route = AppRoute.LIVE_AGENTS) }
+        refreshActivityRuns()
+    }
+
+    fun refreshActivityRuns() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(activity = it.activity.copy(loading = true, error = null)) }
+            try {
+                val resp = api.listActivityRuns(paired.baseUrl, paired.credential)
+                localStore.saveActivitySnapshot(resp, nowMs())
+                _state.update { st ->
+                    val nextDetail = st.activity.detail?.let { d ->
+                        val refreshed = resp.runs.firstOrNull { it.stableKey == d.run.stableKey }
+                        if (refreshed != null) d.copy(run = refreshed) else d
+                    }
+                    st.copy(
+                        activity = st.activity.copy(
+                            runs = resp.runs,
+                            pendingStaffClarifications = resp.pendingStaffClarifications,
+                            loading = false,
+                            showingCachedOffline = false,
+                            lastSyncedAt = resp.generatedAt,
+                            error = null,
+                            detail = nextDetail,
+                        ),
+                    )
+                }
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                val cached = localStore.loadActivitySnapshot()
+                _state.update { st ->
+                    st.copy(
+                        activity = st.activity.copy(
+                            runs = cached?.runs ?: st.activity.runs,
+                            pendingStaffClarifications = cached?.pendingStaffClarifications ?: st.activity.pendingStaffClarifications,
+                            loading = false,
+                            showingCachedOffline = cached != null,
+                            error = e.message,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                val cached = localStore.loadActivitySnapshot()
+                _state.update { st ->
+                    st.copy(
+                        activity = st.activity.copy(
+                            runs = cached?.runs ?: st.activity.runs,
+                            pendingStaffClarifications = cached?.pendingStaffClarifications ?: st.activity.pendingStaffClarifications,
+                            loading = false,
+                            showingCachedOffline = cached != null,
+                            error = e.message ?: "Offline",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun setActivityFilterKind(kind: ActivityFilterKind) {
+        _state.update { it.copy(activity = it.activity.copy(filterKind = kind)) }
+    }
+
+    fun setActivityScopeFilter(scopeFilter: ActivityScopeFilter) {
+        _state.update { it.copy(activity = it.activity.copy(scopeFilter = scopeFilter)) }
+    }
+
+    fun setActivityShowTerminal(show: Boolean) {
+        _state.update { it.copy(activity = it.activity.copy(showTerminal = show)) }
+    }
+
+    fun openRunDetail(run: ActivityRunItem, initialTab: RunDetailTab = RunDetailTab.TIMELINE) {
+        _state.update { st ->
+            st.copy(
+                activity = st.activity.copy(
+                    detail = RunDetailSheetState(
+                        run = run,
+                        selectedTab = initialTab,
+                        traceLoading = true,
+                    ),
+                ),
+            )
+        }
+        refreshRunTrace(run.kind, run.id)
+        if (initialTab == RunDetailTab.OUTPUT && run.worktreeSummary != null) {
+            loadRunDiff(run.id)
+        }
+    }
+
+    fun dismissRunDetail() {
+        _state.update { it.copy(activity = it.activity.copy(detail = null)) }
+    }
+
+    fun selectRunDetailTab(tab: RunDetailTab) {
+        val current = _state.value.activity.detail ?: return
+        _state.update { st ->
+            st.copy(activity = st.activity.copy(detail = current.copy(selectedTab = tab)))
+        }
+        if (tab == RunDetailTab.OUTPUT && current.diff == null && !current.diffLoading && current.run.worktreeSummary != null) {
+            loadRunDiff(current.run.id)
+        }
+    }
+
+    fun selectHarvestStrategy(strategy: String) {
+        val normalized = when (strategy.trim().lowercase()) {
+            "squash", "ff", "merge", "cherry-pick" -> strategy.trim().lowercase()
+            else -> "squash"
+        }
+        _state.update { st ->
+            val cur = st.activity.detail ?: return@update st
+            st.copy(activity = st.activity.copy(detail = cur.copy(selectedHarvestStrategy = normalized)))
+        }
+    }
+
+    fun refreshRunTrace(kind: String, id: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { st ->
+                val cur = st.activity.detail ?: return@update st
+                st.copy(activity = st.activity.copy(detail = cur.copy(traceLoading = true, traceError = null)))
+            }
+            try {
+                val trace = api.getActivityTrace(paired.baseUrl, paired.credential, kind, id, limit = 80)
+                _state.update { st ->
+                    val cur = st.activity.detail ?: return@update st
+                    if (cur.run.id != id) return@update st
+                    st.copy(
+                        activity = st.activity.copy(
+                            detail = cur.copy(
+                                trace = trace,
+                                traceLoading = false,
+                                traceError = null,
+                                boardMessages = trace.boardMessages.ifEmpty { cur.boardMessages },
+                            ),
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { st ->
+                    val cur = st.activity.detail ?: return@update st
+                    st.copy(activity = st.activity.copy(detail = cur.copy(traceLoading = false, traceError = e.message ?: "Failed to load trace")))
+                }
+            }
+        }
+    }
+
+    fun loadRunDiff(childId: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { st ->
+                val cur = st.activity.detail ?: return@update st
+                st.copy(activity = st.activity.copy(detail = cur.copy(diffLoading = true, diffError = null)))
+            }
+            try {
+                val input = buildJsonObject { put("id", childId) }
+                val outcome = ops.execute("children.diff", input = input, sessionId = _state.value.activeSessionId.ifBlank { null })
+                val data = (outcome as? OperationExecuteOutcome.Completed)?.result?.data
+                val parsed = data?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<ChildDiffOutput>(it) }.getOrNull()
+                }
+                _state.update { st ->
+                    val cur = st.activity.detail ?: return@update st
+                    st.copy(
+                        activity = st.activity.copy(
+                            detail = cur.copy(
+                                diff = parsed,
+                                diffLoading = false,
+                                diffError = if (parsed == null) "No diff data returned" else null,
+                            ),
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { st ->
+                    val cur = st.activity.detail ?: return@update st
+                    st.copy(activity = st.activity.copy(detail = cur.copy(diffLoading = false, diffError = e.message ?: "Failed to load diff")))
+                }
+            }
+        }
+    }
+
+    fun steerCommandRun(runId: String, message: String, target: String = "") {
+        val clean = message.trim()
+        val ops = operationCoordinator ?: return
+        if (runId.isBlank() || clean.isEmpty()) return
+        scope.launch {
+            _state.update { st ->
+                val cur = st.activity.detail ?: return@update st
+                st.copy(activity = st.activity.copy(detail = cur.copy(busyAction = true, actionMessage = null)))
+            }
+            try {
+                val input = buildJsonObject {
+                    put("run_id", runId)
+                    put("message", clean)
+                    if (target.isNotBlank()) put("target", target.trim())
+                }
+                ops.execute("center.steer", input = input, sessionId = _state.value.activeSessionId.ifBlank { null })
+                _state.update { st ->
+                    val cur = st.activity.detail ?: return@update st
+                    st.copy(activity = st.activity.copy(detail = cur.copy(busyAction = false, actionMessage = "Steer sent")))
+                }
+                refreshRunTrace("center", runId)
+            } catch (e: Exception) {
+                _state.update { st ->
+                    val cur = st.activity.detail ?: return@update st
+                    st.copy(activity = st.activity.copy(detail = cur.copy(busyAction = false, actionMessage = e.message ?: "Steer failed")))
+                }
+            }
+        }
+    }
+
+    fun cancelActivityRun(kind: String, id: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            try {
+                val opId = if (kind.equals("center", ignoreCase = true)) "center.cancel" else "children.cancel"
+                val input = if (kind.equals("center", ignoreCase = true)) {
+                    buildJsonObject { put("run_id", id) }
+                } else {
+                    buildJsonObject { put("id", id) }
+                }
+                ops.execute(opId, input = input, sessionId = _state.value.activeSessionId.ifBlank { null })
+                showToast("Run cancelled")
+                refreshActivityRuns()
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to cancel run", isError = true)
+            }
+        }
+    }
+
+    fun retryFailedRun(run: ActivityRunItem, higherBudget: Boolean = false) {
+        val ops = operationCoordinator
+        if (run.kind.equals("staff", ignoreCase = true) && ops != null && run.agentId.isNotBlank()) {
+            val nextBudget = if (higherBudget) {
+                maxOf(run.budgetTokens * 2L, 128_000L).coerceAtMost(500_000L)
+            } else {
+                maxOf(run.budgetTokens, 64_000L)
+            }
+            scope.launch {
+                try {
+                    val input = buildJsonObject {
+                        put("agent_id", run.agentId)
+                        put("task", run.taskSummary.ifBlank { "Retry previous task" })
+                        put("background", true)
+                        put("budget_tokens", nextBudget)
+                    }
+                    ops.execute("staff.delegate", input = input, sessionId = run.parentSessionId.ifBlank { _state.value.activeSessionId.ifBlank { null } })
+                    showToast("Delegated retry to ${run.displayName}")
+                    refreshActivityRuns()
+                } catch (e: Exception) {
+                    showToast(e.message ?: "Retry failed", isError = true)
+                }
+            }
+        } else {
+            val prompt = buildString {
+                append("Retry the failed ")
+                append(run.displayName)
+                append(" task")
+                if (higherBudget) append(" with a higher token budget")
+                if (run.taskSummary.isNotBlank()) {
+                    append(": ")
+                    append(run.taskSummary)
+                }
+            }
+            sendMessage(prompt)
+            showToast("Sent retry request")
+        }
+    }
+
+    fun answerStaffClarification(tokenId: String, answer: String) {
+        val paired = _state.value.paired ?: return
+        val clean = answer.trim()
+        if (tokenId.isBlank() || clean.isEmpty()) return
+        scope.launch {
+            try {
+                api.answerClarification(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    tokenId = tokenId,
+                    request = AnswerClarificationRequest(freeText = clean),
+                )
+                _state.update { st ->
+                    st.copy(
+                        activity = st.activity.copy(
+                            pendingStaffClarifications = st.activity.pendingStaffClarifications.filterNot { it.tokenId == tokenId },
+                        ),
+                    )
+                }
+                showToast("Answer sent to specialist")
+                refreshActivityRuns()
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to answer clarification", isError = true)
+            }
+        }
+    }
+
+    fun requestMergeWorktree(childId: String, strategy: String = "squash") {
+        val input = buildJsonObject {
+            put("id", childId)
+            put("strategy", strategy.ifBlank { "squash" })
+        }
+        openOperationConfirm(
+            operationId = "children.merge",
+            title = "Merge Worktree ($strategy)",
+            input = input,
+            sessionId = _state.value.activeSessionId.ifBlank { null },
+            refreshTarget = "activity",
+        )
+    }
+
+    fun requestDiscardWorktree(childId: String, force: Boolean = true) {
+        val input = buildJsonObject {
+            put("id", childId)
+            put("force", force)
+        }
+        openOperationConfirm(
+            operationId = "children.discard",
+            title = "Discard Worktree",
+            input = input,
+            sessionId = _state.value.activeSessionId.ifBlank { null },
+            refreshTarget = "activity",
+        )
+    }
+
+    fun openRewindSheet() {
+        val sessionId = _state.value.activeSessionId
+        if (sessionId.isBlank()) {
+            showToast("No active session to rewind")
+            return
+        }
+        val ops = operationCoordinator ?: run {
+            showToast("Operations unavailable", isError = true)
+            return
+        }
+        _state.update {
+            it.copy(rewindSheet = RewindSheetState(sessionId = sessionId, loading = true))
+        }
+        scope.launch {
+            try {
+                val input = buildJsonObject { put("session", sessionId) }
+                val outcome = ops.execute("sessions.rewind", input = input, sessionId = sessionId)
+                val data = (outcome as? OperationExecuteOutcome.Completed)?.result?.data
+                val parsed = data?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<RewindResult>(it) }.getOrNull()
+                }
+                val checkpoints = parsed?.checkpoints.orEmpty()
+                _state.update { st ->
+                    val cur = st.rewindSheet ?: return@update st
+                    st.copy(
+                        rewindSheet = cur.copy(
+                            checkpoints = checkpoints,
+                            loading = false,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { st ->
+                    val cur = st.rewindSheet ?: return@update st
+                    st.copy(rewindSheet = cur.copy(loading = false, error = e.message ?: "Failed to load checkpoints"))
+                }
+            }
+        }
+    }
+
+    fun dismissRewindSheet() {
+        _state.update { it.copy(rewindSheet = null) }
+    }
+
+    fun selectRewindCheckpoint(checkpointId: String, mode: String? = null) {
+        val cur = _state.value.rewindSheet ?: return
+        val nextMode = (mode ?: cur.mode).trim().lowercase().takeIf { it in setOf("both", "chat", "workspace") } ?: "both"
+        val ops = operationCoordinator ?: return
+        _state.update { st ->
+            val sheet = st.rewindSheet ?: return@update st
+            st.copy(
+                rewindSheet = sheet.copy(
+                    selectedCheckpointId = checkpointId,
+                    mode = nextMode,
+                    previewLoading = true,
+                    previewDiff = null,
+                    previewError = null,
+                ),
+            )
+        }
+        scope.launch {
+            try {
+                val input = buildJsonObject {
+                    put("session", cur.sessionId)
+                    put("target", checkpointId)
+                    put("mode", nextMode)
+                    put("dry_run", true)
+                }
+                val outcome = ops.execute("sessions.rewind", input = input, sessionId = cur.sessionId)
+                val data = (outcome as? OperationExecuteOutcome.Completed)?.result?.data
+                val parsed = data?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<RewindResult>(it) }.getOrNull()
+                }
+                _state.update { st ->
+                    val sheet = st.rewindSheet ?: return@update st
+                    st.copy(
+                        rewindSheet = sheet.copy(
+                            previewLoading = false,
+                            previewDiff = parsed?.workspaceDiff,
+                            previewError = null,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { st ->
+                    val sheet = st.rewindSheet ?: return@update st
+                    st.copy(rewindSheet = sheet.copy(previewLoading = false, previewError = e.message ?: "Preview failed"))
+                }
+            }
+        }
+    }
+
+    fun selectRewindMode(mode: String) {
+        val cur = _state.value.rewindSheet ?: return
+        val normalized = mode.trim().lowercase().takeIf { it in setOf("both", "chat", "workspace") } ?: "both"
+        val selected = cur.selectedCheckpointId
+        if (selected != null) {
+            selectRewindCheckpoint(selected, normalized)
+        } else {
+            _state.update { st ->
+                val sheet = st.rewindSheet ?: return@update st
+                st.copy(rewindSheet = sheet.copy(mode = normalized))
+            }
+        }
+    }
+
+    fun confirmRewindWithBiometrics() {
+        val cur = _state.value.rewindSheet ?: return
+        val target = cur.selectedCheckpointId ?: return
+        val input = buildJsonObject {
+            put("session", cur.sessionId)
+            put("target", target)
+            put("mode", cur.mode)
+            put("dry_run", false)
+        }
+        openOperationConfirm(
+            operationId = "sessions.rewind",
+            title = "Rewind Session",
+            input = input,
+            sessionId = cur.sessionId,
+        )
+    }
+
+    fun onCameraPermissionChanged(granted: Boolean) {
+        _state.update { st ->
+            st.copy(talk = st.talk.copy(cameraPermissionGranted = granted))
+        }
+    }
+
+    fun toggleTalkCamera() {
+        val cur = _state.value.talk
+        if (!cur.visionCapabilityGranted) {
+            showToast("Live vision requires the vision capability on this device", isError = true)
+            return
+        }
+        if (cur.visionSource == TalkVisionSource.CAMERA_BACK || cur.visionSource == TalkVisionSource.CAMERA_FRONT) {
+            stopTalkVision()
+            return
+        }
+        activateTalkVision(TalkVisionSource.CAMERA_BACK)
+    }
+
+    fun flipTalkCamera() {
+        val cur = _state.value.talk
+        val next = when (cur.visionSource) {
+            TalkVisionSource.CAMERA_BACK -> TalkVisionSource.CAMERA_FRONT
+            TalkVisionSource.CAMERA_FRONT -> TalkVisionSource.CAMERA_BACK
+            else -> return
+        }
+        _state.update { st -> st.copy(talk = st.talk.copy(visionSource = next)) }
+    }
+
+    fun startTalkScreenShare() {
+        val cur = _state.value.talk
+        if (!cur.visionCapabilityGranted) {
+            showToast("Screen share requires the vision capability on this device", isError = true)
+            return
+        }
+        activateTalkVision(TalkVisionSource.SCREEN)
+    }
+
+    fun toggleTalkScreenShare() {
+        val cur = _state.value.talk
+        if (!cur.visionCapabilityGranted) {
+            showToast("Screen share requires the vision capability on this device", isError = true)
+            return
+        }
+        if (cur.visionSource == TalkVisionSource.SCREEN) {
+            stopTalkVision()
+            return
+        }
+        activateTalkVision(TalkVisionSource.SCREEN)
+    }
+
+    fun stopTalkVision() {
+        videoRateLimiter.reset()
+        _state.update { st ->
+            st.copy(
+                talk = st.talk.copy(
+                    visionSource = TalkVisionSource.NONE,
+                ),
+            )
+        }
+    }
+
+    private fun activateTalkVision(source: TalkVisionSource) {
+        val cur = _state.value
+        if (!cur.talk.visionCapabilityGranted) return
+        val needsRestartForVision = cur.talk.active && !cur.talk.visionActive
+        _state.update { st ->
+            st.copy(
+                talk = st.talk.copy(
+                    visionSource = source,
+                    visionTainted = st.talk.visionTainted || st.talk.visionActive,
+                ),
+            )
+        }
+        if (needsRestartForVision) {
+            val sid = cur.talk.sessionId.ifBlank { cur.activeSessionId }
+            val persona = cur.activePersona.ifBlank { "main" }
+            scope.launch {
+                sendTalkStartFrame(sid, persona, cur.talkPreferences, visionEnabledOverride = true)
+            }
+        }
+    }
+
+    fun onTalkVideoFrameCaptured(
+        jpegBytes: ByteArray,
+        width: Int,
+        height: Int,
+        flags: Byte = 0,
+    ) {
+        val cur = _state.value.talk
+        if (!cur.active || !cur.visionCapabilityGranted || !cur.visionActive || cur.visionSource == TalkVisionSource.NONE) return
+        val isSnapshot = (flags.toInt() and BinaryVideoFrame.FLAG_SNAPSHOT.toInt()) != 0
+        if (!videoRateLimiter.tryAcquire(nowMs(), force = isSnapshot)) return
+        if (jpegBytes.isEmpty() || jpegBytes.size > BinaryVideoFrame.MAX_PAYLOAD_BYTES) return
+        if (width !in 1..BinaryVideoFrame.MAX_DIMENSION || height !in 1..BinaryVideoFrame.MAX_DIMENSION) return
+        val seq = ++videoFrameSeq
+        val frame = BinaryVideoFrame(
+            tag = BinaryVideoFrame.TAG_IN,
+            flags = flags,
+            seq = seq,
+            codecId = BinaryVideoFrame.CODEC_JPEG,
+            width = width.toUShort(),
+            height = height.toUShort(),
+            payload = jpegBytes,
+        )
+        _state.update { st ->
+            if (st.talk.visionTainted) st else st.copy(talk = st.talk.copy(visionTainted = true))
+        }
+        scope.launch {
+            sendVideoBinaryFrame(frame)
+        }
+    }
+
+    fun cancelTalkWorker(callId: String) {
+        val talk = _state.value.talk
+        if (talk.talkId.isBlank() || callId.isBlank()) return
+        scope.launch {
+            val payload = AuraWireJson.encodeToJsonElement(
+                TalkWorkerCancelPayload.serializer(),
+                TalkWorkerCancelPayload(talkId = talk.talkId, callId = callId),
+            )
+            sendAudioJsonFrame("talk.worker_cancel", talk.sessionId.ifBlank { null }, payload)
+        }
     }
 }

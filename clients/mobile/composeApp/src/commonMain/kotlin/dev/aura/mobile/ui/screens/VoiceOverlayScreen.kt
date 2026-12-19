@@ -73,6 +73,7 @@ import dev.aura.mobile.protocol.TalkMode
 import dev.aura.mobile.protocol.TalkPhase
 import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkTtsMode
+import dev.aura.mobile.protocol.TalkVisionSource
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
 import dev.aura.mobile.ui.components.PlatformBackHandler
 import dev.aura.mobile.ui.icons.AuraIcons
@@ -111,6 +112,13 @@ fun VoiceOverlayScreen(
     onUpdateTalkPreferences: ((TalkPreferences) -> TalkPreferences) -> Unit,
     onRequestMicPermission: () -> Unit = {},
     onOpenAppSettings: () -> Unit = {},
+    onToggleCamera: () -> Unit = {},
+    onFlipCamera: () -> Unit = {},
+    onToggleScreenShare: () -> Unit = {},
+    onStopVision: () -> Unit = {},
+    onCancelTalkWorker: (String) -> Unit = {},
+    cameraPreviewSlot: @Composable (useFrontCamera: Boolean, onFrame: (ByteArray, Int, Int, Byte) -> Unit) -> Unit = { _, _ -> },
+    onVideoFrameCaptured: (ByteArray, Int, Int, Byte) -> Unit = { _, _, _, _ -> },
 ) {
     val c = LocalAuraColors.current
     val haptics = LocalHapticFeedback.current
@@ -218,8 +226,122 @@ fun VoiceOverlayScreen(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val isCameraLive = talk.visionSource == TalkVisionSource.CAMERA_BACK || talk.visionSource == TalkVisionSource.CAMERA_FRONT
+                    val isScreenLive = talk.visionSource == TalkVisionSource.SCREEN
+                    if (isCameraLive || isScreenLive || talk.visionTainted) {
+                        val visionLabel = when {
+                            isCameraLive -> "Camera live · External visual input"
+                            isScreenLive -> "Screen live · External visual input"
+                            else -> "Session tainted by live vision"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(AuraRadius.Md))
+                                .background(if (isCameraLive || isScreenLive) c.warnBg else c.surface)
+                                .border(
+                                    1.dp,
+                                    if (isCameraLive || isScreenLive) c.warn else c.hairlineStrong,
+                                    RoundedCornerShape(AuraRadius.Md),
+                                )
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isCameraLive || isScreenLive) c.danger else c.warn),
+                            )
+                            Text(
+                                text = visionLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = if (isCameraLive || isScreenLive) c.warn else c.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isCameraLive) {
+                                Box(
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                                        .clickable(role = Role.Button, onClick = onFlipCamera)
+                                        .padding(horizontal = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(AuraIcons.CameraFlip, contentDescription = "Flip camera", tint = c.ink, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            if (isCameraLive || isScreenLive) {
+                                Box(
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                                        .background(c.surface)
+                                        .clickable(role = Role.Button, onClick = onStopVision)
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("Stop", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
+                                }
+                            }
+                        }
+                    }
+
+                    if (talk.activeWorkers.isNotEmpty()) {
+                        talk.activeWorkers.forEach { worker ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(AuraRadius.Md))
+                                    .background(c.surface)
+                                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(c.warn),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = formatToolDisplayName(worker.toolName),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = c.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (worker.summary.isNotBlank()) {
+                                        Text(
+                                            text = worker.summary,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                                        .clickable(role = Role.Button) { onCancelTalkWorker(worker.callId) }
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("Cancel", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
+                                }
+                            }
+                        }
+                    }
+
                     AnimatedVisibility(
-                        visible = talk.workRunning,
+                        visible = talk.workRunning && talk.activeWorkers.isEmpty(),
                         enter = fadeIn(tween(180)),
                         exit = fadeOut(tween(160)),
                     ) {
@@ -388,6 +510,22 @@ fun VoiceOverlayScreen(
                     )
                 }
 
+                val cameraLive = talk.visionSource == TalkVisionSource.CAMERA_BACK || talk.visionSource == TalkVisionSource.CAMERA_FRONT
+                if (cameraLive && talk.cameraPermissionGranted) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(176.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Lg))
+                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Lg)),
+                    ) {
+                        cameraPreviewSlot(
+                            talk.visionSource == TalkVisionSource.CAMERA_FRONT,
+                            onVideoFrameCaptured,
+                        )
+                    }
+                }
+
                 TalkCaptionStream(
                     captions = talk.captions,
                     partialUserText = talk.partialUserText,
@@ -448,6 +586,24 @@ fun VoiceOverlayScreen(
                         label = if (talk.muted) "Muted" else "Mute",
                         highlighted = talk.muted,
                         onClick = onToggleMute,
+                    )
+
+                    val cameraActive = talk.visionSource == TalkVisionSource.CAMERA_BACK || talk.visionSource == TalkVisionSource.CAMERA_FRONT
+                    DockIconButton(
+                        icon = AuraIcons.Camera,
+                        label = if (cameraActive) "Cam On" else "Camera",
+                        highlighted = cameraActive,
+                        enabled = talk.visionCapabilityGranted,
+                        onClick = onToggleCamera,
+                    )
+
+                    val screenActive = talk.visionSource == TalkVisionSource.SCREEN
+                    DockIconButton(
+                        icon = AuraIcons.ScreenShare,
+                        label = if (screenActive) "Sharing" else "Screen",
+                        highlighted = screenActive,
+                        enabled = talk.visionCapabilityGranted,
+                        onClick = onToggleScreenShare,
                     )
 
                     DockIconButton(
@@ -880,20 +1036,24 @@ private fun DockIconButton(
     label: String,
     highlighted: Boolean,
     dangerTint: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val c = LocalAuraColors.current
     val bg = when {
+        !enabled -> c.surface
         highlighted -> c.primaryBg
         dangerTint -> c.dangerBg
         else -> c.surface
     }
     val tint = when {
+        !enabled -> c.ink3
         highlighted -> c.primaryFg
         dangerTint -> c.danger
         else -> c.ink
     }
     val borderColor = when {
+        !enabled -> c.hairline
         highlighted -> c.primaryBg
         dangerTint -> c.danger.copy(alpha = 0.25f)
         else -> c.hairlineStrong
@@ -909,7 +1069,7 @@ private fun DockIconButton(
                 .clip(CircleShape)
                 .background(bg)
                 .border(1.dp, borderColor, CircleShape)
-                .clickable(role = Role.Button, onClick = onClick),
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

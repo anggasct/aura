@@ -543,3 +543,79 @@ func TestAppAsyncCommandsStreamProgressAndEnforceSemaphore(t *testing.T) {
 		t.Fatalf("result payload = %s", resFrame.Payload)
 	}
 }
+
+func TestSessionsRewindReadOnlyAllowedWithoutUnlockWhileDestructiveRequiresProof(t *testing.T) {
+	rewindCat := operation.Catalog{
+		Group: operation.Group{Name: "sessions", Summary: "Session ops"},
+		Descriptors: []operation.Descriptor{
+			{
+				ID:       "sessions.rewind",
+				Summary:  "Rewind session",
+				Exposure: operation.ExposureOwner,
+				Risk:     operation.RiskDestructive,
+				Commit:   operation.CommitTransactional,
+				Params: []operation.Param{
+					{Name: "session", Kind: operation.KindString},
+					{Name: "target", Kind: operation.KindString},
+					{Name: "mode", Kind: operation.KindString},
+					{Name: "dry_run", Kind: operation.KindBoolean},
+				},
+				Output: operation.Output{Kind: operation.OutputRecord, Fields: []operation.OutputField{{Name: "target"}}},
+			},
+		},
+	}
+	var executed []string
+	ops := operationtest.NewRig(t, &operationtest.Options{
+		Catalogs: []operation.Catalog{rewindCat},
+		Bindings: func(_ *operationtest.Stubs) []operation.Binding {
+			return []operation.Binding{
+				{
+					ID: "sessions.rewind",
+					Handle: func(ctx context.Context, call *operation.Call) (operation.Result, error) {
+						return call.Commit(ctx, func(context.Context) (operation.Result, error) {
+							var in struct {
+								Target string `json:"target"`
+								DryRun bool   `json:"dry_run"`
+							}
+							_ = call.Decode(&in)
+							executed = append(executed, in.Target)
+							return operation.JSONResult(map[string]any{"target": in.Target, "dry_run": in.DryRun})
+						})
+					},
+				},
+			}
+		},
+	})
+	chat, err := operation.NewChat(&operation.ChatDeps{Registry: ops.Registry, Capabilities: capabilitytest.Host(t)})
+	if err != nil {
+		t.Fatalf("NewChat: %v", err)
+	}
+	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
+		opts.Operations = chat
+	})
+	_, credential, _ := rig.pairDevice(t, []string{appdevice.CapabilityChat, appdevice.CapabilityApprovals})
+
+	status, _, raw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/operations/sessions.rewind", credential, map[string]any{
+		"input": map[string]any{"session": commandTestSession},
+	}, map[string]string{"Idempotency-Key": "rewind-list-1"})
+	if status != http.StatusOK {
+		t.Fatalf("rewind list status = %d %s, want 200", status, raw)
+	}
+
+	status, _, raw = doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/operations/sessions.rewind", credential, map[string]any{
+		"input": map[string]any{"session": commandTestSession, "target": "cp-1", "dry_run": true},
+	}, map[string]string{"Idempotency-Key": "rewind-dry-1"})
+	if status != http.StatusOK {
+		t.Fatalf("rewind dry_run status = %d %s, want 200", status, raw)
+	}
+
+	status, _, raw = doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/operations/sessions.rewind", credential, map[string]any{
+		"input": map[string]any{"session": commandTestSession, "target": "cp-1", "dry_run": false},
+	}, map[string]string{"Idempotency-Key": "rewind-real-1"})
+	if status != http.StatusForbidden || !strings.Contains(string(raw), string(appchannel.ErrorCodeUnlockProofRequired)) {
+		t.Fatalf("destructive rewind without proof = %d %s, want 403 unlock_proof_required", status, raw)
+	}
+	if len(executed) != 2 {
+		t.Fatalf("executed count = %d, want 2 (list + dry_run only)", len(executed))
+	}
+}

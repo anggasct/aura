@@ -58,7 +58,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,6 +78,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -100,10 +100,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.network.RealtimeConnectionState
+import dev.aura.mobile.protocol.ActivityRunItem
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.FileAttachmentRef
+import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.ui.components.CanvasStatusDot
@@ -114,22 +116,32 @@ import dev.aura.mobile.ui.components.MarkdownContent
 import dev.aura.mobile.ui.components.PlatformImagePreview
 import dev.aura.mobile.ui.components.SlashAutocompleteSheet
 import dev.aura.mobile.ui.components.buildLinkifiedText
+import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ActiveToolActivity
 import dev.aura.mobile.ui.state.AssistantSegment
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.state.ChatTimelineItem
 import dev.aura.mobile.ui.state.CommandTimelineEntry
+import dev.aura.mobile.ui.state.DeliveryModeOptions
+import dev.aura.mobile.ui.state.InlineFailureGroup
+import dev.aura.mobile.ui.state.LiveActivityBannerState
+import dev.aura.mobile.ui.state.LiveBannerPriority
+import dev.aura.mobile.ui.state.RunDetailTab
 import dev.aura.mobile.ui.state.SlashCommandEngine
 import dev.aura.mobile.ui.state.buildChatTimeline
 import dev.aura.mobile.ui.state.formatApprovalBadgeText
+import dev.aura.mobile.ui.state.formatElapsedCompact
+import dev.aura.mobile.ui.state.formatFailureDiagnosticsBundle
 import dev.aura.mobile.ui.state.formatRiskClassLabel
 import dev.aura.mobile.ui.state.followUpPlaceholder
 import dev.aura.mobile.ui.state.formatToolDisplayName
+import dev.aura.mobile.ui.state.groupTurnFailures
 import dev.aura.mobile.ui.state.panelHudIsIndeterminate
 import dev.aura.mobile.ui.state.panelHudProgressFraction
 import dev.aura.mobile.ui.state.panelHudSubtitle
 import dev.aura.mobile.ui.state.panelsForSession
+import dev.aura.mobile.ui.state.resolveLiveActivityBanner
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
@@ -166,6 +178,12 @@ fun ChatScreen(
     onCopyText: (String) -> Unit,
     onShareText: (String) -> Unit,
     onSelectTierHint: (String?) -> Unit = {},
+    onSelectEffortHint: (String?) -> Unit = {},
+    onSelectDeliveryMode: (String) -> Unit = {},
+    onOpenRewind: () -> Unit = {},
+    onOpenLiveAgents: () -> Unit = {},
+    onOpenRunDetail: (ActivityRunItem, RunDetailTab) -> Unit = { _, _ -> },
+    onRetryFailedRun: (ActivityRunItem, Boolean) -> Unit = { _, _ -> },
     onOpenSkillPicker: () -> Unit = {},
     onClearSkill: () -> Unit = {},
     onReviewAndConfirmCommand: (CommandTimelineEntry) -> Unit = {},
@@ -222,6 +240,26 @@ fun ChatScreen(
     val activeCanvasPanels = remember(state.canvasPanels, state.activeSessionId) {
         panelsForSession(state.canvasPanels, state.activeSessionId)
     }
+    val liveBanner = remember(
+        state.activity.runs,
+        state.activity.pendingStaffClarifications,
+        state.activity.dismissedFailureRunKeys,
+        activeCanvasPanels,
+        state.activeSessionId,
+    ) {
+        resolveLiveActivityBanner(
+            runs = state.activity.runs,
+            pendingClarifications = state.activity.pendingStaffClarifications,
+            activeCanvasPanels = activeCanvasPanels,
+            activeSessionId = state.activeSessionId,
+            dismissedFailureRunKeys = state.activity.dismissedFailureRunKeys,
+        )
+    }
+    val turnFailures = remember(state.activity.runs, state.activeSessionId) {
+        groupTurnFailures(state.activity.runs, state.activeSessionId)
+    }
+    var showActiveDeliveryPicker by remember { mutableStateOf(false) }
+    val reducedMotion = rememberReducedMotionEnabled()
 
     val activeSessionTitle = remember(state.sessions, state.activeSessionId) {
         state.sessions.firstOrNull { it.id == state.activeSessionId }?.title?.trim().orEmpty()
@@ -346,6 +384,17 @@ fun ChatScreen(
                 modifier = Modifier.align(Alignment.CenterEnd),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (!state.isReadOnlyCrossChannel && timeline.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenRewind()
+                        },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(AuraIcons.History, contentDescription = "Rewind checkpoint", tint = c.ink2, modifier = Modifier.size(18.dp))
+                    }
+                }
                 IconButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -416,10 +465,15 @@ fun ChatScreen(
             TaintedHairlineNotice()
         }
 
-        LiveCanvasHudStrip(
-            panels = activeCanvasPanels,
-            onOpenPanel = onOpenCanvas,
-        )
+        if (liveBanner != null) {
+            LiveActivityPillDock(
+                banner = liveBanner,
+                reducedMotion = reducedMotion,
+                onOpenLiveAgents = onOpenLiveAgents,
+                onOpenRunDetail = { run -> onOpenRunDetail(run, RunDetailTab.TIMELINE) },
+                onOpenCanvas = onOpenCanvas,
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -487,27 +541,44 @@ fun ChatScreen(
                         is ChatTimelineItem.AssistantTurn -> {
                             val retryText = item.retryPrompt
                             val isLatestAssistantTurn = item.key == latestAssistantTurnKey
-                            AssistantTurnItem(
-                                item = item,
-                                attachmentPreviews = state.attachmentPreviews,
-                                downloadingArtifactIds = state.downloadingArtifactIds,
-                                onLoadAttachmentPreview = onLoadAttachmentPreview,
-                                onOpenImageLightbox = onOpenImageLightbox,
-                                onSaveAttachment = onSaveAttachment,
-                                onOpenAttachment = onOpenAttachment,
-                                onShareAttachment = onShareAttachment,
-                                onCopyText = onCopyText,
-                                onShareText = onShareText,
-                                onRetry = if (isLatestAssistantTurn && !state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
-                                    {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSendMessage(retryText)
-                                        forceScrollTrigger++
-                                    }
-                                } else {
-                                    null
-                                },
-                            )
+                            val failureGroup = item.turnId.takeIf { it.isNotBlank() }?.let { turnFailures[it] }
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                AssistantTurnItem(
+                                    item = item,
+                                    attachmentPreviews = state.attachmentPreviews,
+                                    downloadingArtifactIds = state.downloadingArtifactIds,
+                                    onLoadAttachmentPreview = onLoadAttachmentPreview,
+                                    onOpenImageLightbox = onOpenImageLightbox,
+                                    onSaveAttachment = onSaveAttachment,
+                                    onOpenAttachment = onOpenAttachment,
+                                    onShareAttachment = onShareAttachment,
+                                    onCopyText = onCopyText,
+                                    onShareText = onShareText,
+                                    onRetry = if (isLatestAssistantTurn && !state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
+                                        {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSendMessage(retryText)
+                                            forceScrollTrigger++
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                )
+                                if (failureGroup != null) {
+                                    InlineFailureDiagnosticCard(
+                                        group = failureGroup,
+                                        onInspectTrace = { run -> onOpenRunDetail(run, RunDetailTab.TIMELINE) },
+                                        onCopyDiagnostics = { bundle ->
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onCopyText(bundle)
+                                        },
+                                        onRetry = { run ->
+                                            val higherBudget = run.errorCode.equals("budget_exceeded", ignoreCase = true)
+                                            onRetryFailedRun(run, higherBudget)
+                                        },
+                                    )
+                                }
+                            }
                         }
 
                         is ChatTimelineItem.FailureNotice -> {
@@ -670,11 +741,29 @@ fun ChatScreen(
 
                 ComposerControlsBar(
                     selectedTierHint = state.selectedTierHint,
+                    selectedEffortHint = state.selectedEffortHint,
                     selectedSkill = state.selectedSkill,
                     onSelectTierHint = onSelectTierHint,
+                    onSelectEffortHint = onSelectEffortHint,
                     onOpenSkillPicker = onOpenSkillPicker,
                     onClearSkill = onClearSkill,
                 )
+
+                AnimatedVisibility(
+                    visible = state.turnRunning,
+                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                ) {
+                    ActiveTurnDeliveryStrip(
+                        currentMode = state.deliveryMode,
+                        expanded = showActiveDeliveryPicker,
+                        onToggleExpanded = { showActiveDeliveryPicker = !showActiveDeliveryPicker },
+                        onSelectMode = { mode ->
+                            onSelectDeliveryMode(mode)
+                            showActiveDeliveryPicker = false
+                        },
+                    )
+                }
 
                 if (state.pendingAttachments.isNotEmpty() || state.uploadingAttachmentCount > 0) {
                     LazyRow(
@@ -683,20 +772,15 @@ fun ChatScreen(
                     ) {
                         if (state.uploadingAttachmentCount > 0) {
                             item(key = "uploading-chip") {
-                                Row(
+                                Column(
                                     modifier = Modifier
+                                        .widthIn(min = 120.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(c.surface)
                                         .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
                                         .padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 1.8.dp,
-                                        color = c.ink,
-                                    )
                                     Text(
                                         text = if (state.uploadingAttachmentCount > 1) {
                                             "Uploading ${state.uploadingAttachmentCount} files…"
@@ -705,6 +789,11 @@ fun ChatScreen(
                                         },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = c.ink2,
+                                    )
+                                    IndeterminateProgressBar(
+                                        trackColor = c.surface2,
+                                        fillColor = c.primaryBg,
+                                        modifier = Modifier.fillMaxWidth().height(2.dp),
                                     )
                                 }
                             }
@@ -825,6 +914,14 @@ fun ChatScreen(
                     ComposerActionButton(
                         mode = actionMode,
                         onSend = submitCurrentDraft,
+                        onLongPressSend = if (state.turnRunning) {
+                            {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showActiveDeliveryPicker = !showActiveDeliveryPicker
+                            }
+                        } else {
+                            null
+                        },
                         onStop = stopCurrentTurn,
                         onVoice = onOpenVoice,
                     )
@@ -1335,14 +1432,16 @@ private fun FileAttachmentCard(
         }
 
         if (downloading) {
-            Box(
-                modifier = Modifier.size(34.dp),
-                contentAlignment = Alignment.Center,
+            Column(
+                modifier = Modifier.width(64.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalAlignment = Alignment.End,
             ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = c.ink2,
+                Text("Saving…", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                IndeterminateProgressBar(
+                    trackColor = c.surface2,
+                    fillColor = c.primaryBg,
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
                 )
             }
         } else {
@@ -1759,10 +1858,12 @@ private enum class ComposerActionMode {
     WORKING_STOP,
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ComposerActionButton(
     mode: ComposerActionMode,
     onSend: () -> Unit,
+    onLongPressSend: (() -> Unit)? = null,
     onStop: () -> Unit,
     onVoice: () -> Unit,
 ) {
@@ -1781,7 +1882,11 @@ private fun ComposerActionButton(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onSend),
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClick = onSend,
+                            onLongClick = onLongPressSend,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
@@ -1899,35 +2004,67 @@ private fun WorkingActivityBlock(
 ) {
     val c = LocalAuraColors.current
     val monoFont = LocalAuraMonoFont.current
+    val reducedMotion = rememberReducedMotionEnabled()
     val activeStep = steps.lastOrNull { it.running }
     val title = when {
-        activeStep != null -> formatToolDisplayName(activeStep.toolName)
-        streaming -> "Writing response"
+        activeStep != null -> "Using ${formatToolDisplayName(activeStep.toolName)}…"
+        streaming -> "Drafting"
         steps.isNotEmpty() -> "Working · ${steps.size} ${if (steps.size == 1) "step" else "steps"}"
         else -> "Thinking"
     }
-    val elapsedLabel = when {
-        elapsedSeconds >= 60 -> "${elapsedSeconds / 60}m ${(elapsedSeconds % 60).toString().padStart(2, '0')}s"
-        elapsedSeconds > 0 -> "${elapsedSeconds}s"
-        else -> ""
+    val elapsedLabel = if (elapsedSeconds > 0) formatElapsedCompact(elapsedSeconds) else ""
+
+    val phase = if (reducedMotion) {
+        1f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "working-dots")
+        val animated by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 3f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "working-phase",
+        )
+        animated
     }
 
-    val infinite = rememberInfiniteTransition(label = "working-dots")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "working-phase",
-    )
+    val shimmerOffset = if (reducedMotion) {
+        0.5f
+    } else {
+        val shimmerTransition = rememberInfiniteTransition(label = "working-shimmer")
+        val sweep by shimmerTransition.animateFloat(
+            initialValue = -0.35f,
+            targetValue = 1.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "working-shimmer-x",
+        )
+        sweep
+    }
+
+    val surfaceModifier = if (reducedMotion) {
+        Modifier.background(c.surface)
+    } else {
+        Modifier.background(
+            brush = Brush.horizontalGradient(
+                0f to c.surface,
+                (shimmerOffset - 0.2f).coerceIn(0f, 1f) to c.surface,
+                shimmerOffset.coerceIn(0f, 1f) to c.surface2,
+                (shimmerOffset + 0.2f).coerceIn(0f, 1f) to c.surface,
+                1f to c.surface,
+            ),
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(AuraRadius.Lg))
-            .background(c.surface)
+            .then(surfaceModifier)
             .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg)),
     ) {
         Row(
@@ -1978,6 +2115,7 @@ private fun WorkingActivityBlock(
                         text = elapsedLabel,
                         fontFamily = monoFont,
                         fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = c.ink3,
                     )
                 }
@@ -2246,6 +2384,456 @@ private fun InlineClarificationBlock(
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = if (otherText.isNotBlank()) c.ink else c.ink3,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveActivityPillDock(
+    banner: LiveActivityBannerState,
+    reducedMotion: Boolean,
+    onOpenLiveAgents: () -> Unit,
+    onOpenRunDetail: (ActivityRunItem) -> Unit,
+    onOpenCanvas: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    var expanded by remember { mutableStateOf(false) }
+
+    if (banner.priority == LiveBannerPriority.ACTIVE_CANVAS && banner.canvasPanels.isNotEmpty()) {
+        LiveCanvasHudStrip(
+            panels = banner.canvasPanels,
+            onOpenPanel = onOpenCanvas,
+        )
+        return
+    }
+
+    val isFailure = banner.priority == LiveBannerPriority.FAILED
+    val isNeedsAction = banner.priority == LiveBannerPriority.NEEDS_ACTION
+    val containerBg = when {
+        isFailure -> c.dangerBg
+        isNeedsAction -> c.warnBg
+        else -> c.surface
+    }
+    val borderColor = when {
+        isFailure -> c.danger
+        isNeedsAction -> c.warn
+        else -> c.hairline
+    }
+    val dotColor = when {
+        isFailure -> c.danger
+        isNeedsAction -> c.warn
+        else -> c.ok
+    }
+    val dotAlpha = if (reducedMotion || isFailure) {
+        1f
+    } else {
+        val pulse = rememberInfiniteTransition(label = "activity-dot")
+        val a by pulse.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1000, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "activity-dot-alpha",
+        )
+        a
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(containerBg)
+            .border(1.dp, borderColor, RoundedCornerShape(AuraRadius.Md)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button) {
+                    if (banner.runs.isNotEmpty()) {
+                        expanded = !expanded
+                    } else {
+                        onOpenLiveAgents()
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .alpha(dotAlpha)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = banner.headline,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (isFailure) c.danger else c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (banner.detail.isNotBlank()) {
+                    Text(
+                        text = banner.detail,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                        color = c.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (banner.hasActiveRuns) {
+                ElapsedTimeText(active = true)
+            }
+            if (banner.costLabel.isNotBlank()) {
+                Text(
+                    text = banner.costLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = mono,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = c.ink3,
+                )
+            }
+            if (isFailure && banner.runs.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.surface)
+                        .border(1.dp, c.danger.copy(alpha = 0.5f), RoundedCornerShape(AuraRadius.Sm))
+                        .clickable(role = Role.Button) { onOpenRunDetail(banner.runs.first()) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text("Why?", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
+                }
+            }
+            Icon(
+                imageVector = if (expanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
+                contentDescription = if (expanded) "Collapse live agents" else "Expand live agents",
+                tint = c.ink3,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+
+        AnimatedVisibility(visible = expanded && banner.runs.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface),
+            ) {
+                HorizontalDivider(color = c.hairline)
+                banner.runs.take(4).forEach { run ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable(role = Role.Button) { onOpenRunDetail(run) }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = run.displayName,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val sub = when {
+                                run.errorCode.isNotBlank() -> sanitizeUntrustedDisplay("${run.errorCode}: ${run.errorMessage}".trimEnd(':', ' '))
+                                run.focusTool.isNotBlank() -> sanitizeUntrustedDisplay(run.focusTool, 128)
+                                else -> sanitizeUntrustedDisplay(run.taskSummary)
+                            }
+                            if (sub.isNotBlank()) {
+                                Text(
+                                    text = sub,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                    color = if (run.errorCode.isNotBlank()) c.danger else c.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        RunStateChip(state = run.state)
+                    }
+                    HorizontalDivider(color = c.hairline)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClick = onOpenLiveAgents)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Open Live Agents",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.ink,
+                    )
+                    Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ElapsedTimeText(active: Boolean) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    var seconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(active) {
+        if (!active) {
+            seconds = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(1_000L)
+            seconds++
+        }
+    }
+    if (seconds > 0) {
+        Text(
+            text = formatElapsedCompact(seconds),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = mono,
+                fontFeatureSettings = "tnum",
+            ),
+            color = c.ink3,
+        )
+    }
+}
+
+@Composable
+private fun InlineFailureDiagnosticCard(
+    group: InlineFailureGroup,
+    onInspectTrace: (ActivityRunItem) -> Unit,
+    onCopyDiagnostics: (String) -> Unit,
+    onRetry: (ActivityRunItem) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    val primaryRun = group.runs.first()
+    var showBreakdown by remember(group.turnId) { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(c.dangerBg)
+            .border(1.dp, c.danger.copy(alpha = 0.5f), RoundedCornerShape(AuraRadius.Md))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(AuraIcons.AlertTriangle, contentDescription = null, tint = c.danger, modifier = Modifier.size(16.dp))
+            Text(
+                text = if (group.runs.size > 1) {
+                    "${group.runs.size}x · ${group.primarySpecialist}"
+                } else {
+                    group.primarySpecialist
+                },
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = c.ink,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                    .background(c.surface)
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = group.errorCode,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono, fontWeight = FontWeight.SemiBold),
+                    color = c.danger,
+                )
+            }
+        }
+
+        Text(
+            text = sanitizeUntrustedDisplay(group.primarySummary),
+            style = MaterialTheme.typography.bodySmall,
+            color = c.ink,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        if (group.primaryFailedTool.isNotBlank()) {
+            Text(
+                text = "Failed during: ${group.primaryFailedTool}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                color = c.ink2,
+            )
+        }
+
+        if (group.runs.size > 1) {
+            Text(
+                text = if (showBreakdown) "Hide runs" else "Show all ${group.runs.size} runs",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = c.danger,
+                modifier = Modifier
+                    .clickable(role = Role.Button) { showBreakdown = !showBreakdown }
+                    .padding(vertical = 2.dp),
+            )
+            if (showBreakdown) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    group.runs.forEach { run ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(AuraRadius.Sm))
+                                .background(c.surface)
+                                .clickable(role = Role.Button) { onInspectTrace(run) }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(run.displayName, style = MaterialTheme.typography.labelSmall, color = c.ink)
+                            Text(run.errorCode.ifBlank { run.state }, style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono), color = c.danger)
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                    .background(c.surface)
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Sm))
+                    .clickable(role = Role.Button) { onInspectTrace(primaryRun) }
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Inspect Trace", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink, maxLines = 1)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                    .background(c.surface)
+                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Sm))
+                    .clickable(role = Role.Button) { onCopyDiagnostics(formatFailureDiagnosticsBundle(group)) }
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Copy Diagnostics", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink, maxLines = 1)
+            }
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                    .background(c.primaryBg)
+                    .clickable(role = Role.Button) { onRetry(primaryRun) }
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Retry", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.primaryFg)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveTurnDeliveryStrip(
+    currentMode: String,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onSelectMode: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val currentTitle = DeliveryModeOptions.firstOrNull { it.mode.equals(currentMode, ignoreCase = true) }?.title ?: "Queue"
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(AuraRadius.Md))
+                .background(c.surface)
+                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                .clickable(role = Role.Button, onClick = onToggleExpanded)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Follow-up mode: $currentTitle",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = c.ink2,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = if (expanded) "Hide" else "Change",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                )
+                Icon(
+                    imageVector = if (expanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
+                    contentDescription = "Change follow-up delivery mode",
+                    tint = c.ink3,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DeliveryModeOptions.forEach { option ->
+                    val selected = currentMode.equals(option.mode, ignoreCase = true)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Md))
+                            .background(if (selected) c.primaryBg else c.surface)
+                            .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
+                            .clickable(role = Role.RadioButton) { onSelectMode(option.mode) }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = option.title,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (selected) c.primaryFg else c.ink2,
+                        )
+                    }
                 }
             }
         }

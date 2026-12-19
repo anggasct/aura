@@ -41,6 +41,7 @@ sealed interface ChatTimelineItem {
 
     data class AssistantTurn(
         override val key: String,
+        val turnId: String = "",
         val segments: List<AssistantSegment>,
         val copyableText: String,
         val retryPrompt: String?,
@@ -60,6 +61,7 @@ fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
     var lastUserPrompt: String? = null
 
     var activeAssistantKey: String? = null
+    var activeAssistantTurnId: String = ""
     var activeRetryPrompt: String? = null
     val activeSegments = mutableListOf<AssistantSegment>()
     val pendingToolNames = mutableListOf<String>()
@@ -111,6 +113,7 @@ fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
             timeline.add(
                 ChatTimelineItem.AssistantTurn(
                     key = key,
+                    turnId = activeAssistantTurnId,
                     segments = normalized,
                     copyableText = copyable,
                     retryPrompt = activeRetryPrompt,
@@ -118,16 +121,20 @@ fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
             )
         }
         activeAssistantKey = null
+        activeAssistantTurnId = ""
         activeRetryPrompt = null
         activeSegments.clear()
         pendingToolNames.clear()
         unmatchedToolCalls.clear()
     }
 
-    fun ensureAssistantTurn(key: String) {
+    fun ensureAssistantTurn(key: String, turnId: String) {
         if (activeAssistantKey == null) {
             activeAssistantKey = key
+            activeAssistantTurnId = turnId
             activeRetryPrompt = lastUserPrompt
+        } else if (activeAssistantTurnId.isBlank() && turnId.isNotBlank()) {
+            activeAssistantTurnId = turnId
         }
     }
 
@@ -174,7 +181,7 @@ fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
             return@forEachIndexed
         }
 
-        ensureAssistantTurn("ast:$evKey")
+        ensureAssistantTurn("ast:$evKey", ev.turnId)
 
         if (text.isNotBlank()) {
             flushToolBatch()

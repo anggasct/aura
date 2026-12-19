@@ -3,6 +3,8 @@ package dev.aura.mobile.network
 import dev.aura.mobile.crypto.CanonicalBaseUrl
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
+import dev.aura.mobile.protocol.ActivityRunsResponse
+import dev.aura.mobile.protocol.ActivityTraceResponse
 import dev.aura.mobile.protocol.AnswerClarificationRequest
 import dev.aura.mobile.protocol.AnswerClarificationResponse
 import dev.aura.mobile.protocol.ApiErrorEnvelope
@@ -766,6 +768,40 @@ class AuraApiClient(
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)
             setBody(AuraWireJson.encodeToString(ReviewerRuleUndoRequest.serializer(), ReviewerRuleUndoRequest(reason)))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun listActivityRuns(
+        baseUrl: String,
+        credential: String,
+        sessionId: String? = null,
+        kind: String = "all",
+        includeTerminal: Boolean = true,
+        limit: Int = 50,
+    ): ActivityRunsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/activity/runs"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!sessionId.isNullOrBlank()) parameter("session_id", sessionId)
+            parameter("kind", kind)
+            parameter("include_terminal", includeTerminal)
+            parameter("limit", limit.coerceIn(1, 100))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getActivityTrace(
+        baseUrl: String,
+        credential: String,
+        kind: String,
+        id: String,
+        limit: Int = 50,
+    ): ActivityTraceResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/activity/runs/$kind/$id/trace"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            parameter("limit", limit.coerceIn(1, 200))
         }
         return decodeOrThrow(response)
     }

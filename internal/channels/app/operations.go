@@ -1,6 +1,7 @@
 package appchannel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -201,6 +202,24 @@ func (h *Handler) handleOperationChallenge(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, challenge)
 }
 
+func isReadOnlyRewindInvocation(operationID string, rawInput json.RawMessage) bool {
+	if operationID != "sessions.rewind" {
+		return false
+	}
+	trimmed := bytes.TrimSpace(rawInput)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var in struct {
+		Target string `json:"target"`
+		DryRun bool   `json:"dry_run"`
+	}
+	if err := json.Unmarshal(trimmed, &in); err != nil {
+		return false
+	}
+	return strings.TrimSpace(in.Target) == "" || in.DryRun
+}
+
 func (h *Handler) handleOperationExecute(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, operationID string) {
 	var body operationExecutePayload
 	if !decodeJSONBody(w, r, &body) {
@@ -212,7 +231,8 @@ func (h *Handler) handleOperationExecute(w http.ResponseWriter, r *http.Request,
 		writeOperationError(w, err)
 		return
 	}
-	unlock := descriptor.RequiresOwnerUnlock()
+	readOnlyRewind := isReadOnlyRewindInvocation(operationID, body.Input)
+	unlock := descriptor.RequiresOwnerUnlock() && !readOnlyRewind
 	if unlock {
 		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
 			return
@@ -227,7 +247,16 @@ func (h *Handler) handleOperationExecute(w http.ResponseWriter, r *http.Request,
 		writeFaultError(w, err)
 		return
 	}
-	confirmed, err := h.operations.Confirm(ctx, caller, operationID, body.Input, strings.TrimSpace(body.PreviewDigest))
+	previewDigest := strings.TrimSpace(body.PreviewDigest)
+	if readOnlyRewind && previewDigest == "" {
+		preview, prevErr := h.operations.Preview(ctx, caller, operationID, body.Input)
+		if prevErr != nil {
+			writeOperationError(w, prevErr)
+			return
+		}
+		previewDigest = preview.PreviewDigest
+	}
+	confirmed, err := h.operations.Confirm(ctx, caller, operationID, body.Input, previewDigest)
 	if err != nil {
 		if fault.HasCode(err, operation.ErrorCodePreviewStale) {
 			h.writePreviewStale(w, r, dev, descriptor, &confirmed)
