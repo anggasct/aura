@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -34,8 +35,6 @@ const (
 	StatusWarn  = "warn"
 	StatusError = "error"
 
-	defaultRunnerPath    = "/usr/bin:/bin"
-	maxShebangBytes      = 256
 	runnerMemoryBytes    = 128 << 20
 	runnerMaxProcesses   = 16
 	runnerFileBytes      = 4 << 20
@@ -248,7 +247,7 @@ func NewEngine(cfg *EngineConfig) (*Engine, error) {
 		scripts:       cfg.Scripts,
 		workspaceRoot: strings.TrimSpace(cfg.WorkspaceRoot),
 		stagingRoot:   stagingRoot,
-		path:          sanitizePath(cfg.Path),
+		path:          trigger.SanitizeRunnerPath(cfg.Path),
 		vault:         cfg.Vault,
 		now:           now,
 		runCmd:        runCmd,
@@ -290,11 +289,15 @@ func (e *Engine) ListRules() []RuleSummary {
 	return out
 }
 
+func (e *Engine) effectiveWorkspace(override string) string {
+	return cmp.Or(strings.TrimSpace(override), e.workspaceRoot)
+}
+
 func (e *Engine) HasMatchingPreTool(input *PreToolInput) bool {
 	if e == nil || !e.cfg.Enabled || input == nil {
 		return false
 	}
-	paths := ExtractArgumentPaths(input.Arguments)
+	paths := ExtractArgumentPathsInWorkspace(input.Arguments, e.effectiveWorkspace(input.WorkspaceRoot))
 	for i := range e.rules {
 		r := &e.rules[i].rule
 		if r.Event != EventPreToolUse {
@@ -311,7 +314,7 @@ func (e *Engine) HasMatchingPostTool(input *PostToolInput) bool {
 	if e == nil || !e.cfg.Enabled || input == nil {
 		return false
 	}
-	paths := ExtractArgumentPaths(input.Arguments)
+	paths := ExtractArgumentPathsInWorkspace(input.Arguments, e.effectiveWorkspace(input.WorkspaceRoot))
 	for i := range e.rules {
 		r := &e.rules[i].rule
 		if r.Event != EventPostToolUse {
@@ -347,7 +350,7 @@ func (e *Engine) EvaluatePreTool(ctx context.Context, input *PreToolInput) (PreT
 	if input == nil {
 		return PreToolDecision{}, nil, fault.New(ErrorCodeInvalidArgument, "pre-tool input must not be nil")
 	}
-	paths := ExtractArgumentPaths(input.Arguments)
+	paths := ExtractArgumentPathsInWorkspace(input.Arguments, e.effectiveWorkspace(input.WorkspaceRoot))
 	var records []EvaluationRecord
 	finalDecision := PreToolDecision{Decision: DecisionAllow}
 
@@ -378,7 +381,7 @@ func (e *Engine) EvaluatePostTool(ctx context.Context, input *PostToolInput) (Po
 	if input == nil {
 		return PostToolDecision{}, nil, fault.New(ErrorCodeInvalidArgument, "post-tool input must not be nil")
 	}
-	paths := ExtractArgumentPaths(input.Arguments)
+	paths := ExtractArgumentPathsInWorkspace(input.Arguments, e.effectiveWorkspace(input.WorkspaceRoot))
 	var records []EvaluationRecord
 	var bundles []HookDiagnosticBundle
 
@@ -448,7 +451,7 @@ func (e *Engine) DryRunRule(ctx context.Context, ruleID, toolName string, rawArg
 			return DryRunResult{}, fault.Wrap(ErrorCodeInvalidArgument, "invalid arguments_json", err)
 		}
 	}
-	paths := ExtractArgumentPaths(args)
+	paths := ExtractArgumentPathsInWorkspace(args, e.workspaceRoot)
 
 	switch target.rule.Event {
 	case EventPreToolUse:
@@ -845,23 +848,34 @@ func evalBuiltinGuard(cr *compiledRule, args map[string]any, paths []string) boo
 		return true
 	}
 	if hasArgRule {
-		raw, err := json.Marshal(args)
-		if err == nil {
-			for _, re := range cr.argPatterns {
-				if re.Match(raw) {
-					return true
-				}
+		raw, err := marshalJSONNoEscapeHTML(args)
+		if err != nil {
+			return true
+		}
+		for _, re := range cr.argPatterns {
+			if re.Match(raw) {
+				return true
 			}
 		}
 	}
 	return false
 }
 
+func marshalJSONNoEscapeHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
 func (e *Engine) execScript(ctx context.Context, rule *Rule, payload any, workspaceRoot string) (stdout []byte, errCode string) {
 	if rule == nil || rule.Script == nil {
 		return nil, "invalid_spec"
 	}
-	rawStdin, err := json.Marshal(payload)
+	rawStdin, err := marshalJSONNoEscapeHTML(payload)
 	if err != nil {
 		return nil, "invalid_input"
 	}
@@ -875,7 +889,7 @@ func (e *Engine) execScript(ctx context.Context, rule *Rule, payload any, worksp
 		return nil, errCode
 	}
 
-	interpreter := classifyInterpreter(rule.Script.Path, content)
+	interpreter := trigger.ClassifyInterpreter(rule.Script.Path, content)
 	if interpreter == "unsupported" {
 		return nil, "unsupported_interpreter"
 	}
@@ -924,7 +938,7 @@ func (e *Engine) execScript(ctx context.Context, rule *Rule, payload any, worksp
 		return nil, "staging_failed"
 	}
 
-	cmd, argv := buildInterpreterCommand(interpreter, stagedPath)
+	cmd, argv := trigger.BuildInterpreterCommand(interpreter, stagedPath)
 	timeout := rule.EffectiveTimeout(time.Duration(e.cfg.DefaultTimeout))
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
@@ -940,7 +954,7 @@ func (e *Engine) execScript(ctx context.Context, rule *Rule, payload any, worksp
 
 	readOnly := make([]string, 0, 8)
 	readOnly = append(readOnly, roDir)
-	readOnly = append(readOnly, existingRuntimeRoots()...)
+	readOnly = append(readOnly, trigger.ExistingRuntimeRoots()...)
 
 	workingDir := scratchDir
 	if rule.WorkspaceReadOnly {
@@ -991,7 +1005,7 @@ func (e *Engine) execScript(ctx context.Context, rule *Rule, payload any, worksp
 		}
 		return nil, "sandbox_failed"
 	}
-	if code := classifySandboxFailure(&sbResult); code != "" {
+	if code := trigger.ClassifySandboxFailure(&sbResult); code != "" {
 		return nil, code
 	}
 	if sbResult.StdoutTruncated || len(sbResult.Stdout) > maxStdoutBytes {
@@ -1139,104 +1153,4 @@ func canonicalizeDir(raw string) string {
 		return resolved
 	}
 	return cleaned
-}
-
-func classifySandboxFailure(r *sandbox.Result) string {
-	switch {
-	case r.TimedOut:
-		return "timeout"
-	case r.OOMKilled:
-		return "oom_killed"
-	case r.PidsLimited:
-		return "pids_limited"
-	case r.DiskLimited:
-		return "disk_limited"
-	case r.FileLimited:
-		return "file_limited"
-	case r.Terminated || r.Signal > 0:
-		return "terminated"
-	case r.ExitCode != 0:
-		return "exit_nonzero"
-	default:
-		return ""
-	}
-}
-
-func sanitizePath(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
-		return defaultRunnerPath
-	}
-	return trimmed
-}
-
-func existingRuntimeRoots() []string {
-	candidates := []string{"/usr", "/bin", "/lib", "/lib64", "/sbin"}
-	out := make([]string, 0, len(candidates))
-	for _, root := range candidates {
-		if _, err := os.Stat(root); err == nil {
-			out = append(out, root)
-		}
-	}
-	return out
-}
-
-func classifyInterpreter(relPath string, content []byte) string {
-	if !utf8.Valid(content) {
-		return "unsupported"
-	}
-	if len(content) >= 2 && content[0] == '#' && content[1] == '!' {
-		firstLine := string(content)
-		if idx := strings.IndexByte(firstLine, '\n'); idx >= 0 {
-			firstLine = firstLine[:idx]
-		}
-		firstLine = strings.TrimRight(firstLine, "\r")
-		if len(firstLine) > maxShebangBytes {
-			return "unsupported"
-		}
-		for i := range len(firstLine) {
-			if firstLine[i] < 0x20 || firstLine[i] > 0x7e {
-				return "unsupported"
-			}
-		}
-		switch firstLine {
-		case "#!/bin/sh", "#!/usr/bin/env sh":
-			return "sh"
-		case "#!/bin/bash", "#!/usr/bin/env bash":
-			return "bash"
-		case "#!/usr/bin/env python3", "#!/usr/bin/python3":
-			return "python3"
-		case "#!/usr/bin/env node", "#!/usr/bin/node":
-			return "node"
-		default:
-			return "unsupported"
-		}
-	}
-	switch strings.ToLower(path.Ext(relPath)) {
-	case ".sh":
-		return "sh"
-	case ".bash":
-		return "bash"
-	case ".py":
-		return "python3"
-	case ".js", ".mjs":
-		return "node"
-	default:
-		return "unsupported"
-	}
-}
-
-func buildInterpreterCommand(interpreter, stagedPath string) (cmd string, argv []string) {
-	switch interpreter {
-	case "sh":
-		return "/bin/sh", []string{stagedPath}
-	case "bash":
-		return "bash", []string{stagedPath}
-	case "python3":
-		return "python3", []string{"-I", stagedPath}
-	case "node":
-		return "node", []string{stagedPath}
-	default:
-		return "", nil
-	}
 }

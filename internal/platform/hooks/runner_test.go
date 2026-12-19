@@ -301,3 +301,86 @@ func TestDryRunRuleAndListRules(t *testing.T) {
 		t.Fatalf("DryRunRule miss = %+v, want matched=false", miss)
 	}
 }
+
+func TestBuiltinGuardAndStdinDoNotHTMLEscapeOperatorsOrSecrets(t *testing.T) {
+	t.Parallel()
+	eng, err := NewEngine(&EngineConfig{
+		Config: Config{
+			Enabled:        true,
+			MaxStopRetries: 2,
+			DefaultTimeout: configkit.Duration(5 * time.Second),
+			Rules: []Rule{
+				{
+					ID:    "deny-shell-chain",
+					Event: EventPreToolUse,
+					Mode:  ModeBuiltinGuard,
+					Match: Matcher{Tools: []string{"shell"}},
+					Guard: &BuiltinGuard{
+						Action:          DecisionDeny,
+						DenyArgPatterns: []string{`&&`, `>\s*/etc/`},
+						Reason:          "shell chaining and /etc redirects are blocked",
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	dec, _, err := eng.EvaluatePreTool(t.Context(), &PreToolInput{
+		ToolName:  "shell",
+		Arguments: map[string]any{"command": "echo hi && cat /etc/passwd > /etc/out"},
+	})
+	if err != nil {
+		t.Fatalf("EvaluatePreTool: %v", err)
+	}
+	if dec.Decision != DecisionDeny || dec.HookID != "deny-shell-chain" {
+		t.Fatalf("decision = %+v, want deny by deny-shell-chain", dec)
+	}
+
+	script := []byte("#!/bin/sh\necho ok\n")
+	digest := sha256Hex(script)
+	vault := secret.New()
+	vault.Set("special_secret", "tok&<secret>val")
+	var stdinSeen string
+	eng2, err := NewEngine(&EngineConfig{
+		Config: Config{
+			Enabled:        true,
+			MaxStopRetries: 2,
+			DefaultTimeout: configkit.Duration(5 * time.Second),
+			StagingRoot:    filepath.Join(t.TempDir(), "staging"),
+			Rules: []Rule{
+				{
+					ID:    "script-redact",
+					Event: EventPreToolUse,
+					Mode:  ModeScript,
+					Match: Matcher{Tools: []string{"shell"}},
+					Script: &ScriptSpec{
+						SkillID: "dev/check",
+						Path:    "scripts/check.sh",
+						SHA256:  digest,
+					},
+				},
+			},
+		},
+		Scripts: &stubScriptSource{content: script, digest: digest},
+		Vault:   vault,
+		runCmd: func(_ context.Context, spec *sandbox.Spec, _ string, _ ...string) (sandbox.Result, error) {
+			stdinSeen = string(spec.Stdin)
+			return sandbox.Result{Stdout: `{"decision":"allow"}`}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine eng2: %v", err)
+	}
+	if _, _, err := eng2.EvaluatePreTool(t.Context(), &PreToolInput{
+		ToolName:  "shell",
+		Arguments: map[string]any{"command": "curl -H 'X-Key: tok&<secret>val'"},
+	}); err != nil {
+		t.Fatalf("EvaluatePreTool eng2: %v", err)
+	}
+	if strings.Contains(stdinSeen, "tok&<secret>val") {
+		t.Fatalf("stdin leaked unescaped secret with HTML chars: %s", stdinSeen)
+	}
+}

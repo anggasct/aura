@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,10 +15,17 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/hooks"
 	"github.com/anggasct/aura/internal/platform/llm"
+	"github.com/anggasct/aura/internal/platform/toolcall"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 type turnHookStateKey struct{}
+
+type pendingHookEvent struct {
+	sortKey string
+	ordinal int
+	event   turn.Event
+}
 
 type turnHookState struct {
 	req           *turn.TurnRequest
@@ -25,7 +33,8 @@ type turnHookState struct {
 	mu            sync.Mutex
 	mutatedTools  map[string]struct{}
 	changedPaths  map[string]struct{}
-	pendingEvents []turn.Event
+	skippedCalls  map[string]struct{}
+	pendingEvents []pendingHookEvent
 	seq           atomic.Uint64
 }
 
@@ -38,6 +47,7 @@ func newTurnHookState(req *turn.TurnRequest, now func() time.Time) *turnHookStat
 		now:          now,
 		mutatedTools: make(map[string]struct{}),
 		changedPaths: make(map[string]struct{}),
+		skippedCalls: make(map[string]struct{}),
 	}
 }
 
@@ -53,11 +63,33 @@ func turnHookStateFromContext(ctx context.Context) *turnHookState {
 	return state
 }
 
-func (s *turnHookState) recordMutation(toolName string, args map[string]any) {
+func (s *turnHookState) markToolSkipped(callKey string) {
+	if s == nil || callKey == "" {
+		return
+	}
+	s.mu.Lock()
+	s.skippedCalls[callKey] = struct{}{}
+	s.mu.Unlock()
+}
+
+func (s *turnHookState) consumeToolSkipped(callKey string) bool {
+	if s == nil || callKey == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.skippedCalls[callKey]; !ok {
+		return false
+	}
+	delete(s.skippedCalls, callKey)
+	return true
+}
+
+func (s *turnHookState) recordMutation(toolName string, args map[string]any, workspaceRoot string) {
 	if s == nil {
 		return
 	}
-	paths := hooks.ExtractArgumentPaths(args)
+	paths := hooks.ExtractArgumentPathsInWorkspace(args, workspaceRoot)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if toolName != "" {
@@ -90,27 +122,33 @@ func (s *turnHookState) mutationSnapshot() (mutated bool, toolNames, paths []str
 	return true, toolNames, paths
 }
 
-func (s *turnHookState) appendRecords(records []hooks.EvaluationRecord) {
+func (s *turnHookState) appendRecords(ctx context.Context, sortKey string, records []hooks.EvaluationRecord) {
 	if s == nil || len(records) == 0 || s.req == nil {
 		return
 	}
-	events := make([]turn.Event, 0, len(records))
+	var createdAt time.Time
+	if _, durableActive := durable.TurnScopeFrom(ctx); !durableActive {
+		createdAt = s.now()
+	}
+	events := make([]pendingHookEvent, 0, len(records))
 	for i := range records {
 		payload, err := json.Marshal(records[i])
 		if err != nil {
 			continue
 		}
-		seq := s.seq.Add(1)
-		events = append(events, turn.Event{
-			ID:            fmt.Sprintf("%s:hook:%d", s.req.TurnID, seq),
-			SessionID:     s.req.SessionID,
-			TurnID:        s.req.TurnID,
-			InvocationID:  s.req.TurnID,
-			Author:        turn.AuthorSystem,
-			Kind:          turn.EventKindHookEvaluated,
-			SchemaVersion: 1,
-			Payload:       payload,
-			CreatedAt:     s.now(),
+		events = append(events, pendingHookEvent{
+			sortKey: sortKey,
+			ordinal: i,
+			event: turn.Event{
+				SessionID:     s.req.SessionID,
+				TurnID:        s.req.TurnID,
+				InvocationID:  s.req.TurnID,
+				Author:        turn.AuthorSystem,
+				Kind:          turn.EventKindHookEvaluated,
+				SchemaVersion: 1,
+				Payload:       payload,
+				CreatedAt:     createdAt,
+			},
 		})
 	}
 	if len(events) == 0 {
@@ -126,13 +164,34 @@ func (s *turnHookState) drainEvents() []turn.Event {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if len(s.pendingEvents) == 0 {
+		s.mu.Unlock()
 		return nil
 	}
-	out := s.pendingEvents
+	pending := s.pendingEvents
 	s.pendingEvents = nil
+	s.mu.Unlock()
+
+	slices.SortStableFunc(pending, func(a, b pendingHookEvent) int {
+		return cmp.Or(cmp.Compare(a.sortKey, b.sortKey), cmp.Compare(a.ordinal, b.ordinal))
+	})
+	out := make([]turn.Event, len(pending))
+	for i := range pending {
+		ev := pending[i].event
+		ev.ID = fmt.Sprintf("%s:hook:%d", s.req.TurnID, s.seq.Add(1))
+		out[i] = ev
+	}
 	return out
+}
+
+func hookCallKey(ctx context.Context, meta *CallMeta) string {
+	if slot, ok := toolcall.From(ctx); ok && slot != nil && slot.Key() != "" {
+		return slot.Key()
+	}
+	if meta != nil {
+		return cmp.Or(meta.FunctionCallID, meta.InvocationID)
+	}
+	return ""
 }
 
 type preToolJournalRecord struct {
@@ -150,12 +209,12 @@ type stopJournalRecord struct {
 	Records  []hooks.EvaluationRecord `json:"records,omitempty"`
 }
 
-func runPreToolHook(ctx context.Context, eval hooks.Evaluator, input *hooks.PreToolInput, callID string) (hooks.PreToolDecision, []hooks.EvaluationRecord, error) {
+func runPreToolHook(ctx context.Context, eval hooks.Evaluator, input *hooks.PreToolInput, actionKey string) (hooks.PreToolDecision, []hooks.EvaluationRecord, error) {
 	if eval == nil || !eval.HasMatchingPreTool(input) {
 		return hooks.PreToolDecision{Decision: hooks.DecisionAllow}, nil, nil
 	}
 	if scope, ok := durable.TurnScopeFrom(ctx); ok && scope.Invocation() != nil {
-		key := scope.Prefix() + "hook-pre-" + callID
+		key := scope.Prefix() + "hook-pre-" + actionKey
 		raw, err := scope.Invocation().RunAction(ctx, key, func(actionCtx context.Context) ([]byte, error) {
 			dec, recs, evalErr := eval.EvaluatePreTool(actionCtx, input)
 			if evalErr != nil {
@@ -175,12 +234,12 @@ func runPreToolHook(ctx context.Context, eval hooks.Evaluator, input *hooks.PreT
 	return eval.EvaluatePreTool(ctx, input)
 }
 
-func runPostToolHook(ctx context.Context, eval hooks.Evaluator, input *hooks.PostToolInput, callID string) (hooks.PostToolDecision, []hooks.EvaluationRecord, error) {
+func runPostToolHook(ctx context.Context, eval hooks.Evaluator, input *hooks.PostToolInput, actionKey string) (hooks.PostToolDecision, []hooks.EvaluationRecord, error) {
 	if eval == nil || !eval.HasMatchingPostTool(input) {
 		return hooks.PostToolDecision{}, nil, nil
 	}
 	if scope, ok := durable.TurnScopeFrom(ctx); ok && scope.Invocation() != nil {
-		key := scope.Prefix() + "hook-post-" + callID
+		key := scope.Prefix() + "hook-post-" + actionKey
 		raw, err := scope.Invocation().RunAction(ctx, key, func(actionCtx context.Context) ([]byte, error) {
 			dec, recs, evalErr := eval.EvaluatePostTool(actionCtx, input)
 			if evalErr != nil {
@@ -268,7 +327,7 @@ func effectiveHookWorkspaceRoot(ctx context.Context) string {
 
 func isKnownMutatingToolName(name string) bool {
 	switch name {
-	case "write_file", "edit_file", "multi_edit", "delete_file", "apply_patch", "exec", "shell":
+	case "write_file", "edit_file", "multi_edit", "delete_file", "move_file", "apply_patch", "exec", "shell":
 		return true
 	default:
 		return false

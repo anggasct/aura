@@ -234,80 +234,134 @@ func TestPreToolUseDenyAndRequireApproval(t *testing.T) {
 func TestPostToolUseAttachesDiagnosticsAndFailOpenContinues(t *testing.T) {
 	t.Parallel()
 
-	eval := &stubHookEvaluator{
-		postMatch: true,
-		postFn: func(_ context.Context, in *hooks.PostToolInput) (hooks.PostToolDecision, []hooks.EvaluationRecord, error) {
-			if in.ToolName == "read_file" {
-				return hooks.PostToolDecision{}, nil, nil
-			}
-			return hooks.PostToolDecision{
-					Bundles: []hooks.HookDiagnosticBundle{
-						{
-							HookID:  "go-vet",
-							Status:  hooks.StatusWarn,
-							Summary: "1 warning found",
-							Diagnostics: []hooks.Diagnostic{
-								{Path: "main.go", Line: 10, Severity: "warn", Message: "unused var"},
-							},
+	t.Run("real engine skips non-matching tool and fail_open script failure does not abort turn", func(t *testing.T) {
+		t.Parallel()
+		eng, err := hooks.NewEngine(&hooks.EngineConfig{
+			Config: hooks.Config{
+				Enabled:        true,
+				MaxStopRetries: 2,
+				DefaultTimeout: configkit.Duration(5 * time.Second),
+				Rules: []hooks.Rule{
+					{
+						ID:            "fail-open-linter",
+						Event:         hooks.EventPostToolUse,
+						Mode:          hooks.ModeScript,
+						Match:         hooks.Matcher{Tools: []string{"edit_file"}},
+						FailurePolicy: hooks.FailureOpen,
+						Script: &hooks.ScriptSpec{
+							Path:   "/nonexistent/linter-missing.sh",
+							SHA256: strings.Repeat("a", 64),
 						},
 					},
-				}, []hooks.EvaluationRecord{
-					{HookID: "go-vet", Event: string(hooks.EventPostToolUse), Mode: string(hooks.ModeScript), ToolName: in.ToolName, Status: hooks.StatusWarn, DiagnosticCount: 1},
-				}, nil
-		},
-	}
-
-	builtins := &fakeBuiltinExecutor{
-		definitions: []BuiltinToolDefinition{
-			{Name: "edit_file", Version: tools.Version, Risk: tools.RiskChange, StateChanging: true, Schema: json.RawMessage(`{"type":"object"}`)},
-		},
-		output: json.RawMessage(`{"ok":true}`),
-	}
-
-	model := &scriptedHookModel{
-		steps: []*llm.LLMResponse{
-			{
-				Content: &llm.Content{
-					Role:  llm.RoleModel,
-					Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{ID: "call-edit", Name: "edit_file", Args: map[string]any{"path": "main.go"}}}},
 				},
-				TurnComplete: true,
 			},
-			{
-				Content:      llm.NewContentFromText("saw diagnostics", llm.RoleModel),
-				TurnComplete: true,
-			},
-		},
-	}
-
-	db, sessions, _ := newSessionTestDB(t)
-	mustCreateSession(t, db, "sess-post-1")
-	exec, err := NewExecutor(
-		"aura",
-		model.Name(),
-		auramodel.Set{model.Name(): model},
-		sessions,
-		&fakeBroker{},
-		nil,
-		nil,
-		WithBuiltinToolExecutor(builtins),
-		WithHooks(eval),
-	)
-	if err != nil {
-		t.Fatalf("NewExecutor: %v", err)
-	}
-
-	events := collectHookTurnEvents(t.Context(), t, exec, newHookTurnRequest("sess-post-1", "turn-post-1"))
-
-	foundDiagnostics := false
-	for i := range events {
-		if events[i].Kind == turnstore.EventKindMessage && strings.Contains(string(events[i].Payload), `"hook_diagnostics"`) && strings.Contains(string(events[i].Payload), `"go-vet"`) {
-			foundDiagnostics = true
+		})
+		if err != nil {
+			t.Fatalf("hooks.NewEngine: %v", err)
 		}
-	}
-	if !foundDiagnostics {
-		t.Fatalf("expected FunctionResponse to carry hook_diagnostics from go-vet")
-	}
+		builtins := &fakeBuiltinExecutor{
+			definitions: []BuiltinToolDefinition{
+				{Name: "read_file", Version: tools.Version, Risk: tools.RiskRead, Schema: json.RawMessage(`{"type":"object"}`)},
+				{Name: "edit_file", Version: tools.Version, Risk: tools.RiskChange, StateChanging: true, Schema: json.RawMessage(`{"type":"object"}`)},
+			},
+			output: json.RawMessage(`{"ok":true}`),
+		}
+		model := &scriptedHookModel{
+			steps: []*llm.LLMResponse{
+				{
+					Content: &llm.Content{
+						Role: llm.RoleModel,
+						Parts: []*llm.Part{
+							{FunctionCall: &llm.FunctionCall{ID: "c-read", Name: "read_file", Args: map[string]any{"path": "main.go"}}},
+							{FunctionCall: &llm.FunctionCall{ID: "c-edit", Name: "edit_file", Args: map[string]any{"path": "main.go"}}},
+						},
+					},
+					TurnComplete: true,
+				},
+				{Content: llm.NewContentFromText("turn completed despite fail_open linter", llm.RoleModel), TurnComplete: true},
+			},
+		}
+		db, sessions, _ := newSessionTestDB(t)
+		mustCreateSession(t, db, "sess-post-failopen")
+		exec, err := NewExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, sessions, &fakeBroker{}, nil, nil, WithBuiltinToolExecutor(builtins), WithHooks(eng))
+		if err != nil {
+			t.Fatalf("NewExecutor: %v", err)
+		}
+		events := collectHookTurnEvents(t.Context(), t, exec, newHookTurnRequest("sess-post-failopen", "turn-post-failopen"))
+		hookEvalCount := 0
+		sawFailOpenError := false
+		for i := range events {
+			if events[i].Kind == turn.EventKindHookEvaluated {
+				hookEvalCount++
+				if strings.Contains(string(events[i].Payload), `"error_code":"script_unavailable"`) && strings.Contains(string(events[i].Payload), `"tool_name":"edit_file"`) {
+					sawFailOpenError = true
+				}
+			}
+		}
+		if hookEvalCount != 1 {
+			t.Fatalf("hook.evaluated.v1 count = %d, want 1 (read_file must not match)", hookEvalCount)
+		}
+		if !sawFailOpenError {
+			t.Fatalf("expected fail_open script_unavailable audit event for edit_file")
+		}
+	})
+
+	t.Run("attaches bounded hook_diagnostics onto FunctionResponse", func(t *testing.T) {
+		t.Parallel()
+		eval := &stubHookEvaluator{
+			postMatch: true,
+			postFn: func(_ context.Context, in *hooks.PostToolInput) (hooks.PostToolDecision, []hooks.EvaluationRecord, error) {
+				return hooks.PostToolDecision{
+						Bundles: []hooks.HookDiagnosticBundle{
+							{
+								HookID:  "go-vet",
+								Status:  hooks.StatusWarn,
+								Summary: "1 warning found",
+								Diagnostics: []hooks.Diagnostic{
+									{Path: "main.go", Line: 10, Severity: "warn", Message: "unused var"},
+								},
+							},
+						},
+					}, []hooks.EvaluationRecord{
+						{HookID: "go-vet", Event: string(hooks.EventPostToolUse), Mode: string(hooks.ModeScript), ToolName: in.ToolName, Status: hooks.StatusWarn, DiagnosticCount: 1},
+					}, nil
+			},
+		}
+		builtins := &fakeBuiltinExecutor{
+			definitions: []BuiltinToolDefinition{
+				{Name: "edit_file", Version: tools.Version, Risk: tools.RiskChange, StateChanging: true, Schema: json.RawMessage(`{"type":"object"}`)},
+			},
+			output: json.RawMessage(`{"ok":true}`),
+		}
+		model := &scriptedHookModel{
+			steps: []*llm.LLMResponse{
+				{
+					Content: &llm.Content{
+						Role:  llm.RoleModel,
+						Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{ID: "call-edit", Name: "edit_file", Args: map[string]any{"path": "main.go"}}}},
+					},
+					TurnComplete: true,
+				},
+				{Content: llm.NewContentFromText("saw diagnostics", llm.RoleModel), TurnComplete: true},
+			},
+		}
+		db, sessions, _ := newSessionTestDB(t)
+		mustCreateSession(t, db, "sess-post-1")
+		exec, err := NewExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, sessions, &fakeBroker{}, nil, nil, WithBuiltinToolExecutor(builtins), WithHooks(eval))
+		if err != nil {
+			t.Fatalf("NewExecutor: %v", err)
+		}
+		events := collectHookTurnEvents(t.Context(), t, exec, newHookTurnRequest("sess-post-1", "turn-post-1"))
+		foundDiagnostics := false
+		for i := range events {
+			if events[i].Kind == turnstore.EventKindMessage && strings.Contains(string(events[i].Payload), `"hook_diagnostics"`) && strings.Contains(string(events[i].Payload), `"go-vet"`) {
+				foundDiagnostics = true
+			}
+		}
+		if !foundDiagnostics {
+			t.Fatalf("expected FunctionResponse to carry hook_diagnostics from go-vet")
+		}
+	})
 }
 
 func TestStopVerifierSkipsReadOnlyLoopsOnFailureAndStopsAtMaxRetries(t *testing.T) {
@@ -560,4 +614,177 @@ func TestDurableHookReplayDeterminismAndZeroHookFastPath(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("reused or empty FunctionCall IDs never collide durable hook actions", func(t *testing.T) {
+		t.Parallel()
+		inv := &journalInvocation{journal: map[string][]byte{}}
+		eng, err := hooks.NewEngine(&hooks.EngineConfig{
+			Config: hooks.Config{
+				Enabled:        true,
+				MaxStopRetries: 2,
+				DefaultTimeout: configkit.Duration(5 * time.Second),
+				Rules: []hooks.Rule{
+					{
+						ID:    "deny-prod",
+						Event: hooks.EventPreToolUse,
+						Mode:  hooks.ModeBuiltinGuard,
+						Match: hooks.Matcher{Tools: []string{"write_file"}},
+						Guard: &hooks.BuiltinGuard{
+							Action:        hooks.DecisionDeny,
+							DenyPathGlobs: []string{"deploy/prod/**"},
+							Reason:        "prod manifests are locked",
+						},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("hooks.NewEngine: %v", err)
+		}
+		builtins := &fakeBuiltinExecutor{
+			definitions: []BuiltinToolDefinition{
+				{Name: "write_file", Version: tools.Version, Risk: tools.RiskChange, StateChanging: true, Schema: json.RawMessage(`{"type":"object"}`)},
+			},
+			output: json.RawMessage(`{"ok":true}`),
+		}
+		model := &scriptedHookModel{
+			steps: []*llm.LLMResponse{
+				{
+					Content: &llm.Content{
+						Role:  llm.RoleModel,
+						Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{ID: "dup_id", Name: "write_file", Args: map[string]any{"path": "notes.md"}}}},
+					},
+					TurnComplete: true,
+				},
+				{
+					Content: &llm.Content{
+						Role:  llm.RoleModel,
+						Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{ID: "dup_id", Name: "write_file", Args: map[string]any{"path": "deploy/prod/app.yaml"}}}},
+					},
+					TurnComplete: true,
+				},
+				{Content: llm.NewContentFromText("done", llm.RoleModel), TurnComplete: true},
+			},
+		}
+		db, sessions, _ := newSessionTestDB(t)
+		mustCreateSession(t, db, "sess-dup-id")
+		exec, err := NewExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, sessions, &fakeBroker{}, nil, nil, WithBuiltinToolExecutor(builtins), WithHooks(eng))
+		if err != nil {
+			t.Fatalf("NewExecutor: %v", err)
+		}
+		ctx := durable.WithTurnScope(t.Context(), durable.NewTurnScope(inv))
+		events := collectHookTurnEvents(ctx, t, exec, newHookTurnRequest("sess-dup-id", "turn-dup-id"))
+		if len(builtins.requests) != 1 {
+			t.Fatalf("adapter calls = %d, want 1 (step 2 prod write must be denied despite reused FunctionCall.ID)", len(builtins.requests))
+		}
+		for i := range events {
+			if events[i].Kind == turn.EventKindHookEvaluated && !events[i].CreatedAt.IsZero() {
+				t.Fatalf("durable hook.evaluated.v1 CreatedAt = %v, want zero", events[i].CreatedAt)
+			}
+		}
+	})
+}
+
+func TestToolBudgetRefusalSkipsAfterToolAndMutationTracking(t *testing.T) {
+	t.Parallel()
+	eval := &stubHookEvaluator{
+		maxStopRetries: 1,
+		postMatch:      true,
+		stopMatch:      true,
+	}
+	builtins := &fakeBuiltinExecutor{
+		definitions: []BuiltinToolDefinition{
+			{Name: "edit_file", Version: tools.Version, Risk: tools.RiskChange, StateChanging: true, Schema: json.RawMessage(`{"type":"object"}`)},
+		},
+		output: json.RawMessage(`{"ok":true}`),
+	}
+	model := &scriptedHookModel{
+		steps: []*llm.LLMResponse{
+			{
+				Content: &llm.Content{
+					Role:  llm.RoleModel,
+					Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{ID: "c1", Name: "edit_file", Args: map[string]any{"path": "a.go"}}}},
+				},
+				TurnComplete: true,
+			},
+			{
+				Content: &llm.Content{
+					Role:  llm.RoleModel,
+					Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{ID: "c2", Name: "edit_file", Args: map[string]any{"path": "b.go"}}}},
+				},
+				TurnComplete: true,
+			},
+			{Content: llm.NewContentFromText("done", llm.RoleModel), TurnComplete: true},
+		},
+	}
+	db, sessions, _ := newSessionTestDB(t)
+	mustCreateSession(t, db, "sess-budget-skip")
+	exec, err := NewExecutor(
+		"aura",
+		model.Name(),
+		auramodel.Set{model.Name(): model},
+		sessions,
+		&fakeBroker{},
+		nil,
+		nil,
+		WithBuiltinToolExecutor(builtins),
+		WithToolBudget(ToolBudget{MaxTools: 1}),
+		WithHooks(eval),
+	)
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	collectHookTurnEvents(t.Context(), t, exec, newHookTurnRequest("sess-budget-skip", "turn-budget-skip"))
+	if eval.postCalls.Load() != 1 {
+		t.Fatalf("postCalls = %d, want 1 (budget-refused second call must skip afterTool)", eval.postCalls.Load())
+	}
+}
+
+func TestNonBuiltinToolFailsClosedOnHookRequireApproval(t *testing.T) {
+	t.Parallel()
+	eng, err := hooks.NewEngine(&hooks.EngineConfig{
+		Config: hooks.Config{
+			Enabled:        true,
+			MaxStopRetries: 2,
+			DefaultTimeout: configkit.Duration(5 * time.Second),
+			Rules: []hooks.Rule{
+				{
+					ID:    "approve-custom",
+					Event: hooks.EventPreToolUse,
+					Mode:  hooks.ModeBuiltinGuard,
+					Match: hooks.Matcher{Tools: []string{"sample_tool"}},
+					Guard: &hooks.BuiltinGuard{
+						Action: hooks.DecisionRequireApproval,
+						Reason: "custom tool needs approval",
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("hooks.NewEngine: %v", err)
+	}
+	ft, executed := newRecordingTool(t)
+	model := &scriptedHookModel{
+		steps: []*llm.LLMResponse{
+			{
+				Content: &llm.Content{
+					Role:  llm.RoleModel,
+					Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{ID: "c1", Name: "sample_tool", Args: map[string]any{"query": "x"}}}},
+				},
+				TurnComplete: true,
+			},
+			{Content: llm.NewContentFromText("done", llm.RoleModel), TurnComplete: true},
+		},
+	}
+	db, sessions, _ := newSessionTestDB(t)
+	mustCreateSession(t, db, "sess-nonbuiltin")
+	exec, err := NewExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, sessions, &fakeBroker{}, []Tool{ft}, nil, WithHooks(eng))
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	collectHookTurnEvents(t.Context(), t, exec, newHookTurnRequest("sess-nonbuiltin", "turn-nonbuiltin"))
+	if *executed {
+		t.Fatalf("non-builtin RunnableTool executed despite PreToolUse require_approval")
+	}
 }

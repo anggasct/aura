@@ -1402,6 +1402,7 @@ func (x *Executor) beforeTool(ctx context.Context, meta *CallMeta, t Tool, args 
 	}
 	callCtx := ctx
 	var callDeadline time.Time
+	callKey := hookCallKey(callCtx, meta)
 	if budget := turnToolBudgetFromContext(ctx); budget != nil {
 		slot, _ := toolcall.From(ctx)
 		decision, err := budget.check(ctx, slot, t.Name(), meta.FunctionCallID, args)
@@ -1409,6 +1410,9 @@ func (x *Executor) beforeTool(ctx context.Context, meta *CallMeta, t Tool, args 
 			return nil, err
 		}
 		if !decision.allowed {
+			if state := turnHookStateFromContext(callCtx); state != nil {
+				state.markToolSkipped(callKey)
+			}
 			return decision.refusal, nil
 		}
 		if !decision.softDeadline.IsZero() {
@@ -1435,15 +1439,18 @@ func (x *Executor) beforeTool(ctx context.Context, meta *CallMeta, t Tool, args 
 			IsMutating:    x.isMutatingTool(t.Name()),
 			WorkspaceRoot: effectiveHookWorkspaceRoot(callCtx),
 		}
-		dec, recs, hookErr := runPreToolHook(callCtx, x.hooks, in, callID)
+		dec, recs, hookErr := runPreToolHook(callCtx, x.hooks, in, callKey)
 		if state := turnHookStateFromContext(callCtx); state != nil {
-			state.appendRecords(recs)
+			state.appendRecords(callCtx, "pre:"+callKey, recs)
 		}
 		if hookErr != nil {
 			return nil, hookErr
 		}
 		switch dec.Decision {
 		case hooks.DecisionDeny:
+			if state := turnHookStateFromContext(callCtx); state != nil {
+				state.markToolSkipped(callKey)
+			}
 			return map[string]any{
 				"error":           cmp.Or(dec.Reason, "tool call blocked by hook"),
 				"blocked_by_hook": dec.HookID,
@@ -1463,6 +1470,9 @@ func (x *Executor) beforeTool(ctx context.Context, meta *CallMeta, t Tool, args 
 	if x.builtinsFor(t.Name()) != nil {
 		return x.executeBuiltinToolWithApproval(callCtx, meta, t.Name(), args, callDeadline, forceApprovalReason)
 	}
+	if forceApprovalReason != "" {
+		return nil, codedError(turn.ErrorCodePolicyDenied, "tool call requires approval by hook: "+forceApprovalReason, nil)
+	}
 	if err := x.toolGate(callCtx, meta, t.Name(), args); err != nil {
 		return nil, err
 	}
@@ -1476,10 +1486,15 @@ func (x *Executor) afterTool(ctx context.Context, meta *CallMeta, t Tool, args, 
 	if meta == nil {
 		meta = &CallMeta{}
 	}
-	isMutating := x.isMutatingTool(t.Name())
+	callKey := hookCallKey(ctx, meta)
 	state := turnHookStateFromContext(ctx)
+	if state != nil && state.consumeToolSkipped(callKey) {
+		return out, nil
+	}
+	wsRoot := effectiveHookWorkspaceRoot(ctx)
+	isMutating := x.isMutatingTool(t.Name())
 	if isMutating && state != nil {
-		state.recordMutation(t.Name(), args)
+		state.recordMutation(t.Name(), args, wsRoot)
 	}
 	if x.hooks == nil {
 		return out, nil
@@ -1496,11 +1511,11 @@ func (x *Executor) afterTool(ctx context.Context, meta *CallMeta, t Tool, args, 
 		Arguments:     args,
 		Result:        out,
 		IsMutating:    isMutating,
-		WorkspaceRoot: effectiveHookWorkspaceRoot(ctx),
+		WorkspaceRoot: wsRoot,
 	}
-	dec, recs, err := runPostToolHook(ctx, x.hooks, in, callID)
+	dec, recs, err := runPostToolHook(ctx, x.hooks, in, callKey)
 	if state != nil {
-		state.appendRecords(recs)
+		state.appendRecords(ctx, "post:"+callKey, recs)
 	}
 	if err != nil {
 		return nil, err
@@ -1537,7 +1552,7 @@ func (x *Executor) verifyStop(ctx context.Context, meta *CallMeta, step, attempt
 	dec, recs, matched, err := runStopHook(ctx, x.hooks, in, step)
 	if err != nil {
 		if state != nil {
-			state.appendRecords(recs)
+			state.appendRecords(ctx, fmt.Sprintf("stop:%06d", step), recs)
 		}
 		return StopVerifierOutcome{}, err
 	}
@@ -1558,7 +1573,7 @@ func (x *Executor) verifyStop(ctx context.Context, meta *CallMeta, step, attempt
 		}
 	}
 	if state != nil {
-		state.appendRecords(recs)
+		state.appendRecords(ctx, fmt.Sprintf("stop:%06d", step), recs)
 	}
 	if dec.Decision == hooks.DecisionBlock {
 		return StopVerifierOutcome{

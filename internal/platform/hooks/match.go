@@ -2,14 +2,29 @@ package hooks
 
 import (
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 )
 
 func normalizeRelPath(raw string) string {
+	return normalizeRelPathInWorkspace(raw, "")
+}
+
+func normalizeRelPathInWorkspace(raw, workspaceRoot string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
 		return ""
+	}
+	if workspaceRoot != "" && filepath.IsAbs(trimmed) {
+		canonicalWS := canonicalizeDir(workspaceRoot)
+		target := filepath.Clean(trimmed)
+		if resolved, err := filepath.EvalSymlinks(target); err == nil {
+			target = resolved
+		}
+		if rel, err := filepath.Rel(canonicalWS, target); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			trimmed = filepath.ToSlash(rel)
+		}
 	}
 	slash := strings.ReplaceAll(trimmed, "\\", "/")
 	cleaned := path.Clean(slash)
@@ -29,17 +44,36 @@ func normalizeGlob(raw string) string {
 }
 
 func ExtractArgumentPaths(args map[string]any) []string {
+	return ExtractArgumentPathsInWorkspace(args, "")
+}
+
+func ExtractArgumentPathsInWorkspace(args map[string]any, workspaceRoot string) []string {
 	if len(args) == 0 {
 		return nil
 	}
 	seen := make(map[string]struct{})
 	add := func(raw string) {
-		if p := normalizeRelPath(raw); p != "" {
+		if p := normalizeRelPathInWorkspace(raw, workspaceRoot); p != "" {
 			seen[p] = struct{}{}
 		}
 	}
-	for _, key := range []string{"path", "file_path", "target_path"} {
+	for _, key := range []string{"path", "file_path", "target_path", "destination", "file"} {
 		if v, ok := args[key].(string); ok {
+			add(v)
+		}
+	}
+	if v, ok := args["source"].(string); ok && !strings.ContainsAny(v, "\r\n\x00") {
+		add(v)
+	}
+	if paths, ok := args["paths"].([]any); ok {
+		for _, item := range paths {
+			if v, ok := item.(string); ok {
+				add(v)
+			}
+		}
+	}
+	if paths, ok := args["paths"].([]string); ok {
+		for _, v := range paths {
 			add(v)
 		}
 	}

@@ -132,4 +132,103 @@ func TestBrokerHookForceApprovalReasonEscalatesMonotonically(t *testing.T) {
 			t.Fatalf("prompts = %+v, want ReasonCode=%q", prompts, approval.ReasonUntrustedInput)
 		}
 	})
+
+	t.Run("hook require_approval is never bypassed by ApprovalScoper auto-approve", func(t *testing.T) {
+		var scopedPrompts []*ApprovalPrompt
+		scopedBroker, err := New(&Options{
+			ApprovalDecider: func(_ context.Context, p *ApprovalPrompt) (bool, error) {
+				clone := *p
+				scopedPrompts = append(scopedPrompts, &clone)
+				return true, nil
+			},
+			ApprovalReachable: func(string) bool { return true },
+			ApprovalScopers: map[string]ApprovalScoper{
+				"write_note": func(context.Context, *ToolRequest) (ApprovalScope, error) {
+					return ApprovalScope{AutoOnClean: true, AutoOnTainted: true, GrantKey: "note:all"}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("New scopedBroker: %v", err)
+		}
+		if err := scopedBroker.RegisterProvider(staticProvider{regs: []ToolRegistration{{
+			Definition: safeDef,
+			Rule:       DefaultRule(&safeDef),
+			Adapter: func(_ context.Context, _ *ToolRequest, _ approval.Constraints) (ToolResult, error) {
+				return ToolResult{Class: ResultOK, Output: json.RawMessage(`{"written":true}`)}, nil
+			},
+		}}}); err != nil {
+			t.Fatalf("RegisterProvider scopedBroker: %v", err)
+		}
+		res, err := scopedBroker.Execute(t.Context(), &ToolRequest{
+			RequestID:           "req-scope-hook-1",
+			TurnID:              "turn-1",
+			SessionID:           "sess-1",
+			PrincipalID:         "owner-1",
+			PrincipalClass:      principal.ClassOwner,
+			Origin:              turn.OriginTerminal,
+			ToolName:            "write_note",
+			ToolVersion:         tools.Version,
+			Arguments:           json.RawMessage(`{"path":"deploy/app.yaml"}`),
+			Trust:               approval.TrustDerivedUntrusted,
+			ForceApprovalReason: "hook requires fresh approval",
+		})
+		if err != nil {
+			t.Fatalf("Execute scopedBroker: %v", err)
+		}
+		if res.Class != ResultOK {
+			t.Fatalf("Class = %q, want %q", res.Class, ResultOK)
+		}
+		if len(scopedPrompts) != 1 {
+			t.Fatalf("scopedPrompts = %d, want 1", len(scopedPrompts))
+		}
+		if scopedPrompts[0].ReasonCode != "hook:hook requires fresh approval" {
+			t.Fatalf("ReasonCode = %q, want hook:hook requires fresh approval", scopedPrompts[0].ReasonCode)
+		}
+		if scopedPrompts[0].ScopedGrantKey != "" {
+			t.Fatalf("ScopedGrantKey = %q, want empty", scopedPrompts[0].ScopedGrantKey)
+		}
+	})
+
+	t.Run("hook allow never overrides policy denial", func(t *testing.T) {
+		denyBroker, err := New(&Options{
+			ApprovalReachable: func(string) bool { return true },
+		})
+		if err != nil {
+			t.Fatalf("New denyBroker: %v", err)
+		}
+		deniedDef := tools.Definition{
+			Name:      "denied_tool",
+			Version:   tools.Version,
+			Schema:    json.RawMessage(`{"type":"object"}`),
+			Validator: func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+		}
+		denyRule := DefaultRule(&deniedDef)
+		denyRule.AllowedTrust = []approval.TrustLabel{approval.TrustOwnerInput}
+		if err := denyBroker.RegisterProvider(staticProvider{regs: []ToolRegistration{{
+			Definition: deniedDef,
+			Rule:       denyRule,
+			Adapter: func(_ context.Context, _ *ToolRequest, _ approval.Constraints) (ToolResult, error) {
+				t.Fatalf("denied tool adapter must never be called")
+				return ToolResult{}, nil
+			},
+		}}}); err != nil {
+			t.Fatalf("RegisterProvider denyBroker: %v", err)
+		}
+		_, err = denyBroker.Execute(t.Context(), &ToolRequest{
+			RequestID:      "req-deny-1",
+			TurnID:         "turn-1",
+			SessionID:      "sess-1",
+			PrincipalID:    "owner-1",
+			PrincipalClass: principal.ClassOwner,
+			Origin:         turn.OriginTerminal,
+			ToolName:       "denied_tool",
+			ToolVersion:    tools.Version,
+			Arguments:      json.RawMessage(`{}`),
+			Trust:          approval.TrustDerivedUntrusted,
+		})
+		if !fault.HasCode(err, ResultPolicyDenied) {
+			t.Fatalf("Execute denied_tool = %v, want %s", err, ResultPolicyDenied)
+		}
+	})
 }

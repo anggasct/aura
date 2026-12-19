@@ -280,6 +280,24 @@ func TestConfigValidate(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "workspace_read_only on builtin_guard rejected",
+			cfg: Config{
+				Enabled:        true,
+				MaxStopRetries: 2,
+				DefaultTimeout: configkit.Duration(10 * time.Second),
+				Rules: []Rule{
+					{
+						ID:                "ws-guard",
+						Event:             EventPreToolUse,
+						Mode:              ModeBuiltinGuard,
+						WorkspaceReadOnly: true,
+						Guard:             &BuiltinGuard{Action: DecisionDeny, Reason: "blocked"},
+					},
+				},
+			},
+			wantErr: true,
+		},
+		{
 			name: "rule timeout above maximum rejected",
 			cfg: Config{
 				Enabled:        true,
@@ -319,12 +337,25 @@ func TestMatchGlobAndExtractArgumentPaths(t *testing.T) {
 	args := map[string]any{
 		"path":        "./deploy/prod/app.yaml",
 		"target_path": "db/migrations/001.sql",
+		"source":      "tmp/draft.yaml",
+		"destination": "deploy/prod/moved.yaml",
+		"file":        "configs/service.yaml",
+		"paths":       []any{"git/a.go", "git/b.go"},
 		"edits": []any{
 			map[string]any{"path": "internal/app/app.go"},
 		},
 	}
 	got := ExtractArgumentPaths(args)
-	want := []string{"db/migrations/001.sql", "deploy/prod/app.yaml", "internal/app/app.go"}
+	want := []string{
+		"configs/service.yaml",
+		"db/migrations/001.sql",
+		"deploy/prod/app.yaml",
+		"deploy/prod/moved.yaml",
+		"git/a.go",
+		"git/b.go",
+		"internal/app/app.go",
+		"tmp/draft.yaml",
+	}
 	if len(got) != len(want) {
 		t.Fatalf("ExtractArgumentPaths = %v, want %v", got, want)
 	}
@@ -332,6 +363,19 @@ func TestMatchGlobAndExtractArgumentPaths(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("ExtractArgumentPaths[%d] = %q, want %q", i, got[i], want[i])
 		}
+	}
+
+	multiline := ExtractArgumentPaths(map[string]any{"source": "print('hello')\nprint('world')"})
+	if len(multiline) != 0 {
+		t.Fatalf("multiline source should not be extracted as path, got %v", multiline)
+	}
+
+	ws := t.TempDir()
+	absPaths := ExtractArgumentPathsInWorkspace(map[string]any{
+		"destination": ws + "/deploy/prod/app.yaml",
+	}, ws)
+	if len(absPaths) != 1 || absPaths[0] != "deploy/prod/app.yaml" {
+		t.Fatalf("ExtractArgumentPathsInWorkspace = %v, want [deploy/prod/app.yaml]", absPaths)
 	}
 
 	cases := []struct {

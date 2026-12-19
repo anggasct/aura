@@ -1083,6 +1083,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	hooksEngine, err := hooks.NewEngine(&hooks.EngineConfig{
 		Config:        cfg.Hooks,
+		Scripts:       &skillsScriptSource{engine: a.skillsEngine, cfg: cfg, db: a.db, logger: a.logger},
 		WorkspaceRoot: hooksWorkspace,
 		Vault:         resolvedAllSecrets(cfg),
 	})

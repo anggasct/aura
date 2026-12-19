@@ -229,6 +229,9 @@ func validateBuiltinGuardRule(prefix string, rule *Rule) []error {
 	if rule.Event != EventPreToolUse {
 		problems = append(problems, configkit.Invalid(prefix+".mode", "builtin_guard is only permitted on pre_tool_use"))
 	}
+	if rule.WorkspaceReadOnly {
+		problems = append(problems, configkit.Invalid(prefix+".workspace_read_only", "is only valid when mode is script"))
+	}
 	if rule.Script != nil {
 		problems = append(problems, configkit.Invalid(prefix+".script", "must not be set when mode is builtin_guard"))
 	}

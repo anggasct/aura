@@ -1040,6 +1040,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			class == principal.ClassOwner &&
 			definition.Operation == "" &&
 			!guarded &&
+			!hookApproval &&
 			canonical.Origin != "" &&
 			(canonical.Origin != turn.OriginChild || interactiveOwnerChild) &&
 			canonical.Origin != turn.OriginWorkflow &&
