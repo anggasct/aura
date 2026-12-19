@@ -28,18 +28,21 @@ import (
 type canvasErrCode string
 
 type fakeCanvasService struct {
-	mu          sync.Mutex
-	listPanels  []json.RawMessage
-	listErr     error
-	lastOwner   string
-	lastSession string
-	lastInclude bool
-	actionResp  appchannel.CanvasActionResponse
-	actionErr   error
-	lastPanelID string
-	lastAction  *appchannel.CanvasActionInput
-	dismissResp json.RawMessage
-	dismissErr  error
+	mu           sync.Mutex
+	listPanels   []json.RawMessage
+	listErr      error
+	lastOwner    string
+	lastSession  string
+	lastInclude  bool
+	actionResp   appchannel.CanvasActionResponse
+	actionErr    error
+	interactResp appchannel.CanvasInteractResponse
+	interactErr  error
+	lastPanelID  string
+	lastAction   *appchannel.CanvasActionInput
+	lastInteract *appchannel.CanvasInteractInput
+	dismissResp  json.RawMessage
+	dismissErr   error
 }
 
 func (f *fakeCanvasService) ListPanels(_ context.Context, ownerID, sessionID string, includeDismissed bool) ([]json.RawMessage, error) {
@@ -67,6 +70,21 @@ func (f *fakeCanvasService) HandleAction(_ context.Context, ownerID, panelID str
 		return appchannel.CanvasActionResponse{}, f.actionErr
 	}
 	return f.actionResp, nil
+}
+
+func (f *fakeCanvasService) InteractPanel(_ context.Context, ownerID, panelID string, req *appchannel.CanvasInteractInput) (appchannel.CanvasInteractResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastOwner = ownerID
+	f.lastPanelID = panelID
+	if req != nil {
+		cp := *req
+		f.lastInteract = &cp
+	}
+	if f.interactErr != nil {
+		return appchannel.CanvasInteractResponse{}, f.interactErr
+	}
+	return f.interactResp, nil
 }
 
 func (f *fakeCanvasService) DismissPanel(_ context.Context, ownerID, panelID string) (json.RawMessage, error) {

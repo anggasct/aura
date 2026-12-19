@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.CanvasPanel
+import kotlinx.serialization.json.JsonObject
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.SessionSummary
@@ -805,23 +806,11 @@ fun AuraAppRoot(
                 onDismiss = { showSkillSheet = false },
             )
 
-            OperationConfirmSheet(
-                sheet = state.confirmingOperation,
-                onConfirm = { controller.confirmOperationWithBiometrics() },
-                onDismiss = { controller.dismissOperationConfirm() },
-            )
-
-            OperationDetailSheet(
-                sheet = state.operationDetailSheet,
-                onCopy = { text ->
-                    onCopyText(text)
-                    controller.showToast("Copied")
-                },
-                onDismiss = { controller.dismissOperationDetail() },
-            )
-
             AuraModalBottomSheet(
-                visible = state.inspectingCanvasPanelId != null && activeCanvasPanel != null,
+                visible = state.inspectingCanvasPanelId != null &&
+                    activeCanvasPanel != null &&
+                    state.confirmingOperation == null &&
+                    state.inspectingApproval == null,
                 onDismiss = { controller.dismissCanvasSheet() },
             ) {
                 val panel = activeCanvasPanel
@@ -838,6 +827,9 @@ fun AuraAppRoot(
                         onTriggerPrompt = { buttonId ->
                             controller.triggerCanvasPromptButton(panel.id, buttonId)
                         },
+                        onInteract = { panelVersion, actionId, payload, bridgeNonce ->
+                            controller.interactCanvasPanel(panel.id, panelVersion, actionId, payload, bridgeNonce)
+                        },
                         onDismissPanel = { controller.dismissCanvasPanel(panel.id) },
                         onCloseSheet = { controller.dismissCanvasSheet() },
                         onCopyText = { text ->
@@ -847,6 +839,21 @@ fun AuraAppRoot(
                     )
                 }
             }
+
+            OperationConfirmSheet(
+                sheet = state.confirmingOperation,
+                onConfirm = { controller.confirmOperationWithBiometrics() },
+                onDismiss = { controller.dismissOperationConfirm() },
+            )
+
+            OperationDetailSheet(
+                sheet = state.operationDetailSheet,
+                onCopy = { text ->
+                    onCopyText(text)
+                    controller.showToast("Copied")
+                },
+                onDismiss = { controller.dismissOperationDetail() },
+            )
 
             AuraModalBottomSheet(
                 visible = state.inspectingApproval != null,
@@ -1863,6 +1870,7 @@ private fun CanvasInspectorSheetContent(
     onSelectTab: (String) -> Unit,
     onToggleChecklist: (checklistId: String, itemId: String, checked: Boolean) -> Unit,
     onTriggerPrompt: (buttonId: String) -> Unit,
+    onInteract: (panelVersion: Long, actionId: String, payload: JsonObject, bridgeNonce: String?) -> Unit,
     onDismissPanel: () -> Unit,
     onCloseSheet: () -> Unit,
     onCopyText: (String) -> Unit,
@@ -2049,6 +2057,7 @@ private fun CanvasInspectorSheetContent(
                 onTriggerPrompt = onTriggerPrompt,
                 onDismissPanel = onDismissPanel,
                 onCopyText = onCopyText,
+                onInteract = onInteract,
             )
         }
     }

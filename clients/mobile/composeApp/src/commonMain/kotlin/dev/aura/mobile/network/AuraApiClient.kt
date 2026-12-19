@@ -16,6 +16,8 @@ import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.CancelTurnResponse
 import dev.aura.mobile.protocol.CanvasActionRequest
 import dev.aura.mobile.protocol.CanvasActionResponse
+import dev.aura.mobile.protocol.CanvasInteractRequest
+import dev.aura.mobile.protocol.CanvasInteractResponse
 import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.CanvasPanelEnvelope
 import dev.aura.mobile.protocol.CanvasPanelsResponse
@@ -606,6 +608,26 @@ class AuraApiClient(
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)
             setBody(AuraWireJson.encodeToString(CanvasActionRequest.serializer(), req))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun interactCanvasPanel(
+        baseUrl: String,
+        credential: String,
+        panelId: String,
+        req: CanvasInteractRequest,
+        idempotencyKey: String? = null,
+    ): CanvasInteractResponse {
+        require('/' !in panelId && panelId.isNotBlank()) { "invalid panel_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/canvas/panels/$panelId/interact"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!idempotencyKey.isNullOrBlank()) {
+                header("Idempotency-Key", idempotencyKey)
+            }
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(CanvasInteractRequest.serializer(), req))
         }
         return decodeOrThrow(response)
     }

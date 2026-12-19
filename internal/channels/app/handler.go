@@ -1694,7 +1694,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired):
 			status = http.StatusUnauthorized
-		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), canvasErrForbidden, "staff_permission_denied":
+		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied":
 			status = http.StatusForbidden
 		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, "staff_not_found":
 			status = http.StatusNotFound
@@ -1706,7 +1706,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(appdevice.ErrorCodePairingLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), "staff_conflict":
+		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict":
 			status = http.StatusConflict
 		case string(ErrorCodePayloadTooLarge):
 			status = http.StatusRequestEntityTooLarge

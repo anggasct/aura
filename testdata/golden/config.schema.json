@@ -2582,6 +2582,9 @@
                 "x-aura-tier": 2,
                 "x-aura-widget": "toggle"
               },
+              "allow_ui": {
+                "type": "boolean"
+              },
               "compatibility_ack": {
                 "type": "boolean",
                 "x-aura-biometric": "always",
@@ -5381,6 +5384,30 @@
       "x-aura-reload": "restart",
       "x-aura-tier": 2,
       "x-aura-widget": "section"
+    },
+    "canvas": {
+      "type": "object",
+      "properties": {
+        "a2ui_enabled": {
+          "type": "boolean"
+        },
+        "max_tree_depth": {
+          "type": "integer"
+        },
+        "max_nodes": {
+          "type": "integer"
+        },
+        "max_blueprint_bytes": {
+          "type": "integer"
+        },
+        "mcp_apps_enabled": {
+          "type": "boolean"
+        },
+        "mcp_app_max_html_bytes": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
     },
     "goals": {
       "type": "object",

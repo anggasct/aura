@@ -49,6 +49,7 @@ type ServerConfig struct {
 	Auth             *AuthConfig               `json:"auth,omitempty"`
 	ConnectTimeout   *configkit.Duration       `json:"connect_timeout,omitempty"`
 	AllowRedirects   *bool                     `json:"allow_redirects,omitempty"`
+	AllowUI          bool                      `json:"allow_ui,omitempty"`
 	CompatibilityAck bool                      `json:"compatibility_ack,omitempty"`
 }
 

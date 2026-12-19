@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -14,12 +15,39 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
+type SessionDeleteHook func(ctx context.Context, ownerID string, deletedSessionIDs []string) error
+
 type TurnStore struct {
-	db *sql.DB
+	db          *sql.DB
+	hooksMu     sync.RWMutex
+	deleteHooks []SessionDeleteHook
 }
 
 func NewTurnStore(db *sql.DB) *TurnStore {
 	return &TurnStore{db: db}
+}
+
+func (s *TurnStore) RegisterSessionDeleteHook(hook SessionDeleteHook) {
+	if s == nil || hook == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.deleteHooks = append(s.deleteHooks, hook)
+	s.hooksMu.Unlock()
+}
+
+func (s *TurnStore) snapshotSessionDeleteHooks() []SessionDeleteHook {
+	if s == nil {
+		return nil
+	}
+	s.hooksMu.RLock()
+	defer s.hooksMu.RUnlock()
+	if len(s.deleteHooks) == 0 {
+		return nil
+	}
+	hooks := make([]SessionDeleteHook, len(s.deleteHooks))
+	copy(hooks, s.deleteHooks)
+	return hooks
 }
 
 func (s *TurnStore) ListSessionEvents(ctx context.Context, sessionID string, filter turn.EventFilter) ([]turn.Event, error) {

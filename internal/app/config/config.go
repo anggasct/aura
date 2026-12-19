@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
+	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
@@ -114,6 +115,7 @@ type Config struct {
 	Proactive       proactive.Config            `json:"proactive"`
 	SmartHome       smarthome.Config            `json:"smarthome"`
 	Ambient         ambient.Config              `json:"ambient"`
+	Canvas          canvas.Config               `json:"canvas"`
 	Goals           goals.Config                `json:"goals"`
 	Nodes           nodes.Config                `json:"nodes"`
 	Memory          memory.Config               `json:"memory"`
@@ -191,6 +193,7 @@ func Default() Config {
 		Proactive:       proactive.Default(),
 		SmartHome:       smarthome.Default(),
 		Ambient:         ambient.Default(),
+		Canvas:          canvas.DefaultConfig(),
 		Goals:           goals.Default(),
 		Nodes:           nodes.Default(),
 		Memory:          memory.Default(),

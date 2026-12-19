@@ -712,7 +712,9 @@ func isWholeTurnRequestSource(source turn.TaintSource) bool {
 		turn.TaintSourceLiveVision,
 		turn.TaintSourceA2AInbound,
 		turn.TaintSourceSmartHome,
-		turn.TaintSourceAmbient:
+		turn.TaintSourceAmbient,
+		turn.TaintSourceCanvasInteraction,
+		turn.TaintSourceMCPApp:
 		return true
 	default:
 		return false

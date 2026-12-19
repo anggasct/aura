@@ -65,6 +65,7 @@ import dev.aura.mobile.ui.state.isSafeHttpUrl
 import dev.aura.mobile.ui.state.resolveProgressPercent
 import dev.aura.mobile.ui.theme.AuraColors
 import dev.aura.mobile.ui.theme.LocalAuraColors
+import kotlinx.serialization.json.JsonObject
 import kotlin.math.roundToInt
 
 fun canvasToneColor(tone: String, c: AuraColors): Color = when (tone.trim().lowercase()) {
@@ -130,8 +131,18 @@ fun CanvasPanelContent(
     onTriggerPrompt: (buttonId: String) -> Unit,
     onDismissPanel: () -> Unit,
     onCopyText: (String) -> Unit,
+    onInteract: (panelVersion: Long, actionId: String, payload: JsonObject, bridgeNonce: String?) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
+    if (panel.schemaVersion == "a2ui.v1" || panel.schemaVersion == "mcp_app.v1") {
+        A2UIPanelContent(
+            panel = panel,
+            busy = busy,
+            onInteract = onInteract,
+            modifier = modifier,
+        )
+        return
+    }
     val c = LocalAuraColors.current
 
     Column(

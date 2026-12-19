@@ -33,6 +33,7 @@ type ServerTrustContent struct {
 	Restart          *TrustRestart     `json:"restart,omitempty"`
 	Auth             *TrustAuth        `json:"auth,omitempty"`
 	AllowRedirects   bool              `json:"allow_redirects"`
+	AllowUI          bool              `json:"allow_ui,omitempty"`
 	CompatibilityAck bool              `json:"compatibility_ack"`
 	Capabilities     []string          `json:"capabilities"`
 	Tools            []ToolTrustInfo   `json:"tools"`
@@ -129,6 +130,7 @@ func ComputeTrustDigest(serverCfg *ServerConfig, tools []DiscoveredTool) (string
 		Restart:          restart,
 		Auth:             auth,
 		AllowRedirects:   allowRedirects,
+		AllowUI:          serverCfg.AllowUI,
 		CompatibilityAck: serverCfg.CompatibilityAck,
 		Capabilities:     sortedCaps,
 		Tools:            toolInfos,
