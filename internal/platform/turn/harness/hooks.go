@@ -68,7 +68,7 @@ func (s *turnHookState) recordMutation(toolName string, args map[string]any) {
 	}
 }
 
-func (s *turnHookState) mutationSnapshot() (mutated bool, toolNames []string, paths []string) {
+func (s *turnHookState) mutationSnapshot() (mutated bool, toolNames, paths []string) {
 	if s == nil {
 		return false, nil, nil
 	}

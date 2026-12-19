@@ -67,6 +67,8 @@ import (
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/hooks"
+	hooksops "github.com/anggasct/aura/internal/platform/hooks/ops"
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -212,6 +214,7 @@ func operationCatalogs() []operation.Catalog {
 		goals.Catalog(),
 		principalops.GrantsCatalog(),
 		handoff.Catalog(),
+		hooksops.Catalog(),
 		codeexec.Catalog(),
 		schedule.Catalog(),
 		knowledge.Catalog(),
@@ -1074,6 +1077,19 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		return nil, err
 	}
 	securityOperations := securityops.NewOperations(securityPolicy)
+	hooksWorkspace := ""
+	if cfg.Tools != nil {
+		hooksWorkspace = cfg.Tools.Workspace
+	}
+	hooksEngine, err := hooks.NewEngine(&hooks.EngineConfig{
+		Config:        cfg.Hooks,
+		WorkspaceRoot: hooksWorkspace,
+		Vault:         resolvedAllSecrets(cfg),
+	})
+	if err != nil {
+		return nil, err
+	}
+	hooksOperations := hooksops.NewOperations(hooksEngine)
 	planMod, err := plan.New(&plan.ServiceOptions{
 		Config:           cfg.Plan,
 		Store:            turnstore.NewTurnStore(a.db),
@@ -1243,6 +1259,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		proactiveMod.Bindings(),
 		profileOperations.Bindings(),
 		securityOperations.Bindings(),
+		hooksOperations.Bindings(),
 		selfImproveMod.Bindings(),
 		turnOperations.Bindings(),
 		skillsOperations.Bindings(),

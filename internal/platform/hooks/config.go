@@ -110,7 +110,7 @@ func Default() Config {
 	}
 }
 
-func (r Rule) EffectiveFailurePolicy() FailurePolicy {
+func (r *Rule) EffectiveFailurePolicy() FailurePolicy {
 	if r.FailurePolicy != "" {
 		return r.FailurePolicy
 	}
@@ -120,7 +120,7 @@ func (r Rule) EffectiveFailurePolicy() FailurePolicy {
 	return FailureClosed
 }
 
-func (r Rule) EffectiveTimeout(defaultTimeout time.Duration) time.Duration {
+func (r *Rule) EffectiveTimeout(defaultTimeout time.Duration) time.Duration {
 	d := time.Duration(r.Timeout)
 	if d <= 0 {
 		d = defaultTimeout
@@ -137,7 +137,7 @@ func (r Rule) EffectiveTimeout(defaultTimeout time.Duration) time.Duration {
 	return d
 }
 
-func (r Rule) EffectiveOnlyIfMutated() bool {
+func (r *Rule) EffectiveOnlyIfMutated() bool {
 	if r.OnlyIfMutated != nil {
 		return *r.OnlyIfMutated
 	}
@@ -240,7 +240,7 @@ func validateBuiltinGuardRule(prefix string, rule *Rule) []error {
 		problems = append(problems, configkit.Invalid(prefix+".guard.action", "must be deny or require_approval"))
 	}
 	reason := strings.TrimSpace(rule.Guard.Reason)
-	if len(reason) == 0 || len(reason) > maxRuleReasonBytes {
+	if reason == "" || len(reason) > maxRuleReasonBytes {
 		problems = append(problems, configkit.Invalid(prefix+".guard.reason", fmt.Sprintf("must be between 1 and %d bytes", maxRuleReasonBytes)))
 	}
 	for j, glob := range rule.Guard.DenyPathGlobs {
@@ -249,7 +249,7 @@ func validateBuiltinGuardRule(prefix string, rule *Rule) []error {
 		}
 	}
 	for j, pattern := range rule.Guard.DenyArgPatterns {
-		if len(pattern) == 0 || len(pattern) > maxRegexPatternBytes {
+		if pattern == "" || len(pattern) > maxRegexPatternBytes {
 			problems = append(problems, configkit.Invalid(fmt.Sprintf("%s.guard.deny_arg_patterns[%d]", prefix, j), fmt.Sprintf("must be between 1 and %d bytes", maxRegexPatternBytes)))
 			continue
 		}

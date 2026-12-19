@@ -39,6 +39,8 @@ internal/platform/
   internal/platform/embedding
   internal/platform/fault
   internal/platform/health
+  internal/platform/hooks
+  internal/platform/hooks/ops (package hooksops)
   internal/platform/llm
   internal/platform/logging
   internal/platform/model

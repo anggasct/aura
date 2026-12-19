@@ -857,7 +857,7 @@ func evalBuiltinGuard(cr *compiledRule, args map[string]any, paths []string) boo
 	return false
 }
 
-func (e *Engine) execScript(ctx context.Context, rule *Rule, payload any, workspaceRoot string) ([]byte, string) {
+func (e *Engine) execScript(ctx context.Context, rule *Rule, payload any, workspaceRoot string) (stdout []byte, errCode string) {
 	if rule == nil || rule.Script == nil {
 		return nil, "invalid_spec"
 	}
@@ -1000,7 +1000,7 @@ func (e *Engine) execScript(ctx context.Context, rule *Rule, payload any, worksp
 	return []byte(sbResult.Stdout), ""
 }
 
-func (e *Engine) resolveScriptBytes(ctx context.Context, spec *ScriptSpec) ([]byte, string) {
+func (e *Engine) resolveScriptBytes(ctx context.Context, spec *ScriptSpec) (content []byte, errCode string) {
 	if strings.TrimSpace(spec.SkillID) != "" {
 		if e.scripts == nil {
 			return nil, "skill_unavailable"
@@ -1033,7 +1033,7 @@ func (e *Engine) resolveScriptBytes(ctx context.Context, spec *ScriptSpec) ([]by
 		return nil, "script_unavailable"
 	}
 	defer func() { _ = f.Close() }()
-	content, err := io.ReadAll(io.LimitReader(f, maxScriptFileBytes+1))
+	content, err = io.ReadAll(io.LimitReader(f, maxScriptFileBytes+1))
 	if err != nil {
 		return nil, "script_unavailable"
 	}
@@ -1065,8 +1065,7 @@ func decodeStrictJSON(raw []byte, dst any) error {
 
 func (e *Engine) sanitizeText(raw string, maxBytes int) string {
 	clean := turn.NeutralizeUntrustedMarkers(secret.RedactSensitive(strings.TrimSpace(raw), e.vault))
-	capped, _ := capUTF8(clean, maxBytes)
-	return capped
+	return capUTF8(clean, maxBytes)
 }
 
 func (e *Engine) sanitizeDiagnostics(raw []Diagnostic) ([]Diagnostic, bool) {
@@ -1099,7 +1098,7 @@ func (e *Engine) sanitizeDiagnostics(raw []Diagnostic) ([]Diagnostic, bool) {
 				truncated = true
 				break
 			}
-			cleanMsg, _ = capUTF8(cleanMsg, remaining)
+			cleanMsg = capUTF8(cleanMsg, remaining)
 			truncated = true
 			out = append(out, Diagnostic{
 				Path:     cleanPath,
@@ -1120,15 +1119,15 @@ func (e *Engine) sanitizeDiagnostics(raw []Diagnostic) ([]Diagnostic, bool) {
 	return out, truncated
 }
 
-func capUTF8(s string, maxBytes int) (string, bool) {
+func capUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
-		return s, false
+		return s
 	}
 	cut := maxBytes
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return strings.ToValidUTF8(s[:cut], ""), true
+	return strings.ToValidUTF8(s[:cut], "")
 }
 
 func canonicalizeDir(raw string) string {

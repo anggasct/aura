@@ -108,7 +108,7 @@ func newHookTurnRequest(sessionID, turnID string) *turn.TurnRequest {
 	}
 }
 
-func collectHookTurnEvents(t *testing.T, ctx context.Context, exec *Executor, req *turn.TurnRequest) []turn.Event {
+func collectHookTurnEvents(ctx context.Context, t *testing.T, exec *Executor, req *turn.TurnRequest) []turn.Event {
 	t.Helper()
 	var events []turn.Event
 	for ev, err := range exec.Execute(ctx, req) {
@@ -201,7 +201,7 @@ func TestPreToolUseDenyAndRequireApproval(t *testing.T) {
 		t.Fatalf("NewExecutor: %v", err)
 	}
 
-	events := collectHookTurnEvents(t, t.Context(), exec, newHookTurnRequest("sess-pre-1", "turn-pre-1"))
+	events := collectHookTurnEvents(t.Context(), t, exec, newHookTurnRequest("sess-pre-1", "turn-pre-1"))
 
 	if len(builtins.requests) != 1 {
 		t.Fatalf("builtin adapter calls = %d, want 1 (denied call must not reach adapter)", len(builtins.requests))
@@ -297,7 +297,7 @@ func TestPostToolUseAttachesDiagnosticsAndFailOpenContinues(t *testing.T) {
 		t.Fatalf("NewExecutor: %v", err)
 	}
 
-	events := collectHookTurnEvents(t, t.Context(), exec, newHookTurnRequest("sess-post-1", "turn-post-1"))
+	events := collectHookTurnEvents(t.Context(), t, exec, newHookTurnRequest("sess-post-1", "turn-post-1"))
 
 	foundDiagnostics := false
 	for i := range events {
@@ -327,7 +327,7 @@ func TestStopVerifierSkipsReadOnlyLoopsOnFailureAndStopsAtMaxRetries(t *testing.
 		if err != nil {
 			t.Fatalf("NewExecutor: %v", err)
 		}
-		collectHookTurnEvents(t, t.Context(), exec, newHookTurnRequest("sess-ro", "turn-ro"))
+		collectHookTurnEvents(t.Context(), t, exec, newHookTurnRequest("sess-ro", "turn-ro"))
 		if eval.stopCalls.Load() != 0 {
 			t.Fatalf("stopCalls = %d, want 0 for read-only turn", eval.stopCalls.Load())
 		}
@@ -382,7 +382,7 @@ func TestStopVerifierSkipsReadOnlyLoopsOnFailureAndStopsAtMaxRetries(t *testing.
 		if err != nil {
 			t.Fatalf("NewExecutor: %v", err)
 		}
-		events := collectHookTurnEvents(t, t.Context(), exec, newHookTurnRequest("sess-stop-ok", "turn-stop-ok"))
+		events := collectHookTurnEvents(t.Context(), t, exec, newHookTurnRequest("sess-stop-ok", "turn-stop-ok"))
 		if eval.stopCalls.Load() != 2 {
 			t.Fatalf("stopCalls = %d, want 2", eval.stopCalls.Load())
 		}
@@ -439,7 +439,7 @@ func TestStopVerifierSkipsReadOnlyLoopsOnFailureAndStopsAtMaxRetries(t *testing.
 		if err != nil {
 			t.Fatalf("NewExecutor: %v", err)
 		}
-		events := collectHookTurnEvents(t, t.Context(), exec, newHookTurnRequest("sess-stop-max", "turn-stop-max"))
+		events := collectHookTurnEvents(t.Context(), t, exec, newHookTurnRequest("sess-stop-max", "turn-stop-max"))
 		if eval.stopCalls.Load() != 3 {
 			t.Fatalf("stopCalls = %d, want 3 (initial + 2 retries)", eval.stopCalls.Load())
 		}
@@ -487,7 +487,7 @@ func TestDurableHookReplayDeterminismAndZeroHookFastPath(t *testing.T) {
 				t.Fatalf("NewExecutor: %v", err)
 			}
 			ctx := durable.WithTurnScope(t.Context(), durable.NewTurnScope(inv))
-			collectHookTurnEvents(t, ctx, exec, newHookTurnRequest("sess-dur-1", "turn-dur-1"))
+			collectHookTurnEvents(ctx, t, exec, newHookTurnRequest("sess-dur-1", "turn-dur-1"))
 		}
 
 		firstEval := &stubHookEvaluator{
@@ -553,7 +553,7 @@ func TestDurableHookReplayDeterminismAndZeroHookFastPath(t *testing.T) {
 			t.Fatalf("NewExecutor: %v", err)
 		}
 		ctx := durable.WithTurnScope(t.Context(), durable.NewTurnScope(inv))
-		collectHookTurnEvents(t, ctx, exec, newHookTurnRequest("sess-zero", "turn-zero"))
+		collectHookTurnEvents(ctx, t, exec, newHookTurnRequest("sess-zero", "turn-zero"))
 		for k := range inv.journal {
 			if strings.HasPrefix(k, "hook-") {
 				t.Fatalf("unexpected hook durable action %q on zero-hook turn", k)

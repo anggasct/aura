@@ -572,8 +572,9 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			return yield(markEv, nil)
 		}
 		flushPendingHooks := func() bool {
-			for _, hev := range hookState.drainEvents() {
-				if !yield(hev, nil) {
+			pending := hookState.drainEvents()
+			for i := range pending {
+				if !yield(pending[i], nil) {
 					return false
 				}
 			}
@@ -1571,9 +1572,10 @@ func (x *Executor) verifyStop(ctx context.Context, meta *CallMeta, step, attempt
 
 func (x *Executor) isMutatingTool(toolName string) bool {
 	if builtins := x.builtinsFor(toolName); builtins != nil {
-		for _, def := range builtins.Definitions() {
-			if def.Name == toolName {
-				return def.StateChanging || def.Risk == auratools.RiskChange || def.Risk == auratools.RiskDestructive
+		defs := builtins.Definitions()
+		for i := range defs {
+			if defs[i].Name == toolName {
+				return defs[i].StateChanging || defs[i].Risk == auratools.RiskChange || defs[i].Risk == auratools.RiskDestructive
 			}
 		}
 	}

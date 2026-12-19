@@ -23,7 +23,7 @@ type stubScriptSource struct {
 	err     error
 }
 
-func (s *stubScriptSource) ResolveAndVerify(_ context.Context, _, _, expectedSHA256 string) ([]byte, string, error) {
+func (s *stubScriptSource) ResolveAndVerify(_ context.Context, _, _, expectedSHA256 string) (content []byte, actualSHA256 string, err error) {
 	if s.err != nil {
 		return nil, "", s.err
 	}
