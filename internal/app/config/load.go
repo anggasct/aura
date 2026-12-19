@@ -147,6 +147,7 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 
 func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 	return errors.Join(
+		validateBootstrapFields(cfg),
 		configkit.Under("capabilities", cfg.Capabilities.Validate()),
 		configkit.Under("delegation", cfg.Delegation.Validate()),
 		configkit.Under("security", cfg.Security.Validate()),
@@ -581,4 +582,20 @@ func validateResilience(section *resilience.Config) error {
 		return nil
 	}
 	return configkit.Under("resilience", section.Validate())
+}
+
+func validateBootstrapFields(cfg *Config) error {
+	if cfg == nil {
+		return nil
+	}
+	var errs []error
+	switch cfg.ConfigMode {
+	case "", ConfigModeUI, ConfigModeGitOpsLocked:
+	default:
+		errs = append(errs, configkit.Invalid("config_mode", "must be \"ui\" or \"gitops_locked\""))
+	}
+	if !cfg.MasterKeyRef.IsZero() && cfg.MasterKeyRef.Reference().Vault != "" {
+		errs = append(errs, configkit.Invalid("master_key_ref", "must not use vault:// scheme"))
+	}
+	return errors.Join(errs...)
 }

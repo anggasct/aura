@@ -177,6 +177,7 @@ type Options struct {
 	LogLevel  string
 	LogFormat string
 	LogOutput io.Writer
+	SafeMode  bool
 	Server    ServerOptions
 	Chat      ChatOptions
 	Command   CommandOptions
@@ -326,6 +327,7 @@ func RunServer(cmd *cobra.Command, gf *GlobalFlags) error {
 		LogLevel:  level,
 		LogFormat: format,
 		LogOutput: os.Stderr,
+		SafeMode:  gf.SafeMode,
 		Server:    ServerOptions{Host: startup.host, HostErr: startup.hostErr},
 	})
 	if err != nil {
@@ -830,11 +832,12 @@ func (s *lifecycleStage) Stop(ctx context.Context) error {
 }
 
 type build struct {
-	opts   *Options
-	result *appconfig.LoadResult
-	cfg    *appconfig.Config
-	logger *slog.Logger
-	group  *server.LifecycleGroup
+	opts    *Options
+	result  *appconfig.LoadResult
+	cfg     *appconfig.Config
+	logCtrl *logging.Controller
+	logger  *slog.Logger
+	group   *server.LifecycleGroup
 
 	db               *sql.DB
 	turns            *turnstore.TurnStore
@@ -1237,10 +1240,13 @@ func (b *build) meters() metric.MeterProvider {
 }
 
 func (b *build) setupLogging(ctx context.Context) error {
-	logger, err := logging.Setup(b.opts.LogLevel, b.opts.LogFormat, b.opts.LogOutput)
+	logCtrl, err := logging.NewController(b.opts.LogLevel, b.opts.LogFormat, b.opts.LogOutput)
 	if err != nil {
 		return err
 	}
+	logger := logCtrl.Logger()
+	slog.SetDefault(logger)
+	b.logCtrl = logCtrl
 	b.logger = logger
 	b.group = server.NewLifecycleGroup(server.LifecycleOptions{
 		StopTimeout: time.Duration(b.cfg.Runtime.ShutdownTimeout),
@@ -3253,12 +3259,21 @@ func (b *build) buildProbe() error {
 			activityBridge.Close()
 			return err
 		}
+		safeMode := b.opts.SafeMode || os.Getenv("AURA_SAFE_MODE") == "1"
+		configCtrl, cfgCleanup, cfgCtrlErr := buildConfigControlService(
+			context.Background(), cfg, b.result.Path, safeMode, b.db, s.appIdentity, b.logCtrl,
+			b.ledger, s.broadcastMod, b.registry, b.models, b.prices, b.logger,
+		)
+		if cfgCtrlErr != nil {
+			return cfgCtrlErr
+		}
+		_ = cfgCleanup
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
 			s.canvasMod.Service(), s.talkMod.Manager(), s.reviewerMod, nodesSvc,
-			activitySvc, staffClarifications, activityEmitter, onPairingOpened,
+			activitySvc, staffClarifications, activityEmitter, configCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			b.logger,
 		)

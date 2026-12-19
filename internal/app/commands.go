@@ -102,6 +102,7 @@ type GlobalFlags struct {
 	ConfigPath string
 	LogLevel   string
 	LogFormat  string
+	SafeMode   bool
 }
 
 func NewUsageError(err error) error {

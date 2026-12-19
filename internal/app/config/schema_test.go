@@ -167,7 +167,8 @@ func TestSchemaAcceptsTheGoldenDefaultFile(t *testing.T) {
 		{name: "malformed duration", document: []byte("runtime:\n  turn_timeout: soon\n"), accepted: false},
 		{name: "number for a byte size", document: []byte("storage:\n  artifact_quota: 1073741824\n"), accepted: false},
 		{name: "byte size string", document: []byte("storage:\n  artifact_quota: 512MiB\n"), accepted: true},
-		{name: "secret reference with another scheme", document: []byte("telemetry:\n  credential_ref: vault://x\n"), accepted: false},
+		{name: "secret reference with another scheme", document: []byte("telemetry:\n  credential_ref: https://x\n"), accepted: false},
+		{name: "vault secret reference", document: []byte("telemetry:\n  credential_ref: vault://telemetry_token\n"), accepted: true},
 		{name: "environment secret reference", document: []byte("telemetry:\n  credential_ref: env://TOKEN\n"), accepted: true},
 		{name: "null section", document: []byte("tools:\n"), accepted: false},
 	}
@@ -182,4 +183,22 @@ func TestSchemaAcceptsTheGoldenDefaultFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConfigSchemaMetadataCompleteness(t *testing.T) {
+	tree := schemaTree(t)
+	props, ok := tree["properties"].(map[string]any)
+	if !ok || len(props) < 50 {
+		t.Fatalf("expected at least 50 top-level schema sections, got %d", len(props))
+	}
+	walkSchemas(tree, func(path string, node map[string]any) {
+		if path == "$" {
+			return
+		}
+		for _, key := range []string{"x-aura-tier", "x-aura-reload", "x-aura-biometric", "x-aura-mesh-scope", "x-aura-group", "x-aura-widget"} {
+			if _, exists := node[key]; !exists {
+				t.Errorf("schema node %s missing required %s annotation", path, key)
+			}
+		}
+	})
 }

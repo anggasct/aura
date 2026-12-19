@@ -51,40 +51,40 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 	var secrets []ConfiguredSecret
 	for i := range cfg.Channels.Discord.Accounts {
 		account := &cfg.Channels.Discord.Accounts[i]
-		if ref := account.BotTokenRef.Reference(); ref.Env != "" {
+		if ref := account.BotTokenRef.Reference(); ref.IsSet() {
 			secrets = append(secrets, referenceSecret("discord_bot_token_"+account.Name, ref))
 		}
 	}
 	for i := range cfg.Channels.Email.Accounts {
 		account := &cfg.Channels.Email.Accounts[i]
-		if ref := account.IMAP.PasswordRef.Reference(); ref.Env != "" || ref.File != "" {
+		if ref := account.IMAP.PasswordRef.Reference(); ref.IsSet() {
 			secrets = append(secrets, referenceSecret("email_imap_password_"+account.Name, ref))
 		}
-		if ref := account.SMTP.PasswordRef.Reference(); ref.Env != "" || ref.File != "" {
+		if ref := account.SMTP.PasswordRef.Reference(); ref.IsSet() {
 			secrets = append(secrets, referenceSecret("email_smtp_password_"+account.Name, ref))
 		}
 	}
 	for i := range cfg.Channels.Telegram.Accounts {
 		account := &cfg.Channels.Telegram.Accounts[i]
-		if ref := account.BotTokenRef.Reference(); ref.Env != "" || ref.File != "" {
+		if ref := account.BotTokenRef.Reference(); ref.IsSet() {
 			secrets = append(secrets, referenceSecret("telegram_bot_token_"+account.Name, ref))
 		}
-		if ref := account.WebhookSecretRef.Reference(); ref.Env != "" || ref.File != "" {
+		if ref := account.WebhookSecretRef.Reference(); ref.IsSet() {
 			secrets = append(secrets, referenceSecret("telegram_webhook_secret_"+account.Name, ref))
 		}
 	}
-	if ref := cfg.Channels.App.Push.APNs.PrivateKeyRef.Reference(); ref.Env != "" || ref.File != "" {
+	if ref := cfg.Channels.App.Push.APNs.PrivateKeyRef.Reference(); ref.IsSet() {
 		entry := referenceSecret("app_push_apns_private_key", ref)
 		entry.Optional = !cfg.Channels.App.Enabled || !cfg.Channels.App.Push.APNs.Enabled
 		secrets = append(secrets, entry)
 	}
-	if ref := cfg.Channels.App.Push.FCM.ServiceAccountRef.Reference(); ref.Env != "" || ref.File != "" {
+	if ref := cfg.Channels.App.Push.FCM.ServiceAccountRef.Reference(); ref.IsSet() {
 		entry := referenceSecret("app_push_fcm_service_account", ref)
 		entry.Optional = !cfg.Channels.App.Enabled || !cfg.Channels.App.Push.FCM.Enabled
 		secrets = append(secrets, entry)
 	}
 	if cfg.Sync != nil {
-		if ref := cfg.Sync.TransportSecretRef.Reference(); ref.Env != "" {
+		if ref := cfg.Sync.TransportSecretRef.Reference(); ref.IsSet() {
 			entry := referenceSecret("sync_transport_secret", ref)
 			entry.Optional = !cfg.Sync.Enabled || cfg.Sync.TransportSecretRef == Default().Sync.TransportSecretRef
 			secrets = append(secrets, entry)
@@ -104,6 +104,9 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 		if source.File != "" {
 			secrets = append(secrets, fileSecret("model_"+def.Provider, source.File))
 		}
+		if source.Vault != "" {
+			secrets = append(secrets, referenceSecret("model_"+def.Provider+"_"+name, source))
+		}
 	}
 	for name, preset := range cfg.Models.Providers {
 		for hname, hval := range preset.Headers {
@@ -117,7 +120,7 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 			}
 		}
 	}
-	if ref := cfg.Talk.Realtime.OmniWS.APIKeyRef.Reference(); ref.Env != "" || ref.File != "" {
+	if ref := cfg.Talk.Realtime.OmniWS.APIKeyRef.Reference(); ref.IsSet() {
 		entry := referenceSecret("talk_realtime_omni_ws_api_key", ref)
 		entry.Optional = cfg.Talk.Realtime.Adapter == "" || cfg.Talk.Realtime.Adapter == "cascade"
 		secrets = append(secrets, entry)
@@ -135,7 +138,7 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 		slices.Sort(ids)
 		for _, id := range ids {
 			provider := cfg.Speech.Providers[id]
-			if ref := provider.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
+			if ref := provider.CredentialRef.Reference(); ref.IsSet() {
 				entry := referenceSecret("speech_provider_"+id, ref)
 				activeSTT := cfg.Speech.VoiceNotes.Enabled && (id == cfg.Speech.STTProvider || slices.Contains(cfg.Speech.STTFallback, id))
 				activeTTS := cfg.Speech.TTS.Enabled && (id == cfg.Speech.TTSProvider || slices.Contains(cfg.Speech.TTSFallback, id))
@@ -154,7 +157,7 @@ func AdditionalConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 	var secrets []ConfiguredSecret
 	if cfg.Tools != nil {
 		if len(cfg.Tools.WebSearch.Providers) == 0 {
-			if ref := cfg.Tools.WebSearch.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
+			if ref := cfg.Tools.WebSearch.CredentialRef.Reference(); ref.IsSet() {
 				entry := referenceSecret("web_search_credential", ref)
 				entry.Optional = cfg.Tools.WebSearch.CredentialRef == search.DefaultCredentialRef(cfg.Tools.WebSearch.Provider)
 				secrets = append(secrets, entry)
@@ -162,7 +165,7 @@ func AdditionalConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 		} else {
 			for i := range cfg.Tools.WebSearch.Providers {
 				p := &cfg.Tools.WebSearch.Providers[i]
-				if ref := p.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
+				if ref := p.CredentialRef.Reference(); ref.IsSet() {
 					entry := referenceSecret("web_search_credential_"+strconv.Itoa(i)+"_"+p.Provider, ref)
 					entry.Optional = p.CredentialRef == search.DefaultCredentialRef(p.Provider)
 					secrets = append(secrets, entry)
@@ -170,12 +173,12 @@ func AdditionalConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 			}
 		}
 	}
-	if ref := cfg.Telemetry.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
+	if ref := cfg.Telemetry.CredentialRef.Reference(); ref.IsSet() {
 		secrets = append(secrets, referenceSecret("telemetry_credential", ref))
 	}
 	if cfg.Knowledge != nil && cfg.Knowledge.Embedding != nil {
 		embeddingConfig := cfg.Knowledge.Embedding
-		if ref := embeddingConfig.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
+		if ref := embeddingConfig.CredentialRef.Reference(); ref.IsSet() {
 			entry := referenceSecret("knowledge_embedding_credential", ref)
 			entry.Optional = true
 			secrets = append(secrets, entry)
@@ -183,7 +186,7 @@ func AdditionalConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 	}
 	if cfg.Knowledge != nil && cfg.Knowledge.Rerank != nil {
 		rerankConfig := cfg.Knowledge.Rerank
-		if ref := rerankConfig.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
+		if ref := rerankConfig.CredentialRef.Reference(); ref.IsSet() {
 			entry := referenceSecret("knowledge_rerank_credential", ref)
 			entry.Optional = true
 			secrets = append(secrets, entry)
@@ -196,12 +199,12 @@ func AdditionalConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 				continue
 			}
 			if static := server.Auth.Static; static != nil {
-				if ref := static.CredentialRef.Reference(); ref.Env != "" || ref.File != "" {
+				if ref := static.CredentialRef.Reference(); ref.IsSet() {
 					secrets = append(secrets, referenceSecret("mcp_credential_"+server.Name, ref))
 				}
 			}
 			if oauth := server.Auth.OAuth; oauth != nil {
-				if ref := oauth.ClientSecretRef.Reference(); ref.Env != "" || ref.File != "" {
+				if ref := oauth.ClientSecretRef.Reference(); ref.IsSet() {
 					secrets = append(secrets, referenceSecret("mcp_client_secret_"+server.Name, ref))
 				}
 			}

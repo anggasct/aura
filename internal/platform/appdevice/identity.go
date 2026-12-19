@@ -158,6 +158,13 @@ func (id *ServerIdentity) PublicKeyBase64() string {
 	return base64.StdEncoding.EncodeToString(id.publicKey)
 }
 
+func (id *ServerIdentity) DeriveSecretVaultKEK() ([]byte, error) {
+	if id == nil || len(id.privateKey) != ed25519.PrivateKeySize {
+		return nil, invalidArg("server identity is not initialized")
+	}
+	return hkdf.Key(sha256.New, id.privateKey.Seed(), []byte("aura-secret-vault-kek-v1"), "aura-secret-vault-aead-v1", 32)
+}
+
 func CanonicalPublicBaseURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

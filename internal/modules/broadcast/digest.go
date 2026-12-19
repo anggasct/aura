@@ -141,13 +141,14 @@ func (b *Broadcaster) CreateDigest(ctx context.Context, group []Item, index int)
 	if first.Priority == PriorityUrgent {
 		return Item{}, false, Errorf(ErrorCodeInvalidArgument, "urgent items are never digested")
 	}
-	if len(group) > b.maxDigestItems {
+	pol := b.PolicySnapshot()
+	if len(group) > pol.MaxDigestItems {
 		return Item{}, false, Errorf(ErrorCodeInvalidArgument, "digest group exceeds the item bound")
 	}
 	parent, err := buildDigestParent(&digestParentSpec{
 		group:    group,
 		index:    index,
-		maxBytes: b.maxDigestBytes,
+		maxBytes: pol.MaxDigestBytes,
 	})
 	if err != nil {
 		return Item{}, false, err

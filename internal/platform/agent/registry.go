@@ -179,6 +179,42 @@ func (r *Registry) CloneWithInstructionOverlay(agentID string, overlay Instructi
 	return clone, def, nil
 }
 
+func (r *Registry) ReloadDefinitions(defs []Definition) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	nextDefs := make([]Definition, 0, len(defs))
+	nextByID := make(map[string]int, len(defs))
+	nextBase := make(map[string]string, len(defs))
+	for i := range defs {
+		d := defs[i].clone()
+		key := d.key()
+		nextBase[key] = d.Instructions
+		if ov, ok := r.overlays[key]; ok {
+			composed := composeInstructions(d.Instructions, ov.OverlayText)
+			if len(composed) <= MaxSoulBytes {
+				d.Instructions = composed
+			}
+		}
+		if idx, exists := nextByID[key]; exists {
+			nextDefs[idx] = d
+		} else {
+			nextByID[key] = len(nextDefs)
+			nextDefs = append(nextDefs, d)
+		}
+	}
+	for id := range r.overlays {
+		if _, exists := nextByID[id]; !exists {
+			delete(r.overlays, id)
+		}
+	}
+	r.definitions = nextDefs
+	r.byID = nextByID
+	r.baseInstructions = nextBase
+}
+
 func (r *Registry) RecallScope(id string) ([]string, bool) {
 	if r == nil {
 		return nil, false
@@ -401,6 +437,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		Limits: Limits{
 			TurnTimeout:         time.Duration(override.Limits.TurnTimeout),
 			DefaultBudgetTokens: override.Limits.DefaultBudgetTokens,
+			BudgetTokens:        override.Limits.BudgetTokens,
 		},
 		Audience:        cmp.Or(override.Audience, AudienceOwner),
 		Pairing:         override.Pairing,

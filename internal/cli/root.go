@@ -18,6 +18,7 @@ func NewRootCommand() *cobra.Command {
 	pf.StringVar(&gf.ConfigPath, "config", "", "path to config.yaml")
 	pf.StringVar(&gf.LogLevel, "log-level", "info", "log level (debug, info, warn, error)")
 	pf.StringVar(&gf.LogFormat, "log-format", "text", "log format (text, json)")
+	pf.BoolVar(&gf.SafeMode, "safe-mode", false, "boot ignoring SQLite config overlay for break-glass recovery")
 
 	app.MountCommands(root, gf)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {

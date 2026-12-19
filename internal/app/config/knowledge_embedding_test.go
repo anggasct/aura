@@ -153,7 +153,7 @@ func TestLoad_KnowledgeEmbeddingRejectsInvalidSettings(t *testing.T) {
 		"huge dimensions":           {fields: "    base_url: https://api.example.com/v1\n    model: m\n    dimensions: 100000\n", detail: "dimensions: config_invalid: is required"},
 		"reserved dimensions field": {fields: validEmbeddingFields + "    dimensions_field: model\n", detail: "dimensions_field: config_invalid: must not be"},
 		"bad dimensions field":      {fields: validEmbeddingFields + "    dimensions_field: Dim-Size\n", detail: "dimensions_field: config_invalid: must be"},
-		"bad credential ref":        {fields: validEmbeddingFields + "    credential_ref: OPENAI_KEY\n", detail: "credential_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env:// or file:// scheme"},
+		"bad credential ref":        {fields: validEmbeddingFields + "    credential_ref: OPENAI_KEY\n", detail: "credential_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env://, file://, or vault:// scheme"},
 		"empty env credential":      {fields: validEmbeddingFields + "    credential_ref: env://\n", detail: "credential_ref: config_invalid: secret_scope_violation: env:// secret reference must be a valid environment variable name"},
 		"unknown role style":        {fields: validEmbeddingFields + "    role_style: task\n", detail: "role_style: config_invalid: must be"},
 		"prefix without style":      {fields: validEmbeddingFields + "    query_prefix: \"q: \"\n", detail: "require role_style prefix"},

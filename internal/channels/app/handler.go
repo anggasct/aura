@@ -108,6 +108,7 @@ type HandlerOptions struct {
 	Activity              ActivityService
 	StaffClarifications   StaffClarificationService
 	ActivityEmitter       *ActivityEmitter
+	ConfigControl         ConfigControl
 	Clock                 func() time.Time
 	Logger                *slog.Logger
 }
@@ -136,6 +137,7 @@ type Handler struct {
 	nodeHandler           StreamFrameHandler
 	nodeLifecycle         NodeLifecycleHandler
 	reviewer              ReviewerControl
+	configControl         ConfigControl
 	reviewerResumeNonces  *reviewerResumeNonceStore
 	commands              *command.Dispatcher
 	commandEffects        chatcommand.Effects
@@ -199,6 +201,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		nodeHandler:           opts.NodeHandler,
 		nodeLifecycle:         opts.NodeLifecycle,
 		reviewer:              opts.Reviewer,
+		configControl:         opts.ConfigControl,
 		reviewerResumeNonces:  newReviewerResumeNonceStore(clock),
 		commands:              opts.Commands,
 		commandEffects:        opts.CommandEffects,
@@ -396,6 +399,36 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeNodes(w, r, dev, strings.TrimPrefix(path, "/v1/app/node/"))
+		return
+	case path == "/v1/app/config":
+		if !requireOwnerConfigAdmin(w, dev) {
+			return
+		}
+		h.routeConfig(w, r, dev, "")
+		return
+	case strings.HasPrefix(path, "/v1/app/config/"):
+		if !requireOwnerConfigAdmin(w, dev) {
+			return
+		}
+		h.routeConfig(w, r, dev, strings.TrimPrefix(path, "/v1/app/config/"))
+		return
+	case path == "/v1/app/secrets":
+		if !requireOwnerConfigAdmin(w, dev) {
+			return
+		}
+		h.routeSecrets(w, r, dev, "")
+		return
+	case strings.HasPrefix(path, "/v1/app/secrets/"):
+		if !requireOwnerConfigAdmin(w, dev) {
+			return
+		}
+		h.routeSecrets(w, r, dev, strings.TrimPrefix(path, "/v1/app/secrets/"))
+		return
+	case path == "/v1/app/system/restart" && r.Method == http.MethodPost:
+		if !requireOwnerConfigAdmin(w, dev) {
+			return
+		}
+		h.handleSystemRestart(w, r, dev)
 		return
 	default:
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "endpoint not found")

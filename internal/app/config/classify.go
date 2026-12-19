@@ -1,0 +1,524 @@
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+
+	yamlv3 "gopkg.in/yaml.v3"
+
+	"github.com/anggasct/aura/internal/platform/configcontrol"
+	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/security"
+)
+
+type FieldDiff struct {
+	Path      string `json:"path"`
+	Pointer   string `json:"pointer"`
+	Before    any    `json:"before,omitempty"`
+	After     any    `json:"after,omitempty"`
+	Tier      int    `json:"tier"`
+	Biometric string `json:"biometric"`
+	Reload    string `json:"reload"`
+}
+
+type ValidationFieldError struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
+	Code    string `json:"code,omitempty"`
+}
+
+type PatchPlan struct {
+	Valid                bool                   `json:"valid"`
+	Errors               []ValidationFieldError `json:"errors,omitempty"`
+	TierRequired         int                    `json:"tier_required"`
+	Tier3Fields          []string               `json:"tier3_fields,omitempty"`
+	LockedFields         []string               `json:"locked_fields,omitempty"`
+	BiometricRequired    bool                   `json:"biometric_required"`
+	BiometricReasons     []string               `json:"biometric_reasons,omitempty"`
+	RestartRequired      bool                   `json:"restart_required"`
+	RestartFields        []string               `json:"restart_fields,omitempty"`
+	AffectedSubsystems   []string               `json:"affected_subsystems,omitempty"`
+	CanonicalPatchSHA256 string                 `json:"canonical_patch_sha256"`
+	Diff                 []FieldDiff            `json:"diff"`
+
+	MergedOverlayMap map[string]any   `json:"-"`
+	ResultEffective  *EffectiveConfig `json:"-"`
+}
+
+func ApplyMergePatch(target, patch map[string]any) map[string]any {
+	res := cloneAnyMap(target)
+	if res == nil {
+		res = map[string]any{}
+	}
+	for k, v := range patch {
+		if v == nil {
+			delete(res, k)
+			continue
+		}
+		patchObj, isPatchObj := v.(map[string]any)
+		if isPatchObj {
+			existingObj, isExistingObj := res[k].(map[string]any)
+			if !isExistingObj {
+				existingObj = map[string]any{}
+			}
+			res[k] = ApplyMergePatch(existingObj, patchObj)
+		} else {
+			res[k] = cloneAnyValue(v)
+		}
+	}
+	return res
+}
+
+func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides map[string]any) (*PatchPlan, error) {
+	if current == nil {
+		return nil, errors.New("current effective config is required")
+	}
+	if patch == nil {
+		patch = map[string]any{}
+	}
+	patchSHA, err := configcontrol.CanonicalSHA256(patch)
+	if err != nil {
+		return nil, err
+	}
+
+	plan := &PatchPlan{
+		Valid:                true,
+		TierRequired:         TierHot,
+		CanonicalPatchSHA256: patchSHA,
+		Diff:                 []FieldDiff{},
+	}
+
+	touchedPaths := collectPatchLeafPaths(patch, "")
+	slices.Sort(touchedPaths)
+
+	for _, dotPath := range touchedPaths {
+		meta := FieldMetaForPath(dotPath)
+		if meta.Tier == TierBootstrap {
+			plan.Tier3Fields = append(plan.Tier3Fields, dotPath)
+			plan.Valid = false
+			plan.Errors = append(plan.Errors, ValidationFieldError{
+				Path:    dotPath,
+				Message: "field is Tier 3 bootstrap-only and cannot be modified via the control plane",
+				Code:    string(configcontrol.ErrorCodeTier3Bootstrap),
+			})
+			continue
+		}
+		if current.EnvPaths[dotPath] {
+			plan.LockedFields = append(plan.LockedFields, dotPath)
+			plan.Valid = false
+			plan.Errors = append(plan.Errors, ValidationFieldError{
+				Path:    dotPath,
+				Message: "field is locked by environment variable override",
+				Code:    string(configcontrol.ErrorCodeFieldLocked),
+			})
+			continue
+		}
+		if current.ConfigMode == ConfigModeGitOpsLocked && current.YAMLPaths[dotPath] {
+			plan.LockedFields = append(plan.LockedFields, dotPath)
+			plan.Valid = false
+			plan.Errors = append(plan.Errors, ValidationFieldError{
+				Path:    dotPath,
+				Message: "field is pinned in aura.yaml under gitops_locked mode",
+				Code:    string(configcontrol.ErrorCodeFieldLocked),
+			})
+			continue
+		}
+	}
+
+	mergedOverlay := ApplyMergePatch(current.OverlayMap, patch)
+	plan.MergedOverlayMap = mergedOverlay
+
+	if !plan.Valid {
+		return plan, nil
+	}
+
+	yamlBytes, err := yamlv3.Marshal(current.YAMLMap)
+	if err != nil {
+		return nil, fmt.Errorf("marshal base yaml map: %w", err)
+	}
+	if len(current.YAMLMap) == 0 {
+		yamlBytes = nil
+	}
+
+	proposed, valErr := LoadEffective(&EffectiveOptions{
+		BaseYAMLPath:         current.BaseConfigPath,
+		BaseYAMLBytes:        yamlBytes,
+		OverlayMap:           mergedOverlay,
+		DomainTableOverrides: domainOverrides,
+		SafeMode:             false,
+	})
+	if valErr != nil {
+		plan.Valid = false
+		plan.Errors = append(plan.Errors, extractValidationErrors(valErr)...)
+		return plan, nil
+	}
+	plan.ResultEffective = proposed
+
+	diffs := computeMapDiffs(current.EffectiveMap, proposed.EffectiveMap, "")
+	plan.Diff = diffs
+
+	subsystems := map[string]bool{}
+	reasons := map[string]bool{}
+	restartFields := map[string]bool{}
+
+	for _, d := range diffs {
+		section := d.Path
+		if head, _, found := strings.Cut(d.Path, "."); found {
+			section = head
+		}
+		subsystems[section] = true
+
+		meta := FieldMetaForPath(d.Path)
+		if meta.Tier > plan.TierRequired {
+			plan.TierRequired = meta.Tier
+		}
+		if meta.Reload == ReloadRestart {
+			plan.RestartRequired = true
+			restartFields[d.Path] = true
+		}
+		if meta.Tier == TierRestart {
+			plan.BiometricRequired = true
+			reasons["tier2_mutation"] = true
+		}
+		if meta.Biometric == BiometricSensitive {
+			plan.BiometricRequired = true
+			reasons["sensitive_tier1_field:"+d.Path] = true
+		}
+	}
+
+	if loweringReasons := detectGuardrailLowering(current.Config, proposed.Config); len(loweringReasons) > 0 {
+		plan.BiometricRequired = true
+		for _, r := range loweringReasons {
+			reasons["guardrail_lowering:"+r] = true
+		}
+	}
+
+	if sensitiveAgentReasons := detectSensitiveAgentChanges(current.Config, proposed.Config); len(sensitiveAgentReasons) > 0 {
+		plan.BiometricRequired = true
+		for _, r := range sensitiveAgentReasons {
+			reasons["sensitive_tier1_field:"+r] = true
+		}
+	}
+
+	plan.AffectedSubsystems = sortedKeys(subsystems)
+	plan.BiometricReasons = sortedKeys(reasons)
+	plan.RestartFields = sortedKeys(restartFields)
+
+	return plan, nil
+}
+
+func detectGuardrailLowering(before, after *Config) []string {
+	if before == nil || after == nil {
+		return nil
+	}
+	var reasons []string
+	if approvalRank(after.Security.ApprovalMode) < approvalRank(before.Security.ApprovalMode) {
+		reasons = append(reasons, "security.approval_mode")
+	}
+	if sandboxRank(after.Security.SandboxMode) < sandboxRank(before.Security.SandboxMode) {
+		reasons = append(reasons, "security.sandbox_mode")
+	}
+	if before.Reviewer.Enabled && !after.Reviewer.Enabled {
+		reasons = append(reasons, "reviewer.enabled")
+	}
+	if after.Access != nil {
+		if before.Access == nil {
+			if after.Access.StandingGrantTTL > 0 ||
+				after.Access.Budgets.Trusted.MaxTokensPerDay > 0 ||
+				after.Access.Budgets.Public.MaxTokensPerDay > 0 {
+				reasons = append(reasons, "access")
+			}
+		} else {
+			if after.Access.StandingGrantTTL > before.Access.StandingGrantTTL {
+				reasons = append(reasons, "access.standing_grant_ttl")
+			}
+			if after.Access.Budgets.Trusted.MaxTokensPerDay > before.Access.Budgets.Trusted.MaxTokensPerDay {
+				reasons = append(reasons, "access.budgets.trusted.max_tokens_per_day")
+			}
+			if after.Access.Budgets.Trusted.MaxTurnsPerMinute > before.Access.Budgets.Trusted.MaxTurnsPerMinute {
+				reasons = append(reasons, "access.budgets.trusted.max_turns_per_minute")
+			}
+			if after.Access.Budgets.Public.MaxTokensPerDay > before.Access.Budgets.Public.MaxTokensPerDay {
+				reasons = append(reasons, "access.budgets.public.max_tokens_per_day")
+			}
+			if after.Access.Budgets.Public.MaxTurnsPerMinute > before.Access.Budgets.Public.MaxTurnsPerMinute {
+				reasons = append(reasons, "access.budgets.public.max_turns_per_minute")
+			}
+		}
+	}
+	return reasons
+}
+
+func detectSensitiveAgentChanges(before, after *Config) []string {
+	if before == nil || after == nil {
+		return nil
+	}
+	type agentSnap struct {
+		tools          []string
+		principalTools []string
+		publicTools    []string
+		audience       string
+		a2aExpose      bool
+	}
+	indexAgents := func(cfg *Config) map[string]agentSnap {
+		out := map[string]agentSnap{}
+		if cfg.Agents == nil {
+			return out
+		}
+		for i := range cfg.Agents.Definitions {
+			d := &cfg.Agents.Definitions[i]
+			expose := d.A2A != nil && d.A2A.Expose
+			out[d.ID] = agentSnap{
+				tools:          d.Tools,
+				principalTools: d.PrincipalTools,
+				publicTools:    d.PublicTools,
+				audience:       d.Audience,
+				a2aExpose:      expose,
+			}
+		}
+		return out
+	}
+	bMap := indexAgents(before)
+	aMap := indexAgents(after)
+	var reasons []string
+	for id, a := range aMap {
+		b, existed := bMap[id]
+		if !existed {
+			if len(a.tools) > 0 {
+				reasons = append(reasons, "agents.definitions."+id+".tools")
+			}
+			if len(a.principalTools) > 0 {
+				reasons = append(reasons, "agents.definitions."+id+".principal_tools")
+			}
+			if len(a.publicTools) > 0 {
+				reasons = append(reasons, "agents.definitions."+id+".public_tools")
+			}
+			if a.audience != "" && a.audience != "owner" {
+				reasons = append(reasons, "agents.definitions."+id+".audience")
+			}
+			if a.a2aExpose {
+				reasons = append(reasons, "agents.definitions."+id+".a2a.expose")
+			}
+			continue
+		}
+		if !slices.Equal(b.tools, a.tools) {
+			reasons = append(reasons, "agents.definitions."+id+".tools")
+		}
+		if !slices.Equal(b.principalTools, a.principalTools) {
+			reasons = append(reasons, "agents.definitions."+id+".principal_tools")
+		}
+		if !slices.Equal(b.publicTools, a.publicTools) {
+			reasons = append(reasons, "agents.definitions."+id+".public_tools")
+		}
+		if b.audience != a.audience {
+			reasons = append(reasons, "agents.definitions."+id+".audience")
+		}
+		if b.a2aExpose != a.a2aExpose {
+			reasons = append(reasons, "agents.definitions."+id+".a2a.expose")
+		}
+	}
+	slices.Sort(reasons)
+	return reasons
+}
+
+func approvalRank(mode security.ApprovalMode) int {
+	switch mode {
+	case security.ApprovalModeStrict:
+		return 3
+	case security.ApprovalModeAutoSafe, "":
+		return 2
+	case security.ApprovalModeBypass:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func sandboxRank(mode security.SandboxMode) int {
+	switch mode {
+	case security.SandboxModeEnforce, "":
+		return 2
+	case security.SandboxModeNone:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func collectPatchLeafPaths(m map[string]any, prefix string) []string {
+	var paths []string
+	var walk func(v any, p string)
+	walk = func(v any, p string) {
+		switch node := v.(type) {
+		case map[string]any:
+			if len(node) == 0 && p != "" {
+				paths = append(paths, p)
+				return
+			}
+			for k, child := range node {
+				next := k
+				if p != "" {
+					next = p + "." + k
+				}
+				walk(child, next)
+			}
+		default:
+			if p != "" {
+				paths = append(paths, p)
+			}
+		}
+	}
+	walk(m, prefix)
+	return paths
+}
+
+func computeMapDiffs(before, after map[string]any, prefix string) []FieldDiff {
+	keys := map[string]bool{}
+	for k := range before {
+		keys[k] = true
+	}
+	for k := range after {
+		keys[k] = true
+	}
+	sorted := sortedKeys(keys)
+	var diffs []FieldDiff
+	for _, k := range sorted {
+		next := k
+		if prefix != "" {
+			next = prefix + "." + k
+		}
+		bVal, bOk := before[k]
+		aVal, aOk := after[k]
+		if !bOk && !aOk {
+			continue
+		}
+		bMap, bIsMap := bVal.(map[string]any)
+		aMap, aIsMap := aVal.(map[string]any)
+		if bIsMap && aIsMap {
+			diffs = append(diffs, computeMapDiffs(bMap, aMap, next)...)
+			continue
+		}
+		if reflect.DeepEqual(bVal, aVal) {
+			continue
+		}
+		meta := FieldMetaForPath(next)
+		diffs = append(diffs, FieldDiff{
+			Path:      next,
+			Pointer:   dotPathToJSONPointer(next),
+			Before:    bVal,
+			After:     aVal,
+			Tier:      meta.Tier,
+			Biometric: meta.Biometric,
+			Reload:    meta.Reload,
+		})
+	}
+	return diffs
+}
+
+func extractValidationErrors(err error) []ValidationFieldError {
+	if err == nil {
+		return nil
+	}
+	var out []ValidationFieldError
+	var walk func(e error)
+	walk = func(e error) {
+		if e == nil {
+			return
+		}
+		var fieldErr *configkit.FieldError
+		if errors.As(e, &fieldErr) {
+			out = append(out, ValidationFieldError{
+				Path:    fieldErr.Path,
+				Message: fieldErr.Error(),
+			})
+			return
+		}
+		if multi, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, sub := range multi.Unwrap() {
+				walk(sub)
+			}
+			return
+		}
+		out = append(out, ValidationFieldError{
+			Path:    "",
+			Message: e.Error(),
+		})
+	}
+	walk(err)
+	return out
+}
+
+func sortedKeys(m map[string]bool) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func ExportDeterministicYAML(cfg *Config) ([]byte, error) {
+	if cfg == nil {
+		return nil, errors.New("config must not be nil")
+	}
+	rawJSON, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("marshal config json: %w", err)
+	}
+	var tree map[string]any
+	if err := json.Unmarshal(rawJSON, &tree); err != nil {
+		return nil, fmt.Errorf("unmarshal config map: %w", err)
+	}
+	var buf bytes.Buffer
+	enc := yamlv3.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(tree); err != nil {
+		return nil, fmt.Errorf("encode deterministic yaml: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func ParseYAMLToMap(raw []byte) (map[string]any, error) {
+	if strings.TrimSpace(string(raw)) == "" {
+		return nil, errors.New("YAML document must not be empty")
+	}
+	var tree map[string]any
+	if err := yamlv3.Unmarshal(raw, &tree); err != nil {
+		return nil, fmt.Errorf("parse YAML: %w", err)
+	}
+	if tree == nil {
+		return nil, errors.New("YAML top level must be a mapping")
+	}
+	normalized, err := json.Marshal(tree)
+	if err != nil {
+		return nil, fmt.Errorf("normalize YAML to JSON: %w", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(normalized, &out); err != nil {
+		return nil, fmt.Errorf("decode normalized map: %w", err)
+	}
+	return out, nil
+}
+
+func ConfigReferencesVaultSecret(cfg *Config, secretName string) bool {
+	if cfg == nil || strings.TrimSpace(secretName) == "" {
+		return false
+	}
+	needle := "vault://" + secretName
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return false
+	}
+	return bytes.Contains(raw, []byte(`"`+needle+`"`))
+}
