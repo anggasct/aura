@@ -3,6 +3,7 @@ package dev.aura.mobile.security
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Log
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
 import dev.aura.mobile.protocol.AuraWireJson
@@ -18,10 +19,36 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+internal class EncryptedPassphraseFileStore(
+    private val file: File,
+    private val encrypt: (ByteArray) -> ByteArray,
+    private val decrypt: (ByteArray) -> ByteArray,
+    private val randomBytes: (Int) -> ByteArray = { count -> PlatformCrypto.randomBytes(count) },
+    private val writeAtomic: (File, ByteArray) -> Unit,
+) {
+    fun loadOrCreate(): ByteArray {
+        if (file.exists()) {
+            val decrypted = try {
+                decrypt(file.readBytes())
+            } catch (e: Exception) {
+                throw SecureStorageUnavailableException("Encrypted database key could not be decrypted", e)
+            }
+            if (decrypted.size != 64) {
+                throw SecureStorageUnavailableException("Encrypted database key has unexpected length")
+            }
+            return decrypted
+        }
+        val secretHex = HexCodec.encodeLower(randomBytes(32)).encodeToByteArray()
+        writeAtomic(file, encrypt(secretHex))
+        return secretHex
+    }
+}
+
 class AndroidSecureCredentialStore(
     context: Context,
 ) : SecureCredentialStore {
     companion object {
+        private const val LOG_TAG = "AuraSecureStore"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val MASTER_KEY_ALIAS = "dev.aura.mobile.storage_aes_gcm"
         private const val CRED_FILE = "aura_device_state.enc"
@@ -32,6 +59,12 @@ class AndroidSecureCredentialStore(
 
     private val appContext = context.applicationContext
     private val mutex = Mutex()
+    private val passphraseFileStore = EncryptedPassphraseFileStore(
+        file = File(appContext.filesDir, DB_KEY_FILE),
+        encrypt = ::encryptBytes,
+        decrypt = ::decryptBytes,
+        writeAtomic = ::writeAtomic,
+    )
 
     override suspend fun load(): PairedDeviceState? = mutex.withLock {
         withContext(Dispatchers.IO) {
@@ -96,17 +129,15 @@ class AndroidSecureCredentialStore(
         }
     }
 
-    fun loadOrCreateDatabasePassphrase(): ByteArray {
-        val file = File(appContext.filesDir, DB_KEY_FILE)
-        if (file.exists()) {
-            val existing = runCatching { decryptBytes(file.readBytes()) }.getOrNull()
-            if (existing != null && existing.size == 64) {
-                return existing
+    suspend fun loadOrCreateDatabasePassphrase(): ByteArray = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                passphraseFileStore.loadOrCreate()
+            } catch (e: SecureStorageUnavailableException) {
+                Log.e(LOG_TAG, "Refusing to overwrite existing database key after KeyStore decryption error", e)
+                throw e
             }
         }
-        val secretHex = HexCodec.encodeLower(PlatformCrypto.randomBytes(32)).encodeToByteArray()
-        writeAtomic(file, encryptBytes(secretHex))
-        return secretHex
     }
 
     private fun loadUnlocked(): PairedDeviceState? {
