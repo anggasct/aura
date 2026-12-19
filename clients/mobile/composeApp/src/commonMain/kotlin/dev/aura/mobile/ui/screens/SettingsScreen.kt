@@ -7,32 +7,26 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -44,9 +38,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.network.RealtimeConnectionState
@@ -56,12 +51,22 @@ import dev.aura.mobile.protocol.TalkTtsMode
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
 import dev.aura.mobile.security.QuietHoursPolicy
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraModalBottomSheet
+import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraSegmentOption
 import dev.aura.mobile.ui.components.AuraSegmentedControl
+import dev.aura.mobile.ui.components.AuraTextField
+import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.components.DeliveryModeSelector
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.state.ConfigSectionTab
+import dev.aura.mobile.ui.state.DeliveryModeOptions
+import dev.aura.mobile.ui.theme.AuraIconSize
 import dev.aura.mobile.ui.theme.AuraRadius
+import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 import dev.aura.mobile.ui.theme.auraColorsFor
@@ -69,7 +74,6 @@ import dev.aura.mobile.ui.theme.auraColorsFor
 private val QuietHoursStartChoices = listOf(21 * 60, 22 * 60, 23 * 60, 0)
 private val QuietHoursEndChoices = listOf(6 * 60, 7 * 60, 8 * 60, 9 * 60)
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: AuraUiState,
@@ -91,13 +95,15 @@ fun SettingsScreen(
     onOpenDeviceCapabilities: () -> Unit = {},
     onOpenPairedDevices: () -> Unit = {},
     onOpenReviewerSafety: () -> Unit = {},
-    onOpenConfigControl: (dev.aura.mobile.ui.state.ConfigSectionTab) -> Unit = {},
+    onOpenConfigControl: (ConfigSectionTab) -> Unit = {},
 ) {
     val c = LocalAuraColors.current
-    val monoFont = LocalAuraMonoFont.current
     val paired = state.paired
     var pushUrl by remember(paired?.pushTarget) { mutableStateOf(paired?.pushTarget.orEmpty()) }
     var showSecurityDetails by remember { mutableStateOf(false) }
+    var showDeliverySheet by remember { mutableStateOf(false) }
+    var showTalkSheet by remember { mutableStateOf(false) }
+    var showPushSheet by remember { mutableStateOf(false) }
 
     val connectionLabel = when (state.connectionState) {
         RealtimeConnectionState.CONNECTED -> "Connected"
@@ -112,29 +118,31 @@ fun SettingsScreen(
         RealtimeConnectionState.REVOKED,
         -> c.danger
     }
+    val activeDeliveryTitle = DeliveryModeOptions.firstOrNull {
+        it.mode.equals(state.defaultDeliveryMode.trim(), ignoreCase = true)
+    }?.title ?: "Queue"
+    val talkSummary = buildString {
+        append(state.talkPreferences.mode.label)
+        append(" · ")
+        append(
+            when (state.talkPreferences.ttsMode) {
+                TalkTtsMode.AUTO -> "Auto voice"
+                TalkTtsMode.DEVICE -> "Device voice"
+                TalkTtsMode.SERVER -> "Server voice"
+            },
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink2, modifier = Modifier.size(21.dp))
-            }
-            Text("Settings", style = MaterialTheme.typography.titleMedium, color = c.ink)
-            Spacer(modifier = Modifier.width(48.dp))
-        }
-        HorizontalDivider(color = c.hairline)
+        AuraTopBar(
+            title = "Settings",
+            onNavigateBack = onBack,
+        )
 
         Column(
             modifier = Modifier
@@ -143,125 +151,58 @@ fun SettingsScreen(
                 .padding(horizontal = 18.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            SettingsSection("CONNECTION") {
-                SettingsRow(
-                    title = paired?.deviceName ?: "Unpaired",
-                    subtitle = paired?.baseUrl ?: "Not connected",
-                    trailing = {
-                        Text(connectionLabel, style = MaterialTheme.typography.labelMedium, color = connectionColor)
-                    },
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsRow(
-                    title = "Live Sync",
-                    subtitle = "Reconnect websocket and refresh sessions",
-                    trailing = {
-                        Box(
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(AuraRadius.Sm))
-                                .clickable(role = Role.Button, onClick = onReconnect)
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "Reconnect",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = c.ink,
-                            )
-                        }
-                    },
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+            SettingsSection("CONNECTION & SERVER") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .sizeIn(minHeight = 48.dp)
-                        .clickable(role = Role.Button, onClick = onOpenIntegrations)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    SettingsLeadingIcon(AuraIcons.Plug)
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = "Integrations & Trust",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            text = paired?.deviceName ?: "Unpaired",
+                            style = MaterialTheme.typography.titleSmall,
                             color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = "Manage installed plugins and MCP trust",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = c.ink3,
-                        )
-                    }
-                    Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(16.dp))
-                }
-            }
-
-            SettingsSection("SERVER CONTROL PLANE") {
-                ConfigSectionTab.entries.forEachIndexed { idx, tab ->
-                    if (idx > 0) {
-                        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                    }
-                    val tabIcon = when (tab) {
-                        ConfigSectionTab.MODELS_BUDGET -> AuraIcons.Sliders
-                        ConfigSectionTab.PERSONAS_STAFF -> AuraIcons.Sparkles
-                        ConfigSectionTab.SECRETS_VAULT -> AuraIcons.Lock
-                        ConfigSectionTab.CHANNELS -> AuraIcons.Plug
-                        ConfigSectionTab.SECURITY_APPROVALS -> AuraIcons.Shield
-                        ConfigSectionTab.BROADCAST_QUIET_HOURS -> AuraIcons.Moon
-                        ConfigSectionTab.ADVANCED_INSPECTOR -> AuraIcons.Terminal
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .sizeIn(minHeight = 48.dp)
-                            .clickable(role = Role.Button) { onOpenConfigControl(tab) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        SettingsLeadingIcon(tabIcon)
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = c.ink,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(connectionColor),
                             )
                             Text(
-                                text = tab.subtitle,
+                                text = "$connectionLabel · ${paired?.baseUrl ?: "Not connected"}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = c.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (tab == ConfigSectionTab.ADVANCED_INSPECTOR && state.configControl.pendingRestart) {
-                            Text(
-                                text = "Restart",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = c.warn,
-                                modifier = Modifier.padding(end = 4.dp),
-                            )
-                        }
-                        Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(16.dp))
                     }
-                }
-            }
-
-            SettingsSection("CHAT BEHAVIOR") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                ) {
-                    DeliveryModeSelector(
-                        selected = state.defaultDeliveryMode,
-                        onSelect = onSelectDefaultDeliveryMode,
+                    AuraActionButton(
+                        label = "Reconnect",
+                        dense = true,
+                        onClick = onReconnect,
                     )
                 }
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.Sliders,
+                    title = "Server Control Plane",
+                    subtitle = "Models, Personas, Vault, Channels & Guardrails",
+                    badgeText = if (state.configControl.pendingRestart) "Restart" else null,
+                    onClick = { onOpenConfigControl(ConfigSectionTab.MODELS_BUDGET) },
+                )
             }
 
-            SettingsSection("APPEARANCE") {
+            SettingsSection("APPEARANCE & CHAT") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -340,50 +281,27 @@ fun SettingsScreen(
                         )
                         AuraSegmentedControl(
                             options = listOf(
-                                AuraThemeMode.SYSTEM to "System",
-                                AuraThemeMode.DARK to "Dark",
-                                AuraThemeMode.LIGHT to "Light",
+                                AuraSegmentOption(AuraThemeMode.SYSTEM, "System"),
+                                AuraSegmentOption(AuraThemeMode.DARK, "Dark"),
+                                AuraSegmentOption(AuraThemeMode.LIGHT, "Light"),
                             ),
                             selected = state.themeMode,
                             onSelect = onSelectThemeMode,
                         )
                     }
                 }
-            }
-
-            SettingsSection("TALK PREFERENCES") {
-                val talkPrefs = state.talkPreferences
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "Conversation Mode",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = c.ink,
-                    )
-                    AuraSegmentedControl(
-                        options = TalkMode.entries.map { it to it.label },
-                        selected = talkPrefs.mode,
-                        onSelect = { mode -> onUpdateTalkPreferences { it.copy(mode = mode) } },
-                    )
-                    HorizontalDivider(color = c.hairline)
-                    Text(
-                        text = "Voice Output",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = c.ink,
-                    )
-                    AuraSegmentedControl(
-                        options = listOf(
-                            TalkTtsMode.DEVICE to "Device voice",
-                            TalkTtsMode.SERVER to "Server voice",
-                        ),
-                        selected = talkPrefs.ttsMode,
-                        onSelect = { ttsMode -> onUpdateTalkPreferences { it.copy(ttsMode = ttsMode) } },
-                    )
-                }
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsDrillRow(
+                    title = "Default Follow-up Mode",
+                    value = activeDeliveryTitle,
+                    onClick = { showDeliverySheet = true },
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsDrillRow(
+                    title = "Talk Preferences",
+                    value = talkSummary,
+                    onClick = { showTalkSheet = true },
+                )
             }
 
             SettingsSection("SECURITY & NOTIFICATIONS") {
@@ -419,197 +337,84 @@ fun SettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(AuraRadius.Md))
-                                .background(c.surface2)
-                                .clickable(role = Role.Button) {
-                                    val idx = QuietHoursStartChoices.indexOf(startMin)
-                                    val next = QuietHoursStartChoices[(idx + 1) % QuietHoursStartChoices.size]
-                                    onUpdateQuietHoursSchedule(next, endMin)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Text(
-                                text = "Start · ${QuietHoursPolicy.formatMinutes(startMin)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.ink,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(AuraRadius.Md))
-                                .background(c.surface2)
-                                .clickable(role = Role.Button) {
-                                    val idx = QuietHoursEndChoices.indexOf(endMin)
-                                    val next = QuietHoursEndChoices[(idx + 1) % QuietHoursEndChoices.size]
-                                    onUpdateQuietHoursSchedule(startMin, next)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Text(
-                                text = "End · ${QuietHoursPolicy.formatMinutes(endMin)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = c.ink,
-                            )
-                        }
+                        AuraPillChip(
+                            label = "Start · ${QuietHoursPolicy.formatMinutes(startMin)}",
+                            onClick = {
+                                val idx = QuietHoursStartChoices.indexOf(startMin)
+                                val next = QuietHoursStartChoices[(idx + 1) % QuietHoursStartChoices.size]
+                                onUpdateQuietHoursSchedule(next, endMin)
+                            },
+                        )
+                        AuraPillChip(
+                            label = "End · ${QuietHoursPolicy.formatMinutes(endMin)}",
+                            onClick = {
+                                val idx = QuietHoursEndChoices.indexOf(endMin)
+                                val next = QuietHoursEndChoices[(idx + 1) % QuietHoursEndChoices.size]
+                                onUpdateQuietHoursSchedule(startMin, next)
+                            },
+                        )
                     }
                 }
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Private Push Notifications", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-                            Text(
-                                text = if (!paired?.pushTarget.isNullOrBlank()) {
-                                    "Registered · ${paired?.pushProvider ?: "unifiedpush"}"
-                                } else {
-                                    "No message content leaves Aura; paste your UnifiedPush HTTPS URL"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (!paired?.pushTarget.isNullOrBlank()) c.ok else c.ink3,
-                            )
-                        }
-                        if (!paired?.pushTarget.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                                    .clickable(role = Role.Button, onClick = onUnregisterPush)
-                                    .padding(horizontal = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "Disable",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = c.danger,
-                                )
-                            }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.surface2)
-                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (pushUrl.isEmpty()) {
-                                Text("https://ntfy.example.com/aura-wakeup", fontFamily = monoFont, fontSize = 11.5.sp, color = c.ink3)
-                            }
-                            BasicTextField(
-                                value = pushUrl,
-                                onValueChange = { pushUrl = it },
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = monoFont, fontSize = 11.5.sp, color = c.ink),
-                                cursorBrush = SolidColor(c.ink),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(AuraRadius.Sm))
-                                .clickable(enabled = pushUrl.startsWith("https://"), role = Role.Button) {
-                                    onRegisterUnifiedPush(pushUrl.trim())
-                                }
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "Save",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (pushUrl.startsWith("https://")) c.ink else c.ink3,
-                            )
-                        }
-                    }
-                }
+                SettingsDrillRow(
+                    title = "Private Push Notifications",
+                    value = if (!paired?.pushTarget.isNullOrBlank()) {
+                        "Active · ${paired?.pushProvider ?: "UnifiedPush"}"
+                    } else {
+                        "Not configured"
+                    },
+                    valueColor = if (!paired?.pushTarget.isNullOrBlank()) c.ok else c.ink3,
+                    onClick = { showPushSheet = true },
+                )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsRow(
                     title = "Refresh Access Key",
                     subtitle = "Issues a new device access key without signing out",
                     trailing = {
-                        Box(
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(AuraRadius.Sm))
-                                .clickable(enabled = !state.rotatingCredential, role = Role.Button, onClick = onRotateCredential)
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (state.rotatingCredential) "Rotating…" else "Rotate",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (state.rotatingCredential) c.ink3 else c.ink,
-                            )
-                        }
+                        AuraActionButton(
+                            label = if (state.rotatingCredential) "Rotating…" else "Rotate",
+                            dense = true,
+                            enabled = !state.rotatingCredential,
+                            onClick = onRotateCredential,
+                        )
                     },
                 )
             }
 
-            SettingsSection("DEVICE NODE") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClick = onOpenPairedDevices)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Paired Devices", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-                    Text("Manage", style = MaterialTheme.typography.labelMedium, color = c.ink3)
-                }
+            SettingsSection("DEVICE & WORKSPACE") {
+                SettingsNavigationRow(
+                    icon = AuraIcons.Layers,
+                    title = "Paired Devices",
+                    subtitle = "Manage linked phones, tablets & capabilities",
+                    onClick = onOpenPairedDevices,
+                )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClick = onOpenReviewerSafety)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Reviewer, Security & Budget", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-                    Text("Configure", style = MaterialTheme.typography.labelMedium, color = c.ink3)
-                }
+                SettingsNavigationRow(
+                    icon = AuraIcons.Camera,
+                    title = "Device Capabilities",
+                    subtitle = "Camera, location, notifications & activity log",
+                    onClick = onOpenDeviceCapabilities,
+                )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClick = onOpenDeviceCapabilities)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Device Capabilities", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-                    Text("Manage", style = MaterialTheme.typography.labelMedium, color = c.ink3)
-                }
+                SettingsNavigationRow(
+                    icon = AuraIcons.Plug,
+                    title = "Integrations & Trust",
+                    subtitle = "Plugins, MCP servers & A2A peers",
+                    onClick = onOpenIntegrations,
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.Shield,
+                    title = "Reviewer, Security & Budget",
+                    subtitle = "Approval rules, sandbox posture & spend caps",
+                    onClick = onOpenReviewerSafety,
+                )
             }
 
-            SettingsSection("ABOUT & SECURITY") {
+            SettingsSection("ABOUT") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -624,7 +429,7 @@ fun SettingsScreen(
                         imageVector = if (showSecurityDetails) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
                         contentDescription = if (showSecurityDetails) "Collapse security details" else "Expand security details",
                         tint = c.ink3,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(AuraIconSize.Sm),
                     )
                 }
                 if (showSecurityDetails) {
@@ -651,22 +456,215 @@ fun SettingsScreen(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Md))
-                    .background(c.dangerBg)
-                    .clickable(role = Role.Button, onClick = onRequestSignOut),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "Sign Out & Wipe Local Cache",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.danger,
+            AuraActionButton(
+                label = "Sign Out & Wipe Local Cache",
+                variant = AuraButtonVariant.Destructive,
+                fullWidth = true,
+                onClick = onRequestSignOut,
+            )
+        }
+    }
+
+    AuraModalBottomSheet(
+        visible = showDeliverySheet,
+        onDismiss = { showDeliverySheet = false },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AuraSpacing.Xl)
+                .padding(bottom = AuraSpacing.Xl)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
+        ) {
+            Text("Default Follow-up Mode", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            DeliveryModeSelector(
+                selected = state.defaultDeliveryMode,
+                onSelect = onSelectDefaultDeliveryMode,
+            )
+        }
+    }
+
+    AuraModalBottomSheet(
+        visible = showTalkSheet,
+        onDismiss = { showTalkSheet = false },
+    ) {
+        val talkPrefs = state.talkPreferences
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AuraSpacing.Xl)
+                .padding(bottom = AuraSpacing.Xl)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
+        ) {
+            Text("Talk Preferences", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Conversation Mode", style = MaterialTheme.typography.labelMedium, color = c.ink2)
+                AuraSegmentedControl(
+                    options = TalkMode.entries.map { AuraSegmentOption(it, it.label) },
+                    selected = talkPrefs.mode,
+                    onSelect = { mode -> onUpdateTalkPreferences { it.copy(mode = mode) } },
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Voice Output", style = MaterialTheme.typography.labelMedium, color = c.ink2)
+                AuraSegmentedControl(
+                    options = listOf(
+                        AuraSegmentOption(TalkTtsMode.AUTO, "Auto"),
+                        AuraSegmentOption(TalkTtsMode.DEVICE, "Device"),
+                        AuraSegmentOption(TalkTtsMode.SERVER, "Server"),
+                    ),
+                    selected = talkPrefs.ttsMode,
+                    onSelect = { ttsMode -> onUpdateTalkPreferences { it.copy(ttsMode = ttsMode) } },
                 )
             }
         }
+    }
+
+    AuraModalBottomSheet(
+        visible = showPushSheet,
+        onDismiss = { showPushSheet = false },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AuraSpacing.Xl)
+                .padding(bottom = AuraSpacing.Xl)
+                .imePadding()
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
+        ) {
+            Text("Private Push Notifications", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Text(
+                text = "No message content leaves Aura. Paste your UnifiedPush HTTPS endpoint URL to receive silent wakeups.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.ink2,
+            )
+            AuraTextField(
+                value = pushUrl,
+                onValueChange = { pushUrl = it },
+                label = "UNIFIEDPUSH HTTPS URL",
+                placeholder = "https://ntfy.example.com/aura-wakeup",
+                monospace = true,
+                singleLine = true,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+            ) {
+                if (!paired?.pushTarget.isNullOrBlank()) {
+                    AuraActionButton(
+                        label = "Disable",
+                        variant = AuraButtonVariant.Destructive,
+                        fullWidth = true,
+                        onClick = {
+                            onUnregisterPush()
+                            showPushSheet = false
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                AuraActionButton(
+                    label = "Save",
+                    variant = AuraButtonVariant.Primary,
+                    fullWidth = true,
+                    enabled = pushUrl.trim().startsWith("https://"),
+                    onClick = {
+                        onRegisterUnifiedPush(pushUrl.trim())
+                        showPushSheet = false
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsNavigationRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    badgeText: String? = null,
+    onClick: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .sizeIn(minHeight = 52.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SettingsLeadingIcon(icon)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelMedium,
+                color = c.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!badgeText.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(c.warnBg)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.warn,
+                )
+            }
+        }
+        Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(AuraIconSize.Sm))
+    }
+}
+
+@Composable
+private fun SettingsDrillRow(
+    title: String,
+    value: String,
+    valueColor: androidx.compose.ui.graphics.Color = LocalAuraColors.current.ink3,
+    onClick: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = c.ink,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium,
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(AuraIconSize.Sm))
     }
 }
 
@@ -730,7 +728,7 @@ private fun SettingsRow(
 }
 
 @Composable
-private fun SettingsLeadingIcon(icon: androidx.compose.ui.graphics.vector.ImageVector) {
+private fun SettingsLeadingIcon(icon: ImageVector) {
     val c = LocalAuraColors.current
     Box(
         modifier = Modifier

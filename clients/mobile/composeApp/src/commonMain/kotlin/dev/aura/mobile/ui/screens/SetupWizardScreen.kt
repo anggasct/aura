@@ -19,34 +19,34 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.domain.LlmProviderPreset
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraSegmentOption
+import dev.aura.mobile.ui.components.AuraSegmentedControl
+import dev.aura.mobile.ui.components.AuraTextField
+import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ConfigControlPhase
 import dev.aura.mobile.ui.state.SetupWizardStep
@@ -87,30 +87,14 @@ fun SetupWizardScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink2, modifier = Modifier.size(20.dp))
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Zero-YAML Setup", style = MaterialTheme.typography.titleMedium, color = c.ink)
-                Text(
-                    "Step ${state.step.stepNumber} of 4 · ${state.step.title}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = c.ink3,
-                )
-            }
-            Spacer(modifier = Modifier.width(48.dp))
-        }
+        AuraTopBar(
+            title = "Zero-YAML Setup",
+            subtitle = "Step ${state.step.stepNumber} of 4 · ${state.step.title}",
+            onNavigateBack = onBack,
+            showBottomDivider = false,
+        )
 
         Row(
             modifier = Modifier
@@ -192,14 +176,17 @@ fun SetupWizardScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            WizardSecondaryButton(
+                            AuraActionButton(
                                 label = "Scan QR",
-                                icon = AuraIcons.Camera,
+                                leadingIcon = AuraIcons.Camera,
+                                fullWidth = true,
                                 onClick = onOpenQrScanner,
                                 modifier = Modifier.weight(1f),
                             )
-                            WizardPrimaryButton(
+                            AuraActionButton(
                                 label = "Claim & Pair",
+                                variant = AuraButtonVariant.Primary,
+                                fullWidth = true,
                                 enabled = state.setupUriInput.isNotBlank() && state.phase == ConfigControlPhase.IDLE,
                                 onClick = onClaimDevice,
                                 modifier = Modifier.weight(1.4f),
@@ -233,26 +220,14 @@ fun SetupWizardScreen(
 
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             LlmProviderPreset.ALL.forEach { preset ->
-                                val selected = state.selectedProvider.id == preset.id
-                                Box(
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                                        .background(if (selected) c.primaryBg else c.surface2)
-                                        .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Sm))
-                                        .clickable(role = Role.RadioButton) { onSelectProvider(preset) }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        preset.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) c.primaryFg else c.ink,
-                                    )
-                                }
+                                AuraPillChip(
+                                    label = preset.label,
+                                    selected = state.selectedProvider.id == preset.id,
+                                    onClick = { onSelectProvider(preset) },
+                                )
                             }
                         }
 
@@ -307,14 +282,17 @@ fun SetupWizardScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            WizardSecondaryButton(
+                            AuraActionButton(
                                 label = "Test Connection",
-                                icon = AuraIcons.Plug,
+                                leadingIcon = AuraIcons.Plug,
+                                fullWidth = true,
                                 onClick = onTestProviderConnection,
                                 modifier = Modifier.weight(1f),
                             )
-                            WizardPrimaryButton(
+                            AuraActionButton(
                                 label = "Continue",
+                                variant = AuraButtonVariant.Primary,
+                                fullWidth = true,
                                 enabled = state.modelId.isNotBlank() && state.phase == ConfigControlPhase.IDLE,
                                 onClick = onSaveProviderAndContinue,
                                 modifier = Modifier.weight(1f),
@@ -371,11 +349,12 @@ fun SetupWizardScreen(
                             )
                         }
 
-                        WizardPrimaryButton(
+                        AuraActionButton(
                             label = "Continue to Channels",
+                            variant = AuraButtonVariant.Primary,
+                            fullWidth = true,
                             enabled = state.personaName.isNotBlank() && state.phase == ConfigControlPhase.IDLE,
                             onClick = onContinueToChannels,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -385,30 +364,15 @@ fun SetupWizardScreen(
                         title = "Optional Messaging Channel",
                         subtitle = "Connect Telegram or Discord now via vault://, or finish immediately and add channels later.",
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf("" to "Skip for now", "telegram" to "Telegram", "discord" to "Discord").forEach { (id, label) ->
-                                val selected = state.optionalChannelKind == id
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                                        .background(if (selected) c.primaryBg else c.surface2)
-                                        .clickable(role = Role.RadioButton) { onSelectOptionalChannel(id) }
-                                        .padding(horizontal = 10.dp, vertical = 12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) c.primaryFg else c.ink,
-                                    )
-                                }
-                            }
-                        }
+                        AuraSegmentedControl(
+                            options = listOf(
+                                AuraSegmentOption("", "Skip"),
+                                AuraSegmentOption("telegram", "Telegram"),
+                                AuraSegmentOption("discord", "Discord"),
+                            ),
+                            selected = state.optionalChannelKind,
+                            onSelect = onSelectOptionalChannel,
+                        )
 
                         if (state.optionalChannelKind.isNotBlank()) {
                             WizardTextField(
@@ -425,14 +389,17 @@ fun SetupWizardScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            WizardSecondaryButton(
+                            AuraActionButton(
                                 label = "Skip & Finish",
-                                icon = AuraIcons.Check,
+                                leadingIcon = AuraIcons.Check,
+                                fullWidth = true,
                                 onClick = { onFinishSetup(true) },
                                 modifier = Modifier.weight(1f),
                             )
-                            WizardPrimaryButton(
+                            AuraActionButton(
                                 label = "Commit Rev #1",
+                                variant = AuraButtonVariant.Primary,
+                                fullWidth = true,
                                 enabled = state.phase == ConfigControlPhase.IDLE,
                                 onClick = { onFinishSetup(state.optionalChannelKind.isBlank()) },
                                 modifier = Modifier.weight(1.3f),
@@ -461,11 +428,11 @@ fun SetupWizardScreen(
                                 style = TextStyle(fontFamily = mono, fontSize = 12.sp, color = c.ink),
                             )
                         }
-                        WizardPrimaryButton(
+                        AuraActionButton(
                             label = "Start Chatting",
-                            enabled = true,
+                            variant = AuraButtonVariant.Primary,
+                            fullWidth = true,
                             onClick = onEnterApp,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -532,91 +499,16 @@ internal fun WizardTextField(
     isSecret: Boolean = false,
     minLines: Int = 1,
 ) {
-    val c = LocalAuraColors.current
-    val mono = LocalAuraMonoFont.current
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = c.ink3,
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(AuraRadius.Sm))
-                .background(c.bg)
-                .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Sm))
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (value.isEmpty()) {
-                Text(
-                    placeholder,
-                    style = if (useMono) TextStyle(fontFamily = mono, fontSize = 13.sp, color = c.ink3)
-                    else MaterialTheme.typography.bodyMedium.copy(color = c.ink3),
-                )
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                minLines = minLines,
-                singleLine = minLines == 1,
-                visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
-                textStyle = if (useMono) TextStyle(fontFamily = mono, fontSize = 13.sp, color = c.ink)
-                else MaterialTheme.typography.bodyMedium.copy(color = c.ink),
-                cursorBrush = SolidColor(c.ink),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
-@Composable
-internal fun WizardPrimaryButton(
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalAuraColors.current
-    Box(
-        modifier = modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(AuraRadius.Md))
-            .background(if (enabled) c.primaryBg else c.surface2)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = if (enabled) c.primaryFg else c.ink3,
-        )
-    }
-}
-
-@Composable
-internal fun WizardSecondaryButton(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalAuraColors.current
-    Row(
-        modifier = modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(RoundedCornerShape(AuraRadius.Md))
-            .background(c.surface2)
-            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = c.ink, modifier = Modifier.size(16.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = c.ink)
-    }
+    AuraTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label,
+        placeholder = placeholder,
+        singleLine = minLines == 1,
+        minLines = minLines,
+        maxLines = if (minLines == 1) 1 else (minLines + 4),
+        monospace = useMono,
+        containerColor = LocalAuraColors.current.bg,
+        visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
+    )
 }
