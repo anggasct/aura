@@ -162,7 +162,7 @@ func loadCommandConfig(cmd *cobra.Command, gf *GlobalFlags) (appconfig.LoadResul
 		return appconfig.LoadResult{}, nil, err
 	}
 	level, format := resolveLogging(cmd, result.Config)
-	logger, err := logging.Setup(level, format, cmd.ErrOrStderr())
+	logger, err := logging.New(level, format, cmd.ErrOrStderr())
 	if err != nil {
 		return appconfig.LoadResult{}, nil, err
 	}

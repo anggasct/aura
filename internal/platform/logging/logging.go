@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -91,6 +92,17 @@ func (h *atomicHandler) WithGroup(name string) slog.Handler {
 	return &atomicHandler{box: h.box, ops: merged}
 }
 
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
 type Controller struct {
 	levelVar *slog.LevelVar
 	writer   io.Writer
@@ -109,11 +121,12 @@ func NewController(level, format string, w io.Writer) (*Controller, error) {
 	}
 	lv := &slog.LevelVar{}
 	lv.Set(lvl)
+	sw := &syncWriter{w: w}
 	c := &Controller{
 		levelVar: lv,
-		writer:   w,
+		writer:   sw,
 	}
-	c.box.Store(&handlerBox{handler: buildHandler(name, w, lv), format: name})
+	c.box.Store(&handlerBox{handler: buildHandler(name, sw, lv), format: name})
 	c.logger = slog.New(&atomicHandler{box: &c.box})
 	return c, nil
 }

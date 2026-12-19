@@ -1251,7 +1251,9 @@ func (b *build) setupLogging(ctx context.Context) error {
 		return err
 	}
 	logger := logCtrl.Logger()
-	slog.SetDefault(logger)
+	if b.opts.Surface == SurfaceServer {
+		slog.SetDefault(logger)
+	}
 	b.logCtrl = logCtrl
 	b.logger = logger
 	b.group = server.NewLifecycleGroup(server.LifecycleOptions{
