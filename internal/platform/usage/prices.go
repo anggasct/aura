@@ -21,17 +21,18 @@ type pricesFile struct {
 }
 
 type priceEntry struct {
-	ModelDefinitionID       string `yaml:"model_definition_id"`
-	Capability              string `yaml:"capability"`
-	Currency                string `yaml:"currency"`
-	MicrosPerInputToken     int64  `yaml:"micros_per_input_token"`
-	MicrosPerOutputToken    int64  `yaml:"micros_per_output_token"`
-	MicrosPerCacheToken     int64  `yaml:"micros_per_cache_token"`
-	MicrosPerReasoningToken int64  `yaml:"micros_per_reasoning_token"`
-	EffectiveFrom           string `yaml:"effective_from"`
-	EffectiveTo             string `yaml:"effective_to"`
-	Source                  string `yaml:"source"`
-	MaxReservationRate      int64  `yaml:"max_reservation_rate"`
+	ModelDefinitionID        string `yaml:"model_definition_id"`
+	Capability               string `yaml:"capability"`
+	Currency                 string `yaml:"currency"`
+	MicrosPerInputToken      int64  `yaml:"micros_per_input_token"`
+	MicrosPerOutputToken     int64  `yaml:"micros_per_output_token"`
+	MicrosPerCacheToken      int64  `yaml:"micros_per_cache_token"`
+	MicrosPerCacheWriteToken int64  `yaml:"micros_per_cache_write_token"`
+	MicrosPerReasoningToken  int64  `yaml:"micros_per_reasoning_token"`
+	EffectiveFrom            string `yaml:"effective_from"`
+	EffectiveTo              string `yaml:"effective_to"`
+	Source                   string `yaml:"source"`
+	MaxReservationRate       int64  `yaml:"max_reservation_rate"`
 }
 
 func LoadPricesFile(path string, reg *PriceRegistry) error {
@@ -96,17 +97,18 @@ func parsePriceEntry(e *priceEntry) (Price, error) {
 		}
 	}
 	p := Price{
-		ModelDefinitionID:       e.ModelDefinitionID,
-		Capability:              e.Capability,
-		Currency:                e.Currency,
-		MicrosPerInputToken:     e.MicrosPerInputToken,
-		MicrosPerOutputToken:    e.MicrosPerOutputToken,
-		MicrosPerCacheToken:     e.MicrosPerCacheToken,
-		MicrosPerReasoningToken: e.MicrosPerReasoningToken,
-		EffectiveFrom:           from,
-		EffectiveTo:             to,
-		Source:                  e.Source,
-		MaxReservationRate:      e.MaxReservationRate,
+		ModelDefinitionID:        e.ModelDefinitionID,
+		Capability:               e.Capability,
+		Currency:                 e.Currency,
+		MicrosPerInputToken:      e.MicrosPerInputToken,
+		MicrosPerOutputToken:     e.MicrosPerOutputToken,
+		MicrosPerCacheToken:      e.MicrosPerCacheToken,
+		MicrosPerCacheWriteToken: e.MicrosPerCacheWriteToken,
+		MicrosPerReasoningToken:  e.MicrosPerReasoningToken,
+		EffectiveFrom:            from,
+		EffectiveTo:              to,
+		Source:                   e.Source,
+		MaxReservationRate:       e.MaxReservationRate,
 	}
 	if !p.valid() {
 		return Price{}, errors.New("invalid price record")

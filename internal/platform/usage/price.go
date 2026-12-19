@@ -8,19 +8,20 @@ import (
 )
 
 type Price struct {
-	ModelDefinitionID       string
-	Capability              string
-	Currency                string
-	MicrosPerInputToken     int64
-	MicrosPerOutputToken    int64
-	MicrosPerCacheToken     int64
-	MicrosPerReasoningToken int64
-	MicrosPerAudioSecond    int64
-	MicrosPerTTSChar        int64
-	EffectiveFrom           time.Time
-	EffectiveTo             time.Time
-	Source                  string
-	MaxReservationRate      int64
+	ModelDefinitionID        string
+	Capability               string
+	Currency                 string
+	MicrosPerInputToken      int64
+	MicrosPerOutputToken     int64
+	MicrosPerCacheToken      int64
+	MicrosPerCacheWriteToken int64
+	MicrosPerReasoningToken  int64
+	MicrosPerAudioSecond     int64
+	MicrosPerTTSChar         int64
+	EffectiveFrom            time.Time
+	EffectiveTo              time.Time
+	Source                   string
+	MaxReservationRate       int64
 }
 
 func (p *Price) valid() bool {
@@ -29,6 +30,7 @@ func (p *Price) valid() bool {
 		p.MicrosPerInputToken >= 0 &&
 		p.MicrosPerOutputToken >= 0 &&
 		p.MicrosPerCacheToken >= 0 &&
+		p.MicrosPerCacheWriteToken >= 0 &&
 		p.MicrosPerReasoningToken >= 0 &&
 		p.MicrosPerAudioSecond >= 0 &&
 		p.MicrosPerTTSChar >= 0 &&
@@ -79,26 +81,40 @@ func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
 }
 
 func (p *Price) CostMicros(usage Usage) int64 {
+	cacheRate := p.MicrosPerCacheToken
+	if cacheRate == 0 {
+		cacheRate = p.MicrosPerInputToken
+	}
+	cacheWriteRate := p.MicrosPerCacheWriteToken
+	if cacheWriteRate == 0 {
+		cacheWriteRate = p.MicrosPerInputToken
+	}
+	reasoningRate := p.MicrosPerReasoningToken
+	if reasoningRate == 0 {
+		reasoningRate = p.MicrosPerOutputToken
+	}
 	input := mulChecked(usage.InputTokens, p.MicrosPerInputToken)
 	output := mulChecked(usage.OutputTokens, p.MicrosPerOutputToken)
-	cache := mulChecked(usage.CacheTokens, p.MicrosPerCacheToken)
-	reasoning := mulChecked(usage.ReasoningTokens, p.MicrosPerReasoningToken)
+	cache := mulChecked(usage.CacheTokens, cacheRate)
+	cacheWrite := mulChecked(usage.CacheWriteTokens, cacheWriteRate)
+	reasoning := mulChecked(usage.ReasoningTokens, reasoningRate)
 	audio := mulChecked(usage.AudioSeconds, p.MicrosPerAudioSecond)
 	tts := mulChecked(usage.TTSCharacters, p.MicrosPerTTSChar)
-	return input + output + cache + reasoning + audio + tts
+	return input + output + cache + cacheWrite + reasoning + audio + tts
 }
 
 type Usage struct {
-	InputTokens     int64
-	OutputTokens    int64
-	CacheTokens     int64
-	ReasoningTokens int64
-	AudioSeconds    int64
-	TTSCharacters   int64
+	InputTokens      int64
+	OutputTokens     int64
+	CacheTokens      int64
+	CacheWriteTokens int64
+	ReasoningTokens  int64
+	AudioSeconds     int64
+	TTSCharacters    int64
 }
 
 func (u Usage) valid() bool {
-	return u.InputTokens >= 0 && u.OutputTokens >= 0 && u.CacheTokens >= 0 && u.ReasoningTokens >= 0 && u.AudioSeconds >= 0 && u.TTSCharacters >= 0
+	return u.InputTokens >= 0 && u.OutputTokens >= 0 && u.CacheTokens >= 0 && u.CacheWriteTokens >= 0 && u.ReasoningTokens >= 0 && u.AudioSeconds >= 0 && u.TTSCharacters >= 0
 }
 
 type PriceRegistry struct {

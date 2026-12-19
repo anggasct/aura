@@ -427,6 +427,42 @@ func TestBudgetedSettlesCacheAndReasoningTokens(t *testing.T) {
 	}
 }
 
+func TestBudgetedSettlesCacheWriteTokens(t *testing.T) {
+	l, inner := budgetedLedger(t, 1000000)
+	inner.usage = &llm.UsageMetadata{
+		PromptTokenCount:        50,
+		CandidatesTokenCount:    100,
+		CachedContentTokenCount: 30,
+		CacheCreationTokenCount: 20,
+		ThoughtsTokenCount:      7,
+	}
+	b, err := NewBudgeted(inner, l, "primary", &Attribution{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &llm.LLMRequest{Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "hello"}}}}}
+	for range b.GenerateContent(t.Context(), req, false) {
+	}
+
+	entries, err := l.Entries(t.Context(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(entries))
+	}
+	want := testPrice("primary").CostMicros(Usage{
+		InputTokens:      50,
+		OutputTokens:     100,
+		CacheTokens:      30,
+		CacheWriteTokens: 20,
+		ReasoningTokens:  7,
+	})
+	if entries[0].CostMicros != want {
+		t.Errorf("cost = %d, want %d", entries[0].CostMicros, want)
+	}
+}
+
 func TestBudgetedCancelledContextBlocksDispatch(t *testing.T) {
 	l, inner := budgetedLedger(t, 1000000)
 	b, err := NewBudgeted(inner, l, "primary", &Attribution{}, nil)

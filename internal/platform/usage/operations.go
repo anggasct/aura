@@ -180,6 +180,7 @@ func (o *Operations) listPrices(ctx context.Context, call *operation.Call) (oper
 			"in":             p.MicrosPerInputToken,
 			"out":            p.MicrosPerOutputToken,
 			"cache":          p.MicrosPerCacheToken,
+			"cache_write":    p.MicrosPerCacheWriteToken,
 			"reasoning":      p.MicrosPerReasoningToken,
 			"effective_from": p.EffectiveFrom.UTC().Format("2006-01-02"),
 			"effective_to":   to,

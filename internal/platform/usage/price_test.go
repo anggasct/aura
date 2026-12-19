@@ -187,3 +187,75 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestPriceCostDisjointBucketsAndConservativeFallbacks(t *testing.T) {
+	explicit := &Price{
+		ModelDefinitionID:        "primary",
+		Currency:                 "USD",
+		MicrosPerInputToken:      30,
+		MicrosPerOutputToken:     150,
+		MicrosPerCacheToken:      3,
+		MicrosPerCacheWriteToken: 38,
+		MicrosPerReasoningToken:  150,
+		EffectiveFrom:            time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		MaxReservationRate:       100,
+	}
+	u := Usage{
+		InputTokens:      100,
+		CacheTokens:      400,
+		CacheWriteTokens: 50,
+		OutputTokens:     60,
+		ReasoningTokens:  40,
+	}
+	wantExplicit := int64(100*30 + 400*3 + 50*38 + 60*150 + 40*150)
+	if got := explicit.CostMicros(u); got != wantExplicit {
+		t.Fatalf("explicit CostMicros = %d, want %d", got, wantExplicit)
+	}
+
+	fallback := &Price{
+		ModelDefinitionID:    "primary",
+		Currency:             "USD",
+		MicrosPerInputToken:  30,
+		MicrosPerOutputToken: 150,
+		EffectiveFrom:        time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		MaxReservationRate:   100,
+	}
+	wantFallback := int64((100+400+50)*30 + (60+40)*150)
+	if got := fallback.CostMicros(u); got != wantFallback {
+		t.Fatalf("fallback CostMicros = %d, want %d", got, wantFallback)
+	}
+
+	dir := t.TempDir()
+	path := dir + "/prices_cache_write.yaml"
+	writeFile(t, path, `
+version: 1
+prices:
+  - model_definition_id: primary
+    currency: USD
+    micros_per_input_token: 30
+    micros_per_output_token: 150
+    micros_per_cache_token: 3
+    micros_per_cache_write_token: 38
+    micros_per_reasoning_token: 150
+    effective_from: "2026-01-01T00:00:00Z"
+    source: test
+    max_reservation_rate: 100
+`)
+	reg := NewPriceRegistry()
+	if err := LoadPricesFile(path, reg); err != nil {
+		t.Fatalf("LoadPricesFile: %v", err)
+	}
+	loaded, err := reg.At("primary", "USD", time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil || loaded == nil {
+		t.Fatalf("reg.At = (%+v, %v)", loaded, err)
+	}
+	if loaded.MicrosPerCacheWriteToken != 38 {
+		t.Fatalf("MicrosPerCacheWriteToken = %d, want 38", loaded.MicrosPerCacheWriteToken)
+	}
+
+	bad := testPrice("primary")
+	bad.MicrosPerCacheWriteToken = -1
+	if err := reg.Put(bad); err == nil {
+		t.Fatal("expected rejection of negative MicrosPerCacheWriteToken")
+	}
+}
