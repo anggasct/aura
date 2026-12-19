@@ -47,8 +47,9 @@ func (a *Adapter) handleEventCallback(ctx context.Context, cb *eventCallback) er
 	threadTS := cmp.Or(ev.ThreadTS, ev.TS)
 	conversationKey := conversationScopeKey(ev.Channel, threadTS)
 	sessionID := runtimeingress.SessionKey(agentID, source, conversationKey)
+	principalID := slackPrincipalID(cb.TeamID, ev.User)
 	if a.sessions != nil {
-		if err := a.sessions.EnsureSession(ctx, sessionID, principal.Namespaced(ChannelNamePrefix, ev.User), agentID); err != nil {
+		if err := a.sessions.EnsureSession(ctx, sessionID, principalID, agentID); err != nil {
 			return err
 		}
 	}
@@ -82,7 +83,7 @@ func (a *Adapter) handleEventCallback(ctx context.Context, cb *eventCallback) er
 		Source:         source,
 		AgentID:        agentID,
 		ExternalID:     externalID,
-		PrincipalID:    principal.Namespaced(ChannelNamePrefix, cb.TeamID+":"+ev.User),
+		PrincipalID:    principalID,
 		PrincipalClass: string(principal.ClassOwner),
 		ConversationID: sessionID,
 		ReplyContext:   replyContext,
@@ -96,6 +97,10 @@ func (a *Adapter) handleEventCallback(ctx context.Context, cb *eventCallback) er
 		a.onAdmitted(ctx, principal.ClassOwner)
 	}
 	return nil
+}
+
+func slackPrincipalID(teamID, userID string) string {
+	return principal.Namespaced(ChannelNamePrefix, teamID+":"+userID)
 }
 
 func eventExternalID(teamID, instance, eventID string) string {

@@ -26,11 +26,25 @@ const (
 )
 
 func (a *Adapter) httpLoop(ctx context.Context) {
-	if err := a.refreshIdentity(ctx); err != nil {
+	attempt := 0
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		err := a.refreshIdentity(ctx)
+		if err == nil {
+			a.markLive()
+			break
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		a.markDegraded(classifySocketFault(err))
 		a.logger.WarnContext(ctx, "slack http identity check failed", "component", "slack", "instance", a.cfg.Instance, "error", err)
-	} else {
-		a.markLive()
+		if !a.sleep(ctx, a.backoffDelay(attempt)) {
+			return
+		}
+		attempt++
 	}
 	<-ctx.Done()
 }

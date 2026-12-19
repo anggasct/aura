@@ -76,8 +76,8 @@ func (a *Adapter) ingestSingleFile(ctx context.Context, botToken, sessionID stri
 	if _, err := spooled.Seek(0, io.SeekStart); err != nil {
 		return runtimeingress.InputPart{}, false
 	}
-	resolvedMIME := resolveAttachmentMIME(file.MIMEType, resp.Header.Get("Content-Type"), sniffBuf[:n])
-	if !media.Eligible(resolvedMIME) {
+	resolvedMIME, ok := resolveAttachmentMIME(file.MIMEType, sniffBuf[:n])
+	if !ok {
 		a.logger.WarnContext(ctx, "slack attachment skipped: sniffed mime ineligible", "component", "slack", "instance", a.cfg.Instance)
 		return runtimeingress.InputPart{}, false
 	}
@@ -119,18 +119,19 @@ func (a *Adapter) ingestSingleFile(ctx context.Context, botToken, sessionID stri
 	return part, true
 }
 
-func resolveAttachmentMIME(declared, headerCT string, sniffed []byte) string {
-	if base := storage.BaseMediaType(declared); media.Eligible(base) {
-		return base
+func resolveAttachmentMIME(declared string, sniffed []byte) (string, bool) {
+	if len(sniffed) == 0 {
+		return "", false
 	}
-	if base := storage.BaseMediaType(headerCT); media.Eligible(base) {
-		return base
+	detected := storage.BaseMediaType(http.DetectContentType(sniffed))
+	if media.Eligible(detected) {
+		return detected, true
 	}
-	if len(sniffed) > 0 {
-		detected := storage.BaseMediaType(http.DetectContentType(sniffed))
-		if strings.TrimSpace(detected) != "" {
-			return detected
+	if detected == "application/octet-stream" {
+		baseDeclared := storage.BaseMediaType(declared)
+		if strings.HasPrefix(baseDeclared, "audio/") || strings.HasPrefix(baseDeclared, "video/") {
+			return baseDeclared, true
 		}
 	}
-	return storage.BaseMediaType(declared)
+	return "", false
 }

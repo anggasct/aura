@@ -247,11 +247,12 @@ func TestUnauthorizedIdentityOrScopeTriggersNoDownloadOrTurn(t *testing.T) {
 	cfg.AllowedConversationIDs = []string{"C01234567"}
 
 	adapter, err := New(&Deps{
-		Config:   &cfg,
-		Effects:  h.effects,
-		Sessions: h.sessions,
-		Media:    h.mediaStore,
-		Logger:   slog.New(slog.DiscardHandler),
+		Config:     &cfg,
+		Effects:    h.effects,
+		Sessions:   h.sessions,
+		Media:      h.mediaStore,
+		APIBaseURL: fileSrv.URL,
+		Logger:     slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

@@ -52,7 +52,7 @@ func (a *Adapter) socketLoop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		err := a.runSocketSession(ctx)
+		wasLive, err := a.runSocketSession(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -60,27 +60,32 @@ func (a *Adapter) socketLoop(ctx context.Context) {
 			a.markDegraded(classifySocketFault(err))
 			a.logger.WarnContext(ctx, "slack socket session ended", "component", "slack", "instance", a.cfg.Instance, "error", err)
 		}
+		if wasLive || err == nil {
+			attempt = 0
+		}
 		delay := a.backoffDelay(attempt)
 		if !a.sleep(ctx, delay) {
 			return
 		}
-		attempt++
+		if !wasLive && err != nil {
+			attempt++
+		}
 	}
 }
 
-func (a *Adapter) runSocketSession(ctx context.Context) error {
+func (a *Adapter) runSocketSession(ctx context.Context) (wasLive bool, err error) {
 	if err := a.refreshIdentity(ctx); err != nil {
-		return err
+		return false, err
 	}
 	appToken, ok := a.appToken()
 	if !ok {
-		return fault.New(ErrorCodeUnauthorized, "slack app token is unavailable")
+		return false, fault.New(ErrorCodeUnauthorized, "slack app token is unavailable")
 	}
 	callCtx, cancel := context.WithTimeout(ctx, apiCallTimeout)
 	wsURL, err := a.client.connectionsOpen(callCtx, appToken)
 	cancel()
 	if err != nil {
-		return err
+		return false, err
 	}
 	dialFn := a.dialSocket
 	if dialFn == nil {
@@ -88,7 +93,7 @@ func (a *Adapter) runSocketSession(ctx context.Context) error {
 	}
 	conn, err := dialFn(ctx, wsURL)
 	if err != nil {
-		return fault.Wrap(ErrorCodeConnectionFailed, "slack socket dial failed", err)
+		return false, fault.Wrap(ErrorCodeConnectionFailed, "slack socket dial failed", err)
 	}
 	conn.SetReadLimit(a.cfg.MaxBodyBytes)
 
@@ -144,14 +149,15 @@ func (a *Adapter) runSocketSession(ctx context.Context) error {
 	}
 
 	a.markLive()
+	wasLive = true
 	for {
 		msgType, raw, err := conn.Read(ctx)
 		if err != nil {
 			drainWorkers()
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return wasLive, ctx.Err()
 			}
-			return fault.Wrap(ErrorCodeConnectionFailed, "slack socket read failed", err)
+			return wasLive, fault.Wrap(ErrorCodeConnectionFailed, "slack socket read failed", err)
 		}
 		if msgType != websocket.MessageText {
 			continue
@@ -166,13 +172,13 @@ func (a *Adapter) runSocketSession(ctx context.Context) error {
 			a.markLive()
 		case "disconnect":
 			drainWorkers()
-			return nil
+			return wasLive, nil
 		case "events_api", "interactive":
 			select {
 			case queue <- env:
 			case <-ctx.Done():
 				drainWorkers()
-				return nil
+				return wasLive, nil
 			default:
 				a.logger.WarnContext(ctx, "slack socket queue saturated; skipping ack for retry", "component", "slack", "instance", a.cfg.Instance)
 			}

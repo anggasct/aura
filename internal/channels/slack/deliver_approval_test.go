@@ -362,7 +362,7 @@ func TestApprovalTokenExpiryRejected(t *testing.T) {
 		t.Fatalf("newApprovalManager: %v", err)
 	}
 	now := time.Date(2026, 12, 19, 20, 0, 0, 0, time.UTC)
-	_, approveVal, _, err := mgr.issue("apr-1", "U01234567", "T01234567", "C01234567", "sess-1", "1.1", "exec", now.Add(time.Minute))
+	_, approveVal, _, err := mgr.issue("apr-1", "U01234567", "T01234567", "C01234567", "sess-1", "1.1", "exec", now, now.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("issue: %v", err)
 	}

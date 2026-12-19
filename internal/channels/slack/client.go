@@ -126,8 +126,9 @@ type slackClient interface {
 }
 
 type apiClient struct {
-	baseURL    string
-	httpClient *http.Client
+	baseURL       string
+	allowLoopback bool
+	httpClient    *http.Client
 }
 
 func newAPIClient(baseURL string, httpClient *http.Client) (*apiClient, error) {
@@ -136,6 +137,10 @@ func newAPIClient(baseURL string, httpClient *http.Client) (*apiClient, error) {
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
 	if err := validateEndpointURL(baseURL); err != nil {
+		return nil, fault.Wrap(ErrorCodeInvalidArgument, "slack api base url is invalid", err)
+	}
+	parsedBase, err := url.Parse(baseURL)
+	if err != nil {
 		return nil, fault.Wrap(ErrorCodeInvalidArgument, "slack api base url is invalid", err)
 	}
 	client := httpClient
@@ -149,8 +154,9 @@ func newAPIClient(baseURL string, httpClient *http.Client) (*apiClient, error) {
 		client = &copied
 	}
 	return &apiClient{
-		baseURL:    baseURL,
-		httpClient: client,
+		baseURL:       baseURL,
+		allowLoopback: isLoopbackHost(parsedBase.Hostname()),
+		httpClient:    client,
 	}, nil
 }
 
@@ -267,7 +273,7 @@ func (c *apiClient) uploadFile(ctx context.Context, botToken, channel, threadTS,
 	if !urlResp.OK || urlResp.UploadURL == "" || urlResp.FileID == "" {
 		return "", classifySlackError(urlResp.Error)
 	}
-	if err := validateFileTransferURL(urlResp.UploadURL); err != nil {
+	if err := c.validateFileTransferURL(urlResp.UploadURL); err != nil {
 		return "", fault.Wrap(ErrorCodeProtocolInvalid, "slack upload url is invalid", err)
 	}
 	uploadReq, err := http.NewRequestWithContext(ctx, http.MethodPost, urlResp.UploadURL, io.LimitReader(content, size))
@@ -307,7 +313,7 @@ func (c *apiClient) uploadFile(ctx context.Context, botToken, channel, threadTS,
 }
 
 func (c *apiClient) downloadFile(ctx context.Context, botToken, rawURL string) (*http.Response, error) {
-	if err := validateFileTransferURL(rawURL); err != nil {
+	if err := c.validateFileTransferURL(rawURL); err != nil {
 		return nil, fault.Wrap(ErrorCodeAttachmentRejected, "file download url is invalid", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, http.NoBody)
@@ -331,7 +337,7 @@ func (c *apiClient) downloadFile(ctx context.Context, botToken, rawURL string) (
 	return resp, nil
 }
 
-func validateFileTransferURL(raw string) error {
+func (c *apiClient) validateFileTransferURL(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return err
@@ -339,17 +345,30 @@ func validateFileTransferURL(raw string) error {
 	if parsed.User != nil {
 		return errors.New("file url must not carry credentials")
 	}
-	host := parsed.Hostname()
+	host := strings.ToLower(parsed.Hostname())
 	if host == "" {
 		return errors.New("file url must include host")
 	}
 	if parsed.Scheme == "https" {
+		if isSlackFileHost(host) {
+			return nil
+		}
+		if c.allowLoopback && isLoopbackHost(host) {
+			return nil
+		}
+		return errors.New("file url host is not an allowed slack file host")
+	}
+	if parsed.Scheme == "http" && c.allowLoopback && isLoopbackHost(host) {
 		return nil
 	}
-	if parsed.Scheme == "http" && isLoopbackHost(host) {
-		return nil
+	return errors.New("file url must use https on an allowed slack file host")
+}
+
+func isSlackFileHost(host string) bool {
+	if host == "files.slack.com" || host == "files.slack-edge.com" || host == "slack.com" {
+		return true
 	}
-	return errors.New("file url must use https")
+	return strings.HasSuffix(host, ".slack.com") || strings.HasSuffix(host, ".slack-edge.com")
 }
 
 func (c *apiClient) postJSON(ctx context.Context, endpoint, token string, payload, out any, mutating bool) error {

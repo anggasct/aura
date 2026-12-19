@@ -61,7 +61,7 @@ func newApprovalManager() (*approvalManager, error) {
 	return m, nil
 }
 
-func (m *approvalManager) issue(approvalID, principalID, teamID, conversationID, sessionID, threadTS, toolName string, expiresAt time.Time) (entry *approvalEntry, approveVal, rejectVal string, err error) {
+func (m *approvalManager) issue(approvalID, principalID, teamID, conversationID, sessionID, threadTS, toolName string, now, expiresAt time.Time) (entry *approvalEntry, approveVal, rejectVal string, err error) {
 	var raw [approvalTokenBytes]byte
 	if _, err = rand.Read(raw[:]); err != nil {
 		return nil, "", "", fault.Wrap(ErrorCodeApprovalUnavailable, "approval token generation failed", err)
@@ -81,9 +81,15 @@ func (m *approvalManager) issue(approvalID, principalID, teamID, conversationID,
 	}
 	m.mu.Lock()
 	if len(m.pending) >= approvalMaxPending {
-		for drop := range m.pending {
-			delete(m.pending, drop)
-			break
+		nowUTC := now.UTC()
+		for id, existing := range m.pending {
+			if existing.decided || !existing.expiresAt.After(nowUTC) {
+				delete(m.pending, id)
+			}
+		}
+		if len(m.pending) >= approvalMaxPending {
+			m.mu.Unlock()
+			return nil, "", "", approvalUnavailable("approval queue is full")
 		}
 	}
 	m.pending[tokenID] = entry
@@ -230,9 +236,10 @@ func (a *Adapter) runApproval(ctx context.Context, prompt *approval.Prompt, targ
 	if target == nil || target.Channel == "" || target.TeamID == "" || target.UserID == "" {
 		return false, approvalUnavailable("slack approval target is incomplete")
 	}
+	now := a.now().UTC()
 	expiresAt := prompt.ExpiresAt
 	if expiresAt.IsZero() {
-		expiresAt = a.now().UTC().Add(approvalFallbackTTL)
+		expiresAt = now.Add(approvalFallbackTTL)
 	}
 	approvalID := prompt.TurnID
 	if approvalID == "" {
@@ -246,6 +253,7 @@ func (a *Adapter) runApproval(ctx context.Context, prompt *approval.Prompt, targ
 		prompt.SessionID,
 		target.ThreadTS,
 		prompt.ToolName,
+		now,
 		expiresAt,
 	)
 	if err != nil {
@@ -268,7 +276,7 @@ func (a *Adapter) runApproval(ctx context.Context, prompt *approval.Prompt, targ
 	}
 	a.approvals.setMessageTS(entry.tokenID, receipt.TS)
 
-	remaining := time.Until(expiresAt)
+	remaining := expiresAt.Sub(a.now().UTC())
 	if remaining <= 0 {
 		return false, approvalTimeout("approval expired before decision")
 	}
@@ -300,7 +308,7 @@ func (a *Adapter) handleInteractive(ctx context.Context, payload *interactivePay
 		actionSource := "slack-action:" + a.cfg.Instance
 		actionSessionID := actionSource + ":" + payload.Channel.ID
 		if a.sessions != nil {
-			if err := a.sessions.EnsureSession(ctx, actionSessionID, "slack:"+payload.User.ID, a.resolveAgentID(payload.User.ID, payload.Channel.ID)); err != nil {
+			if err := a.sessions.EnsureSession(ctx, actionSessionID, slackPrincipalID(payload.Team.ID, payload.User.ID), a.resolveAgentID(payload.User.ID, payload.Channel.ID)); err != nil {
 				return err
 			}
 		}
