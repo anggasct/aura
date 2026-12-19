@@ -149,7 +149,7 @@ func APIKeyCatalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Output:      fieldsOutput(operation.OutputTable, "id", "persona", "class", "label", "created", "revoked"),
+				Output:      fieldsOutput(operation.OutputTable, "id", "persona", "class", "label", "scopes", "max_rpm", "daily_budget_micros", "created", "revoked"),
 			},
 			{
 				ID:          operationAPIKeyRevoke,

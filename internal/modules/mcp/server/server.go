@@ -276,7 +276,7 @@ func (s *Server) listTools(callCtx *CallContext) []map[string]any {
 		toolsList = append(toolsList, map[string]any{
 			"name":        desc.ID,
 			"description": desc.Summary,
-			"inputSchema": descriptorInputSchema(&desc),
+			"inputSchema": DescriptorInputSchema(&desc),
 		})
 	}
 	return toolsList
@@ -479,7 +479,7 @@ func rpcErrorResponse(id json.RawMessage, code int, message, errCode string) *RP
 	}
 }
 
-func descriptorInputSchema(desc *operation.Descriptor) map[string]any {
+func DescriptorInputSchema(desc *operation.Descriptor) map[string]any {
 	props := make(map[string]any, len(desc.Params))
 	var required []string
 	for i := range desc.Params {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -49,10 +51,21 @@ func (s staticSecretSource) Snapshot(context.Context) (secret.Screen, error) {
 	return s.screen, nil
 }
 
+type rebindingResolver struct {
+	calls atomic.Int32
+}
+
+func (r *rebindingResolver) LookupIP(_ context.Context, _ string) ([]net.IP, error) {
+	if r.calls.Add(1) == 1 {
+		return []net.IP{net.ParseIP("93.184.216.34")}, nil
+	}
+	return []net.IP{net.ParseIP("127.0.0.1")}, nil
+}
+
 func TestA2ADelegateTOFUDigestAndEgressGuards(t *testing.T) {
 	t.Parallel()
 
-	t.Run("egress blocks private IP and redirects", func(t *testing.T) {
+	t.Run("egress blocks private IP, DNS rebinding, and redirects", func(t *testing.T) {
 		t.Parallel()
 		db := sqlitetest.OpenMigrated(t, effect.Schema(), federation.Schema())
 		ctx := t.Context()
@@ -61,7 +74,8 @@ func TestA2ADelegateTOFUDigestAndEgressGuards(t *testing.T) {
 			t.Fatalf("new store: %v", err)
 		}
 		strictClient, err := federation.NewClient(&federation.ClientOptions{
-			Store: store,
+			Store:   store,
+			Secrets: staticSecretSource{screen: staticScreen{}},
 		})
 		if err != nil {
 			t.Fatalf("new client: %v", err)
@@ -73,6 +87,18 @@ func TestA2ADelegateTOFUDigestAndEgressGuards(t *testing.T) {
 			t.Fatalf("expected egress_denied for http scheme, got %v", err)
 		}
 
+		rebindClient, err := federation.NewClient(&federation.ClientOptions{
+			Store:    store,
+			Secrets:  staticSecretSource{screen: staticScreen{}},
+			Resolver: &rebindingResolver{},
+		})
+		if err != nil {
+			t.Fatalf("new rebinding client: %v", err)
+		}
+		if _, _, _, err := rebindClient.FetchCard(ctx, "https://rebind.example.com/.well-known/agent-card.json"); !fault.HasCode(err, federation.ErrorCodeEgressDenied) {
+			t.Fatalf("expected egress_denied on DNS rebinding to 127.0.0.1, got %v", err)
+		}
+
 		redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/other", http.StatusFound)
 		}))
@@ -80,6 +106,7 @@ func TestA2ADelegateTOFUDigestAndEgressGuards(t *testing.T) {
 
 		loopClient, err := federation.NewClient(&federation.ClientOptions{
 			Store:                store,
+			Secrets:              staticSecretSource{screen: staticScreen{}},
 			AllowLoopbackForTest: true,
 		})
 		if err != nil {
@@ -90,13 +117,30 @@ func TestA2ADelegateTOFUDigestAndEgressGuards(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects quarantined/revoked peers and quarantines on card_digest drift", func(t *testing.T) {
+	t.Run("rejects disabled client, quarantined/revoked peers, scope/rate limits, and quarantines on card_digest drift", func(t *testing.T) {
 		t.Parallel()
 		db := sqlitetest.OpenMigrated(t, effect.Schema(), federation.Schema())
 		ctx := t.Context()
 		store, err := federation.NewStore(db)
 		if err != nil {
 			t.Fatalf("new store: %v", err)
+		}
+
+		disabledClient, err := federation.NewClient(&federation.ClientOptions{
+			Store:          store,
+			Secrets:        staticSecretSource{screen: staticScreen{}},
+			ClientDisabled: true,
+		})
+		if err != nil {
+			t.Fatalf("new disabled client: %v", err)
+		}
+		if _, err := disabledClient.Delegate(ctx, &federation.DelegateRequest{
+			OwnerID:   principal.OwnerID,
+			PersonaID: "main",
+			PeerName:  "specialist",
+			TaskInput: json.RawMessage(`{"task":"ping"}`),
+		}); !fault.HasCode(err, federation.ErrorCodeClientDisabled) {
+			t.Fatalf("expected a2a_client_disabled when client is disabled, got %v", err)
 		}
 
 		var cardVersion atomic.Int32
@@ -127,6 +171,7 @@ func TestA2ADelegateTOFUDigestAndEgressGuards(t *testing.T) {
 
 		client, err := federation.NewClient(&federation.ClientOptions{
 			Store:                store,
+			Secrets:              staticSecretSource{screen: staticScreen{}},
 			AllowLoopbackForTest: true,
 		})
 		if err != nil {
@@ -139,13 +184,13 @@ func TestA2ADelegateTOFUDigestAndEgressGuards(t *testing.T) {
 		now := time.Now().UTC()
 		peer := &federation.Peer{
 			ID:              "peer_spec",
-			OwnerID:         "owner",
+			OwnerID:         principal.OwnerID,
 			Name:            "specialist",
 			CardURL:         peerSrv.URL + "/.well-known/agent-card.json",
 			CardDigest:      digest,
 			CardJSON:        rawCard,
 			Status:          federation.PeerStatusQuarantined,
-			MaxCallsPerHour: 30,
+			MaxCallsPerHour: 2,
 			CreatedAt:       now,
 			UpdatedAt:       now,
 		}
@@ -154,7 +199,7 @@ func TestA2ADelegateTOFUDigestAndEgressGuards(t *testing.T) {
 		}
 
 		_, err = client.Delegate(ctx, &federation.DelegateRequest{
-			OwnerID:   "owner",
+			OwnerID:   principal.OwnerID,
 			PersonaID: "main",
 			PeerName:  "specialist",
 			TaskInput: json.RawMessage(`{"task":"ping"}`),
@@ -167,10 +212,22 @@ func TestA2ADelegateTOFUDigestAndEgressGuards(t *testing.T) {
 			t.Fatalf("approve peer: %v", err)
 		}
 
-		res, err := client.Delegate(ctx, &federation.DelegateRequest{
-			OwnerID:        "owner",
+		if _, err := client.Delegate(ctx, &federation.DelegateRequest{
+			OwnerID:        principal.OwnerID,
 			PersonaID:      "main",
 			PeerName:       "specialist",
+			Scope:          "payments:charge",
+			IdempotencyKey: "idem-scope-denied",
+			TaskInput:      json.RawMessage(`{"task":"charge"}`),
+		}); !fault.HasCode(err, federation.ErrorCodeScopeDenied) {
+			t.Fatalf("expected scope_denied for unapproved peer scope, got %v", err)
+		}
+
+		res, err := client.Delegate(ctx, &federation.DelegateRequest{
+			OwnerID:        principal.OwnerID,
+			PersonaID:      "main",
+			PeerName:       "specialist",
+			Scope:          "search",
 			IdempotencyKey: "idem-ok-1",
 			TaskInput:      json.RawMessage(`{"task":"ping"}`),
 		})
@@ -183,7 +240,7 @@ func TestA2ADelegateTOFUDigestAndEgressGuards(t *testing.T) {
 
 		cardVersion.Store(2)
 		_, err = client.Delegate(ctx, &federation.DelegateRequest{
-			OwnerID:        "owner",
+			OwnerID:        principal.OwnerID,
 			PersonaID:      "main",
 			PeerName:       "specialist",
 			IdempotencyKey: "idem-drift-2",
@@ -204,7 +261,7 @@ func TestA2ADelegateTOFUDigestAndEgressGuards(t *testing.T) {
 			t.Fatalf("revoke peer: %v", err)
 		}
 		_, err = client.Delegate(ctx, &federation.DelegateRequest{
-			OwnerID:        "owner",
+			OwnerID:        principal.OwnerID,
 			PersonaID:      "main",
 			PeerName:       "specialist",
 			IdempotencyKey: "idem-revoked-3",
@@ -226,7 +283,7 @@ func TestA2ADelegateRecursiveSecretScreeningFailClosed(t *testing.T) {
 		t.Fatalf("new store: %v", err)
 	}
 
-	t.Run("blocks nested vault secret", func(t *testing.T) {
+	t.Run("blocks nested vault secret in value and map key", func(t *testing.T) {
 		t.Parallel()
 		client, err := federation.NewClient(&federation.ClientOptions{
 			Store:   store,
@@ -236,13 +293,22 @@ func TestA2ADelegateRecursiveSecretScreeningFailClosed(t *testing.T) {
 			t.Fatalf("new client: %v", err)
 		}
 		_, err = client.Delegate(ctx, &federation.DelegateRequest{
-			OwnerID:   "owner",
+			OwnerID:   principal.OwnerID,
 			PersonaID: "main",
 			PeerName:  "any",
 			TaskInput: json.RawMessage(`{"nested":{"arr":["ok","prefix-super-secret-vault-value-suffix"]}}`),
 		})
 		if !fault.HasCode(err, federation.ErrorCodeSensitiveDetected) {
 			t.Fatalf("expected a2a_secret_detected, got %v", err)
+		}
+		_, err = client.Delegate(ctx, &federation.DelegateRequest{
+			OwnerID:   principal.OwnerID,
+			PersonaID: "main",
+			PeerName:  "any",
+			TaskInput: json.RawMessage(`{"key-super-secret-vault-value":"clean"}`),
+		})
+		if !fault.HasCode(err, federation.ErrorCodeSensitiveDetected) {
+			t.Fatalf("expected a2a_secret_detected for secret in map key, got %v", err)
 		}
 	})
 
@@ -256,7 +322,7 @@ func TestA2ADelegateRecursiveSecretScreeningFailClosed(t *testing.T) {
 			t.Fatalf("new client: %v", err)
 		}
 		_, err = client.Delegate(ctx, &federation.DelegateRequest{
-			OwnerID:   "owner",
+			OwnerID:   principal.OwnerID,
 			PersonaID: "main",
 			PeerName:  "any",
 			TaskInput: json.RawMessage(`{"headers":{"token":"ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD"}}`),
@@ -266,7 +332,7 @@ func TestA2ADelegateRecursiveSecretScreeningFailClosed(t *testing.T) {
 		}
 	})
 
-	t.Run("fails closed when vault snapshot errors", func(t *testing.T) {
+	t.Run("fails closed when vault snapshot errors or source is nil", func(t *testing.T) {
 		t.Parallel()
 		client, err := federation.NewClient(&federation.ClientOptions{
 			Store:   store,
@@ -276,13 +342,27 @@ func TestA2ADelegateRecursiveSecretScreeningFailClosed(t *testing.T) {
 			t.Fatalf("new client: %v", err)
 		}
 		_, err = client.Delegate(ctx, &federation.DelegateRequest{
-			OwnerID:   "owner",
+			OwnerID:   principal.OwnerID,
 			PersonaID: "main",
 			PeerName:  "any",
 			TaskInput: json.RawMessage(`{"task":"clean"}`),
 		})
 		if !fault.HasCode(err, federation.ErrorCodeSensitiveScreenUnavailable) {
 			t.Fatalf("expected a2a_secret_screen_unavailable, got %v", err)
+		}
+
+		nilSecretClient, err := federation.NewClient(&federation.ClientOptions{Store: store})
+		if err != nil {
+			t.Fatalf("new nil secret client: %v", err)
+		}
+		_, err = nilSecretClient.Delegate(ctx, &federation.DelegateRequest{
+			OwnerID:   principal.OwnerID,
+			PersonaID: "main",
+			PeerName:  "any",
+			TaskInput: json.RawMessage(`{"task":"clean"}`),
+		})
+		if !fault.HasCode(err, federation.ErrorCodeSensitiveScreenUnavailable) {
+			t.Fatalf("expected a2a_secret_screen_unavailable when secret source is nil, got %v", err)
 		}
 	})
 }
@@ -299,7 +379,7 @@ func TestA2ADelegateEffectJournalAndReconciler(t *testing.T) {
 	ts := turnstore.NewTurnStore(db)
 	if err := turnstore.NewSessionService(db).Create(ctx, &turn.Session{
 		ID:        "sess-1",
-		OwnerID:   "owner",
+		OwnerID:   principal.OwnerID,
 		AgentID:   "main",
 		Metadata:  json.RawMessage(`{}`),
 		CreatedAt: time.Now().UTC(),
@@ -352,6 +432,7 @@ func TestA2ADelegateEffectJournalAndReconciler(t *testing.T) {
 		Store:                store,
 		Journal:              journal,
 		Reconcilers:          reconcilers,
+		Secrets:              staticSecretSource{screen: staticScreen{}},
 		AllowLoopbackForTest: true,
 	})
 	if err != nil {
@@ -364,7 +445,7 @@ func TestA2ADelegateEffectJournalAndReconciler(t *testing.T) {
 	now := time.Now().UTC()
 	peer := &federation.Peer{
 		ID:              "peer_rec",
-		OwnerID:         "owner",
+		OwnerID:         principal.OwnerID,
 		Name:            "reconcile-peer",
 		CardURL:         peerSrv.URL + "/.well-known/agent-card.json",
 		CardDigest:      digest,
@@ -379,7 +460,7 @@ func TestA2ADelegateEffectJournalAndReconciler(t *testing.T) {
 	}
 
 	_, err = client.Delegate(ctx, &federation.DelegateRequest{
-		OwnerID:        "owner",
+		OwnerID:        principal.OwnerID,
 		SessionID:      "sess-1",
 		TurnID:         "turn-1",
 		ToolCallID:     "call-1",
@@ -397,7 +478,7 @@ func TestA2ADelegateEffectJournalAndReconciler(t *testing.T) {
 		t.Fatal("expected a2a/delegate reconciler to be registered")
 	}
 
-	task, err := store.GetTaskByIdempotencyKey(ctx, "owner", "idem-crash-1")
+	task, err := store.GetTaskByIdempotencyKey(ctx, principal.OwnerID, "idem-crash-1")
 	if err != nil {
 		t.Fatalf("get task: %v", err)
 	}

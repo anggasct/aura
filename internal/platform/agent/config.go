@@ -227,6 +227,23 @@ func (c Config) validateAccess() error {
 		if err := validateMessages(field, definition.Messages); err != nil {
 			return err
 		}
+		if definition.A2A != nil {
+			audience := cmp.Or(definition.Audience, AudienceOwner)
+			if definition.A2A.Expose && audience == AudienceOwner {
+				return configkit.Field(field+".a2a.expose", fault.New(ErrorCodePersonaInvalid, "requires audience \"trusted\" or \"public\""))
+			}
+			seenSkills := make(map[string]struct{}, len(definition.A2A.Skills))
+			for _, sk := range definition.A2A.Skills {
+				trimmed := strings.TrimSpace(sk)
+				if trimmed == "" || trimmed != sk {
+					return configkit.Field(field+".a2a.skills", fault.New(ErrorCodePersonaInvalid, "entries must be non-empty without surrounding whitespace"))
+				}
+				if _, dup := seenSkills[sk]; dup {
+					return configkit.Field(field+".a2a.skills", fault.New(ErrorCodePersonaInvalid, "must not list a skill twice"))
+				}
+				seenSkills[sk] = struct{}{}
+			}
+		}
 	}
 	return nil
 }

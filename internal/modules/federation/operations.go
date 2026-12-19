@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
@@ -238,13 +239,20 @@ func (o *Operations) tasksCancel(ctx context.Context, call *operation.Call) (ope
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
+	if task.OwnerID != ownerFor(call) {
+		return operation.Result{}, moduleFailure(fault.New(ErrorCodeNotFound, "a2a task not found"))
+	}
 	if task.Direction == DirectionOutbound && task.PeerID != "" && o.client != nil {
-		if peer, pErr := o.store.GetPeerByID(ctx, task.PeerID); pErr == nil {
-			extID := task.ExternalTaskID
-			if extID == "" {
-				extID = task.ID
-			}
-			_ = o.client.CancelRemoteTask(ctx, &peer, extID)
+		peer, pErr := o.store.GetPeerByID(ctx, task.PeerID)
+		if pErr != nil {
+			return operation.Result{}, moduleFailure(pErr)
+		}
+		extID := task.ExternalTaskID
+		if extID == "" {
+			extID = task.ID
+		}
+		if cErr := o.client.CancelRemoteTask(ctx, &peer, extID); cErr != nil {
+			return operation.Result{}, moduleFailure(cErr)
 		}
 	}
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/anggasct/aura/internal/channels/httpchat"
 	"github.com/anggasct/aura/internal/channels/kit/access"
@@ -63,6 +64,34 @@ func (g *denyingBudgetGate) Admit(context.Context, string, principal.Class) (str
 		return access.BudgetRefusalRateLimited, nil
 	}
 	return "", nil
+}
+
+type recordingLedger struct {
+	mu       sync.Mutex
+	recorded []string
+	updated  []string
+}
+
+func (l *recordingLedger) RecordInboundTask(_ context.Context, id, _, state string, _ time.Time) error {
+	l.mu.Lock()
+	l.recorded = append(l.recorded, id+":"+state)
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *recordingLedger) UpdateInboundTaskState(_ context.Context, id, state string, _ time.Time) error {
+	l.mu.Lock()
+	l.updated = append(l.updated, id+":"+state)
+	l.mu.Unlock()
+	return nil
+}
+
+type staticKeyBudget struct {
+	deny bool
+}
+
+func (b *staticKeyBudget) AllowDailyBudget(context.Context, string, int64) (bool, error) {
+	return !b.deny, nil
 }
 
 func TestA2AAgentCardDiscoveryPublicAndOptInOnly(t *testing.T) {
@@ -156,6 +185,22 @@ func TestA2AAgentCardDiscoveryPublicAndOptInOnly(t *testing.T) {
 		if !strings.Contains(string(body), "booking") || !strings.Contains(string(body), "Bearer") {
 			t.Fatalf("card missing exposed skill or Bearer auth scheme: %s", string(body))
 		}
+		var saw429 bool
+		for range 65 {
+			rReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/.well-known/agent-card.json", http.NoBody)
+			rResp, err := srv.Client().Do(rReq)
+			if err != nil {
+				t.Fatalf("rate limit probe: %v", err)
+			}
+			_ = rResp.Body.Close()
+			if rResp.StatusCode == http.StatusTooManyRequests {
+				saw429 = true
+				break
+			}
+		}
+		if !saw429 {
+			t.Fatal("expected 429 rate limit on /.well-known/agent-card.json after 60 rpm")
+		}
 	})
 }
 
@@ -184,6 +229,8 @@ func TestA2AInboundAuthNonOwnerIsolationAndTaint(t *testing.T) {
 	noScopeToken, noScopeKey := issueTestKey(t, principal.ClassPublic, "concierge", []string{httpchat.MCPScopeRead})
 	unexposedToken, unexposedKey := issueTestKey(t, principal.ClassTrusted, "internal", []string{httpchat.A2AScopeInvoke})
 	publicToken, publicKey := issueTestKey(t, principal.ClassPublic, "concierge", []string{httpchat.A2AScopeInvoke})
+	publicKey.DailyBudgetMicros = 1_000_000
+	publicKey.MaxRequestsPerMinute = 10
 
 	keys := &memKeyStore{keys: map[string]httpchat.Key{
 		ownerKey.ID:     ownerKey,
@@ -194,10 +241,14 @@ func TestA2AInboundAuthNonOwnerIsolationAndTaint(t *testing.T) {
 
 	rt := &recordingA2ARuntime{}
 	budgetGate := &denyingBudgetGate{}
+	keyBudget := &staticKeyBudget{}
+	ledger := &recordingLedger{}
 	a2a, err := httpchat.NewA2ATransport(&httpchat.A2ATransportOptions{
-		Personas: personas,
-		Runtime:  rt,
-		Budgets:  budgetGate,
+		Personas:   personas,
+		Runtime:    rt,
+		Budgets:    budgetGate,
+		KeyBudgets: keyBudget,
+		Ledger:     ledger,
 	})
 	if err != nil {
 		t.Fatalf("new a2a transport: %v", err)
@@ -284,6 +335,20 @@ func TestA2AInboundAuthNonOwnerIsolationAndTaint(t *testing.T) {
 		if req.PrincipalID != "a2a:"+publicKey.ID || req.PrincipalClass != principal.ClassPublic {
 			t.Fatalf("expected isolated a2a principal, got id=%q class=%q", req.PrincipalID, req.PrincipalClass)
 		}
+		ledger.mu.Lock()
+		recCount, updCount := len(ledger.recorded), len(ledger.updated)
+		ledger.mu.Unlock()
+		if recCount != 1 || updCount != 1 {
+			t.Fatalf("expected inbound task persisted to ledger, got recorded=%d updated=%d", recCount, updCount)
+		}
+
+		keyBudget.deny = true
+		respKeyBudget := sendA2A(publicToken, validBody)
+		_ = respKeyBudget.Body.Close()
+		if respKeyBudget.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("expected 429 when per-key daily budget exceeded, got %d", respKeyBudget.StatusCode)
+		}
+		keyBudget.deny = false
 
 		budgetGate.deny = true
 		respBudget := sendA2A(publicToken, validBody)

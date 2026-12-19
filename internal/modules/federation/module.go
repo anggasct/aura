@@ -23,6 +23,7 @@ type ModuleDeps struct {
 }
 
 type Module struct {
+	enabled    bool
 	store      *Store
 	client     *Client
 	operations *Operations
@@ -47,6 +48,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Resolver:        deps.Resolver,
 		MaxPayloadBytes: deps.Config.MaxPayloadBytes,
 		DefaultTimeout:  time.Duration(deps.Config.DefaultTaskTimeout),
+		ClientDisabled:  !deps.Config.A2AClientEnabled,
 		Logger:          deps.Logger,
 	})
 	if err != nil {
@@ -60,6 +62,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		return nil, err
 	}
 	return &Module{
+		enabled:    deps.Config.A2AClientEnabled,
 		store:      store,
 		client:     client,
 		operations: ops,
@@ -96,7 +99,7 @@ func (m *Module) Bindings() []operation.Binding {
 }
 
 func (m *Module) Tools() []toolbroker.ToolRegistration {
-	if m == nil || m.client == nil {
+	if m == nil || m.client == nil || !m.enabled {
 		return nil
 	}
 	return NewToolProvider(m.client).Tools()

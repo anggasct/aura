@@ -45,8 +45,18 @@ type MCPBackend interface {
 	ReadResource(ctx context.Context, uri string, caller *Principal) (json.RawMessage, error)
 }
 
+type MCPApprovalGate interface {
+	RequestApproval(ctx context.Context, opID string, caller *Principal, arguments json.RawMessage, idempotencyKey string) error
+}
+
+type KeyBudgetChecker interface {
+	AllowDailyBudget(ctx context.Context, keyID string, dailyBudgetMicros int64) (bool, error)
+}
+
 type MCPTransportOptions struct {
 	Backend              MCPBackend
+	ApprovalGate         MCPApprovalGate
+	KeyBudgets           KeyBudgetChecker
 	ListenAddress        string
 	AllowNonLoopback     bool
 	AllowApprovalGated   bool
@@ -56,6 +66,8 @@ type MCPTransportOptions struct {
 
 type MCPTransport struct {
 	backend            MCPBackend
+	approvalGate       MCPApprovalGate
+	keyBudgets         KeyBudgetChecker
 	listenAddress      string
 	allowNonLoopback   bool
 	allowApprovalGated bool
@@ -97,6 +109,8 @@ func NewMCPTransport(opts *MCPTransportOptions) (*MCPTransport, error) {
 	}
 	return &MCPTransport{
 		backend:            opts.Backend,
+		approvalGate:       opts.ApprovalGate,
+		keyBudgets:         opts.KeyBudgets,
 		listenAddress:      opts.ListenAddress,
 		allowNonLoopback:   opts.AllowNonLoopback,
 		allowApprovalGated: opts.AllowApprovalGated,
@@ -125,6 +139,17 @@ func (t *MCPTransport) ServeMCP(w http.ResponseWriter, r *http.Request, caller *
 		writeError(w, &errRateLimited)
 		return
 	}
+	if caller.DailyBudgetMicros > 0 && t.keyBudgets != nil {
+		allowed, err := t.keyBudgets.AllowDailyBudget(r.Context(), caller.KeyID, caller.DailyBudgetMicros)
+		if err != nil {
+			writeError(w, &errInternal)
+			return
+		}
+		if !allowed {
+			writeError(w, &errBudgetExhausted)
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodPost:
 		t.handlePost(w, r, caller)
@@ -147,6 +172,9 @@ func (t *MCPTransport) allowRate(caller *Principal) (bool, time.Duration) {
 		t.mu.Lock()
 		lim, ok := t.perKeyLimiters[caller.KeyID]
 		if !ok || int(lim.capacity) != caller.MaxRequestsPerMinute {
+			if len(t.perKeyLimiters) >= maxMCPSSESessions {
+				clear(t.perKeyLimiters)
+			}
 			lim = newRateLimiter(caller.MaxRequestsPerMinute)
 			t.perKeyLimiters[caller.KeyID] = lim
 		}
@@ -174,11 +202,11 @@ func (t *MCPTransport) originAllowed(r *http.Request) bool {
 		return true
 	}
 	if t.allowNonLoopback {
-		if listenHost, _, err := net.SplitHostPort(t.listenAddress); err == nil && strings.EqualFold(u.Hostname(), listenHost) {
-			return true
-		}
-		if r.Host != "" && strings.EqualFold(u.Host, r.Host) {
-			return true
+		if listenHost, _, err := net.SplitHostPort(t.listenAddress); err == nil {
+			trimmedHost := strings.TrimSpace(strings.Trim(listenHost, "[]"))
+			if trimmedHost != "" && trimmedHost != "0.0.0.0" && trimmedHost != "::" && strings.EqualFold(u.Hostname(), trimmedHost) {
+				return true
+			}
 		}
 	}
 	return false
@@ -249,6 +277,21 @@ func (t *MCPTransport) handlePost(w http.ResponseWriter, r *http.Request, caller
 		writeMCPRPC(w, r, map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": list}})
 	case "tools/call":
 		t.handleToolCall(w, r, caller, &req)
+	case "resources/list":
+		if !caller.HasScope(MCPScopeRead) {
+			writeScopeDenied(w, "mcp:read scope required")
+			return
+		}
+		writeMCPRPC(w, r, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result": map[string]any{
+				"resources": []map[string]any{
+					{"uri": "aura://goals", "name": "goals", "mimeType": "application/json"},
+					{"uri": "aura://memory/recent", "name": "recent_memory", "mimeType": "application/json"},
+				},
+			},
+		})
 	case "resources/read":
 		if !caller.HasScope(MCPScopeRead) {
 			writeScopeDenied(w, "mcp:read scope required")
@@ -316,11 +359,13 @@ func (t *MCPTransport) handleToolCall(w http.ResponseWriter, r *http.Request, ca
 		writeScopeDenied(w, "missing required scope for operation")
 		return
 	}
-	if (target.Risk == operation.RiskTrustGrant || target.Risk == operation.RiskDestructive) && !t.allowApprovalGated {
-		writeJSONStatus(w, http.StatusForbidden, map[string]any{
-			"error": map[string]any{"code": "approval_required", "message": "approval-gated operations are disabled"},
-		})
-		return
+	if target.Risk == operation.RiskTrustGrant || target.Risk == operation.RiskDestructive {
+		if !t.allowApprovalGated || t.approvalGate == nil {
+			writeJSONStatus(w, http.StatusForbidden, map[string]any{
+				"error": map[string]any{"code": "approval_required", "message": "approval-gated operations require allow_approval_gated and an approval gate"},
+			})
+			return
+		}
 	}
 	idemKey := strings.TrimSpace(r.Header.Get(MCPHeaderIdempotencyKey))
 	if idemKey == "" && params.Meta != nil {
@@ -337,9 +382,20 @@ func (t *MCPTransport) handleToolCall(w http.ResponseWriter, r *http.Request, ca
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
 	}
+	if (target.Risk == operation.RiskTrustGrant || target.Risk == operation.RiskDestructive) && t.approvalGate != nil {
+		if err := t.approvalGate.RequestApproval(r.Context(), target.ID, caller, args, idemKey); err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			writeJSONStatus(w, http.StatusForbidden, map[string]any{
+				"error": map[string]any{"code": "approval_denied", "message": err.Error()},
+			})
+			return
+		}
+	}
 	data, err := t.backend.Execute(r.Context(), target.ID, caller, args, idemKey)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if r.Context().Err() != nil {
 			return
 		}
 		writeMCPRPC(w, r, map[string]any{
@@ -441,8 +497,8 @@ func (t *MCPTransport) handleDelete(w http.ResponseWriter, r *http.Request, call
 
 func (t *MCPTransport) createSession(keyID string) string {
 	id := "mcp_" + strings.ToLower(rand.Text())
+	var evictedCancels []context.CancelFunc
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if len(t.sessions) >= maxMCPSSESessions {
 		var oldestID string
 		var oldestTime time.Time
@@ -453,6 +509,11 @@ func (t *MCPTransport) createSession(keyID string) string {
 			}
 		}
 		if oldestID != "" {
+			if evicted := t.sessions[oldestID]; evicted != nil {
+				for _, fn := range evicted.cancels {
+					evictedCancels = append(evictedCancels, fn)
+				}
+			}
 			delete(t.sessions, oldestID)
 		}
 	}
@@ -461,6 +522,10 @@ func (t *MCPTransport) createSession(keyID string) string {
 		keyID:     keyID,
 		createdAt: time.Now(),
 		cancels:   make(map[uint64]context.CancelFunc),
+	}
+	t.mu.Unlock()
+	for _, fn := range evictedCancels {
+		fn()
 	}
 	return id
 }

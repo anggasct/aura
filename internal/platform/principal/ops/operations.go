@@ -242,12 +242,15 @@ func (o *Operations) apiKeyList(ctx context.Context, _ *operation.Call) (operati
 	rows := make([]map[string]any, 0, len(keys))
 	for i := range keys {
 		rows = append(rows, map[string]any{
-			"id":      keys[i].ID,
-			"persona": keys[i].PersonaID,
-			"class":   keys[i].Class,
-			"label":   keys[i].Label,
-			"created": keys[i].CreatedAt.UTC().Format(time.RFC3339),
-			"revoked": principal.FormatLastActive(keys[i].RevokedAt),
+			"id":                  keys[i].ID,
+			"persona":             keys[i].PersonaID,
+			"class":               keys[i].Class,
+			"label":               keys[i].Label,
+			"scopes":              strings.Join(keys[i].Scopes, ","),
+			"max_rpm":             keys[i].MaxRequestsPerMinute,
+			"daily_budget_micros": keys[i].DailyBudgetMicros,
+			"created":             keys[i].CreatedAt.UTC().Format(time.RFC3339),
+			"revoked":             principal.FormatLastActive(keys[i].RevokedAt),
 		})
 	}
 	return operation.JSONResult(map[string]any{"rows": rows})

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,6 +56,7 @@ type ClientOptions struct {
 	HTTPClient           *http.Client
 	MaxPayloadBytes      int64
 	DefaultTimeout       time.Duration
+	ClientDisabled       bool
 	AllowLoopbackForTest bool
 	Now                  func() time.Time
 	Logger               *slog.Logger
@@ -68,6 +70,7 @@ type Client struct {
 	httpClient           *http.Client
 	maxPayloadBytes      int64
 	defaultTimeout       time.Duration
+	clientDisabled       bool
 	allowLoopbackForTest bool
 	now                  func() time.Time
 	logger               *slog.Logger
@@ -93,11 +96,16 @@ func NewClient(opts *ClientOptions) (*Client, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	httpClient := opts.HTTPClient
-	if httpClient == nil {
-		httpClient = &http.Client{}
+	var baseClient *http.Client
+	switch {
+	case opts.HTTPClient != nil:
+		baseClient = opts.HTTPClient
+	case opts.AllowLoopbackForTest:
+		baseClient = &http.Client{}
+	default:
+		baseClient = egress.NewClient(opts.Resolver)
 	}
-	clonedClient := *httpClient
+	clonedClient := *baseClient
 	clonedClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return fault.New(ErrorCodeEgressDenied, "http redirects are forbidden for a2a requests")
 	}
@@ -109,6 +117,7 @@ func NewClient(opts *ClientOptions) (*Client, error) {
 		httpClient:           &clonedClient,
 		maxPayloadBytes:      maxPayload,
 		defaultTimeout:       timeout,
+		clientDisabled:       opts.ClientDisabled,
 		allowLoopbackForTest: opts.AllowLoopbackForTest,
 		now:                  now,
 		logger:               logger,
@@ -127,13 +136,12 @@ func CardDigest(raw []byte) string {
 }
 
 func ScreenPayload(ctx context.Context, raw json.RawMessage, source secret.Source) error {
-	var vaultScreen secret.Screen
-	if source != nil {
-		snap, err := source.Snapshot(ctx)
-		if err != nil {
-			return fault.Wrap(ErrorCodeSensitiveScreenUnavailable, "secret screening vault snapshot failed", err)
-		}
-		vaultScreen = snap
+	if source == nil {
+		return fault.New(ErrorCodeSensitiveScreenUnavailable, "secret screening source is not configured")
+	}
+	vaultScreen, err := source.Snapshot(ctx)
+	if err != nil {
+		return fault.Wrap(ErrorCodeSensitiveScreenUnavailable, "secret screening vault snapshot failed", err)
 	}
 	var parsed any
 	if err := json.Unmarshal(raw, &parsed); err != nil {
@@ -157,7 +165,10 @@ func screenJSONValue(val any, vault secret.Screen) error {
 		}
 		return nil
 	case map[string]any:
-		for _, item := range v {
+		for k, item := range v {
+			if pattern, matched := secret.MatchSensitive(k, vault); matched {
+				return fault.New(ErrorCodeSensitiveDetected, fmt.Sprintf("outbound payload key matched sensitive pattern %q", pattern))
+			}
 			if err := screenJSONValue(item, vault); err != nil {
 				return err
 			}
@@ -185,6 +196,16 @@ func (c *Client) validateURL(ctx context.Context, rawURL string) error {
 	return nil
 }
 
+func mapHTTPTransportErr(op string, err error) error {
+	if fault.HasCode(err, ErrorCodeEgressDenied) {
+		return err
+	}
+	if fault.HasCode(err, egress.ErrorCodeEgressDenied) {
+		return fault.Wrap(ErrorCodeEgressDenied, "a2a egress denied", err)
+	}
+	return fault.Wrap(ErrorCodePeerCallFailed, op, err)
+}
+
 func (c *Client) FetchCard(ctx context.Context, cardURL string) (AgentCard, json.RawMessage, string, error) {
 	if err := c.validateURL(ctx, cardURL); err != nil {
 		return AgentCard{}, nil, "", err
@@ -198,10 +219,7 @@ func (c *Client) FetchCard(ctx context.Context, cardURL string) (AgentCard, json
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		if fault.HasCode(err, ErrorCodeEgressDenied) {
-			return AgentCard{}, nil, "", err
-		}
-		return AgentCard{}, nil, "", fault.Wrap(ErrorCodePeerCallFailed, "fetch agent card", err)
+		return AgentCard{}, nil, "", mapHTTPTransportErr("fetch agent card", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -231,6 +249,7 @@ type DelegateRequest struct {
 	ToolCallID     string
 	PersonaID      string
 	PeerName       string
+	Scope          string
 	IdempotencyKey string
 	EventSequence  uint64
 	TaskInput      json.RawMessage
@@ -250,6 +269,9 @@ func (c *Client) Delegate(ctx context.Context, req *DelegateRequest) (DelegateRe
 	if req == nil {
 		return DelegateResult{}, errInvalidArgument("delegate request must not be nil")
 	}
+	if c.clientDisabled {
+		return DelegateResult{}, fault.New(ErrorCodeClientDisabled, "federation.a2a_client_enabled is false")
+	}
 	if int64(len(req.TaskInput)) > c.maxPayloadBytes {
 		return DelegateResult{}, fault.New(ErrorCodePayloadTooLarge, "outbound a2a payload exceeds max_payload_bytes")
 	}
@@ -262,6 +284,20 @@ func (c *Client) Delegate(ctx context.Context, req *DelegateRequest) (DelegateRe
 	}
 	if peer.Status != PeerStatusApproved {
 		return DelegateResult{}, fault.New(ErrorCodePeerNotApproved, fmt.Sprintf("a2a peer %q is %s and not approved", peer.Name, peer.Status))
+	}
+	if scope := strings.TrimSpace(req.Scope); scope != "" {
+		if !slices.Contains(peer.AllowedScopes, scope) {
+			return DelegateResult{}, fault.New(ErrorCodeScopeDenied, fmt.Sprintf("a2a peer %q is not approved for scope %q", peer.Name, scope))
+		}
+	}
+	if peer.MaxCallsPerHour > 0 {
+		recent, err := c.store.CountRecentOutboundTasks(ctx, peer.ID, c.now().UTC().Add(-time.Hour))
+		if err != nil {
+			return DelegateResult{}, err
+		}
+		if recent >= peer.MaxCallsPerHour {
+			return DelegateResult{}, fault.New(ErrorCodeRateLimited, fmt.Sprintf("a2a peer %q exceeded max_calls_per_hour", peer.Name))
+		}
 	}
 	var card AgentCard
 	if err := json.Unmarshal(peer.CardJSON, &card); err != nil {
@@ -286,7 +322,8 @@ func (c *Client) Delegate(ctx context.Context, req *DelegateRequest) (DelegateRe
 	if idemKey == "" {
 		idemKey = deterministicIdempotencyKey(req.OwnerID, peer.ID, req.TaskInput)
 	}
-	if existing, err := c.store.GetTaskByIdempotencyKey(ctx, req.OwnerID, idemKey); err == nil {
+	existing, err := c.store.GetTaskByIdempotencyKey(ctx, req.OwnerID, idemKey)
+	if err == nil {
 		return DelegateResult{
 			TaskID:         existing.ID,
 			ExternalTaskID: existing.ExternalTaskID,
@@ -295,6 +332,9 @@ func (c *Client) Delegate(ctx context.Context, req *DelegateRequest) (DelegateRe
 			Tainted:        true,
 			TaintSource:    string(turn.TaintSourceA2APeerResponse),
 		}, nil
+	}
+	if !fault.HasCode(err, ErrorCodeNotFound) {
+		return DelegateResult{}, err
 	}
 
 	var intentID string
@@ -343,6 +383,9 @@ func (c *Client) Delegate(ctx context.Context, req *DelegateRequest) (DelegateRe
 		UpdatedAt:      now,
 	}
 	if err := c.store.CreateTask(ctx, task); err != nil {
+		if c.journal != nil && intentID != "" {
+			_, _ = c.journal.Fail(ctx, intentID, leaseToken, string(ErrorCodeStorage))
+		}
 		return DelegateResult{}, err
 	}
 
@@ -357,9 +400,12 @@ func (c *Client) Delegate(ctx context.Context, req *DelegateRequest) (DelegateRe
 		},
 	})
 	if err != nil {
+		if c.journal != nil && intentID != "" {
+			_, _ = c.journal.Fail(ctx, intentID, leaseToken, string(ErrorCodePeerCallFailed))
+		}
 		return DelegateResult{}, fault.Wrap(ErrorCodePeerCallFailed, "marshal tasks/send", err)
 	}
-	respBytes, err := c.postJSONRPC(ctx, card.URL, rpcPayload)
+	respBytes, err := c.postJSONRPC(ctx, &peer, card.URL, rpcPayload)
 	if err != nil {
 		if c.journal != nil && intentID != "" {
 			_, _ = c.journal.MarkUnknown(ctx, intentID, leaseToken)
@@ -378,10 +424,15 @@ func (c *Client) Delegate(ctx context.Context, req *DelegateRequest) (DelegateRe
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(respBytes, &rpcResp); err != nil {
+		if c.journal != nil && intentID != "" {
+			_, _ = c.journal.MarkUnknown(ctx, intentID, leaseToken)
+		}
 		return DelegateResult{}, fault.Wrap(ErrorCodePeerCallFailed, "decode tasks/send response", err)
 	}
 	if rpcResp.Error != nil {
-		_ = c.store.UpdateTaskState(ctx, taskID, TaskStateFailed, "", rpcResp.Error.Message, c.now().UTC())
+		if uErr := c.store.UpdateTaskState(ctx, taskID, TaskStateFailed, "", rpcResp.Error.Message, c.now().UTC()); uErr != nil {
+			c.logger.WarnContext(ctx, "failed to mark a2a task failed", "component", "federation", "error", uErr)
+		}
 		if c.journal != nil && intentID != "" {
 			_, _ = c.journal.Fail(ctx, intentID, leaseToken, string(ErrorCodePeerCallFailed))
 		}
@@ -391,11 +442,19 @@ func (c *Client) Delegate(ctx context.Context, req *DelegateRequest) (DelegateRe
 	if state == "" {
 		state = TaskStateCompleted
 	}
+	if !isValidTaskState(state) {
+		if c.journal != nil && intentID != "" {
+			_, _ = c.journal.MarkUnknown(ctx, intentID, leaseToken)
+		}
+		return DelegateResult{}, fault.New(ErrorCodePeerCallFailed, fmt.Sprintf("peer returned invalid task state %q", state))
+	}
 	extID := rpcResp.Result.ID
 	if extID == "" {
 		extID = taskID
 	}
-	_ = c.store.UpdateTaskState(ctx, taskID, state, extID, "", c.now().UTC())
+	if err := c.store.UpdateTaskState(ctx, taskID, state, extID, "", c.now().UTC()); err != nil {
+		return DelegateResult{}, err
+	}
 	if c.journal != nil && intentID != "" {
 		receipt, err := encodeTaskReceipt(taskID, extID, state)
 		if err == nil {
@@ -436,7 +495,7 @@ func (c *Client) GetRemoteTask(ctx context.Context, peer *Peer, externalTaskID s
 	if err != nil {
 		return "", nil, fault.Wrap(ErrorCodePeerCallFailed, "marshal tasks/get", err)
 	}
-	raw, err := c.postJSONRPC(ctx, card.URL, payload)
+	raw, err := c.postJSONRPC(ctx, peer, card.URL, payload)
 	if err != nil {
 		return "", nil, err
 	}
@@ -479,11 +538,11 @@ func (c *Client) CancelRemoteTask(ctx context.Context, peer *Peer, externalTaskI
 	if err != nil {
 		return fault.Wrap(ErrorCodePeerCallFailed, "marshal tasks/cancel", err)
 	}
-	_, err = c.postJSONRPC(ctx, card.URL, payload)
+	_, err = c.postJSONRPC(ctx, peer, card.URL, payload)
 	return err
 }
 
-func (c *Client) postJSONRPC(ctx context.Context, endpoint string, body []byte) ([]byte, error) {
+func (c *Client) postJSONRPC(ctx context.Context, peer *Peer, endpoint string, body []byte) ([]byte, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, c.defaultTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
@@ -491,12 +550,12 @@ func (c *Client) postJSONRPC(ctx context.Context, endpoint string, body []byte) 
 		return nil, fault.Wrap(ErrorCodePeerCallFailed, "build a2a rpc request", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if err := applyPeerAuth(req, peer); err != nil {
+		return nil, err
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		if fault.HasCode(err, ErrorCodeEgressDenied) {
-			return nil, err
-		}
-		return nil, fault.Wrap(ErrorCodePeerCallFailed, "send a2a rpc request", err)
+		return nil, mapHTTPTransportErr("send a2a rpc request", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
@@ -512,6 +571,42 @@ func (c *Client) postJSONRPC(ctx context.Context, endpoint string, body []byte) 
 	return raw, nil
 }
 
+func applyPeerAuth(req *http.Request, peer *Peer) error {
+	if peer == nil || peer.AuthType == "" || peer.AuthType == AuthTypeNone {
+		return nil
+	}
+	if strings.TrimSpace(peer.CredentialRef) == "" {
+		return fault.New(ErrorCodeInvalidArgument, "peer auth_type requires credential_ref")
+	}
+	ref, err := secret.ParseRef(peer.CredentialRef)
+	if err != nil {
+		return fault.Wrap(ErrorCodeInvalidArgument, "invalid peer credential_ref", err)
+	}
+	val, err := ref.Reference().Resolve()
+	if err != nil {
+		return fault.Wrap(ErrorCodePeerCallFailed, "resolve peer credential_ref", err)
+	}
+	switch peer.AuthType {
+	case AuthTypeBearer:
+		req.Header.Set("Authorization", "Bearer "+val)
+		return nil
+	case AuthTypeHeader:
+		req.Header.Set("X-API-Key", val)
+		return nil
+	default:
+		return fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("unsupported peer auth_type %q", peer.AuthType))
+	}
+}
+
+func isValidTaskState(state string) bool {
+	switch state {
+	case TaskStateSubmitted, TaskStateWorking, TaskStateInputRequired, TaskStateCompleted, TaskStateFailed, TaskStateCanceled:
+		return true
+	default:
+		return false
+	}
+}
+
 type Reconciler struct {
 	client *Client
 }
@@ -522,19 +617,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, intent *effect.Intent) (effe
 	if r == nil || r.client == nil || intent == nil {
 		return effect.Evidence{}, errInvalidArgument("reconciler and intent must not be nil")
 	}
-	tasks, err := r.client.store.ListTasks(ctx, "owner", 100)
+	matched, err := r.client.store.GetTaskByEffectIntentID(ctx, intent.ID)
 	if err != nil {
-		return effect.Evidence{}, err
-	}
-	var matched *Task
-	for i := range tasks {
-		if tasks[i].EffectIntentID == intent.ID || (intent.IdempotencyKey != "" && tasks[i].IdempotencyKey == intent.IdempotencyKey) {
-			matched = &tasks[i]
-			break
+		if !fault.HasCode(err, ErrorCodeNotFound) {
+			return effect.Evidence{}, err
 		}
-	}
-	if matched == nil {
-		return effect.Evidence{Definitive: false}, nil
+		if intent.IdempotencyKey == "" {
+			return effect.Evidence{Definitive: false}, nil
+		}
+		matched, err = r.client.store.GetTaskByIdempotencyKeyAnyOwner(ctx, intent.IdempotencyKey)
+		if err != nil {
+			if fault.HasCode(err, ErrorCodeNotFound) {
+				return effect.Evidence{Definitive: false}, nil
+			}
+			return effect.Evidence{}, err
+		}
 	}
 	peer, err := r.client.store.GetPeerByID(ctx, matched.PeerID)
 	if err != nil {
@@ -548,7 +645,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, intent *effect.Intent) (effe
 	if err != nil {
 		return effect.Evidence{}, err
 	}
-	_ = r.client.store.UpdateTaskState(ctx, matched.ID, state, lookupID, "", r.client.now().UTC())
+	if !isValidTaskState(state) {
+		return effect.Evidence{Definitive: false}, nil
+	}
+	if err := r.client.store.UpdateTaskState(ctx, matched.ID, state, lookupID, "", r.client.now().UTC()); err != nil {
+		return effect.Evidence{}, err
+	}
 	receipt, err := encodeTaskReceipt(matched.ID, lookupID, state)
 	if err != nil {
 		return effect.Evidence{}, err

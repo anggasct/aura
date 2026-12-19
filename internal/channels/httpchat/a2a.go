@@ -1,6 +1,7 @@
 package httpchat
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -44,12 +45,19 @@ type A2APersonas interface {
 	ExposedA2APersonas() []agent.Definition
 }
 
+type A2ATaskLedger interface {
+	RecordInboundTask(ctx context.Context, id, personaID, state string, at time.Time) error
+	UpdateInboundTaskState(ctx context.Context, id, state string, at time.Time) error
+}
+
 type A2ATransportOptions struct {
 	Personas        A2APersonas
 	Runtime         turn.AgentRuntime
 	Sessions        SessionStore
 	Budgets         access.BudgetGate
+	KeyBudgets      KeyBudgetChecker
 	Evals           access.EvalGate
+	Ledger          A2ATaskLedger
 	AnswerTexts     func(events []turn.Event) []string
 	MaxPayloadBytes int64
 	MaxConcurrent   int
@@ -61,16 +69,19 @@ type A2ATransport struct {
 	runtime         turn.AgentRuntime
 	sessions        SessionStore
 	budgets         access.BudgetGate
+	keyBudgets      KeyBudgetChecker
 	evals           access.EvalGate
+	ledger          A2ATaskLedger
 	answerTexts     func(events []turn.Event) []string
 	maxPayloadBytes int64
 	cardLimiter     *rateLimiter
 	rpcLimiter      *rateLimiter
 	rpcSlots        *slotTable
 
-	mu        sync.Mutex
-	tasks     map[string]*a2aTaskRecord
-	taskOrder []string
+	mu             sync.Mutex
+	perKeyLimiters map[string]*rateLimiter
+	tasks          map[string]*a2aTaskRecord
+	taskOrder      []string
 }
 
 type a2aTaskRecord struct {
@@ -105,12 +116,15 @@ func NewA2ATransport(opts *A2ATransportOptions) (*A2ATransport, error) {
 		runtime:         opts.Runtime,
 		sessions:        opts.Sessions,
 		budgets:         opts.Budgets,
+		keyBudgets:      opts.KeyBudgets,
 		evals:           opts.Evals,
+		ledger:          opts.Ledger,
 		answerTexts:     opts.AnswerTexts,
 		maxPayloadBytes: maxPayload,
 		cardLimiter:     newRateLimiter(defaultA2ACardRPM),
 		rpcLimiter:      newRateLimiter(rpm),
 		rpcSlots:        newSlotTable(maxConc),
+		perKeyLimiters:  make(map[string]*rateLimiter),
 		tasks:           make(map[string]*a2aTaskRecord),
 	}, nil
 }
@@ -197,6 +211,34 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 		writeError(w, &errRateLimited)
 		return
 	}
+	if caller.MaxRequestsPerMinute > 0 {
+		t.mu.Lock()
+		lim, ok := t.perKeyLimiters[caller.KeyID]
+		if !ok || int(lim.capacity) != caller.MaxRequestsPerMinute {
+			if len(t.perKeyLimiters) >= maxTrackedA2ATasks {
+				clear(t.perKeyLimiters)
+			}
+			lim = newRateLimiter(caller.MaxRequestsPerMinute)
+			t.perKeyLimiters[caller.KeyID] = lim
+		}
+		t.mu.Unlock()
+		if allowed, wait := lim.allow(caller.KeyID, time.Now()); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(max(int(wait/time.Second), 1)))
+			writeError(w, &errRateLimited)
+			return
+		}
+	}
+	if caller.DailyBudgetMicros > 0 && t.keyBudgets != nil {
+		allowed, err := t.keyBudgets.AllowDailyBudget(r.Context(), caller.KeyID, caller.DailyBudgetMicros)
+		if err != nil {
+			writeError(w, &errInternal)
+			return
+		}
+		if !allowed {
+			writeError(w, &errBudgetExhausted)
+			return
+		}
+	}
 
 	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != contentTypeJSON {
 		writeError(w, &errUnsupportedMediaType)
@@ -229,7 +271,7 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 	case "tasks/get":
 		t.handleTasksGet(w, caller, rpcReq.ID, rpcReq.Params)
 	case "tasks/cancel":
-		t.handleTasksCancel(w, caller, rpcReq.ID, rpcReq.Params)
+		t.handleTasksCancel(w, r, caller, rpcReq.ID, rpcReq.Params)
 	default:
 		writeJSONStatus(w, http.StatusOK, map[string]any{
 			"jsonrpc": "2.0",
@@ -309,6 +351,12 @@ func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, c
 		return
 	}
 
+	if t.ledger != nil {
+		if err := t.ledger.RecordInboundTask(ctx, taskID, persona.ID, "submitted", time.Now().UTC()); err != nil {
+			writeError(w, &errInternal)
+			return
+		}
+	}
 	req := &turn.TurnRequest{
 		SessionID:        sessionID,
 		PrincipalID:      a2aPrincipalID,
@@ -337,6 +385,9 @@ func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, c
 			Tainted:   true,
 		}
 		t.putTask(rec)
+		if t.ledger != nil {
+			_ = t.ledger.UpdateInboundTaskState(ctx, taskID, "failed", time.Now().UTC())
+		}
 		writeJSONStatus(w, http.StatusOK, map[string]any{
 			"jsonrpc": "2.0",
 			"id":      rpcID,
@@ -364,6 +415,9 @@ func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, c
 		Tainted:   true,
 	}
 	t.putTask(rec)
+	if t.ledger != nil {
+		_ = t.ledger.UpdateInboundTaskState(ctx, taskID, "completed", time.Now().UTC())
+	}
 	writeJSONStatus(w, http.StatusOK, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      rpcID,
@@ -395,7 +449,7 @@ func (t *A2ATransport) handleTasksGet(w http.ResponseWriter, caller *Principal, 
 	})
 }
 
-func (t *A2ATransport) handleTasksCancel(w http.ResponseWriter, caller *Principal, rpcID, rawParams json.RawMessage) {
+func (t *A2ATransport) handleTasksCancel(w http.ResponseWriter, r *http.Request, caller *Principal, rpcID, rawParams json.RawMessage) {
 	var params struct {
 		ID string `json:"id"`
 	}
@@ -411,6 +465,9 @@ func (t *A2ATransport) handleTasksCancel(w http.ResponseWriter, caller *Principa
 			"error":   map[string]any{"code": -32004, "message": "task not found"},
 		})
 		return
+	}
+	if t.ledger != nil {
+		_ = t.ledger.UpdateInboundTaskState(r.Context(), rec.ID, "canceled", time.Now().UTC())
 	}
 	writeJSONStatus(w, http.StatusOK, map[string]any{
 		"jsonrpc": "2.0",

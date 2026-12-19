@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	maxStdioLineBytes   = 1 << 20
-	maxProxyRespBytes   = 2 << 20
-	defaultProxyTimeout = 30 * time.Second
+	HeaderIdempotencyKey = "Idempotency-Key"
+	maxStdioLineBytes    = 1 << 20
+	maxProxyRespBytes    = 2 << 20
+	defaultProxyTimeout  = 30 * time.Second
 )
 
 func (s *Server) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {

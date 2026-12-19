@@ -660,7 +660,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			return nil, err
 		}
 	}
-	reconcilers, err := buildEffectReconcilers(a.db, effects.Journal(), nil)
+	reconcilers, err := buildEffectReconcilersWithFederation(a.db, effects.Journal(), nil, cfg.Federation, a.logger)
 	if err != nil {
 		return nil, err
 	}
@@ -1191,7 +1191,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	federationMod, err := federation.New(&federation.ModuleDeps{
 		Config:  cfg.Federation,
 		DB:      a.db,
-		Secrets: staticSecretSource{screen: secretVault},
+		Secrets: &strictSecretSource{cfg: cfg},
 		Logger:  a.logger,
 	})
 	if err != nil {
@@ -1329,8 +1329,11 @@ func newMCPServeHandler(cfg *appconfig.Config, regRef **operation.Registry, logg
 			Descriptors: descs,
 			Executor:    exec,
 			Resources:   exec,
-			DaemonProxy: &mcpserver.HTTPDaemonProxy{URL: cfg.MCPServer.DaemonURL},
-			Logger:      logger,
+			DaemonProxy: &mcpserver.HTTPDaemonProxy{
+				URL:         cfg.MCPServer.DaemonURL,
+				BearerToken: strings.TrimSpace(os.Getenv("AURA_MCP_DAEMON_TOKEN")),
+			},
+			Logger: logger,
 		})
 		if err != nil {
 			return operation.Result{}, err

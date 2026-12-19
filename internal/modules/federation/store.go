@@ -243,6 +243,41 @@ func (s *Store) GetTaskByIdempotencyKey(ctx context.Context, ownerID, key string
 	return task, nil
 }
 
+func (s *Store) GetTaskByEffectIntentID(ctx context.Context, effectIntentID string) (Task, error) {
+	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `SELECT `+taskColumns+` FROM a2a_task WHERE effect_intent_id = ? LIMIT 1`, effectIntentID)
+	task, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, fault.New(ErrorCodeNotFound, "a2a task not found")
+	}
+	if err != nil {
+		return Task{}, classifyStoreErr("get task by effect intent id", err)
+	}
+	return task, nil
+}
+
+func (s *Store) GetTaskByIdempotencyKeyAnyOwner(ctx context.Context, key string) (Task, error) {
+	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `SELECT `+taskColumns+` FROM a2a_task WHERE idempotency_key = ? LIMIT 1`, key)
+	task, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, fault.New(ErrorCodeNotFound, "a2a task not found")
+	}
+	if err != nil {
+		return Task{}, classifyStoreErr("get task by idempotency key", err)
+	}
+	return task, nil
+}
+
+func (s *Store) CountRecentOutboundTasks(ctx context.Context, peerID string, since time.Time) (int, error) {
+	var count int
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+SELECT COUNT(*) FROM a2a_task
+WHERE peer_id = ? AND direction = 'outbound' AND created_at >= ?`, peerID, sqlite.FormatTime(since)).Scan(&count)
+	if err != nil {
+		return 0, classifyStoreErr("count recent outbound tasks", err)
+	}
+	return count, nil
+}
+
 func (s *Store) UpdateTaskState(ctx context.Context, id, state, externalID, summary string, at time.Time) error {
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 UPDATE a2a_task

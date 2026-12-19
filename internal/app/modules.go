@@ -60,6 +60,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/eval"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
 	"github.com/anggasct/aura/internal/modules/gittools"
@@ -4645,9 +4646,10 @@ func (b *appMCPBackend) AllowedOperations() []httpchat.MCPOperationInfo {
 			continue
 		}
 		out = append(out, httpchat.MCPOperationInfo{
-			ID:      desc.ID,
-			Summary: desc.Summary,
-			Risk:    desc.Risk,
+			ID:          desc.ID,
+			Summary:     desc.Summary,
+			Risk:        desc.Risk,
+			InputSchema: mcpserver.DescriptorInputSchema(&desc),
 		})
 	}
 	return out
@@ -4664,6 +4666,7 @@ func (b *appMCPBackend) Execute(ctx context.Context, opID string, caller *httpch
 			Class:       caller.Class,
 			AgentID:     caller.PersonaID,
 			Channel:     principal.ChannelHTTP,
+			Direct:      true,
 		},
 		Input:          arguments,
 		IdempotencyKey: idempotencyKey,
@@ -4682,7 +4685,36 @@ func (b *appMCPBackend) ReadResource(ctx context.Context, uri string, caller *ht
 		Class:       caller.Class,
 		AgentID:     caller.PersonaID,
 		Channel:     principal.ChannelHTTP,
+		Direct:      true,
 	})
+}
+
+type a2aTaskLedgerAdapter struct {
+	store *federation.Store
+}
+
+func (a *a2aTaskLedgerAdapter) RecordInboundTask(ctx context.Context, id, personaID, state string, at time.Time) error {
+	if a == nil || a.store == nil {
+		return nil
+	}
+	return a.store.CreateTask(ctx, &federation.Task{
+		ID:          id,
+		OwnerID:     principal.OwnerID,
+		Direction:   federation.DirectionInbound,
+		PersonaID:   personaID,
+		State:       state,
+		Tainted:     true,
+		TaintSource: string(turn.TaintSourceA2AInbound),
+		CreatedAt:   at,
+		UpdatedAt:   at,
+	})
+}
+
+func (a *a2aTaskLedgerAdapter) UpdateInboundTaskState(ctx context.Context, id, state string, at time.Time) error {
+	if a == nil || a.store == nil {
+		return nil
+	}
+	return a.store.UpdateTaskState(ctx, id, state, "", "", at)
 }
 
 type appSessionStoreAdapter struct {
