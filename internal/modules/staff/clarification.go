@@ -28,16 +28,18 @@ const (
 )
 
 type ClarificationBus struct {
-	mu          sync.RWMutex
-	nextID      uint64
-	subscribers map[uint64]func(string)
-	waiters     map[string]int
+	mu            sync.RWMutex
+	nextID        uint64
+	subscribers   map[uint64]func(string)
+	lifecycleSubs map[uint64]func(*ClarificationRecord)
+	waiters       map[string]int
 }
 
 func NewClarificationBus() *ClarificationBus {
 	return &ClarificationBus{
-		subscribers: make(map[uint64]func(string)),
-		waiters:     make(map[string]int),
+		subscribers:   make(map[uint64]func(string)),
+		lifecycleSubs: make(map[uint64]func(*ClarificationRecord)),
+		waiters:       make(map[string]int),
 	}
 }
 
@@ -114,6 +116,41 @@ func (b *ClarificationBus) Subscribe(fn func(childID string)) func() {
 		b.mu.Lock()
 		delete(b.subscribers, id)
 		b.mu.Unlock()
+	}
+}
+
+func (b *ClarificationBus) SubscribeLifecycle(fn func(*ClarificationRecord)) func() {
+	if b == nil || fn == nil {
+		return func() {}
+	}
+	b.mu.Lock()
+	b.nextID++
+	id := b.nextID
+	if b.lifecycleSubs == nil {
+		b.lifecycleSubs = make(map[uint64]func(*ClarificationRecord))
+	}
+	b.lifecycleSubs[id] = fn
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		delete(b.lifecycleSubs, id)
+		b.mu.Unlock()
+	}
+}
+
+func (b *ClarificationBus) NotifyLifecycle(rec *ClarificationRecord) {
+	if b == nil || rec == nil || rec.TokenID == "" {
+		return
+	}
+	cp := *rec
+	b.mu.RLock()
+	listeners := make([]func(*ClarificationRecord), 0, len(b.lifecycleSubs))
+	for _, fn := range b.lifecycleSubs {
+		listeners = append(listeners, fn)
+	}
+	b.mu.RUnlock()
+	for _, fn := range listeners {
+		fn(&cp)
 	}
 }
 
@@ -371,6 +408,7 @@ func (s *ClarificationService) OpenWait(ctx context.Context, req *toolbroker.Dur
 	}
 
 	s.bus.Notify(rec.ChildID)
+	s.bus.NotifyLifecycle(rec)
 	if s.onOpen != nil && !s.bus.HasWaiter(rec.ChildID) {
 		s.onOpen()
 	}
@@ -419,7 +457,15 @@ func (s *ClarificationService) CancelWait(ctx context.Context, tokenID string, n
 	if now.IsZero() {
 		now = s.now().UTC()
 	}
-	return s.store.MarkCancelled(ctx, tokenID, now)
+	existing, found, _ := s.store.GetByToken(ctx, tokenID)
+	if err := s.store.MarkCancelled(ctx, tokenID, now); err != nil {
+		return err
+	}
+	if found && s.bus != nil {
+		existing.State = ClarificationStateCancelled
+		s.bus.NotifyLifecycle(&existing)
+	}
+	return nil
 }
 
 func (s *ClarificationService) PrepareAnswer(ctx context.Context, in *AnswerInput) (ClarificationRecord, []byte, error) {
@@ -463,6 +509,9 @@ func (s *ClarificationService) PrepareAnswer(ctx context.Context, in *AnswerInpu
 	if err != nil {
 		return ClarificationRecord{}, nil, err
 	}
+	if s.bus != nil {
+		s.bus.NotifyLifecycle(&rec)
+	}
 	payload, err := json.Marshal(ClarificationSignalPayload{
 		Status:     "answered",
 		Answer:     answer,
@@ -495,10 +544,21 @@ func (s *ClarificationService) CancelByParentTurn(ctx context.Context, parentSes
 	if strings.TrimSpace(parentSessionID) == "" || strings.TrimSpace(parentTurnID) == "" {
 		return nil
 	}
-	return s.store.RunInTx(ctx, func(txCtx context.Context) error {
-		_, err := s.store.CancelByParentTurn(txCtx, parentSessionID, parentTurnID, s.now().UTC())
+	var cancelled []ClarificationRecord
+	if err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
+		var err error
+		cancelled, err = s.store.CancelByParentTurn(txCtx, parentSessionID, parentTurnID, s.now().UTC())
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	if s.bus != nil {
+		for i := range cancelled {
+			cancelled[i].State = ClarificationStateCancelled
+			s.bus.NotifyLifecycle(&cancelled[i])
+		}
+	}
+	return nil
 }
 
 func (s *ClarificationService) ExpireOverdueAndSignal(ctx context.Context, limit int) (int, error) {
@@ -511,6 +571,12 @@ func (s *ClarificationService) ExpireOverdueAndSignal(ctx context.Context, limit
 	expired, err := s.store.ExpireOverdue(ctx, s.now().UTC(), limit)
 	if err != nil {
 		return 0, err
+	}
+	if s.bus != nil {
+		for i := range expired {
+			expired[i].State = ClarificationStateExpired
+			s.bus.NotifyLifecycle(&expired[i])
+		}
 	}
 	if len(expired) == 0 || s.signals == nil {
 		return len(expired), nil

@@ -329,4 +329,34 @@ func TestAppSessionsNeverLeakChildSessions(t *testing.T) {
 	if len(payload.Sessions) != 1 || payload.Sessions[0].ID != "main/app/visible0123456789abcdef" {
 		t.Fatalf("GET /v1/app/sessions leaked internal sessions: %+v", payload.Sessions)
 	}
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/v1/app/sessions/child:ch-staff-1/events", ""},
+		{http.MethodPost, "/v1/app/sessions/child:ch-staff-1/messages", `{"text":"inject"}`},
+		{http.MethodPost, "/v1/app/sessions/child:ch-staff-1/cancel", ""},
+	} {
+		var r *http.Request
+		if tc.body != "" {
+			r, err = http.NewRequestWithContext(t.Context(), tc.method, rig.server.URL+tc.path, strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", "application/json")
+		} else {
+			r, err = http.NewRequestWithContext(t.Context(), tc.method, rig.server.URL+tc.path, http.NoBody)
+		}
+		if err != nil {
+			t.Fatalf("new request %s %s: %v", tc.method, tc.path, err)
+		}
+		r.Header.Set("Authorization", "Bearer "+cred)
+		res, err := rig.server.Client().Do(r)
+		if err != nil {
+			t.Fatalf("Do(%s %s): %v", tc.method, tc.path, err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s %s = %d, want 403", tc.method, tc.path, res.StatusCode)
+		}
+	}
 }

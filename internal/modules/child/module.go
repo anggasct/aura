@@ -167,16 +167,17 @@ func New(deps *ModuleDeps) (*Module, error) {
 	}
 	var cancelSvc *CancelService
 	if canceller != nil {
-		cancelSvc, err = NewCancelService(registry, canceller)
+		cancelSvc, err = NewCancelServiceWithActivity(registry, canceller, activityBus)
 		if err != nil {
 			return nil, err
 		}
 	}
 	operations, err := NewOperations(&OperationDeps{
-		Store:    store,
-		Registry: registry,
-		Runs:     canceller,
-		Now:      deps.Now,
+		Store:       store,
+		Registry:    registry,
+		Runs:        canceller,
+		ActivityBus: activityBus,
+		Now:         deps.Now,
 	})
 	if err != nil {
 		return nil, err

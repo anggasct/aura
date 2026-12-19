@@ -35,7 +35,7 @@ const (
 )
 
 func ClassifyFailure(state string, res *Result, execErr error, vault *secret.Vault) (errorCode, errorMessage, failedTool string) {
-	if res != nil && strings.TrimSpace(res.ErrorCode) != "" && execErr == nil {
+	if res != nil && strings.TrimSpace(res.ErrorCode) != "" {
 		errorCode = truncateUTF8Bytes(strings.TrimSpace(res.ErrorCode), maxErrorCodeBytes)
 	} else {
 		errorCode = classifyErrorCode(state, execErr)

@@ -181,6 +181,9 @@ func normalizeContentType(header string, sample []byte) string {
 }
 
 func (h *Handler) ensureOwnerAppSession(ctx context.Context, sessionID, ownerID string) (turn.Session, error) {
+	if turn.IsReservedSessionID(sessionID) {
+		return turn.Session{}, fault.New(ErrorCodeForbidden, "cannot send messages to an internal session")
+	}
 	if h.sessions == nil {
 		return turn.Session{}, fault.New(ErrorCodeUnavailable, "session store is unavailable")
 	}

@@ -158,3 +158,86 @@ func TestStaffDelegateDefaultsToBackgroundAndResolvesBudgetFloor(t *testing.T) {
 		t.Fatalf("researcher low explicit budget = %d, want clamped floor 32000", researcherBudget)
 	}
 }
+
+func TestStaffDelegateExplicitSyncWakeupDepthAndParentBudgetCap(t *testing.T) {
+	ctx := t.Context()
+	db := openStaffTestDB(t)
+	store, err := NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	catalog := &testBudgetCatalog{
+		specialists: map[string][]SpecialistInfo{
+			"main": {
+				{ID: "researcher", Name: "Researcher", RoutingTags: []string{"research"}, Tools: []string{"web_search"}},
+			},
+		},
+		allowed: map[string][]string{"main->researcher": {"web_search"}},
+	}
+	backend := newFakeBackend(db, t)
+	backend.onSpawn = func(rec DelegationRecord) {
+		backend.settle(rec.ChildID, "succeeded", "sync result", 120, 10, false)
+	}
+	cfg := Default()
+	cfg.Enabled = true
+	svc, err := NewService(&ServiceDeps{
+		Config:  cfg,
+		Catalog: catalog,
+		Backend: backend,
+		Store:   store,
+		Now:     func() time.Time { return time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	ops := NewOperations(svc, nil)
+	var delegateHandler operation.Handler
+	for _, b := range ops.Bindings() {
+		if b.ID == operationDelegate {
+			delegateHandler = b.Handle
+		}
+	}
+
+	res, err := delegateHandler(ctx, &operation.Call{
+		Input: json.RawMessage(`{"agent_id":"researcher","task":"sync lookup","background":false}`),
+		Caller: operation.Caller{
+			Surface:         operation.SurfaceAgent,
+			Class:           principal.ClassOwner,
+			PrincipalID:     principal.OwnerID,
+			AgentID:         "main",
+			SessionID:       "main/app/s-sync",
+			TurnID:          "turn-1",
+			BudgetMaxTokens: 10000,
+		},
+	})
+	if err != nil {
+		t.Fatalf("explicit background:false delegate: %v", err)
+	}
+	var out DelegateResponse
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if out.CompletedCount != 1 || len(out.Delegations) != 1 || out.Delegations[0].Output != "sync result" {
+		t.Fatalf("sync delegate response = %+v, want CompletedCount=1", out)
+	}
+	if len(backend.spawnRequests) != 1 || !backend.spawnRequests[0].SuppressCompletionWakeup {
+		t.Fatalf("sync spawn SuppressCompletionWakeup = false, want true")
+	}
+	if backend.spawnRequests[0].BudgetTokens != 10000 {
+		t.Fatalf("BudgetTokens = %d, want clamped to ParentBudgetTokens=10000", backend.spawnRequests[0].BudgetTokens)
+	}
+
+	_, err = svc.Delegate(ctx, &DelegateRequest{
+		PrincipalClass:     principal.ClassOwner,
+		OwnerID:            principal.OwnerID,
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "main/app/s-sync",
+		ParentOrigin:       turn.OriginApp,
+		ParentWakeupDepth:  maxStaffWakeupDepth,
+		Background:         true,
+		Tasks:              []DelegationTaskSpec{{AgentID: "researcher", Task: "too deep"}},
+	})
+	if err == nil {
+		t.Fatal("expected wakeup-depth ceiling error for background delegation")
+	}
+}

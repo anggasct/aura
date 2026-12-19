@@ -11,17 +11,19 @@ import (
 )
 
 type OperationDeps struct {
-	Store    Store
-	Registry CancelRegistry
-	Runs     Canceller
-	Now      func() time.Time
+	Store       Store
+	Registry    CancelRegistry
+	Runs        Canceller
+	ActivityBus *ActivityBus
+	Now         func() time.Time
 }
 
 type Operations struct {
-	store    Store
-	registry CancelRegistry
-	runs     Canceller
-	now      func() time.Time
+	store       Store
+	registry    CancelRegistry
+	runs        Canceller
+	activityBus *ActivityBus
+	now         func() time.Time
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -33,10 +35,11 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		now = time.Now
 	}
 	return &Operations{
-		store:    deps.Store,
-		registry: deps.Registry,
-		runs:     deps.Runs,
-		now:      now,
+		store:       deps.Store,
+		registry:    deps.Registry,
+		runs:        deps.Runs,
+		activityBus: deps.ActivityBus,
+		now:         now,
 	}, nil
 }
 
@@ -253,6 +256,9 @@ func (o *Operations) cancel(ctx stdcontext.Context, call *operation.Call) (opera
 		}
 		if err := o.registry.SetChildState(ctx, id, targetState, now); err != nil {
 			return operation.Result{}, err
+		}
+		if o.activityBus != nil {
+			o.activityBus.Publish(ActivityEvent{ChildID: id, State: targetState})
 		}
 		return operation.JSONResult(map[string]any{"id": id, "state": targetState})
 	})

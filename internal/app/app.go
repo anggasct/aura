@@ -3117,8 +3117,9 @@ func (b *build) buildProbe() error {
 		if effErr != nil {
 			return effErr
 		}
-		activitySvc := newAppActivityService(b.db, b.childMod, b.staffMod, b.commandCenterMod, b.registry, resolvedAllSecrets(b.cfg), nil)
-		staffClarifications := newAppStaffClarificationAdapter(b.db, b.staffMod, b.registry, s.appPush)
+		activityVault := resolvedAllSecrets(b.cfg)
+		activitySvc := newAppActivityService(b.db, b.childMod, b.staffMod, b.commandCenterMod, b.registry, activityVault, nil)
+		staffClarifications := newAppStaffClarificationAdapter(b.db, b.staffMod, b.registry, activityVault, s.appPush)
 		activityEmitter := appchannel.NewActivityEmitter(s.appHub, 0)
 		activityBridge := newAppActivityBridge(activitySvc, activityEmitter, s.appPush)
 		if err := b.group.Defer("app_activity", func(context.Context) error {

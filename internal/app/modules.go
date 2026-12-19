@@ -15508,6 +15508,7 @@ const (
 type appActivityService struct {
 	db        *sql.DB
 	sessions  turnstore.SessionService
+	turnStore *turnstore.TurnStore
 	childMod  *child.Module
 	staffMod  *staff.Module
 	centerMod *commandcenter.Module
@@ -15529,12 +15530,15 @@ func newAppActivityService(
 		clock = func() time.Time { return time.Now().UTC() }
 	}
 	var sessions turnstore.SessionService
+	var ts *turnstore.TurnStore
 	if db != nil {
 		sessions = turnstore.NewSessionService(db)
+		ts = turnstore.NewTurnStore(db)
 	}
 	return &appActivityService{
 		db:        db,
 		sessions:  sessions,
+		turnStore: ts,
 		childMod:  childMod,
 		staffMod:  staffMod,
 		centerMod: centerMod,
@@ -15586,6 +15590,68 @@ func (s *appActivityService) redact(text string) string {
 		return "[REDACTED]"
 	}
 	return truncateActivityUTF8(out, maxActivityTraceTextByte)
+}
+
+func (s *appActivityService) redactSnapshot(snap *cc.CommandCenterSnapshot) (steps []cc.RunStep, workers []cc.WorkerSummary, verification *cc.VerificationVerdict, pending *cc.PendingAction) {
+	if snap == nil {
+		return nil, nil, nil, nil
+	}
+	if len(snap.Steps) > 0 {
+		steps = make([]cc.RunStep, len(snap.Steps))
+		for i := range snap.Steps {
+			st := snap.Steps[i]
+			st.Title = s.redact(st.Title)
+			steps[i] = st
+		}
+	}
+	if len(snap.Workers) > 0 {
+		workers = make([]cc.WorkerSummary, len(snap.Workers))
+		for i := range snap.Workers {
+			w := snap.Workers[i]
+			w.ErrorMessage = s.redact(w.ErrorMessage)
+			workers[i] = w
+		}
+	}
+	if snap.Verification != nil {
+		v := *snap.Verification
+		v.Summary = s.redact(v.Summary)
+		if len(v.Findings) > 0 {
+			findings := make([]cc.VerificationFinding, len(v.Findings))
+			for i := range v.Findings {
+				f := v.Findings[i]
+				f.Location = s.redact(f.Location)
+				f.Issue = s.redact(f.Issue)
+				f.Suggestion = s.redact(f.Suggestion)
+				findings[i] = f
+			}
+			v.Findings = findings
+		}
+		verification = &v
+	}
+	if snap.PendingAction != nil {
+		pa := *snap.PendingAction
+		pa.Summary = s.redact(pa.Summary)
+		pending = &pa
+	}
+	return steps, workers, verification, pending
+}
+
+func (s *appActivityService) workerParentRunID(ctx context.Context, childID string) string {
+	if s == nil || s.centerMod == nil || s.centerMod.Manager() == nil || strings.TrimSpace(childID) == "" {
+		return ""
+	}
+	snaps, err := s.centerMod.Control().ListRuns(ctx, "", 100)
+	if err != nil {
+		return ""
+	}
+	for i := range snaps {
+		for j := range snaps[i].Workers {
+			if snaps[i].Workers[j].ChildID == childID {
+				return snaps[i].RunID
+			}
+		}
+	}
+	return ""
 }
 
 func (s *appActivityService) worktreeSummary(ctx context.Context, run *child.Run) *appchannel.ActivityWorktreeSummary {
@@ -15684,6 +15750,7 @@ func (s *appActivityService) ListRuns(ctx context.Context, filter *appchannel.Ac
 						continue
 					}
 				}
+				steps, workers, verification, pending := s.redactSnapshot(snap)
 				items = append(items, appchannel.ActivityRunItem{
 					Kind:            "center",
 					ID:              snap.RunID,
@@ -15695,10 +15762,10 @@ func (s *appActivityService) ListRuns(ctx context.Context, filter *appchannel.Ac
 					TokensUsed:      snap.TokensUsed,
 					CostMicros:      snap.CostMicros,
 					Tainted:         snap.Tainted,
-					Steps:           snap.Steps,
-					Workers:         snap.Workers,
-					Verification:    snap.Verification,
-					PendingAction:   snap.PendingAction,
+					Steps:           steps,
+					Workers:         workers,
+					Verification:    verification,
+					PendingAction:   pending,
 					CreatedAt:       snap.UpdatedAt,
 					UpdatedAt:       snap.UpdatedAt,
 				})
@@ -15819,7 +15886,8 @@ func (s *appActivityService) GetTrace(ctx context.Context, ownerID, kind, id str
 		if s.sessionOwner(ctx, snap.SessionID) != ownerID {
 			return appchannel.ActivityTraceResponse{}, false, nil
 		}
-		msgs, _ := s.centerMod.Control().ListMessages(ctx, id, 0, limit)
+		sinceSeq := max(int64(0), snap.LastSeq-int64(limit))
+		msgs, _ := s.centerMod.Control().ListMessages(ctx, id, sinceSeq, limit)
 		redactedMsgs := make([]cc.BoardMessage, 0, len(msgs))
 		for i := range msgs {
 			m := msgs[i]
@@ -15849,7 +15917,13 @@ func (s *appActivityService) GetTrace(ctx context.Context, ownerID, kind, id str
 
 	traceEvents := []appchannel.ActivityTraceEvent{}
 	if s.sessions != nil && strings.TrimSpace(run.ChildSessionID) != "" {
-		rawEvents, evErr := s.sessions.ListEvents(ctx, run.ChildSessionID, 0, limit)
+		var afterSeq uint64
+		if s.turnStore != nil {
+			if latestSeq, seqErr := s.turnStore.LatestSessionSequence(ctx, run.ChildSessionID); seqErr == nil && latestSeq > uint64(limit) {
+				afterSeq = latestSeq - uint64(limit)
+			}
+		}
+		rawEvents, evErr := s.sessions.ListEvents(ctx, run.ChildSessionID, afterSeq, limit)
 		if evErr == nil {
 			traceEvents = make([]appchannel.ActivityTraceEvent, 0, len(rawEvents))
 			for i := range rawEvents {
@@ -15906,7 +15980,7 @@ func (s *appActivityService) summarizeTraceEvent(ev *turn.Event) appchannel.Acti
 			if p.FunctionResponse != nil && strings.TrimSpace(p.FunctionResponse.Name) != "" {
 				out.Phase = "tool_result"
 				out.ToolName = strings.TrimSpace(p.FunctionResponse.Name)
-				if errVal, ok := p.FunctionResponse.Response["error"]; ok && errVal != nil {
+				if traceToolResponseIsError(p.FunctionResponse.Response) {
 					out.IsError = true
 					parts = append(parts, "tool error "+out.ToolName)
 				} else {
@@ -15930,6 +16004,30 @@ func (s *appActivityService) summarizeTraceEvent(ev *turn.Event) appchannel.Acti
 	return out
 }
 
+func traceToolResponseIsError(resp map[string]any) bool {
+	if len(resp) == 0 {
+		return false
+	}
+	if v, ok := resp["is_error"].(bool); ok && v {
+		return true
+	}
+	if v, ok := resp["ok"].(bool); ok && !v {
+		return true
+	}
+	if errVal, ok := resp["error"]; ok && errVal != nil {
+		if s, ok := errVal.(string); !ok || strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	if status, ok := resp["status"].(string); ok {
+		switch strings.ToLower(strings.TrimSpace(status)) {
+		case "error", "failed", "denied", "policy_denied", "approval_denied", "timeout", "timed_out":
+			return true
+		}
+	}
+	return false
+}
+
 func truncateActivityUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
@@ -15945,6 +16043,7 @@ type appStaffClarificationAdapter struct {
 	staffMod *staff.Module
 	sessions turnstore.SessionService
 	registry *auraagent.Registry
+	vault    *secret.Vault
 	push     *appdevice.PushDispatcher
 }
 
@@ -15952,6 +16051,7 @@ func newAppStaffClarificationAdapter(
 	db *sql.DB,
 	staffMod *staff.Module,
 	registry *auraagent.Registry,
+	vault *secret.Vault,
 	push *appdevice.PushDispatcher,
 ) *appStaffClarificationAdapter {
 	if staffMod == nil || staffMod.Store() == nil || staffMod.Clarifications() == nil {
@@ -15965,19 +16065,40 @@ func newAppStaffClarificationAdapter(
 		staffMod: staffMod,
 		sessions: sessions,
 		registry: registry,
+		vault:    vault,
 		push:     push,
 	}
 }
 
 func (a *appStaffClarificationAdapter) ownerOfSession(ctx context.Context, sessionID string) string {
 	if a == nil || a.sessions == nil || strings.TrimSpace(sessionID) == "" {
-		return principal.OwnerID
+		return ""
 	}
 	sess, err := a.sessions.Get(ctx, strings.TrimSpace(sessionID))
 	if err != nil || strings.TrimSpace(sess.OwnerID) == "" {
 		return ""
 	}
 	return strings.TrimSpace(sess.OwnerID)
+}
+
+func (a *appStaffClarificationAdapter) redact(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	var vault *secret.Vault
+	if a != nil {
+		vault = a.vault
+	}
+	out := secret.RedactSensitive(trimmed, vault)
+	var screen secret.Screen
+	if vault != nil {
+		screen = vault
+	}
+	if _, matched := secret.MatchSensitive(out, screen); matched {
+		return "[REDACTED]"
+	}
+	return out
 }
 
 func (a *appStaffClarificationAdapter) toItem(ctx context.Context, rec *staff.ClarificationRecord) appchannel.StaffClarificationItem {
@@ -15994,8 +16115,8 @@ func (a *appStaffClarificationAdapter) toItem(ctx context.Context, rec *staff.Cl
 		SpecialistID:    rec.SpecialistAgentID,
 		SpecialistName:  name,
 		OwnerID:         a.ownerOfSession(ctx, rec.ParentSessionID),
-		Question:        rec.Question,
-		ContextSummary:  rec.ContextSummary,
+		Question:        a.redact(rec.Question),
+		ContextSummary:  a.redact(rec.ContextSummary),
 		State:           rec.State,
 		CreatedAt:       rec.CreatedAt,
 		ExpiresAt:       rec.ExpiresAt,
@@ -16088,11 +16209,11 @@ func newAppActivityBridge(
 		b.unsubs = append(b.unsubs, unsub)
 	}
 	if svc.staffMod != nil && svc.staffMod.Clarifications() != nil && svc.staffMod.Clarifications().Bus() != nil {
-		unsub := svc.staffMod.Clarifications().Bus().Subscribe(b.onStaffClarificationOpened)
+		unsub := svc.staffMod.Clarifications().Bus().SubscribeLifecycle(b.onStaffClarificationLifecycle)
 		b.unsubs = append(b.unsubs, unsub)
 	}
 	if svc.centerMod != nil && svc.centerMod.Manager() != nil {
-		unsub := svc.centerMod.Control().Subscribe("*", b)
+		unsub := svc.centerMod.Control().Subscribe("", b)
 		b.unsubs = append(b.unsubs, unsub)
 	}
 	return b
@@ -16156,7 +16277,8 @@ func (b *appActivityBridge) emitChild(childID, focusTool string, overrideTokens,
 	if overrideCost >= 0 {
 		cost = overrideCost
 	}
-	kind := classifyChildRunKind(&run, "", b.svc.staffMod != nil)
+	parentRunID := b.svc.workerParentRunID(ctx, run.ID)
+	kind := classifyChildRunKind(&run, parentRunID, b.svc.staffMod != nil)
 	wt := b.svc.worktreeSummary(ctx, &run)
 
 	b.emitter.PublishChildUpdated(ownerID, &appchannel.ActivityChildUpdatedPayload{
@@ -16210,44 +16332,42 @@ func (b *appActivityBridge) emitChild(childID, focusTool string, overrideTokens,
 	}
 }
 
-func (b *appActivityBridge) onStaffClarificationOpened(childID string) {
-	if b == nil || b.svc == nil || b.svc.staffMod == nil || b.svc.staffMod.Store() == nil || b.emitter == nil {
+func (b *appActivityBridge) onStaffClarificationLifecycle(rec *staff.ClarificationRecord) {
+	if b == nil || b.svc == nil || b.emitter == nil || rec == nil || strings.TrimSpace(rec.TokenID) == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	recs, err := b.svc.staffMod.Store().ListPendingByChildIDs(ctx, []string{childID})
-	if err != nil || len(recs) == 0 {
+	ownerID := b.svc.sessionOwner(ctx, rec.ParentSessionID)
+	if ownerID == "" {
 		return
 	}
-	for i := range recs {
-		rec := &recs[i]
-		ownerID := b.svc.sessionOwner(ctx, rec.ParentSessionID)
-		if ownerID == "" {
-			continue
-		}
-		b.emitter.PublishStaffClarification(ownerID, &appchannel.ActivityStaffClarificationPayload{
-			TokenID:         rec.TokenID,
-			ChildID:         rec.ChildID,
-			ParentSessionID: rec.ParentSessionID,
-			SpecialistID:    rec.SpecialistAgentID,
-			SpecialistName:  b.svc.agentDisplayName(rec.SpecialistAgentID),
-			Question:        b.svc.redact(rec.Question),
-			ContextSummary:  b.svc.redact(rec.ContextSummary),
-			ExpiresAt:       rec.ExpiresAt,
-			State:           rec.State,
-		})
-		if b.push != nil {
-			_ = b.push.EnqueueForOwner(
-				ctx,
-				ownerID,
-				appdevice.PushEventClarification,
-				rec.TokenID,
-				appdevice.PushPriorityUrgent,
-				"staff-clarification:"+rec.TokenID,
-			)
-		}
+	b.emitter.PublishStaffClarification(ownerID, &appchannel.ActivityStaffClarificationPayload{
+		TokenID:         rec.TokenID,
+		ChildID:         rec.ChildID,
+		ParentSessionID: rec.ParentSessionID,
+		SpecialistID:    rec.SpecialistAgentID,
+		SpecialistName:  b.svc.agentDisplayName(rec.SpecialistAgentID),
+		Question:        b.svc.redact(rec.Question),
+		ContextSummary:  b.svc.redact(rec.ContextSummary),
+		ExpiresAt:       rec.ExpiresAt,
+		State:           rec.State,
+	})
+	if b.push == nil {
+		return
+	}
+	if rec.State == staff.ClarificationStatePending {
+		_ = b.push.EnqueueForOwner(
+			ctx,
+			ownerID,
+			appdevice.PushEventClarification,
+			rec.TokenID,
+			appdevice.PushPriorityUrgent,
+			"staff-clarification:"+rec.TokenID,
+		)
+	} else {
+		_ = b.push.SupersedeByRef(ctx, appdevice.PushEventClarification, rec.TokenID)
 	}
 }
 
@@ -16259,6 +16379,7 @@ func (b *appActivityBridge) OnSnapshot(ctx context.Context, snap *cc.CommandCent
 	if ownerID == "" {
 		return
 	}
+	steps, workers, verification, pending := b.svc.redactSnapshot(snap)
 	b.emitter.PublishCenterSnapshot(ownerID, &appchannel.ActivityCenterSnapshotPayload{
 		RunID:           snap.RunID,
 		ParentSessionID: snap.SessionID,
@@ -16266,10 +16387,10 @@ func (b *appActivityBridge) OnSnapshot(ctx context.Context, snap *cc.CommandCent
 		State:           snap.State,
 		Focus:           b.svc.redact(snap.Focus),
 		Tainted:         snap.Tainted,
-		Steps:           snap.Steps,
-		Workers:         snap.Workers,
-		Verification:    snap.Verification,
-		PendingAction:   snap.PendingAction,
+		Steps:           steps,
+		Workers:         workers,
+		Verification:    verification,
+		PendingAction:   pending,
 		LastSeq:         snap.LastSeq,
 		TokensUsed:      snap.TokensUsed,
 		CostMicros:      snap.CostMicros,

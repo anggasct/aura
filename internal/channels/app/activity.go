@@ -204,9 +204,9 @@ func (h *Handler) handleGetActivityTrace(w http.ResponseWriter, r *http.Request,
 	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	switch kind {
-	case "center", "staff", "child":
+	case "center", "staff", "child", "worker":
 	default:
-		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "kind must be center, staff, or child")
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "kind must be center, staff, child, or worker")
 		return
 	}
 	limit := defaultActivityTraceLimit

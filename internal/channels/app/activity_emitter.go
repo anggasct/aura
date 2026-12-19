@@ -153,8 +153,23 @@ func (e *ActivityEmitter) PublishCenterSnapshot(ownerID string, payload *Activit
 	e.publishCoalesced(ownerID, key, ActivityFrameCenterSnapshot, cp.ParentSessionID, string(cp.State), &cp, urgent)
 }
 
+func isTerminalActivityState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "succeeded", "failed", "cancelled", "deadline_exceeded", "interrupted":
+		return true
+	default:
+		return false
+	}
+}
+
 func (e *ActivityEmitter) PublishCenterMessage(ownerID string, payload *ActivityCenterMessagePayload) {
 	if e == nil || e.hub == nil || payload == nil || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(payload.RunID) == "" {
+		return
+	}
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
 		return
 	}
 	e.publishNow(ownerID, ActivityFrameCenterMessage, "", payload)
@@ -162,6 +177,12 @@ func (e *ActivityEmitter) PublishCenterMessage(ownerID string, payload *Activity
 
 func (e *ActivityEmitter) PublishStaffClarification(ownerID string, payload *ActivityStaffClarificationPayload) {
 	if e == nil || e.hub == nil || payload == nil || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(payload.TokenID) == "" {
+		return
+	}
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
 		return
 	}
 	e.publishNow(ownerID, ActivityFrameStaffClarification, payload.ParentSessionID, payload)
@@ -196,7 +217,11 @@ func (e *ActivityEmitter) publishCoalesced(ownerID, key, frameType, sessionID, s
 	if !seen || prevState != state {
 		immediate = true
 	}
-	e.lastStates[key] = state
+	if isTerminalActivityState(state) {
+		delete(e.lastStates, key)
+	} else {
+		e.lastStates[key] = state
+	}
 
 	if immediate {
 		if existing, ok := e.pending[key]; ok {

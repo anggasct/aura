@@ -420,15 +420,20 @@ func (s *SQLiteStore) setState(ctx context.Context, id string, generation int, s
 		if state == StatusFailed {
 			completedRaw = nowFormatted
 		}
+		defaultCode := classifyErrorCode(state, nil)
+		defaultMsg := humanFailureCause(defaultCode)
 		query = `UPDATE child_run SET state = ?, result_status = NULL, result_output = NULL,
 			result_artifacts_json = '[]',
 			completed_at = ?,
 			result_provenance = NULL, result_child_id = NULL, result_session_id = NULL,
 			result_context_digest = NULL, result_durable_key = NULL, result_source_range = NULL,
-			result_model = NULL, result_prompt_version = NULL, result_trust = NULL, updated_at = ?
+			result_model = NULL, result_prompt_version = NULL, result_trust = NULL,
+			error_code = CASE WHEN error_code = '' THEN ? ELSE error_code END,
+			error_message = CASE WHEN error_message = '' THEN ? ELSE error_message END,
+			updated_at = ?
 		 WHERE id = ? AND state NOT IN (?, ?, ?, ?, ?)`
 		args = []any{
-			state, completedRaw, nowFormatted, id,
+			state, completedRaw, defaultCode, defaultMsg, nowFormatted, id,
 			StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
 		}
 	} else {
@@ -783,6 +788,7 @@ func (s *SQLiteStore) handoffQueuedMessagesTx(txCtx context.Context, current *Ru
 			`UPDATE child_run
 			 SET state = ?, generation = ?, durable_key = ?, deadline = ?,
 			     parent_tainted = 1, parent_taint_source = COALESCE(NULLIF(parent_taint_source, ''), ?),
+			     error_code = '', error_message = '', failed_tool = '',
 			     updated_at = ?
 			 WHERE id = ? AND generation = ?`,
 			StatusQueued, nextGen, nextKey, sqlite.FormatTime(nextDeadline),
@@ -793,7 +799,8 @@ func (s *SQLiteStore) handoffQueuedMessagesTx(txCtx context.Context, current *Ru
 	} else {
 		if _, err := conn.ExecContext(txCtx,
 			`UPDATE child_run
-			 SET state = ?, generation = ?, durable_key = ?, deadline = ?, updated_at = ?
+			 SET state = ?, generation = ?, durable_key = ?, deadline = ?,
+			     error_code = '', error_message = '', failed_tool = '', updated_at = ?
 			 WHERE id = ? AND generation = ?`,
 			StatusQueued, nextGen, nextKey, sqlite.FormatTime(nextDeadline),
 			nowFormatted, current.ID, generation,

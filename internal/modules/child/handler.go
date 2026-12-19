@@ -515,13 +515,14 @@ func decodeChildClock(raw []byte) (childClockRecord, bool) {
 }
 
 type childExecRecord struct {
-	Result    Result `json:"result"`
-	ErrorKind string `json:"error_kind,omitempty"`
-	ErrorCode string `json:"error_code,omitempty"`
-	ErrorText string `json:"error_text,omitempty"`
+	Result      Result `json:"result"`
+	ErrorKind   string `json:"error_kind,omitempty"`
+	ErrorCode   string `json:"error_code,omitempty"`
+	FailureCode string `json:"failure_code,omitempty"`
+	ErrorText   string `json:"error_text,omitempty"`
 }
 
-func encodeChildExecRecord(res *Result, runErr error) childExecRecord {
+func encodeChildExecRecord(res *Result, runErr error, vault *secret.Vault) childExecRecord {
 	rec := childExecRecord{}
 	if res != nil {
 		rec.Result = *res
@@ -529,9 +530,11 @@ func encodeChildExecRecord(res *Result, runErr error) childExecRecord {
 	if runErr == nil {
 		return rec
 	}
+	rec.FailureCode = classifyErrorCode(StatusFailed, runErr)
 	switch {
 	case errors.Is(runErr, errGenerationSuperseded):
 		rec.ErrorKind = "superseded"
+		rec.FailureCode = ""
 	case errors.Is(runErr, stdcontext.DeadlineExceeded):
 		rec.ErrorKind = "deadline"
 	case errors.Is(runErr, stdcontext.Canceled):
@@ -543,14 +546,15 @@ func encodeChildExecRecord(res *Result, runErr error) childExecRecord {
 		if errors.As(runErr, &coded) {
 			rec.ErrorKind = "coded"
 			rec.ErrorCode = string(coded.Code)
-			rec.ErrorText = coded.Detail
-			if rec.ErrorText == "" {
-				rec.ErrorText = runErr.Error()
+			text := coded.Detail
+			if text == "" {
+				text = runErr.Error()
 			}
+			rec.ErrorText = SanitizeErrorMessage(text, vault)
 			return rec
 		}
 		rec.ErrorKind = "error"
-		rec.ErrorText = runErr.Error()
+		rec.ErrorText = SanitizeErrorMessage(runErr.Error(), vault)
 	}
 	return rec
 }
@@ -558,6 +562,9 @@ func encodeChildExecRecord(res *Result, runErr error) childExecRecord {
 func decodeChildExecError(rec *childExecRecord) error {
 	if rec == nil || rec.ErrorKind == "" {
 		return nil
+	}
+	if rec.FailureCode != "" && strings.TrimSpace(rec.Result.ErrorCode) == "" {
+		rec.Result.ErrorCode = rec.FailureCode
 	}
 	switch rec.ErrorKind {
 	case "superseded":
@@ -644,7 +651,7 @@ func (h *Handler) runJournaled(ctx stdcontext.Context, inv durable.Invocation, r
 				return nil, stdcontext.Cause(actionCtx)
 			}
 		}
-		encoded, encErr := json.Marshal(encodeChildExecRecord(&res, runErr))
+		encoded, encErr := json.Marshal(encodeChildExecRecord(&res, runErr, h.vault))
 		if encErr != nil {
 			return nil, encErr
 		}

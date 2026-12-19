@@ -695,11 +695,18 @@ func (s *Service) buildCollectedResponse(
 			resp.CompletedCount++
 		case "deadline_exceeded":
 			resp.TimedOutCount++
+			detail := rec.ErrorMessage
+			if rec.ErrorCode != "" && detail != "" {
+				detail = rec.ErrorCode + ": " + detail
+			} else if rec.ErrorCode != "" {
+				detail = rec.ErrorCode
+			}
 			resp.Missing = append(resp.Missing, MissingDelegation{
 				ChildID:        rec.ChildID,
 				SpecialistID:   plan.spec.ID,
 				SpecialistName: plan.spec.Name,
 				Reason:         "timed_out",
+				Detail:         detail,
 			})
 		case "failed", "cancelled", "interrupted":
 			resp.FailedCount++

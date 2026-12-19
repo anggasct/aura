@@ -866,6 +866,10 @@ func (h *Handler) handleSetSessionTitle(w http.ResponseWriter, r *http.Request, 
 }
 
 func (h *Handler) handleListSessionEvents(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	if turn.IsReservedSessionID(sessionID) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "internal session events cannot be accessed directly")
+		return
+	}
 	if h.sessions == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
 		return
@@ -1144,6 +1148,10 @@ func writeTurnAccepted(w http.ResponseWriter, submitted *SubmitResult, sessionID
 }
 
 func (h *Handler) handleCancelSession(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	if turn.IsReservedSessionID(sessionID) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "internal session cannot be cancelled directly")
+		return
+	}
 	if h.sessions == nil || h.turns == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "turn runtime is unavailable")
 		return
@@ -1639,11 +1647,11 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired):
 			status = http.StatusUnauthorized
-		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), canvasErrForbidden:
+		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), canvasErrForbidden, "staff_permission_denied":
 			status = http.StatusForbidden
-		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound:
+		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, "staff_not_found":
 			status = http.StatusNotFound
-		case string(ErrorCodeUnavailable), canvasErrUnavailable:
+		case string(ErrorCodeUnavailable), canvasErrUnavailable, "staff_unavailable":
 			status = http.StatusServiceUnavailable
 		case string(appdevice.ErrorCodePairingClaimed), string(appdevice.ErrorCodePairingExpired), string(durablesqlite.ErrorCodeApprovalExpired), string(durablesqlite.ErrorCodeClarificationExpired):
 			status = http.StatusGone
@@ -1651,7 +1659,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(appdevice.ErrorCodePairingLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks):
+		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), "staff_conflict":
 			status = http.StatusConflict
 		case string(ErrorCodePayloadTooLarge):
 			status = http.StatusRequestEntityTooLarge
