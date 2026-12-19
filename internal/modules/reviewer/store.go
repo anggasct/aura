@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
@@ -972,6 +973,47 @@ func (s *Store) SweepRetention(ctx context.Context, now time.Time, decisionDays,
 	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		DELETE FROM reviewer_approval_pattern WHERE last_seen_at < ?`, patCutoff); err != nil {
 		return wrapStorageErr("prune old reviewer patterns", err)
+	}
+	return nil
+}
+
+type SessionLister interface {
+	SessionIDs(ctx context.Context, principalID string, runs bool) ([]string, error)
+}
+
+type SessionEraser struct {
+	db       *sql.DB
+	sessions SessionLister
+}
+
+func NewSessionEraser(db *sql.DB, sessions SessionLister) *SessionEraser {
+	return &SessionEraser{db: db, sessions: sessions}
+}
+
+func (e *SessionEraser) ErasePrincipal(ctx context.Context, state *principal.ErasureState) error {
+	if e == nil || e.db == nil || e.sessions == nil || state == nil {
+		return nil
+	}
+	scope := state.Scope()
+	if !scope.Apply {
+		return nil
+	}
+	normal, err := e.sessions.SessionIDs(ctx, scope.PrincipalID, false)
+	if err != nil {
+		return fmt.Errorf("reviewer: list principal sessions: %w", err)
+	}
+	runs, err := e.sessions.SessionIDs(ctx, scope.PrincipalID, true)
+	if err != nil {
+		return fmt.Errorf("reviewer: list principal run sessions: %w", err)
+	}
+	store, err := NewStore(e.db)
+	if err != nil {
+		return err
+	}
+	for _, id := range append(normal, runs...) {
+		if err := store.EraseSession(ctx, id); err != nil {
+			return err
+		}
 	}
 	return nil
 }

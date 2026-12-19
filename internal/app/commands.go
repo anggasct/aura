@@ -609,7 +609,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	usageLedger, err := usage.NewTurnLedger(cfg.Usage, cfg.Access, a.db, priceReg, a.logger)
+	usageLedger, err := usage.NewTurnLedger(
+		cfg.Usage, cfg.Access, a.db, priceReg, a.logger,
+		usage.WithReviewerPoolCaps(cfg.Reviewer.Budget.DailyCapMicros, cfg.Reviewer.Budget.MonthlyCapMicros),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1260,13 +1263,14 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	reviewerDataDir, _ := storage.ResolveDataRoot(&cfg.Storage)
 	reviewerMod, err := buildReviewerModule(&reviewerModuleWiring{
-		cfg:         cfg,
-		db:          a.db,
-		broadcaster: broadcaster,
-		ledger:      usageLedger,
-		models:      modelSourceOrNil(a.models),
-		dataDir:     reviewerDataDir,
-		logger:      a.logger,
+		cfg:           cfg,
+		db:            a.db,
+		broadcaster:   broadcaster,
+		ledger:        usageLedger,
+		models:        modelSourceOrNil(a.models),
+		staticCatalog: newStaticReviewerCatalog(),
+		dataDir:       reviewerDataDir,
+		logger:        a.logger,
 	})
 	if err != nil {
 		return nil, err

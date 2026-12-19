@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
@@ -37,6 +38,7 @@ type Deps struct {
 	DigestSender  DigestSender
 	InstallKey    []byte
 	SecretValues  func() []string
+	SecretVault   secret.Screen
 	Clock         durable.Clock
 	Logger        *slog.Logger
 }
@@ -51,6 +53,7 @@ type Module struct {
 	digestSender DigestSender
 	installKey   []byte
 	secretsFn    func() []string
+	secretVault  secret.Screen
 	clock        durable.Clock
 	logger       *slog.Logger
 
@@ -90,6 +93,7 @@ func New(deps *Deps) (*Module, error) {
 		digestSender: deps.DigestSender,
 		installKey:   slices.Clone(deps.InstallKey),
 		secretsFn:    deps.SecretValues,
+		secretVault:  deps.SecretVault,
 		clock:        clock,
 		logger:       logger,
 	}, nil

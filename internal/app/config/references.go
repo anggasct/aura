@@ -42,9 +42,27 @@ func validateReferences(cfg *Config, doc *document) error {
 		configkit.Under("agents", auraagent.ValidateKnowledgeTools(cfg.Agents, BuiltinToolDefinitions())),
 		embeddingReferenceProblems(cfg),
 		limitationEvalRouteProblem(cfg, doc),
+		reviewerModelRouteProblem(cfg),
 		mcpServerReferenceProblems(cfg),
 		screenOwnerSecrets(cfg.Owner, cfg),
 	)
+}
+
+func reviewerModelRouteProblem(cfg *Config) error {
+	if cfg == nil {
+		return nil
+	}
+	route := strings.TrimSpace(cfg.Reviewer.ModelRoute)
+	if route == "" {
+		return nil
+	}
+	if _, ok := cfg.ModelRoutes[route]; ok {
+		return nil
+	}
+	if def, ok := cfg.Models.Definitions[route]; ok && def.Model != "" {
+		return nil
+	}
+	return configkit.Invalid("reviewer.model_route", "references unknown model definition or model route")
 }
 
 func adaptiveRoutingReferenceProblems(models *model.Config, routes model.Routes, agents *auraagent.Config) error {

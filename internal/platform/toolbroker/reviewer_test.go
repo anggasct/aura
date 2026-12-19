@@ -448,6 +448,11 @@ func TestReviewerDurableReplayDoesNotReinvokeLLM(t *testing.T) {
 		if reviewer.callCount() != 1 {
 			t.Errorf("reviewer calls after first execute = %d, want 1", reviewer.callCount())
 		}
+		clk, ok := broker.clock.(*durabletest.ManualClock)
+		if !ok {
+			t.Fatalf("broker.clock has type %T, want *durabletest.ManualClock", broker.clock)
+		}
+		clk.Advance(10 * time.Minute)
 		_, err := broker.Execute(callCtx, makeTestRequest("calendar_create", turn.OriginTerminal, false))
 		return err
 	})

@@ -93,6 +93,14 @@ type ActionReviewer interface {
 type reviewerActionRecord struct {
 	RequestDigest string       `json:"request_digest"`
 	Result        ReviewResult `json:"result"`
+	Verified      bool         `json:"verified,omitempty"`
+	BoundedExpiry time.Time    `json:"bounded_expiry,omitempty"`
+}
+
+type evaluatedReview struct {
+	Result        ReviewResult
+	Verified      bool
+	BoundedExpiry time.Time
 }
 
 const maxReviewerGrantTTL = 5 * time.Minute
@@ -185,7 +193,7 @@ func (b *Broker) evaluatePreGate(ctx context.Context, req *ToolRequest, def *too
 	}
 }
 
-func (b *Broker) evaluateReviewer(ctx context.Context, scope *durable.TurnScope, slot *toolcall.Slot, call *authorization, tier TrustLevel, advisoryOnly bool) (ReviewResult, error) {
+func (b *Broker) evaluateReviewer(ctx context.Context, scope *durable.TurnScope, slot *toolcall.Slot, call *authorization, tier TrustLevel, advisoryOnly bool) (evaluatedReview, error) {
 	reviewReq := &ReviewRequest{
 		Request:      call.canonical,
 		Definition:   call.definition,
@@ -195,30 +203,57 @@ func (b *Broker) evaluateReviewer(ctx context.Context, scope *durable.TurnScope,
 		AdvisoryOnly: advisoryOnly,
 		ExpiresAt:    call.expiry,
 	}
-	if scope == nil || slot == nil || advisoryOnly {
-		return b.reviewer.Review(ctx, reviewReq)
-	}
-	raw, err := scope.Invocation().RunAction(ctx, slot.Action("reviewer"), func(actionCtx context.Context) ([]byte, error) {
-		res, reviewErr := b.reviewer.Review(actionCtx, reviewReq)
-		if reviewErr != nil {
-			res = ReviewResult{
-				Verdict:        ReviewerErrorFallback,
-				FallbackReason: "reviewer_error",
+	if scope == nil || slot == nil {
+		res, err := b.reviewer.Review(ctx, reviewReq)
+		if err != nil {
+			return evaluatedReview{}, err
+		}
+		out := evaluatedReview{Result: res}
+		if !advisoryOnly && res.Verdict == ReviewerApprove {
+			if bounded, ok := b.verifyReviewerApproval(call, &res); ok {
+				out.Verified = true
+				out.BoundedExpiry = bounded
 			}
 		}
-		return json.Marshal(reviewerActionRecord{
+		return out, nil
+	}
+	actionName := "reviewer"
+	if advisoryOnly {
+		actionName = "reviewer-advisory"
+	}
+	raw, err := scope.Invocation().RunAction(ctx, slot.Action(actionName), func(actionCtx context.Context) ([]byte, error) {
+		res, reviewErr := b.reviewer.Review(actionCtx, reviewReq)
+		if reviewErr != nil {
+			if advisoryOnly {
+				res = ReviewResult{Verdict: ReviewerAdvisoryOnly, FallbackReason: "advisory_error"}
+			} else {
+				res = ReviewResult{Verdict: ReviewerErrorFallback, FallbackReason: "reviewer_error"}
+			}
+		}
+		rec := reviewerActionRecord{
 			RequestDigest: call.canonical.RequestDigest,
 			Result:        res,
-		})
+		}
+		if !advisoryOnly && res.Verdict == ReviewerApprove {
+			if bounded, ok := b.verifyReviewerApproval(call, &res); ok {
+				rec.Verified = true
+				rec.BoundedExpiry = bounded
+			}
+		}
+		return json.Marshal(rec)
 	})
 	if err != nil {
-		return ReviewResult{Verdict: ReviewerErrorFallback, FallbackReason: "durable_action_error"}, err
+		return evaluatedReview{Result: ReviewResult{Verdict: ReviewerErrorFallback, FallbackReason: "durable_action_error"}}, err
 	}
 	rec, ok := decodeReviewerActionRecord(raw)
 	if !ok || rec.RequestDigest != call.canonical.RequestDigest {
-		return ReviewResult{Verdict: ReviewerErrorFallback, FallbackReason: "invalid_recorded_review"}, nil
+		return evaluatedReview{Result: ReviewResult{Verdict: ReviewerErrorFallback, FallbackReason: "invalid_recorded_review"}}, nil
 	}
-	return rec.Result, nil
+	return evaluatedReview{
+		Result:        rec.Result,
+		Verified:      rec.Verified,
+		BoundedExpiry: rec.BoundedExpiry,
+	}, nil
 }
 
 func decodeReviewerActionRecord(raw []byte) (reviewerActionRecord, bool) {

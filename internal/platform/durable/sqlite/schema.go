@@ -583,7 +583,7 @@ CREATE INDEX durable_session_steer_step_idx
     WHERE state = 'consumed';
 `
 
-const reviewerAssessmentStepVersion = 87
+const reviewerAssessmentStepVersion = 90
 
 const reviewerAssessmentStepSQL = `
 ALTER TABLE durable_approval_card

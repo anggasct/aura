@@ -120,44 +120,52 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 		fullArgsPtr = &v
 	}
 
+	var assessmentJSON string
+	if req.Prompt.ReviewerAssessment != nil {
+		if encoded, mErr := json.Marshal(req.Prompt.ReviewerAssessment); mErr == nil {
+			assessmentJSON = string(encoded)
+		}
+	}
+
 	scope := scopeOf(dest)
 	isDoc := len(built.fileBody) > 0
 	card := &durable.ApprovalCard{
-		TokenID:           tokenID,
-		ApprovalID:        req.ApprovalID,
-		RunKey:            req.RunKey,
-		SignalName:        req.SignalName,
-		SessionID:         req.Prompt.SessionID,
-		TurnID:            req.Prompt.TurnID,
-		ToolName:          req.Prompt.ToolName,
-		ToolVersion:       req.Prompt.ToolVersion,
-		ArgumentsDigest:   req.Prompt.ArgumentsDigest,
-		PreviewDigest:     req.Prompt.PreviewDigest,
-		Requester:         req.Prompt.PrincipalID,
-		RequesterClass:    string(req.RequesterClass),
-		PersonaID:         req.AgentID,
-		Channel:           durable.ApprovalChannelTelegram,
-		AccountName:       a.account.Name,
-		OwnerActor:        ownerActor,
-		ScopeA:            scope[0],
-		ScopeB:            scope[1],
-		RequesterDestJSON: string(req.ReplyContext),
-		DeliveryChannel:   strconv.FormatInt(dest.chatID, 10),
-		IsDocument:        isDoc,
-		CardText:          built.text,
-		CardEntitiesJSON:  entitiesJSON,
-		FullArgumentsText: fullArgsPtr,
-		ReasonCode:        req.Prompt.ReasonCode,
-		RiskClass:         req.Prompt.RiskClass,
-		FreshApproval:     req.Prompt.FreshApproval,
-		TaintSource:       req.Prompt.TaintSource,
-		StandingAllowed:   standing,
-		StandingTTL:       standingTTL,
-		ScopedGrantKey:    scopedKey,
-		ScopedGrantLabel:  scopedLabel,
-		State:             durable.ApprovalCardStateOpening,
-		CreatedAt:         req.OpenedAt.UTC(),
-		ExpiresAt:         req.ExpiresAt.UTC(),
+		TokenID:                tokenID,
+		ApprovalID:             req.ApprovalID,
+		RunKey:                 req.RunKey,
+		SignalName:             req.SignalName,
+		SessionID:              req.Prompt.SessionID,
+		TurnID:                 req.Prompt.TurnID,
+		ToolName:               req.Prompt.ToolName,
+		ToolVersion:            req.Prompt.ToolVersion,
+		ArgumentsDigest:        req.Prompt.ArgumentsDigest,
+		PreviewDigest:          req.Prompt.PreviewDigest,
+		Requester:              req.Prompt.PrincipalID,
+		RequesterClass:         string(req.RequesterClass),
+		PersonaID:              req.AgentID,
+		Channel:                durable.ApprovalChannelTelegram,
+		AccountName:            a.account.Name,
+		OwnerActor:             ownerActor,
+		ScopeA:                 scope[0],
+		ScopeB:                 scope[1],
+		RequesterDestJSON:      string(req.ReplyContext),
+		DeliveryChannel:        strconv.FormatInt(dest.chatID, 10),
+		IsDocument:             isDoc,
+		CardText:               built.text,
+		CardEntitiesJSON:       entitiesJSON,
+		FullArgumentsText:      fullArgsPtr,
+		ReasonCode:             req.Prompt.ReasonCode,
+		RiskClass:              req.Prompt.RiskClass,
+		FreshApproval:          req.Prompt.FreshApproval,
+		TaintSource:            req.Prompt.TaintSource,
+		StandingAllowed:        standing,
+		StandingTTL:            standingTTL,
+		ScopedGrantKey:         scopedKey,
+		ScopedGrantLabel:       scopedLabel,
+		State:                  durable.ApprovalCardStateOpening,
+		ReviewerAssessmentJSON: assessmentJSON,
+		CreatedAt:              req.OpenedAt.UTC(),
+		ExpiresAt:              req.ExpiresAt.UTC(),
 	}
 
 	if a.durableStore != nil {
@@ -524,6 +532,40 @@ func (a *Adapter) answerCallbackWithText(ctx context.Context, query *callbackQue
 	}
 }
 
+func (a *Adapter) SendDigestMessage(ctx context.Context, text string, buttons []approval.InlineButton) error {
+	if a == nil || a.bot == nil {
+		return nil
+	}
+	chatID, ok := a.ownerChatID()
+	if !ok || chatID == 0 {
+		return nil
+	}
+	token, ok := a.botToken()
+	if !ok {
+		return approvalUnavailable("telegram bot token is unavailable")
+	}
+	var markup *inlineKeyboard
+	if len(buttons) > 0 {
+		rows := make([][]inlineButton, 0, len(buttons))
+		for _, btn := range buttons {
+			if btn.Label == "" || btn.CallbackData == "" {
+				continue
+			}
+			rows = append(rows, []inlineButton{{Text: btn.Label, CallbackData: btn.CallbackData}})
+		}
+		if len(rows) > 0 {
+			markup = &inlineKeyboard{Rows: rows}
+		}
+	}
+	_, err := a.bot.sendMessage(ctx, token, &sendMessageRequest{
+		ChatID:             chatID,
+		Text:               text,
+		ReplyMarkup:        markup,
+		LinkPreviewOptions: previewsDisabled(),
+	})
+	return err
+}
+
 func approvalPromptFromToolBroker(p *toolbroker.ApprovalPrompt) *approval.Prompt {
 	if p == nil {
 		return nil
@@ -550,5 +592,6 @@ func approvalPromptFromToolBroker(p *toolbroker.ApprovalPrompt) *approval.Prompt
 		ScopedGrantKey:       p.ScopedGrantKey,
 		ScopedGrantLabel:     p.ScopedGrantLabel,
 		Delegation:           p.Delegation.Clone(),
+		ReviewerAssessment:   approval.FromToolBrokerAssessment(p.ReviewerAssessment),
 	}
 }

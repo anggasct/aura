@@ -42,8 +42,20 @@ func PrincipalTokenCaps(access *principal.Config) map[string]int64 {
 	}
 }
 
-func NewTurnLedger(cfg Config, access *principal.Config, db *sql.DB, prices *PriceRegistry, logger *slog.Logger) (*Ledger, error) {
-	return NewLedger(db, &LedgerOptions{
+type TurnLedgerOption func(*LedgerOptions)
+
+func WithReviewerPoolCaps(dailyMicros, monthlyMicros int64) TurnLedgerOption {
+	return func(o *LedgerOptions) {
+		if o.Pools == nil {
+			o.Pools = &PoolCaps{}
+		}
+		o.Pools.ReviewerDailyMicros = dailyMicros
+		o.Pools.ReviewerMonthlyMicros = monthlyMicros
+	}
+}
+
+func NewTurnLedger(cfg Config, access *principal.Config, db *sql.DB, prices *PriceRegistry, logger *slog.Logger, extra ...TurnLedgerOption) (*Ledger, error) {
+	opts := &LedgerOptions{
 		Prices:           prices,
 		Currency:         cfg.Currency,
 		DailyCapMicros:   cfg.DailyBudgetMicros,
@@ -59,7 +71,13 @@ func NewTurnLedger(cfg Config, access *principal.Config, db *sql.DB, prices *Pri
 		ReservationTTL: time.Duration(cfg.ReservationTTL),
 		PrincipalCaps:  PrincipalTokenCaps(access),
 		Logger:         logger,
-	})
+	}
+	for _, opt := range extra {
+		if opt != nil {
+			opt(opts)
+		}
+	}
+	return NewLedger(db, opts)
 }
 
 func LoadPrices(ctx context.Context, logger *slog.Logger, configPath, explicit string, reg *PriceRegistry) error {

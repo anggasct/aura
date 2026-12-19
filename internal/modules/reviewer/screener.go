@@ -10,7 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/secret"
 )
 
-func screenReviewerInput(arguments json.RawMessage, previewLines []string, requestSummary string, secretValues []string) error {
+func screenReviewerInput(arguments json.RawMessage, previewLines []string, requestSummary string, secretValues []string, vault secret.Screen) error {
 	forms := buildSecretForms(secretValues)
 	texts := make([]string, 0, len(previewLines)+2)
 	if len(arguments) > 0 {
@@ -25,7 +25,7 @@ func screenReviewerInput(arguments json.RawMessage, previewLines []string, reque
 		if text == "" {
 			continue
 		}
-		if _, matched := secret.MatchSensitive(text, nil); matched {
+		if _, matched := secret.MatchSensitive(text, vault); matched {
 			return errf(ErrorCodeSecretDetected, "reviewer input holds sensitive content and failed closed")
 		}
 		if _, matched := secret.MatchCredentialPattern(text); matched {

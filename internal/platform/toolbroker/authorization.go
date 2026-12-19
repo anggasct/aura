@@ -65,15 +65,16 @@ func (b *Broker) authorize(ctx context.Context, slot *toolcall.Slot, call *autho
 	if b.reviewer != nil && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass {
 		tier, eligible := reviewerEligible(call.canonical, call.definition, call.preGate, call.strict)
 		if eligible {
-			res, reviewErr := b.evaluateReviewer(ctx, scope, slot, call, tier, false)
+			eval, reviewErr := b.evaluateReviewer(ctx, scope, slot, call, tier, false)
 			if reviewErr == nil {
+				res := eval.Result
 				switch res.Verdict {
 				case ReviewerApprove:
-					if bounded, valid := b.verifyReviewerApproval(call, &res); valid {
+					if eval.Verified {
 						call.reviewerApproved = true
 						call.reviewerDecisionID = res.DecisionID
 						call.reviewerRuleID = res.RuleID
-						call.expiry = bounded
+						call.expiry = eval.BoundedExpiry
 					} else if call.unattended {
 						return authorizationOutcome{State: ApprovalMissing}, unattendedRefusal(call.canonical, call.definition)
 					}
@@ -102,8 +103,8 @@ func (b *Broker) authorize(ctx context.Context, slot *toolcall.Slot, call *autho
 			if call.unattended {
 				return authorizationOutcome{State: ApprovalMissing}, unattendedRefusal(call.canonical, call.definition)
 			}
-			if res, advErr := b.evaluateReviewer(ctx, nil, nil, call, tier, true); advErr == nil && res.Assessment != nil {
-				call.reviewerAssessment = res.Assessment
+			if eval, advErr := b.evaluateReviewer(ctx, scope, slot, call, tier, true); advErr == nil && eval.Result.Assessment != nil {
+				call.reviewerAssessment = eval.Result.Assessment
 			}
 		}
 	} else if call.unattended && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass {
@@ -125,7 +126,6 @@ func (b *Broker) authorize(ctx context.Context, slot *toolcall.Slot, call *autho
 }
 
 func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope, slot *toolcall.Slot, call *authorization) (authorizationOutcome, error) {
-	var builtPrompt *ApprovalPrompt
 	outcome, err := b.waitDurableApproval(ctx, scope, durableApprovalParams{
 		request:       call.canonical,
 		openActionKey: slot.Action("approval-open"),
@@ -148,7 +148,6 @@ func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope,
 			if promptErr != nil {
 				return nil, promptErr
 			}
-			builtPrompt = prompt
 			if prompt.ReasonCode == approval.ReasonUntrustedTrustGrant {
 				b.recordTaintedTrustGrant(actionCtx, "card")
 			}
@@ -158,11 +157,22 @@ func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope,
 	if err != nil {
 		return authorizationOutcome{State: ApprovalRejected}, err
 	}
-	if b.reviewer != nil && builtPrompt != nil && (outcome.Approved || outcome.Decision == durable.ApprovalDecisionRejected) {
-		b.reviewer.ObserveOwnerDecision(ctx, builtPrompt, outcome.Approved)
-	}
 
 	raw, err := scope.Invocation().RunAction(ctx, slot.Action("authorization"), func(actionCtx context.Context) ([]byte, error) {
+		if b.reviewer != nil && (outcome.Approved || outcome.Decision == durable.ApprovalDecisionRejected) {
+			obsPrompt := &ApprovalPrompt{
+				ToolName:      call.canonical.ToolName,
+				ToolVersion:   call.canonical.ToolVersion,
+				SessionID:     call.canonical.SessionID,
+				TurnID:        call.canonical.TurnID,
+				PrincipalID:   call.canonical.PrincipalID,
+				Arguments:     string(call.canonical.Arguments),
+				RiskClass:     string(call.definition.Risk),
+				FreshApproval: call.definition.FreshApproval,
+				TaintSource:   taintSourceOf(call.canonical),
+			}
+			b.reviewer.ObserveOwnerDecision(actionCtx, obsPrompt, outcome.Approved)
+		}
 		record := authorizationRecord{
 			RequestDigest: call.canonical.RequestDigest,
 		}

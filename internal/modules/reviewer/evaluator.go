@@ -255,7 +255,7 @@ func (m *Module) Review(ctx context.Context, req *toolbroker.ReviewRequest) (too
 	}
 
 	summary := buildRequestSummary(req)
-	if err := screenReviewerInput(req.Request.Arguments, req.PreviewLines, summary, m.secretValues()); err != nil {
+	if err := screenReviewerInput(req.Request.Arguments, req.PreviewLines, summary, m.secretValues(), m.secretVault); err != nil {
 		return m.recordFallback(ctx, req, "secret_detected", "", 0, started, now), nil
 	}
 
@@ -429,7 +429,7 @@ func (m *Module) evaluateAdvisory(ctx context.Context, req *toolbroker.ReviewReq
 		return toolbroker.ReviewResult{Verdict: toolbroker.ReviewerAdvisoryOnly}
 	}
 	summary := buildRequestSummary(req)
-	if err := screenReviewerInput(req.Request.Arguments, req.PreviewLines, summary, m.secretValues()); err != nil {
+	if err := screenReviewerInput(req.Request.Arguments, req.PreviewLines, summary, m.secretValues(), m.secretVault); err != nil {
 		return m.recordFallback(ctx, req, "secret_detected", "", 0, started, now)
 	}
 	nonce, err := randomNonceHex()

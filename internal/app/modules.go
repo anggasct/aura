@@ -3248,6 +3248,7 @@ func erasureParticipants(db *sql.DB) ([]principal.Eraser, error) {
 		sessionApprovals,
 		workspace.NewTaintEraser(db, turns),
 		voice.NewSessionEraser(db, turns),
+		reviewer.NewSessionEraser(db, turns),
 		turnstore.NewSessionEraser(db, false),
 		runSessionApprovals,
 		turnstore.NewSessionEraser(db, true),
@@ -3556,6 +3557,14 @@ func runRetentionSweepOnce(ctx context.Context, cfg *appconfig.Config, db *sql.D
 					} else if pruned > 0 {
 						logger.InfoContext(ctx, "self_improvement cycle log retention sweep", "component", "self_improvement", "pruned", pruned)
 					}
+				}
+			}
+		}
+		if cfg != nil {
+			if rvStore, rerr := reviewer.NewStore(db); rerr == nil {
+				patternDays := max(cfg.Reviewer.Suggestions.WindowDays*2, 14)
+				if serr := rvStore.SweepRetention(ctx, now, 90, patternDays); serr != nil {
+					logger.WarnContext(ctx, "reviewer retention sweep failed", "component", "reviewer", "error", serr)
 				}
 			}
 		}
@@ -3997,6 +4006,7 @@ type channelBuildContext struct {
 	ingressRec      *telemetry.IngressRecorder
 	runs            *erasureRuns
 	commands        *command.Dispatcher
+	reviewerUndo    approval.ReviewerUndoHandler
 	logger          *slog.Logger
 }
 
@@ -4015,10 +4025,10 @@ func buildServerChannels(cfg *appconfig.Config, router *auraagent.Router, db *sq
 	if len(visionSvc) > 0 {
 		sharedVision = visionSvc[0]
 	}
-	return buildServerChannelsWithSpeech(cfg, router, db, artifactRoot, mp, runs, commands, logger, sharedVision, nil, nil, false, nil)
+	return buildServerChannelsWithSpeech(cfg, router, db, artifactRoot, mp, runs, commands, logger, sharedVision, nil, nil, false, nil, nil)
 }
 
-func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service, liveVoiceActive bool, liveVoiceRouter *discordLiveVoiceRouter) (serverChannelResult, error) {
+func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service, liveVoiceActive bool, liveVoiceRouter *discordLiveVoiceRouter, reviewerUndo approval.ReviewerUndoHandler) (serverChannelResult, error) {
 	accessRecorder, err := telemetry.NewAccessRecorder(mp)
 	if err != nil {
 		return serverChannelResult{}, err
@@ -4034,6 +4044,7 @@ func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Rout
 		if err != nil {
 			return serverChannelResult{}, err
 		}
+		bc.reviewerUndo = reviewerUndo
 		bc.speechIntake = speechIntake
 		bc.speechService = speechService
 		bc.liveVoiceActive = liveVoiceActive
@@ -4198,6 +4209,7 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 			Vision:            bc.visionSvc,
 			Speech:            discordSpeech,
 			LiveVoice:         liveVoiceDeps,
+			ReviewerUndo:      bc.reviewerUndo,
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
 				bc.principalRec.Admitted(ctx, string(class), principal.ChannelDiscord)
 			},
@@ -4298,6 +4310,7 @@ func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channe
 			UpdateLedger:      ledger,
 			Access:            &settings,
 			OwnerLocation:     ownerLoc,
+			ReviewerUndo:      bc.reviewerUndo,
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
 				bc.principalRec.Admitted(ctx, string(class), principal.ChannelTelegram)
 			},
@@ -14141,16 +14154,18 @@ func (a *selfImproveBenchmarkAdapter) RunABGate(ctx context.Context, req *selfim
 }
 
 type reviewerModuleWiring struct {
-	cfg         *appconfig.Config
-	db          *sql.DB
-	broadcaster *broadcast.Broadcaster
-	ledger      *usage.Ledger
-	prices      *usage.PriceRegistry
-	models      harness.ModelSource
-	broker      *toolbroker.Broker
-	dataDir     string
-	clock       durable.Clock
-	logger      *slog.Logger
+	cfg           *appconfig.Config
+	db            *sql.DB
+	broadcaster   *broadcast.Broadcaster
+	ledger        *usage.Ledger
+	prices        *usage.PriceRegistry
+	models        harness.ModelSource
+	broker        *toolbroker.Broker
+	staticCatalog reviewer.TargetCatalog
+	approvers     []approvalAdapter
+	dataDir       string
+	clock         durable.Clock
+	logger        *slog.Logger
 }
 
 func buildReviewerModule(w *reviewerModuleWiring) (*reviewer.Module, error) {
@@ -14168,24 +14183,32 @@ func buildReviewerModule(w *reviewerModuleWiring) (*reviewer.Module, error) {
 		}
 	}
 	var catalogPort reviewer.TargetCatalog
-	if w.broker != nil {
+	switch {
+	case w.broker != nil:
 		catalogPort = &reviewerCatalogAdapter{broker: w.broker}
+	case w.staticCatalog != nil:
+		catalogPort = w.staticCatalog
 	}
 	var digestSender reviewer.DigestSender
-	if w.broadcaster != nil {
+	if w.broadcaster != nil || len(w.approvers) > 0 {
 		digestSender = &reviewerDigestSenderAdapter{
 			broadcaster: w.broadcaster,
+			approvers:   w.approvers,
 			alias:       w.cfg.Proactive.DestinationAlias,
 		}
 	}
 	var installKey []byte
 	if w.dataDir != "" {
-		if root, err := os.OpenRoot(w.dataDir); err == nil {
-			if raw, rErr := root.ReadFile("operation-confirm.key"); rErr == nil {
-				installKey = raw
+		if confirmer, cErr := operation.NewConfirmer(w.dataDir); cErr == nil {
+			if key, kErr := confirmer.KeyBytes(); kErr == nil {
+				installKey = key
 			}
-			_ = root.Close()
 		}
+	}
+	vault := resolvedAllSecrets(w.cfg)
+	var secretVault secret.Screen
+	if vault != nil {
+		secretVault = vault
 	}
 	return reviewer.New(&reviewer.Deps{
 		DB:            w.db,
@@ -14199,9 +14222,49 @@ func buildReviewerModule(w *reviewerModuleWiring) (*reviewer.Module, error) {
 		SecretValues: func() []string {
 			return configuredToolSecrets(w.cfg.Tools)
 		},
-		Clock:  w.clock,
-		Logger: w.logger,
+		SecretVault: secretVault,
+		Clock:       w.clock,
+		Logger:      w.logger,
 	})
+}
+
+type staticReviewerCatalog struct {
+	entries map[string]reviewer.TargetInfo
+}
+
+func newStaticReviewerCatalog() reviewer.TargetCatalog {
+	entries := map[string]reviewer.TargetInfo{}
+	defs := appconfig.BuiltinToolDefinitions()
+	for i := range defs {
+		entries[defs[i].Name] = reviewer.DefinitionTargetInfo(&defs[i])
+	}
+	for _, cat := range operationCatalogs() {
+		for i := range cat.Descriptors {
+			desc := &cat.Descriptors[i]
+			eligible := desc.Risk != operation.RiskTrustGrant &&
+				desc.Risk != operation.RiskDestructive &&
+				!desc.FreshApproval &&
+				desc.Confirmation != operation.ConfirmPreviewUntilApply &&
+				desc.ActionCategory != tools.ActionCategoryPurchase &&
+				desc.ActionCategory != tools.ActionCategoryOutboundCall &&
+				!strings.HasPrefix(desc.ID, "reviewer.")
+			info := reviewer.TargetInfo{
+				Found:         true,
+				Eligible:      eligible,
+				HasParameters: len(desc.Params) > 0,
+			}
+			entries[desc.ID] = info
+			entries[operation.ToolName(desc.ID)] = info
+		}
+	}
+	return &staticReviewerCatalog{entries: entries}
+}
+
+func (c *staticReviewerCatalog) LookupTarget(target string) reviewer.TargetInfo {
+	if c == nil {
+		return reviewer.TargetInfo{}
+	}
+	return c.entries[target]
 }
 
 type reviewerModelsAdapter struct {
@@ -14217,6 +14280,14 @@ func (a *reviewerModelsAdapter) InvokeZeroTool(ctx context.Context, req *reviewe
 		return reviewer.ModelCallResult{}, errors.New("reviewer model runner is unavailable")
 	}
 	defaultModel := a.cfg.Models.Definitions["primary"].Model
+	if defaultModel == "" {
+		for k := range a.cfg.Models.Definitions {
+			if m := a.cfg.Models.Definitions[k].Model; m != "" {
+				defaultModel = m
+				break
+			}
+		}
+	}
 	routeFn, err := model.RouteModelName(a.cfg.Models, a.cfg.ModelRoutes, defaultModel)
 	if err != nil {
 		return reviewer.ModelCallResult{}, err
@@ -14232,7 +14303,7 @@ func (a *reviewerModelsAdapter) InvokeZeroTool(ctx context.Context, req *reviewe
 	if err != nil {
 		return reviewer.ModelCallResult{}, fmt.Errorf("resolve reviewer model %q: %w", resolvedModelName, err)
 	}
-	modelDefID := resolveModelDefID(a.cfg, strings.TrimSpace(req.Route))
+	modelDefID := resolveModelDefIDForName(a.cfg, strings.TrimSpace(req.Route), resolvedModelName)
 	attr := &usage.Attribution{
 		AgentID:        auraagent.DefaultID,
 		PrincipalID:    principal.OwnerID,
@@ -14321,13 +14392,44 @@ func (a *reviewerCatalogAdapter) LookupTarget(target string) reviewer.TargetInfo
 	return reviewer.TargetInfo{}
 }
 
+type digestButtonSender interface {
+	SendDigestMessage(ctx context.Context, text string, buttons []approval.InlineButton) error
+}
+
 type reviewerDigestSenderAdapter struct {
 	broadcaster *broadcast.Broadcaster
+	approvers   []approvalAdapter
 	alias       string
 }
 
 func (a *reviewerDigestSenderAdapter) SendDigest(ctx context.Context, digest *reviewer.RenderedDigest) error {
-	if a == nil || a.broadcaster == nil || digest == nil || strings.TrimSpace(a.alias) == "" {
+	if a == nil || digest == nil {
+		return nil
+	}
+	var buttons []approval.InlineButton
+	for i := range digest.Groups {
+		grp := &digest.Groups[i]
+		if grp.UndoCallback == "" {
+			continue
+		}
+		shortID := grp.RuleID
+		if len(shortID) > 12 {
+			shortID = shortID[:12]
+		}
+		buttons = append(buttons, approval.InlineButton{
+			Label:        "Undo rule " + shortID,
+			CallbackData: grp.UndoCallback,
+		})
+	}
+	sentDirect := false
+	for _, ap := range a.approvers {
+		if sender, ok := ap.(digestButtonSender); ok {
+			if err := sender.SendDigestMessage(ctx, digest.Text, buttons); err == nil {
+				sentDirect = true
+			}
+		}
+	}
+	if sentDirect || a.broadcaster == nil || strings.TrimSpace(a.alias) == "" {
 		return nil
 	}
 	_, _, err := a.broadcaster.Submit(ctx, &broadcast.Notification{
@@ -14339,6 +14441,31 @@ func (a *reviewerDigestSenderAdapter) SendDigest(ctx context.Context, digest *re
 		CreatedAt:        digest.GeneratedAt.UTC(),
 	})
 	return err
+}
+
+type lateReviewerUndo struct {
+	mu  sync.RWMutex
+	mod *reviewer.Module
+}
+
+func (l *lateReviewerUndo) Bind(mod *reviewer.Module) {
+	l.mu.Lock()
+	l.mod = mod
+	l.mu.Unlock()
+}
+
+func (l *lateReviewerUndo) Handle(ctx context.Context, payload string, actorClass principal.Class, actorID string) (string, error) {
+	l.mu.RLock()
+	mod := l.mod
+	l.mu.RUnlock()
+	if mod == nil {
+		return "", errors.New("reviewer is unavailable")
+	}
+	rule, err := mod.HandleUndoCallback(ctx, payload, actorClass, actorID)
+	if err != nil {
+		return "", err
+	}
+	return "Disabled reviewer rule " + rule.Name, nil
 }
 
 type appReviewerControlAdapter struct {

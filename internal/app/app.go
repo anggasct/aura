@@ -890,6 +890,7 @@ type serverBuild struct {
 	selfImproveMod         *selfimprove.Module
 	reviewerMod            *reviewer.Module
 	actionReviewer         *lateActionReviewer
+	reviewerUndo           *lateReviewerUndo
 	approvalSettlement     *compositeApprovalSettlementHook
 	goalsMod               *goals.Module
 	goalWorkflows          *lateGoalWorkflowPort
@@ -1384,7 +1385,10 @@ func (b *build) buildKernel(ctx context.Context) error {
 	if err := b.registerLegacyTaint(); err != nil {
 		return err
 	}
-	ledger, err := usage.NewTurnLedger(b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger)
+	ledger, err := usage.NewTurnLedger(
+		b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger,
+		usage.WithReviewerPoolCaps(b.cfg.Reviewer.Budget.DailyCapMicros, b.cfg.Reviewer.Budget.MonthlyCapMicros),
+	)
 	if err != nil {
 		return err
 	}
@@ -1672,7 +1676,8 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if err != nil {
 		return toolWiring{}, err
 	}
-	built, err := buildServerChannelsWithSpeech(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService, voiceNativeActive(b.result.CapabilityReport), b.liveVoiceRouter)
+	s.reviewerUndo = &lateReviewerUndo{}
+	built, err := buildServerChannelsWithSpeech(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService, voiceNativeActive(b.result.CapabilityReport), b.liveVoiceRouter, s.reviewerUndo.Handle)
 	if err != nil {
 		return toolWiring{}, err
 	}
@@ -2360,6 +2365,7 @@ func (b *build) buildSchedule() error {
 		prices:      b.prices,
 		models:      modelSourceOrNil(b.models),
 		broker:      b.broker,
+		approvers:   s.approvalAdapters,
 		dataDir:     reviewerDataDir,
 		clock:       b.clock,
 		logger:      logger,
@@ -2369,6 +2375,9 @@ func (b *build) buildSchedule() error {
 	}
 	if s.actionReviewer != nil {
 		s.actionReviewer.Bind(s.reviewerMod)
+	}
+	if s.reviewerUndo != nil {
+		s.reviewerUndo.Bind(s.reviewerMod)
 	}
 	if err := b.registerModule("reviewer", s.reviewerMod); err != nil {
 		return err

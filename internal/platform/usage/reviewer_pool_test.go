@@ -25,14 +25,14 @@ func TestUsageReviewerPoolMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
-	var pre85 []sqlite.Migration
+	var pre88 []sqlite.Migration
 	for _, m := range history {
-		if m.Version < 85 {
-			pre85 = append(pre85, m)
+		if m.Version < 88 {
+			pre88 = append(pre88, m)
 		}
 	}
-	if err := sqlite.Migrate(ctx, db, pre85); err != nil {
-		t.Fatalf("Migrate pre-85: %v", err)
+	if err := sqlite.Migrate(ctx, db, pre88); err != nil {
+		t.Fatalf("Migrate pre-88: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO usage_reservation (id, invocation_id, attempt, model_definition_id, window_day, window_month, reserved_cost_micros, state, expires_at, created_at, updated_at, budget_pool, scope_key)
@@ -135,5 +135,20 @@ func TestUsageReviewerPoolMigration(t *testing.T) {
 		RequestedMaxOutputTokens: 2,
 	}); err != nil {
 		t.Fatalf("Reserve chat after reviewer cap exhausted: %v", err)
+	}
+
+	configuredLedger, err := usage.NewTurnLedger(usage.Default(), nil, db, prices, nil, usage.WithReviewerPoolCaps(12345, 67890))
+	if err != nil {
+		t.Fatalf("NewTurnLedger with reviewer caps: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM usage_pool_cap WHERE pool = 'reviewer'`); err != nil {
+		t.Fatalf("clear pool cap override: %v", err)
+	}
+	pst, err := configuredLedger.PoolStatus(ctx, usage.PoolReviewer)
+	if err != nil {
+		t.Fatalf("PoolStatus(reviewer): %v", err)
+	}
+	if pst.DailyCapMicros != 12345 || pst.MonthlyCapMicros != 67890 {
+		t.Fatalf("configured reviewer pool caps = (%d, %d), want (12345, 67890)", pst.DailyCapMicros, pst.MonthlyCapMicros)
 	}
 }
