@@ -76,6 +76,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
 	"github.com/anggasct/aura/internal/modules/memory"
+	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
@@ -2548,23 +2549,28 @@ func (b *build) buildMemory(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	consSvc, err := buildMemoryConsolidation(ctx, cfg, b.db, b.models, b.ledger, logger)
+	if err != nil {
+		return err
+	}
 	mod, err := memory.New(ctx, &memory.Deps{
-		Config:       cfg.Memory,
-		DB:           b.db,
-		Sessions:     turnstore.NewSessionService(b.db),
-		TaintMarks:   turnstore.NewTaintReader(b.db),
-		LiveWindow:   &compactionLiveWindow{events: turnstore.NewEventKindReader(b.db), enabled: cfg.Context != nil && cfg.Context.Enabled},
-		Scopes:       b.registry,
-		Secrets:      resolvedAllSecrets(cfg),
-		SecretSource: &strictSecretSource{cfg: cfg},
-		Embedder:     embedClient,
-		Embedding:    embedSettings,
-		Models:       b.backgroundModels(),
-		ModelConfig:  &cfg.Models,
-		ModelRoutes:  cfg.ModelRoutes,
-		Observer:     observer,
-		CheckTimeout: time.Duration(cfg.Health.CheckTimeout),
-		Logger:       logger,
+		Config:        cfg.Memory,
+		DB:            b.db,
+		Sessions:      turnstore.NewSessionService(b.db),
+		TaintMarks:    turnstore.NewTaintReader(b.db),
+		LiveWindow:    &compactionLiveWindow{events: turnstore.NewEventKindReader(b.db), enabled: cfg.Context != nil && cfg.Context.Enabled},
+		Scopes:        b.registry,
+		Secrets:       resolvedAllSecrets(cfg),
+		SecretSource:  &strictSecretSource{cfg: cfg},
+		Embedder:      embedClient,
+		Embedding:     embedSettings,
+		Models:        b.backgroundModels(),
+		ModelConfig:   &cfg.Models,
+		ModelRoutes:   cfg.ModelRoutes,
+		Observer:      observer,
+		Consolidation: consSvc,
+		CheckTimeout:  time.Duration(cfg.Health.CheckTimeout),
+		Logger:        logger,
 	})
 	if err != nil {
 		return err
@@ -2586,7 +2592,175 @@ func (b *build) buildMemory(ctx context.Context) error {
 			return err
 		}
 	}
+	if consLoop := mod.ConsolidationLoop(); consLoop != nil {
+		if err := b.group.Add(server.Background("memory_consolidation", consLoop)); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+type consolidationEpisodeAdapter struct {
+	store *memory.SQLiteStore
+}
+
+func (a consolidationEpisodeAdapter) ListEpisodeScopes(ctx context.Context, ownerID string) ([]string, error) {
+	if a.store == nil {
+		return []string{}, nil
+	}
+	return a.store.ListEpisodeScopes(ctx, ownerID)
+}
+
+func (a consolidationEpisodeAdapter) ListEpisodesSince(ctx context.Context, ownerID, agentID string, afterCreatedAt time.Time, afterID string, limit int) ([]memoryconsolidation.Episode, error) {
+	if a.store == nil {
+		return []memoryconsolidation.Episode{}, nil
+	}
+	eps, err := a.store.ListEpisodesSince(ctx, ownerID, agentID, afterCreatedAt, afterID, limit, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]memoryconsolidation.Episode, 0, len(eps))
+	for i := range eps {
+		out = append(out, memoryconsolidation.Episode{
+			ID:           eps[i].ID,
+			OwnerID:      eps[i].OwnerID,
+			AgentID:      eps[i].AgentID,
+			SessionID:    eps[i].SessionID,
+			Kind:         eps[i].Kind,
+			FromSequence: eps[i].FromSequence,
+			ToSequence:   eps[i].ToSequence,
+			Content:      eps[i].Content,
+			Tainted:      eps[i].Tainted,
+			CreatedAt:    eps[i].CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+type consolidationEntityAdapter struct {
+	store *profile.SQLiteStore
+}
+
+func (a consolidationEntityAdapter) UpsertEntity(ctx context.Context, ownerID, agentID string, input *memoryconsolidation.EntityInput) (memoryconsolidation.Entity, error) {
+	if a.store == nil || input == nil {
+		return memoryconsolidation.Entity{}, errors.New("profile entity store unavailable")
+	}
+	ent, err := a.store.UpsertEntity(ctx, ownerID, agentID, &profile.EntityLinkInput{
+		Kind:    input.Kind,
+		Name:    input.Name,
+		Aliases: input.Aliases,
+		Summary: input.Summary,
+	}, input.TaintSource, time.Now().UTC())
+	if err != nil {
+		return memoryconsolidation.Entity{}, err
+	}
+	return memoryconsolidation.Entity{
+		ID:            ent.ID,
+		OwnerID:       ent.OwnerID,
+		AgentID:       ent.AgentID,
+		Kind:          ent.Kind,
+		CanonicalName: ent.CanonicalName,
+		CanonicalKey:  ent.CanonicalKey,
+		Aliases:       ent.Aliases,
+		Summary:       ent.Summary,
+		TaintSource:   ent.TaintSource,
+	}, nil
+}
+
+func (a consolidationEntityAdapter) ListEntities(ctx context.Context, ownerID string, agentIDs []string, kind, query string, limit int) ([]memoryconsolidation.Entity, error) {
+	if a.store == nil {
+		return []memoryconsolidation.Entity{}, nil
+	}
+	list, err := a.store.ListEntities(ctx, ownerID, agentIDs, kind, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]memoryconsolidation.Entity, 0, len(list))
+	for i := range list {
+		e := list[i].Entity
+		out = append(out, memoryconsolidation.Entity{
+			ID:            e.ID,
+			OwnerID:       e.OwnerID,
+			AgentID:       e.AgentID,
+			Kind:          e.Kind,
+			CanonicalName: e.CanonicalName,
+			CanonicalKey:  e.CanonicalKey,
+			Aliases:       e.Aliases,
+			Summary:       e.Summary,
+			TaintSource:   e.TaintSource,
+		})
+	}
+	return out, nil
+}
+
+type consolidationTaintSpanAdapter struct {
+	reader turnstore.TaintReader
+}
+
+func (a consolidationTaintSpanAdapter) HasTaintInSpan(ctx context.Context, sessionID string, _, toSeq int64) (bool, error) {
+	if a.reader == nil || strings.TrimSpace(sessionID) == "" {
+		return false, nil
+	}
+	if toSeq <= 0 {
+		toSeq = 1
+	}
+	_, tainted, err := a.reader.SessionTaintAt(ctx, sessionID, uint64(toSeq), principal.OwnerID)
+	return tainted, err
+}
+
+func buildMemoryConsolidation(
+	ctx context.Context,
+	cfg *appconfig.Config,
+	db *sql.DB,
+	models *model.Registry,
+	ledger *usage.Ledger,
+	logger *slog.Logger,
+) (*memoryconsolidation.Service, error) {
+	store, err := memoryconsolidation.NewSQLiteStore(db)
+	if err != nil {
+		return nil, err
+	}
+	memStore, err := memory.NewSQLiteStore(db, turnstore.NewSessionService(db))
+	if err != nil {
+		return nil, err
+	}
+	profStore, err := profile.NewSQLiteStore(db)
+	if err != nil {
+		return nil, err
+	}
+	var caller memoryconsolidation.ModelCaller
+	if models != nil {
+		role := cmp.Or(strings.TrimSpace(cfg.Models.Routing["auxiliary"]), strings.TrimSpace(cfg.Models.Routing["agent"]))
+		if role != "" {
+			if rawLLM, lerr := models.LLM(ctx, role); lerr == nil && rawLLM != nil {
+				consLLM := rawLLM
+				if ledger != nil {
+					defID := resolveModelDefID(cfg, role)
+					if budgeted, berr := usage.NewBudgeted(rawLLM, ledger, cmp.Or(defID, role), &usage.Attribution{
+						BudgetPool:     usage.PoolConsolidation,
+						PrincipalID:    principal.OwnerID,
+						PrincipalClass: string(principal.ClassOwner),
+					}, logger); berr == nil {
+						consLLM = budgeted
+					}
+				}
+				if ext, eerr := memoryconsolidation.NewLLMExtractor(consLLM); eerr == nil {
+					caller = ext
+				}
+			}
+		}
+	}
+	return memoryconsolidation.NewService(&memoryconsolidation.ServiceDeps{
+		Config:    cfg.Memory.Consolidation,
+		Store:     store,
+		Episodes:  consolidationEpisodeAdapter{store: memStore},
+		Entities:  consolidationEntityAdapter{store: profStore},
+		Budget:    ledger,
+		TaintSpan: consolidationTaintSpanAdapter{reader: turnstore.NewTaintReader(db)},
+		Caller:    caller,
+		Secrets:   resolvedAllSecrets(cfg),
+		Logger:    logger,
+	})
 }
 
 func memoryRecorderObserver(recorder *telemetry.MemoryRecorder) memory.Observer {
@@ -2747,6 +2921,9 @@ func (b *build) buildProfile(ctx context.Context) error {
 	}
 	if err := b.group.Add(server.Background("profile_extraction", mod.Run)); err != nil {
 		return err
+	}
+	if cfg.Memory.Enabled && cfg.Memory.Consolidation.Enabled {
+		return nil
 	}
 	return b.group.Add(server.Background("profile_consolidator", mod.RunConsolidator))
 }
@@ -3669,9 +3846,14 @@ func erasureParticipants(db *sql.DB) ([]principal.Eraser, error) {
 	if err != nil {
 		return nil, err
 	}
+	consolidationEraser, err := memoryconsolidation.NewEraser(db)
+	if err != nil {
+		return nil, err
+	}
 	return []principal.Eraser{
 		workflowEraser,
 		effect.NewEmailEffectEraser(db),
+		consolidationEraser,
 		memoryEraser,
 		sessionApprovals,
 		workspace.NewTaintEraser(db, turns),

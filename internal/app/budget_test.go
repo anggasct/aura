@@ -26,7 +26,7 @@ func TestPrincipalBudgetGateReadsTheTurnLedger(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ledger, err := usage.NewTurnLedger(loaded.Config.Usage, loaded.Config.Access, db, prices, nil)
+	ledger, err := usage.NewTurnLedger(&loaded.Config.Usage, loaded.Config.Access, db, prices, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

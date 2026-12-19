@@ -128,6 +128,7 @@ internal/modules/
   internal/modules/mcp
   internal/modules/mcp/server (package mcpserver)
   internal/modules/memory
+  internal/modules/memory/consolidation
   internal/modules/memory/memorytest
   internal/modules/nodes
   internal/modules/plan

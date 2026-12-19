@@ -5390,6 +5390,82 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_memory_graph_search@v1",
+      "name": "aura_memory_graph_search",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Query consolidated entities and temporal memory relations\n\nSearches consolidated entity nodes and temporal relations within your persona's readable memory scope. Clean sessions exclude tainted entries.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/memory.graph-search/v1",
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "entity search terms"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "person",
+              "place",
+              "project",
+              "thing",
+              "organization",
+              "concept",
+              "commitment",
+              "preference"
+            ],
+            "description": "filter entities by kind"
+          },
+          "predicate": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "filter relations by exact predicate"
+          },
+          "historical": {
+            "type": "boolean",
+            "description": "include superseded historical relations",
+            "default": false
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "maximum entities and relations to return",
+            "default": 20
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "query",
+        "kind",
+        "predicate",
+        "historical",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "memory.graph-search",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_memory_inspect@v1",
       "name": "aura_memory_inspect",
       "version": "v1",
@@ -5440,6 +5516,58 @@
       "has_validator": false,
       "risk": "read",
       "operation": "memory.inspect",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_memory_playbooks_list@v1",
+      "name": "aura_memory_playbooks_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List consolidated procedural playbooks by status and scope\n\nLists procedural playbooks within your persona's readable memory scope. Clean sessions exclude tainted playbooks.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/memory.playbooks-list/v1",
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "quarantined",
+              "verified",
+              "active",
+              "retired"
+            ],
+            "description": "filter playbooks by lifecycle status"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "maximum playbooks to return",
+            "default": 20
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "status",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "memory.playbooks-list",
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
@@ -7614,7 +7742,10 @@
               "place",
               "project",
               "thing",
-              "organization"
+              "organization",
+              "concept",
+              "commitment",
+              "preference"
             ],
             "description": "filter by entity kind"
           },
@@ -14713,7 +14844,39 @@
       }
     },
     {
+      "tool_name": "aura_memory_graph_search",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "aura_memory_inspect",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_memory_playbooks_list",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

@@ -52,7 +52,7 @@ func TestWorkflowAgentStepFailsOnExhaustion(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("put price: %v", err)
 	}
-	ledger, err := usage.NewTurnLedger(cfg.Usage, cfg.Access, db, prices, nil)
+	ledger, err := usage.NewTurnLedger(&cfg.Usage, cfg.Access, db, prices, nil)
 	if err != nil {
 		t.Fatalf("NewTurnLedger: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestAllWiringSitesPassToolBudget(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("put price: %v", err)
 	}
-	ledger, err := usage.NewTurnLedger(cfg.Usage, cfg.Access, db, prices, nil)
+	ledger, err := usage.NewTurnLedger(&cfg.Usage, cfg.Access, db, prices, nil)
 	if err != nil {
 		t.Fatalf("NewTurnLedger: %v", err)
 	}

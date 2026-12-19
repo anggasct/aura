@@ -45,7 +45,7 @@ CREATE TABLE profile_fact_entity (
 `,
 		Steps: []sqlite.Step{
 			{
-				Version:            89,
+				Version:            93,
 				DisableForeignKeys: true,
 				SQL: `
 CREATE TABLE profile_entity_new (

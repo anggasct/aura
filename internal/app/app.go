@@ -1476,7 +1476,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	ledger, err := usage.NewTurnLedger(
-		b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger,
+		&b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger,
 		usage.WithReviewerPoolCaps(b.cfg.Reviewer.Budget.DailyCapMicros, b.cfg.Reviewer.Budget.MonthlyCapMicros),
 	)
 	if err != nil {

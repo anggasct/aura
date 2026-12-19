@@ -112,7 +112,7 @@ func hostAgentStep(t *testing.T, life *runLife) {
 	}); err != nil {
 		t.Fatalf("put the price: %v", err)
 	}
-	ledger, err := usage.NewTurnLedger(cfg.Usage, cfg.Access, life.db, prices, nil)
+	ledger, err := usage.NewTurnLedger(&cfg.Usage, cfg.Access, life.db, prices, nil)
 	if err != nil {
 		t.Fatalf("NewTurnLedger: %v", err)
 	}
