@@ -2583,7 +2583,13 @@
                 "x-aura-widget": "toggle"
               },
               "allow_ui": {
-                "type": "boolean"
+                "type": "boolean",
+                "x-aura-biometric": "always",
+                "x-aura-group": "extensions",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "restart",
+                "x-aura-tier": 2,
+                "x-aura-widget": "toggle"
               },
               "compatibility_ack": {
                 "type": "boolean",
@@ -5389,25 +5395,67 @@
       "type": "object",
       "properties": {
         "a2ui_enabled": {
-          "type": "boolean"
+          "type": "boolean",
+          "x-aura-biometric": "never",
+          "x-aura-group": "canvas",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "hot",
+          "x-aura-tier": 1,
+          "x-aura-widget": "toggle"
         },
         "max_tree_depth": {
-          "type": "integer"
+          "type": "integer",
+          "x-aura-biometric": "never",
+          "x-aura-group": "canvas",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "hot",
+          "x-aura-tier": 1,
+          "x-aura-widget": "number"
         },
         "max_nodes": {
-          "type": "integer"
+          "type": "integer",
+          "x-aura-biometric": "never",
+          "x-aura-group": "canvas",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "hot",
+          "x-aura-tier": 1,
+          "x-aura-widget": "number"
         },
         "max_blueprint_bytes": {
-          "type": "integer"
+          "type": "integer",
+          "x-aura-biometric": "never",
+          "x-aura-group": "canvas",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "hot",
+          "x-aura-tier": 1,
+          "x-aura-widget": "number"
         },
         "mcp_apps_enabled": {
-          "type": "boolean"
+          "type": "boolean",
+          "x-aura-biometric": "always",
+          "x-aura-group": "canvas",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "toggle"
         },
         "mcp_app_max_html_bytes": {
-          "type": "integer"
+          "type": "integer",
+          "x-aura-biometric": "never",
+          "x-aura-group": "canvas",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "hot",
+          "x-aura-tier": 1,
+          "x-aura-widget": "number"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "x-aura-biometric": "never",
+      "x-aura-group": "canvas",
+      "x-aura-mesh-scope": "global",
+      "x-aura-reload": "hot",
+      "x-aura-tier": 1,
+      "x-aura-widget": "section"
     },
     "goals": {
       "type": "object",

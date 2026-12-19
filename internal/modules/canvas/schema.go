@@ -4,7 +4,7 @@ import "github.com/anggasct/aura/internal/platform/sqlite"
 
 const (
 	canvasSchemaStepVersion     = 83
-	canvasA2UISchemaStepVersion = 100
+	canvasA2UISchemaStepVersion = 110
 )
 
 const schemaStep83SQL = `
@@ -29,7 +29,7 @@ CREATE INDEX idx_canvas_panel_owner_session_status
     ON canvas_panel(owner_id, session_id, status, pinned DESC, updated_at DESC);
 `
 
-const schemaStep100SQL = `
+const schemaStep110SQL = `
 ALTER TABLE canvas_panel ADD COLUMN schema_version TEXT NOT NULL DEFAULT 'legacy'
     CHECK (schema_version IN ('legacy', 'a2ui.v1', 'mcp_app.v1'));
 ALTER TABLE canvas_panel ADD COLUMN blueprint_json TEXT NOT NULL DEFAULT '{}'
@@ -67,7 +67,7 @@ func Schema() sqlite.SchemaOwner {
 		Name: "canvas",
 		Steps: []sqlite.Step{
 			{Version: canvasSchemaStepVersion, SQL: schemaStep83SQL},
-			{Version: canvasA2UISchemaStepVersion, SQL: schemaStep100SQL},
+			{Version: canvasA2UISchemaStepVersion, SQL: schemaStep110SQL},
 		},
 	}
 }

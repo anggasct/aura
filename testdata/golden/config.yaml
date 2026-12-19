@@ -291,6 +291,13 @@ ambient:
   max_clock_skew: 1m0s
   actuation_timeout: 10s
   lease_max_ttl: 1m0s
+canvas:
+  a2ui_enabled: true
+  max_tree_depth: 6
+  max_nodes: 128
+  max_blueprint_bytes: 65536
+  mcp_apps_enabled: false
+  mcp_app_max_html_bytes: 262144
 goals:
   enabled: false
   check_interval: 2m0s

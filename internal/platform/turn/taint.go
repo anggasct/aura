@@ -52,9 +52,9 @@ const (
 	TaintSourceA2AInbound         TaintSource = "a2a_inbound"
 	TaintSourceA2APeerResponse    TaintSource = "a2a_peer_response"
 	TaintSourceSmartHome          TaintSource = "smart_home"
-	TaintSourceAmbient           TaintSource = "ambient_node"
-	TaintSourceCanvasInteraction TaintSource = "canvas_interaction"
-	TaintSourceMCPApp            TaintSource = "mcp_app"
+	TaintSourceAmbient            TaintSource = "ambient_node"
+	TaintSourceCanvasInteraction  TaintSource = "canvas_interaction"
+	TaintSourceMCPApp             TaintSource = "mcp_app"
 )
 
 const MaxTaintDetailBytes = 120
