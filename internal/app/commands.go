@@ -269,8 +269,6 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Plan.Enabled
 	case profile.GroupName:
 		return cfg.Profile != nil && cfg.Profile.Enabled
-	case reviewer.GroupName:
-		return cfg.Reviewer.Enabled
 	case skills.GroupName:
 		return cfg.Skills != nil && cfg.Skills.Enabled
 	case staff.GroupName:

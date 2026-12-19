@@ -26,14 +26,14 @@ func TestEffectReviewerColumnsMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
-	var pre89 []sqlite.Migration
+	var pre90 []sqlite.Migration
 	for _, m := range history {
-		if m.Version < 89 {
-			pre89 = append(pre89, m)
+		if m.Version < 90 {
+			pre90 = append(pre90, m)
 		}
 	}
-	if err := sqlite.Migrate(ctx, db, pre89); err != nil {
-		t.Fatalf("Migrate pre-89: %v", err)
+	if err := sqlite.Migrate(ctx, db, pre90); err != nil {
+		t.Fatalf("Migrate pre-90: %v", err)
 	}
 	if err := turnstore.NewSessionService(db).Create(ctx, &turn.Session{
 		ID:        "sess-1",

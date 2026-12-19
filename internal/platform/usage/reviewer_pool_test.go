@@ -25,14 +25,14 @@ func TestUsageReviewerPoolMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
-	var pre88 []sqlite.Migration
+	var pre89 []sqlite.Migration
 	for _, m := range history {
-		if m.Version < 88 {
-			pre88 = append(pre88, m)
+		if m.Version < 89 {
+			pre89 = append(pre89, m)
 		}
 	}
-	if err := sqlite.Migrate(ctx, db, pre88); err != nil {
-		t.Fatalf("Migrate pre-88: %v", err)
+	if err := sqlite.Migrate(ctx, db, pre89); err != nil {
+		t.Fatalf("Migrate pre-89: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO usage_reservation (id, invocation_id, attempt, model_definition_id, window_day, window_month, reserved_cost_micros, state, expires_at, created_at, updated_at, budget_pool, scope_key)

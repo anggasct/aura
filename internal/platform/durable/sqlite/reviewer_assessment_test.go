@@ -26,14 +26,14 @@ func TestDurableCardAssessmentMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("History: %v", err)
 	}
-	var pre90 []dbsqlite.Migration
+	var pre91 []dbsqlite.Migration
 	for _, m := range history {
-		if m.Version < 90 {
-			pre90 = append(pre90, m)
+		if m.Version < 91 {
+			pre91 = append(pre91, m)
 		}
 	}
-	if err := dbsqlite.Migrate(ctx, db, pre90); err != nil {
-		t.Fatalf("Migrate pre-90: %v", err)
+	if err := dbsqlite.Migrate(ctx, db, pre91); err != nil {
+		t.Fatalf("Migrate pre-91: %v", err)
 	}
 
 	digest := strings.Repeat("a", 64)

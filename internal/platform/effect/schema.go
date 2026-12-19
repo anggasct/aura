@@ -72,7 +72,7 @@ CREATE INDEX effect_intent_reviewer_idx
     WHERE reviewer_decision_id IS NOT NULL;
 `
 
-const reviewerColumnsStepVersion = 89
+const reviewerColumnsStepVersion = 90
 
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{

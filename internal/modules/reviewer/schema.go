@@ -4,9 +4,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
-const schemaStepVersion = 91
+const schemaStepVersion = 92
 
-const schemaStep91SQL = `
+const schemaStep92SQL = `
 CREATE TABLE reviewer_state (
     id              INTEGER PRIMARY KEY CHECK (id = 1),
     paused          INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
@@ -116,7 +116,7 @@ func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "reviewer",
 		Steps: []sqlite.Step{
-			{Version: schemaStepVersion, SQL: schemaStep91SQL},
+			{Version: schemaStepVersion, SQL: schemaStep92SQL},
 		},
 	}
 }
