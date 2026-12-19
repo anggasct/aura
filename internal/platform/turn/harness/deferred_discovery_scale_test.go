@@ -17,7 +17,6 @@ import (
 )
 
 func TestDeferredDiscovery500ToolScaleAndLatency(t *testing.T) {
-	t.Parallel()
 	db, sessions, _ := newSessionTestDB(t)
 	mustCreateSession(t, db, "sess-scale-500")
 
