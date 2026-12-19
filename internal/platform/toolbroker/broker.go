@@ -113,6 +113,7 @@ const (
 	ApprovalStanding = "standing"
 	ApprovalReplayed = "replayed"
 	ApprovalBypass   = "bypass"
+	ApprovalReviewer = "reviewer_approved"
 
 	ExecutorDirect = "direct"
 	ExecutorEffect = "effect"
@@ -177,6 +178,7 @@ type ApprovalPrompt struct {
 	ScopedGrantKey       string
 	ScopedGrantLabel     string
 	Delegation           *turn.DelegationContext
+	ReviewerAssessment   *ReviewerAssessment
 }
 
 type ApprovalDecider func(ctx context.Context, prompt *ApprovalPrompt) (bool, error)
@@ -228,6 +230,8 @@ type Options struct {
 	Sleep                    func(context.Context, time.Duration) error
 	ReadCache                *ReadCacheConfig
 	ObserveReadCache         func(ctx context.Context, outcome, domain string)
+	PolicyPreGate            PolicyPreGate
+	ActionReviewer           ActionReviewer
 }
 
 type ArgumentCheck func(arguments json.RawMessage) error
@@ -269,6 +273,8 @@ type Broker struct {
 	randFloat64              func() float64
 	sleep                    func(context.Context, time.Duration) error
 	catalogVersion           atomic.Uint64
+	preGate                  PolicyPreGate
+	reviewer                 ActionReviewer
 }
 
 func New(options *Options) (*Broker, error) {
@@ -346,6 +352,8 @@ func New(options *Options) (*Broker, error) {
 		randFloat64:              options.RandFloat64,
 		sleep:                    options.Sleep,
 		readCache:                readCache,
+		preGate:                  options.PolicyPreGate,
+		reviewer:                 options.ActionReviewer,
 	}, nil
 }
 
@@ -842,6 +850,13 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, errorf(ResultPolicyDenied, "session is in plan mode (read-only); submit the plan for owner approval before executing mutating tool %q", canonical.ToolName)
 	}
+	preGate, preGateErr := b.evaluatePreGate(ctx, &canonical, definition)
+	if preGateErr != nil {
+		policyOutcome = PolicyOutcomeDeny
+		return ToolResult{}, preGateErr
+	}
+	preGatePinsOwner := preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
+	canScheduleReview := b.reviewer != nil && canReviewerEvaluateUnattended(&canonical, definition, preGate, strict)
 	if definition.Operation != "" {
 		if bypass {
 			if err := operationAttachedApprovalRefusal(&canonical, definition); err != nil {
@@ -849,7 +864,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				return ToolResult{}, err
 			}
 		} else {
-			if grantOutcome, err := operationRefusalReason(&canonical, definition); err != nil {
+			if grantOutcome, err := operationRefusalReasonWithReviewer(&canonical, definition, canScheduleReview); err != nil {
 				if grantOutcome != "" {
 					b.recordTaintedTrustGrant(ctx, grantOutcome)
 				}
@@ -902,7 +917,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	nonAttendedStateChange := definition.Effectful && definition.StateChanging && (unattendedRequest(&canonical, definition) || (canonical.Origin == turn.OriginChild && (!interactiveOwnerChild || canonical.Tainted)) || canonical.Origin == turn.OriginWorkflow)
 	strictRequiresApproval := strict && (definition.RequiresApproval || definition.Effectful || definition.ExternalSink)
 	hookApproval := strings.TrimSpace(canonical.ForceApprovalReason) != ""
-	if (guarded || tainted || nonAttendedStateChange || strictRequiresApproval || hookApproval || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
+	if (guarded || tainted || nonAttendedStateChange || strictRequiresApproval || hookApproval || preGate.Outcome == PreGateRequireOwner || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
 		decision.Outcome = approval.OutcomeRequireApproval
 		policyOutcome = decision.Outcome
 	}
@@ -943,6 +958,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		}
 	}
 
+	var authOutcome authorizationOutcome
 	switch {
 	case settled:
 		approvalState = ApprovalReplayed
@@ -955,7 +971,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			policyOutcome = PolicyOutcomeDeny
 			return ToolResult{}, err
 		}
-	case bypass && decision.Outcome == approval.OutcomeRequireApproval:
+	case bypass && decision.Outcome == approval.OutcomeRequireApproval && !preGatePinsOwner:
 		if definition.Operation == "" {
 			b.mu.RLock()
 			hasPreviewer := b.previewers[definition.Key()] != nil
@@ -983,9 +999,12 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			decision:     decision,
 			previewLines: previewLines,
 			bypass:       true,
+			preGate:      preGate,
+			strict:       strict,
 			expiry:       b.absoluteApprovalExpiry(canonical.Deadline),
 		}
-		approvalState, err = b.authorize(ctx, slot, call)
+		authOutcome, err = b.authorize(ctx, slot, call)
+		approvalState = authOutcome.State
 		if err != nil {
 			if fault.HasCode(err, ResultUntrustedInputNoApprover) {
 				policyOutcome = PolicyOutcomeDeny
@@ -998,7 +1017,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		if unattended && scoped && !canonical.Unattended && canonical.Origin == turn.OriginHTTP && b.durableApprovals != nil && b.durableApprovals.Reachable(canonical.SessionID, canonical.Origin, canonical.ReplyContext, canonical.Delegation) {
 			unattended = false
 		}
-		if unattended && decision.Outcome == approval.OutcomeRequireApproval {
+		if unattended && decision.Outcome == approval.OutcomeRequireApproval && !canScheduleReview {
 			approvalState = ApprovalMissing
 			err = unattendedRefusal(&canonical, definition)
 			if fault.HasCode(err, ResultUntrustedInputNoApprover) {
@@ -1022,8 +1041,17 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				previewLines = admitted.lines
 			}
 		}
-		call := &authorization{canonical: &canonical, definition: definition, decision: decision, previewLines: previewLines, standingAllowed: definition.StandingGrantAllowed() && !guarded && !hookApproval && !strict && canonical.Origin != turn.OriginChild}
-		if !strict && !hookApproval && decision.Outcome == approval.OutcomeRequireApproval && standingCovers(class, definition, guarded, canonical.Tainted) {
+		call := &authorization{
+			canonical:       &canonical,
+			definition:      definition,
+			decision:        decision,
+			previewLines:    previewLines,
+			standingAllowed: definition.StandingGrantAllowed() && !guarded && !hookApproval && !strict && !preGatePinsOwner && canonical.Origin != turn.OriginChild,
+			preGate:         preGate,
+			strict:          strict,
+			unattended:      unattended,
+		}
+		if !strict && !hookApproval && !preGatePinsOwner && decision.Outcome == approval.OutcomeRequireApproval && standingCovers(class, definition, guarded, canonical.Tainted) {
 			call.standing, err = b.standingGrant(ctx, slot, call)
 			if err != nil {
 				approvalState = ApprovalRejected
@@ -1036,7 +1064,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				}
 			}
 		}
-		if !strict && decision.Outcome == approval.OutcomeRequireApproval &&
+		if !strict && !preGatePinsOwner && decision.Outcome == approval.OutcomeRequireApproval &&
 			class == principal.ClassOwner &&
 			definition.Operation == "" &&
 			!guarded &&
@@ -1074,9 +1102,10 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			}
 		}
 		call.expiry = b.absoluteApprovalExpiry(canonical.Deadline)
-		approvalState, err = b.authorize(ctx, slot, call)
+		authOutcome, err = b.authorize(ctx, slot, call)
+		approvalState = authOutcome.State
 		if err != nil {
-			if fault.HasCode(err, ResultUntrustedInputNoApprover) {
+			if fault.HasCode(err, ResultUntrustedInputNoApprover) || fault.HasCode(err, ResultPolicyDenied) {
 				policyOutcome = PolicyOutcomeDeny
 			}
 			return ToolResult{}, err
@@ -1097,16 +1126,18 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	}
 	allowReadCache := b.readCache != nil && decision.Outcome == approval.OutcomeAllow && b.readCache.isEligible(definition)
 	execCall := &journaledTool{
-		canonical:        &canonical,
-		definition:       definition,
-		constraints:      decision.Constraints,
-		adapter:          adapter,
-		effectful:        definition.Effectful,
-		stateChanging:    definition.StateChanging,
-		idempotentEffect: definition.IdempotentEffect,
-		allowReadCache:   allowReadCache,
-		provider:         providerFor(definition),
-		recovery:         b.recoveryFor(definition),
+		canonical:          &canonical,
+		definition:         definition,
+		constraints:        decision.Constraints,
+		adapter:            adapter,
+		effectful:          definition.Effectful,
+		stateChanging:      definition.StateChanging,
+		idempotentEffect:   definition.IdempotentEffect,
+		allowReadCache:     allowReadCache,
+		provider:           providerFor(definition),
+		recovery:           b.recoveryFor(definition),
+		reviewerDecisionID: authOutcome.ReviewerDecisionID,
+		reviewerRuleID:     authOutcome.ReviewerRuleID,
 	}
 	if definition.Server != "" {
 		execCall.dependencyID = "mcp:" + definition.Server
@@ -1754,12 +1785,16 @@ func (b *Broker) executeEffect(ctx context.Context, call *journaledTool) (ToolRe
 		Classification: effect.ClassificationEffectful, Request: payload, StoredRequest: storedPayload,
 		EventSequence: request.EventSequence, AllocateSequence: request.AllocateEventSequence, EventInvocation: request.EventInvocation,
 		EventBranch: request.EventBranch, EventAuthor: request.EventAuthor,
+		ReviewerDecisionID: call.reviewerDecisionID, ReviewerRuleID: call.reviewerRuleID,
 	}, invocation)
 	if err != nil {
 		if fault.HasCode(err, effect.ErrorCodeIdempotencyConflict) {
 			return ToolResult{}, errorf(ResultInvalidArgument, "tool %q was called again under its idempotency key with a different request", request.ToolName)
 		}
 		return ToolResult{}, err
+	}
+	if b.reviewer != nil && call.reviewerDecisionID != "" && intent != nil && intent.ID != "" {
+		_ = b.reviewer.LinkEffectIntent(ctx, call.reviewerDecisionID, intent.ID)
 	}
 	if call.recovery != nil && (intent.State == effect.StateStarted || intent.State == effect.StateUnknown) {
 		intent, err = b.recoverIntent(ctx, call, invocation, intent)
@@ -2165,6 +2200,7 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 		ScopedGrantKey:       call.scopedGrantKey,
 		ScopedGrantLabel:     call.scopedGrantLabel,
 		Delegation:           request.Delegation.Clone(),
+		ReviewerAssessment:   call.reviewerAssessment,
 	}, nil
 }
 

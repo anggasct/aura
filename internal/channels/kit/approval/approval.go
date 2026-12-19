@@ -44,6 +44,12 @@ const (
 	RoutedUnavailable = "unavailable"
 )
 
+type ReviewerAssessment struct {
+	Signal         string   `json:"signal"`
+	Summary        string   `json:"summary"`
+	MatchedRuleIDs []string `json:"matched_rule_ids,omitempty"`
+}
+
 type Prompt struct {
 	ToolName         string
 	ToolVersion      string
@@ -67,6 +73,7 @@ type Prompt struct {
 	ScopedGrantKey       string
 	ScopedGrantLabel     string
 	Delegation           *turn.DelegationContext
+	ReviewerAssessment   *ReviewerAssessment
 }
 
 type Requester struct {

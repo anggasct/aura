@@ -583,6 +583,14 @@ CREATE INDEX durable_session_steer_step_idx
     WHERE state = 'consumed';
 `
 
+const reviewerAssessmentStepVersion = 87
+
+const reviewerAssessmentStepSQL = `
+ALTER TABLE durable_approval_card
+    ADD COLUMN reviewer_assessment_json TEXT NOT NULL DEFAULT ''
+    CHECK (reviewer_assessment_json = '' OR json_valid(reviewer_assessment_json));
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "durable",
@@ -608,6 +616,10 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: turnDeliveryModesStepVersion,
 				SQL:     turnDeliveryModesStepSQL,
+			},
+			{
+				Version: reviewerAssessmentStepVersion,
+				SQL:     reviewerAssessmentStepSQL,
 			},
 		},
 	}

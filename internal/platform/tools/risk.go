@@ -72,6 +72,9 @@ func (d *Definition) ValidateOperation() error {
 	if err := d.validateOutputTaint(); err != nil {
 		return err
 	}
+	if !d.ActionCategory.Valid() {
+		return errorf(ErrorCodeDefinitionInvalid, "tool %q declares an unknown action category %q", d.Name, d.ActionCategory)
+	}
 	if d.Operation == "" {
 		return d.validateWithoutOperation()
 	}

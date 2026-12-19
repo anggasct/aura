@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -30,7 +31,7 @@ const approvalCardColumns = `
 	full_arguments_text, reason_code, taint_source,
 	standing_allowed, standing_ttl_ns, scoped_grant_key, scoped_grant_label,
 	state, decision, resolved_by, resolved_surface, resolved_device_label,
-	created_at, expires_at, resolved_at`
+	reviewer_assessment_json, created_at, expires_at, resolved_at`
 
 func scanApprovalCard(scanner interface{ Scan(dest ...any) error }) (*durable.ApprovalCard, error) {
 	var c durable.ApprovalCard
@@ -48,7 +49,7 @@ func scanApprovalCard(scanner interface{ Scan(dest ...any) error }) (*durable.Ap
 		&fullArgs, &c.ReasonCode, &c.TaintSource,
 		&standingAllowed, &standingTTLNS, &c.ScopedGrantKey, &c.ScopedGrantLabel,
 		&c.State, &c.Decision, &c.ResolvedBy, &c.ResolvedSurface, &c.ResolvedDeviceLabel,
-		&createdAt, &expiresAt, &resolvedAt,
+		&c.ReviewerAssessmentJSON, &createdAt, &expiresAt, &resolvedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -155,6 +156,9 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 	if card.StandingAllowed && card.ScopedGrantKey != "" {
 		return invalidArgument("approval card standing_allowed and scoped_grant_key are mutually exclusive")
 	}
+	if card.ReviewerAssessmentJSON != "" && !json.Valid([]byte(card.ReviewerAssessmentJSON)) {
+		return invalidArgument("approval card reviewer_assessment_json must be valid JSON")
+	}
 	var runKey sql.NullString
 	if card.RunKey != "" {
 		runKey = sql.NullString{String: card.RunKey, Valid: true}
@@ -185,8 +189,8 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 			full_arguments_text, reason_code, taint_source,
 			standing_allowed, standing_ttl_ns, scoped_grant_key, scoped_grant_label,
 			state, decision, resolved_by, resolved_surface, resolved_device_label,
-			created_at, expires_at, resolved_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			reviewer_assessment_json, created_at, expires_at, resolved_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		card.TokenID, card.ApprovalID, kind, card.RiskClass, boolToInt(card.FreshApproval), runKey, card.SignalName, card.SessionID, card.TurnID,
 		card.ToolName, card.ToolVersion, card.ArgumentsDigest, card.PreviewDigest,
 		card.Requester, card.RequesterClass, card.PersonaID,
@@ -196,6 +200,7 @@ func (s *ApprovalCardStore) CreateCard(ctx context.Context, card *durable.Approv
 		fullArgs, card.ReasonCode, card.TaintSource,
 		boolToInt(card.StandingAllowed), int64(card.StandingTTL), card.ScopedGrantKey, card.ScopedGrantLabel,
 		state, card.Decision, card.ResolvedBy, card.ResolvedSurface, card.ResolvedDeviceLabel,
+		card.ReviewerAssessmentJSON,
 		card.CreatedAt.UTC().Format(time.RFC3339Nano),
 		card.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		resolvedAt,

@@ -91,6 +91,9 @@ func (v *validation) catalogs(catalogs []Catalog) {
 			}
 			seen[descriptor.ID] = true
 			v.descriptor(catalog.Group.Name, descriptor)
+			if !descriptor.ActionCategory.Valid() {
+				v.reject(descriptor.ID, "unknown action category %q", descriptor.ActionCategory)
+			}
 			if descriptor.GeneratesTool() {
 				generated++
 				name := ToolName(descriptor.ID)

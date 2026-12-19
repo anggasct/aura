@@ -165,7 +165,7 @@ func (o *Operations) list(ctx context.Context, call *operation.Call) (operation.
 	for i := range intents {
 		intent := &intents[i]
 		age := max(now.Sub(intent.UpdatedAt), 0).Round(time.Second)
-		rows = append(rows, map[string]any{
+		row := map[string]any{
 			"id":             intent.ID,
 			"state":          string(intent.State),
 			"provider":       intent.Provider,
@@ -173,7 +173,14 @@ func (o *Operations) list(ctx context.Context, call *operation.Call) (operation.
 			"classification": string(intent.Classification),
 			"updated_at":     intent.UpdatedAt.UTC().Format(time.RFC3339Nano),
 			"age":            age.String(),
-		})
+		}
+		if intent.ReviewerDecisionID != "" {
+			row["reviewer_decision_id"] = intent.ReviewerDecisionID
+		}
+		if intent.ReviewerRuleID != "" {
+			row["reviewer_rule_id"] = intent.ReviewerRuleID
+		}
+		rows = append(rows, row)
 	}
 	return operation.JSONResult(map[string]any{"rows": rows})
 }

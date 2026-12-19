@@ -69,6 +69,7 @@ func (r *Registry) definition(descriptor *Descriptor) (tools.Definition, error) 
 		ExternalSink:         descriptor.Sink,
 		ReachesNetwork:       descriptor.ReachesNetwork,
 		Risk:                 tools.Risk(descriptor.Risk),
+		ActionCategory:       descriptor.ActionCategory,
 		Operation:            descriptor.ID,
 		FreshApproval:        descriptor.FreshApproval,
 		PreviewUntilApply:    descriptor.Confirmation == ConfirmPreviewUntilApply,

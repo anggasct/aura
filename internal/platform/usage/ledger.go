@@ -20,6 +20,7 @@ const (
 	PoolChat            = "chat"
 	PoolProactive       = "proactive"
 	PoolSelfImprovement = "self_improvement"
+	PoolReviewer        = "reviewer"
 
 	stateActive     = "active"
 	stateSettled    = "settled"
@@ -41,6 +42,8 @@ type Ledger struct {
 	proactiveMonthCap       int64
 	selfImprovementDailyCap int64
 	selfImprovementMonthCap int64
+	reviewerDailyCap        int64
+	reviewerMonthCap        int64
 	reservationTTL          time.Duration
 	principalCaps           map[string]int64
 	now                     func() time.Time
@@ -52,6 +55,8 @@ type PoolCaps struct {
 	ProactiveMonthlyMicros       int64
 	SelfImprovementDailyMicros   int64
 	SelfImprovementMonthlyMicros int64
+	ReviewerDailyMicros          int64
+	ReviewerMonthlyMicros        int64
 }
 
 type LedgerOptions struct {
@@ -73,7 +78,7 @@ func NewLedger(db *sql.DB, opts *LedgerOptions) (*Ledger, error) {
 	if opts == nil {
 		opts = &LedgerOptions{}
 	}
-	var proactiveDaily, proactiveMonth, selfImprovementDaily, selfImprovementMonth int64
+	var proactiveDaily, proactiveMonth, selfImprovementDaily, selfImprovementMonth, reviewerDaily, reviewerMonth int64
 	if opts.Pools != nil {
 		if opts.Pools.ProactiveDailyMicros < 0 || opts.Pools.ProactiveMonthlyMicros < 0 {
 			return nil, codedError(ErrorCodeInvalidArgument, "usage: proactive budget caps must not be negative", nil)
@@ -81,10 +86,15 @@ func NewLedger(db *sql.DB, opts *LedgerOptions) (*Ledger, error) {
 		if opts.Pools.SelfImprovementDailyMicros < 0 || opts.Pools.SelfImprovementMonthlyMicros < 0 {
 			return nil, codedError(ErrorCodeInvalidArgument, "usage: self_improvement budget caps must not be negative", nil)
 		}
+		if opts.Pools.ReviewerDailyMicros < 0 || opts.Pools.ReviewerMonthlyMicros < 0 {
+			return nil, codedError(ErrorCodeInvalidArgument, "usage: reviewer budget caps must not be negative", nil)
+		}
 		proactiveDaily = opts.Pools.ProactiveDailyMicros
 		proactiveMonth = opts.Pools.ProactiveMonthlyMicros
 		selfImprovementDaily = opts.Pools.SelfImprovementDailyMicros
 		selfImprovementMonth = opts.Pools.SelfImprovementMonthlyMicros
+		reviewerDaily = opts.Pools.ReviewerDailyMicros
+		reviewerMonth = opts.Pools.ReviewerMonthlyMicros
 	}
 	if opts.Prices == nil {
 		opts.Prices = NewPriceRegistry()
@@ -111,6 +121,8 @@ func NewLedger(db *sql.DB, opts *LedgerOptions) (*Ledger, error) {
 		proactiveMonthCap:       proactiveMonth,
 		selfImprovementDailyCap: selfImprovementDaily,
 		selfImprovementMonthCap: selfImprovementMonth,
+		reviewerDailyCap:        reviewerDaily,
+		reviewerMonthCap:        reviewerMonth,
 		reservationTTL:          opts.ReservationTTL,
 		principalCaps:           opts.PrincipalCaps,
 		now:                     opts.Now,
@@ -688,13 +700,15 @@ func normalizePool(pool string) (string, error) {
 		return PoolProactive, nil
 	case PoolSelfImprovement:
 		return PoolSelfImprovement, nil
+	case PoolReviewer:
+		return PoolReviewer, nil
 	default:
 		return "", codedError(ErrorCodeInvalidArgument, fmt.Sprintf("usage: unknown budget pool %q", pool), nil)
 	}
 }
 
 func isCappedPool(pool string) bool {
-	return pool == PoolProactive || pool == PoolSelfImprovement
+	return pool == PoolProactive || pool == PoolSelfImprovement || pool == PoolReviewer
 }
 
 func (l *Ledger) defaultPoolCaps(pool string) (dailyCap, monthlyCap int64) {
@@ -703,6 +717,8 @@ func (l *Ledger) defaultPoolCaps(pool string) (dailyCap, monthlyCap int64) {
 		return l.proactiveDailyCap, l.proactiveMonthCap
 	case PoolSelfImprovement:
 		return l.selfImprovementDailyCap, l.selfImprovementMonthCap
+	case PoolReviewer:
+		return l.reviewerDailyCap, l.reviewerMonthCap
 	default:
 		return 0, 0
 	}
