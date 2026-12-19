@@ -3,6 +3,7 @@
 package matrix
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -50,6 +51,8 @@ type megolmSessionState struct {
 	RoomID         string `json:"room_id"`
 	ChainKey       []byte `json:"chain_key"`
 	ChainIndex     int    `json:"chain_index"`
+	MinIndex       int    `json:"min_index"`
+	KeyShared      bool   `json:"key_shared,omitempty"`
 	SigningPrivate []byte `json:"signing_private,omitempty"`
 	SigningPublic  []byte `json:"signing_public"`
 }
@@ -58,6 +61,7 @@ type olmSessionState struct {
 	SessionID    string   `json:"session_id"`
 	PeerKey      string   `json:"peer_key"`
 	SendCounter  uint64   `json:"send_counter"`
+	MinCounter   uint64   `json:"min_counter"`
 	SeenCounters []uint64 `json:"seen_counters"`
 }
 
@@ -84,6 +88,14 @@ type DecryptedRoomEvent struct {
 	RoomID  string          `json:"room_id"`
 	Type    string          `json:"type"`
 	Content json.RawMessage `json:"content"`
+}
+
+type InboundReplayCommit struct {
+	RoomID         string
+	SessionID      string
+	MessageIndex   int
+	NextChainKey   []byte
+	NextChainIndex int
 }
 
 type OlmEncryptedContent struct {
@@ -224,6 +236,65 @@ func (c *CryptoMachine) SetRotationPolicy(maxMessages int64, maxAge time.Duratio
 	}
 }
 
+func (c *CryptoMachine) PendingOutboundKeyShare(ctx context.Context, roomID string, now time.Time) (share *RoomKeyShare, needed bool, err error) {
+	if roomID == "" {
+		return nil, false, fault.New(ErrorCodeInvalidArgument, "room id is required")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.store.IsLocked() {
+		return nil, false, fault.New(ErrorCodeStoreLocked, "matrix crypto store is locked")
+	}
+	state, createdShare, err := c.ensureOutboundSessionLocked(ctx, roomID, now)
+	if err != nil {
+		return nil, false, err
+	}
+	if createdShare != nil {
+		return createdShare, true, nil
+	}
+	if !state.KeyShared {
+		return &RoomKeyShare{
+			Algorithm:  AlgorithmMegolm,
+			RoomID:     roomID,
+			SessionID:  state.SessionID,
+			SessionKey: base64.RawStdEncoding.EncodeToString(state.ChainKey),
+			SigningKey: base64.RawStdEncoding.EncodeToString(state.SigningPublic),
+			ChainIndex: state.ChainIndex,
+		}, true, nil
+	}
+	return nil, false, nil
+}
+
+func (c *CryptoMachine) MarkOutboundSessionShared(ctx context.Context, roomID, sessionID string, now time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.store.IsLocked() {
+		return fault.New(ErrorCodeStoreLocked, "matrix crypto store is locked")
+	}
+	stored, found, err := c.store.LoadOutboundSession(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	if !found || stored.SessionID != sessionID {
+		return nil
+	}
+	var state megolmSessionState
+	if err := json.Unmarshal(stored.SessionData, &state); err != nil {
+		return fault.Wrap(ErrorCodeCryptoIntegrity, "decode outbound megolm session", err)
+	}
+	if state.KeyShared {
+		return nil
+	}
+	state.KeyShared = true
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return fault.Wrap(ErrorCodeCryptoIntegrity, "encode outbound megolm session", err)
+	}
+	stored.SessionData = encoded
+	stored.RotatedAt = now.UTC()
+	return c.store.SaveOutboundSession(ctx, stored)
+}
+
 func (c *CryptoMachine) EncryptRoomEvent(ctx context.Context, roomID, eventType string, content any, now time.Time) (*EncryptedEventContent, *RoomKeyShare, error) {
 	if roomID == "" || eventType == "" {
 		return nil, nil, fault.New(ErrorCodeInvalidArgument, "room id and event type are required")
@@ -327,6 +398,7 @@ func (c *CryptoMachine) ensureOutboundSessionLocked(ctx context.Context, roomID 
 		RoomID:         roomID,
 		ChainKey:       chainKey,
 		ChainIndex:     0,
+		KeyShared:      false,
 		SigningPrivate: edPriv,
 		SigningPublic:  edPub,
 	}
@@ -385,11 +457,31 @@ func (c *CryptoMachine) ImportInboundRoomKey(ctx context.Context, senderUserID, 
 	if err != nil || len(signingPub) != ed25519.PublicKeySize {
 		return fault.New(ErrorCodeCryptoIntegrity, "invalid room key signing key")
 	}
+
+	existing, exists, err := c.store.LoadInboundSession(ctx, share.RoomID, share.SessionID)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if existing.SenderKey != senderCurveKey || existing.SenderDeviceID != senderDeviceID {
+			return fault.New(ErrorCodeCryptoIntegrity, "conflicting room key share for existing session")
+		}
+		var existingState megolmSessionState
+		if err := json.Unmarshal(existing.SessionData, &existingState); err != nil {
+			return fault.Wrap(ErrorCodeCryptoIntegrity, "decode existing inbound megolm session", err)
+		}
+		if !bytes.Equal(existingState.SigningPublic, signingPub) {
+			return fault.New(ErrorCodeCryptoIntegrity, "conflicting signing key for existing session")
+		}
+		return nil
+	}
+
 	state := megolmSessionState{
 		SessionID:     share.SessionID,
 		RoomID:        share.RoomID,
 		ChainKey:      chainKey,
 		ChainIndex:    share.ChainIndex,
+		MinIndex:      share.ChainIndex,
 		SigningPublic: signingPub,
 	}
 	encoded, err := json.Marshal(state)
@@ -407,64 +499,64 @@ func (c *CryptoMachine) ImportInboundRoomKey(ctx context.Context, senderUserID, 
 	}, now)
 }
 
-func (c *CryptoMachine) DecryptRoomEvent(ctx context.Context, roomID, senderUserID string, enc *EncryptedEventContent, now time.Time) (*DecryptedRoomEvent, error) {
+func (c *CryptoMachine) DecryptRoomEventUncommitted(ctx context.Context, roomID, senderUserID string, enc *EncryptedEventContent) (*DecryptedRoomEvent, *InboundReplayCommit, error) {
 	if enc == nil || roomID == "" || senderUserID == "" {
-		return nil, fault.New(ErrorCodeInvalidArgument, "encrypted event parameters are required")
+		return nil, nil, fault.New(ErrorCodeInvalidArgument, "encrypted event parameters are required")
 	}
 	if enc.Algorithm != AlgorithmMegolm {
-		return nil, fault.New(ErrorCodeCryptoUnsupported, "unsupported encryption algorithm")
+		return nil, nil, fault.New(ErrorCodeCryptoUnsupported, "unsupported encryption algorithm")
 	}
 	if enc.MessageIndex < 0 {
-		return nil, fault.New(ErrorCodeCryptoIntegrity, "negative megolm message index")
+		return nil, nil, fault.New(ErrorCodeCryptoIntegrity, "negative megolm message index")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.store.IsLocked() {
-		return nil, fault.New(ErrorCodeStoreLocked, "matrix crypto store is locked")
+		return nil, nil, fault.New(ErrorCodeStoreLocked, "matrix crypto store is locked")
 	}
 	dev, found, err := c.store.GetDevice(ctx, senderUserID, enc.DeviceID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !found || dev.TrustState != TrustVerified || dev.Curve25519Key != enc.SenderKey {
-		return nil, fault.New(ErrorCodeUnverifiedDevice, "encrypted event sender device is not verified")
+		return nil, nil, fault.New(ErrorCodeUnverifiedDevice, "encrypted event sender device is not verified")
 	}
 	stored, found, err := c.store.LoadInboundSession(ctx, roomID, enc.SessionID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !found {
-		return nil, fault.New(ErrorCodeUndecryptable, "missing inbound megolm session")
+		return nil, nil, fault.New(ErrorCodeUndecryptable, "missing inbound megolm session")
 	}
 	if stored.SenderKey != enc.SenderKey || stored.SenderDeviceID != enc.DeviceID {
-		return nil, fault.New(ErrorCodeUnverifiedDevice, "megolm session sender mismatch")
+		return nil, nil, fault.New(ErrorCodeUnverifiedDevice, "megolm session sender mismatch")
 	}
 	if slices.Contains(stored.SeenIndices, enc.MessageIndex) {
-		return nil, fault.New(ErrorCodeReplayDetected, "replayed megolm message index")
+		return nil, nil, fault.New(ErrorCodeReplayDetected, "replayed megolm message index")
 	}
 	var state megolmSessionState
 	if err := json.Unmarshal(stored.SessionData, &state); err != nil {
-		return nil, fault.Wrap(ErrorCodeCryptoIntegrity, "decode inbound megolm session", err)
+		return nil, nil, fault.Wrap(ErrorCodeCryptoIntegrity, "decode inbound megolm session", err)
 	}
-	if enc.MessageIndex < state.ChainIndex {
-		return nil, fault.New(ErrorCodeReplayDetected, "megolm message index precedes known ratchet state")
+	if enc.MessageIndex < state.MinIndex || enc.MessageIndex < state.ChainIndex {
+		return nil, nil, fault.New(ErrorCodeReplayDetected, "megolm message index precedes replay watermark")
 	}
 	delta := enc.MessageIndex - state.ChainIndex
 	if delta > maxRatchetAdvance {
-		return nil, fault.New(ErrorCodeCryptoIntegrity, "megolm ratchet jump exceeds safe bound")
+		return nil, nil, fault.New(ErrorCodeCryptoIntegrity, "megolm ratchet jump exceeds safe bound")
 	}
 	ciphertext, err := base64.RawStdEncoding.DecodeString(enc.Ciphertext)
 	if err != nil {
-		return nil, fault.Wrap(ErrorCodeCryptoIntegrity, "decode megolm ciphertext", err)
+		return nil, nil, fault.Wrap(ErrorCodeCryptoIntegrity, "decode megolm ciphertext", err)
 	}
 	sig, err := base64.RawStdEncoding.DecodeString(enc.Signature)
 	if err != nil || len(sig) != ed25519.SignatureSize {
-		return nil, fault.New(ErrorCodeCryptoIntegrity, "invalid megolm signature encoding")
+		return nil, nil, fault.New(ErrorCodeCryptoIntegrity, "invalid megolm signature encoding")
 	}
 	aad := megolmAAD(roomID, enc.SessionID, enc.SenderKey, enc.DeviceID, enc.MessageIndex)
 	sigInput := megolmSignatureInput(aad, ciphertext)
 	if !ed25519.Verify(ed25519.PublicKey(state.SigningPublic), sigInput, sig) {
-		return nil, fault.New(ErrorCodeCryptoIntegrity, "megolm signature verification failed")
+		return nil, nil, fault.New(ErrorCodeCryptoIntegrity, "megolm signature verification failed")
 	}
 	chainKey := slices.Clone(state.ChainKey)
 	for range delta {
@@ -472,28 +564,86 @@ func (c *CryptoMachine) DecryptRoomEvent(ctx context.Context, roomID, senderUser
 	}
 	msgKey, nonce, err := deriveMegolmMessageKeys(chainKey, roomID, enc.SessionID, enc.MessageIndex)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	plaintext, err := aeadOpen(msgKey, nonce, aad, ciphertext)
 	clear(msgKey)
 	if err != nil {
-		return nil, fault.Wrap(ErrorCodeCryptoIntegrity, "megolm decryption failed", err)
+		return nil, nil, fault.Wrap(ErrorCodeCryptoIntegrity, "megolm decryption failed", err)
 	}
 	var inner DecryptedRoomEvent
 	if err := json.Unmarshal(plaintext, &inner); err != nil {
-		return nil, fault.Wrap(ErrorCodeCryptoIntegrity, "decode decrypted room event", err)
+		return nil, nil, fault.Wrap(ErrorCodeCryptoIntegrity, "decode decrypted room event", err)
 	}
 	if inner.RoomID != roomID {
-		return nil, fault.New(ErrorCodeCryptoIntegrity, "decrypted event room binding mismatch")
+		return nil, nil, fault.New(ErrorCodeCryptoIntegrity, "decrypted event room binding mismatch")
 	}
-	stored.SeenIndices = append(stored.SeenIndices, enc.MessageIndex)
-	if int64(enc.MessageIndex) > stored.MaxSeenIndex {
-		stored.MaxSeenIndex = int64(enc.MessageIndex)
+	commit := &InboundReplayCommit{
+		RoomID:         roomID,
+		SessionID:      enc.SessionID,
+		MessageIndex:   enc.MessageIndex,
+		NextChainKey:   ratchetStep(chainKey),
+		NextChainIndex: enc.MessageIndex + 1,
 	}
-	if err := c.store.SaveInboundSession(ctx, stored, now); err != nil {
+	return &inner, commit, nil
+}
+
+func (c *CryptoMachine) CommitInboundReplay(ctx context.Context, commit *InboundReplayCommit, now time.Time) error {
+	if commit == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.store.IsLocked() {
+		return fault.New(ErrorCodeStoreLocked, "matrix crypto store is locked")
+	}
+	stored, found, err := c.store.LoadInboundSession(ctx, commit.RoomID, commit.SessionID)
+	if err != nil || !found {
+		return err
+	}
+	var state megolmSessionState
+	if err := json.Unmarshal(stored.SessionData, &state); err != nil {
+		return fault.Wrap(ErrorCodeCryptoIntegrity, "decode inbound megolm session", err)
+	}
+	if !slices.Contains(stored.SeenIndices, commit.MessageIndex) {
+		stored.SeenIndices = append(stored.SeenIndices, commit.MessageIndex)
+	}
+	slices.Sort(stored.SeenIndices)
+	if len(stored.SeenIndices) > maxReplayWindowSize {
+		dropCount := len(stored.SeenIndices) - maxReplayWindowSize
+		evictedMax := stored.SeenIndices[dropCount-1]
+		stored.SeenIndices = stored.SeenIndices[dropCount:]
+		if evictedMax+1 > state.MinIndex {
+			state.MinIndex = evictedMax + 1
+		}
+	}
+	if commit.NextChainIndex > state.ChainIndex && len(commit.NextChainKey) == 32 {
+		state.ChainKey = slices.Clone(commit.NextChainKey)
+		state.ChainIndex = commit.NextChainIndex
+		if state.ChainIndex > state.MinIndex {
+			state.MinIndex = state.ChainIndex
+		}
+	}
+	if int64(commit.MessageIndex) > stored.MaxSeenIndex {
+		stored.MaxSeenIndex = int64(commit.MessageIndex)
+	}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return fault.Wrap(ErrorCodeCryptoIntegrity, "encode inbound megolm session", err)
+	}
+	stored.SessionData = encoded
+	return c.store.SaveInboundSession(ctx, stored, now)
+}
+
+func (c *CryptoMachine) DecryptRoomEvent(ctx context.Context, roomID, senderUserID string, enc *EncryptedEventContent, now time.Time) (*DecryptedRoomEvent, error) {
+	inner, commit, err := c.DecryptRoomEventUncommitted(ctx, roomID, senderUserID, enc)
+	if err != nil {
 		return nil, err
 	}
-	return &inner, nil
+	if err := c.CommitInboundReplay(ctx, commit, now); err != nil {
+		return nil, err
+	}
+	return inner, nil
 }
 
 func (c *CryptoMachine) EncryptToDevice(ctx context.Context, recipientUserID, recipientDeviceID, eventType string, content any, now time.Time) (*OlmEncryptedContent, error) {
@@ -518,7 +668,8 @@ func (c *CryptoMachine) EncryptToDevice(ctx context.Context, recipientUserID, re
 	}
 	defer clear(shared)
 
-	sessionID := olmSessionID(base64.RawStdEncoding.EncodeToString(c.identity.Curve25519Public), dev.Curve25519Key)
+	senderKey := base64.RawStdEncoding.EncodeToString(c.identity.Curve25519Public)
+	sessionID := olmSessionID(senderKey, dev.Curve25519Key)
 	state, err := c.loadOrInitOlmSessionLocked(ctx, dev.Curve25519Key, sessionID)
 	if err != nil {
 		return nil, err
@@ -542,11 +693,10 @@ func (c *CryptoMachine) EncryptToDevice(ctx context.Context, recipientUserID, re
 	if err != nil {
 		return nil, fault.Wrap(ErrorCodeCryptoIntegrity, "marshal to-device envelope", err)
 	}
-	msgKey, nonce, err := deriveOlmMessageKeys(shared, sessionID, counter)
+	msgKey, nonce, err := deriveOlmMessageKeys(shared, sessionID, senderKey, dev.Curve25519Key, counter)
 	if err != nil {
 		return nil, err
 	}
-	senderKey := base64.RawStdEncoding.EncodeToString(c.identity.Curve25519Public)
 	aad := olmAAD(sessionID, senderKey, c.deviceID, dev.Curve25519Key, counter)
 	ciphertext, err := aeadSeal(msgKey, nonce, aad, plaintext)
 	clear(msgKey)
@@ -600,7 +750,7 @@ func (c *CryptoMachine) DecryptToDevice(ctx context.Context, senderUserID string
 	if err != nil {
 		return nil, err
 	}
-	if slices.Contains(state.SeenCounters, env.Counter) {
+	if env.Counter < state.MinCounter || slices.Contains(state.SeenCounters, env.Counter) {
 		return nil, fault.New(ErrorCodeReplayDetected, "replayed olm message counter")
 	}
 	ciphertext, err := base64.RawStdEncoding.DecodeString(env.Ciphertext)
@@ -624,7 +774,7 @@ func (c *CryptoMachine) DecryptToDevice(ctx context.Context, senderUserID string
 		return nil, err
 	}
 	defer clear(shared)
-	msgKey, nonce, err := deriveOlmMessageKeys(shared, env.SessionID, env.Counter)
+	msgKey, nonce, err := deriveOlmMessageKeys(shared, env.SessionID, env.SenderKey, myCurve, env.Counter)
 	if err != nil {
 		return nil, err
 	}
@@ -641,8 +791,14 @@ func (c *CryptoMachine) DecryptToDevice(ctx context.Context, senderUserID string
 		return nil, fault.New(ErrorCodeCryptoIntegrity, "to-device sender or recipient binding mismatch")
 	}
 	state.SeenCounters = append(state.SeenCounters, env.Counter)
+	slices.Sort(state.SeenCounters)
 	if len(state.SeenCounters) > maxReplayWindowSize {
-		state.SeenCounters = state.SeenCounters[len(state.SeenCounters)-maxReplayWindowSize:]
+		dropCount := len(state.SeenCounters) - maxReplayWindowSize
+		evictedMax := state.SeenCounters[dropCount-1]
+		state.SeenCounters = state.SeenCounters[dropCount:]
+		if evictedMax+1 > state.MinCounter {
+			state.MinCounter = evictedMax + 1
+		}
 	}
 	encodedState, err := json.Marshal(state)
 	if err != nil {
@@ -792,8 +948,8 @@ func deriveMegolmMessageKeys(chainKey []byte, roomID, sessionID string, index in
 	return buf[:32], buf[32:], nil
 }
 
-func deriveOlmMessageKeys(shared []byte, sessionID string, counter uint64) (key, nonce []byte, err error) {
-	info := fmt.Sprintf("olm-msg-v1|%s|%d", sessionID, counter)
+func deriveOlmMessageKeys(shared []byte, sessionID, senderKey, recipientKey string, counter uint64) (key, nonce []byte, err error) {
+	info := fmt.Sprintf("olm-msg-v2|%s|%s->%s|%d", sessionID, senderKey, recipientKey, counter)
 	r := hkdf.New(sha256.New, shared, nil, []byte(info))
 	buf := make([]byte, 32+12)
 	if _, err := io.ReadFull(r, buf); err != nil {

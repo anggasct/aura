@@ -66,7 +66,14 @@ func (a *Adapter) Deliver(ctx context.Context, req *runtimechannelhost.DeliveryR
 	case <-ctx.Done():
 		return runtimechannelhost.ProviderReceipt{}, ctx.Err()
 	}
+	a.mu.Lock()
+	if a.stopping || a.closed || a.store.IsLocked() {
+		a.mu.Unlock()
+		<-a.deliverSem
+		return runtimechannelhost.ProviderReceipt{}, fault.New(ErrorCodeStoreLocked, "matrix gateway is shutting down")
+	}
 	a.deliverWG.Add(1)
+	a.mu.Unlock()
 	defer func() {
 		a.deliverWG.Done()
 		<-a.deliverSem
@@ -154,14 +161,21 @@ func (a *Adapter) sendEncryptedChunk(ctx context.Context, op *SendOperation) (st
 			},
 		}
 	}
-	enc, keyShare, err := a.crypto.EncryptRoomEvent(ctx, op.RoomID, eventTypeMessage, msgBody, a.now())
+	keyShare, needShare, err := a.crypto.PendingOutboundKeyShare(ctx, op.RoomID, a.now())
 	if err != nil {
 		return "", err
 	}
-	if keyShare != nil {
+	if needShare && keyShare != nil {
 		if err := a.shareRoomKeyWithVerifiedDevices(ctx, token, op.TxnID, keyShare); err != nil {
 			return "", err
 		}
+		if err := a.crypto.MarkOutboundSessionShared(ctx, op.RoomID, keyShare.SessionID, a.now()); err != nil {
+			return "", err
+		}
+	}
+	enc, _, err := a.crypto.EncryptRoomEvent(ctx, op.RoomID, eventTypeMessage, msgBody, a.now())
+	if err != nil {
+		return "", err
 	}
 	resp, err := a.client.SendEncryptedRoomEvent(ctx, token, op.RoomID, op.TxnID, enc)
 	if err != nil {
@@ -200,6 +214,10 @@ func (a *Adapter) shareRoomKeyWithVerifiedDevices(ctx context.Context, token, tx
 	return a.client.SendToDevice(ctx, token, eventTypeEncrypted, txnBase+"-keyshare", messages)
 }
 
+func (a *Adapter) EffectProvider() effect.Provider {
+	return &matrixEffectProvider{adapter: a}
+}
+
 type matrixEffectProvider struct {
 	adapter *Adapter
 }
@@ -218,7 +236,14 @@ func (p *matrixEffectProvider) Invoke(ctx context.Context, inv *effect.Invocatio
 	}
 	eventID, err := p.adapter.sendEncryptedChunk(ctx, &op)
 	if err != nil {
-		if fault.HasCode(err, ErrorCodeTransportFailed) || fault.HasCode(err, ErrorCodeDeliveryAmbiguous) || fault.HasCode(err, ErrorCodeRateLimited) {
+		if fault.HasCode(err, ErrorCodeRateLimited) {
+			return effect.Outcome{
+				Ambiguous:     false,
+				Succeeded:     false,
+				SafeErrorCode: string(ErrorCodeRateLimited),
+			}, err
+		}
+		if fault.HasCode(err, ErrorCodeTransportFailed) || fault.HasCode(err, ErrorCodeDeliveryAmbiguous) {
 			return effect.Outcome{
 				Ambiguous:     true,
 				SafeErrorCode: string(ErrorCodeDeliveryAmbiguous),

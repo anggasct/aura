@@ -3,6 +3,7 @@
 package matrix
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"crypto/rand"
 	"database/sql"
@@ -249,6 +250,102 @@ func TestE2EEConformanceMegolmOlmVerificationReplayAndThreats(t *testing.T) {
 	changedDev, found, err := botStore.GetDevice(ctx, "@owner:example.org", "OWNER01")
 	if err != nil || !found || changedDev.TrustState != TrustBlacklisted {
 		t.Fatalf("changed device = %+v (found=%v, err=%v), want blacklisted", changedDev, found, err)
+	}
+}
+
+func TestCryptoRegressionDirectionalOlmRatchetPersistenceImmutabilityAndKeyChange(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	botStore, botCrypto, ownerStore, ownerCrypto, now := openTestCryptoPair(t)
+	verifyBidirectional(t, botStore, botCrypto, ownerStore, ownerCrypto, now)
+
+	botCurve, _ := botCrypto.IdentityKeys()
+	ownerCurve, _ := ownerCrypto.IdentityKeys()
+	sessID := olmSessionID(botCurve, ownerCurve)
+	shared := make([]byte, 32)
+	_, _ = rand.Read(shared)
+	k1, n1, err := deriveOlmMessageKeys(shared, sessID, botCurve, ownerCurve, 0)
+	if err != nil {
+		t.Fatalf("deriveOlmMessageKeys A->B: %v", err)
+	}
+	k2, n2, err := deriveOlmMessageKeys(shared, sessID, ownerCurve, botCurve, 0)
+	if err != nil {
+		t.Fatalf("deriveOlmMessageKeys B->A: %v", err)
+	}
+	if bytes.Equal(k1, k2) || bytes.Equal(n1, n2) {
+		t.Fatal("directional Olm keys/nonces must differ between A->B and B->A for counter 0")
+	}
+
+	mA, err := botCrypto.EncryptToDevice(ctx, "@owner:example.org", "OWNER01", "m.test", map[string]string{"dir": "a2b"}, now)
+	if err != nil {
+		t.Fatalf("bot EncryptToDevice: %v", err)
+	}
+	mB, err := ownerCrypto.EncryptToDevice(ctx, "@aura:example.org", "AURA01", "m.test", map[string]string{"dir": "b2a"}, now)
+	if err != nil {
+		t.Fatalf("owner EncryptToDevice: %v", err)
+	}
+	if mA.Counter != 0 || mB.Counter != 0 {
+		t.Fatalf("expected both peers to start at counter 0, got %d and %d", mA.Counter, mB.Counter)
+	}
+	if _, err := ownerCrypto.DecryptToDevice(ctx, "@aura:example.org", mA, now); err != nil {
+		t.Fatalf("owner DecryptToDevice: %v", err)
+	}
+	if _, err := botCrypto.DecryptToDevice(ctx, "@owner:example.org", mB, now); err != nil {
+		t.Fatalf("bot DecryptToDevice: %v", err)
+	}
+
+	roomID := "!ratchet:example.org"
+	enc0, share, err := ownerCrypto.EncryptRoomEvent(ctx, roomID, eventTypeMessage, map[string]any{"msgtype": "m.text", "body": "m0"}, now)
+	if err != nil {
+		t.Fatalf("EncryptRoomEvent 0: %v", err)
+	}
+	if err := botCrypto.ImportInboundRoomKey(ctx, "@owner:example.org", "OWNER01", ownerCurve, share, now); err != nil {
+		t.Fatalf("ImportInboundRoomKey: %v", err)
+	}
+	if _, err := botCrypto.DecryptRoomEvent(ctx, roomID, "@owner:example.org", enc0, now); err != nil {
+		t.Fatalf("DecryptRoomEvent 0: %v", err)
+	}
+
+	stored, found, err := botStore.LoadInboundSession(ctx, roomID, share.SessionID)
+	if err != nil || !found {
+		t.Fatalf("LoadInboundSession: found=%v err=%v", found, err)
+	}
+	var state megolmSessionState
+	if err := json.Unmarshal(stored.SessionData, &state); err != nil {
+		t.Fatalf("unmarshal inbound state: %v", err)
+	}
+	if state.ChainIndex != 1 || state.MinIndex != 1 {
+		t.Fatalf("inbound ratchet not persisted forward: chain=%d min=%d, want 1/1", state.ChainIndex, state.MinIndex)
+	}
+
+	if err := botCrypto.ImportInboundRoomKey(ctx, "@owner:example.org", "OWNER01", ownerCurve, share, now); err != nil {
+		t.Fatalf("idempotent re-import err = %v", err)
+	}
+	if _, err := botCrypto.DecryptRoomEvent(ctx, roomID, "@owner:example.org", enc0, now); !fault.HasCode(err, ErrorCodeReplayDetected) {
+		t.Fatalf("re-import must not reset replay state; err = %v, want %s", err, ErrorCodeReplayDetected)
+	}
+
+	hijackShare := *share
+	hijackShare.SigningKey = base64.RawStdEncoding.EncodeToString(make([]byte, 32))
+	if err := botCrypto.ImportInboundRoomKey(ctx, "@owner:example.org", "OWNER01", ownerCurve, &hijackShare, now); !fault.HasCode(err, ErrorCodeCryptoIntegrity) {
+		t.Fatalf("conflicting signing key import err = %v, want %s", err, ErrorCodeCryptoIntegrity)
+	}
+
+	if _, _, err := botCrypto.EncryptRoomEvent(ctx, roomID, eventTypeMessage, map[string]any{"msgtype": "m.text", "body": "out"}, now); err != nil {
+		t.Fatalf("bot EncryptRoomEvent: %v", err)
+	}
+	if _, err := botStore.UpsertObservedDevice(ctx, "@owner:example.org", "UNVERIFIED01", "curve-a", "ed-a", now); err != nil {
+		t.Fatalf("insert unverified device: %v", err)
+	}
+	if _, err := botStore.UpsertObservedDevice(ctx, "@owner:example.org", "UNVERIFIED01", "curve-b", "ed-b", now); !fault.HasCode(err, ErrorCodeDeviceKeyChanged) {
+		t.Fatalf("unverified key change err = %v, want %s", err, ErrorCodeDeviceKeyChanged)
+	}
+	uDev, found, err := botStore.GetDevice(ctx, "@owner:example.org", "UNVERIFIED01")
+	if err != nil || !found || uDev.TrustState != TrustBlacklisted {
+		t.Fatalf("unverified device after key change = %+v, want blacklisted", uDev)
+	}
+	if _, outFound, err := botStore.LoadOutboundSession(ctx, roomID); err != nil || outFound {
+		t.Fatalf("outbound session must be invalidated on device key change: found=%v err=%v", outFound, err)
 	}
 }
 

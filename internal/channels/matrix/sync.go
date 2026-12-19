@@ -107,6 +107,12 @@ func (a *Adapter) SyncOnce(ctx context.Context, sink runtimeingress.IngressSink)
 		return err
 	}
 	syncResp, err := a.client.Sync(ctx, token, since, time.Duration(a.cfg.SyncTimeout), a.cfg.SyncTimelineLimit)
+	if err != nil && fault.HasCode(err, ErrorCodeAuthFailed) {
+		if refreshed, ok := a.tryRefreshAccessToken(ctx); ok {
+			token = refreshed
+			syncResp, err = a.client.Sync(ctx, token, since, time.Duration(a.cfg.SyncTimeout), a.cfg.SyncTimelineLimit)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -237,7 +243,7 @@ func (a *Adapter) processRoomEvent(ctx context.Context, token string, sink runti
 		return recErr
 	}
 
-	decrypted, err := a.crypto.DecryptRoomEvent(ctx, roomID, ev.Sender, &enc, a.now())
+	decrypted, replayCommit, err := a.crypto.DecryptRoomEventUncommitted(ctx, roomID, ev.Sender, &enc)
 	if err != nil {
 		a.recordCryptoFinding(err)
 		if fault.HasCode(err, ErrorCodeUndecryptable) {
@@ -257,7 +263,10 @@ func (a *Adapter) processRoomEvent(ctx context.Context, token string, sink runti
 		return recErr
 	}
 
-	return a.admitDecryptedEvent(ctx, token, sink, roomID, ev, decrypted)
+	if err := a.admitDecryptedEvent(ctx, token, sink, roomID, ev, decrypted); err != nil {
+		return err
+	}
+	return a.crypto.CommitInboundReplay(ctx, replayCommit, a.now())
 }
 
 func (a *Adapter) admitDecryptedEvent(ctx context.Context, token string, sink runtimeingress.IngressSink, roomID string, outer *RoomEvent, decrypted *DecryptedRoomEvent) error {
@@ -301,11 +310,27 @@ func (a *Adapter) admitDecryptedEvent(ctx context.Context, token string, sink ru
 
 	textBody := msg.Body
 	relationTarget := ""
+	externalEventID := outer.EventID
 	if msg.RelatesTo != nil && msg.RelatesTo.RelType == "m.replace" && msg.RelatesTo.EventID != "" {
 		relationTarget = msg.RelatesTo.EventID
 		if msg.NewContent != nil && strings.TrimSpace(msg.NewContent.Body) != "" {
 			textBody = msg.NewContent.Body
 		}
+		if _, targetExists, err := a.store.LookupEvent(ctx, relationTarget); err != nil {
+			return err
+		} else if targetExists {
+			_, recErr := a.store.RecordEvent(ctx, &EventDedupeRecord{
+				EventID:        outer.EventID,
+				RoomID:         roomID,
+				EventType:      decrypted.Type,
+				RelationTarget: relationTarget,
+				Status:         EventStatusAccepted,
+				NormalizedHash: hashNormalized(normalizationVersion, roomID, relationTarget, decrypted.Type, textBody),
+				RecordedAt:     a.now().UTC().Format(time.RFC3339Nano),
+			})
+			return recErr
+		}
+		externalEventID = relationTarget
 	}
 
 	principalID, principalClass := a.resolvePrincipal(outer.Sender)
@@ -365,7 +390,7 @@ func (a *Adapter) admitDecryptedEvent(ctx context.Context, token string, sink ru
 	env := &runtimeingress.IngressEnvelope{
 		Source:         sourceName,
 		AgentID:        "default",
-		ExternalID:     a.cfg.Instance + ":" + outer.EventID,
+		ExternalID:     a.cfg.Instance + ":" + externalEventID,
 		PrincipalID:    principalID,
 		PrincipalClass: string(principalClass),
 		ConversationID: conversationID,
@@ -425,9 +450,16 @@ func (a *Adapter) replayUndecryptableForSession(ctx context.Context, token strin
 	a.mu.Unlock()
 
 	for i := range pending {
-		if err := a.processRoomEvent(ctx, token, sink, pending[i].roomID, &pending[i].event); err != nil {
-			return err
+		err := a.processRoomEvent(ctx, token, sink, pending[i].roomID, &pending[i].event)
+		if err == nil {
+			continue
 		}
+		a.mu.Lock()
+		remaining := pending[i:]
+		a.undecryptable[key] = append(remaining, a.undecryptable[key]...)
+		a.undecryptCount += len(remaining)
+		a.mu.Unlock()
+		return err
 	}
 	return nil
 }

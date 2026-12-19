@@ -176,8 +176,10 @@ func (a *Adapter) downloadEncryptedMedia(ctx context.Context, sessionID, token s
 	var header [512]byte
 	n, _ := plainTmp.Read(header[:])
 	sniffed := storage.BaseMediaType(http.DetectContentType(header[:n]))
-	if !isAllowedMediaMIME(sniffed) && (storage.BaseMediaType(declaredMIME) != "audio/ogg" || sniffed != "application/ogg") {
-		return MediaDownloadResult{}, fault.New(ErrorCodeMediaUnsupported, "decrypted media content type is not permitted")
+	declaredBase := storage.BaseMediaType(declaredMIME)
+	effectiveMIME, ok := resolveSafeMediaMIME(declaredBase, sniffed)
+	if !ok {
+		return MediaDownloadResult{}, fault.New(ErrorCodeMediaUnsupported, "decrypted media content type is not permitted or mismatches declared type")
 	}
 	if _, err := plainTmp.Seek(0, io.SeekStart); err != nil {
 		return MediaDownloadResult{}, fault.Wrap(ErrorCodeStorageFailed, "rewind decrypted media temp file", err)
@@ -193,7 +195,7 @@ func (a *Adapter) downloadEncryptedMedia(ctx context.Context, sessionID, token s
 	receipt, err := a.media.Put(ctx, plainTmp, &media.Meta{
 		SessionID: sessionID,
 		Filename:  safeFilename,
-		MediaType: storage.BaseMediaType(declaredMIME),
+		MediaType: effectiveMIME,
 		Extra:     extra,
 	})
 	if err != nil {
@@ -208,7 +210,7 @@ func (a *Adapter) downloadEncryptedMedia(ctx context.Context, sessionID, token s
 		SHA256Hex:     expectedHashHex,
 		ArtifactRefID: receipt.RefID,
 		SizeBytes:     receipt.SizeBytes,
-		MIMEType:      storage.BaseMediaType(declaredMIME),
+		MIMEType:      effectiveMIME,
 		RecordedAt:    a.now().UTC().Format(time.RFC3339Nano),
 	}); err != nil {
 		return MediaDownloadResult{}, err
@@ -218,9 +220,22 @@ func (a *Adapter) downloadEncryptedMedia(ctx context.Context, sessionID, token s
 		ArtifactRefID: receipt.RefID,
 		Digest:        receipt.Digest,
 		SizeBytes:     receipt.SizeBytes,
-		MIMEType:      storage.BaseMediaType(declaredMIME),
+		MIMEType:      effectiveMIME,
 		Filename:      safeFilename,
 	}, nil
+}
+
+func resolveSafeMediaMIME(declared, sniffed string) (string, bool) {
+	if declared == "audio/ogg" && sniffed == "application/ogg" {
+		return "audio/ogg", true
+	}
+	if !isAllowedMediaMIME(sniffed) {
+		return "", false
+	}
+	if declared != "" && declared != "application/octet-stream" && declared != sniffed {
+		return "", false
+	}
+	return sniffed, true
 }
 
 func decodeBase64Flexible(raw string) ([]byte, error) {

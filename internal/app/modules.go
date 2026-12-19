@@ -4716,6 +4716,7 @@ type serverChannelResult struct {
 	checks         []health.RegisteredCheck
 	approvers      []approvalAdapter
 	emailMailboxes []*email.Adapter
+	matrixAdapter  *matrix.Adapter
 	ownerRoute     *approval.OwnerRoute
 	workflowRoute  *approval.OwnerRoute
 	accessRecorder *telemetry.AccessRecorder
@@ -4796,12 +4797,13 @@ func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Rout
 		result.emailMailboxes = mailboxes
 	}
 	if bc != nil && cfg.Channels.Matrix.Enabled {
-		matrixPorts, matrixChecks, err := buildMatrixAdapters(bc)
+		matrixPorts, matrixChecks, matrixAdapter, err := buildMatrixAdapters(bc)
 		if err != nil {
 			return serverChannelResult{}, err
 		}
 		result.ports = append(result.ports, matrixPorts...)
 		result.checks = append(result.checks, matrixChecks...)
+		result.matrixAdapter = matrixAdapter
 	}
 	return result, nil
 }
@@ -4961,26 +4963,26 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 	return ports, checks, approvers, nil
 }
 
-func buildMatrixAdapters(bc *channelBuildContext) ([]runtimechannelhost.ChannelPort, []health.RegisteredCheck, error) {
+func buildMatrixAdapters(bc *channelBuildContext) ([]runtimechannelhost.ChannelPort, []health.RegisteredCheck, *matrix.Adapter, error) {
 	if !bc.cfg.Channels.Matrix.Enabled {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	executor, err := newChannelEffects(bc.db, bc.logger)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	sessions, err := access.NewSessionEnsurer(turnstore.NewSessionService(bc.db))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	resolver, err := access.NewConversationResolver(turnstore.NewConversationSessionStore(bc.db))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	artifactStore := storage.NewArtifactStore(bc.db, bc.artifactRoot, int64(bc.cfg.Storage.ArtifactQuota))
 	mediaStore, err := media.NewArtifactStore(artifactStore)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	vault := appconfig.BuildSecretVault(bc.cfg)
 	adapter, err := matrix.New(&matrix.Deps{
@@ -5001,7 +5003,7 @@ func buildMatrixAdapters(bc *channelBuildContext) ([]runtimechannelhost.ChannelP
 		},
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	adapters := matrix.Adapters{adapter}
 	timeout := time.Duration(bc.cfg.Health.CheckTimeout)
@@ -5012,7 +5014,14 @@ func buildMatrixAdapters(bc *channelBuildContext) ([]runtimechannelhost.ChannelP
 		}
 		checks = append(checks, check)
 	}
-	return []runtimechannelhost.ChannelPort{adapter}, checks, nil
+	return []runtimechannelhost.ChannelPort{adapter}, checks, adapter, nil
+}
+
+func registerMatrixReconcilers(reg *effect.ReconcilerRegistry, adapter *matrix.Adapter) error {
+	if reg == nil || adapter == nil {
+		return nil
+	}
+	return reg.Register(matrix.ProviderName, matrix.OpSendEncryptedMessage, adapter.EffectProvider(), adapter)
 }
 
 func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.ChannelPort, []health.RegisteredCheck, []approvalAdapter, error) {

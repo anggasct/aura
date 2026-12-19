@@ -45,6 +45,10 @@ func (*Adapter) Deliver(ctx context.Context, req *runtimechannelhost.DeliveryReq
 	return runtimechannelhost.ProviderReceipt{}, fault.New(ErrorCodeCapabilityUnavailable, "matrix-native capability is not compiled in this build")
 }
 
+func (*Adapter) EffectProvider() effect.Provider {
+	return nil
+}
+
 func (*Adapter) Reconcile(ctx context.Context, intent *effect.Intent) (effect.Evidence, error) {
 	_ = ctx
 	_ = intent

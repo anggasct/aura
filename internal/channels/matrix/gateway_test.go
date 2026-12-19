@@ -317,6 +317,25 @@ func TestGatewayStartupRejectsBadVersionAuthAndRedirects(t *testing.T) {
 		}
 	})
 
+	t.Run("whoami empty device id rejected", func(t *testing.T) {
+		t.Parallel()
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/_matrix/client/versions":
+				return jsonResponse(http.StatusOK, VersionsResponse{Versions: []string{SupportedProtocolVersion}}, nil), nil
+			case "/_matrix/client/v3/account/whoami":
+				return jsonResponse(http.StatusOK, WhoAmIResponse{UserID: "@aura:example.org", DeviceID: ""}, nil), nil
+			default:
+				return jsonResponse(http.StatusNotFound, nil, nil), nil
+			}
+		})
+		adapter, _, _ := newTestGateway(t, rt, nil, nil, nil)
+		err := adapter.Start(t.Context(), &recordingSink{})
+		if !fault.HasCode(err, ErrorCodeAuthFailed) {
+			t.Fatalf("Start with empty device id err = %v, want %s", err, ErrorCodeAuthFailed)
+		}
+	})
+
 	t.Run("whoami identity mismatch rejected", func(t *testing.T) {
 		t.Parallel()
 		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -437,6 +456,16 @@ func TestGatewaySyncAllowlistMandatoryE2EECrashReplayAndUndecryptableRecovery(t 
 				{Type: eventTypeEncrypted, Sender: "@owner:example.org", Content: olmKeyRaw},
 			},
 		},
+	})
+	if err := adapter.SyncOnce(ctx, sink); err != nil {
+		t.Fatalf("SyncOnce 2 (key share recovery): %v", err)
+	}
+	if sink.count() != 1 {
+		t.Fatalf("sink.count() = %d, want 1 after undecryptable event recovery", sink.count())
+	}
+
+	syncBatch.Store(&SyncResponse{
+		NextBatch: "batch-3",
 		Rooms: SyncRooms{
 			Join: map[string]JoinedRoomSync{
 				roomID: {
@@ -458,36 +487,22 @@ func TestGatewaySyncAllowlistMandatoryE2EECrashReplayAndUndecryptableRecovery(t 
 	if err != nil {
 		t.Fatalf("LoadCheckpoint: %v", err)
 	}
-	if cp != "batch-1" {
-		t.Fatalf("checkpoint = %q after failed batch, want batch-1 (must not advance before durable accept)", cp)
+	if cp != "batch-2" {
+		t.Fatalf("checkpoint = %q after failed batch, want batch-2 (must not advance before durable accept)", cp)
 	}
 
-	syncBatch.Store(&SyncResponse{
-		NextBatch: "batch-2",
-		Rooms: SyncRooms{
-			Join: map[string]JoinedRoomSync{
-				roomID: {
-					Timeline: RoomTimeline{Events: []RoomEvent{
-						{EventID: "$ev-2", Type: eventTypeEncrypted, Sender: "@owner:example.org", Content: enc2Raw},
-						{EventID: "$ev-redact", Type: eventTypeRedaction, Sender: "@owner:example.org", Redacts: "$ev-2"},
-						{EventID: "$ev-edit", Type: eventTypeEncrypted, Sender: "@owner:example.org", Content: encEditRaw},
-					}},
-				},
-			},
-		},
-	})
 	if err := adapter.SyncOnce(ctx, sink); err != nil {
 		t.Fatalf("SyncOnce replay: %v", err)
 	}
 	cp, _, err = adapter.Store().LoadCheckpoint(ctx)
-	if err != nil || cp != "batch-2" {
-		t.Fatalf("checkpoint = %q (err=%v), want batch-2", cp, err)
+	if err != nil || cp != "batch-3" {
+		t.Fatalf("checkpoint = %q (err=%v), want batch-3", cp, err)
 	}
 	if err := adapter.SyncOnce(ctx, sink); err != nil {
 		t.Fatalf("SyncOnce duplicate batch: %v", err)
 	}
 	if sink.count() != 2 {
-		t.Fatalf("sink.count() = %d, want 2 (ev-2 and ev-edit; redaction and duplicates must not create extra turns)", sink.count())
+		t.Fatalf("sink.count() = %d, want 2 (recovered ev-early-encrypted + replayed ev-2; m.replace edit, redaction, and duplicates must not create extra turns)", sink.count())
 	}
 
 	var telemetryBuf strings.Builder
@@ -600,6 +615,83 @@ func TestEncryptedMediaIntegrityBoundsQuotaDedupeAndOrphanCleanup(t *testing.T) 
 		t.Fatalf("quota exceeded err = %v, want %s", err, ErrorCodeMediaQuotaExceeded)
 	}
 	assertNoOrphans(t)
+
+	mismatchPlain := []byte("plain text pretending to be png")
+	mismatchCipher, mismatchEF := encryptTestMedia(t, mismatchPlain, "mxc://matrix.example.org/media-mismatch")
+	serveBytes.Store(&mismatchCipher)
+	if _, err := adapter.downloadEncryptedMedia(ctx, "sess-1", "tok", mismatchEF, "image/png", "fake.png"); !fault.HasCode(err, ErrorCodeMediaUnsupported) {
+		t.Fatalf("mime mismatch err = %v, want %s", err, ErrorCodeMediaUnsupported)
+	}
+	assertNoOrphans(t)
+
+	untrustedOriginEF := *validEF
+	untrustedOriginEF.URL = "mxc://untrusted-federated.example.net/media999"
+	if _, err := adapter.downloadEncryptedMedia(ctx, "sess-1", "tok", &untrustedOriginEF, "image/png", "fed.png"); !fault.HasCode(err, ErrorCodeOriginDenied) {
+		t.Fatalf("untrusted media origin err = %v, want %s", err, ErrorCodeOriginDenied)
+	}
+	assertNoOrphans(t)
+}
+
+func TestOutboundKeyShareRetryAndNonAmbiguousRateLimit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	var mu sync.Mutex
+	keyShareAttempts := 0
+	sendMode := "ok"
+
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/_matrix/client/v3/sendToDevice/"):
+			keyShareAttempts++
+			if keyShareAttempts == 1 {
+				return jsonResponse(http.StatusServiceUnavailable, map[string]any{"errcode": "M_UNKNOWN"}, nil), nil
+			}
+			return jsonResponse(http.StatusOK, map[string]any{}, nil), nil
+		case strings.HasPrefix(r.URL.Path, "/_matrix/client/v3/rooms/") && strings.Contains(r.URL.Path, "/send/m.room.encrypted/"):
+			if sendMode == "ratelimit" {
+				return jsonResponse(http.StatusTooManyRequests, matrixAPIError{ErrCode: "M_LIMIT_EXCEEDED", RetryAfterMS: 20}, nil), nil
+			}
+			return jsonResponse(http.StatusOK, SendEventResponse{EventID: "$evt-after-keyshare"}, nil), nil
+		default:
+			return jsonResponse(http.StatusNotFound, nil, nil), nil
+		}
+	})
+
+	runner := &memoryEffectRunner{}
+	adapter, _, _ := newTestGateway(t, rt, nil, runner, nil)
+	replyRaw := mustMarshalJSON(t, replyContext{RoomID: "!room1:example.org", EventID: "$in-ks"})
+	req := &runtimechannelhost.DeliveryRequest{
+		EffectID:       "eff-ks-1",
+		Channel:        ProviderName,
+		ConversationID: "!room1:example.org",
+		ReplyContext:   replyRaw,
+		IdempotencyKey: "idemp-ks-1",
+		Parts:          []runtimechannelhost.OutputPart{{Text: "hello"}},
+	}
+
+	if _, err := adapter.Deliver(ctx, req); err == nil {
+		t.Fatal("expected first Deliver to fail when key share fails")
+	}
+	rec, err := adapter.Deliver(ctx, req)
+	if err != nil {
+		t.Fatalf("retry Deliver after key share failure: %v", err)
+	}
+	if rec.ExternalID != "$evt-after-keyshare" || keyShareAttempts != 2 {
+		t.Fatalf("expected key share retry before send: receipt=%+v keyShareAttempts=%d", rec, keyShareAttempts)
+	}
+
+	mu.Lock()
+	sendMode = "ratelimit"
+	mu.Unlock()
+	rlReq := *req
+	rlReq.EffectID = "eff-rl-2"
+	rlReq.IdempotencyKey = "idemp-rl-2"
+	if _, err := adapter.Deliver(ctx, &rlReq); !fault.HasCode(err, ErrorCodeRateLimited) || errors.Is(err, runtimechannelhost.ErrDeliveryAmbiguous) {
+		t.Fatalf("HTTP 429 Deliver err = %v, want non-ambiguous %s", err, ErrorCodeRateLimited)
+	}
 }
 
 func TestOutboundDeliveryDeterministicTxnIDIdempotencyAndReconcile(t *testing.T) {

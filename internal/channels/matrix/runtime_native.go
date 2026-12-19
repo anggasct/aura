@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -49,6 +50,7 @@ type undecryptableEntry struct {
 type Adapter struct {
 	cfg          *Config
 	tokenRef     secret.Reference
+	refreshRef   secret.Reference
 	recoveryRef  secret.Reference
 	vault        *secret.Vault
 	store        *Store
@@ -73,9 +75,11 @@ type Adapter struct {
 	retryBase  time.Duration
 
 	mu             sync.Mutex
+	refreshedToken string
 	findings       []health.Finding
 	undecryptable  map[string][]undecryptableEntry
 	undecryptCount int
+	stopping       bool
 	closed         bool
 }
 
@@ -110,6 +114,7 @@ func New(deps *Deps) (*Adapter, error) {
 	if err := os.MkdirAll(mediaTempDir, 0o700); err != nil {
 		return nil, fault.Wrap(ErrorCodeStorageFailed, "create matrix media temp directory", err)
 	}
+	sweepMediaTempDir(mediaTempDir)
 
 	logger := deps.Logger
 	if logger == nil {
@@ -120,6 +125,7 @@ func New(deps *Deps) (*Adapter, error) {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 	tokenRef := deps.Config.AccessTokenRef.Reference()
+	refreshRef := deps.Config.RefreshTokenRef.Reference()
 	recoveryRef := deps.Config.RecoveryKeyRef.Reference()
 
 	masterKey, err := resolveStoreKey(tokenRef, recoveryRef, deps.SecretVault, deps.Config.Instance)
@@ -159,6 +165,7 @@ func New(deps *Deps) (*Adapter, error) {
 	return &Adapter{
 		cfg:           &cfgCopy,
 		tokenRef:      tokenRef,
+		refreshRef:    refreshRef,
 		recoveryRef:   recoveryRef,
 		vault:         deps.SecretVault,
 		store:         store,
@@ -218,11 +225,51 @@ func resolveSecret(ref secret.Reference, vault *secret.Vault) (string, error) {
 }
 
 func (a *Adapter) accessToken() (string, error) {
+	a.mu.Lock()
+	cached := a.refreshedToken
+	a.mu.Unlock()
+	if cached != "" {
+		return cached, nil
+	}
 	tok, err := resolveSecret(a.tokenRef, a.vault)
 	if err != nil || tok == "" {
 		return "", fault.Wrap(ErrorCodeAuthFailed, "matrix access token is unavailable", err)
 	}
 	return tok, nil
+}
+
+func (a *Adapter) tryRefreshAccessToken(ctx context.Context) (string, bool) {
+	if !a.refreshRef.IsSet() {
+		return "", false
+	}
+	refreshTok, err := resolveSecret(a.refreshRef, a.vault)
+	if err != nil || refreshTok == "" {
+		return "", false
+	}
+	resp, err := a.client.RefreshAccessToken(ctx, refreshTok)
+	if err != nil || resp.AccessToken == "" {
+		return "", false
+	}
+	a.mu.Lock()
+	a.refreshedToken = resp.AccessToken
+	a.mu.Unlock()
+	return resp.AccessToken, true
+}
+
+func sweepMediaTempDir(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, "matrix-enc-") || strings.HasPrefix(name, "matrix-dec-") {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
 }
 
 func (a *Adapter) Crypto() *CryptoMachine {
@@ -252,12 +299,17 @@ func (a *Adapter) Start(ctx context.Context, sink runtimeingress.IngressSink) er
 		return err
 	}
 	who, err := a.client.WhoAmI(ctx, token)
+	if err != nil && fault.HasCode(err, ErrorCodeAuthFailed) {
+		if refreshed, ok := a.tryRefreshAccessToken(ctx); ok {
+			who, err = a.client.WhoAmI(ctx, refreshed)
+		}
+	}
 	if err != nil {
 		a.recordFinding(health.SeverityCritical, "matrix_auth_failed", "homeserver rejected configured access token")
 		a.state.Store(int32(stateDown))
 		return err
 	}
-	if who.UserID != a.cfg.UserID || (who.DeviceID != "" && who.DeviceID != a.cfg.DeviceID) {
+	if who.UserID != a.cfg.UserID || who.DeviceID != a.cfg.DeviceID {
 		a.recordFinding(health.SeverityCritical, "matrix_identity_mismatch", "homeserver identity does not match configured user or device")
 		a.state.Store(int32(stateDown))
 		return fault.New(ErrorCodeAuthFailed, "homeserver identity does not match configured user or device")
@@ -267,7 +319,11 @@ func (a *Adapter) Start(ctx context.Context, sink runtimeingress.IngressSink) er
 	a.logger.InfoContext(ctx, "matrix gateway started", "component", ProviderName, "status", "live")
 	defer func() {
 		a.state.Store(int32(stateDown))
+		a.mu.Lock()
+		a.stopping = true
+		a.mu.Unlock()
 		a.deliverWG.Wait()
+		sweepMediaTempDir(a.mediaTempDir)
 		a.store.Lock()
 		a.logger.InfoContext(ctx, "matrix gateway stopped", "component", ProviderName, "status", "stopped")
 	}()
@@ -359,9 +415,11 @@ func (a *Adapter) Close() error {
 		a.mu.Unlock()
 		return nil
 	}
+	a.stopping = true
 	a.closed = true
 	a.mu.Unlock()
 	a.deliverWG.Wait()
+	sweepMediaTempDir(a.mediaTempDir)
 	if a.store != nil {
 		return a.store.Close()
 	}

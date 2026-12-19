@@ -114,11 +114,16 @@ type DeviceKeyInfo struct {
 	Keys       map[string]string `json:"keys"`
 }
 
+type RefreshResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+}
+
 type client struct {
-	baseURL      *url.URL
-	allowedMedia map[string]bool
-	httpClient   *http.Client
-	maxBackoff   time.Duration
+	baseURL             *url.URL
+	allowedMediaServers map[string]bool
+	httpClient          *http.Client
+	maxBackoff          time.Duration
 }
 
 func newClient(homeserver string, allowedMediaOrigins []string, transport http.RoundTripper, maxBackoff time.Duration) (*client, error) {
@@ -129,23 +134,25 @@ func newClient(homeserver string, allowedMediaOrigins []string, transport http.R
 	if err != nil {
 		return nil, fault.Wrap(ErrorCodeConfigInvalid, "parse homeserver url", err)
 	}
-	allowed := map[string]bool{
-		originKey(parsed): true,
+	allowedServers := map[string]bool{
+		strings.ToLower(parsed.Host):       true,
+		strings.ToLower(parsed.Hostname()): true,
 	}
 	for _, raw := range allowedMediaOrigins {
 		u, parseErr := url.Parse(strings.TrimRight(raw, "/"))
 		if parseErr != nil || u.Scheme != "https" || u.Host == "" {
 			return nil, fault.New(ErrorCodeConfigInvalid, "invalid allowed media origin")
 		}
-		allowed[originKey(u)] = true
+		allowedServers[strings.ToLower(u.Host)] = true
+		allowedServers[strings.ToLower(u.Hostname())] = true
 	}
 	if maxBackoff <= 0 {
 		maxBackoff = DefaultSyncMaxBackoff
 	}
 	c := &client{
-		baseURL:      parsed,
-		allowedMedia: allowed,
-		maxBackoff:   maxBackoff,
+		baseURL:             parsed,
+		allowedMediaServers: allowedServers,
+		maxBackoff:          maxBackoff,
 	}
 	c.httpClient = &http.Client{
 		Transport: transport,
@@ -154,10 +161,6 @@ func newClient(homeserver string, allowedMediaOrigins []string, transport http.R
 		},
 	}
 	return c, nil
-}
-
-func originKey(u *url.URL) string {
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 }
 
 func (c *client) CheckVersions(ctx context.Context) error {
@@ -256,18 +259,29 @@ func (c *client) SendToDevice(ctx context.Context, token, eventType, txnID strin
 	return c.doJSON(ctx, http.MethodPut, path, token, body, nil, defaultAPITimeout)
 }
 
+func (c *client) RefreshAccessToken(ctx context.Context, refreshToken string) (RefreshResponse, error) {
+	if refreshToken == "" {
+		return RefreshResponse{}, fault.New(ErrorCodeAuthFailed, "refresh token is empty")
+	}
+	var resp RefreshResponse
+	body := map[string]string{"refresh_token": refreshToken}
+	if err := c.doJSON(ctx, http.MethodPost, "/_matrix/client/v3/refresh", "", body, &resp, defaultAPITimeout); err != nil {
+		return RefreshResponse{}, err
+	}
+	if resp.AccessToken == "" {
+		return RefreshResponse{}, fault.New(ErrorCodeAuthFailed, "refresh response missing access token")
+	}
+	return resp, nil
+}
+
 func (c *client) OpenMediaStream(ctx context.Context, token, serverName, mediaID string) (io.ReadCloser, int64, error) {
 	if serverName == "" || mediaID == "" {
 		return nil, 0, fault.New(ErrorCodeInvalidArgument, "media server name and media id are required")
 	}
+	if !c.allowedMediaServers[strings.ToLower(serverName)] {
+		return nil, 0, fault.New(ErrorCodeOriginDenied, "media server origin is not permitted")
+	}
 	endpoint := c.baseURL.String() + fmt.Sprintf("/_matrix/client/v1/media/download/%s/%s", url.PathEscape(serverName), url.PathEscape(mediaID))
-	u, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, 0, fault.Wrap(ErrorCodeOriginDenied, "invalid media url", err)
-	}
-	if !c.allowedMedia[originKey(u)] {
-		return nil, 0, fault.New(ErrorCodeOriginDenied, "media download origin is not permitted")
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return nil, 0, fault.Wrap(ErrorCodeTransportFailed, "build media request", err)

@@ -534,7 +534,7 @@ func (s *Store) UpsertObservedDevice(ctx context.Context, userID, deviceID, curv
 			return nil
 		}
 		if existing.Curve25519Key != curve25519Key || existing.Ed25519Key != ed25519Key {
-			if existing.TrustState == TrustVerified {
+			if existing.TrustState != TrustBlacklisted {
 				if _, execErr := sqlite.Conn(txCtx, s.db).ExecContext(
 					txCtx,
 					`UPDATE matrix_device_trust SET trust_state = ?, updated_at = ? WHERE instance = ? AND user_id = ? AND device_id = ?`,
@@ -549,6 +549,13 @@ func (s *Store) UpsertObservedDevice(ctx context.Context, userID, deviceID, curv
 					s.instance, userID, deviceID, string(existing.TrustState), string(TrustBlacklisted), "device_key_changed", "system", nowStr,
 				); auditErr != nil {
 					return fault.Wrap(ErrorCodeStorageFailed, "audit changed device", sqlite.Classify(auditErr))
+				}
+				if _, delErr := sqlite.Conn(txCtx, s.db).ExecContext(
+					txCtx,
+					`DELETE FROM matrix_outbound_sessions WHERE instance = ?`,
+					s.instance,
+				); delErr != nil {
+					return fault.Wrap(ErrorCodeStorageFailed, "invalidate outbound sessions on key change", sqlite.Classify(delErr))
 				}
 			}
 			keyChanged = true
@@ -691,10 +698,12 @@ func (s *Store) SaveInboundSession(ctx context.Context, sess *StoredInboundSessi
 	if err != nil {
 		return err
 	}
-	seen := sess.SeenIndices
+	seen := slices.Clone(sess.SeenIndices)
 	if seen == nil {
 		seen = []int{}
 	}
+	slices.Sort(seen)
+	seen = slices.Compact(seen)
 	if len(seen) > maxReplayWindowSize {
 		seen = seen[len(seen)-maxReplayWindowSize:]
 	}
