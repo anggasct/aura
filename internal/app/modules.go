@@ -62,6 +62,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/modules/devices"
 	"github.com/anggasct/aura/internal/modules/eval"
 	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
@@ -11783,6 +11784,7 @@ type proactiveModuleWiring struct {
 	scheduleStore *schedule.SQLiteStore
 	nodesMod      *nodes.Module
 	leaderGate    durable.LeaderGate
+	haltGate      proactive.HaltGate
 	logger        *slog.Logger
 }
 
@@ -11836,6 +11838,7 @@ func buildProactiveModule(w *proactiveModuleWiring) (*proactive.Module, error) {
 		Web:              webWatcher,
 		MCP:              mcpWatcher,
 		Sources:          sources,
+		HaltGate:         w.haltGate,
 		Logger:           w.logger,
 		LeaderGate:       w.leaderGate,
 	})
@@ -16356,6 +16359,7 @@ type smarthomeModuleWiring struct {
 	scripts     smarthome.ScriptEvaluator
 	triggerPin  smarthome.TriggerPinResolver
 	canvasSvc   *canvas.Service
+	haltGate    smarthome.HaltGate
 	vault       *secret.Vault
 	now         func() time.Time
 	logger      *slog.Logger
@@ -16396,6 +16400,7 @@ func buildSmartHomeModule(w *smarthomeModuleWiring) (*smarthome.Module, error) {
 		Scripts:    w.scripts,
 		TriggerPin: w.triggerPin,
 		Canvas:     canvasPresenter,
+		HaltGate:   w.haltGate,
 		Now:        w.now,
 		Logger:     w.logger,
 	})
@@ -16672,12 +16677,18 @@ type lateActionReviewer struct {
 }
 
 func (l *lateActionReviewer) Bind(mod toolbroker.ActionReviewer) {
+	if l == nil {
+		return
+	}
 	l.mu.Lock()
 	l.mod = mod
 	l.mu.Unlock()
 }
 
 func (l *lateActionReviewer) Review(ctx context.Context, req *toolbroker.ReviewRequest) (toolbroker.ReviewResult, error) {
+	if l == nil {
+		return toolbroker.ReviewResult{Verdict: toolbroker.ReviewerEscalate}, nil
+	}
 	l.mu.RLock()
 	mod := l.mod
 	l.mu.RUnlock()
@@ -16688,6 +16699,9 @@ func (l *lateActionReviewer) Review(ctx context.Context, req *toolbroker.ReviewR
 }
 
 func (l *lateActionReviewer) LinkEffectIntent(ctx context.Context, decisionID, effectIntentID string) error {
+	if l == nil {
+		return nil
+	}
 	l.mu.RLock()
 	mod := l.mod
 	l.mu.RUnlock()
@@ -16698,6 +16712,9 @@ func (l *lateActionReviewer) LinkEffectIntent(ctx context.Context, decisionID, e
 }
 
 func (l *lateActionReviewer) ObserveOwnerDecision(ctx context.Context, prompt *toolbroker.ApprovalPrompt, approved bool) {
+	if l == nil {
+		return
+	}
 	l.mu.RLock()
 	mod := l.mod
 	l.mu.RUnlock()
@@ -16745,6 +16762,7 @@ type nodesModuleWiring struct {
 	approvalCards durable.ApprovalCardStore
 	artifacts     storage.ArtifactStore
 	registry      *auraagent.Registry
+	haltGate      nodes.HaltGate
 	secrets       func() []string
 	clock         func() time.Time
 	logger        *slog.Logger
@@ -16795,6 +16813,7 @@ func buildNodesModule(w *nodesModuleWiring) (*nodes.Module, error) {
 		Signer:          signer,
 		Artifacts:       w.artifacts,
 		PersonaAudience: &appPersonaAudienceLookup{registry: w.registry},
+		HaltGate:        w.haltGate,
 		Secrets:         w.secrets,
 		EdgeTriage:      edgeTriage,
 		Clock:           w.clock,
@@ -18484,4 +18503,394 @@ func buildSetupControlService(
 		}
 	}
 	return svc, nil
+}
+
+type constitutionModuleWiring struct {
+	cfg            constitution.Config
+	dataRoot       string
+	artifactRoot   string
+	db             *sql.DB
+	archiveSvc     *archive.Service
+	broadcaster    *broadcast.Broadcaster
+	broadcastCfg   *broadcast.Config
+	durableRuntime durable.Runtime
+	execJobs       *shellexec.JobManager
+	now            func() time.Time
+	logger         *slog.Logger
+}
+
+func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module, error) {
+	if w == nil || w.db == nil {
+		return nil, fault.New(constitution.ErrorCodeInvalidArgument, "constitution wiring and database must not be nil")
+	}
+	dataRoot := strings.TrimSpace(w.dataRoot)
+	if dataRoot == "" && strings.TrimSpace(w.artifactRoot) != "" {
+		dataRoot = filepath.Dir(w.artifactRoot)
+	}
+	var archivePort constitution.ArchiveEstatePort
+	if w.archiveSvc != nil {
+		archivePort = &appConstitutionArchiveAdapter{
+			svc:      w.archiveSvc,
+			db:       w.db,
+			dataRoot: dataRoot,
+		}
+	}
+	var trustees constitution.TrusteeNotifier
+	if w.broadcaster != nil {
+		trustees = &appConstitutionTrusteeNotifier{
+			broadcaster: w.broadcaster,
+			cfg:         w.broadcastCfg,
+		}
+	}
+	return constitution.New(&constitution.ModuleDeps{
+		Config:   w.cfg,
+		DataRoot: dataRoot,
+		DB:       w.db,
+		Canceller: &appConstitutionInFlightCanceller{
+			db:             w.db,
+			durableRuntime: w.durableRuntime,
+			execJobs:       w.execJobs,
+			now:            w.now,
+			logger:         w.logger,
+		},
+		Archive:  archivePort,
+		Trustees: trustees,
+		Spend:    &appConstitutionDailySpendTracker{db: w.db, now: w.now},
+		Now:      w.now,
+		Logger:   w.logger,
+	})
+}
+
+type lateConstitutionPreGate struct {
+	mu       sync.RWMutex
+	required bool
+	preGate  toolbroker.PolicyPreGate
+}
+
+func (l *lateConstitutionPreGate) Bind(mod *constitution.Module) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	if mod != nil && mod.Service() != nil {
+		l.preGate = constitution.NewToolBrokerPreGate(mod.Service(), principal.OwnerID)
+	} else {
+		l.preGate = nil
+	}
+	l.mu.Unlock()
+}
+
+func (l *lateConstitutionPreGate) EvaluatePreGate(ctx context.Context, req *toolbroker.ToolRequest, def *tools.Definition) (toolbroker.PreGateDecision, error) {
+	if l == nil {
+		return toolbroker.PreGateDecision{Outcome: toolbroker.PreGateAllow, MaxTrustLevel: toolbroker.TrustLevelL2}, nil
+	}
+	l.mu.RLock()
+	pg := l.preGate
+	reqd := l.required
+	l.mu.RUnlock()
+	if pg == nil {
+		if reqd {
+			return toolbroker.PreGateDecision{
+				Outcome:       toolbroker.PreGateDeny,
+				MaxTrustLevel: toolbroker.TrustLevelL0,
+				ReasonCode:    string(constitution.ErrorCodeUnavailable),
+				Reason:        "constitution pre-gate is not bound",
+			}, nil
+		}
+		return toolbroker.PreGateDecision{Outcome: toolbroker.PreGateAllow, MaxTrustLevel: toolbroker.TrustLevelL2}, nil
+	}
+	return pg.EvaluatePreGate(ctx, req, def)
+}
+
+type lateConstitutionHaltGate struct {
+	mu       sync.RWMutex
+	required bool
+	gate     constitution.ConstitutionGate
+}
+
+func (l *lateConstitutionHaltGate) Bind(mod *constitution.Module) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	if mod != nil {
+		l.gate = mod.Gate()
+	} else {
+		l.gate = nil
+	}
+	l.mu.Unlock()
+}
+
+func (l *lateConstitutionHaltGate) IsHalted(ctx context.Context, ownerID string) (bool, error) {
+	if l == nil {
+		return false, nil
+	}
+	l.mu.RLock()
+	g := l.gate
+	reqd := l.required
+	l.mu.RUnlock()
+	if g == nil {
+		if reqd {
+			return true, fault.New(constitution.ErrorCodeUnavailable, "constitution halt gate is not bound")
+		}
+		return false, nil
+	}
+	return g.IsHalted(ctx, ownerID)
+}
+
+type lateConstitutionToolObserver struct {
+	mu  sync.RWMutex
+	svc *constitution.Service
+}
+
+func (l *lateConstitutionToolObserver) Bind(mod *constitution.Module) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	if mod != nil {
+		l.svc = mod.Service()
+	} else {
+		l.svc = nil
+	}
+	l.mu.Unlock()
+}
+
+func (l *lateConstitutionToolObserver) ObserveTool(ctx context.Context, obs *toolbroker.Observation) {
+	if l == nil || obs == nil {
+		return
+	}
+	l.mu.RLock()
+	svc := l.svc
+	l.mu.RUnlock()
+	if svc == nil {
+		return
+	}
+	opClass := cmp.Or(strings.TrimSpace(obs.OperationID), strings.TrimSpace(obs.ToolName))
+	if opClass == "" || strings.HasPrefix(opClass, "constitution.") || strings.HasPrefix(opClass, "aura_constitution_") {
+		return
+	}
+	violated := obs.Class == toolbroker.ResultPolicyDenied || obs.Class == toolbroker.ResultToolTierDenied || obs.Approval == "denied"
+	if violated || obs.Class == toolbroker.ResultOK {
+		_, _ = svc.RecordRunOutcome(ctx, principal.OwnerID, opClass, violated)
+	}
+}
+
+type appConstitutionArchiveAdapter struct {
+	svc      *archive.Service
+	db       *sql.DB
+	dataRoot string
+}
+
+// ExportPreserveCircles writes a strictly filtered preserve-circles estate
+// bundle containing ONLY resources explicitly bound to preserve_circles.
+func (a *appConstitutionArchiveAdapter) ExportPreserveCircles(ctx context.Context, ownerID, outputPath string, preserveCircles []string, preserveBindings []constitution.ResourceBindingRecord) (string, error) {
+	if a == nil {
+		return "", nil
+	}
+	outPath := strings.TrimSpace(outputPath)
+	if outPath == "" {
+		base := strings.TrimSpace(a.dataRoot)
+		if base == "" {
+			base = os.TempDir()
+		}
+		outPath = filepath.Join(base, "estate-preserve-"+ownerID+".aura-estate.json")
+	}
+	records := make([]map[string]any, 0, len(preserveBindings))
+	for _, b := range preserveBindings {
+		rec := map[string]any{
+			"resource_kind": b.ResourceKind,
+			"resource_id":   b.ResourceID,
+			"circle":        b.Circle,
+		}
+		if a.db != nil && b.ResourceKind == constitution.ResourceKindMemoryDoc {
+			var kind, content, createdAt string
+			err := a.db.QueryRowContext(ctx, `SELECT kind, content, created_at FROM memory_document WHERE id = ? AND owner_id = ?`, b.ResourceID, ownerID).Scan(&kind, &content, &createdAt)
+			if err != nil {
+				if !errors.Is(err, sql.ErrNoRows) {
+					return "", err
+				}
+			} else {
+				rec["kind"] = kind
+				rec["content"] = content
+				rec["created_at"] = createdAt
+			}
+		}
+		records = append(records, rec)
+	}
+	bundle := map[string]any{
+		"format_version":   "aura-archive.v1",
+		"owner_id":         ownerID,
+		"preserve_circles": preserveCircles,
+		"records":          records,
+	}
+	raw, err := constitution.CanonicalJSON(bundle)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(outPath, raw, 0o600); err != nil {
+		return "", err
+	}
+	return outPath, nil
+}
+
+func (a *appConstitutionArchiveAdapter) ForgetResource(ctx context.Context, ownerID, targetKind, targetID, reason string) error {
+	if a == nil || a.svc == nil {
+		return nil
+	}
+	_, err := a.svc.Forget(ctx, ownerID, &archive.ForgetRequest{
+		TargetKind: targetKind,
+		TargetID:   targetID,
+		Reason:     reason,
+	})
+	return err
+}
+
+type appConstitutionTrusteeNotifier struct {
+	broadcaster *broadcast.Broadcaster
+	cfg         *broadcast.Config
+}
+
+func (n *appConstitutionTrusteeNotifier) NotifyTrustees(ctx context.Context, ownerID, reason string) error {
+	if n == nil || n.broadcaster == nil {
+		return nil
+	}
+	alias := ""
+	if n.cfg != nil {
+		alias = strings.TrimSpace(n.cfg.OwnerDestination)
+	}
+	_, _, err := n.broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:         "constitution",
+		IdempotencyKey:   "estate-deadman-" + ownerID,
+		DestinationAlias: alias,
+		Priority:         broadcast.PriorityUrgent,
+		ContentJSON:      notifyContentJSON("Aura owner constitution dead-man switch halted awaiting trustee quorum (" + reason + ")"),
+		CreatedAt:        time.Now().UTC(),
+	})
+	return err
+}
+
+type appConstitutionDailySpendTracker struct {
+	db  *sql.DB
+	now func() time.Time
+}
+
+func (t *appConstitutionDailySpendTracker) DailySpendUSD(ctx context.Context, _ string) (float64, error) {
+	if t == nil || t.db == nil {
+		return 0, nil
+	}
+	clock := t.now
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	dayStart := clock().UTC().Truncate(24 * time.Hour).Format(time.RFC3339Nano)
+	var totalMicros int64
+	if err := t.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(cost_micros), 0)
+		FROM usage_entry
+		WHERE recorded_at >= ?
+	`, dayStart).Scan(&totalMicros); err != nil {
+		return 0, err
+	}
+	return float64(totalMicros) / 1_000_000.0, nil
+}
+
+type appConstitutionInFlightCanceller struct {
+	db             *sql.DB
+	durableRuntime durable.Runtime
+	execJobs       *shellexec.JobManager
+	now            func() time.Time
+	logger         *slog.Logger
+}
+
+func (c *appConstitutionInFlightCanceller) CancelOwnerInFlight(ctx context.Context, ownerID, reason string) (constitution.InFlightCancelResult, error) {
+	if c == nil || c.db == nil {
+		return constitution.InFlightCancelResult{}, nil
+	}
+	clock := c.now
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	nowStr := clock().UTC().Format(time.RFC3339Nano)
+	conn := sqlite.Conn(ctx, c.db)
+	var out constitution.InFlightCancelResult
+	var errs []error
+
+	if keys, err := querySingleStringColumn(ctx, conn, `SELECT key FROM durable_run WHERE state = 'running' AND cancel_requested = 0`); err == nil {
+		for _, k := range keys {
+			if c.durableRuntime != nil {
+				if cErr := c.durableRuntime.Cancel(ctx, durable.RunRef{Key: k}); cErr != nil {
+					errs = append(errs, cErr)
+					continue
+				}
+				out.DurableRunsCancelled++
+				continue
+			}
+			if res, uErr := conn.ExecContext(ctx, `UPDATE durable_run SET cancel_requested = 1, updated_at = ? WHERE key = ? AND state = 'running'`, nowStr, k); uErr != nil {
+				errs = append(errs, uErr)
+			} else if n, nErr := res.RowsAffected(); nErr == nil {
+				out.DurableRunsCancelled += int(n)
+			}
+		}
+	} else {
+		errs = append(errs, err)
+	}
+
+	if jobIDs, err := querySingleStringColumn(ctx, conn, `SELECT id FROM exec_job WHERE owner_id = ? AND state = 'running'`, ownerID); err == nil {
+		for _, id := range jobIDs {
+			if c.execJobs != nil {
+				if _, stopped, sErr := c.execJobs.Stop(ctx, id); sErr != nil {
+					errs = append(errs, sErr)
+				} else if stopped {
+					out.ExecJobsCancelled++
+					continue
+				}
+			}
+			if res, uErr := conn.ExecContext(ctx, `UPDATE exec_job SET state = 'stopped', reason = ?, finished_at = ?, updated_at = ? WHERE id = ? AND state = 'running'`, reason, nowStr, nowStr, id); uErr != nil {
+				errs = append(errs, uErr)
+			} else if n, nErr := res.RowsAffected(); nErr == nil {
+				out.ExecJobsCancelled += int(n)
+			}
+		}
+	} else {
+		errs = append(errs, err)
+	}
+
+	if res, err := conn.ExecContext(ctx, `
+		UPDATE child_run
+		SET state = 'cancelled', error_code = 'constitution_halted', error_message = ?, completed_at = ?, updated_at = ?
+		WHERE state IN ('queued','running')
+		  AND parent_session_id IN (SELECT id FROM session WHERE owner_id = ?)
+	`, reason, nowStr, nowStr, ownerID); err != nil {
+		errs = append(errs, err)
+	} else if n, nErr := res.RowsAffected(); nErr == nil {
+		out.ChildRunsCancelled = int(n)
+	}
+
+	return out, errors.Join(errs...)
+}
+
+func querySingleStringColumn(ctx context.Context, conn interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, query string, args ...any) ([]string, error) {
+	rows, err := conn.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

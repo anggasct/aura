@@ -80,6 +80,10 @@ type SessionEnsurer interface {
 	EnsureSession(ctx context.Context, sessionID string) error
 }
 
+type HaltGate interface {
+	IsHalted(ctx context.Context, ownerID string) (bool, error)
+}
+
 type ServiceDeps struct {
 	Config               Config
 	Store                *SQLiteStore
@@ -92,6 +96,7 @@ type ServiceDeps struct {
 	Scripts              ScriptEvaluator
 	TriggerPin           TriggerPinResolver
 	Canvas               CanvasPresenter
+	HaltGate             HaltGate
 	Logger               *slog.Logger
 	Now                  func() time.Time
 	ScriptSandboxEnabled func() bool
@@ -109,6 +114,7 @@ type Service struct {
 	scripts              ScriptEvaluator
 	triggerPin           TriggerPinResolver
 	canvas               CanvasPresenter
+	haltGate             HaltGate
 	presence             *PresenceTracker
 	bus                  *AmbientEventBus
 	metrics              *Metrics
@@ -166,6 +172,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		scripts:              deps.Scripts,
 		triggerPin:           deps.TriggerPin,
 		canvas:               deps.Canvas,
+		haltGate:             deps.HaltGate,
 		presence:             NewPresenceTracker(deps.Store, deps.Bridge, deps.Config.SyncPresenceToHAEntity, nowFn),
 		bus:                  NewAmbientEventBus(),
 		metrics:              NewMetrics(),
@@ -538,6 +545,12 @@ func (s *Service) executeRuleAction(ctx context.Context, rule *RuleRecord, frame
 }
 
 func (s *Service) executeDirectActuate(ctx context.Context, rule *RuleRecord, frame *AmbientEventFrame, now time.Time) (EventOutcome, error) {
+	if s.haltGate != nil {
+		halted, err := s.haltGate.IsHalted(ctx, "owner")
+		if err != nil || halted {
+			return OutcomeDropped, errorf(ErrorCodeUnavailable, "smart home direct_actuate blocked: owner constitution is halted")
+		}
+	}
 	targetID := rule.ActionConfig.TargetEntityID
 	target, err := s.store.GetEntity(ctx, targetID)
 	if err != nil {
@@ -660,6 +673,12 @@ func (p *directActuateProvider) Invoke(ctx context.Context, inv *effect.Invocati
 }
 
 func (s *Service) runEscalation(ctx context.Context, rule *RuleRecord, frame *AmbientEventFrame, presence PresenceKind, safetyUrgent bool, now time.Time) error {
+	if s.haltGate != nil {
+		halted, err := s.haltGate.IsHalted(ctx, "owner")
+		if err != nil || halted {
+			return errorf(ErrorCodeUnavailable, "smart home escalation blocked: owner constitution is halted")
+		}
+	}
 	rawFrame, err := json.Marshal(frame)
 	if err != nil {
 		return err

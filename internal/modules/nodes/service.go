@@ -43,6 +43,10 @@ type PersonaAudienceLookup interface {
 	IsOwnerAudience(personaID string) bool
 }
 
+type HaltGate interface {
+	IsHalted(ctx context.Context, ownerID string) (bool, error)
+}
+
 type inflightCommand struct {
 	deviceID     string
 	commandID    string
@@ -71,6 +75,7 @@ type ServiceOptions struct {
 	Artifacts       storage.ArtifactStore
 	EdgeTriage      EdgeTriageHandler
 	PersonaAudience PersonaAudienceLookup
+	HaltGate        HaltGate
 	Secrets         func() []string
 	Clock           func() time.Time
 	Logger          *slog.Logger
@@ -85,6 +90,7 @@ type Service struct {
 	artifacts       storage.ArtifactStore
 	edgeTriage      EdgeTriageHandler
 	personaAudience PersonaAudienceLookup
+	haltGate        HaltGate
 	secrets         func() []string
 	clock           func() time.Time
 	logger          *slog.Logger
@@ -120,6 +126,7 @@ func NewService(opts *ServiceOptions) (*Service, error) {
 		artifacts:       opts.Artifacts,
 		edgeTriage:      opts.EdgeTriage,
 		personaAudience: opts.PersonaAudience,
+		haltGate:        opts.HaltGate,
 		secrets:         opts.Secrets,
 		clock:           clock,
 		logger:          logger,
@@ -727,6 +734,16 @@ type DispatchRequest struct {
 func (s *Service) DispatchCommand(ctx context.Context, req *DispatchRequest) (CommandResultFrame, error) {
 	if s == nil || req == nil {
 		return CommandResultFrame{}, newErr(ErrorCodeInvalidArgument, "dispatch request is required")
+	}
+	if s.haltGate != nil {
+		ownerID := strings.TrimSpace(req.OwnerID)
+		if ownerID == "" {
+			ownerID = "owner"
+		}
+		halted, err := s.haltGate.IsHalted(ctx, ownerID)
+		if err != nil || halted {
+			return CommandResultFrame{}, operation.NotPerformed(ErrorCodeCapabilityDisabled, newErr(ErrorCodeCapabilityDisabled, "node actuation blocked: owner constitution is halted"))
+		}
 	}
 	start := s.clock()
 	spec, _ := LookupCapability(req.CapabilityID)

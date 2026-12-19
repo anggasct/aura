@@ -28,6 +28,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
+	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/modules/devices"
 	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -439,6 +440,13 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("mesh.New: %v", err)
 	}
+	constitutionMod, err := constitution.New(&constitution.ModuleDeps{
+		DB:       db,
+		DataRoot: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("constitution.New: %v", err)
+	}
 	attachmentsMod, err := attachments.New(&attachments.ModuleDeps{
 		DB:        db,
 		Artifacts: storage.NewArtifactStore(db, filepath.Join(t.TempDir(), "artifacts"), storage.DefaultArtifactQuotaBytes),
@@ -473,6 +481,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		commandcenter.UnavailableOperations().Bindings(),
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, "", capability.Report{}),
+		constitutionMod.Bindings(),
 		secretsBindings(nil),
 		devicesMod.Bindings(),
 		nodeclient.Bindings(),

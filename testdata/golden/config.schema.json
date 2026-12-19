@@ -4212,6 +4212,54 @@
       "x-aura-tier": 2,
       "x-aura-widget": "section"
     },
+    "constitution": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "x-aura-biometric": "always",
+          "x-aura-group": "security",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "toggle"
+        },
+        "required": {
+          "type": "boolean",
+          "x-aura-biometric": "always",
+          "x-aura-group": "security",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "toggle"
+        },
+        "anchor_path": {
+          "type": "string",
+          "x-aura-biometric": "always",
+          "x-aura-group": "security",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "text"
+        },
+        "dead_man_grace_hours": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "security",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        }
+      },
+      "additionalProperties": false,
+      "x-aura-biometric": "always",
+      "x-aura-group": "security",
+      "x-aura-mesh-scope": "node_local",
+      "x-aura-reload": "restart",
+      "x-aura-tier": 2,
+      "x-aura-widget": "section"
+    },
     "telemetry": {
       "type": "object",
       "properties": {

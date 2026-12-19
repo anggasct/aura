@@ -39,6 +39,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/modules/devices"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/federation"
@@ -657,6 +658,7 @@ type toolWiring struct {
 	resilience               *telemetry.ResilienceRecorder
 	observeReadCache         func(ctx context.Context, outcome, domain string)
 	actionReviewer           toolbroker.ActionReviewer
+	policyPreGate            toolbroker.PolicyPreGate
 	observeOutputOffloaded   func(ctx context.Context, toolName string, stored bool)
 	observeArtifactInspect   func(ctx context.Context, toolName, outcome string)
 }
@@ -750,6 +752,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 		ReadCache:                in.result.Config.Tools.ReadCache,
 		ObserveReadCache:         wiring.observeReadCache,
 		ActionReviewer:           wiring.actionReviewer,
+		PolicyPreGate:            wiring.policyPreGate,
 		SpillPreview:             in.result.Config.Tools.SpillPreview,
 		ObserveOutputOffloaded:   wiring.observeOutputOffloaded,
 	}
@@ -932,68 +935,72 @@ type build struct {
 }
 
 type serverBuild struct {
-	channels               []runtimechannelhost.ChannelPort
-	checks                 []health.RegisteredCheck
-	approvalAdapters       []approvalAdapter
-	durableApprovals       *durableApprovalBridge
-	appHub                 *turn.SessionHub
-	appIdentity            *appdevice.ServerIdentity
-	appStore               *appdevice.Store
-	appPush                *appdevice.PushDispatcher
-	appServer              *appchannel.Server
-	unclaimedSetupMode     bool
-	devicesMod             *devices.Module
-	nodesMod               *nodes.Module
-	nodeTransport          *deferredAppNodeTransport
-	canvasMod              *canvas.Module
-	talkMod                *talk.Module
-	federationMod          *federation.Module
-	delegationStore        *delegation.Store
-	operations             *operation.Registry
-	archiveMod             *archive.Module
-	meshMod                *mesh.Module
-	attachmentsMod         *attachments.Module
-	emailMailboxes         []*email.Adapter
-	ownerRoute             *approval.OwnerRoute
-	workflowRoute          *approval.OwnerRoute
-	accessRecorder         *telemetry.AccessRecorder
-	commandTurns           *deferredCommandTurns
-	commandSkills          *deferredCommandSkills
-	commandOperations      *deferredCommandOperations
-	commandDispatcher      *command.Dispatcher
-	appOperations          *deferredAppOperations
-	mcp                    *mcp.Module
-	pluginReconciler       *plugin.PluginReconciler
-	personaRecorder        *telemetry.PersonaRecorder
-	resilienceRecorder     *telemetry.ResilienceRecorder
-	resilienceAlerts       *resilienceAlertBridge
-	resilienceEscalation   *resilienceEscalationBridge
-	resilienceDispatcher   *resilience.TransitionDispatcher
-	resilienceOnTransition func(resilience.TransitionEvent)
-	durableConfig          *runtimeengine.DurableConfig
-	host                   *runtimeengine.Host
-	broadcastRuntime       durable.Runtime
-	hostedHandlers         []string
-	broadcastMod           *broadcast.Module
-	scheduleMod            *schedule.Module
-	proactiveMod           *proactive.Module
-	smarthomeMod           *smarthome.Module
-	ambientMod             *ambient.Module
-	selfImproveMod         *selfimprove.Module
-	reviewerMod            *reviewer.Module
-	actionReviewer         *lateActionReviewer
-	reviewerUndo           *lateReviewerUndo
-	approvalSettlement     *compositeApprovalSettlementHook
-	goalsMod               *goals.Module
-	goalWorkflows          *lateGoalWorkflowPort
-	scheduledWorkflows     *scheduleWorkflows
-	erasureRuns            *erasureRuns
-	listeners              *server.Server
-	probe                  *health.ProbeServer
-	httpChat               *httpchat.Server
-	clarificationStore     *durablesqlite.ClarificationStore
-	clarificationResolver  *durablesqlite.ClarificationResolver
-	clarificationBridge    *durableClarificationBridge
+	channels                 []runtimechannelhost.ChannelPort
+	checks                   []health.RegisteredCheck
+	approvalAdapters         []approvalAdapter
+	durableApprovals         *durableApprovalBridge
+	appHub                   *turn.SessionHub
+	appIdentity              *appdevice.ServerIdentity
+	appStore                 *appdevice.Store
+	appPush                  *appdevice.PushDispatcher
+	appServer                *appchannel.Server
+	unclaimedSetupMode       bool
+	devicesMod               *devices.Module
+	nodesMod                 *nodes.Module
+	nodeTransport            *deferredAppNodeTransport
+	canvasMod                *canvas.Module
+	talkMod                  *talk.Module
+	federationMod            *federation.Module
+	delegationStore          *delegation.Store
+	operations               *operation.Registry
+	archiveMod               *archive.Module
+	constitutionMod          *constitution.Module
+	constitutionPreGate      *lateConstitutionPreGate
+	constitutionHaltGate     *lateConstitutionHaltGate
+	constitutionToolObserver *lateConstitutionToolObserver
+	meshMod                  *mesh.Module
+	attachmentsMod           *attachments.Module
+	emailMailboxes           []*email.Adapter
+	ownerRoute               *approval.OwnerRoute
+	workflowRoute            *approval.OwnerRoute
+	accessRecorder           *telemetry.AccessRecorder
+	commandTurns             *deferredCommandTurns
+	commandSkills            *deferredCommandSkills
+	commandOperations        *deferredCommandOperations
+	commandDispatcher        *command.Dispatcher
+	appOperations            *deferredAppOperations
+	mcp                      *mcp.Module
+	pluginReconciler         *plugin.PluginReconciler
+	personaRecorder          *telemetry.PersonaRecorder
+	resilienceRecorder       *telemetry.ResilienceRecorder
+	resilienceAlerts         *resilienceAlertBridge
+	resilienceEscalation     *resilienceEscalationBridge
+	resilienceDispatcher     *resilience.TransitionDispatcher
+	resilienceOnTransition   func(resilience.TransitionEvent)
+	durableConfig            *runtimeengine.DurableConfig
+	host                     *runtimeengine.Host
+	broadcastRuntime         durable.Runtime
+	hostedHandlers           []string
+	broadcastMod             *broadcast.Module
+	scheduleMod              *schedule.Module
+	proactiveMod             *proactive.Module
+	smarthomeMod             *smarthome.Module
+	ambientMod               *ambient.Module
+	selfImproveMod           *selfimprove.Module
+	reviewerMod              *reviewer.Module
+	actionReviewer           *lateActionReviewer
+	reviewerUndo             *lateReviewerUndo
+	approvalSettlement       *compositeApprovalSettlementHook
+	goalsMod                 *goals.Module
+	goalWorkflows            *lateGoalWorkflowPort
+	scheduledWorkflows       *scheduleWorkflows
+	erasureRuns              *erasureRuns
+	listeners                *server.Server
+	probe                    *health.ProbeServer
+	httpChat                 *httpchat.Server
+	clarificationStore       *durablesqlite.ClarificationStore
+	clarificationResolver    *durablesqlite.ClarificationResolver
+	clarificationBridge      *durableClarificationBridge
 }
 
 type chatPresentation struct {
@@ -1580,17 +1587,30 @@ func (b *build) buildKernel(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if b.onServer() {
+		s := b.server
+		if s != nil {
+			s.constitutionHaltGate = &lateConstitutionHaltGate{required: b.cfg.Constitution.Required}
+			s.constitutionToolObserver = &lateConstitutionToolObserver{}
+			b.toolObservers = append(b.toolObservers, s.constitutionToolObserver)
+		}
+	}
 	if b.onServer() || b.cfg.Tools != nil {
 		var planReadOnly func(ctx context.Context, sessionID string) bool
 		if b.planMod != nil {
 			planReadOnly = b.planMod.IsReadOnlyPlanning
 		}
 		if b.delegationStore == nil {
+			var haltGate delegation.ConstitutionGate
+			if b.server != nil && b.server.constitutionHaltGate != nil {
+				haltGate = b.server.constitutionHaltGate
+			}
 			delStore, delErr := delegation.NewStore(&delegation.StoreOptions{
-				DB:     b.db,
-				Config: b.cfg.Delegation,
-				Clock:  b.clock.Now,
-				Logger: b.logger,
+				DB:       b.db,
+				Config:   b.cfg.Delegation,
+				HaltGate: haltGate,
+				Clock:    b.clock.Now,
+				Logger:   b.logger,
 			})
 			if delErr != nil {
 				return delErr
@@ -1964,9 +1984,12 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if built.accessRecorder != nil {
 		onGrantUsed = built.accessRecorder.StandingGrantUsed
 	}
+	var actionReviewer toolbroker.ActionReviewer
 	if cfg.Reviewer.Enabled {
 		s.actionReviewer = &lateActionReviewer{}
+		actionReviewer = s.actionReviewer
 	}
+	s.constitutionPreGate = &lateConstitutionPreGate{required: cfg.Constitution.Required}
 	return toolWiring{
 		observer:                 b.fanoutToolObserver(toolObserver(toolRecorder)),
 		decider:                  approval.Decider(approvalTargets),
@@ -1978,7 +2001,8 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		observeTaintedTrustGrant: toolRecorder.RecordTaintedTrustGrant,
 		resilience:               resilienceRecorder,
 		observeReadCache:         toolRecorder.RecordReadCacheEvent,
-		actionReviewer:           s.actionReviewer,
+		actionReviewer:           actionReviewer,
+		policyPreGate:            s.constitutionPreGate,
 		observeOutputOffloaded:   toolRecorder.RecordOutputOffloaded,
 		observeArtifactInspect:   toolRecorder.RecordArtifactInspect,
 	}, nil
@@ -2442,6 +2466,7 @@ func (b *build) buildSchedule() error {
 		Observer:   scheduleRecorderObserver(scheduleRecorder),
 		Trigger:    triggerRunner,
 		TriggerPin: scriptSource,
+		HaltGate:   s.constitutionHaltGate,
 
 		WorkflowChecker: func(ctx context.Context, id string) error {
 			return checkScheduledWorkflow(ctx, cfg, db, id)
@@ -2497,6 +2522,7 @@ func (b *build) buildSchedule() error {
 		approvalCards: nodeApprovalCards,
 		artifacts:     b.artifacts,
 		registry:      b.registry,
+		haltGate:      s.constitutionHaltGate,
 		secrets:       func() []string { return nodeSecrets },
 		clock:         b.clock.Now,
 		logger:        logger,
@@ -2526,6 +2552,7 @@ func (b *build) buildSchedule() error {
 		scheduleStore: s.scheduleMod.Store(),
 		nodesMod:      s.nodesMod,
 		leaderGate:    leaderGate,
+		haltGate:      s.constitutionHaltGate,
 		logger:        logger,
 	})
 	if err != nil {
@@ -2671,6 +2698,7 @@ func (b *build) buildSchedule() error {
 		scripts:     triggerRunner,
 		triggerPin:  scriptSource,
 		canvasSvc:   s.canvasMod.Service(),
+		haltGate:    s.constitutionHaltGate,
 		vault:       resolvedAllSecrets(cfg),
 		now:         b.clock.Now,
 		logger:      logger,
@@ -2831,6 +2859,62 @@ func (b *build) buildSchedule() error {
 			return err
 		}
 		if err := b.group.Add(server.Background("mesh_sync", s.meshMod.Run)); err != nil {
+			return err
+		}
+	}
+	var constExecJobs *shellexec.JobManager
+	if b.shellMod != nil {
+		constExecJobs = b.shellMod.Jobs()
+	}
+	constitutionMod, err := buildConstitutionModule(&constitutionModuleWiring{
+		cfg:            cfg.Constitution,
+		artifactRoot:   b.artifactRoot,
+		db:             db,
+		archiveSvc:     archiveMod.Service(),
+		broadcaster:    s.broadcastMod.Broadcaster(),
+		broadcastCfg:   &cfg.Broadcast,
+		durableRuntime: s.broadcastRuntime,
+		execJobs:       constExecJobs,
+		now:            b.clock.Now,
+		logger:         logger,
+	})
+	if err != nil {
+		return err
+	}
+	if cfg.Constitution.Enabled || cfg.Constitution.Required {
+		if err := constitutionMod.Service().VerifyBoot(context.Background(), principal.OwnerID); err != nil {
+			return err
+		}
+	}
+	s.constitutionMod = constitutionMod
+	if s.constitutionPreGate != nil {
+		s.constitutionPreGate.Bind(constitutionMod)
+	}
+	if s.constitutionHaltGate != nil {
+		s.constitutionHaltGate.Bind(constitutionMod)
+	}
+	if s.constitutionToolObserver != nil {
+		s.constitutionToolObserver.Bind(constitutionMod)
+	}
+	if err := b.registerModule("constitution", s.constitutionMod); err != nil {
+		return err
+	}
+	if cfg.Constitution.Enabled {
+		constSvc := constitutionMod.Service()
+		if err := b.group.Add(server.Background("constitution_dead_man", func(ctx context.Context) {
+			ticker := time.NewTicker(15 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if _, dErr := constSvc.EvaluateDeadManSwitch(ctx, principal.OwnerID); dErr != nil && !constitution.IsCode(dErr, constitution.ErrorCodeNotFound) {
+						logger.WarnContext(ctx, "constitution dead-man switch evaluation failed", "component", "constitution", "err", dErr)
+					}
+				}
+			}
+		})); err != nil {
 			return err
 		}
 	}

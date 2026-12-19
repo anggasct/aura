@@ -18,6 +18,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
@@ -29,6 +30,10 @@ const (
 	maxBundleItems       = 25
 )
 
+type HaltGate interface {
+	IsHalted(ctx context.Context, ownerID string) (bool, error)
+}
+
 type ServiceDeps struct {
 	Config           Config
 	Store            *SQLiteStore
@@ -39,6 +44,7 @@ type ServiceDeps struct {
 	Web              WebWatcher
 	MCP              MCPWatcher
 	Sources          []Source
+	HaltGate         HaltGate
 	Now              func() time.Time
 	Logger           *slog.Logger
 	LeaderGate       durable.LeaderGate
@@ -58,6 +64,7 @@ type Service struct {
 	now        func() time.Time
 	logger     *slog.Logger
 	leaderGate durable.LeaderGate
+	haltGate   HaltGate
 	runMu      sync.Mutex
 }
 
@@ -99,6 +106,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		now:        now,
 		logger:     logger,
 		leaderGate: deps.LeaderGate,
+		haltGate:   deps.HaltGate,
 	}, nil
 }
 
@@ -671,6 +679,13 @@ func (s *Service) Tick(ctx context.Context) error {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 
+	if s.haltGate != nil {
+		halted, err := s.haltGate.IsHalted(ctx, principal.OwnerID)
+		if err != nil || halted {
+			return errorf(ErrorCodeDisabled, "proactive execution blocked: owner constitution is halted")
+		}
+	}
+
 	now := s.now()
 	if _, err := s.store.ExpireDueTriggers(ctx, now); err != nil {
 		return err
@@ -724,6 +739,13 @@ func (s *Service) RunNow(ctx context.Context, kind string) (*CheckLog, error) {
 	}
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
+
+	if s.haltGate != nil {
+		halted, err := s.haltGate.IsHalted(ctx, principal.OwnerID)
+		if err != nil || halted {
+			return nil, errorf(ErrorCodeDisabled, "proactive execution blocked: owner constitution is halted")
+		}
+	}
 
 	st, err := s.store.LoadState(ctx, &s.cfg)
 	if err != nil {

@@ -4,6 +4,9 @@ CREATE TABLE a2a_peer (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NO
 table a2a_task on a2a_task
 CREATE TABLE a2a_task (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')), peer_id TEXT REFERENCES a2a_peer(id) ON DELETE SET NULL, persona_id TEXT NOT NULL, external_task_id TEXT NOT NULL DEFAULT '', idempotency_key TEXT NOT NULL DEFAULT '', state TEXT NOT NULL CHECK (state IN ('submitted', 'working', 'input_required', 'completed', 'failed', 'canceled')), effect_intent_id TEXT NOT NULL DEFAULT '', tainted INTEGER NOT NULL CHECK (tainted IN (0, 1)), taint_source TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)
 
+table access_circle on access_circle
+CREATE TABLE access_circle (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), circle TEXT NOT NULL CHECK (circle IN ('private_self','spouse_family','team_business','public_legacy')), member_principal_id TEXT NOT NULL CHECK (length(trim(member_principal_id)) > 0), granted_by_version INTEGER NOT NULL CHECK (granted_by_version >= 1), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), UNIQUE (owner_id, circle, member_principal_id))
+
 table action_receipt on action_receipt
 CREATE TABLE action_receipt (id TEXT PRIMARY KEY, receipt_version TEXT NOT NULL DEFAULT 'aura-receipt.v1', owner_id TEXT NOT NULL, effect_intent_id TEXT NOT NULL UNIQUE, grant_id TEXT NOT NULL DEFAULT '', actor_chain_json TEXT NOT NULL CHECK (json_valid(actor_chain_json)), request_digest TEXT NOT NULL, outcome TEXT NOT NULL, settled_at TEXT NOT NULL, sig_alg TEXT NOT NULL CHECK (sig_alg IN ('ed25519', 'ecdsa_p256', 'ml_dsa_65')), signer_key_id TEXT NOT NULL, signer_pubkey_b64 TEXT NOT NULL, signature_b64 TEXT NOT NULL, created_at TEXT NOT NULL)
 
@@ -115,6 +118,9 @@ CREATE TABLE child_message (id TEXT PRIMARY KEY, child_id TEXT NOT NULL REFERENC
 table child_run on child_run
 CREATE TABLE child_run (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL, parent_session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, parent_turn_id TEXT NOT NULL, parent_invocation_id TEXT NOT NULL, child_session_id TEXT NOT NULL UNIQUE REFERENCES session(id) ON DELETE CASCADE, durable_key TEXT NOT NULL, context_digest TEXT NOT NULL, grants_json TEXT NOT NULL, budget_json TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('queued','running','succeeded','failed','cancelled','deadline_exceeded','interrupted')), deadline TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, result_status TEXT, result_output TEXT, result_artifacts_json TEXT NOT NULL DEFAULT '[]', tokens_used INTEGER NOT NULL DEFAULT 0, cost_micros INTEGER NOT NULL DEFAULT 0, completed_at TEXT, result_provenance TEXT, result_child_id TEXT, result_session_id TEXT, result_context_digest TEXT, result_durable_key TEXT, result_source_range TEXT, result_model TEXT, result_prompt_version TEXT, result_trust TEXT, background INTEGER NOT NULL DEFAULT 0 CHECK (background IN (0,1)), agent_id TEXT NOT NULL DEFAULT '', parent_origin TEXT NOT NULL DEFAULT '', parent_reply_context_json TEXT NOT NULL DEFAULT '', parent_wakeup_depth INTEGER NOT NULL DEFAULT 0 CHECK (parent_wakeup_depth >= 0), parent_tainted INTEGER NOT NULL DEFAULT 0 CHECK (parent_tainted IN (0,1)), parent_taint_source TEXT, generation INTEGER NOT NULL DEFAULT 1 CHECK (generation >= 1), suppress_completion_wakeup INTEGER NOT NULL DEFAULT 0 CHECK (suppress_completion_wakeup IN (0,1)), task_summary TEXT NOT NULL DEFAULT '', parent_agent_id TEXT NOT NULL DEFAULT '', workspace_root TEXT NOT NULL DEFAULT '', worktree_branch TEXT NOT NULL DEFAULT '', worktree_repo TEXT NOT NULL DEFAULT '', worktree_base_commit TEXT NOT NULL DEFAULT '', error_code TEXT NOT NULL DEFAULT '', error_message TEXT NOT NULL DEFAULT '', failed_tool TEXT NOT NULL DEFAULT '', harvest_state TEXT NOT NULL DEFAULT '' CHECK (harvest_state IN ('', 'merged', 'discarded')), harvest_strategy TEXT NOT NULL DEFAULT '' CHECK (harvest_strategy IN ('', 'ff', 'squash', 'merge', 'cherry-pick')), harvest_commit TEXT NOT NULL DEFAULT '' CHECK (harvest_commit = '' OR length(harvest_commit) = 40), harvested_at TEXT NOT NULL DEFAULT '', UNIQUE(parent_invocation_id, idempotency_key))
 
+table circle_resource_binding on circle_resource_binding
+CREATE TABLE circle_resource_binding (owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), resource_kind TEXT NOT NULL CHECK (resource_kind IN ('memory_doc','goal','kb_collection','archive_stream')), resource_id TEXT NOT NULL CHECK (length(trim(resource_id)) > 0), circle TEXT NOT NULL CHECK (circle IN ('private_self','spouse_family','team_business','public_legacy')), bound_by_version INTEGER NOT NULL CHECK (bound_by_version >= 1), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0), PRIMARY KEY (owner_id, resource_kind, resource_id))
+
 table command_run on command_run
 CREATE TABLE command_run (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, parent_turn_id TEXT NOT NULL, parent_agent_id TEXT NOT NULL, parent_origin TEXT NOT NULL DEFAULT '', parent_reply_context_json TEXT NOT NULL DEFAULT '', parent_wakeup_depth INTEGER NOT NULL DEFAULT 0 CHECK (parent_wakeup_depth >= 0), title TEXT NOT NULL, focus TEXT NOT NULL DEFAULT '', state TEXT NOT NULL CHECK (state IN ('running','awaiting_clarification','awaiting_approval','verifying', 'succeeded','failed','cancelled','interrupted')), tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)), taint_source TEXT NOT NULL DEFAULT '', verification_state TEXT NOT NULL DEFAULT 'pending' CHECK (verification_state IN ('pending','approved','changes_requested','exhausted')), verification_round INTEGER NOT NULL DEFAULT 0 CHECK (verification_round >= 0), verification_json TEXT NOT NULL DEFAULT '', pending_action_json TEXT NOT NULL DEFAULT '', max_workers INTEGER NOT NULL CHECK (max_workers >= 1), max_messages INTEGER NOT NULL CHECK (max_messages >= 1), max_tokens INTEGER NOT NULL CHECK (max_tokens >= 0), max_cost_micros INTEGER NOT NULL CHECK (max_cost_micros >= 0), tokens_used INTEGER NOT NULL DEFAULT 0 CHECK (tokens_used >= 0), cost_micros INTEGER NOT NULL DEFAULT 0 CHECK (cost_micros >= 0), deadline_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT)
 
@@ -135,6 +141,12 @@ CREATE TABLE config_active (id INTEGER PRIMARY KEY CHECK (id = 1), active_revisi
 
 table config_revision on config_revision
 CREATE TABLE config_revision (revision INTEGER PRIMARY KEY AUTOINCREMENT, parent_revision INTEGER NOT NULL DEFAULT 0 CHECK (parent_revision >= 0), mesh_scope TEXT NOT NULL DEFAULT 'global' CHECK (mesh_scope IN ('global', 'node_local')), patch_json TEXT NOT NULL CHECK (json_valid(patch_json)), snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)), snapshot_sha256 TEXT NOT NULL, tier_applied INTEGER NOT NULL CHECK (tier_applied IN (1, 2)), restart_required INTEGER NOT NULL DEFAULT 0 CHECK (restart_required IN (0, 1)), biometric_verified INTEGER NOT NULL DEFAULT 0 CHECK (biometric_verified IN (0, 1)), reason TEXT NOT NULL DEFAULT '', actor_principal_id TEXT NOT NULL, actor_device_id TEXT NOT NULL DEFAULT '', rollback_from_revision INTEGER NOT NULL DEFAULT 0 CHECK (rollback_from_revision >= 0), hlc_ts TEXT NOT NULL DEFAULT '', owner_sig_alg TEXT NOT NULL DEFAULT '' CHECK (owner_sig_alg IN ('', 'ed25519', 'ecdsa_p256', 'ml_dsa_65')), owner_sig_b64 TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)
+
+table constitution_halt_event on constitution_halt_event
+CREATE TABLE constitution_halt_event (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), seq INTEGER NOT NULL CHECK (seq >= 1), event_kind TEXT NOT NULL CHECK (event_kind IN ('halt','resume')), halt_event_id TEXT NOT NULL DEFAULT '', challenge_nonce TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', sig_alg TEXT NOT NULL DEFAULT '' CHECK (sig_alg IN ('','ed25519','ecdsa_p256','ml_dsa_65')), signer_key_id TEXT NOT NULL DEFAULT '', signature_b64 TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), UNIQUE (owner_id, seq))
+
+table constitution_version on constitution_version
+CREATE TABLE constitution_version (owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), version INTEGER NOT NULL CHECK (version >= 1), prev_version_sha256 TEXT NOT NULL DEFAULT '', document_json TEXT NOT NULL CHECK (json_valid(document_json)), document_sha256 TEXT NOT NULL CHECK (length(document_sha256) = 64), sig_alg TEXT NOT NULL CHECK (sig_alg IN ('ed25519','ecdsa_p256','ml_dsa_65')), signer_key_id TEXT NOT NULL CHECK (length(trim(signer_key_id)) > 0), signature_b64 TEXT NOT NULL CHECK (length(trim(signature_b64)) > 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), PRIMARY KEY (owner_id, version))
 
 table conversation_session on conversation_session
 CREATE TABLE conversation_session (conversation_key TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, updated_at TEXT NOT NULL)
@@ -201,6 +213,9 @@ CREATE TABLE effect_intent (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERE
 
 table email_cursor on email_cursor
 CREATE TABLE email_cursor (source TEXT PRIMARY KEY, uid_validity INTEGER NOT NULL CHECK (uid_validity >= 0), last_uid INTEGER NOT NULL CHECK (last_uid >= 0), updated_at TEXT NOT NULL)
+
+table estate_policy on estate_policy
+CREATE TABLE estate_policy (owner_id TEXT PRIMARY KEY CHECK (length(trim(owner_id)) > 0), constitution_version INTEGER NOT NULL CHECK (constitution_version >= 1), threshold_k INTEGER NOT NULL CHECK (threshold_k >= 2), total_n INTEGER NOT NULL CHECK (total_n >= threshold_k AND total_n <= 10), dead_man_window_days INTEGER NOT NULL DEFAULT 0 CHECK (dead_man_window_days = 0 OR dead_man_window_days >= 14), dead_man_state TEXT NOT NULL DEFAULT 'idle' CHECK (dead_man_state IN ('idle','challenge_pending','halted_awaiting_quorum','activated')), last_checkin_at TEXT NOT NULL DEFAULT '', grace_started_at TEXT NOT NULL DEFAULT '', challenge_nonce TEXT NOT NULL DEFAULT '', preserve_circles_json TEXT NOT NULL CHECK (json_valid(preserve_circles_json)), shred_circles_json TEXT NOT NULL CHECK (json_valid(shred_circles_json)), key_check_tag_b64 TEXT NOT NULL CHECK (length(trim(key_check_tag_b64)) > 0), post_mortem_simulation TEXT NOT NULL DEFAULT 'forbid' CHECK (post_mortem_simulation IN ('forbid','archive_only')), policy_sha256 TEXT NOT NULL CHECK (length(policy_sha256) = 64), sig_alg TEXT NOT NULL CHECK (sig_alg IN ('ed25519','ecdsa_p256','ml_dsa_65')), signer_key_id TEXT NOT NULL CHECK (length(trim(signer_key_id)) > 0), signature_b64 TEXT NOT NULL CHECK (length(trim(signature_b64)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
 
 table exec_allow_rule on exec_allow_rule
 CREATE TABLE exec_allow_rule (id TEXT PRIMARY KEY, pattern TEXT NOT NULL, label TEXT NOT NULL, created_at TEXT NOT NULL, created_by TEXT NOT NULL, revoked_at TEXT, CHECK (length(trim(pattern)) > 0), CHECK (length(trim(label)) > 0), CHECK (length(trim(created_by)) > 0), CHECK (revoked_at IS NULL OR length(trim(revoked_at)) > 0))
@@ -472,6 +487,9 @@ CREATE TABLE talk_preference (owner_id TEXT PRIMARY KEY, mode TEXT NOT NULL DEFA
 table telegram_cursor on telegram_cursor
 CREATE TABLE telegram_cursor (source TEXT PRIMARY KEY, next_update_id INTEGER NOT NULL CHECK (next_update_id >= 0), updated_at TEXT NOT NULL)
 
+table trust_ladder_state on trust_ladder_state
+CREATE TABLE trust_ladder_state (owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), operation_class TEXT NOT NULL CHECK (length(trim(operation_class)) > 0), level TEXT NOT NULL CHECK (level IN ('L0','L1','L2')), constitution_version INTEGER NOT NULL DEFAULT 0 CHECK (constitution_version >= 0), clean_runs INTEGER NOT NULL DEFAULT 0 CHECK (clean_runs >= 0), violation_count INTEGER NOT NULL DEFAULT 0 CHECK (violation_count >= 0), promoted_at TEXT NOT NULL DEFAULT '', sig_alg TEXT NOT NULL DEFAULT '' CHECK (sig_alg IN ('','ed25519','ecdsa_p256','ml_dsa_65')), signer_key_id TEXT NOT NULL DEFAULT '', signature_b64 TEXT NOT NULL DEFAULT '', last_evaluated_at TEXT NOT NULL CHECK (length(trim(last_evaluated_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0), PRIMARY KEY (owner_id, operation_class))
+
 table usage_entry on usage_entry
 CREATE TABLE usage_entry (id TEXT PRIMARY KEY, reservation_id TEXT NOT NULL UNIQUE REFERENCES usage_reservation(id) ON DELETE RESTRICT, provider_usage_id TEXT, input_tokens INTEGER NOT NULL CHECK (input_tokens >= 0), output_tokens INTEGER NOT NULL CHECK (output_tokens >= 0), usage_json TEXT NOT NULL, cost_micros INTEGER NOT NULL CHECK (cost_micros >= 0), accounting TEXT NOT NULL CHECK (accounting IN ('reported','estimated','reconciled')), price_version TEXT NOT NULL, recorded_at TEXT NOT NULL)
 
@@ -513,6 +531,9 @@ CREATE TABLE workspace_checkpoint (id TEXT PRIMARY KEY CHECK (length(id) BETWEEN
 
 table workspace_taint on workspace_taint
 CREATE TABLE workspace_taint (id TEXT PRIMARY KEY, scope TEXT NOT NULL CHECK (scope IN ('file','workspace')), path TEXT, content_sha256 TEXT, device INTEGER, inode INTEGER, source TEXT NOT NULL, session_id TEXT, recorded_at TEXT NOT NULL, CHECK ((scope = 'file' AND path IS NOT NULL AND content_sha256 IS NOT NULL AND device IS NOT NULL AND inode IS NOT NULL) OR (scope = 'workspace' AND path IS NULL AND content_sha256 IS NULL AND device IS NULL AND inode IS NULL)))
+
+index access_circle_owner_member_idx on access_circle
+CREATE INDEX access_circle_owner_member_idx ON access_circle(owner_id, member_principal_id)
 
 index action_receipt_grant_idx on action_receipt
 CREATE INDEX action_receipt_grant_idx ON action_receipt(grant_id)
@@ -625,6 +646,9 @@ CREATE INDEX child_message_pending_idx ON child_message(child_id, state, created
 index child_parent_state_idx on child_run
 CREATE INDEX child_parent_state_idx ON child_run(parent_session_id, state, created_at, id)
 
+index circle_resource_binding_circle_idx on circle_resource_binding
+CREATE INDEX circle_resource_binding_circle_idx ON circle_resource_binding(owner_id, circle, resource_kind)
+
 index command_run_outbox_pending_idx on command_run_outbox
 CREATE INDEX command_run_outbox_pending_idx ON command_run_outbox(delivered_at, attempts, created_at)
 
@@ -636,6 +660,9 @@ CREATE INDEX command_run_state_updated_idx ON command_run(state, updated_at, id)
 
 index command_run_worker_session_idx on command_run_worker
 CREATE INDEX command_run_worker_session_idx ON command_run_worker(child_session_id)
+
+index constitution_halt_event_owner_seq_idx on constitution_halt_event
+CREATE INDEX constitution_halt_event_owner_seq_idx ON constitution_halt_event(owner_id, seq DESC)
 
 index conversation_session_session_idx on conversation_session
 CREATE INDEX conversation_session_session_idx ON conversation_session(session_id)

@@ -180,6 +180,11 @@ mesh:
   max_pending_entries: 4096
   max_frame_bytes: 1048576
   pad_bucket_bytes: 4096
+constitution:
+  enabled: false
+  required: false
+  anchor_path: ""
+  dead_man_grace_hours: 72
 telemetry:
   exporter: none
   endpoint: ""
