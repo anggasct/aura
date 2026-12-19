@@ -3,6 +3,7 @@ package talk
 import (
 	"encoding/json"
 
+	"github.com/anggasct/aura/internal/platform/multimodal"
 	"github.com/anggasct/aura/internal/platform/operation"
 )
 
@@ -50,6 +51,9 @@ func Catalog() operation.Catalog {
 					"effective_default_mode",
 					"effective_default_stt",
 					"effective_default_tts",
+					"adapter",
+					"vision_active",
+					"active_workers",
 					"mode",
 					"tts_mode",
 					"voice",
@@ -58,6 +62,8 @@ func Catalog() operation.Catalog {
 					"wake_word_enabled",
 					"wake_phrase",
 					"barge_in_enabled",
+					"vision_enabled",
+					"realtime_adapter",
 				),
 			},
 			{
@@ -123,6 +129,23 @@ func Catalog() operation.Catalog {
 						Kind:    operation.KindBoolean,
 						Summary: "allow speaking over Aura to interrupt speech",
 					},
+					{
+						Name:    "vision_enabled",
+						Kind:    operation.KindBoolean,
+						Summary: "enable live camera and screen vision sharing during talk sessions",
+					},
+					{
+						Name:    "realtime_adapter",
+						Kind:    operation.KindEnum,
+						Summary: "preferred realtime multimodal adapter",
+						Enum: []operation.EnumValue{
+							{Value: ""},
+							{Value: multimodal.AdapterCascade},
+							{Value: multimodal.AdapterOpenAIWS},
+							{Value: multimodal.AdapterGeminiLive},
+							{Value: multimodal.AdapterGenericOmniWS},
+						},
+					},
 				},
 				Output: fieldsOutput(
 					operation.OutputRecord,
@@ -134,6 +157,8 @@ func Catalog() operation.Catalog {
 					"wake_word_enabled",
 					"wake_phrase",
 					"barge_in_enabled",
+					"vision_enabled",
+					"realtime_adapter",
 					"updated_at",
 				),
 			},

@@ -23,16 +23,26 @@ const (
 
 	AudioTagIn  byte = 0x10
 	AudioTagOut byte = 0x11
+	VideoTagIn  byte = 0x12
 
 	AudioFlagGap            byte = 1 << 0
 	AudioFlagEndOfUtterance byte = 1 << 1
 
+	VideoFlagSnapshot    byte = 1 << 0
+	VideoFlagScreenShare byte = 1 << 1
+
 	AudioCodecPCM16_16KMono uint16 = 1
 	AudioCodecOpus_48KMono  uint16 = 2
 
+	VideoCodecJPEG uint16 = 1
+
 	audioHeaderBytes     = 8
+	videoHeaderBytes     = 12
 	maxAudioPayloadBytes = 64 * 1024
-	wsReadLimitBytes     = 128 * 1024
+	maxVideoPayloadBytes = 128 * 1024
+	maxVideoDimension    = 1024
+	maxTextFrameBytes    = 128 * 1024
+	wsReadLimitBytes     = 256 * 1024
 )
 
 type wsClient struct {
@@ -150,6 +160,18 @@ func EncodeBinaryAudioFrame(tag, flags byte, seq uint32, codecID uint16, payload
 	binary.BigEndian.PutUint32(out[2:6], seq)
 	binary.BigEndian.PutUint16(out[6:8], codecID)
 	copy(out[audioHeaderBytes:], payload)
+	return out
+}
+
+func EncodeBinaryVideoFrame(tag, flags byte, seq uint32, codecID, width, height uint16, payload []byte) []byte {
+	out := make([]byte, videoHeaderBytes+len(payload))
+	out[0] = tag
+	out[1] = flags
+	binary.BigEndian.PutUint32(out[2:6], seq)
+	binary.BigEndian.PutUint16(out[6:8], codecID)
+	binary.BigEndian.PutUint16(out[8:10], width)
+	binary.BigEndian.PutUint16(out[10:12], height)
+	copy(out[videoHeaderBytes:], payload)
 	return out
 }
 
@@ -310,9 +332,24 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 		}
 		switch msgType {
 		case websocket.MessageText:
+			if len(data) > maxTextFrameBytes {
+				h.writeWSError(wsCtx, client, turn.HubStreamSystem, string(ErrorCodeInvalidArgument), "text frame exceeds 128 KiB limit")
+				continue
+			}
 			h.handleInboundWSJSON(wsCtx, client, dev, data, audioState)
 		case websocket.MessageBinary:
-			h.handleInboundWSAudio(wsCtx, client, dev, data, audioState, &wg)
+			if len(data) == 0 {
+				h.writeWSError(wsCtx, client, turn.HubStreamAudio, "invalid_binary_frame", "empty binary frame")
+				continue
+			}
+			switch data[0] {
+			case AudioTagIn:
+				h.handleInboundWSAudio(wsCtx, client, dev, data, audioState, &wg)
+			case VideoTagIn:
+				h.handleInboundWSVideo(wsCtx, client, dev, data, audioState)
+			default:
+				h.writeWSError(wsCtx, client, turn.HubStreamAudio, "invalid_binary_frame", "unsupported binary frame tag")
+			}
 		}
 	}
 
@@ -643,5 +680,53 @@ func (h *Handler) handleInboundWSAudio(
 			audioState.stream = nil
 		}
 		audioState.mu.Unlock()
+	}
+}
+
+func (h *Handler) handleInboundWSVideo(
+	ctx context.Context,
+	client *wsClient,
+	dev *appdevice.Device,
+	data []byte,
+	audioState *wsAudioState,
+) {
+	if !dev.HasCapability(appdevice.CapabilityVision) {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "capability_denied", "missing vision capability")
+		return
+	}
+	if len(data) < videoHeaderBytes {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "invalid_video_frame", "video frame header is truncated")
+		return
+	}
+	payloadLen := len(data) - videoHeaderBytes
+	if payloadLen < 1 || payloadLen > maxVideoPayloadBytes {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "invalid_video_frame", "video frame payload size is out of bounds")
+		return
+	}
+	flags := data[1]
+	if flags&^(VideoFlagSnapshot|VideoFlagScreenShare) != 0 {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "invalid_video_frame", "video frame reserved flag bits must be zero")
+		return
+	}
+	seq := binary.BigEndian.Uint32(data[2:6])
+	codecID := binary.BigEndian.Uint16(data[6:8])
+	if codecID != VideoCodecJPEG {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "unsupported_video_codec", "unsupported video codec_id")
+		return
+	}
+	width := binary.BigEndian.Uint16(data[8:10])
+	height := binary.BigEndian.Uint16(data[10:12])
+	if width < 1 || height < 1 || width > maxVideoDimension || height > maxVideoDimension {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "invalid_video_frame", "video frame dimensions must be between 1 and 1024")
+		return
+	}
+	talkConn := audioState.activeTalk()
+	if talkConn == nil {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, "vision_not_enabled", "live vision requires an active talk session")
+		return
+	}
+	jpegCopy := append([]byte(nil), data[videoHeaderBytes:]...)
+	if err := talkConn.HandleVideo(ctx, jpegCopy, width, height, seq, flags&VideoFlagSnapshot != 0, flags&VideoFlagScreenShare != 0); err != nil {
+		h.writeWSError(ctx, client, turn.HubStreamAudio, wsErrorCode(err, "invalid_video_frame"), err.Error())
 	}
 }

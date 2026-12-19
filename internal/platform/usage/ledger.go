@@ -131,6 +131,7 @@ type ReserveRequest struct {
 	RequestedMaxOutputTokens int64
 	EstimatedAudioSeconds    int64
 	EstimatedTTSChars        int64
+	EstimatedVisionFrames    int64
 }
 
 type Reservation struct {
@@ -396,7 +397,7 @@ func validateReserveRequest(req *ReserveRequest) error {
 	if req.ModelDefinitionID == "" {
 		return codedError(ErrorCodeInvalidArgument, "usage: model_definition_id must not be empty", nil)
 	}
-	if req.KnownInputTokens < 0 || req.RequestedMaxOutputTokens < 0 || req.EstimatedAudioSeconds < 0 || req.EstimatedTTSChars < 0 {
+	if req.KnownInputTokens < 0 || req.RequestedMaxOutputTokens < 0 || req.EstimatedAudioSeconds < 0 || req.EstimatedTTSChars < 0 || req.EstimatedVisionFrames < 0 {
 		return codedError(ErrorCodeInvalidArgument, "usage: token counts must not be negative", nil)
 	}
 	if _, err := normalizePool(req.BudgetPool); err != nil {
@@ -494,8 +495,8 @@ func (l *Ledger) Settle(ctx context.Context, req *SettleRequest) (*Settlement, e
 		cost = reserved
 	} else {
 		cost = price.CostMicros(req.Usage)
-		hasSpeechUnits := req.Usage.AudioSeconds > 0 || req.Usage.TTSCharacters > 0
-		if cost <= 0 && !hasSpeechUnits {
+		hasMediaUnits := req.Usage.AudioSeconds > 0 || req.Usage.TTSCharacters > 0 || req.Usage.VisionFrames > 0
+		if cost <= 0 && !hasMediaUnits {
 			accounting = accountingEstimated
 			cost = reserved
 		}
@@ -507,13 +508,15 @@ func (l *Ledger) Settle(ctx context.Context, req *SettleRequest) (*Settlement, e
 	}
 	usageJSON := req.UsageJSON
 	if len(usageJSON) == 0 {
-		if req.Usage.AudioSeconds > 0 || req.Usage.TTSCharacters > 0 {
+		if req.Usage.AudioSeconds > 0 || req.Usage.TTSCharacters > 0 || req.Usage.VisionFrames > 0 {
 			if encoded, mErr := json.Marshal(struct {
 				AudioSeconds  int64 `json:"audio_seconds,omitempty"`
 				TTSCharacters int64 `json:"tts_characters,omitempty"`
+				VisionFrames  int64 `json:"vision_frames,omitempty"`
 			}{
 				AudioSeconds:  req.Usage.AudioSeconds,
 				TTSCharacters: req.Usage.TTSCharacters,
+				VisionFrames:  req.Usage.VisionFrames,
 			}); mErr == nil {
 				usageJSON = encoded
 			}

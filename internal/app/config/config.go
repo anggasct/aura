@@ -29,6 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
+	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/capability"
@@ -97,6 +98,7 @@ type Config struct {
 	Sync            *gitsync.Config             `json:"sync,omitempty"`
 	Vision          *vision.Config              `json:"vision,omitempty"`
 	Speech          speech.Config               `json:"speech"`
+	Talk            talk.Config                 `json:"talk"`
 	Knowledge       *knowledge.Config           `json:"knowledge,omitempty"`
 	Limitations     *limitation.Config          `json:"limitations,omitempty"`
 	SelfImprovement *selfimprove.Config         `json:"self_improvement,omitempty"`
@@ -159,6 +161,7 @@ func Default() Config {
 		Sync:            gitsync.Default(),
 		Vision:          &defaultVision,
 		Speech:          speech.Default(),
+		Talk:            talk.Default(),
 		Context:         &defaultContext,
 		Profile:         &defaultProfile,
 		Children:        child.Default(),

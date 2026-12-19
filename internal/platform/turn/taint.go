@@ -48,6 +48,7 @@ const (
 	TaintSourceProactive          TaintSource = "proactive"
 	TaintSourceSelfImprove        TaintSource = "self_improve"
 	TaintSourceStaffClarification TaintSource = "staff_clarification"
+	TaintSourceLiveVision         TaintSource = "live_vision"
 )
 
 const MaxTaintDetailBytes = 120
@@ -126,6 +127,8 @@ func (m TaintMark) label() string {
 		return "a self-improvement cycle"
 	case TaintSourceStaffClarification:
 		return "a specialist clarification question"
+	case TaintSourceLiveVision:
+		return "live vision input"
 	default:
 		return "content from outside your control"
 	}
@@ -192,7 +195,8 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceTriggerPayload,
 		TaintSourceProactive,
 		TaintSourceSelfImprove,
-		TaintSourceStaffClarification:
+		TaintSourceStaffClarification,
+		TaintSourceLiveVision:
 		return true
 	default:
 		return false
@@ -216,7 +220,8 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceTriggerPayload,
 		TaintSourceProactive,
 		TaintSourceSelfImprove,
-		TaintSourceStaffClarification:
+		TaintSourceStaffClarification,
+		TaintSourceLiveVision:
 		return true
 	default:
 		return false

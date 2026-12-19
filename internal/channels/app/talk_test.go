@@ -84,6 +84,10 @@ func (c *stubTalkConn) HandleAudio(ctx context.Context, pcm16 []byte, seq uint32
 	})
 }
 
+func (c *stubTalkConn) HandleVideo(_ context.Context, _ []byte, _, _ uint16, _ uint32, _, _ bool) error {
+	return nil
+}
+
 func (c *stubTalkConn) Close() {
 	c.mu.Lock()
 	if c.closed {

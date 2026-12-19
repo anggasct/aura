@@ -213,39 +213,7 @@ func PCM16DurationMS(byteLen int) int64 {
 }
 
 func EncodeWAVPCM16(pcm16 []byte, sampleRate, channels int) []byte {
-	if sampleRate <= 0 || sampleRate > 192000 {
-		sampleRate = PCM16SampleRate
-	}
-	if channels <= 0 || channels > 8 {
-		channels = PCM16Channels
-	}
-	evenLen := min(len(pcm16)-(len(pcm16)%PCM16BytesPerSample), MaxUtterancePCMBytes)
-	var dataLen uint32
-	if evenLen > 0 && evenLen <= MaxUtterancePCMBytes {
-		dataLen = uint32(evenLen)
-	}
-	riffSize := uint32(36) + dataLen
-	sr := uint32(sampleRate)
-	ch := uint16(channels)
-	byteRate := sr * uint32(ch) * PCM16BytesPerSample
-	blockAlign := ch * PCM16BytesPerSample
-
-	out := make([]byte, 44+evenLen)
-	copy(out[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(out[4:8], riffSize)
-	copy(out[8:12], "WAVE")
-	copy(out[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(out[16:20], 16)
-	binary.LittleEndian.PutUint16(out[20:22], 1)
-	binary.LittleEndian.PutUint16(out[22:24], ch)
-	binary.LittleEndian.PutUint32(out[24:28], sr)
-	binary.LittleEndian.PutUint32(out[28:32], byteRate)
-	binary.LittleEndian.PutUint16(out[32:34], blockAlign)
-	binary.LittleEndian.PutUint16(out[34:36], PCM16BitsPerSample)
-	copy(out[36:40], "data")
-	binary.LittleEndian.PutUint32(out[40:44], dataLen)
-	copy(out[44:], pcm16[:evenLen])
-	return out
+	return speech.EncodeWAVPCM16(pcm16, sampleRate, channels)
 }
 
 func DecodeAudioToPCM16_16K(raw []byte, format string, protocol speech.ProviderProtocol) ([]byte, error) {

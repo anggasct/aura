@@ -5,19 +5,28 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/multimodal"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 type ModuleDeps struct {
-	DB           *sql.DB
-	SpeechConfig speech.Config
-	STT          speech.SpeechToTextPort
-	TTS          speech.TextToSpeechPort
-	Turns        TurnSubmitter
-	Hub          HubSubscriber
-	Now          func() time.Time
-	Logger       *slog.Logger
+	DB                *sql.DB
+	Config            Config
+	SpeechConfig      speech.Config
+	STT               speech.SpeechToTextPort
+	TTS               speech.TextToSpeechPort
+	RealtimePort      multimodal.RealtimeMultimodalPort
+	RealtimePorts     map[string]multimodal.RealtimeMultimodalPort
+	ToolExecutor      ToolExecutor
+	TaintRecorder     SessionTaintRecorder
+	UsageLedger       *usage.Ledger
+	ModelDefinitionID string
+	Turns             TurnSubmitter
+	Hub               HubSubscriber
+	Now               func() time.Time
+	Logger            *slog.Logger
 }
 
 type Module struct {
@@ -37,14 +46,21 @@ func New(deps *ModuleDeps) (*Module, error) {
 		return nil, err
 	}
 	manager, err := NewManager(&ManagerDeps{
-		Store:        store,
-		SpeechConfig: deps.SpeechConfig,
-		STT:          deps.STT,
-		TTS:          deps.TTS,
-		Turns:        deps.Turns,
-		Hub:          deps.Hub,
-		Now:          deps.Now,
-		Logger:       deps.Logger,
+		Store:             store,
+		Config:            deps.Config,
+		SpeechConfig:      deps.SpeechConfig,
+		STT:               deps.STT,
+		TTS:               deps.TTS,
+		RealtimePort:      deps.RealtimePort,
+		RealtimePorts:     deps.RealtimePorts,
+		ToolExecutor:      deps.ToolExecutor,
+		TaintRecorder:     deps.TaintRecorder,
+		UsageLedger:       deps.UsageLedger,
+		ModelDefinitionID: deps.ModelDefinitionID,
+		Turns:             deps.Turns,
+		Hub:               deps.Hub,
+		Now:               deps.Now,
+		Logger:            deps.Logger,
 	})
 	if err != nil {
 		return nil, err

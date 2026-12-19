@@ -136,6 +136,12 @@ linters:
           deny:
             - pkg: github.com/anggasct/aura/internal/platform/turn
               desc: checkpoint contracts are store-facing boundaries consumed by the engine, and must not reach back into the runtime tree
+        talk-multimodal-port-boundary:
+          files:
+            - "**/internal/modules/talk/**"
+          deny:
+            - pkg: github.com/anggasct/aura/internal/platform/multimodal/adapters
+              desc: talk must depend only on the vendor-neutral internal/platform/multimodal port, never concrete adapter packages
     errcheck:
       # A deliberate ignore is written `_ =` at the call site so the decision
       # stays visible in review; check-blank would make that idiom impossible.

@@ -13,31 +13,47 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/multimodal"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 type ManagerDeps struct {
-	Store        *SQLiteStore
-	SpeechConfig speech.Config
-	STT          speech.SpeechToTextPort
-	TTS          speech.TextToSpeechPort
-	Turns        TurnSubmitter
-	Hub          HubSubscriber
-	Now          func() time.Time
-	Logger       *slog.Logger
+	Store             *SQLiteStore
+	Config            Config
+	SpeechConfig      speech.Config
+	STT               speech.SpeechToTextPort
+	TTS               speech.TextToSpeechPort
+	RealtimePort      multimodal.RealtimeMultimodalPort
+	RealtimePorts     map[string]multimodal.RealtimeMultimodalPort
+	ToolExecutor      ToolExecutor
+	TaintRecorder     SessionTaintRecorder
+	UsageLedger       *usage.Ledger
+	ModelDefinitionID string
+	Turns             TurnSubmitter
+	Hub               HubSubscriber
+	Now               func() time.Time
+	Logger            *slog.Logger
 }
 
 type Manager struct {
-	store     *SQLiteStore
-	speechCfg speech.Config
-	stt       speech.SpeechToTextPort
-	tts       speech.TextToSpeechPort
-	turns     TurnSubmitter
-	hub       HubSubscriber
-	now       func() time.Time
-	logger    *slog.Logger
+	store         *SQLiteStore
+	realtimeCfg   RealtimeConfig
+	speechCfg     speech.Config
+	stt           speech.SpeechToTextPort
+	tts           speech.TextToSpeechPort
+	realtimePort  multimodal.RealtimeMultimodalPort
+	realtimePorts map[string]multimodal.RealtimeMultimodalPort
+	toolExecutor  ToolExecutor
+	taintRecorder SessionTaintRecorder
+	usageLedger   *usage.Ledger
+	modelDefID    string
+	turns         TurnSubmitter
+	hub           HubSubscriber
+	now           func() time.Time
+	logger        *slog.Logger
 
 	mu       sync.Mutex
 	sessions map[string]*TalkSession
@@ -60,16 +76,40 @@ func NewManager(deps *ManagerDeps) (*Manager, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	rtCfg := deps.Config.Realtime
+	if strings.TrimSpace(rtCfg.Adapter) == "" {
+		rtCfg = DefaultRealtimeConfig()
+	}
+	ports := make(map[string]multimodal.RealtimeMultimodalPort, len(deps.RealtimePorts)+1)
+	for k, p := range deps.RealtimePorts {
+		if p != nil && strings.TrimSpace(k) != "" {
+			ports[strings.TrimSpace(k)] = p
+		}
+	}
+	if deps.RealtimePort != nil {
+		if name := strings.TrimSpace(deps.RealtimePort.Name()); name != "" {
+			if _, exists := ports[name]; !exists {
+				ports[name] = deps.RealtimePort
+			}
+		}
+	}
 	return &Manager{
-		store:     deps.Store,
-		speechCfg: deps.SpeechConfig,
-		stt:       deps.STT,
-		tts:       deps.TTS,
-		turns:     deps.Turns,
-		hub:       deps.Hub,
-		now:       now,
-		logger:    logger,
-		sessions:  map[string]*TalkSession{},
+		store:         deps.Store,
+		realtimeCfg:   rtCfg,
+		speechCfg:     deps.SpeechConfig,
+		stt:           deps.STT,
+		tts:           deps.TTS,
+		realtimePort:  deps.RealtimePort,
+		realtimePorts: ports,
+		toolExecutor:  deps.ToolExecutor,
+		taintRecorder: deps.TaintRecorder,
+		usageLedger:   deps.UsageLedger,
+		modelDefID:    strings.TrimSpace(deps.ModelDefinitionID),
+		turns:         deps.Turns,
+		hub:           deps.Hub,
+		now:           now,
+		logger:        logger,
+		sessions:      map[string]*TalkSession{},
 	}, nil
 }
 
@@ -164,13 +204,20 @@ func (m *Manager) Status(ctx context.Context, ownerID string) (StatusSummary, er
 
 	m.mu.Lock()
 	active := 0
+	visionActive := false
+	activeWorkers := 0
 	for _, sess := range m.sessions {
 		if sess.OwnerID() == ownerID {
 			active++
+			if sess.VisionActive() {
+				visionActive = true
+			}
+			activeWorkers += sess.ActiveWorkerCount()
 		}
 	}
 	m.mu.Unlock()
 
+	adapter := cmp.Or(pref.RealtimeAdapter, m.realtimeCfg.Adapter, multimodal.AdapterCascade)
 	return StatusSummary{
 		ActiveSessions:       active,
 		STTProvider:          strings.TrimSpace(m.speechCfg.STTProvider),
@@ -180,6 +227,9 @@ func (m *Manager) Status(ctx context.Context, ownerID string) (StatusSummary, er
 		EffectiveDefaultMode: neg.mode,
 		EffectiveDefaultSTT:  neg.stt,
 		EffectiveDefaultTTS:  neg.tts,
+		Adapter:              adapter,
+		VisionActive:         visionActive,
+		ActiveWorkers:        activeWorkers,
 		Preference:           pref,
 	}, nil
 }
@@ -219,6 +269,15 @@ func (m *Manager) Configure(ctx context.Context, ownerID string, req *ConfigureR
 	}
 	if req.BargeInEnabled != nil {
 		pref.BargeInEnabled = *req.BargeInEnabled
+	}
+	if req.VisionEnabled != nil {
+		if *req.VisionEnabled && !m.realtimeCfg.VisionEnabled {
+			return Preference{}, errorf(ErrorCodeVisionNotEnabled, "vision_enabled is disabled by server configuration")
+		}
+		pref.VisionEnabled = *req.VisionEnabled
+	}
+	if req.RealtimeAdapter != nil {
+		pref.RealtimeAdapter = *req.RealtimeAdapter
 	}
 	return m.store.UpsertPreference(ctx, &pref)
 }
@@ -276,6 +335,13 @@ func (m *Manager) StartSession(ctx context.Context, ownerID, deviceID string, re
 	if err != nil {
 		return nil, err
 	}
+	reqAdapter, err := ValidateRealtimeAdapter(startReq.Adapter)
+	if err != nil {
+		return nil, err
+	}
+	if startReq.VisionEnabled && !m.realtimeCfg.VisionEnabled {
+		return nil, errorf(ErrorCodeVisionNotEnabled, "live vision is disabled by server configuration")
+	}
 	sessionID := strings.TrimSpace(startReq.SessionID)
 	if len(sessionID) > MaxSessionIDBytes {
 		return nil, validationErr("session_id exceeds %d bytes", MaxSessionIDBytes)
@@ -314,6 +380,26 @@ func (m *Manager) StartSession(ctx context.Context, ownerID, deviceID string, re
 	}
 	talkID := "talk_" + randomHexID(8)
 
+	adapterChoice := cmp.Or(reqAdapter, pref.RealtimeAdapter, m.realtimeCfg.Adapter, multimodal.AdapterCascade)
+	visionActive := startReq.VisionEnabled && m.realtimeCfg.VisionEnabled
+
+	var selectedPort multimodal.RealtimeMultimodalPort
+	if len(m.realtimePorts) > 0 {
+		p, ok := m.realtimePorts[adapterChoice]
+		switch {
+		case ok:
+			selectedPort = p
+		case reqAdapter != "" || pref.RealtimeAdapter != "":
+			return nil, errorf(ErrorCodeUnavailable, "realtime adapter "+adapterChoice+" is not configured")
+		case m.realtimePort != nil:
+			selectedPort = m.realtimePort
+		default:
+			return nil, errorf(ErrorCodeUnavailable, "realtime adapter "+adapterChoice+" is not configured")
+		}
+	} else {
+		selectedPort = m.realtimePort
+	}
+
 	m.mu.Lock()
 	if len(m.sessions) >= MaxActiveSessions {
 		m.mu.Unlock()
@@ -328,6 +414,9 @@ func (m *Manager) StartSession(ctx context.Context, ownerID, deviceID string, re
 		mode:           neg.mode,
 		effectiveSTT:   neg.stt,
 		effectiveTTS:   neg.tts,
+		adapter:        adapterChoice,
+		visionActive:   visionActive,
+		realtimeCfg:    m.realtimeCfg,
 		language:       langChoice,
 		voice:          voiceChoice,
 		speed:          speedChoice,
@@ -338,6 +427,11 @@ func (m *Manager) StartSession(ctx context.Context, ownerID, deviceID string, re
 		stt:            m.stt,
 		tts:            m.tts,
 		speechCfg:      m.speechCfg,
+		realtimePort:   selectedPort,
+		toolExecutor:   m.toolExecutor,
+		taintRecorder:  m.taintRecorder,
+		usageLedger:    m.usageLedger,
+		modelDefID:     m.modelDefID,
 		turns:          m.turns,
 		clock:          m.now,
 		logger:         m.logger,

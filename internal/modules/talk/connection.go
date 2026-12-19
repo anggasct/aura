@@ -76,6 +76,19 @@ func (c *Connection) HandleAudio(ctx context.Context, pcm16 []byte, seq uint32, 
 	return sess.PushAudio(ctx, pcm16, seq, gap, endOfUtterance)
 }
 
+func (c *Connection) HandleVideo(ctx context.Context, jpegBytes []byte, width, height uint16, seq uint32, snapshot, screenShare bool) error {
+	if c == nil {
+		return errorf(ErrorCodeUnavailable, "talk connection is unavailable")
+	}
+	c.mu.Lock()
+	sess := c.active
+	c.mu.Unlock()
+	if sess == nil {
+		return errorf(ErrorCodeVisionNotEnabled, "no active talk session on connection")
+	}
+	return sess.PushVideoFrame(ctx, jpegBytes, width, height, seq, snapshot, screenShare)
+}
+
 func (c *Connection) HandleJSON(ctx context.Context, frame *turn.HubFrame) error {
 	if c == nil || c.manager == nil {
 		return errorf(ErrorCodeUnavailable, "talk connection is unavailable")
@@ -140,6 +153,23 @@ func (c *Connection) HandleJSON(ctx context.Context, frame *turn.HubFrame) error
 			return err
 		}
 		if err := sess.HandleBargeIn(ctx, &body); err != nil {
+			c.emitConnError(ctx, sess.ID(), errorCodeString(err, string(ErrorCodeValidation)), err.Error())
+			return err
+		}
+		return nil
+
+	case FrameTypeTalkWorkerCancel:
+		var body WorkerCancelPayload
+		if err := json.Unmarshal(frame.Payload, &body); err != nil {
+			c.emitConnError(ctx, "", string(ErrorCodeValidation), "invalid talk.worker_cancel payload")
+			return validationErr("invalid talk.worker_cancel payload")
+		}
+		sess, err := c.resolveSession(body.TalkID)
+		if err != nil {
+			c.emitConnError(ctx, body.TalkID, errorCodeString(err, string(ErrorCodeNotFound)), err.Error())
+			return err
+		}
+		if err := sess.HandleWorkerCancel(ctx, &body); err != nil {
 			c.emitConnError(ctx, sess.ID(), errorCodeString(err, string(ErrorCodeValidation)), err.Error())
 			return err
 		}

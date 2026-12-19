@@ -99,6 +99,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/model"
+	"github.com/anggasct/aura/internal/platform/multimodal"
+	"github.com/anggasct/aura/internal/platform/multimodal/adapters/cascade"
+	"github.com/anggasct/aura/internal/platform/multimodal/adapters/omniws"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	auraregistry "github.com/anggasct/aura/internal/platform/registry"
@@ -5092,15 +5095,20 @@ func buildAttachmentsModule(w *attachmentsModuleWiring) (*attachments.Module, er
 }
 
 type talkModuleWiring struct {
-	db        *sql.DB
-	speechCfg speech.Config
-	stt       speech.SpeechToTextPort
-	tts       speech.TextToSpeechPort
-	hub       *turn.SessionHub
-	engine    *runtimeengine.Engine
-	registry  *auraagent.Registry
-	now       func() time.Time
-	logger    *slog.Logger
+	db          *sql.DB
+	talkCfg     talk.Config
+	speechCfg   speech.Config
+	stt         speech.SpeechToTextPort
+	tts         speech.TextToSpeechPort
+	model       aurallm.LLM
+	modelDefID  string
+	broker      *toolbroker.Broker
+	usageLedger *usage.Ledger
+	hub         *turn.SessionHub
+	engine      *runtimeengine.Engine
+	registry    *auraagent.Registry
+	now         func() time.Time
+	logger      *slog.Logger
 }
 
 func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
@@ -5121,16 +5129,165 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 			clock:     w.now,
 		}
 	}
+	rtPorts := map[string]multimodal.RealtimeMultimodalPort{}
+	if w.model != nil {
+		if cascadeAdapter, err := cascade.New(&cascade.Config{
+			STT:            w.stt,
+			TTS:            w.tts,
+			Model:          w.model,
+			MaxVisionBytes: int64(w.talkCfg.Realtime.VisionMaxFrameBytes),
+			Logger:         w.logger,
+		}); err == nil {
+			rtPorts[multimodal.AdapterCascade] = cascadeAdapter
+		}
+	}
+	if strings.TrimSpace(w.talkCfg.Realtime.OmniWS.EndpointURL) != "" {
+		wsProfile := w.talkCfg.Realtime.Adapter
+		if wsProfile == "" || wsProfile == multimodal.AdapterCascade {
+			wsProfile = multimodal.AdapterGenericOmniWS
+		}
+		if omniAdapter, err := omniws.New(&omniws.Config{
+			Profile:                wsProfile,
+			EndpointURL:            w.talkCfg.Realtime.OmniWS.EndpointURL,
+			Model:                  w.talkCfg.Realtime.OmniWS.Model,
+			APIKeyRef:              w.talkCfg.Realtime.OmniWS.APIKeyRef,
+			ConnectTimeout:         time.Duration(w.talkCfg.Realtime.OmniWS.ConnectTimeout),
+			ReconnectMaxAttempts:   w.talkCfg.Realtime.OmniWS.ReconnectMaxAttempts,
+			ReconnectBackoffBase:   time.Duration(w.talkCfg.Realtime.OmniWS.ReconnectBackoffBase),
+			CircuitBreakerFailures: w.talkCfg.Realtime.OmniWS.CircuitBreakerFailures,
+			CircuitBreakerCooldown: time.Duration(w.talkCfg.Realtime.OmniWS.CircuitBreakerCooldown),
+			MaxVisionBytes:         int64(w.talkCfg.Realtime.VisionMaxFrameBytes),
+			Now:                    w.now,
+			Logger:                 w.logger,
+		}); err == nil {
+			rtPorts[wsProfile] = omniAdapter
+		}
+	}
+	var toolExec talk.ToolExecutor
+	if w.broker != nil {
+		toolExec = &appTalkToolExecutor{broker: w.broker}
+	}
 	return talk.New(&talk.ModuleDeps{
-		DB:           w.db,
-		SpeechConfig: w.speechCfg,
-		STT:          w.stt,
-		TTS:          w.tts,
-		Turns:        turnSubmitter,
-		Hub:          hubSub,
-		Now:          w.now,
-		Logger:       w.logger,
+		DB:                w.db,
+		Config:            w.talkCfg,
+		SpeechConfig:      w.speechCfg,
+		STT:               w.stt,
+		TTS:               w.tts,
+		RealtimePorts:     rtPorts,
+		ToolExecutor:      toolExec,
+		UsageLedger:       w.usageLedger,
+		ModelDefinitionID: cmp.Or(strings.TrimSpace(w.talkCfg.Realtime.OmniWS.Model), strings.TrimSpace(w.modelDefID)),
+		TaintRecorder: &appTalkTaintRecorder{
+			sessions: turnstore.NewSessionService(w.db),
+			events:   turnstore.NewEventStore(w.db),
+			now:      w.now,
+		},
+		Turns:  turnSubmitter,
+		Hub:    hubSub,
+		Now:    w.now,
+		Logger: w.logger,
 	})
+}
+
+type appTalkToolExecutor struct {
+	broker *toolbroker.Broker
+}
+
+func (e *appTalkToolExecutor) ExecuteTool(ctx context.Context, req *talk.ToolCallRequest) (talk.ToolCallResult, error) {
+	if e == nil || e.broker == nil || req == nil {
+		return talk.ToolCallResult{}, fault.New(talk.ErrorCodeUnavailable, "tool broker is unavailable")
+	}
+	trust := policyapproval.TrustOwnerInput
+	if req.InputTainted {
+		trust = policyapproval.TrustUntrustedExternal
+	}
+	tbReq := &toolbroker.ToolRequest{
+		RequestID:      req.CallID,
+		TurnID:         req.CallID,
+		SessionID:      req.SessionID,
+		PrincipalID:    req.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginApp,
+		AgentID:        cmp.Or(strings.TrimSpace(req.AgentID), "main"),
+		ToolName:       req.ToolName,
+		ToolVersion:    tools.Version,
+		Arguments:      req.ArgumentsJSON,
+		Trust:          trust,
+		IdempotencyKey: req.CallID,
+		Deadline:       time.Now().UTC().Add(30 * time.Second),
+		Tainted:        req.InputTainted,
+		TaintSource:    string(req.InputTaintSource),
+	}
+	if req.InputTainted {
+		tbReq.TaintMark = turn.TaintMark{
+			Source:    req.InputTaintSource,
+			Detail:    req.InputTaintDetail,
+			Principal: req.OwnerID,
+		}
+	}
+	res, err := e.broker.Execute(ctx, tbReq)
+	if res.Class == toolbroker.ResultApprovalRequired || fault.HasCode(err, toolbroker.ResultApprovalRequired) {
+		return talk.ToolCallResult{
+			ApprovalRequired: true,
+			Summary:          cmp.Or(res.Diagnostic, "biometric approval required"),
+		}, nil
+	}
+	if err != nil {
+		return talk.ToolCallResult{Error: err.Error()}, err
+	}
+	return talk.ToolCallResult{
+		OutputJSON: res.Output,
+		Summary:    res.Diagnostic,
+	}, nil
+}
+
+type appTalkTaintRecorder struct {
+	sessions turnstore.SessionService
+	events   turnstore.EventStore
+	now      func() time.Time
+}
+
+func (r *appTalkTaintRecorder) RecordSessionTaint(ctx context.Context, sessionID string, mark turn.TaintMark) error {
+	if r == nil || r.events == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	nowFn := r.now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	now := nowFn().UTC()
+	if r.sessions != nil {
+		if _, gErr := r.sessions.Get(ctx, sessionID); gErr != nil {
+			created := turn.Session{
+				ID:        sessionID,
+				OwnerID:   cmp.Or(strings.TrimSpace(mark.Principal), principal.OwnerID),
+				AgentID:   "main",
+				Origin:    string(turn.OriginApp),
+				Metadata:  json.RawMessage(`{}`),
+				CreatedAt: now,
+				UpdatedAt: now,
+			}
+			_ = r.sessions.Create(ctx, &created)
+		}
+	}
+	payload, err := turn.EncodeTaintMark(mark)
+	if err != nil {
+		return err
+	}
+	var idBuf [8]byte
+	if _, err := rand.Read(idBuf[:]); err != nil {
+		return err
+	}
+	_, err = r.events.AppendSequenced(ctx, sessionID, &turn.Event{
+		ID:            "taint_" + hex.EncodeToString(idBuf[:]),
+		SessionID:     sessionID,
+		Kind:          turn.EventKindSessionTainted,
+		Author:        "system",
+		SchemaVersion: 1,
+		Payload:       payload,
+		CreatedAt:     now,
+	})
+	return err
 }
 
 type appTalkHubSubscriber struct {
@@ -5230,14 +5387,16 @@ func (s *appTalkTurnSubmitter) Submit(ctx context.Context, req *talk.TurnRequest
 	}
 	reqTurnID := "talkturn_" + hex.EncodeToString(turnRand[:])
 	res, err := s.submitter.Submit(ctx, &turn.TurnRequest{
-		TurnID:         reqTurnID,
-		SessionID:      sess.ID,
-		PrincipalID:    req.OwnerID,
-		PrincipalClass: principal.ClassOwner,
-		Origin:         turn.OriginApp,
-		Parts:          []runtimeingress.InputPart{{Text: req.Text}},
-		AgentID:        cmp.Or(sess.AgentID, agentID),
-		StreamPartial:  true,
+		TurnID:           reqTurnID,
+		SessionID:        sess.ID,
+		PrincipalID:      req.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           turn.OriginApp,
+		Parts:            []runtimeingress.InputPart{{Text: req.Text}},
+		AgentID:          cmp.Or(sess.AgentID, agentID),
+		StreamPartial:    true,
+		InputTainted:     req.InputTainted,
+		InputTaintSource: req.InputTaintSource,
 	})
 	if err != nil {
 		return talk.TurnSubmission{}, err

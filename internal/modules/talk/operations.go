@@ -80,6 +80,9 @@ func (o *Operations) status(ctx context.Context, call *operation.Call) (operatio
 		"effective_default_mode": st.EffectiveDefaultMode,
 		"effective_default_stt":  st.EffectiveDefaultSTT,
 		"effective_default_tts":  st.EffectiveDefaultTTS,
+		"adapter":                st.Adapter,
+		"vision_active":          st.VisionActive,
+		"active_workers":         st.ActiveWorkers,
 		"mode":                   st.Preference.Mode,
 		"tts_mode":               st.Preference.TTSMode,
 		"voice":                  st.Preference.Voice,
@@ -88,6 +91,8 @@ func (o *Operations) status(ctx context.Context, call *operation.Call) (operatio
 		"wake_word_enabled":      st.Preference.WakeWordEnabled,
 		"wake_phrase":            st.Preference.WakePhrase,
 		"barge_in_enabled":       st.Preference.BargeInEnabled,
+		"vision_enabled":         st.Preference.VisionEnabled,
+		"realtime_adapter":       st.Preference.RealtimeAdapter,
 	})
 }
 
@@ -111,6 +116,8 @@ func (o *Operations) configure(ctx context.Context, call *operation.Call) (opera
 			"wake_word_enabled": pref.WakeWordEnabled,
 			"wake_phrase":       pref.WakePhrase,
 			"barge_in_enabled":  pref.BargeInEnabled,
+			"vision_enabled":    pref.VisionEnabled,
+			"realtime_adapter":  pref.RealtimeAdapter,
 			"updated_at":        formatTime(pref.UpdatedAt),
 		})
 	})
