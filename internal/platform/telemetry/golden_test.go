@@ -232,6 +232,9 @@ func TestModelSpanAllowedAttrs(t *testing.T) {
 		AttrGenAIOperationName,
 		AttrGenAIUsageInputCount,
 		AttrGenAIUsageOutputCount,
+		AttrGenAIUsageCachedInputCount,
+		AttrGenAIUsageCacheCreationCount,
+		AttrGenAIUsageReasoningCount,
 	}
 	assertAttrSet(t, "model span", allowed, want)
 }

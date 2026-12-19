@@ -198,10 +198,10 @@ func TestDeferredToolsCapabilityValidation(t *testing.T) {
 		})
 	}
 
-	if !modelHasCapability(baseCaps, "deferred_tools") {
+	if !modelHasCapability(&baseCaps, "deferred_tools") {
 		t.Fatal("modelHasCapability(deferred_tools) = false, want true")
 	}
-	if modelHasCapability(Capabilities{Tools: true}, "deferred_tools") {
+	if modelHasCapability(&Capabilities{Tools: true}, "deferred_tools") {
 		t.Fatal("modelHasCapability(deferred_tools) = true, want false")
 	}
 
@@ -332,7 +332,21 @@ func TestAnthropicNativeDeferredToolsAndPrefixInvariance(t *testing.T) {
 	if !bytes.Equal(p0.Messages[0], p1.Messages[0]) || !bytes.Equal(p1.Messages[0], p2.Messages[0]) {
 		t.Fatalf("user message mutated across loads")
 	}
-	if !bytes.Equal(p1.Messages[1], p2.Messages[1]) || !bytes.Equal(p1.Messages[2], p2.Messages[2]) {
+	stripCacheControl := func(raw json.RawMessage) []byte {
+		var msg anthropicMessage
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			t.Fatalf("unmarshal message: %v", err)
+		}
+		for i := range msg.Content {
+			msg.Content[i].CacheControl = nil
+		}
+		out, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatalf("marshal message: %v", err)
+		}
+		return out
+	}
+	if !bytes.Equal(p1.Messages[1], p2.Messages[1]) || !bytes.Equal(stripCacheControl(p1.Messages[2]), stripCacheControl(p2.Messages[2])) {
 		t.Fatalf("prior search messages mutated after overlapping second load:\n1=%s\n2=%s", p1.Messages[2], p2.Messages[2])
 	}
 

@@ -21,7 +21,10 @@ type CapabilityPredicate struct {
 	UsageReporting   bool
 }
 
-func (p CapabilityPredicate) SatisfiedBy(caps Capabilities) (satisfied bool, missingField string) {
+func (p CapabilityPredicate) SatisfiedBy(caps *Capabilities) (satisfied bool, missingField string) {
+	if caps == nil {
+		return false, "capabilities"
+	}
 	if p.Streaming && !caps.Streaming {
 		return false, "streaming"
 	}
@@ -173,7 +176,7 @@ func ValidateCandidate(candidate string, def *Definition, predicate *CapabilityP
 		return newError(ErrorCodeCapabilityUnsupported, candidate, "", fmt.Sprintf("candidate %q has invalid or missing capability metadata", candidate))
 	}
 	if predicate != nil {
-		if ok, missing := predicate.SatisfiedBy(def.Capabilities); !ok {
+		if ok, missing := predicate.SatisfiedBy(&def.Capabilities); !ok {
 			return newError(ErrorCodeCapabilityUnsupported, candidate, missing, fmt.Sprintf("candidate %q cannot satisfy required capability %q", candidate, missing))
 		}
 	}
@@ -192,7 +195,7 @@ func ValidateRouteSet(definitions map[string]Definition, routes map[string]Model
 		route, ok := routes[role]
 		if !ok {
 			if def, defOk := definitions[role]; defOk {
-				if ok, missing := pred.SatisfiedBy(def.Capabilities); !ok {
+				if ok, missing := pred.SatisfiedBy(&def.Capabilities); !ok {
 					return newError(ErrorCodeCapabilityUnsupported, role, missing, fmt.Sprintf("task %q requires capability %q", task, missing))
 				}
 				continue
@@ -204,7 +207,7 @@ func ValidateRouteSet(definitions map[string]Definition, routes map[string]Model
 			if !ok {
 				return newError(ErrorCodeNotFound, candidate, "", fmt.Sprintf("unknown candidate %q in route %q", candidate, role))
 			}
-			if ok, missing := pred.SatisfiedBy(def.Capabilities); !ok {
+			if ok, missing := pred.SatisfiedBy(&def.Capabilities); !ok {
 				return newError(ErrorCodeCapabilityUnsupported, candidate, missing, fmt.Sprintf("task %q requires capability %q", task, missing))
 			}
 		}

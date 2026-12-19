@@ -456,3 +456,206 @@ func TestRequestBuild_MarshalErrorsPropagated(t *testing.T) {
 		t.Fatal("expected marshal error from toCanonicalToolCall, got nil")
 	}
 }
+
+func TestOpenAIChatPromptCacheKeyAndDisjointUsageAndReasoning(t *testing.T) {
+	req := &llm.LLMRequest{
+		Model: "gpt-4o",
+		Config: &llm.GenerateContentConfig{
+			PromptCacheKey: "aura-v1-abc123",
+		},
+		Contents: []*llm.Content{
+			{Role: "user", Parts: []*llm.Part{{Text: "hi"}}},
+			{Role: "model", Parts: []*llm.Part{
+				{Text: "hidden reasoning", Thought: true},
+				{Text: "visible reply"},
+			}},
+		},
+	}
+
+	rawDefault, err := buildOpenAIRequest(req, false)
+	if err != nil {
+		t.Fatalf("buildOpenAIRequest: %v", err)
+	}
+	var bodyDefault map[string]any
+	if err := json.Unmarshal(rawDefault, &bodyDefault); err != nil {
+		t.Fatalf("unmarshal default: %v", err)
+	}
+	if _, hasKey := bodyDefault["prompt_cache_key"]; hasKey {
+		t.Fatalf("generic openai compat request must not emit prompt_cache_key by default: %s", rawDefault)
+	}
+	if strings.Contains(string(rawDefault), "hidden reasoning") {
+		t.Fatalf("thought text must never leak into openai chat request: %s", rawDefault)
+	}
+
+	rawCached, err := buildOpenAIRequestWithCaps(req, false, "auto", true, true, true)
+	if err != nil {
+		t.Fatalf("buildOpenAIRequestWithCaps: %v", err)
+	}
+	var bodyCached map[string]any
+	if err := json.Unmarshal(rawCached, &bodyCached); err != nil {
+		t.Fatalf("unmarshal cached: %v", err)
+	}
+	if bodyCached["prompt_cache_key"] != "aura-v1-abc123" {
+		t.Fatalf("prompt_cache_key = %v, want aura-v1-abc123", bodyCached["prompt_cache_key"])
+	}
+
+	if !PromptCachingEnabled(ProtocolOpenAIChatCompat, "openai", "https://custom.local/v1", nil) {
+		t.Fatal("expected PromptCachingEnabled=true for openai provider")
+	}
+	if !PromptCachingEnabled(ProtocolOpenAIChatCompat, "", "https://api.openai.com/v1", nil) {
+		t.Fatal("expected PromptCachingEnabled=true for api.openai.com host")
+	}
+	if PromptCachingEnabled(ProtocolOpenAIChatCompat, "openrouter", "https://openrouter.ai/api/v1", nil) {
+		t.Fatal("expected PromptCachingEnabled=false for openrouter by default")
+	}
+
+	nonStream := `{
+		"model":"gpt-4o",
+		"choices":[{"message":{"role":"assistant","reasoning_content":"step by step","content":"done"},"finish_reason":"stop"}],
+		"usage":{
+			"prompt_tokens":500,
+			"completion_tokens":120,
+			"total_tokens":620,
+			"prompt_tokens_details":{"cached_tokens":350},
+			"completion_tokens_details":{"reasoning_tokens":70}
+		}
+	}`
+	resp, err := parseOpenAIResponse([]byte(nonStream))
+	if err != nil {
+		t.Fatalf("parseOpenAIResponse: %v", err)
+	}
+	if len(resp.Content.Parts) != 2 || !resp.Content.Parts[0].Thought || resp.Content.Parts[0].Text != "step by step" || resp.Content.Parts[1].Text != "done" {
+		t.Fatalf("parts = %+v", resp.Content.Parts)
+	}
+	if resp.UsageMetadata == nil ||
+		resp.UsageMetadata.PromptTokenCount != 150 ||
+		resp.UsageMetadata.CachedContentTokenCount != 350 ||
+		resp.UsageMetadata.CandidatesTokenCount != 50 ||
+		resp.UsageMetadata.ThoughtsTokenCount != 70 ||
+		resp.UsageMetadata.TotalTokenCount != 620 {
+		t.Fatalf("usage = %+v", resp.UsageMetadata)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"reasoning_content\":\"step by step\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"model\":\"gpt-4o\",\"choices\":[],\"usage\":{\"prompt_tokens\":500,\"completion_tokens\":120,\"total_tokens\":620,\"prompt_tokens_details\":{\"cached_tokens\":350},\"completion_tokens_details\":{\"reasoning_tokens\":70}}}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	adapter := mustOpenAIAdapter(t, "gpt-4o", srv.URL, "k", 0)
+	streamed, err := collect(adapter.GenerateContent(t.Context(), sampleRequest("go"), true))
+	if err != nil {
+		t.Fatalf("streaming GenerateContent: %v", err)
+	}
+	final := streamed[len(streamed)-1]
+	if final.UsageMetadata == nil ||
+		final.UsageMetadata.PromptTokenCount != 150 ||
+		final.UsageMetadata.CachedContentTokenCount != 350 ||
+		final.UsageMetadata.CandidatesTokenCount != 50 ||
+		final.UsageMetadata.ThoughtsTokenCount != 70 ||
+		final.UsageMetadata.TotalTokenCount != 620 {
+		t.Fatalf("streamed usage = %+v", final.UsageMetadata)
+	}
+}
+
+func TestOpenAIResponsesPromptCacheKeyReasoningAndDisjointUsage(t *testing.T) {
+	req := &llm.LLMRequest{
+		Model: "gpt-5",
+		Config: &llm.GenerateContentConfig{
+			PromptCacheKey: "aura-v1-resp-key",
+			ThinkingConfig: &llm.ThinkingConfig{ThinkingLevel: "high"},
+		},
+		Contents: []*llm.Content{
+			{Role: "user", Parts: []*llm.Part{{Text: "analyze"}}},
+		},
+	}
+
+	rawOff, err := buildOpenAIResponsesRequest(t.Context(), req, false, false, true, true, false)
+	if err != nil {
+		t.Fatalf("buildOpenAIResponsesRequest off: %v", err)
+	}
+	var mapOff map[string]any
+	if err := json.Unmarshal(rawOff, &mapOff); err != nil {
+		t.Fatalf("unmarshal off: %v", err)
+	}
+	if _, hasKey := mapOff["prompt_cache_key"]; hasKey {
+		t.Fatalf("expected no prompt_cache_key when disabled: %s", rawOff)
+	}
+	inc, _ := mapOff["include"].([]any)
+	if len(inc) != 1 || inc[0] != "reasoning.encrypted_content" {
+		t.Fatalf("include = %v, want [reasoning.encrypted_content]", mapOff["include"])
+	}
+
+	rawOn, err := buildOpenAIResponsesRequest(t.Context(), req, false, false, true, true, true)
+	if err != nil {
+		t.Fatalf("buildOpenAIResponsesRequest on: %v", err)
+	}
+	var mapOn map[string]any
+	if err := json.Unmarshal(rawOn, &mapOn); err != nil {
+		t.Fatalf("unmarshal on: %v", err)
+	}
+	if mapOn["prompt_cache_key"] != "aura-v1-resp-key" {
+		t.Fatalf("prompt_cache_key = %v, want aura-v1-resp-key", mapOn["prompt_cache_key"])
+	}
+
+	respJSON := `{
+		"model":"gpt-5",
+		"status":"completed",
+		"output":[
+			{"id":"rs_1","type":"reasoning","encrypted_content":"enc-blob-123","summary":[{"type":"summary_text","text":"checked options"}]},
+			{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"k\":\"v\"}"}
+		],
+		"usage":{
+			"input_tokens":800,
+			"output_tokens":200,
+			"total_tokens":1000,
+			"input_tokens_details":{"cached_tokens":600},
+			"output_tokens_details":{"reasoning_tokens":140}
+		}
+	}`
+	parsed, err := parseOpenAIResponsesResponse(t.Context(), []byte(respJSON), false)
+	if err != nil {
+		t.Fatalf("parseOpenAIResponsesResponse: %v", err)
+	}
+	if len(parsed.Content.Parts) != 2 {
+		t.Fatalf("parts = %d, want 2", len(parsed.Content.Parts))
+	}
+	if !parsed.Content.Parts[0].Thought || string(parsed.Content.Parts[0].ThoughtSignature) != "enc-blob-123" || parsed.Content.Parts[0].Text != "checked options" {
+		t.Fatalf("reasoning part = %+v", parsed.Content.Parts[0])
+	}
+	if parsed.UsageMetadata == nil ||
+		parsed.UsageMetadata.PromptTokenCount != 200 ||
+		parsed.UsageMetadata.CachedContentTokenCount != 600 ||
+		parsed.UsageMetadata.CandidatesTokenCount != 60 ||
+		parsed.UsageMetadata.ThoughtsTokenCount != 140 ||
+		parsed.UsageMetadata.TotalTokenCount != 1000 {
+		t.Fatalf("usage = %+v", parsed.UsageMetadata)
+	}
+
+	nextParts := append([]*llm.Part{}, parsed.Content.Parts...)
+	nextParts = append(nextParts, &llm.Part{
+		Text:             "foreign anthropic thought",
+		Thought:          true,
+		ThoughtSignature: []byte("sig-foreign"),
+		PartMetadata: map[string]any{
+			"provider_protocol":   ProtocolAnthropicMessages,
+			"provider_block_type": "thinking",
+		},
+	})
+	inputs, err := contentToOpenAIResponsesInput(&llm.Content{Role: "model", Parts: nextParts}, nil, nil)
+	if err != nil {
+		t.Fatalf("contentToOpenAIResponsesInput: %v", err)
+	}
+	if len(inputs) != 2 {
+		t.Fatalf("inputs = %+v, want 2 (reasoning + function_call)", inputs)
+	}
+	if inputs[0].Type != "reasoning" || inputs[0].ID != "rs_1" || inputs[0].EncryptedContent != "enc-blob-123" {
+		t.Fatalf("inputs[0] = %+v", inputs[0])
+	}
+	if inputs[1].Type != "function_call" || inputs[1].CallID != "call_1" {
+		t.Fatalf("inputs[1] = %+v", inputs[1])
+	}
+}

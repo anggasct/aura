@@ -96,17 +96,8 @@ func (f *FallbackAdapter) costMicrosFor(definitionID string, u usage.Usage) int6
 		}
 	}
 	if def, ok := f.definitions[definitionID]; ok {
-		if def.Capabilities.MicrosPerInputToken > 0 || def.Capabilities.MicrosPerOutputToken > 0 {
-			p := usage.Price{
-				ModelDefinitionID:    definitionID,
-				Currency:             "USD",
-				MicrosPerInputToken:  def.Capabilities.MicrosPerInputToken,
-				MicrosPerOutputToken: def.Capabilities.MicrosPerOutputToken,
-				EffectiveFrom:        time.Unix(0, 0),
-				MaxReservationRate:   100,
-				Source:               "config",
-			}
-			return p.CostMicros(u)
+		if price, hasPrice := PriceFromCapabilities(definitionID, &def.Capabilities); hasPrice {
+			return price.CostMicros(u)
 		}
 	}
 	return 0
@@ -117,8 +108,11 @@ func (f *FallbackAdapter) recordCost(ctx context.Context, budget *InvocationBudg
 		return nil
 	}
 	cost := f.costMicrosFor(definitionID, usage.Usage{
-		InputTokens:  int64(resp.UsageMetadata.PromptTokenCount),
-		OutputTokens: int64(resp.UsageMetadata.CandidatesTokenCount),
+		InputTokens:      int64(resp.UsageMetadata.PromptTokenCount),
+		OutputTokens:     int64(resp.UsageMetadata.CandidatesTokenCount),
+		CacheTokens:      int64(resp.UsageMetadata.CachedContentTokenCount),
+		CacheWriteTokens: int64(resp.UsageMetadata.CacheCreationTokenCount),
+		ReasoningTokens:  int64(resp.UsageMetadata.ThoughtsTokenCount),
 	})
 	if cost <= 0 {
 		return nil

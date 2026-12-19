@@ -12,10 +12,61 @@ import (
 	"iter"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
+
+const (
+	partMetaProviderProtocol  = "provider_protocol"
+	partMetaProviderBlockType = "provider_block_type"
+	partMetaReasoningID       = "provider_reasoning_id"
+
+	blockTypeThinking         = "thinking"
+	blockTypeRedactedThinking = "redacted_thinking"
+	blockTypeOpenAIReasoning  = "openai_reasoning"
+)
+
+func partMetaString(meta map[string]any, key string) string {
+	if meta == nil {
+		return ""
+	}
+	v, _ := meta[key].(string)
+	return v
+}
+
+func partMatchesProtocol(meta map[string]any, protocol string) bool {
+	p := partMetaString(meta, partMetaProviderProtocol)
+	return p == "" || p == protocol
+}
+
+func PromptCachingEnabled(protocol, providerName, baseURL string, explicit *bool) bool {
+	if explicit != nil {
+		return *explicit
+	}
+	switch protocol {
+	case ProtocolAnthropicMessages:
+		return true
+	case ProtocolOpenAIResponses, ProtocolOpenAIChatCompat:
+		return strings.EqualFold(strings.TrimSpace(providerName), "openai") || isOpenAIHost(baseURL)
+	default:
+		return false
+	}
+}
+
+func isOpenAIHost(baseURL string) bool {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return false
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(parsed.Hostname(), "api.openai.com")
+}
 
 var errStopYield = errors.New("model: stream iterator stopped")
 
@@ -35,7 +86,10 @@ type streamOpKind int
 const (
 	opModel streamOpKind = iota
 	opText
+	opThoughtStart
 	opThought
+	opThoughtSignature
+	opRedactedThought
 	opToolStart
 	opToolArgs
 	opUsage
@@ -44,17 +98,22 @@ const (
 )
 
 type streamOp struct {
-	kind     streamOpKind
-	idx      int
-	text     string
-	model    string
-	toolID   string
-	toolName string
-	toolArgs string
-	usageIn  int32
-	usageOut int32
-	finish   llm.FinishReason
-	final    *llm.LLMResponse
+	kind               streamOpKind
+	idx                int
+	text               string
+	signature          []byte
+	protocol           string
+	model              string
+	toolID             string
+	toolName           string
+	toolArgs           string
+	usageIn            int32
+	usageOut           int32
+	usageCached        int32
+	usageCacheCreation int32
+	usageThoughts      int32
+	finish             llm.FinishReason
+	final              *llm.LLMResponse
 }
 
 type coreClient struct {
@@ -102,8 +161,11 @@ func (c *coreClient) withStreaming(supported bool) {
 	c.streamingSupported = supported
 }
 
-func (c *coreClient) withCapabilities(caps Capabilities) {
-	c.capabilities = caps
+func (c *coreClient) withCapabilities(caps *Capabilities) {
+	if caps == nil {
+		return
+	}
+	c.capabilities = *caps
 	c.capabilitiesSet = true
 }
 
@@ -283,8 +345,8 @@ func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *
 					acc.model = op.model
 				}
 			case opText:
-				acc.appendText(op.text)
-				if emitPartials {
+				acc.appendText(op.text, op.signature, op.protocol)
+				if emitPartials && op.text != "" {
 					partial := &llm.LLMResponse{
 						Content: &llm.Content{Role: "model", Parts: []*llm.Part{{Text: op.text}}},
 						Partial: true,
@@ -293,14 +355,20 @@ func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *
 						return errStopYield
 					}
 				}
+			case opThoughtStart:
+				acc.startThought(op.protocol)
 			case opThought:
-				acc.appendThought(op.text)
+				acc.appendThought(op.text, op.signature, op.protocol)
+			case opThoughtSignature:
+				acc.appendThoughtSignature(op.signature, op.protocol)
+			case opRedactedThought:
+				acc.addRedactedThought(op.signature, op.protocol)
 			case opToolStart:
-				acc.startToolAt(op.idx, op.toolID, op.toolName)
+				acc.startToolAt(op.idx, op.toolID, op.toolName, op.signature, op.protocol)
 			case opToolArgs:
 				acc.appendToolArgsAt(op.idx, op.toolArgs)
 			case opUsage:
-				acc.setUsage(op.usageIn, op.usageOut)
+				acc.setUsage(op.usageIn, op.usageOut, op.usageCached, op.usageCacheCreation, op.usageThoughts)
 			case opStop:
 				acc.finishReason = op.finish
 			case opDone:
@@ -383,44 +451,95 @@ type streamPartKind int
 
 const (
 	partText streamPartKind = iota
+	partThought
+	partRedactedThought
 	partTool
 )
 
 type streamPart struct {
-	kind streamPartKind
-	text strings.Builder
-	tool *toolCallAccum
+	kind      streamPartKind
+	text      strings.Builder
+	signature []byte
+	protocol  string
+	tool      *toolCallAccum
 }
 
 type toolCallAccum struct {
-	id   string
-	name string
-	args strings.Builder
+	id        string
+	name      string
+	args      strings.Builder
+	signature []byte
+	protocol  string
 }
 
 type streamAccumulator struct {
-	model        string
-	thought      strings.Builder
-	parts        []*streamPart
-	toolsByIndex map[int]*toolCallAccum
-	inputTokens  int32
-	outputTokens int32
-	finishReason llm.FinishReason
+	model               string
+	parts               []*streamPart
+	toolsByIndex        map[int]*toolCallAccum
+	inputTokens         int32
+	outputTokens        int32
+	cachedTokens        int32
+	cacheCreationTokens int32
+	thoughtsTokens      int32
+	finishReason        llm.FinishReason
 }
 
-func (a *streamAccumulator) appendThought(s string) {
-	a.thought.WriteString(s)
+func (a *streamAccumulator) startThought(protocol string) {
+	a.parts = append(a.parts, &streamPart{kind: partThought, protocol: protocol})
 }
 
-func (a *streamAccumulator) appendText(s string) {
-	if len(a.parts) == 0 || a.parts[len(a.parts)-1].kind != partText {
-		a.parts = append(a.parts, &streamPart{kind: partText})
+func (a *streamAccumulator) appendThought(s string, signature []byte, protocol string) {
+	if len(a.parts) == 0 || a.parts[len(a.parts)-1].kind != partThought {
+		a.parts = append(a.parts, &streamPart{kind: partThought, protocol: protocol})
 	}
-	a.parts[len(a.parts)-1].text.WriteString(s)
+	last := a.parts[len(a.parts)-1]
+	last.text.WriteString(s)
+	if len(signature) > 0 {
+		last.signature = slices.Clone(signature)
+	}
+	if last.protocol == "" {
+		last.protocol = protocol
+	}
 }
 
-func (a *streamAccumulator) startToolAt(idx int, id, name string) {
-	tool := &toolCallAccum{id: id, name: name}
+func (a *streamAccumulator) appendThoughtSignature(signature []byte, protocol string) {
+	if len(signature) == 0 {
+		return
+	}
+	if len(a.parts) == 0 || a.parts[len(a.parts)-1].kind != partThought {
+		a.parts = append(a.parts, &streamPart{kind: partThought, protocol: protocol})
+	}
+	last := a.parts[len(a.parts)-1]
+	last.signature = append(last.signature, signature...)
+	if last.protocol == "" {
+		last.protocol = protocol
+	}
+}
+
+func (a *streamAccumulator) addRedactedThought(signature []byte, protocol string) {
+	a.parts = append(a.parts, &streamPart{
+		kind:      partRedactedThought,
+		signature: slices.Clone(signature),
+		protocol:  protocol,
+	})
+}
+
+func (a *streamAccumulator) appendText(s string, signature []byte, protocol string) {
+	if len(a.parts) == 0 || a.parts[len(a.parts)-1].kind != partText {
+		a.parts = append(a.parts, &streamPart{kind: partText, protocol: protocol})
+	}
+	last := a.parts[len(a.parts)-1]
+	last.text.WriteString(s)
+	if len(signature) > 0 {
+		last.signature = slices.Clone(signature)
+	}
+	if last.protocol == "" {
+		last.protocol = protocol
+	}
+}
+
+func (a *streamAccumulator) startToolAt(idx int, id, name string, signature []byte, protocol string) {
+	tool := &toolCallAccum{id: id, name: name, signature: slices.Clone(signature), protocol: protocol}
 	if idx >= 0 {
 		if a.toolsByIndex == nil {
 			a.toolsByIndex = map[int]*toolCallAccum{}
@@ -428,6 +547,12 @@ func (a *streamAccumulator) startToolAt(idx int, id, name string) {
 		if existing, ok := a.toolsByIndex[idx]; ok {
 			existing.id = id
 			existing.name = name
+			if len(signature) > 0 {
+				existing.signature = slices.Clone(signature)
+			}
+			if existing.protocol == "" {
+				existing.protocol = protocol
+			}
 			return
 		}
 		a.toolsByIndex[idx] = tool
@@ -448,26 +573,72 @@ func (a *streamAccumulator) appendToolArgsAt(idx int, s string) {
 	a.parts[len(a.parts)-1].tool.args.WriteString(s)
 }
 
-func (a *streamAccumulator) setUsage(input, output int32) {
+func (a *streamAccumulator) setUsage(input, output, cached, cacheCreation, thoughts int32) {
 	if input != 0 {
 		a.inputTokens = input
 	}
 	if output != 0 {
 		a.outputTokens = output
 	}
+	if cached != 0 {
+		a.cachedTokens = cached
+	}
+	if cacheCreation != 0 {
+		a.cacheCreationTokens = cacheCreation
+	}
+	if thoughts != 0 {
+		a.thoughtsTokens = thoughts
+	}
 }
 
 func (a *streamAccumulator) final() (*llm.LLMResponse, error) {
 	content := &llm.Content{Role: "model"}
-	if a.thought.Len() > 0 {
-		content.Parts = append(content.Parts, &llm.Part{Text: a.thought.String(), Thought: true})
-	}
 	for _, part := range a.parts {
 		switch part.kind {
-		case partText:
-			if part.text.Len() > 0 {
-				content.Parts = append(content.Parts, &llm.Part{Text: part.text.String()})
+		case partThought:
+			if part.text.Len() == 0 && len(part.signature) == 0 {
+				continue
 			}
+			out := &llm.Part{
+				Text:             part.text.String(),
+				Thought:          true,
+				ThoughtSignature: slices.Clone(part.signature),
+			}
+			if part.protocol != "" {
+				meta := map[string]any{partMetaProviderProtocol: part.protocol}
+				if part.protocol == ProtocolAnthropicMessages {
+					meta[partMetaProviderBlockType] = blockTypeThinking
+				}
+				out.PartMetadata = meta
+			}
+			content.Parts = append(content.Parts, out)
+		case partRedactedThought:
+			if len(part.signature) == 0 {
+				continue
+			}
+			out := &llm.Part{
+				Thought:          true,
+				ThoughtSignature: slices.Clone(part.signature),
+			}
+			if part.protocol != "" {
+				out.PartMetadata = map[string]any{
+					partMetaProviderProtocol:  part.protocol,
+					partMetaProviderBlockType: blockTypeRedactedThinking,
+				}
+			}
+			content.Parts = append(content.Parts, out)
+		case partText:
+			if part.text.Len() == 0 && len(part.signature) == 0 {
+				continue
+			}
+			out := &llm.Part{
+				Text:             part.text.String(),
+				ThoughtSignature: slices.Clone(part.signature),
+			}
+			if len(part.signature) > 0 && part.protocol != "" {
+				out.PartMetadata = map[string]any{partMetaProviderProtocol: part.protocol}
+			}
+			content.Parts = append(content.Parts, out)
 		case partTool:
 			args := json.RawMessage(part.tool.args.String())
 			if len(bytes.TrimSpace(args)) == 0 {
@@ -481,7 +652,14 @@ func (a *streamAccumulator) final() (*llm.LLMResponse, error) {
 			if err != nil {
 				return nil, err
 			}
-			content.Parts = append(content.Parts, &llm.Part{FunctionCall: fc})
+			out := &llm.Part{
+				FunctionCall:     fc,
+				ThoughtSignature: slices.Clone(part.tool.signature),
+			}
+			if len(part.tool.signature) > 0 && part.tool.protocol != "" {
+				out.PartMetadata = map[string]any{partMetaProviderProtocol: part.tool.protocol}
+			}
+			content.Parts = append(content.Parts, out)
 		}
 	}
 	return &llm.LLMResponse{
@@ -489,15 +667,18 @@ func (a *streamAccumulator) final() (*llm.LLMResponse, error) {
 		ModelVersion:  a.model,
 		TurnComplete:  true,
 		FinishReason:  a.finishReason,
-		UsageMetadata: usageMetadata(a.inputTokens, a.outputTokens),
+		UsageMetadata: usageMetadata(a.inputTokens, a.outputTokens, a.cachedTokens, a.cacheCreationTokens, a.thoughtsTokens),
 	}, nil
 }
 
-func usageMetadata(input, output int32) *llm.UsageMetadata {
+func usageMetadata(input, output, cached, cacheCreation, thoughts int32) *llm.UsageMetadata {
 	return &llm.UsageMetadata{
-		PromptTokenCount:     input,
-		CandidatesTokenCount: output,
-		TotalTokenCount:      input + output,
+		PromptTokenCount:        input,
+		CandidatesTokenCount:    output,
+		CachedContentTokenCount: cached,
+		CacheCreationTokenCount: cacheCreation,
+		ThoughtsTokenCount:      thoughts,
+		TotalTokenCount:         input + cached + cacheCreation + output + thoughts,
 	}
 }
 

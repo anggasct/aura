@@ -221,7 +221,7 @@ func TestCapabilityPredicate_SatisfiedBy(t *testing.T) {
 
 	for _, tt := range checks {
 		t.Run(tt.name, func(t *testing.T) {
-			ok, missing := tt.pred.SatisfiedBy(tt.caps)
+			ok, missing := tt.pred.SatisfiedBy(&tt.caps)
 			if ok != tt.wantOk {
 				t.Errorf("SatisfiedBy() ok = %v, want %v", ok, tt.wantOk)
 			}

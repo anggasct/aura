@@ -22,6 +22,9 @@ type openaiCodec struct {
 	detail           string
 	structuredOutput bool
 	reasoning        bool
+	promptCaching    *bool
+	providerName     string
+	baseURL          string
 	capSet           bool
 }
 
@@ -33,6 +36,10 @@ func (c openaiCodec) supportsReasoning() bool {
 	return !c.capSet || c.reasoning
 }
 
+func (c openaiCodec) supportsPromptCaching() bool {
+	return PromptCachingEnabled(ProtocolOpenAIChatCompat, c.providerName, c.baseURL, c.promptCaching)
+}
+
 func (c openaiCodec) protocol() string { return "openai_chat_compat" }
 
 func (openaiCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) string {
@@ -40,7 +47,7 @@ func (openaiCodec) endpoint(baseURL string, req *llm.LLMRequest, stream bool) st
 }
 
 func (c openaiCodec) buildRequest(_ context.Context, req *llm.LLMRequest, stream bool) ([]byte, error) {
-	return buildOpenAIRequestWithCaps(req, stream, normalizeVisionDetail(c.detail), c.supportsStructuredOutput(), c.supportsReasoning())
+	return buildOpenAIRequestWithCaps(req, stream, normalizeVisionDetail(c.detail), c.supportsStructuredOutput(), c.supportsReasoning(), c.supportsPromptCaching())
 }
 
 func (openaiCodec) decodeResponse(_ context.Context, body []byte) (*llm.LLMResponse, error) {
@@ -64,7 +71,14 @@ func (openaiCodec) decodeStreamEvent(_ context.Context, data []byte) ([]streamOp
 		ops = append(ops, streamOp{kind: opModel, model: chunk.Model})
 	}
 	if chunk.Usage != nil {
-		ops = append(ops, streamOp{kind: opUsage, usageIn: chunk.Usage.PromptTokens, usageOut: chunk.Usage.CompletionTokens})
+		u := openaiUsageToMetadata(chunk.Usage)
+		ops = append(ops, streamOp{
+			kind:          opUsage,
+			usageIn:       u.PromptTokenCount,
+			usageOut:      u.CandidatesTokenCount,
+			usageCached:   u.CachedContentTokenCount,
+			usageThoughts: u.ThoughtsTokenCount,
+		})
 	}
 	if len(chunk.Choices) == 0 {
 		return ops, false, nil
@@ -80,6 +94,9 @@ func (openaiCodec) decodeStreamEvent(_ context.Context, data []byte) ([]streamOp
 		if tc.Function.Arguments != "" {
 			ops = append(ops, streamOp{kind: opToolArgs, idx: tc.Index, toolArgs: tc.Function.Arguments})
 		}
+	}
+	if choice.Delta.ReasoningContent != "" {
+		ops = append(ops, streamOp{kind: opThought, text: choice.Delta.ReasoningContent, protocol: ProtocolOpenAIChatCompat})
 	}
 	if choice.Delta.Content != "" {
 		ops = append(ops, streamOp{kind: opText, text: choice.Delta.Content})
@@ -112,13 +129,20 @@ func newOpenAIAdapter(logger *slog.Logger, name, baseURL, apiKey string, timeout
 	if len(wire) > 0 {
 		vw = wire[0]
 	}
-	return &OpenAIAdapter{core: newCoreClient(logger, name, baseURL, apiKey, timeout, idleTimeout, openaiCodec{detail: vw.detail}).withVision(vw)}
+	return &OpenAIAdapter{core: newCoreClient(logger, name, baseURL, apiKey, timeout, idleTimeout, openaiCodec{detail: vw.detail, baseURL: baseURL}).withVision(vw)}
 }
 
 func (a *OpenAIAdapter) Name() string { return a.core.name }
 
 func (a *OpenAIAdapter) withProvider(resolved ResolvedDefinition) *OpenAIAdapter {
 	a.core.withProvider(resolved)
+	if codec, ok := a.core.codec.(openaiCodec); ok {
+		codec.providerName = resolved.ProviderName
+		if resolved.BaseURL != "" {
+			codec.baseURL = resolved.BaseURL
+		}
+		a.core.codec = codec
+	}
 	return a
 }
 
@@ -127,13 +151,16 @@ func (a *OpenAIAdapter) withStreaming(supported bool) *OpenAIAdapter {
 	return a
 }
 
-func (a *OpenAIAdapter) withCapabilities(caps Capabilities) *OpenAIAdapter {
+func (a *OpenAIAdapter) withCapabilities(caps *Capabilities) *OpenAIAdapter {
 	a.core.withCapabilities(caps)
-	if codec, ok := a.core.codec.(openaiCodec); ok {
-		codec.structuredOutput = caps.StructuredOutput
-		codec.reasoning = caps.Reasoning
-		codec.capSet = true
-		a.core.codec = codec
+	if caps != nil {
+		if codec, ok := a.core.codec.(openaiCodec); ok {
+			codec.structuredOutput = caps.StructuredOutput
+			codec.reasoning = caps.Reasoning
+			codec.promptCaching = caps.PromptCaching
+			codec.capSet = true
+			a.core.codec = codec
+		}
 	}
 	return a
 }
@@ -154,6 +181,7 @@ type openaiRequestBody struct {
 	Stop            []string               `json:"stop,omitempty"`
 	ResponseFormat  any                    `json:"response_format,omitempty"`
 	ReasoningEffort string                 `json:"reasoning_effort,omitempty"`
+	PromptCacheKey  string                 `json:"prompt_cache_key,omitempty"`
 }
 
 type openaiStreamOptions struct {
@@ -161,10 +189,11 @@ type openaiStreamOptions struct {
 }
 
 type openaiMessage struct {
-	Role       string           `json:"role"`
-	Content    string           `json:"content,omitempty"`
-	ToolCalls  []openaiToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string           `json:"tool_call_id,omitempty"`
+	Role             string           `json:"role"`
+	Content          string           `json:"content,omitempty"`
+	ReasoningContent string           `json:"reasoning_content,omitempty"`
+	ToolCalls        []openaiToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string           `json:"tool_call_id,omitempty"`
 }
 
 type openaiRequestMessage struct {
@@ -218,10 +247,20 @@ type openaiChoice struct {
 	FinishReason string        `json:"finish_reason"`
 }
 
+type openaiPromptTokensDetails struct {
+	CachedTokens int32 `json:"cached_tokens,omitempty"`
+}
+
+type openaiCompletionTokensDetails struct {
+	ReasoningTokens int32 `json:"reasoning_tokens,omitempty"`
+}
+
 type openaiUsage struct {
-	PromptTokens     int32 `json:"prompt_tokens"`
-	CompletionTokens int32 `json:"completion_tokens"`
-	TotalTokens      int32 `json:"total_tokens"`
+	PromptTokens            int32                          `json:"prompt_tokens"`
+	CompletionTokens        int32                          `json:"completion_tokens"`
+	TotalTokens             int32                          `json:"total_tokens"`
+	PromptTokensDetails     *openaiPromptTokensDetails     `json:"prompt_tokens_details,omitempty"`
+	CompletionTokensDetails *openaiCompletionTokensDetails `json:"completion_tokens_details,omitempty"`
 }
 
 type openaiStreamChunk struct {
@@ -236,9 +275,10 @@ type openaiStreamChoice struct {
 }
 
 type openaiStreamDelta struct {
-	Role      string                 `json:"role,omitempty"`
-	Content   string                 `json:"content,omitempty"`
-	ToolCalls []openaiStreamToolCall `json:"tool_calls,omitempty"`
+	Role             string                 `json:"role,omitempty"`
+	Content          string                 `json:"content,omitempty"`
+	ReasoningContent string                 `json:"reasoning_content,omitempty"`
+	ToolCalls        []openaiStreamToolCall `json:"tool_calls,omitempty"`
 }
 
 type openaiStreamToolCall struct {
@@ -253,10 +293,14 @@ func buildOpenAIRequest(req *llm.LLMRequest, stream bool, detail ...string) ([]b
 	if len(detail) > 0 {
 		imageDetail = normalizeVisionDetail(detail[0])
 	}
-	return buildOpenAIRequestWithCaps(req, stream, imageDetail, true, true)
+	return buildOpenAIRequestWithCaps(req, stream, imageDetail, true, true, false)
 }
 
-func buildOpenAIRequestWithCaps(req *llm.LLMRequest, stream bool, imageDetail string, structuredOutput, reasoning bool) ([]byte, error) {
+func buildOpenAIRequestWithCaps(req *llm.LLMRequest, stream bool, imageDetail string, structuredOutput, reasoning bool, promptCachingFlags ...bool) ([]byte, error) {
+	promptCaching := false
+	if len(promptCachingFlags) > 0 {
+		promptCaching = promptCachingFlags[0]
+	}
 	body := openaiRequestBody{Model: req.Model, Stream: stream}
 	if stream {
 		body.StreamOpts = &openaiStreamOptions{IncludeUsage: true}
@@ -266,6 +310,9 @@ func buildOpenAIRequestWithCaps(req *llm.LLMRequest, stream bool, imageDetail st
 		body.Temperature = req.Config.Temperature
 		body.TopP = req.Config.TopP
 		body.Stop = req.Config.StopSequences
+		if promptCaching && req.Config.PromptCacheKey != "" {
+			body.PromptCacheKey = req.Config.PromptCacheKey
+		}
 		if structuredOutput {
 			if req.Config.ResponseJsonSchema != nil {
 				body.ResponseFormat = map[string]any{
@@ -338,6 +385,8 @@ func contentToOpenAIMessages(c *llm.Content, detail string) ([]openaiRequestMess
 			continue
 		}
 		switch {
+		case p.Thought:
+			continue
 		case p.Text != "":
 			texts = append(texts, p.Text)
 			segments = append(segments, openaiContentPart{Type: "text", Text: p.Text})
@@ -419,6 +468,15 @@ func parseOpenAIResponse(body []byte) (*llm.LLMResponse, error) {
 	}
 	msg := resp.Choices[0].Message
 	c := &llm.Content{Role: "model"}
+	if msg.ReasoningContent != "" {
+		c.Parts = append(c.Parts, &llm.Part{
+			Text:    msg.ReasoningContent,
+			Thought: true,
+			PartMetadata: map[string]any{
+				partMetaProviderProtocol: ProtocolOpenAIChatCompat,
+			},
+		})
+	}
 	if msg.Content != "" {
 		c.Parts = append(c.Parts, &llm.Part{Text: msg.Content})
 	}
@@ -446,10 +504,25 @@ func openaiUsageToMetadata(u *openaiUsage) *llm.UsageMetadata {
 	if u == nil {
 		return nil
 	}
+	var cached, reasoning int32
+	if u.PromptTokensDetails != nil {
+		cached = max(0, u.PromptTokensDetails.CachedTokens)
+	}
+	if u.CompletionTokensDetails != nil {
+		reasoning = max(0, u.CompletionTokensDetails.ReasoningTokens)
+	}
+	uncachedIn := max(0, u.PromptTokens-cached)
+	nonReasoningOut := max(0, u.CompletionTokens-reasoning)
+	total := u.TotalTokens
+	if total == 0 {
+		total = uncachedIn + cached + nonReasoningOut + reasoning
+	}
 	return &llm.UsageMetadata{
-		PromptTokenCount:     u.PromptTokens,
-		CandidatesTokenCount: u.CompletionTokens,
-		TotalTokenCount:      u.TotalTokens,
+		PromptTokenCount:        uncachedIn,
+		CachedContentTokenCount: cached,
+		CandidatesTokenCount:    nonReasoningOut,
+		ThoughtsTokenCount:      reasoning,
+		TotalTokenCount:         total,
 	}
 }
 
@@ -506,7 +579,7 @@ func contentText(c *llm.Content) string {
 	}
 	var parts []string
 	for _, p := range c.Parts {
-		if p.Text != "" {
+		if p != nil && !p.Thought && p.Text != "" {
 			parts = append(parts, p.Text)
 		}
 	}

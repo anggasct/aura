@@ -64,25 +64,48 @@ func (geminiCodec) decodeStreamEvent(_ context.Context, data []byte) ([]streamOp
 	}
 	ops := []streamOp{
 		{kind: opModel, model: response.ModelVersion},
-		{kind: opUsage, usageIn: usageIn(response), usageOut: usageOut(response)},
+		{
+			kind:          opUsage,
+			usageIn:       usageIn(response),
+			usageOut:      usageOut(response),
+			usageCached:   usageCached(response),
+			usageThoughts: usageThoughts(response),
+		},
 	}
 	for _, part := range response.Content.Parts {
-		if part.Text != "" {
-			kind := opText
-			if part.Thought {
-				kind = opThought
+		switch {
+		case part.Thought:
+			if part.Text != "" || len(part.ThoughtSignature) > 0 {
+				ops = append(ops, streamOp{
+					kind:      opThought,
+					text:      part.Text,
+					signature: part.ThoughtSignature,
+					protocol:  ProtocolGeminiNative,
+				})
 			}
-			ops = append(ops, streamOp{kind: kind, text: part.Text})
-		}
-		if part.FunctionCall != nil {
+		case part.FunctionCall != nil:
 			args, err := json.Marshal(part.FunctionCall.Args)
 			if err != nil {
 				return nil, false, fmt.Errorf("model: failed to marshal gemini tool call args: %w", err)
 			}
 			ops = append(ops,
-				streamOp{kind: opToolStart, idx: -1, toolID: part.FunctionCall.ID, toolName: part.FunctionCall.Name},
+				streamOp{
+					kind:      opToolStart,
+					idx:       -1,
+					toolID:    part.FunctionCall.ID,
+					toolName:  part.FunctionCall.Name,
+					signature: part.ThoughtSignature,
+					protocol:  ProtocolGeminiNative,
+				},
 				streamOp{kind: opToolArgs, idx: -1, toolArgs: string(args)},
 			)
+		case part.Text != "" || len(part.ThoughtSignature) > 0:
+			ops = append(ops, streamOp{
+				kind:      opText,
+				text:      part.Text,
+				signature: part.ThoughtSignature,
+				protocol:  ProtocolGeminiNative,
+			})
 		}
 	}
 	if response.TurnComplete {
@@ -103,6 +126,20 @@ func usageOut(response *llm.LLMResponse) int32 {
 		return 0
 	}
 	return response.UsageMetadata.CandidatesTokenCount
+}
+
+func usageCached(response *llm.LLMResponse) int32 {
+	if response.UsageMetadata == nil {
+		return 0
+	}
+	return response.UsageMetadata.CachedContentTokenCount
+}
+
+func usageThoughts(response *llm.LLMResponse) int32 {
+	if response.UsageMetadata == nil {
+		return 0
+	}
+	return response.UsageMetadata.ThoughtsTokenCount
 }
 
 type GeminiAdapter struct {
@@ -141,13 +178,15 @@ func (a *GeminiAdapter) withStreaming(supported bool) *GeminiAdapter {
 	return a
 }
 
-func (a *GeminiAdapter) withCapabilities(caps Capabilities) *GeminiAdapter {
+func (a *GeminiAdapter) withCapabilities(caps *Capabilities) *GeminiAdapter {
 	a.core.withCapabilities(caps)
-	if codec, ok := a.core.codec.(geminiCodec); ok {
-		codec.structuredOutput = caps.StructuredOutput
-		codec.reasoning = caps.Reasoning
-		codec.capSet = true
-		a.core.codec = codec
+	if caps != nil {
+		if codec, ok := a.core.codec.(geminiCodec); ok {
+			codec.structuredOutput = caps.StructuredOutput
+			codec.reasoning = caps.Reasoning
+			codec.capSet = true
+			a.core.codec = codec
+		}
 	}
 	return a
 }
@@ -161,6 +200,7 @@ type geminiRequest struct {
 	SystemInstruction *geminiContent         `json:"systemInstruction,omitempty"`
 	GenerationConfig  geminiGenerationConfig `json:"generationConfig,omitempty"`
 	Tools             []geminiTool           `json:"tools,omitempty"`
+	CachedContent     string                 `json:"cachedContent,omitempty"`
 }
 
 type geminiContent struct {
@@ -171,6 +211,7 @@ type geminiContent struct {
 type geminiPart struct {
 	Text             string                  `json:"text,omitempty"`
 	Thought          bool                    `json:"thought,omitempty"`
+	ThoughtSignature string                  `json:"thoughtSignature,omitempty"`
 	InlineData       *geminiInlineData       `json:"inlineData,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
@@ -244,30 +285,35 @@ func buildGeminiRequestWithCaps(req *llm.LLMRequest, structuredOutput, reasoning
 				ThinkingLevel:   tc.ThinkingLevel,
 			}
 		}
-		if req.Config.SystemInstruction != nil {
-			body.SystemInstruction = &geminiContent{Parts: []geminiPart{{Text: contentText(req.Config.SystemInstruction)}}}
+		if req.Config.CachedContent != "" {
+			body.CachedContent = req.Config.CachedContent
 		}
-		for _, tool := range req.Config.Tools {
-			if tool == nil {
-				continue
+		if body.CachedContent == "" {
+			if req.Config.SystemInstruction != nil {
+				body.SystemInstruction = &geminiContent{Parts: []geminiPart{{Text: contentText(req.Config.SystemInstruction)}}}
 			}
-			geminiToolSpec := geminiTool{}
-			for _, declaration := range tool.FunctionDeclarations {
-				if declaration == nil {
+			for _, tool := range req.Config.Tools {
+				if tool == nil {
 					continue
 				}
-				params, err := toolParams(declaration)
-				if err != nil {
-					return nil, err
+				geminiToolSpec := geminiTool{}
+				for _, declaration := range tool.FunctionDeclarations {
+					if declaration == nil {
+						continue
+					}
+					params, err := toolParams(declaration)
+					if err != nil {
+						return nil, err
+					}
+					geminiToolSpec.FunctionDeclarations = append(geminiToolSpec.FunctionDeclarations, geminiFunctionDeclaration{
+						Name:        declaration.Name,
+						Description: declaration.Description,
+						Parameters:  params,
+					})
 				}
-				geminiToolSpec.FunctionDeclarations = append(geminiToolSpec.FunctionDeclarations, geminiFunctionDeclaration{
-					Name:        declaration.Name,
-					Description: declaration.Description,
-					Parameters:  params,
-				})
-			}
-			if len(geminiToolSpec.FunctionDeclarations) > 0 {
-				body.Tools = append(body.Tools, geminiToolSpec)
+				if len(geminiToolSpec.FunctionDeclarations) > 0 {
+					body.Tools = append(body.Tools, geminiToolSpec)
+				}
 			}
 		}
 	}
@@ -297,8 +343,30 @@ func contentToGeminiContent(content *llm.Content) (geminiContent, error) {
 			continue
 		}
 		switch {
+		case part.Thought:
+			if !partMatchesProtocol(part.PartMetadata, ProtocolGeminiNative) {
+				continue
+			}
+			if part.Text == "" && len(part.ThoughtSignature) == 0 {
+				continue
+			}
+			converted.Parts = append(converted.Parts, geminiPart{
+				Text:             part.Text,
+				Thought:          true,
+				ThoughtSignature: encodeGeminiSignature(part.ThoughtSignature),
+			})
+		case part.FunctionCall != nil:
+			gp := geminiPart{FunctionCall: &geminiFunctionCall{Name: part.FunctionCall.Name, Args: part.FunctionCall.Args}}
+			if len(part.ThoughtSignature) > 0 && partMatchesProtocol(part.PartMetadata, ProtocolGeminiNative) {
+				gp.ThoughtSignature = encodeGeminiSignature(part.ThoughtSignature)
+			}
+			converted.Parts = append(converted.Parts, gp)
 		case part.Text != "":
-			converted.Parts = append(converted.Parts, geminiPart{Text: part.Text})
+			gp := geminiPart{Text: part.Text}
+			if len(part.ThoughtSignature) > 0 && partMatchesProtocol(part.PartMetadata, ProtocolGeminiNative) {
+				gp.ThoughtSignature = encodeGeminiSignature(part.ThoughtSignature)
+			}
+			converted.Parts = append(converted.Parts, gp)
 		case part.InlineData != nil && isSupportedVisionMIME(strings.ToLower(part.InlineData.MIMEType)):
 			if len(part.InlineData.Data) == 0 {
 				return geminiContent{}, newError(ErrorCodeProtocolInvalid, "", "", "image content has no bytes")
@@ -309,10 +377,10 @@ func contentToGeminiContent(content *llm.Content) (geminiContent, error) {
 			}})
 		case part.FileData != nil:
 			return geminiContent{}, newError(ErrorCodeProtocolInvalid, "", "", "file content reference is not supported")
-		case part.FunctionCall != nil:
-			converted.Parts = append(converted.Parts, geminiPart{FunctionCall: &geminiFunctionCall{Name: part.FunctionCall.Name, Args: part.FunctionCall.Args}})
 		case part.FunctionResponse != nil:
 			converted.Parts = append(converted.Parts, geminiPart{FunctionResponse: &geminiFunctionResponse{Name: part.FunctionResponse.Name, Response: part.FunctionResponse.Response}})
+		case len(part.ThoughtSignature) > 0 && partMatchesProtocol(part.PartMetadata, ProtocolGeminiNative):
+			converted.Parts = append(converted.Parts, geminiPart{ThoughtSignature: encodeGeminiSignature(part.ThoughtSignature)})
 		}
 	}
 	return converted, nil
@@ -330,9 +398,29 @@ type geminiCandidate struct {
 }
 
 type geminiUsageMetadata struct {
-	PromptTokenCount     int32 `json:"promptTokenCount"`
-	CandidatesTokenCount int32 `json:"candidatesTokenCount"`
-	TotalTokenCount      int32 `json:"totalTokenCount"`
+	PromptTokenCount        int32 `json:"promptTokenCount"`
+	CandidatesTokenCount    int32 `json:"candidatesTokenCount"`
+	TotalTokenCount         int32 `json:"totalTokenCount"`
+	CachedContentTokenCount int32 `json:"cachedContentTokenCount,omitempty"`
+	ThoughtsTokenCount      int32 `json:"thoughtsTokenCount,omitempty"`
+}
+
+func encodeGeminiSignature(sig []byte) string {
+	if len(sig) == 0 {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(sig)
+}
+
+func decodeGeminiSignature(encoded string) ([]byte, error) {
+	if encoded == "" {
+		return nil, nil
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, codedError(ErrorCodeProtocolInvalid, err, "model: invalid gemini thoughtSignature base64")
+	}
+	return decoded, nil
 }
 
 func parseGeminiResponse(body []byte) (*llm.LLMResponse, error) {
@@ -345,11 +433,38 @@ func parseGeminiResponse(body []byte) (*llm.LLMResponse, error) {
 	}
 	content := &llm.Content{Role: "model"}
 	for _, part := range response.Candidates[0].Content.Parts {
-		if part.Text != "" {
-			content.Parts = append(content.Parts, &llm.Part{Text: part.Text, Thought: part.Thought})
+		sig, err := decodeGeminiSignature(part.ThoughtSignature)
+		if err != nil {
+			return nil, err
 		}
-		if part.FunctionCall != nil {
-			content.Parts = append(content.Parts, &llm.Part{FunctionCall: &llm.FunctionCall{Name: part.FunctionCall.Name, Args: part.FunctionCall.Args}})
+		switch {
+		case part.Thought:
+			if part.Text != "" || len(sig) > 0 {
+				content.Parts = append(content.Parts, &llm.Part{
+					Text:             part.Text,
+					Thought:          true,
+					ThoughtSignature: sig,
+					PartMetadata:     map[string]any{partMetaProviderProtocol: ProtocolGeminiNative},
+				})
+			}
+		case part.FunctionCall != nil:
+			out := &llm.Part{
+				FunctionCall:     &llm.FunctionCall{Name: part.FunctionCall.Name, Args: part.FunctionCall.Args},
+				ThoughtSignature: sig,
+			}
+			if len(sig) > 0 {
+				out.PartMetadata = map[string]any{partMetaProviderProtocol: ProtocolGeminiNative}
+			}
+			content.Parts = append(content.Parts, out)
+		case part.Text != "" || len(sig) > 0:
+			out := &llm.Part{
+				Text:             part.Text,
+				ThoughtSignature: sig,
+			}
+			if len(sig) > 0 {
+				out.PartMetadata = map[string]any{partMetaProviderProtocol: ProtocolGeminiNative}
+			}
+			content.Parts = append(content.Parts, out)
 		}
 	}
 	if len(content.Parts) == 0 {
@@ -357,10 +472,20 @@ func parseGeminiResponse(body []byte) (*llm.LLMResponse, error) {
 	}
 	var usage *llm.UsageMetadata
 	if response.UsageMetadata != nil {
+		cached := max(0, response.UsageMetadata.CachedContentTokenCount)
+		thoughts := max(0, response.UsageMetadata.ThoughtsTokenCount)
+		uncachedIn := max(0, response.UsageMetadata.PromptTokenCount-cached)
+		candidates := max(0, response.UsageMetadata.CandidatesTokenCount)
+		total := response.UsageMetadata.TotalTokenCount
+		if total == 0 {
+			total = uncachedIn + cached + candidates + thoughts
+		}
 		usage = &llm.UsageMetadata{
-			PromptTokenCount:     response.UsageMetadata.PromptTokenCount,
-			CandidatesTokenCount: response.UsageMetadata.CandidatesTokenCount,
-			TotalTokenCount:      response.UsageMetadata.TotalTokenCount,
+			PromptTokenCount:        uncachedIn,
+			CachedContentTokenCount: cached,
+			CandidatesTokenCount:    candidates,
+			ThoughtsTokenCount:      thoughts,
+			TotalTokenCount:         total,
 		}
 	}
 	complete := response.Candidates[0].FinishReason != "" && response.Candidates[0].FinishReason != "FINISH_REASON_UNSPECIFIED"
