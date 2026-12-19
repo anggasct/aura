@@ -202,6 +202,9 @@ func (o *Operations) handleCallOutbound(ctx context.Context, call *operation.Cal
 		grantID = call.Caller.GrantID
 		sessionID = call.Caller.SessionID
 		effectIntentID = call.EffectIntentID
+		if grantID == "" && call.Caller.Surface == operation.SurfaceAgent && effectIntentID != "" {
+			grantID = "approved:" + effectIntentID
+		}
 	}
 	rec, err := o.service.CallOutbound(ctx, &OutboundCallRequest{
 		OwnerID:         ownerIDFromCall(call),

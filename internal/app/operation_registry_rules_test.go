@@ -89,6 +89,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/storage"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
+	"github.com/anggasct/aura/internal/platform/telephony/telephonytest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -1013,7 +1014,15 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("talk.New: %v", err)
 			}
-			telephonyMod, err := telephony.New(&telephony.ModuleDeps{DB: db, Config: telephony.Default(), Now: clock.Now})
+			telephonyCfg := telephony.Default()
+			telephonyCfg.Enabled = true
+			telephonyCfg.Provider.CallerIDE164 = "+14155550100"
+			telephonyMod, err := telephony.New(&telephony.ModuleDeps{
+				DB:       db,
+				Config:   telephonyCfg,
+				Provider: telephonytest.NewFakeProvider("rules-test-secret"),
+				Now:      clock.Now,
+			})
 			if err != nil {
 				t.Fatalf("telephony.New: %v", err)
 			}
