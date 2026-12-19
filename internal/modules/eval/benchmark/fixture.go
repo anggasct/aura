@@ -544,7 +544,7 @@ func CaptureFromSession(ctx context.Context, deps *CaptureDeps, req *CaptureSess
 	fixtureEvents := make([]FixtureEvent, 0, len(rawPrefix))
 	for i := range rawPrefix {
 		ev := &rawPrefix[i]
-		neutralize := prefix.Tainted || ev.Author == "user" || ev.Kind == turn.EventKindTurnAccepted
+		neutralize := prefix.Tainted || ev.Author == "user" || ev.Author == "tool" || ev.Kind == turn.EventKindTurnAccepted
 		redactedPayload, err := sanitizeJSONPayload(ev.Payload, deps.Vault, neutralize)
 		if err != nil {
 			return nil, err

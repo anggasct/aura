@@ -216,7 +216,7 @@ func (r *Runner) Run(ctx context.Context, req *RunRequest) (*RunReport, error) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if mode == ModeLiveAB && budgetMicros > 0 && spentMicros >= budgetMicros {
+			if mode == ModeLiveAB && spentMicros >= budgetMicros {
 				budgetExhausted = true
 				break
 			}
@@ -298,7 +298,7 @@ func (r *Runner) RunAB(ctx context.Context, req *RunABRequest) (*ABRunReport, er
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if mode == ModeLiveAB && budgetMicros > 0 && spentMicros >= budgetMicros {
+			if mode == ModeLiveAB && spentMicros >= budgetMicros {
 				budgetExhausted = true
 				break
 			}
@@ -322,7 +322,7 @@ func (r *Runner) RunAB(ctx context.Context, req *RunABRequest) (*ABRunReport, er
 				r.telemetry.RecordBenchmarkTrial(ctx, mode, outcome, baseTr.LoopTriggered)
 			}
 
-			if mode == ModeLiveAB && budgetMicros > 0 && spentMicros >= budgetMicros {
+			if mode == ModeLiveAB && spentMicros >= budgetMicros {
 				budgetExhausted = true
 				break
 			}

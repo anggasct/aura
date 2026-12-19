@@ -3,6 +3,12 @@ package benchmark
 import (
 	"math"
 	"testing"
+	"time"
+
+	"github.com/anggasct/aura/internal/platform/llm"
+	"github.com/anggasct/aura/internal/platform/turn"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/usage"
 )
 
 func TestPassAtKAndPassPowK(t *testing.T) {
@@ -83,5 +89,101 @@ func TestPercentileMS(t *testing.T) {
 	}
 	if got := PercentileMS([]int64{42}, 95); got != 42 {
 		t.Errorf("single element p95 = %d, want 42", got)
+	}
+}
+
+func TestExtractTrialMetricsDisjointUsageAndLoopRefusalStrings(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+
+	prices := usage.NewPriceRegistry()
+	if err := prices.Put(&usage.Price{
+		ModelDefinitionID:        "primary",
+		Currency:                 "USD",
+		MicrosPerInputToken:      10,
+		MicrosPerOutputToken:     20,
+		MicrosPerCacheToken:      2,
+		MicrosPerCacheWriteToken: 5,
+		MicrosPerReasoningToken:  15,
+		EffectiveFrom:            now.Add(-time.Hour),
+		MaxReservationRate:       100,
+	}); err != nil {
+		t.Fatalf("prices.Put: %v", err)
+	}
+
+	ev1 := makeAssistantEvent(1, "reply", &llm.UsageMetadata{
+		PromptTokenCount:        200,
+		CachedContentTokenCount: 700,
+		CacheCreationTokenCount: 100,
+		CandidatesTokenCount:    50,
+		ThoughtsTokenCount:      20,
+	}, "primary")
+
+	loopEv1, err := turnstore.RuntimeEventFromLLM(replaySessionID, "t1", &llm.Event{
+		ID:        "loop-1",
+		Author:    "tool",
+		Timestamp: now,
+		LLMResponse: llm.LLMResponse{
+			Content: &llm.Content{
+				Role: "user",
+				Parts: []*llm.Part{{
+					FunctionResponse: &llm.FunctionResponse{
+						ID:       "c1",
+						Name:     "fetch",
+						Response: map[string]any{"error": "tool_budget_exhausted: repeated the same call without new results"},
+					},
+				}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RuntimeEventFromLLM loopEv1: %v", err)
+	}
+	loopEv1.Sequence = 2
+
+	loopEv2, err := turnstore.RuntimeEventFromLLM(replaySessionID, "t1", &llm.Event{
+		ID:        "loop-2",
+		Author:    "tool",
+		Timestamp: now,
+		LLMResponse: llm.LLMResponse{
+			Content: &llm.Content{
+				Role: "user",
+				Parts: []*llm.Part{{
+					FunctionResponse: &llm.FunctionResponse{
+						ID:       "c2",
+						Name:     "fetch",
+						Response: map[string]any{"error": "tool_budget_exhausted: repeated the same oscillation cycle without new results"},
+					},
+				}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RuntimeEventFromLLM loopEv2: %v", err)
+	}
+	loopEv2.Sequence = 3
+
+	m, err := ExtractTrialMetrics(
+		[]turn.Event{ev1, loopEv1, loopEv2},
+		"primary",
+		&PriceRegistryPricer{Registry: prices, Currency: "USD"},
+		nil,
+		now,
+	)
+	if err != nil {
+		t.Fatalf("ExtractTrialMetrics: %v", err)
+	}
+	if m.PromptTokens != 1000 || m.CachedTokens != 700 || m.OutputTokens != 50 || m.ThinkingTokens != 20 {
+		t.Fatalf("unexpected token totals: %+v", m)
+	}
+	if got := CacheHitRatio(m.CachedTokens, m.PromptTokens); math.Abs(got-0.7) > 1e-12 {
+		t.Errorf("CacheHitRatio = %f, want 0.7", got)
+	}
+	wantCost := int64(200*10 + 700*2 + 100*5 + 50*20 + 20*15)
+	if m.CostMicros != wantCost {
+		t.Errorf("CostMicros = %d, want %d", m.CostMicros, wantCost)
+	}
+	if !m.LoopTriggered || m.LoopInterventions != 2 {
+		t.Errorf("loop metrics = (%v, %d), want (true, 2)", m.LoopTriggered, m.LoopInterventions)
 	}
 }

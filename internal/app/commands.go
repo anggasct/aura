@@ -1046,7 +1046,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		return nil, err
 	}
 	benchmarkRecorder, _ := telemetry.NewBenchmarkRecorder(nil)
-	benchmarkRunner, err := newBenchmarkRunner(cfg, benchmarkStore, agentRegistry, modelSourceOrNil(a.models), priceReg, usageLedger, nil, benchmarkRecorder, a.logger)
+	benchmarkRunner, err := newBenchmarkRunner(cfg, benchmarkStore, agentRegistry, modelSourceOrNil(a.models), priceReg, usageLedger, benchmarkRecorder, a.logger)
 	if err != nil {
 		return nil, err
 	}

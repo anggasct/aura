@@ -706,6 +706,56 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err != nil {
 		t.Fatalf("benchmark.NewSQLiteStore: %v", err)
 	}
+	_, benchCanon, err := benchmark.ValidateAndCanonicalizeFixture(json.RawMessage(`{"schema_version":1,"prefix_events":[],"trigger_turn":{"text":"hello","origin":"cli"},"tool_replay_policy":"strict_deny","expectation":{"outcome":"completed","required_kinds":["turn.message"],"min_score":100}}`), nil)
+	if err != nil {
+		t.Fatalf("benchmark.ValidateAndCanonicalizeFixture: %v", err)
+	}
+	seededBench, err := benchmarkStore.CreateActive(t.Context(), &benchmark.CapturedFixtureInput{
+		Slug:          "seeded-active-benchmark",
+		Title:         "Seeded active benchmark fixture",
+		Category:      benchmark.CategoryRegression,
+		AgentID:       "main",
+		Origin:        benchmark.OriginOwner,
+		FixtureJSON:   benchCanon,
+		ContentDigest: benchmark.ContentDigest(benchmark.CategoryRegression, "main", benchCanon),
+		Surface:       "cli",
+	})
+	if err != nil {
+		t.Fatalf("benchmarkStore.CreateActive: %v", err)
+	}
+	benchSuiteDigest := benchmark.SuiteDigest([]benchmark.Fixture{seededBench})
+	_, benchVarJSON, benchVarDigest, err := benchmark.CanonicalizeVariant(&benchmark.VariantConfig{Name: "default"})
+	if err != nil {
+		t.Fatalf("benchmark.CanonicalizeVariant: %v", err)
+	}
+	for _, runID := range []string{"bmr_rules_base", "bmr_rules_cand"} {
+		if err := benchmarkStore.SaveRun(t.Context(), &benchmark.BenchmarkRun{
+			ID:               runID,
+			AgentID:          "main",
+			Mode:             benchmark.ModeOfflineReplay,
+			Status:           benchmark.RunStatusPassed,
+			SuiteDigest:      benchSuiteDigest,
+			VariantName:      "default",
+			VariantJSON:      benchVarJSON,
+			VariantDigest:    benchVarDigest,
+			FixturesTotal:    1,
+			TrialsPerFixture: 1,
+			KValue:           1,
+			TrialsCompleted:  1,
+			TrialsPassed:     1,
+			PassAt1:          1.0,
+			PassAtK:          1.0,
+			PassPowK:         1.0,
+		}, []benchmark.BenchmarkTrial{{
+			FixtureID:     seededBench.ID,
+			TrialIndex:    1,
+			FixtureDigest: seededBench.ContentDigest,
+			Passed:        true,
+			Score:         1.0,
+		}}); err != nil {
+			t.Fatalf("benchmarkStore.SaveRun(%s): %v", runID, err)
+		}
+	}
 	benchmarkRunner, err := benchmark.NewRunner(&benchmark.RunnerDeps{
 		Store:  benchmarkStore,
 		Config: benchmark.DefaultConfig(),
@@ -1136,6 +1186,9 @@ var registrySampleInput = map[string]string{
 	"aura_aura_doctor":            `{}`,
 	"aura_aura_status":            `{}`,
 	"aura_aura_version":           `{}`,
+	"aura_benchmarks_compare":     `{"baseline":"bmr_rules_base","candidate":"bmr_rules_cand"}`,
+	"aura_benchmarks_list":        `{}`,
+	"aura_benchmarks_show":        `{"id":"seeded-active-benchmark"}`,
 	"aura_bindings_explain":       `{"channel":"discord","account":"office"}`,
 	"aura_broadcast_notify":       `{"message":"status check"}`,
 	"aura_broadcast_status":       `{}`,

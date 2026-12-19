@@ -132,7 +132,9 @@ func DefaultLoopSignalExtractor(events []turn.Event) int {
 			if part.FunctionResponse != nil {
 				if errText, ok := part.FunctionResponse.Response["error"].(string); ok {
 					if strings.Contains(errText, "tool_budget_exhausted: loop_repeat") ||
-						strings.Contains(errText, "tool_budget_exhausted: loop_oscillation") {
+						strings.Contains(errText, "tool_budget_exhausted: loop_oscillation") ||
+						strings.Contains(errText, "repeated the same call without new results") ||
+						strings.Contains(errText, "repeated the same oscillation cycle without new results") {
 						count++
 					}
 				}
@@ -177,7 +179,7 @@ func ExtractTrialMetrics(events []turn.Event, defaultModelDefID string, prices C
 		output := max(int64(u.CandidatesTokenCount), 0)
 		thinking := max(int64(u.ThoughtsTokenCount), 0)
 
-		m.PromptTokens += prompt
+		m.PromptTokens += prompt + cached + cacheWrite
 		m.CachedTokens += cached
 		m.OutputTokens += output
 		m.ThinkingTokens += thinking
@@ -187,9 +189,8 @@ func ExtractTrialMetrics(events []turn.Event, defaultModelDefID string, prices C
 			if modelDefID == "" {
 				modelDefID = defaultModelDefID
 			}
-			nonCachedInput := max(prompt-cached-cacheWrite, 0)
 			cost, err := prices.PriceUsage(modelDefID, usage.Usage{
-				InputTokens:      nonCachedInput,
+				InputTokens:      prompt,
 				OutputTokens:     output,
 				CacheTokens:      cached,
 				CacheWriteTokens: cacheWrite,

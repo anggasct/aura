@@ -1979,7 +1979,38 @@ func (b *build) buildLimitation(_ context.Context) error {
 	if err := b.registerModule("limitation-ops", ops); err != nil {
 		return err
 	}
-	return b.registerModule("capability-eval-ops", evalOps)
+	if err := b.registerModule("capability-eval-ops", evalOps); err != nil {
+		return err
+	}
+	if !operationGroupEnabled(b.cfg, benchmark.GroupName) {
+		return nil
+	}
+	bmStore, err := benchmark.NewSQLiteStore(b.db, nil)
+	if err != nil {
+		return err
+	}
+	bmRecorder, err := telemetry.NewBenchmarkRecorder(b.meters())
+	if err != nil {
+		return err
+	}
+	bmRunner, err := newBenchmarkRunner(b.cfg, bmStore, b.registry, modelSourceOrNil(b.models), b.prices, b.ledger, bmRecorder, b.logger)
+	if err != nil {
+		return err
+	}
+	bmOps, err := benchmark.NewOperations(&benchmark.OperationDeps{
+		Store:       bmStore,
+		Runner:      bmRunner,
+		Lineage:     &turnstoreLineageAdapter{db: b.db},
+		Limitations: &limitationOccurrenceAdapter{store: store},
+		Config:      benchmarkConfigFromLimitation(b.cfg.Limitations),
+		Vault:       vault,
+		Telemetry:   bmRecorder,
+		Logger:      b.logger,
+	})
+	if err != nil {
+		return err
+	}
+	return b.registerModule("benchmark-ops", bmOps)
 }
 
 func modelRouteFor(cfg *appconfig.Config, routeName string) model.ModelRoute {
@@ -13639,6 +13670,137 @@ func (a recordedBuiltinToolAdapter) Execute(ctx context.Context, req *harness.Bu
 	return harness.BuiltinToolResult{Output: out}, nil
 }
 
+type benchmarkVariantModelSource struct {
+	base    harness.ModelSource
+	variant *benchmark.VariantConfig
+}
+
+func (s *benchmarkVariantModelSource) LLM(ctx context.Context, name string) (aurallm.LLM, error) {
+	inner, err := s.base.LLM(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return &benchmarkVariantLLM{inner: inner, variant: s.variant}, nil
+}
+
+type benchmarkVariantLLM struct {
+	inner   aurallm.LLM
+	variant *benchmark.VariantConfig
+}
+
+func (m *benchmarkVariantLLM) Name() string {
+	return m.inner.Name()
+}
+
+func (m *benchmarkVariantLLM) GenerateContent(ctx context.Context, req *aurallm.LLMRequest, stream bool) iter.Seq2[*aurallm.LLMResponse, error] {
+	if req != nil && m.variant != nil {
+		cloned := *req
+		if req.Config != nil {
+			cfgCopy := *req.Config
+			if m.variant.PromptCachingEnabled != nil && !*m.variant.PromptCachingEnabled {
+				cfgCopy.PromptCacheKey = ""
+				cfgCopy.CachedContent = ""
+			}
+			switch m.variant.ThinkingMode {
+			case benchmark.ThinkingModeSuppressed:
+				zero := int32(0)
+				cfgCopy.ThinkingConfig = &aurallm.ThinkingConfig{
+					IncludeThoughts: false,
+					ThinkingBudget:  &zero,
+					ThinkingLevel:   "none",
+				}
+			case benchmark.ThinkingModeEnabled:
+				tc := aurallm.ThinkingConfig{IncludeThoughts: true}
+				if cfgCopy.ThinkingConfig != nil {
+					tc = *cfgCopy.ThinkingConfig
+					tc.IncludeThoughts = true
+				}
+				cfgCopy.ThinkingConfig = &tc
+			}
+			cloned.Config = &cfgCopy
+		}
+		req = &cloned
+	}
+	return m.inner.GenerateContent(ctx, req, stream)
+}
+
+type benchmarkCapabilityLookup struct {
+	contextTokens int
+}
+
+func (l benchmarkCapabilityLookup) ModelCapabilities(name string) (harness.ModelCapabilities, bool) {
+	return harness.ModelCapabilities{
+		ID:            name,
+		ContextTokens: l.contextTokens,
+	}, true
+}
+
+type benchmarkHistoryCompactor struct {
+	maxSourceTokens int
+}
+
+func (c benchmarkHistoryCompactor) Compact(_ context.Context, req *harness.CompactionRequest) (*harness.CompactionResult, error) {
+	if req == nil || len(req.PriorEvents) == 0 {
+		return &harness.CompactionResult{Compacted: false}, nil
+	}
+	estimateTokens := func(ev *turn.Event) int {
+		n := len(ev.Payload) / 4
+		if n < 1 {
+			n = 1
+		}
+		return n
+	}
+	used := 0
+	for i := range req.PriorEvents {
+		used += estimateTokens(&req.PriorEvents[i])
+	}
+	if c.maxSourceTokens <= 0 || used <= c.maxSourceTokens {
+		items := make([]harness.CompactionItem, len(req.PriorEvents))
+		for i := range req.PriorEvents {
+			items[i] = harness.CompactionItem{
+				Kind:     harness.CompactionItemEvent,
+				Sequence: req.PriorEvents[i].Sequence,
+			}
+		}
+		return &harness.CompactionResult{
+			Items:      items,
+			Compacted:  false,
+			UsedTokens: used,
+			Effective:  c.maxSourceTokens,
+		}, nil
+	}
+	keepIdx := len(req.PriorEvents)
+	keptTokens := 0
+	for keepIdx > 0 {
+		t := estimateTokens(&req.PriorEvents[keepIdx-1])
+		if keptTokens+t > c.maxSourceTokens && keepIdx < len(req.PriorEvents) {
+			break
+		}
+		keptTokens += t
+		keepIdx--
+	}
+	items := make([]harness.CompactionItem, 0, len(req.PriorEvents)-keepIdx+1)
+	if keepIdx > 0 {
+		items = append(items, harness.CompactionItem{
+			Kind:        harness.CompactionItemSummary,
+			SummaryID:   "bench-compact-summary",
+			SummaryText: fmt.Sprintf("Compacted %d earlier events under %d-token budget.", keepIdx, c.maxSourceTokens),
+		})
+	}
+	for i := keepIdx; i < len(req.PriorEvents); i++ {
+		items = append(items, harness.CompactionItem{
+			Kind:     harness.CompactionItemEvent,
+			Sequence: req.PriorEvents[i].Sequence,
+		})
+	}
+	return &harness.CompactionResult{
+		Items:      items,
+		Compacted:  keepIdx > 0,
+		UsedTokens: keptTokens,
+		Effective:  c.maxSourceTokens,
+	}, nil
+}
+
 func (f *benchmarkVariantFactory) ExecuteTrial(ctx context.Context, in *benchmark.TrialExecutionInput) (benchmark.TrialExecutionResult, error) {
 	if in == nil || in.Spec == nil || in.Fixture == nil || in.Variant == nil {
 		return benchmark.TrialExecutionResult{}, fault.New(benchmark.ErrorCodeInvalidArgument, "trial execution input is incomplete")
@@ -13675,6 +13837,8 @@ func (f *benchmarkVariantFactory) ExecuteTrial(ctx context.Context, in *benchmar
 		modelSource = f.models
 		modelName = def.Model
 	}
+
+	modelSource = &benchmarkVariantModelSource{base: modelSource, variant: in.Variant}
 
 	var loopMu sync.Mutex
 	loopCount := 0
@@ -13730,6 +13894,18 @@ func (f *benchmarkVariantFactory) ExecuteTrial(ctx context.Context, in *benchmar
 	}
 	for _, cp := range providers {
 		opts = append(opts, harness.WithContextProvider(cp))
+	}
+	compactionOn := (in.Variant.CompactionEnabled != nil && *in.Variant.CompactionEnabled) ||
+		(in.Variant.CompactionEnabled == nil && in.Variant.CompactionMaxSourceTokens != nil)
+	if compactionOn {
+		maxSrc := 8192
+		if in.Variant.CompactionMaxSourceTokens != nil && *in.Variant.CompactionMaxSourceTokens > 0 {
+			maxSrc = *in.Variant.CompactionMaxSourceTokens
+		}
+		opts = append(opts,
+			harness.WithHistoryCompactor(benchmarkHistoryCompactor{maxSourceTokens: maxSrc}),
+			harness.WithCapabilityLookup(benchmarkCapabilityLookup{contextTokens: max(maxSrc*2, 4096)}),
+		)
 	}
 	if f.ledger != nil && modelDefID != "" && in.Mode == benchmark.ModeLiveAB {
 		opts = append(opts, harness.WithBudgetLedger(f.ledger, modelDefID))
@@ -13795,7 +13971,6 @@ func newBenchmarkRunner(
 	models harness.ModelSource,
 	prices *usage.PriceRegistry,
 	ledger *usage.Ledger,
-	extraContext turn.ContextProvider,
 	recorder benchmark.MetricsRecorder,
 	logger *slog.Logger,
 ) (*benchmark.Runner, error) {
@@ -13815,12 +13990,11 @@ func newBenchmarkRunner(
 		Store:  store,
 		Config: bmCfg,
 		VariantFactory: &benchmarkVariantFactory{
-			cfg:          cfg,
-			registry:     agentRegistry,
-			models:       models,
-			ledger:       ledger,
-			extraContext: extraContext,
-			logger:       logger,
+			cfg:      cfg,
+			registry: agentRegistry,
+			models:   models,
+			ledger:   ledger,
+			logger:   logger,
 		},
 		Prices:    pricer,
 		Telemetry: recorder,
@@ -13829,7 +14003,6 @@ func newBenchmarkRunner(
 	if models != nil && cfg != nil && cfg.Models.Definitions["primary"].Model != "" {
 		if bm, err := routedBehaviorModels(cfg, models); err == nil {
 			bm.ledger = ledger
-			bm.extraContext = extraContext
 			bm.logger = logger
 			deps.Judge = benchmark.RubricJudge(judgeMetered(bm, cfg, prices, currency, benchmark.DefaultJudgeRoute))
 		}
@@ -13851,36 +14024,48 @@ func (a *selfImproveBenchmarkAdapter) HasActiveFixtures(ctx context.Context, lim
 	if a == nil || a.store == nil {
 		return false, nil, nil
 	}
+	maxFixtures := benchmark.DefaultMaxFixturesPerRun
+	if a.cfg != nil && a.cfg.Limitations != nil && a.cfg.Limitations.Benchmark.MaxFixturesPerRun > 0 {
+		maxFixtures = a.cfg.Limitations.Benchmark.MaxFixturesPerRun
+	}
 	seen := make(map[string]bool)
 	var ids []string
 	if strings.TrimSpace(limitationID) != "" {
 		linked, err := a.store.List(ctx, &benchmark.ListFilter{
 			Status:       benchmark.StatusActive,
 			LimitationID: limitationID,
-			Limit:        200,
+			Limit:        maxFixtures,
 		})
 		if err != nil {
 			return false, nil, err
 		}
 		for i := range linked {
+			if len(ids) >= maxFixtures {
+				break
+			}
 			if !seen[linked[i].ID] {
 				seen[linked[i].ID] = true
 				ids = append(ids, linked[i].ID)
 			}
 		}
 	}
-	regressionFixtures, err := a.store.List(ctx, &benchmark.ListFilter{
-		Status:   benchmark.StatusActive,
-		Category: benchmark.CategoryRegression,
-		Limit:    200,
-	})
-	if err != nil {
-		return false, nil, err
-	}
-	for i := range regressionFixtures {
-		if !seen[regressionFixtures[i].ID] {
-			seen[regressionFixtures[i].ID] = true
-			ids = append(ids, regressionFixtures[i].ID)
+	if len(ids) < maxFixtures {
+		regressionFixtures, err := a.store.List(ctx, &benchmark.ListFilter{
+			Status:   benchmark.StatusActive,
+			Category: benchmark.CategoryRegression,
+			Limit:    maxFixtures,
+		})
+		if err != nil {
+			return false, nil, err
+		}
+		for i := range regressionFixtures {
+			if len(ids) >= maxFixtures {
+				break
+			}
+			if !seen[regressionFixtures[i].ID] {
+				seen[regressionFixtures[i].ID] = true
+				ids = append(ids, regressionFixtures[i].ID)
+			}
 		}
 	}
 	return len(ids) > 0, ids, nil
@@ -13894,7 +14079,8 @@ func (a *selfImproveBenchmarkAdapter) RunABGate(ctx context.Context, req *selfim
 		BudgetPool: usage.PoolSelfImprovement,
 		ScopeKey:   selfimprove.ScopeKeyForProposal(req.ProposalID),
 	})
-	runner, err := newBenchmarkRunner(a.cfg, a.store, a.registry, a.models, a.prices, a.ledger, nil, nil, a.logger)
+	bmRecorder, _ := telemetry.NewBenchmarkRecorder(nil)
+	runner, err := newBenchmarkRunner(a.cfg, a.store, a.registry, a.models, a.prices, a.ledger, bmRecorder, a.logger)
 	if err != nil {
 		return selfimprove.BenchmarkGateResult{}, err
 	}

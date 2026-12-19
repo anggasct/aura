@@ -75,19 +75,19 @@ func TestRunnerOfflineReplayAndRealHarnessDoomLoopAndCacheMetrics(t *testing.T) 
 		RecordedModel: []RecordedModelStep{
 			{
 				ToolCalls: []RecordedModelCall{{ID: "c1", Name: "check_status", Args: map[string]any{"q": "same"}}},
-				Usage:     &llm.UsageMetadata{PromptTokenCount: 1000, CachedContentTokenCount: 800, CandidatesTokenCount: 100, ThoughtsTokenCount: 50},
+				Usage:     &llm.UsageMetadata{PromptTokenCount: 200, CachedContentTokenCount: 800, CandidatesTokenCount: 100, ThoughtsTokenCount: 50},
 			},
 			{
 				ToolCalls: []RecordedModelCall{{ID: "c2", Name: "check_status", Args: map[string]any{"q": "same"}}},
-				Usage:     &llm.UsageMetadata{PromptTokenCount: 1000, CachedContentTokenCount: 800, CandidatesTokenCount: 100, ThoughtsTokenCount: 50},
+				Usage:     &llm.UsageMetadata{PromptTokenCount: 200, CachedContentTokenCount: 800, CandidatesTokenCount: 100, ThoughtsTokenCount: 50},
 			},
 			{
 				ToolCalls: []RecordedModelCall{{ID: "c3", Name: "check_status", Args: map[string]any{"q": "same"}}},
-				Usage:     &llm.UsageMetadata{PromptTokenCount: 1000, CachedContentTokenCount: 800, CandidatesTokenCount: 100, ThoughtsTokenCount: 50},
+				Usage:     &llm.UsageMetadata{PromptTokenCount: 200, CachedContentTokenCount: 800, CandidatesTokenCount: 100, ThoughtsTokenCount: 50},
 			},
 			{
 				Text:  "Stopped repeating after reflection nudge.",
-				Usage: &llm.UsageMetadata{PromptTokenCount: 1000, CachedContentTokenCount: 800, CandidatesTokenCount: 100, ThoughtsTokenCount: 50},
+				Usage: &llm.UsageMetadata{PromptTokenCount: 200, CachedContentTokenCount: 800, CandidatesTokenCount: 100, ThoughtsTokenCount: 50},
 			},
 		},
 		ToolReplayPolicy: ToolReplayPolicyStrictDeny,
@@ -271,5 +271,28 @@ func TestRunnerLiveABInterleavingAndBudgetExhaustion(t *testing.T) {
 	}
 	if abExhausted.Compare.Verdict != VerdictInconclusiveBudget {
 		t.Errorf("verdict = %s, want %s", abExhausted.Compare.Verdict, VerdictInconclusiveBudget)
+	}
+
+	zeroBudget := int64(0)
+	abZero, err := runner.RunAB(t.Context(), &RunABRequest{
+		Mode:             ModeLiveAB,
+		Fixtures:         []string{fix.ID},
+		Trials:           2,
+		K:                1,
+		BudgetMicros:     &zeroBudget,
+		BaselineVariant:  &VariantConfig{Name: "A"},
+		CandidateVariant: &VariantConfig{Name: "B"},
+	})
+	if err != nil {
+		t.Fatalf("RunAB zero budget: %v", err)
+	}
+	if abZero.Baseline.Status != RunStatusBudgetExhausted || abZero.Candidate.Status != RunStatusBudgetExhausted {
+		t.Errorf("zero budget statuses = (%s, %s), want budget_exhausted", abZero.Baseline.Status, abZero.Candidate.Status)
+	}
+	if abZero.Baseline.TrialsCompleted != 0 || abZero.Candidate.TrialsCompleted != 0 {
+		t.Errorf("zero budget executed trials = (%d, %d), want (0, 0)", abZero.Baseline.TrialsCompleted, abZero.Candidate.TrialsCompleted)
+	}
+	if abZero.Compare.Verdict != VerdictInconclusiveBudget {
+		t.Errorf("zero budget verdict = %s, want %s", abZero.Compare.Verdict, VerdictInconclusiveBudget)
 	}
 }
