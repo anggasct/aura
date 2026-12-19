@@ -2,9 +2,9 @@ package telephony
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const telephonySchemaStepVersion = 110
+const telephonySchemaStepVersion = 112
 
-const schemaStep110SQL = `
+const schemaStep112SQL = `
 CREATE TABLE telephony_preference (
     owner_id TEXT PRIMARY KEY CHECK (length(trim(owner_id)) > 0),
     owner_phone_e164 TEXT NOT NULL DEFAULT '',
@@ -72,7 +72,7 @@ func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "telephony",
 		Steps: []sqlite.Step{
-			{Version: telephonySchemaStepVersion, SQL: schemaStep110SQL},
+			{Version: telephonySchemaStepVersion, SQL: schemaStep112SQL},
 		},
 	}
 }

@@ -6267,14 +6267,15 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 }
 
 type telephonyModuleWiring struct {
-	db           *sql.DB
-	cfg          telephony.Config
-	broadcastCfg broadcast.Config
-	tts          speech.TextToSpeechPort
-	usageLedger  *usage.Ledger
-	push         *appdevice.PushDispatcher
-	now          func() time.Time
-	logger       *slog.Logger
+	db               *sql.DB
+	cfg              telephony.Config
+	broadcastCfg     broadcast.Config
+	tts              speech.TextToSpeechPort
+	constitutionGate telephony.ConstitutionGate
+	usageLedger      *usage.Ledger
+	push             *appdevice.PushDispatcher
+	now              func() time.Time
+	logger           *slog.Logger
 }
 
 func buildTelephonyModule(w *telephonyModuleWiring) (*telephony.Module, error) {
@@ -6310,17 +6311,18 @@ func buildTelephonyModule(w *telephonyModuleWiring) (*telephony.Module, error) {
 	quiet := &appTelephonyQuietHoursAdapter{cfg: w.broadcastCfg}
 	audit := &appTelephonyAuditAdapter{logger: w.logger}
 	return telephony.New(&telephony.ModuleDeps{
-		DB:             w.db,
-		Config:         w.cfg,
-		Provider:       provider,
-		PushDispatcher: pushDisp,
-		QuietHours:     quiet,
-		TaintRecorder:  taintRec,
-		AuditLogger:    audit,
-		Synthesizer:    synth,
-		UsageLedger:    w.usageLedger,
-		Now:            w.now,
-		Logger:         w.logger,
+		DB:               w.db,
+		Config:           w.cfg,
+		Provider:         provider,
+		PushDispatcher:   pushDisp,
+		QuietHours:       quiet,
+		ConstitutionGate: w.constitutionGate,
+		TaintRecorder:    taintRec,
+		AuditLogger:      audit,
+		Synthesizer:      synth,
+		UsageLedger:      w.usageLedger,
+		Now:              w.now,
+		Logger:           w.logger,
 	})
 }
 

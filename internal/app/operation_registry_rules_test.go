@@ -1440,6 +1440,14 @@ func (r *registryRig) requireNothingHappened(t *testing.T, before string) {
 }
 
 var registrySampleInput = map[string]string{
+	"aura_telephony_status":              `{}`,
+	"aura_telephony_configure":           `{"disclosure_name":"Owner"}`,
+	"aura_telephony_call_owner":          `{"reason":"urgent status check","urgent":false}`,
+	"aura_telephony_call_outbound":       `{"callee_name":"Bistro","callee_number_e164":"+14155550155","purpose":"Reserve table for 2 at 7pm"}`,
+	"aura_telephony_calls":               `{}`,
+	"aura_telephony_transcript":          `{"call_id":"call_rules_1"}`,
+	"aura_telephony_hangup":              `{"call_id":"call_rules_1"}`,
+	"aura_telephony_takeover":            `{"call_id":"call_rules_1"}`,
 	"aura_mesh_status":                   `{}`,
 	"aura_mesh_peers_list":               `{}`,
 	"aura_mesh_peers_approve":            `{"node_id":"peer-laptop-1","name":"laptop","role":"standby","sig_alg":"ed25519","pubkey_sig_b64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","kem_alg":"x25519","pubkey_kem_b64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`,

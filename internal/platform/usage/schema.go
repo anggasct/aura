@@ -274,9 +274,9 @@ DROP TABLE usage_pool_cap;
 ALTER TABLE usage_pool_cap_new RENAME TO usage_pool_cap;
 `
 
-const telephonyPoolSchemaStepVersion = 111
+const telephonyPoolSchemaStepVersion = 113
 
-const telephonyPoolSchemaStep111SQL = `
+const telephonyPoolSchemaStep113SQL = `
 CREATE TABLE usage_reservation_new (
     id TEXT PRIMARY KEY,
     invocation_id TEXT NOT NULL,
@@ -349,7 +349,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: selfImprovementPoolSchemaStepVersion, SQL: selfImprovementPoolSchemaStep72SQL, DisableForeignKeys: true},
 			{Version: reviewerPoolSchemaStepVersion, SQL: reviewerPoolSchemaStep89SQL, DisableForeignKeys: true},
 			{Version: consolidationPoolSchemaStepVersion, SQL: consolidationPoolSchemaStep105SQL, DisableForeignKeys: true},
-			{Version: telephonyPoolSchemaStepVersion, SQL: telephonyPoolSchemaStep111SQL, DisableForeignKeys: true},
+			{Version: telephonyPoolSchemaStepVersion, SQL: telephonyPoolSchemaStep113SQL, DisableForeignKeys: true},
 		},
 	}
 }
