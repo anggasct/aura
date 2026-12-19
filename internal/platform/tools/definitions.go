@@ -141,6 +141,7 @@ type Definition struct {
 	RepliesToRequester      bool
 	ExactDisplay            bool
 	Risk                    Risk
+	ActionCategory          ActionCategory
 	Operation               string
 	FreshApproval           bool
 	PreviewUntilApply       bool
@@ -155,6 +156,45 @@ type Definition struct {
 	Display                 []string
 	Validator               func(raw json.RawMessage) (json.RawMessage, error)
 	EffectMetadata          func(sessionID, idempotencyKey string, arguments json.RawMessage) (map[string]string, error) `json:"-"`
+}
+
+type ActionCategory string
+
+const (
+	ActionCategoryNone         ActionCategory = ""
+	ActionCategoryPurchase     ActionCategory = "purchase"
+	ActionCategoryOutboundCall ActionCategory = "outbound_call"
+)
+
+func (c ActionCategory) Valid() bool {
+	switch c {
+	case ActionCategoryNone, ActionCategoryPurchase, ActionCategoryOutboundCall:
+		return true
+	default:
+		return false
+	}
+}
+
+func CanonicalOperationClass(def *Definition) string {
+	if def == nil {
+		return ""
+	}
+	if def.ActionCategory != ActionCategoryNone {
+		return "category:" + string(def.ActionCategory)
+	}
+	if def.Operation != "" {
+		group, _, _ := strings.Cut(def.Operation, ".")
+		return "op:" + group + ":" + string(def.Risk)
+	}
+	risk := def.Risk
+	if risk == "" {
+		if def.Effectful || def.StateChanging || def.ExternalSink {
+			risk = RiskChange
+		} else {
+			risk = RiskRead
+		}
+	}
+	return "tool:" + def.Name + ":" + string(risk)
 }
 
 type TaintedGrant string

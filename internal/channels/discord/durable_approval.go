@@ -122,40 +122,48 @@ func (a *Adapter) OpenDurableApprovalCard(ctx context.Context, req *toolbroker.D
 		fullArgsPtr = &v
 	}
 
+	var assessmentJSON string
+	if req.Prompt.ReviewerAssessment != nil {
+		if encoded, mErr := json.Marshal(req.Prompt.ReviewerAssessment); mErr == nil {
+			assessmentJSON = string(encoded)
+		}
+	}
+
 	card := &durable.ApprovalCard{
-		TokenID:           tokenID,
-		ApprovalID:        req.ApprovalID,
-		RunKey:            req.RunKey,
-		SignalName:        req.SignalName,
-		SessionID:         req.Prompt.SessionID,
-		TurnID:            req.Prompt.TurnID,
-		ToolName:          req.Prompt.ToolName,
-		ToolVersion:       req.Prompt.ToolVersion,
-		ArgumentsDigest:   req.Prompt.ArgumentsDigest,
-		PreviewDigest:     req.Prompt.PreviewDigest,
-		Requester:         req.Prompt.PrincipalID,
-		RequesterClass:    string(req.RequesterClass),
-		PersonaID:         req.AgentID,
-		Channel:           durable.ApprovalChannelDiscord,
-		AccountName:       a.account.Name,
-		OwnerActor:        ownerActor,
-		ScopeA:            guildID,
-		ScopeB:            channelID,
-		RequesterDestJSON: string(req.ReplyContext),
-		DeliveryChannel:   channelID,
-		CardText:          built.content,
-		FullArgumentsText: fullArgsPtr,
-		ReasonCode:        req.Prompt.ReasonCode,
-		RiskClass:         req.Prompt.RiskClass,
-		FreshApproval:     req.Prompt.FreshApproval,
-		TaintSource:       req.Prompt.TaintSource,
-		StandingAllowed:   standing,
-		StandingTTL:       standingTTL,
-		ScopedGrantKey:    scopedKey,
-		ScopedGrantLabel:  scopedLabel,
-		State:             durable.ApprovalCardStateOpening,
-		CreatedAt:         req.OpenedAt.UTC(),
-		ExpiresAt:         req.ExpiresAt.UTC(),
+		TokenID:                tokenID,
+		ApprovalID:             req.ApprovalID,
+		RunKey:                 req.RunKey,
+		SignalName:             req.SignalName,
+		SessionID:              req.Prompt.SessionID,
+		TurnID:                 req.Prompt.TurnID,
+		ToolName:               req.Prompt.ToolName,
+		ToolVersion:            req.Prompt.ToolVersion,
+		ArgumentsDigest:        req.Prompt.ArgumentsDigest,
+		PreviewDigest:          req.Prompt.PreviewDigest,
+		Requester:              req.Prompt.PrincipalID,
+		RequesterClass:         string(req.RequesterClass),
+		PersonaID:              req.AgentID,
+		Channel:                durable.ApprovalChannelDiscord,
+		AccountName:            a.account.Name,
+		OwnerActor:             ownerActor,
+		ScopeA:                 guildID,
+		ScopeB:                 channelID,
+		RequesterDestJSON:      string(req.ReplyContext),
+		DeliveryChannel:        channelID,
+		CardText:               built.content,
+		FullArgumentsText:      fullArgsPtr,
+		ReasonCode:             req.Prompt.ReasonCode,
+		RiskClass:              req.Prompt.RiskClass,
+		FreshApproval:          req.Prompt.FreshApproval,
+		TaintSource:            req.Prompt.TaintSource,
+		StandingAllowed:        standing,
+		StandingTTL:            standingTTL,
+		ScopedGrantKey:         scopedKey,
+		ScopedGrantLabel:       scopedLabel,
+		State:                  durable.ApprovalCardStateOpening,
+		ReviewerAssessmentJSON: assessmentJSON,
+		CreatedAt:              req.OpenedAt.UTC(),
+		ExpiresAt:              req.ExpiresAt.UTC(),
 	}
 
 	if a.durableStore != nil {
@@ -569,6 +577,44 @@ func (a *Adapter) respondInteractionEphemeral(ctx context.Context, interaction *
 	_ = resp.Body.Close()
 }
 
+func (a *Adapter) SendDigestMessage(ctx context.Context, text string, buttons []approval.InlineButton) error {
+	if a == nil || a.owners == nil {
+		return nil
+	}
+	owners := a.owners.OwnerExternalIDs(principal.ChannelDiscord)
+	if len(owners) == 0 {
+		return nil
+	}
+	token, err := a.tokenRef.Resolve()
+	if err != nil {
+		return err
+	}
+	dmChannel, err := a.ownerDMChannel(ctx, token, owners[0])
+	if err != nil {
+		return err
+	}
+	var components []componentPayload
+	if len(buttons) > 0 {
+		var comps []buttonPayload
+		for _, btn := range buttons {
+			if btn.Label == "" || btn.CallbackData == "" || len(comps) >= 5 {
+				continue
+			}
+			comps = append(comps, buttonPayload{
+				Type:     componentButton,
+				Style:    buttonStyleDanger,
+				Label:    btn.Label,
+				CustomID: btn.CallbackData,
+			})
+		}
+		if len(comps) > 0 {
+			components = []componentPayload{{Type: componentActionRow, Components: comps}}
+		}
+	}
+	_, err = a.postDurableApprovalCard(ctx, token, dmChannel, neutralizeMentions(text), components, "", nil)
+	return err
+}
+
 func approvalPromptFromToolBroker(p *toolbroker.ApprovalPrompt) *ApprovalPrompt {
 	if p == nil {
 		return nil
@@ -595,5 +641,6 @@ func approvalPromptFromToolBroker(p *toolbroker.ApprovalPrompt) *ApprovalPrompt 
 		ScopedGrantKey:       p.ScopedGrantKey,
 		ScopedGrantLabel:     p.ScopedGrantLabel,
 		Delegation:           p.Delegation.Clone(),
+		ReviewerAssessment:   approval.FromToolBrokerAssessment(p.ReviewerAssessment),
 	}
 }

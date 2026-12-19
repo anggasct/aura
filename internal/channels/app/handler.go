@@ -96,6 +96,7 @@ type HandlerOptions struct {
 	Canvas                CanvasService
 	CanvasHandler         StreamFrameHandler
 	NodeHandler           StreamFrameHandler
+	Reviewer              ReviewerControl
 	Clock                 func() time.Time
 	Logger                *slog.Logger
 }
@@ -121,6 +122,8 @@ type Handler struct {
 	canvas                CanvasService
 	canvasHandler         StreamFrameHandler
 	nodeHandler           StreamFrameHandler
+	reviewer              ReviewerControl
+	reviewerResumeNonces  *reviewerResumeNonceStore
 	clock                 func() time.Time
 	logger                *slog.Logger
 
@@ -172,6 +175,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		canvas:                opts.Canvas,
 		canvasHandler:         opts.CanvasHandler,
 		nodeHandler:           opts.NodeHandler,
+		reviewer:              opts.Reviewer,
+		reviewerResumeNonces:  newReviewerResumeNonceStore(clock),
 		clock:                 clock,
 		logger:                logger,
 		publicLimiter:         newFixedWindowLimiter(publicRatePerMin, time.Minute, clock),
@@ -316,6 +321,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeCanvasPanels(w, r, dev, strings.TrimPrefix(path, "/v1/app/canvas/panels/"))
+		return
+	case strings.HasPrefix(path, "/v1/app/reviewer/"):
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.routeReviewer(w, r, dev, strings.TrimPrefix(path, "/v1/app/reviewer/"))
 		return
 	default:
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "endpoint not found")
@@ -1021,30 +1032,31 @@ func (h *Handler) handleCancelSession(w http.ResponseWriter, r *http.Request, de
 }
 
 type approvalCardView struct {
-	TokenID             string    `json:"token_id"`
-	ApprovalID          string    `json:"approval_id"`
-	Kind                string    `json:"kind"`
-	RiskClass           string    `json:"risk_class"`
-	FreshApproval       bool      `json:"fresh_approval"`
-	UnlockRequired      bool      `json:"unlock_required"`
-	SessionID           string    `json:"session_id"`
-	TurnID              string    `json:"turn_id"`
-	ToolName            string    `json:"tool_name"`
-	ToolVersion         string    `json:"tool_version"`
-	ArgumentsDigest     string    `json:"arguments_digest"`
-	PreviewDigest       string    `json:"preview_digest,omitempty"`
-	CardText            string    `json:"card_text"`
-	FullArguments       string    `json:"full_arguments,omitempty"`
-	ReasonCode          string    `json:"reason_code,omitempty"`
-	TaintSource         string    `json:"taint_source,omitempty"`
-	StandingAllowed     bool      `json:"standing_allowed"`
-	ScopedGrantLabel    string    `json:"scoped_grant_label,omitempty"`
-	State               string    `json:"state"`
-	Decision            string    `json:"decision,omitempty"`
-	ResolvedSurface     string    `json:"resolved_surface,omitempty"`
-	ResolvedDeviceLabel string    `json:"resolved_device_label,omitempty"`
-	CreatedAt           time.Time `json:"created_at"`
-	ExpiresAt           time.Time `json:"expires_at"`
+	TokenID             string          `json:"token_id"`
+	ApprovalID          string          `json:"approval_id"`
+	Kind                string          `json:"kind"`
+	RiskClass           string          `json:"risk_class"`
+	FreshApproval       bool            `json:"fresh_approval"`
+	UnlockRequired      bool            `json:"unlock_required"`
+	SessionID           string          `json:"session_id"`
+	TurnID              string          `json:"turn_id"`
+	ToolName            string          `json:"tool_name"`
+	ToolVersion         string          `json:"tool_version"`
+	ArgumentsDigest     string          `json:"arguments_digest"`
+	PreviewDigest       string          `json:"preview_digest,omitempty"`
+	CardText            string          `json:"card_text"`
+	FullArguments       string          `json:"full_arguments,omitempty"`
+	ReasonCode          string          `json:"reason_code,omitempty"`
+	TaintSource         string          `json:"taint_source,omitempty"`
+	StandingAllowed     bool            `json:"standing_allowed"`
+	ScopedGrantLabel    string          `json:"scoped_grant_label,omitempty"`
+	State               string          `json:"state"`
+	Decision            string          `json:"decision,omitempty"`
+	ResolvedSurface     string          `json:"resolved_surface,omitempty"`
+	ResolvedDeviceLabel string          `json:"resolved_device_label,omitempty"`
+	ReviewerAssessment  json.RawMessage `json:"reviewer_assessment,omitempty"`
+	CreatedAt           time.Time       `json:"created_at"`
+	ExpiresAt           time.Time       `json:"expires_at"`
 }
 
 func toApprovalView(c *durable.ApprovalCard, includeFullArgs bool) approvalCardView {
@@ -1075,6 +1087,9 @@ func toApprovalView(c *durable.ApprovalCard, includeFullArgs bool) approvalCardV
 	}
 	if includeFullArgs && c.FullArgumentsText != nil && (c.State == durable.ApprovalCardStateOpening || c.State == durable.ApprovalCardStatePending) {
 		v.FullArguments = *c.FullArgumentsText
+	}
+	if c.ReviewerAssessmentJSON != "" {
+		v.ReviewerAssessment = json.RawMessage(c.ReviewerAssessmentJSON)
 	}
 	return v
 }

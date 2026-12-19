@@ -64,6 +64,16 @@ ALTER TABLE effect_intent ADD COLUMN request_redacted INTEGER NOT NULL DEFAULT 0
 
 const requestRedactedStepVersion = 56
 
+const reviewerColumnsStepSQL = `
+ALTER TABLE effect_intent ADD COLUMN reviewer_decision_id TEXT;
+ALTER TABLE effect_intent ADD COLUMN reviewer_rule_id TEXT;
+CREATE INDEX effect_intent_reviewer_idx
+    ON effect_intent(reviewer_decision_id)
+    WHERE reviewer_decision_id IS NOT NULL;
+`
+
+const reviewerColumnsStepVersion = 90
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "effect",
@@ -71,6 +81,7 @@ func Schema() sqlite.SchemaOwner {
 		Steps: []sqlite.Step{
 			{Version: leaseStepVersion, SQL: leaseStepSQL},
 			{Version: requestRedactedStepVersion, SQL: requestRedactedStepSQL},
+			{Version: reviewerColumnsStepVersion, SQL: reviewerColumnsStepSQL},
 		},
 	}
 }

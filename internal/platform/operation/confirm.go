@@ -34,6 +34,19 @@ func NewConfirmer(dir string) (*Confirmer, error) {
 	return &Confirmer{dir: dir}, nil
 }
 
+func (c *Confirmer) KeyBytes() ([]byte, error) {
+	if c == nil {
+		return nil, nilArgument("confirmer")
+	}
+	key, err := c.loadKey()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, len(key))
+	copy(out, key)
+	return out, nil
+}
+
 func (c *Confirmer) Code(digest string) (string, error) {
 	if c == nil {
 		return "", nilArgument("confirmer")

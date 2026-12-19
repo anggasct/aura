@@ -51,6 +51,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
@@ -637,6 +638,7 @@ type toolWiring struct {
 	observeTaintedTrustGrant func(ctx context.Context, outcome string)
 	resilience               *telemetry.ResilienceRecorder
 	observeReadCache         func(ctx context.Context, outcome, domain string)
+	actionReviewer           toolbroker.ActionReviewer
 }
 
 type toolExecutorInput struct {
@@ -717,6 +719,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 		ObserveTaintedTrustGrant: wiring.observeTaintedTrustGrant,
 		ReadCache:                in.result.Config.Tools.ReadCache,
 		ObserveReadCache:         wiring.observeReadCache,
+		ActionReviewer:           wiring.actionReviewer,
 	}
 	if in.securityPolicy != nil {
 		brokerOpts.ApprovalMode = in.securityPolicy.ApprovalModeFor
@@ -885,6 +888,9 @@ type serverBuild struct {
 	scheduleMod            *schedule.Module
 	proactiveMod           *proactive.Module
 	selfImproveMod         *selfimprove.Module
+	reviewerMod            *reviewer.Module
+	actionReviewer         *lateActionReviewer
+	reviewerUndo           *lateReviewerUndo
 	approvalSettlement     *compositeApprovalSettlementHook
 	goalsMod               *goals.Module
 	goalWorkflows          *lateGoalWorkflowPort
@@ -1379,7 +1385,10 @@ func (b *build) buildKernel(ctx context.Context) error {
 	if err := b.registerLegacyTaint(); err != nil {
 		return err
 	}
-	ledger, err := usage.NewTurnLedger(b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger)
+	ledger, err := usage.NewTurnLedger(
+		b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger,
+		usage.WithReviewerPoolCaps(b.cfg.Reviewer.Budget.DailyCapMicros, b.cfg.Reviewer.Budget.MonthlyCapMicros),
+	)
 	if err != nil {
 		return err
 	}
@@ -1667,7 +1676,8 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if err != nil {
 		return toolWiring{}, err
 	}
-	built, err := buildServerChannelsWithSpeech(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService, voiceNativeActive(b.result.CapabilityReport), b.liveVoiceRouter)
+	s.reviewerUndo = &lateReviewerUndo{}
+	built, err := buildServerChannelsWithSpeech(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService, voiceNativeActive(b.result.CapabilityReport), b.liveVoiceRouter, s.reviewerUndo.Handle)
 	if err != nil {
 		return toolWiring{}, err
 	}
@@ -1743,6 +1753,9 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if built.accessRecorder != nil {
 		onGrantUsed = built.accessRecorder.StandingGrantUsed
 	}
+	if cfg.Reviewer.Enabled {
+		s.actionReviewer = &lateActionReviewer{}
+	}
 	return toolWiring{
 		observer:                 b.fanoutToolObserver(toolObserver(toolRecorder)),
 		decider:                  approval.Decider(approvalTargets),
@@ -1754,6 +1767,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		observeTaintedTrustGrant: toolRecorder.RecordTaintedTrustGrant,
 		resilience:               resilienceRecorder,
 		observeReadCache:         toolRecorder.RecordReadCacheEvent,
+		actionReviewer:           s.actionReviewer,
 	}, nil
 }
 
@@ -2342,6 +2356,32 @@ func (b *build) buildSchedule() error {
 	if err := b.registerModule("self_improvement", s.selfImproveMod); err != nil {
 		return err
 	}
+	reviewerDataDir, _ := storage.ResolveDataRoot(&cfg.Storage)
+	s.reviewerMod, err = buildReviewerModule(&reviewerModuleWiring{
+		cfg:         cfg,
+		db:          db,
+		broadcaster: s.broadcastMod.Broadcaster(),
+		ledger:      b.ledger,
+		prices:      b.prices,
+		models:      modelSourceOrNil(b.models),
+		broker:      b.broker,
+		approvers:   s.approvalAdapters,
+		dataDir:     reviewerDataDir,
+		clock:       b.clock,
+		logger:      logger,
+	})
+	if err != nil {
+		return err
+	}
+	if s.actionReviewer != nil {
+		s.actionReviewer.Bind(s.reviewerMod)
+	}
+	if s.reviewerUndo != nil {
+		s.reviewerUndo.Bind(s.reviewerMod)
+	}
+	if err := b.registerModule("reviewer", s.reviewerMod); err != nil {
+		return err
+	}
 	canvasMod, err := buildCanvasModule(&canvasModuleWiring{
 		db:       db,
 		hub:      s.appHub,
@@ -2431,6 +2471,13 @@ func (b *build) buildSchedule() error {
 		_ = s.selfImproveMod.Run(ctx)
 	})); err != nil {
 		return err
+	}
+	if s.reviewerMod != nil {
+		if err := b.group.Add(server.Background("reviewer", func(ctx context.Context) {
+			_ = s.reviewerMod.Run(ctx)
+		})); err != nil {
+			return err
+		}
 	}
 	recovery := runtimeengine.NewRecovery(b.engine, logger, runtimeengine.DefaultRecoveryInterval)
 	if err := b.group.Add(&lifecycleStage{name: "turn_recovery", start: recovery.Start}); err != nil {
@@ -2926,7 +2973,7 @@ func (b *build) buildProbe() error {
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			s.canvasMod.Service(), s.talkMod.Manager(), onPairingOpened, b.logger,
+			s.canvasMod.Service(), s.talkMod.Manager(), s.reviewerMod, onPairingOpened, b.logger,
 		)
 		if appErr != nil {
 			return appErr

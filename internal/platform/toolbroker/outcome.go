@@ -214,16 +214,18 @@ func (b *Broker) recordApproval(action func(ctx context.Context) ([]byte, error)
 }
 
 type journaledTool struct {
-	canonical        *ToolRequest
-	definition       *tools.Definition
-	constraints      approval.Constraints
-	adapter          Adapter
-	effectful        bool
-	stateChanging    bool
-	idempotentEffect bool
-	allowReadCache   bool
-	provider         string
-	recovery         Recovery
+	canonical          *ToolRequest
+	definition         *tools.Definition
+	constraints        approval.Constraints
+	adapter            Adapter
+	effectful          bool
+	stateChanging      bool
+	idempotentEffect   bool
+	allowReadCache     bool
+	provider           string
+	recovery           Recovery
+	reviewerDecisionID string
+	reviewerRuleID     string
 
 	liveExecuted   bool
 	retryAttempts  int

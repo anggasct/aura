@@ -112,6 +112,10 @@ func operationAttachedApprovalRefusal(request *ToolRequest, definition *tools.De
 }
 
 func operationRefusalReason(request *ToolRequest, definition *tools.Definition) (string, error) {
+	return operationRefusalReasonWithReviewer(request, definition, false)
+}
+
+func operationRefusalReasonWithReviewer(request *ToolRequest, definition *tools.Definition, deferUnattendedChange bool) (string, error) {
 	if request == nil || definition == nil {
 		return "", nilOperationArguments()
 	}
@@ -137,7 +141,7 @@ func operationRefusalReason(request *ToolRequest, definition *tools.Definition) 
 		}
 		return "", errorf(ResultToolTierDenied, "tool %q does not accept an attached approval", key)
 	}
-	if changeNeedsCard(request, definition) && unattendedRequest(request, definition) {
+	if changeNeedsCard(request, definition) && unattendedRequest(request, definition) && !deferUnattendedChange {
 		return "", operationNoApprover(request, definition)
 	}
 	return "", nil

@@ -83,41 +83,45 @@ type channelRequestedPayload struct {
 }
 
 type Intent struct {
-	ID              string
-	SessionID       string
-	TurnID          string
-	ToolCallID      string
-	IdempotencyKey  string
-	Provider        string
-	Operation       string
-	Classification  Classification
-	State           State
-	RequestDigest   string
-	RequestJSON     json.RawMessage
-	RequestRedacted bool
-	ProviderReceipt json.RawMessage
-	SafeErrorCode   string
-	RetryOf         string
-	PreparedAt      time.Time
-	StartedAt       *time.Time
-	FinishedAt      *time.Time
-	ReconciledAt    *time.Time
-	UpdatedAt       time.Time
-	LeaseToken      string
-	leaseExpiresAt  time.Time
+	ID                 string
+	SessionID          string
+	TurnID             string
+	ToolCallID         string
+	IdempotencyKey     string
+	Provider           string
+	Operation          string
+	Classification     Classification
+	State              State
+	RequestDigest      string
+	RequestJSON        json.RawMessage
+	RequestRedacted    bool
+	ProviderReceipt    json.RawMessage
+	SafeErrorCode      string
+	RetryOf            string
+	PreparedAt         time.Time
+	StartedAt          *time.Time
+	FinishedAt         *time.Time
+	ReconciledAt       *time.Time
+	UpdatedAt          time.Time
+	LeaseToken         string
+	leaseExpiresAt     time.Time
+	ReviewerDecisionID string
+	ReviewerRuleID     string
 }
 
 type PrepareRequest struct {
-	SessionID      string
-	TurnID         string
-	ToolCallID     string
-	IdempotencyKey string
-	Provider       string
-	Operation      string
-	Classification Classification
-	Request        json.RawMessage
-	StoredRequest  json.RawMessage
-	EventKind      string
+	SessionID          string
+	TurnID             string
+	ToolCallID         string
+	IdempotencyKey     string
+	Provider           string
+	Operation          string
+	Classification     Classification
+	Request            json.RawMessage
+	StoredRequest      json.RawMessage
+	EventKind          string
+	ReviewerDecisionID string
+	ReviewerRuleID     string
 
 	EventID          string
 	EventSequence    uint64
@@ -192,27 +196,31 @@ const insertIntentSQL = `
 INSERT INTO effect_intent (
     id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
     classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
-    safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, NULL, NULL, ?)`
+    safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
+    reviewer_decision_id, reviewer_rule_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, NULL, NULL, ?, ?, ?)`
 
 const insertIntentSQLWithRetry = `
 INSERT INTO effect_intent (
     id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
     classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
-    safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL, NULL, ?)`
+    safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
+    reviewer_decision_id, reviewer_rule_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?, ?)`
 
 const selectIntentByKeySQL = `
 SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
        classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
-       safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at
+       safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
+       reviewer_decision_id, reviewer_rule_id
 FROM effect_intent
 WHERE provider = ? AND operation = ? AND idempotency_key = ?`
 
 const selectIntentByIDSQL = `
 SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
        classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
-       safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at
+       safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
+       reviewer_decision_id, reviewer_rule_id
 FROM effect_intent
 WHERE id = ?`
 
@@ -265,7 +273,7 @@ func (j *Journal) Prepare(ctx context.Context, req *PrepareRequest) (*Intent, er
 		_, execErr := q.ExecContext(ctx, insertIntentSQL,
 			intentID, req.SessionID, req.TurnID, req.ToolCallID, req.IdempotencyKey, req.Provider, req.Operation,
 			string(req.Classification), string(StatePrepared), digest, string(storedRequest), boolToInt(requestRedacted),
-			fmtTime(now), fmtTime(now),
+			fmtTime(now), fmtTime(now), nullableText(req.ReviewerDecisionID), nullableText(req.ReviewerRuleID),
 		)
 		if execErr != nil {
 			if isUniqueViolation(execErr) {
@@ -358,20 +366,22 @@ func (j *Journal) Prepare(ctx context.Context, req *PrepareRequest) (*Intent, er
 			})
 		}
 		intent = &Intent{
-			ID:              intentID,
-			SessionID:       req.SessionID,
-			TurnID:          req.TurnID,
-			ToolCallID:      req.ToolCallID,
-			IdempotencyKey:  req.IdempotencyKey,
-			Provider:        req.Provider,
-			Operation:       req.Operation,
-			Classification:  req.Classification,
-			State:           StatePrepared,
-			RequestDigest:   digest,
-			RequestJSON:     storedRequest,
-			RequestRedacted: requestRedacted,
-			PreparedAt:      now,
-			UpdatedAt:       now,
+			ID:                 intentID,
+			SessionID:          req.SessionID,
+			TurnID:             req.TurnID,
+			ToolCallID:         req.ToolCallID,
+			IdempotencyKey:     req.IdempotencyKey,
+			Provider:           req.Provider,
+			Operation:          req.Operation,
+			Classification:     req.Classification,
+			State:              StatePrepared,
+			RequestDigest:      digest,
+			RequestJSON:        storedRequest,
+			RequestRedacted:    requestRedacted,
+			PreparedAt:         now,
+			UpdatedAt:          now,
+			ReviewerDecisionID: req.ReviewerDecisionID,
+			ReviewerRuleID:     req.ReviewerRuleID,
 		}
 		return nil
 	})
@@ -784,7 +794,8 @@ func (j *Journal) ListByState(ctx context.Context, state State, limit int) ([]In
 	query := `
 	SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
 	       classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
-	       safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at
+	       safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
+	       reviewer_decision_id, reviewer_rule_id
 	FROM effect_intent
 	WHERE state = ?
 	ORDER BY updated_at ASC`
@@ -829,16 +840,25 @@ func intentByKey(ctx context.Context, q queryer, provider, operation, idempotenc
 	return intent, nil
 }
 
+func nullableText(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
 func scanIntent(s scanner) (*Intent, error) {
 	var i Intent
 	var classification, state string
 	var request, receipt sql.NullString
 	var requestRedacted int
 	var safeErrorCode, retryOf, preparedAt, startedAt, finishedAt, reconciledAt, updatedAt sql.NullString
+	var reviewerDecisionID, reviewerRuleID sql.NullString
 	if err := s.Scan(
 		&i.ID, &i.SessionID, &i.TurnID, &i.ToolCallID, &i.IdempotencyKey, &i.Provider, &i.Operation,
 		&classification, &state, &i.RequestDigest, &request, &requestRedacted, &receipt,
 		&safeErrorCode, &retryOf, &preparedAt, &startedAt, &finishedAt, &reconciledAt, &updatedAt,
+		&reviewerDecisionID, &reviewerRuleID,
 	); err != nil {
 		return nil, err
 	}
@@ -856,6 +876,12 @@ func scanIntent(s scanner) (*Intent, error) {
 	}
 	if retryOf.Valid {
 		i.RetryOf = retryOf.String
+	}
+	if reviewerDecisionID.Valid {
+		i.ReviewerDecisionID = reviewerDecisionID.String
+	}
+	if reviewerRuleID.Valid {
+		i.ReviewerRuleID = reviewerRuleID.String
 	}
 	prepared, err := parseTime(preparedAt.String, "prepared_at")
 	if err != nil {

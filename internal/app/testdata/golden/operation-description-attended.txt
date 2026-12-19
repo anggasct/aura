@@ -38,6 +38,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - principal: Inspect and erase people who talk to your personas: forget (owner), list (owner), show (owner)
 - proactive: Manage proactive checks, briefs, triggers, and budget: status, configure?, budget?, trigger-add?, trigger-list, trigger-update?, suppress?, runs, run?
 - profile: Inspect and manage the learned owner profile: accept^, consolidate (owner), date^, entities, forget^, list, query, reject?, review (owner), set^, show, timeline
+- reviewer: Manage independent action reviewer rules and digests: status (owner), rule list (owner), rule show (owner), rule add^, rule update^, rule delete^, rule undo (owner), pause (owner), resume (owner), decisions (owner), digest show (owner), digest send (owner), suggestions (owner), suggestion dismiss (owner)
 - security: Manage owner approval and sandbox modes: status (owner), approval (owner), sandbox (owner), reset (owner)
 - sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?, mode (owner)
 - skills: Inspect and review agent skills: accept^, create?, disable?, doctor, install (owner), list, reject?, review, search, show, validate
@@ -56,4 +57,5 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - limitations: failed tools, missing capabilities, and turn errors are recorded automatically in the limitation journal (limitations group).
 - memory: past conversations are recalled into your context when they match (memory group).
 - proactive: periodic checks, briefs, and triggers run on a separate budget when enabled (proactive group).
+- reviewer: when enabled, an independent zero-tool reviewer approves eligible low-risk actions under owner rules and sends daily digests (reviewer group).
 - voice: voice notes transcribe into untrusted input and optional spoken replies respect voice preferences (voice group).

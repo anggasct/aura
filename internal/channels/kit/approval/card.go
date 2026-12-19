@@ -209,6 +209,14 @@ func RenderCard(prompt *Prompt, opts CardOptions) RenderedCard {
 	if prompt.TaintSource != "" {
 		lines = append(lines, clean("came in through: "+escape(prompt.TaintSource)))
 	}
+	if prompt.ReviewerAssessment != nil && strings.TrimSpace(prompt.ReviewerAssessment.Summary) != "" {
+		signal := strings.TrimSpace(prompt.ReviewerAssessment.Signal)
+		note := "Reviewer note"
+		if signal != "" {
+			note += " (" + escape(signal) + ")"
+		}
+		lines = append(lines, clean(note+": "+escape(strings.TrimSpace(prompt.ReviewerAssessment.Summary))))
+	}
 
 	toolLine := escape(prompt.ToolName)
 	if prompt.ToolVersion != "" {

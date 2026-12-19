@@ -127,6 +127,7 @@ type Deps struct {
 	OnDropped             func(context.Context, string)
 	ClarificationStore    durable.ClarificationStore
 	ClarificationResolver durable.ClarificationResolver
+	ReviewerUndo          approval.ReviewerUndoHandler
 }
 
 type Adapters []*Adapter
@@ -178,6 +179,7 @@ type Adapter struct {
 	router                PersonaRouter
 	commands              *command.Dispatcher
 	owners                *principal.Resolver
+	reviewerUndo          approval.ReviewerUndoHandler
 	admitted              func(ctx context.Context, class principal.Class)
 	dropped               func(ctx context.Context, reason string)
 	images                atomic.Pointer[vision.Service]
@@ -371,6 +373,7 @@ func New(deps *Deps) (*Adapter, error) {
 	if deps.Access != nil {
 		adapter.access = *deps.Access
 	}
+	adapter.reviewerUndo = deps.ReviewerUndo
 	adapter.state.Store(int32(stateDown))
 	return adapter, nil
 }

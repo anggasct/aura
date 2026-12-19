@@ -78,6 +78,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin/connector"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/search"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
@@ -3247,6 +3248,7 @@ func erasureParticipants(db *sql.DB) ([]principal.Eraser, error) {
 		sessionApprovals,
 		workspace.NewTaintEraser(db, turns),
 		voice.NewSessionEraser(db, turns),
+		reviewer.NewSessionEraser(db, turns),
 		turnstore.NewSessionEraser(db, false),
 		runSessionApprovals,
 		turnstore.NewSessionEraser(db, true),
@@ -3555,6 +3557,14 @@ func runRetentionSweepOnce(ctx context.Context, cfg *appconfig.Config, db *sql.D
 					} else if pruned > 0 {
 						logger.InfoContext(ctx, "self_improvement cycle log retention sweep", "component", "self_improvement", "pruned", pruned)
 					}
+				}
+			}
+		}
+		if cfg != nil {
+			if rvStore, rerr := reviewer.NewStore(db); rerr == nil {
+				patternDays := max(cfg.Reviewer.Suggestions.WindowDays*2, 14)
+				if serr := rvStore.SweepRetention(ctx, now, 90, patternDays); serr != nil {
+					logger.WarnContext(ctx, "reviewer retention sweep failed", "component", "reviewer", "error", serr)
 				}
 			}
 		}
@@ -3996,6 +4006,7 @@ type channelBuildContext struct {
 	ingressRec      *telemetry.IngressRecorder
 	runs            *erasureRuns
 	commands        *command.Dispatcher
+	reviewerUndo    approval.ReviewerUndoHandler
 	logger          *slog.Logger
 }
 
@@ -4014,10 +4025,10 @@ func buildServerChannels(cfg *appconfig.Config, router *auraagent.Router, db *sq
 	if len(visionSvc) > 0 {
 		sharedVision = visionSvc[0]
 	}
-	return buildServerChannelsWithSpeech(cfg, router, db, artifactRoot, mp, runs, commands, logger, sharedVision, nil, nil, false, nil)
+	return buildServerChannelsWithSpeech(cfg, router, db, artifactRoot, mp, runs, commands, logger, sharedVision, nil, nil, false, nil, nil)
 }
 
-func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service, liveVoiceActive bool, liveVoiceRouter *discordLiveVoiceRouter) (serverChannelResult, error) {
+func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service, liveVoiceActive bool, liveVoiceRouter *discordLiveVoiceRouter, reviewerUndo approval.ReviewerUndoHandler) (serverChannelResult, error) {
 	accessRecorder, err := telemetry.NewAccessRecorder(mp)
 	if err != nil {
 		return serverChannelResult{}, err
@@ -4033,6 +4044,7 @@ func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Rout
 		if err != nil {
 			return serverChannelResult{}, err
 		}
+		bc.reviewerUndo = reviewerUndo
 		bc.speechIntake = speechIntake
 		bc.speechService = speechService
 		bc.liveVoiceActive = liveVoiceActive
@@ -4197,6 +4209,7 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 			Vision:            bc.visionSvc,
 			Speech:            discordSpeech,
 			LiveVoice:         liveVoiceDeps,
+			ReviewerUndo:      bc.reviewerUndo,
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
 				bc.principalRec.Admitted(ctx, string(class), principal.ChannelDiscord)
 			},
@@ -4297,6 +4310,7 @@ func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channe
 			UpdateLedger:      ledger,
 			Access:            &settings,
 			OwnerLocation:     ownerLoc,
+			ReviewerUndo:      bc.reviewerUndo,
 			OnAdmitted: func(ctx context.Context, class principal.Class) {
 				bc.principalRec.Admitted(ctx, string(class), principal.ChannelTelegram)
 			},
@@ -5161,6 +5175,7 @@ func buildAppChannel(
 	stt speech.SpeechToTextPort,
 	canvasSvc *canvas.Service,
 	talkMgr *talk.Manager,
+	reviewerMod *reviewer.Module,
 	onPairingOpened func(context.Context, *durable.ApprovalCard),
 	logger *slog.Logger,
 ) (*appchannel.Server, []health.RegisteredCheck, error) {
@@ -5199,6 +5214,7 @@ func buildAppChannel(
 			OnPairingOpened: onPairingOpened,
 			Canvas:          newAppCanvasServiceAdapter(canvasSvc),
 			CanvasHandler:   newAppCanvasFrameHandler(canvasSvc),
+			Reviewer:        newAppReviewerControlAdapter(reviewerMod),
 			Logger:          logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
@@ -9584,37 +9600,44 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 	if p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && b.access != nil {
 		standingTTL = time.Duration(b.access.StandingGrantTTL)
 	}
+	var assessmentJSON string
+	if p.ReviewerAssessment != nil {
+		if encoded, mErr := json.Marshal(p.ReviewerAssessment); mErr == nil {
+			assessmentJSON = string(encoded)
+		}
+	}
 	card := &durable.ApprovalCard{
-		TokenID:           tokenID,
-		ApprovalID:        req.ApprovalID,
-		RunKey:            req.RunKey,
-		SignalName:        req.SignalName,
-		SessionID:         p.SessionID,
-		TurnID:            p.TurnID,
-		ToolName:          p.ToolName,
-		ToolVersion:       p.ToolVersion,
-		ArgumentsDigest:   p.ArgumentsDigest,
-		PreviewDigest:     p.PreviewDigest,
-		Requester:         p.PrincipalID,
-		RequesterClass:    string(req.RequesterClass),
-		PersonaID:         req.AgentID,
-		Channel:           channel,
-		AccountName:       accountName,
-		OwnerActor:        principal.OwnerID,
-		DeliveryClosed:    deliveryClosed,
-		CardText:          cardText,
-		FullArgumentsText: fullArgs,
-		ReasonCode:        p.ReasonCode,
-		RiskClass:         p.RiskClass,
-		FreshApproval:     p.FreshApproval,
-		TaintSource:       p.TaintSource,
-		StandingAllowed:   p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && p.ScopedGrantKey == "" && standingTTL > 0,
-		StandingTTL:       standingTTL,
-		ScopedGrantKey:    p.ScopedGrantKey,
-		ScopedGrantLabel:  p.ScopedGrantLabel,
-		State:             durable.ApprovalCardStatePending,
-		CreatedAt:         req.OpenedAt.UTC(),
-		ExpiresAt:         req.ExpiresAt.UTC(),
+		TokenID:                tokenID,
+		ApprovalID:             req.ApprovalID,
+		RunKey:                 req.RunKey,
+		SignalName:             req.SignalName,
+		SessionID:              p.SessionID,
+		TurnID:                 p.TurnID,
+		ToolName:               p.ToolName,
+		ToolVersion:            p.ToolVersion,
+		ArgumentsDigest:        p.ArgumentsDigest,
+		PreviewDigest:          p.PreviewDigest,
+		Requester:              p.PrincipalID,
+		RequesterClass:         string(req.RequesterClass),
+		PersonaID:              req.AgentID,
+		Channel:                channel,
+		AccountName:            accountName,
+		OwnerActor:             principal.OwnerID,
+		DeliveryClosed:         deliveryClosed,
+		CardText:               cardText,
+		FullArgumentsText:      fullArgs,
+		ReasonCode:             p.ReasonCode,
+		RiskClass:              p.RiskClass,
+		FreshApproval:          p.FreshApproval,
+		TaintSource:            p.TaintSource,
+		StandingAllowed:        p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && p.ScopedGrantKey == "" && standingTTL > 0,
+		StandingTTL:            standingTTL,
+		ScopedGrantKey:         p.ScopedGrantKey,
+		ScopedGrantLabel:       p.ScopedGrantLabel,
+		State:                  durable.ApprovalCardStatePending,
+		ReviewerAssessmentJSON: assessmentJSON,
+		CreatedAt:              req.OpenedAt.UTC(),
+		ExpiresAt:              req.ExpiresAt.UTC(),
 	}
 	if err := b.store.CreateCard(ctx, card); err != nil {
 		existing, found, getErr := b.store.GetCardByApprovalID(ctx, req.ApprovalID)
@@ -14128,4 +14151,406 @@ func (a *selfImproveBenchmarkAdapter) RunABGate(ctx context.Context, req *selfim
 			Violations:         violations,
 		},
 	}, nil
+}
+
+type reviewerModuleWiring struct {
+	cfg           *appconfig.Config
+	db            *sql.DB
+	broadcaster   *broadcast.Broadcaster
+	ledger        *usage.Ledger
+	prices        *usage.PriceRegistry
+	models        harness.ModelSource
+	broker        *toolbroker.Broker
+	staticCatalog reviewer.TargetCatalog
+	approvers     []approvalAdapter
+	dataDir       string
+	clock         durable.Clock
+	logger        *slog.Logger
+}
+
+func buildReviewerModule(w *reviewerModuleWiring) (*reviewer.Module, error) {
+	if w == nil || w.cfg == nil || w.db == nil {
+		return nil, errors.New("reviewer wiring requires config and database")
+	}
+	var modelsPort reviewer.ModelPort
+	if w.models != nil {
+		modelsPort = &reviewerModelsAdapter{
+			cfg:    w.cfg,
+			models: w.models,
+			ledger: w.ledger,
+			prices: w.prices,
+			logger: w.logger,
+		}
+	}
+	var catalogPort reviewer.TargetCatalog
+	switch {
+	case w.broker != nil:
+		catalogPort = &reviewerCatalogAdapter{broker: w.broker}
+	case w.staticCatalog != nil:
+		catalogPort = w.staticCatalog
+	}
+	var digestSender reviewer.DigestSender
+	if w.broadcaster != nil || len(w.approvers) > 0 {
+		digestSender = &reviewerDigestSenderAdapter{
+			broadcaster: w.broadcaster,
+			approvers:   w.approvers,
+			alias:       w.cfg.Proactive.DestinationAlias,
+		}
+	}
+	var installKey []byte
+	if w.dataDir != "" {
+		if confirmer, cErr := operation.NewConfirmer(w.dataDir); cErr == nil {
+			if key, kErr := confirmer.KeyBytes(); kErr == nil {
+				installKey = key
+			}
+		}
+	}
+	vault := resolvedAllSecrets(w.cfg)
+	var secretVault secret.Screen
+	if vault != nil {
+		secretVault = vault
+	}
+	return reviewer.New(&reviewer.Deps{
+		DB:            w.db,
+		Config:        w.cfg.Reviewer,
+		OwnerTimezone: w.cfg.Proactive.Timezone,
+		Models:        modelsPort,
+		Catalog:       catalogPort,
+		Budget:        w.ledger,
+		DigestSender:  digestSender,
+		InstallKey:    installKey,
+		SecretValues: func() []string {
+			return configuredToolSecrets(w.cfg.Tools)
+		},
+		SecretVault: secretVault,
+		Clock:       w.clock,
+		Logger:      w.logger,
+	})
+}
+
+type staticReviewerCatalog struct {
+	entries map[string]reviewer.TargetInfo
+}
+
+func newStaticReviewerCatalog() reviewer.TargetCatalog {
+	entries := map[string]reviewer.TargetInfo{}
+	defs := appconfig.BuiltinToolDefinitions()
+	for i := range defs {
+		entries[defs[i].Name] = reviewer.DefinitionTargetInfo(&defs[i])
+	}
+	for _, cat := range operationCatalogs() {
+		for i := range cat.Descriptors {
+			desc := &cat.Descriptors[i]
+			eligible := desc.Risk != operation.RiskTrustGrant &&
+				desc.Risk != operation.RiskDestructive &&
+				!desc.FreshApproval &&
+				desc.Confirmation != operation.ConfirmPreviewUntilApply &&
+				desc.ActionCategory != tools.ActionCategoryPurchase &&
+				desc.ActionCategory != tools.ActionCategoryOutboundCall &&
+				!strings.HasPrefix(desc.ID, "reviewer.")
+			info := reviewer.TargetInfo{
+				Found:         true,
+				Eligible:      eligible,
+				HasParameters: len(desc.Params) > 0,
+			}
+			entries[desc.ID] = info
+			entries[operation.ToolName(desc.ID)] = info
+		}
+	}
+	return &staticReviewerCatalog{entries: entries}
+}
+
+func (c *staticReviewerCatalog) LookupTarget(target string) reviewer.TargetInfo {
+	if c == nil {
+		return reviewer.TargetInfo{}
+	}
+	return c.entries[target]
+}
+
+type reviewerModelsAdapter struct {
+	cfg    *appconfig.Config
+	models harness.ModelSource
+	ledger *usage.Ledger
+	prices *usage.PriceRegistry
+	logger *slog.Logger
+}
+
+func (a *reviewerModelsAdapter) InvokeZeroTool(ctx context.Context, req *reviewer.ModelCallRequest) (reviewer.ModelCallResult, error) {
+	if a.models == nil || a.cfg == nil || req == nil {
+		return reviewer.ModelCallResult{}, errors.New("reviewer model runner is unavailable")
+	}
+	defaultModel := a.cfg.Models.Definitions["primary"].Model
+	if defaultModel == "" {
+		for k := range a.cfg.Models.Definitions {
+			if m := a.cfg.Models.Definitions[k].Model; m != "" {
+				defaultModel = m
+				break
+			}
+		}
+	}
+	routeFn, err := model.RouteModelName(a.cfg.Models, a.cfg.ModelRoutes, defaultModel)
+	if err != nil {
+		return reviewer.ModelCallResult{}, err
+	}
+	resolvedModelName := defaultModel
+	if strings.TrimSpace(req.Route) != "" {
+		resolvedModelName, err = routeFn(strings.TrimSpace(req.Route))
+		if err != nil {
+			return reviewer.ModelCallResult{}, err
+		}
+	}
+	llmModel, err := a.models.LLM(ctx, resolvedModelName)
+	if err != nil {
+		return reviewer.ModelCallResult{}, fmt.Errorf("resolve reviewer model %q: %w", resolvedModelName, err)
+	}
+	modelDefID := resolveModelDefIDForName(a.cfg, strings.TrimSpace(req.Route), resolvedModelName)
+	attr := &usage.Attribution{
+		AgentID:        auraagent.DefaultID,
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: string(principal.ClassOwner),
+		BudgetPool:     usage.PoolReviewer,
+	}
+	callCtx := usage.WithAttribution(ctx, attr)
+	if a.ledger != nil {
+		wrapped, berr := usage.NewBudgeted(llmModel, a.ledger, modelDefID, attr, a.logger)
+		if berr != nil {
+			return reviewer.ModelCallResult{}, berr
+		}
+		llmModel = wrapped
+	}
+
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 || maxTokens > 4096 {
+		maxTokens = 512
+	}
+	var temperature float32
+	genCfg := &aurallm.GenerateContentConfig{
+		Temperature:     &temperature,
+		MaxOutputTokens: int32(maxTokens),
+	}
+	if strings.TrimSpace(req.System) != "" {
+		genCfg.SystemInstruction = aurallm.NewContentFromText(req.System, aurallm.RoleUser)
+	}
+	var collected strings.Builder
+	var promptTokens, completionTokens int64
+	for resp, rerr := range llmModel.GenerateContent(callCtx, &aurallm.LLMRequest{
+		Contents: []*aurallm.Content{{
+			Role:  aurallm.RoleUser,
+			Parts: []*aurallm.Part{{Text: req.Prompt}},
+		}},
+		Config: genCfg,
+	}, false) {
+		if rerr != nil {
+			return reviewer.ModelCallResult{}, rerr
+		}
+		if resp == nil {
+			continue
+		}
+		if resp.UsageMetadata != nil {
+			promptTokens = int64(resp.UsageMetadata.PromptTokenCount)
+			completionTokens = int64(resp.UsageMetadata.CandidatesTokenCount)
+		}
+		if resp.Content != nil {
+			for _, part := range resp.Content.Parts {
+				if part != nil && part.Text != "" {
+					collected.WriteString(part.Text)
+				}
+			}
+		}
+	}
+	var costMicros int64
+	if a.prices != nil {
+		if price, pErr := a.prices.At(modelDefID, a.cfg.Usage.Currency, time.Now().UTC()); pErr == nil && price != nil {
+			costMicros = price.CostMicros(usage.Usage{
+				InputTokens:  promptTokens,
+				OutputTokens: completionTokens,
+			})
+		}
+	}
+	return reviewer.ModelCallResult{
+		Text:              collected.String(),
+		ModelDefinitionID: modelDefID,
+		CostMicros:        costMicros,
+	}, nil
+}
+
+type reviewerCatalogAdapter struct {
+	broker *toolbroker.Broker
+}
+
+func (a *reviewerCatalogAdapter) LookupTarget(target string) reviewer.TargetInfo {
+	if a == nil || a.broker == nil {
+		return reviewer.TargetInfo{}
+	}
+	if def, ok := a.broker.Definition(target, tools.Version); ok {
+		return reviewer.DefinitionTargetInfo(&def)
+	}
+	toolName := operation.ToolName(target)
+	if def, ok := a.broker.Definition(toolName, tools.Version); ok {
+		return reviewer.DefinitionTargetInfo(&def)
+	}
+	return reviewer.TargetInfo{}
+}
+
+type digestButtonSender interface {
+	SendDigestMessage(ctx context.Context, text string, buttons []approval.InlineButton) error
+}
+
+type reviewerDigestSenderAdapter struct {
+	broadcaster *broadcast.Broadcaster
+	approvers   []approvalAdapter
+	alias       string
+}
+
+func (a *reviewerDigestSenderAdapter) SendDigest(ctx context.Context, digest *reviewer.RenderedDigest) error {
+	if a == nil || digest == nil {
+		return nil
+	}
+	var buttons []approval.InlineButton
+	for i := range digest.Groups {
+		grp := &digest.Groups[i]
+		if grp.UndoCallback == "" {
+			continue
+		}
+		shortID := grp.RuleID
+		if len(shortID) > 12 {
+			shortID = shortID[:12]
+		}
+		buttons = append(buttons, approval.InlineButton{
+			Label:        "Undo rule " + shortID,
+			CallbackData: grp.UndoCallback,
+		})
+	}
+	sentDirect := false
+	for _, ap := range a.approvers {
+		if sender, ok := ap.(digestButtonSender); ok {
+			if err := sender.SendDigestMessage(ctx, digest.Text, buttons); err == nil {
+				sentDirect = true
+			}
+		}
+	}
+	if sentDirect || a.broadcaster == nil || strings.TrimSpace(a.alias) == "" {
+		return nil
+	}
+	_, _, err := a.broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:         "reviewer",
+		IdempotencyKey:   "rvdig-" + digest.GeneratedAt.UTC().Format("20060102T150405Z"),
+		Priority:         broadcast.PriorityInfo,
+		DestinationAlias: a.alias,
+		ContentJSON:      notifyContentJSON(digest.Text),
+		CreatedAt:        digest.GeneratedAt.UTC(),
+	})
+	return err
+}
+
+type lateReviewerUndo struct {
+	mu  sync.RWMutex
+	mod *reviewer.Module
+}
+
+func (l *lateReviewerUndo) Bind(mod *reviewer.Module) {
+	l.mu.Lock()
+	l.mod = mod
+	l.mu.Unlock()
+}
+
+func (l *lateReviewerUndo) Handle(ctx context.Context, payload string, actorClass principal.Class, actorID string) (string, error) {
+	l.mu.RLock()
+	mod := l.mod
+	l.mu.RUnlock()
+	if mod == nil {
+		return "", errors.New("reviewer is unavailable")
+	}
+	rule, err := mod.HandleUndoCallback(ctx, payload, actorClass, actorID)
+	if err != nil {
+		return "", err
+	}
+	return "Disabled reviewer rule " + rule.Name, nil
+}
+
+type appReviewerControlAdapter struct {
+	mod *reviewer.Module
+}
+
+func newAppReviewerControlAdapter(mod *reviewer.Module) appchannel.ReviewerControl {
+	if mod == nil {
+		return nil
+	}
+	return &appReviewerControlAdapter{mod: mod}
+}
+
+func (a *appReviewerControlAdapter) UndoRule(ctx context.Context, ruleID, reason, actor string) (appchannel.ReviewerRuleUndoResult, error) {
+	rule, err := a.mod.UndoRule(ctx, ruleID, "", reason, actor)
+	if err != nil {
+		if fault.HasCode(err, reviewer.ErrorCodeNotFound) {
+			return appchannel.ReviewerRuleUndoResult{}, fault.New(appchannel.ErrorCodeNotFound, "reviewer rule not found")
+		}
+		return appchannel.ReviewerRuleUndoResult{}, err
+	}
+	return appchannel.ReviewerRuleUndoResult{
+		RuleID:    rule.ID,
+		Enabled:   rule.Enabled,
+		RevokedAt: rule.RevokedAt,
+	}, nil
+}
+
+func (a *appReviewerControlAdapter) Pause(ctx context.Context, actor string) (appchannel.ReviewerPauseResult, error) {
+	st, err := a.mod.Pause(ctx, actor)
+	if err != nil {
+		return appchannel.ReviewerPauseResult{}, err
+	}
+	return appchannel.ReviewerPauseResult{
+		Paused:   st.Paused,
+		PausedAt: st.PausedAt,
+	}, nil
+}
+
+func (a *appReviewerControlAdapter) Resume(ctx context.Context, actor string) (appchannel.ReviewerPauseResult, error) {
+	st, err := a.mod.Resume(ctx, actor)
+	if err != nil {
+		return appchannel.ReviewerPauseResult{}, err
+	}
+	return appchannel.ReviewerPauseResult{
+		Paused: st.Paused,
+	}, nil
+}
+
+type lateActionReviewer struct {
+	mu  sync.RWMutex
+	mod toolbroker.ActionReviewer
+}
+
+func (l *lateActionReviewer) Bind(mod toolbroker.ActionReviewer) {
+	l.mu.Lock()
+	l.mod = mod
+	l.mu.Unlock()
+}
+
+func (l *lateActionReviewer) Review(ctx context.Context, req *toolbroker.ReviewRequest) (toolbroker.ReviewResult, error) {
+	l.mu.RLock()
+	mod := l.mod
+	l.mu.RUnlock()
+	if mod == nil {
+		return toolbroker.ReviewResult{Verdict: toolbroker.ReviewerEscalate}, nil
+	}
+	return mod.Review(ctx, req)
+}
+
+func (l *lateActionReviewer) LinkEffectIntent(ctx context.Context, decisionID, effectIntentID string) error {
+	l.mu.RLock()
+	mod := l.mod
+	l.mu.RUnlock()
+	if mod == nil {
+		return nil
+	}
+	return mod.LinkEffectIntent(ctx, decisionID, effectIntentID)
+}
+
+func (l *lateActionReviewer) ObserveOwnerDecision(ctx context.Context, prompt *toolbroker.ApprovalPrompt, approved bool) {
+	l.mu.RLock()
+	mod := l.mod
+	l.mu.RUnlock()
+	if mod != nil {
+		mod.ObserveOwnerDecision(ctx, prompt, approved)
+	}
 }

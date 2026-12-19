@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -530,6 +531,31 @@ func (a *Adapter) handleCallback(ctx context.Context, query *callbackQuery) {
 		return
 	}
 	if query != nil {
+		if strings.HasPrefix(query.Data, "rvundo:") {
+			if a.reviewerUndo == nil || query.From == nil || query.From.ID <= 0 || query.From.IsBot {
+				a.answerCallbackWithText(ctx, query, "Reviewer undo is unavailable.")
+				a.drop(ctx, callbackScope(query), dropCallbackRejected, true)
+				return
+			}
+			actorID := strconv.FormatInt(query.From.ID, 10)
+			actorClass := principal.ClassTrusted
+			if a.owners != nil && slices.Contains(a.owners.OwnerExternalIDs(principal.ChannelTelegram), actorID) {
+				actorClass = principal.ClassOwner
+			} else if ownerChat, ok := a.ownerChatID(); ok && ownerChat == query.From.ID {
+				actorClass = principal.ClassOwner
+			}
+			msg, err := a.reviewerUndo(ctx, query.Data, actorClass, actorID)
+			if err != nil {
+				a.answerCallbackWithText(ctx, query, "Undo rejected.")
+				a.drop(ctx, callbackScope(query), dropCallbackRejected, true)
+				return
+			}
+			if msg == "" {
+				msg = "Reviewer rule disabled."
+			}
+			a.answerCallbackWithText(ctx, query, msg)
+			return
+		}
 		if tokenID, action, ok := approval.ParseDurableCallbackData(query.Data); ok {
 			resolved, notice := a.resolveDurableCallback(ctx, query, tokenID, action)
 			a.answerCallbackWithText(ctx, query, notice)

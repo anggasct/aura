@@ -13,7 +13,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	wantTop := []string{
 		"agents", "apikey", "approvals", "attachments", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "devices", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "hooks", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
-		"models", "owner", "pairing", "persona", "plan", "plugin", "principal", "proactive", "profile",
+		"models", "owner", "pairing", "persona", "plan", "plugin", "principal", "proactive", "profile", "reviewer",
 		"security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "todo", "usage", "version", "voice", "workflow", "workspace",
 	}
 
@@ -69,6 +69,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"principal":   {"forget", "list", "show"},
 		"proactive":   {"budget", "configure", "run", "runs", "status", "suppress", "trigger-add", "trigger-list", "trigger-update"},
 		"profile":     {"accept", "consolidate", "date", "entities", "forget", "list", "query", "reject", "review", "set", "show", "timeline"},
+		"reviewer":    {"decisions", "digest", "pause", "resume", "rule", "status", "suggestion", "suggestions"},
 		"security":    {"approval", "reset", "sandbox", "status"},
 		"sessions":    {"compact", "export", "fork", "mode", "replay", "transcript"},
 		"skills":      {"accept", "create", "disable", "doctor", "install", "list", "reject", "review", "search", "show", "validate"},

@@ -47,6 +47,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/profile/profiletest"
+	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
@@ -196,7 +197,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -931,6 +932,29 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("selfimprove.New: %v", err)
 			}
+			reviewerMod, err := reviewer.New(&reviewer.Deps{DB: db, Config: reviewer.Default(), Clock: clock})
+			if err != nil {
+				t.Fatalf("reviewer.New: %v", err)
+			}
+			if _, err := reviewerMod.AddRule(t.Context(), &reviewer.Rule{
+				ID:          "rvr_rules_1",
+				Name:        "Seed calendar rule",
+				Description: "Approve personal calendar standup events",
+				Effect:      reviewer.RuleEffectAllow,
+				Scope: reviewer.RuleScope{
+					Targets: []string{"calendar_create"},
+					ArgumentConstraints: []reviewer.ArgumentConstraint{
+						{Field: "calendar", Op: "equals", Value: "personal"},
+					},
+				},
+				Limits: reviewer.RuleLimits{
+					MaxApprovalsPerDay:     10,
+					MaxApprovalsPerSession: 3,
+					AllowedOrigins:         []string{"terminal"},
+				},
+			}, principal.OwnerID); err != nil {
+				t.Fatalf("seed reviewer rule: %v", err)
+			}
 			canvasMod, err := canvas.New(&canvas.ModuleDeps{DB: db, Now: clock.Now})
 			if err != nil {
 				t.Fatalf("canvas.New: %v", err)
@@ -1006,6 +1030,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				principalOperations.Bindings(),
 				proactiveMod.Bindings(),
 				profileOperations.Bindings(),
+				reviewerMod.Bindings(),
 				securityOperations.Bindings(),
 				hooksOperations.Bindings(),
 				selfImproveMod.Bindings(),
@@ -1123,7 +1148,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		AnswerCards: answer,
 
 		WithDiscovery: true,
-		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors(), goals.Behaviors(), voice.Behaviors(), selfimprove.Behaviors()),
+		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors(), goals.Behaviors(), voice.Behaviors(), selfimprove.Behaviors(), reviewer.Behaviors()),
 	})
 	registrations := rig.Registry.Tools()
 	for i := range registrations {
@@ -1189,6 +1214,9 @@ var registrySampleInput = map[string]string{
 	"aura_benchmarks_compare":     `{"baseline":"bmr_rules_base","candidate":"bmr_rules_cand"}`,
 	"aura_benchmarks_list":        `{}`,
 	"aura_benchmarks_show":        `{"id":"seeded-active-benchmark"}`,
+	"aura_reviewer_rule_add":      `{"name":"Calendar standups","description":"Approve personal calendar standups","effect":"allow","scope":{"targets":["calendar_create"],"argument_constraints":[{"field":"calendar","op":"equals","value":"personal"}]},"limits":{"max_approvals_per_day":10,"max_approvals_per_session":3,"allowed_origins":["terminal"]}}`,
+	"aura_reviewer_rule_update":   `{"id":"rvr_rules_1","name":"Calendar standups v2","description":"Updated standups rule","effect":"allow","enabled":true,"scope":{"targets":["calendar_create"],"argument_constraints":[{"field":"calendar","op":"equals","value":"personal"}]},"limits":{"max_approvals_per_day":10,"max_approvals_per_session":3,"allowed_origins":["terminal"]}}`,
+	"aura_reviewer_rule_delete":   `{"id":"rvr_rules_1"}`,
 	"aura_bindings_explain":       `{"channel":"discord","account":"office"}`,
 	"aura_broadcast_notify":       `{"message":"status check"}`,
 	"aura_broadcast_status":       `{}`,

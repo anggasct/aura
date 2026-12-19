@@ -23,6 +23,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
@@ -88,6 +89,7 @@ func Schemas() []sqlite.SchemaOwner {
 		talk.Schema(),
 		federation.Schema(),
 		benchmark.Schema(),
+		reviewer.Schema(),
 	}
 }
 

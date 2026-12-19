@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -659,6 +660,19 @@ func (a *Adapter) resolveComponentClick(ctx context.Context, interaction *intera
 		return
 	}
 	if a.handleClarificationComponent(ctx, interaction) {
+		return
+	}
+	if strings.HasPrefix(interaction.Data.CustomID, "rvundo:") {
+		defer a.ackInteraction(ctx, interaction)
+		if a.reviewerUndo == nil {
+			return
+		}
+		actorID := interaction.actorID()
+		actorClass := principal.ClassTrusted
+		if a.owners != nil && slices.Contains(a.owners.OwnerExternalIDs(principal.ChannelDiscord), actorID) {
+			actorClass = principal.ClassOwner
+		}
+		_, _ = a.reviewerUndo(ctx, interaction.Data.CustomID, actorClass, actorID)
 		return
 	}
 	if tokenID, action, ok := approval.ParseDurableCallbackData(interaction.Data.CustomID); ok {

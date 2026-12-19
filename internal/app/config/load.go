@@ -164,6 +164,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		validateStaff(cfg.Staff),
 		validateLimitations(cfg.Limitations),
 		validateSelfImprovement(cfg.SelfImprovement),
+		configkit.Under("reviewer", cfg.Reviewer.Validate()),
 		validateResilience(cfg.Resilience),
 		validateAccess(cfg.Access),
 		validateSync(cfg.Sync),

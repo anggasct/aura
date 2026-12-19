@@ -129,6 +129,7 @@ type Deps struct {
 	OnDropped             func(ctx context.Context, reason string)
 	ClarificationStore    durable.ClarificationStore
 	ClarificationResolver durable.ClarificationResolver
+	ReviewerUndo          approval.ReviewerUndoHandler
 }
 
 type Adapters []*Adapter
@@ -201,6 +202,7 @@ type Adapter struct {
 	stops                 *approval.Registry
 	clarificationStore    durable.ClarificationStore
 	clarificationResolver durable.ClarificationResolver
+	reviewerUndo          approval.ReviewerUndoHandler
 	ownerLoc              *time.Location
 	proposalTTL           time.Duration
 	targetsMu             sync.Mutex
@@ -308,6 +310,7 @@ func New(deps *Deps) (*Adapter, error) {
 		commands:    deps.Commands,
 		secretVault: deps.SecretVault,
 
+		reviewerUndo:    deps.ReviewerUndo,
 		identityRefresh: make(chan struct{}, 1),
 	}
 	adapter.state.Store(int32(stateDown))

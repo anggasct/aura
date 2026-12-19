@@ -28,9 +28,22 @@ type authorization struct {
 
 	previewLines []string
 
-	standingAllowed  bool
-	scopedGrantKey   string
-	scopedGrantLabel string
+	standingAllowed    bool
+	scopedGrantKey     string
+	scopedGrantLabel   string
+	preGate            PreGateDecision
+	strict             bool
+	unattended         bool
+	reviewerApproved   bool
+	reviewerDecisionID string
+	reviewerRuleID     string
+	reviewerAssessment *ReviewerAssessment
+}
+
+type authorizationOutcome struct {
+	State              string
+	ReviewerDecisionID string
+	ReviewerRuleID     string
 }
 
 func (a *authorization) forOperation() bool {
@@ -38,31 +51,81 @@ func (a *authorization) forOperation() bool {
 }
 
 type authorizationRecord struct {
-	State         string           `json:"state"`
-	RequestDigest string           `json:"request_digest"`
-	Failure       *recordedFailure `json:"failure,omitempty"`
-	WaitOpenedAt  *time.Time       `json:"wait_opened_at,omitempty"`
-	WaitEndedAt   *time.Time       `json:"wait_ended_at,omitempty"`
+	State              string           `json:"state"`
+	RequestDigest      string           `json:"request_digest"`
+	ReviewerDecisionID string           `json:"reviewer_decision_id,omitempty"`
+	ReviewerRuleID     string           `json:"reviewer_rule_id,omitempty"`
+	Failure            *recordedFailure `json:"failure,omitempty"`
+	WaitOpenedAt       *time.Time       `json:"wait_opened_at,omitempty"`
+	WaitEndedAt        *time.Time       `json:"wait_ended_at,omitempty"`
 }
 
-func (b *Broker) authorize(ctx context.Context, slot *toolcall.Slot, call *authorization) (string, error) {
+func (b *Broker) authorize(ctx context.Context, slot *toolcall.Slot, call *authorization) (authorizationOutcome, error) {
 	scope, ok := durable.TurnScopeFrom(ctx)
+	if b.reviewer != nil && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass {
+		tier, eligible := reviewerEligible(call.canonical, call.definition, call.preGate, call.strict)
+		if eligible {
+			eval, reviewErr := b.evaluateReviewer(ctx, scope, slot, call, tier, false)
+			if reviewErr == nil {
+				res := eval.Result
+				switch res.Verdict {
+				case ReviewerApprove:
+					if eval.Verified {
+						call.reviewerApproved = true
+						call.reviewerDecisionID = res.DecisionID
+						call.reviewerRuleID = res.RuleID
+						call.expiry = eval.BoundedExpiry
+					} else if call.unattended {
+						return authorizationOutcome{State: ApprovalMissing}, unattendedRefusal(call.canonical, call.definition)
+					}
+				case ReviewerDeny:
+					reason := res.Reason
+					if reason == "" {
+						reason = "denied by action reviewer"
+					}
+					return authorizationOutcome{
+						State:              ApprovalRejected,
+						ReviewerDecisionID: res.DecisionID,
+						ReviewerRuleID:     res.RuleID,
+					}, errorf(ResultPolicyDenied, "tool %q denied by action reviewer: %s", toolKey(call.canonical), redact([]byte(reason), b.secretValues()))
+				default:
+					if res.Assessment != nil {
+						call.reviewerAssessment = res.Assessment
+					}
+					if call.unattended {
+						return authorizationOutcome{State: ApprovalMissing}, unattendedRefusal(call.canonical, call.definition)
+					}
+				}
+			} else if call.unattended {
+				return authorizationOutcome{State: ApprovalMissing}, unattendedRefusal(call.canonical, call.definition)
+			}
+		} else {
+			if call.unattended {
+				return authorizationOutcome{State: ApprovalMissing}, unattendedRefusal(call.canonical, call.definition)
+			}
+			if eval, advErr := b.evaluateReviewer(ctx, scope, slot, call, tier, true); advErr == nil && eval.Result.Assessment != nil {
+				call.reviewerAssessment = eval.Result.Assessment
+			}
+		}
+	} else if call.unattended && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass {
+		return authorizationOutcome{State: ApprovalMissing}, unattendedRefusal(call.canonical, call.definition)
+	}
 	if !ok {
 		return b.decideAuthorization(ctx, call)
 	}
-	if b.durableApprovals != nil && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass {
+	if b.durableApprovals != nil && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass && !call.reviewerApproved {
 		return b.authorizeDurable(ctx, scope, slot, call)
 	}
 	raw, err := scope.Invocation().RunAction(ctx, slot.Action("authorization"), func(ctx context.Context) ([]byte, error) {
 		return b.recordAuthorization(ctx, call)
 	})
 	if err != nil {
-		return ApprovalRejected, b.unrecordedAuthorization(call.canonical, err)
+		return authorizationOutcome{State: ApprovalRejected}, b.unrecordedAuthorization(call.canonical, err)
 	}
 	return b.readAuthorization(ctx, raw, call.canonical)
 }
 
-func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope, slot *toolcall.Slot, call *authorization) (string, error) {
+func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope, slot *toolcall.Slot, call *authorization) (authorizationOutcome, error) {
 	outcome, err := b.waitDurableApproval(ctx, scope, durableApprovalParams{
 		request:       call.canonical,
 		openActionKey: slot.Action("approval-open"),
@@ -92,10 +155,24 @@ func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope,
 		},
 	})
 	if err != nil {
-		return ApprovalRejected, err
+		return authorizationOutcome{State: ApprovalRejected}, err
 	}
 
 	raw, err := scope.Invocation().RunAction(ctx, slot.Action("authorization"), func(actionCtx context.Context) ([]byte, error) {
+		if b.reviewer != nil && (outcome.Approved || outcome.Decision == durable.ApprovalDecisionRejected) {
+			obsPrompt := &ApprovalPrompt{
+				ToolName:      call.canonical.ToolName,
+				ToolVersion:   call.canonical.ToolVersion,
+				SessionID:     call.canonical.SessionID,
+				TurnID:        call.canonical.TurnID,
+				PrincipalID:   call.canonical.PrincipalID,
+				Arguments:     string(call.canonical.Arguments),
+				RiskClass:     string(call.definition.Risk),
+				FreshApproval: call.definition.FreshApproval,
+				TaintSource:   taintSourceOf(call.canonical),
+			}
+			b.reviewer.ObserveOwnerDecision(actionCtx, obsPrompt, outcome.Approved)
+		}
 		record := authorizationRecord{
 			RequestDigest: call.canonical.RequestDigest,
 		}
@@ -134,49 +211,53 @@ func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope,
 		return json.Marshal(record)
 	})
 	if err != nil {
-		return ApprovalRejected, b.unrecordedAuthorization(call.canonical, err)
+		return authorizationOutcome{State: ApprovalRejected}, b.unrecordedAuthorization(call.canonical, err)
 	}
 	return b.readAuthorization(ctx, raw, call.canonical)
 }
 
-func (b *Broker) decideAuthorization(ctx context.Context, call *authorization) (string, error) {
+func (b *Broker) decideAuthorization(ctx context.Context, call *authorization) (authorizationOutcome, error) {
 	return b.decideAuthorizationWith(ctx, ctx, call)
 }
 
-func (b *Broker) decideAuthorizationWith(turnCtx, callCtx context.Context, call *authorization) (string, error) {
+func (b *Broker) decideAuthorizationWith(turnCtx, callCtx context.Context, call *authorization) (authorizationOutcome, error) {
 	if err := b.contextError(turnCtx, call.canonical.Deadline); err != nil {
-		return ApprovalRejected, err
+		return authorizationOutcome{State: ApprovalRejected}, err
 	}
 	key := toolKey(call.canonical)
-	if call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass {
+	if call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass && !call.reviewerApproved {
 		if call.forOperation() && !b.sessionReachable(call.canonical) {
-			return ApprovalMissing, operationNoApprover(call.canonical, call.definition)
+			return authorizationOutcome{State: ApprovalMissing}, operationNoApprover(call.canonical, call.definition)
 		}
 		if call.canonical.Tainted && requestClass(call.canonical) == principal.ClassPublic {
-			return ApprovalMissing, errorf(ResultUntrustedInputNoApprover, "tool %q needs approval because this turn carries untrusted input, and a public principal's turn never asks the owner", key)
+			return authorizationOutcome{State: ApprovalMissing}, errorf(ResultUntrustedInputNoApprover, "tool %q needs approval because this turn carries untrusted input, and a public principal's turn never asks the owner", key)
 		}
 		if call.canonical.Tainted && !b.sessionReachable(call.canonical) {
-			return ApprovalMissing, errorf(ResultUntrustedInputNoApprover, "tool %q needs approval because this turn carries untrusted input, and nobody can be asked", key)
+			return authorizationOutcome{State: ApprovalMissing}, errorf(ResultUntrustedInputNoApprover, "tool %q needs approval because this turn carries untrusted input, and nobody can be asked", key)
 		}
 		if b.decider == nil {
-			return ApprovalMissing, errorf(ResultApprovalRequired, "tool %q requires approval", key)
+			return authorizationOutcome{State: ApprovalMissing}, errorf(ResultApprovalRequired, "tool %q requires approval", key)
 		}
 	}
 	state, err := b.approvalAnswer(callCtx, call)
 	if err != nil {
-		return state, err
+		return authorizationOutcome{State: state}, err
 	}
 	if err := b.contextError(turnCtx, call.expiry); err != nil {
-		return ApprovalRejected, err
+		return authorizationOutcome{State: ApprovalRejected}, err
 	}
 	grant, err := b.engine.GrantUntil(callCtx, toApprovalRequest(call.canonical, b.PolicyVersion()), call.expiry)
 	if err != nil {
-		return state, mapApprovalError(err)
+		return authorizationOutcome{State: state}, mapApprovalError(err)
 	}
 	if err := b.engine.ValidateAndConsume(callCtx, toApprovalRequest(call.canonical, b.PolicyVersion()), &grant); err != nil {
-		return state, mapApprovalError(err)
+		return authorizationOutcome{State: state}, mapApprovalError(err)
 	}
-	return state, nil
+	return authorizationOutcome{
+		State:              state,
+		ReviewerDecisionID: call.reviewerDecisionID,
+		ReviewerRuleID:     call.reviewerRuleID,
+	}, nil
 }
 
 func unattendedRefusal(request *ToolRequest, definition *tools.Definition) error {
@@ -193,6 +274,9 @@ func unattendedRefusal(request *ToolRequest, definition *tools.Definition) error
 func (b *Broker) approvalAnswer(ctx context.Context, call *authorization) (string, error) {
 	if call.bypass {
 		return ApprovalBypass, nil
+	}
+	if call.reviewerApproved {
+		return ApprovalReviewer, nil
 	}
 	if call.scopedAuto {
 		return ApprovalAuto, nil
@@ -218,6 +302,9 @@ func (b *Broker) approvalAnswer(ctx context.Context, call *authorization) (strin
 		}
 		return ApprovalRejected, errorf(ResultPolicyDenied, "tool %q approval failed closed: %s", key, redact([]byte(err.Error()), b.secretValues()))
 	}
+	if b.reviewer != nil {
+		b.reviewer.ObserveOwnerDecision(ctx, prompt, accepted)
+	}
 	if !accepted {
 		return ApprovalRejected, errorf(ResultApprovalRequired, "tool %q approval was rejected", key)
 	}
@@ -227,8 +314,13 @@ func (b *Broker) approvalAnswer(ctx context.Context, call *authorization) (strin
 func (b *Broker) recordAuthorization(ctx context.Context, call *authorization) ([]byte, error) {
 	callCtx, cancel := b.withCallDeadline(ctx, call.canonical.Deadline)
 	defer cancel()
-	state, err := b.decideAuthorizationWith(ctx, callCtx, call)
-	record := authorizationRecord{State: state, RequestDigest: call.canonical.RequestDigest}
+	outcome, err := b.decideAuthorizationWith(ctx, callCtx, call)
+	record := authorizationRecord{
+		State:              outcome.State,
+		RequestDigest:      call.canonical.RequestDigest,
+		ReviewerDecisionID: outcome.ReviewerDecisionID,
+		ReviewerRuleID:     outcome.ReviewerRuleID,
+	}
 	if err != nil {
 		var refusal *fault.Error[ResultClass]
 		if ctx.Err() != nil || !errors.As(err, &refusal) || !recordableClass(refusal.Code) {
@@ -260,20 +352,25 @@ func (b *Broker) unrecordedAuthorization(canonical *ToolRequest, err error) erro
 	return errorf(class, "tool %q authorization failed closed: %s", toolKey(canonical), redact([]byte(err.Error()), b.secretValues()))
 }
 
-func (b *Broker) readAuthorization(ctx context.Context, raw []byte, canonical *ToolRequest) (string, error) {
+func (b *Broker) readAuthorization(ctx context.Context, raw []byte, canonical *ToolRequest) (authorizationOutcome, error) {
 	record, ok := decodeAuthorization(raw)
 	if !ok || record.RequestDigest != canonical.RequestDigest {
-		return ApprovalRejected, errorf(ResultPolicyDenied, "tool %q has a recorded authorization that does not belong to this request", toolKey(canonical))
+		return authorizationOutcome{State: ApprovalRejected}, errorf(ResultPolicyDenied, "tool %q has a recorded authorization that does not belong to this request", toolKey(canonical))
 	}
 	if record.WaitOpenedAt != nil && record.WaitEndedAt != nil {
 		if ctrl := turn.DeadlineControllerFrom(ctx); ctrl != nil {
 			ctrl.CreditCompletedWait(*record.WaitOpenedAt, *record.WaitEndedAt)
 		}
 	}
-	if record.Failure == nil {
-		return record.State, nil
+	out := authorizationOutcome{
+		State:              record.State,
+		ReviewerDecisionID: record.ReviewerDecisionID,
+		ReviewerRuleID:     record.ReviewerRuleID,
 	}
-	return record.State, fault.New(record.Failure.Class, string(redact([]byte(record.Failure.Detail), b.secretValues())))
+	if record.Failure == nil {
+		return out, nil
+	}
+	return out, fault.New(record.Failure.Class, string(redact([]byte(record.Failure.Detail), b.secretValues())))
 }
 
 func decodeAuthorization(raw []byte) (authorizationRecord, bool) {
@@ -298,7 +395,7 @@ func (r *authorizationRecord) consistent() bool {
 		return false
 	}
 	switch r.State {
-	case ApprovalAuto, ApprovalStanding, ApprovalApproved, ApprovalBypass:
+	case ApprovalAuto, ApprovalStanding, ApprovalApproved, ApprovalBypass, ApprovalReviewer:
 		return true
 	case ApprovalRejected, ApprovalMissing:
 		return refused

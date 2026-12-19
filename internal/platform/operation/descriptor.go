@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 type Exposure string
@@ -60,6 +61,7 @@ type Descriptor struct {
 	Description          string
 	Exposure             Exposure
 	Risk                 Risk
+	ActionCategory       tools.ActionCategory
 	Commit               CommitClass
 	FreshApproval        bool
 	Sink                 bool

@@ -16,6 +16,7 @@ import (
 	policy "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -44,6 +45,30 @@ const (
 	RoutedUnavailable = "unavailable"
 )
 
+type ReviewerAssessment struct {
+	Signal         string   `json:"signal"`
+	Summary        string   `json:"summary"`
+	MatchedRuleIDs []string `json:"matched_rule_ids,omitempty"`
+}
+
+type InlineButton struct {
+	Label        string
+	CallbackData string
+}
+
+type ReviewerUndoHandler func(ctx context.Context, payload string, actorClass principal.Class, actorID string) (string, error)
+
+func FromToolBrokerAssessment(a *toolbroker.ReviewerAssessment) *ReviewerAssessment {
+	if a == nil {
+		return nil
+	}
+	return &ReviewerAssessment{
+		Signal:         a.Signal,
+		Summary:        a.Summary,
+		MatchedRuleIDs: append([]string(nil), a.MatchedRuleIDs...),
+	}
+}
+
 type Prompt struct {
 	ToolName         string
 	ToolVersion      string
@@ -67,6 +92,7 @@ type Prompt struct {
 	ScopedGrantKey       string
 	ScopedGrantLabel     string
 	Delegation           *turn.DelegationContext
+	ReviewerAssessment   *ReviewerAssessment
 }
 
 type Requester struct {

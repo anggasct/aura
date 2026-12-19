@@ -46,6 +46,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
@@ -233,6 +234,7 @@ func operationCatalogs() []operation.Catalog {
 		principalops.PrincipalCatalog(),
 		proactive.Catalog(),
 		profile.Catalog(),
+		reviewer.Catalog(),
 		securityops.Catalog(),
 		selfimprove.Catalog(),
 		turnops.Catalog(),
@@ -605,7 +607,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	usageLedger, err := usage.NewTurnLedger(cfg.Usage, cfg.Access, a.db, priceReg, a.logger)
+	usageLedger, err := usage.NewTurnLedger(
+		cfg.Usage, cfg.Access, a.db, priceReg, a.logger,
+		usage.WithReviewerPoolCaps(cfg.Reviewer.Budget.DailyCapMicros, cfg.Reviewer.Budget.MonthlyCapMicros),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1254,6 +1259,20 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	reviewerDataDir, _ := storage.ResolveDataRoot(&cfg.Storage)
+	reviewerMod, err := buildReviewerModule(&reviewerModuleWiring{
+		cfg:           cfg,
+		db:            a.db,
+		broadcaster:   broadcaster,
+		ledger:        usageLedger,
+		models:        modelSourceOrNil(a.models),
+		staticCatalog: newStaticReviewerCatalog(),
+		dataDir:       reviewerDataDir,
+		logger:        a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	approvalSettlement.BindSelfImprove(&selfImproveApprovalHook{mod: selfImproveMod})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
@@ -1287,6 +1306,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		principalOperations.Bindings(),
 		proactiveMod.Bindings(),
 		profileOperations.Bindings(),
+		reviewerMod.Bindings(),
 		securityOperations.Bindings(),
 		hooksOperations.Bindings(),
 		selfImproveMod.Bindings(),
