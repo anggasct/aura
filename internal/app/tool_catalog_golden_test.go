@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/email"
+	"github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
@@ -136,6 +139,29 @@ type toolCatalog struct {
 	Rules         []catalogRule       `json:"rules"`
 }
 
+type goldenArtifactStore struct{}
+
+func (goldenArtifactStore) Put(context.Context, io.Reader, *storage.ArtifactMetadata) (storage.ArtifactRef, error) {
+	return storage.ArtifactRef{}, errors.New("unused")
+}
+
+func (goldenArtifactStore) Open(context.Context, string) (io.ReadCloser, storage.ArtifactMetadata, error) {
+	return nil, storage.ArtifactMetadata{}, errors.New("unused")
+}
+
+func (goldenArtifactStore) Link(context.Context, *storage.ArtifactLink) error { return nil }
+func (goldenArtifactStore) Unlink(context.Context, string) error              { return nil }
+
+type goldenArtifactSessionAccess struct{}
+
+func (goldenArtifactSessionAccess) SessionOwner(context.Context, string) (string, error) {
+	return "", errors.New("unused")
+}
+
+func (goldenArtifactSessionAccess) IsAncestorSession(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 	t.Helper()
 	noop := func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
@@ -157,9 +183,17 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("child.NewToolProvider: %v", err)
 	}
+	artifactsMod, err := artifacts.New(&artifacts.Deps{
+		Artifacts: goldenArtifactStore{},
+		Access:    goldenArtifactSessionAccess{},
+	})
+	if err != nil {
+		t.Fatalf("artifacts.New: %v", err)
+	}
 	providers := []toolbroker.ToolProvider{
 		shellexec.NewToolProvider(noop),
 		codeexec.NewToolProvider(noop, nil),
+		artifactsMod,
 		filesystem.NewToolProvider(map[string]toolbroker.Adapter{
 			filesystem.ReadFileToolName + "@" + tools.Version:     noop,
 			filesystem.WriteFileToolName + "@" + tools.Version:    noop,
@@ -462,8 +496,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 208 {
-		t.Fatalf("registered definitions = %d, want 208", len(definitions))
+	if len(definitions) != 210 {
+		t.Fatalf("registered definitions = %d, want 210", len(definitions))
 	}
 
 	catalog := toolCatalog{}

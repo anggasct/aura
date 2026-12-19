@@ -30,18 +30,19 @@ const (
 )
 
 type Tools struct {
-	Workspace                 string                      `json:"workspace"`
-	MaxInlineResultBytes      int64                       `json:"max_inline_result_bytes"`
-	WorkspaceTaintScanEntries int                         `json:"workspace_taint_scan_entries"`
-	DeferredDiscovery         bool                        `json:"deferred_discovery"`
-	DeferredThreshold         int                         `json:"deferred_threshold"`
-	MaxHydratedPerTurn        int                         `json:"max_hydrated_per_turn"`
-	AutoHydrateLimit          int                         `json:"auto_hydrate_limit"`
-	Exec                      shellexec.Config            `json:"exec"`
-	Fetch                     fetch.Config                `json:"fetch"`
-	WebSearch                 search.Config               `json:"web_search"`
-	Git                       *gittools.Config            `json:"git,omitempty"`
-	ReadCache                 *toolbroker.ReadCacheConfig `json:"read_cache,omitempty"`
+	Workspace                 string                         `json:"workspace"`
+	MaxInlineResultBytes      int64                          `json:"max_inline_result_bytes"`
+	WorkspaceTaintScanEntries int                            `json:"workspace_taint_scan_entries"`
+	DeferredDiscovery         bool                           `json:"deferred_discovery"`
+	DeferredThreshold         int                            `json:"deferred_threshold"`
+	MaxHydratedPerTurn        int                            `json:"max_hydrated_per_turn"`
+	AutoHydrateLimit          int                            `json:"auto_hydrate_limit"`
+	Exec                      shellexec.Config               `json:"exec"`
+	Fetch                     fetch.Config                   `json:"fetch"`
+	WebSearch                 search.Config                  `json:"web_search"`
+	Git                       *gittools.Config               `json:"git,omitempty"`
+	ReadCache                 *toolbroker.ReadCacheConfig    `json:"read_cache,omitempty"`
+	SpillPreview              *toolbroker.SpillPreviewConfig `json:"spill_preview,omitempty"`
 }
 
 func DefaultTools() *Tools {
@@ -102,7 +103,18 @@ func (t *Tools) Validate() error {
 		}
 	}
 	if t.ReadCache != nil {
-		return configkit.Under("read_cache", t.ReadCache.Validate())
+		if err := configkit.Under("read_cache", t.ReadCache.Validate()); err != nil {
+			return err
+		}
+	}
+	if t.SpillPreview != nil {
+		if err := configkit.Under("spill_preview", t.SpillPreview.Validate()); err != nil {
+			return err
+		}
+		if t.SpillPreview.HeadBytes > 0 && t.SpillPreview.TailBytes > 0 &&
+			int64(t.SpillPreview.HeadBytes+t.SpillPreview.TailBytes) >= t.MaxInlineResultBytes {
+			return configkit.Invalid("spill_preview", "head_bytes + tail_bytes must be less than max_inline_result_bytes")
+		}
 	}
 	return nil
 }

@@ -45,6 +45,14 @@ func TestCompactionConfigValidate(t *testing.T) {
 				QueueCapacity:        1,
 				FailureCooldown:      0,
 			},
+			MicroCompact: MicroCompactConfig{
+				Enabled:             false,
+				TriggerRatio:        0.5,
+				KeepRecentToolSteps: 1,
+				BatchStride:         1,
+				MinMaskBytes:        512,
+				HeadPreviewBytes:    64,
+			},
 		}
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("Validate() = %v", err)

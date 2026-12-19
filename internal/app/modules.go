@@ -44,6 +44,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
+	artifactsmod "github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
@@ -241,6 +242,22 @@ func (b *build) buildCompaction(ctx context.Context) error {
 	}
 	compactEnabled := b.cfg.Context != nil && b.cfg.Context.Enabled
 	b.execOpts = append(b.execOpts, harness.WithContextBudgetPolicy(highWaterRatio, compactEnabled))
+	microCfg := compaction.Default().MicroCompact
+	if b.cfg.Context != nil {
+		microCfg = b.cfg.Context.MicroCompact
+	}
+	if microCfg.Enabled {
+		mc, merr := compaction.NewMicroCompactor(microCfg, nil)
+		if merr != nil {
+			return merr
+		}
+		var spiller compaction.ArtifactSpiller
+		if b.artifacts != nil {
+			spiller = artifactSpillerAdapter{artifacts: b.artifacts}
+		}
+		b.microCompactor = microCompactorAdapter{mc: mc, spiller: spiller}
+		b.execOpts = append(b.execOpts, harness.WithMicroCompactor(b.microCompactor))
+	}
 	if !compactEnabled {
 		return nil
 	}
@@ -366,6 +383,158 @@ type compactionAdapter struct {
 	mod *compaction.Module
 }
 
+type artifactSessionAccess struct {
+	db       *sql.DB
+	sessions turnstore.SessionService
+}
+
+func (a artifactSessionAccess) SessionOwner(ctx context.Context, sessionID string) (string, error) {
+	sess, err := a.sessions.Get(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	return sess.OwnerID, nil
+}
+
+func (a artifactSessionAccess) IsAncestorSession(ctx context.Context, sessionID, candidateAncestorID string) (bool, error) {
+	segments, err := turnstore.ResolveLineage(ctx, a.db, sessionID)
+	if err != nil {
+		return false, err
+	}
+	for i := range segments {
+		if segments[i].SessionID == candidateAncestorID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+type artifactSpillerAdapter struct {
+	artifacts storage.ArtifactStore
+}
+
+func (a artifactSpillerAdapter) SpillToolOutput(ctx context.Context, sessionID, toolName, callID string, payload []byte, untrusted bool) (artifactID, digest string, err error) {
+	var raw [12]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", "", err
+	}
+	id := "art_" + hex.EncodeToString(raw[:])
+	metaBytes, err := json.Marshal(struct {
+		Kind      string `json:"kind"`
+		ToolName  string `json:"tool_name"`
+		RequestID string `json:"request_id"`
+		Untrusted bool   `json:"untrusted"`
+		SizeBytes int64  `json:"size_bytes"`
+	}{
+		Kind:      "tool_output",
+		ToolName:  toolName,
+		RequestID: callID,
+		Untrusted: untrusted,
+		SizeBytes: int64(len(payload)),
+	})
+	if err != nil {
+		return "", "", err
+	}
+	ref, err := a.artifacts.Put(ctx, bytes.NewReader(payload), &storage.ArtifactMetadata{
+		ID:        id,
+		SessionID: sessionID,
+		Filename:  toolName + "-" + callID + ".json",
+		MediaType: "application/json",
+		Metadata:  metaBytes,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return ref.ID, ref.BlobDigest, nil
+}
+
+type microCompactorAdapter struct {
+	mc      *compaction.MicroCompactor
+	spiller compaction.ArtifactSpiller
+}
+
+func toCompactionMicroState(s *harness.MicroCompactState) *compaction.MicroCompactState {
+	if s == nil {
+		return &compaction.MicroCompactState{}
+	}
+	out := &compaction.MicroCompactState{
+		MaskedThroughStep: s.MaskedThroughStep,
+	}
+	if len(s.SpilledArtifacts) > 0 {
+		out.SpilledArtifacts = make(map[string]compaction.SpillRecord, len(s.SpilledArtifacts))
+		for k, v := range s.SpilledArtifacts {
+			out.SpilledArtifacts[k] = compaction.SpillRecord{
+				ArtifactID: v.ArtifactID,
+				SHA256:     v.SHA256,
+			}
+		}
+	}
+	return out
+}
+
+func fromCompactionMicroState(s *compaction.MicroCompactState) *harness.MicroCompactState {
+	if s == nil {
+		return &harness.MicroCompactState{}
+	}
+	out := &harness.MicroCompactState{
+		MaskedThroughStep: s.MaskedThroughStep,
+	}
+	if len(s.SpilledArtifacts) > 0 {
+		out.SpilledArtifacts = make(map[string]harness.MicroCompactSpillRecord, len(s.SpilledArtifacts))
+		for k, v := range s.SpilledArtifacts {
+			out.SpilledArtifacts[k] = harness.MicroCompactSpillRecord{
+				ArtifactID: v.ArtifactID,
+				SHA256:     v.SHA256,
+			}
+		}
+	}
+	return out
+}
+
+func (a microCompactorAdapter) ShouldAdvance(req *harness.MicroCompactRequest) (advance bool, reason string, err error) {
+	if a.mc == nil || req == nil {
+		return false, "", nil
+	}
+	return a.mc.ShouldAdvance(&compaction.MicroCompactInput{
+		SessionID:           req.SessionID,
+		TurnStartContentIdx: req.TurnStartContentIdx,
+		SystemText:          req.SystemText,
+		ToolText:            req.ToolText,
+		EffectiveBudget:     req.EffectiveBudget,
+		Contents:            req.Contents,
+		State:               toCompactionMicroState(req.State),
+		Spiller:             a.spiller,
+	})
+}
+
+func (a microCompactorAdapter) MicroCompact(ctx context.Context, req *harness.MicroCompactRequest) (*harness.MicroCompactResult, error) {
+	if a.mc == nil || req == nil {
+		return &harness.MicroCompactResult{}, nil
+	}
+	res, err := a.mc.Apply(ctx, &compaction.MicroCompactInput{
+		SessionID:           req.SessionID,
+		TurnStartContentIdx: req.TurnStartContentIdx,
+		SystemText:          req.SystemText,
+		ToolText:            req.ToolText,
+		EffectiveBudget:     req.EffectiveBudget,
+		Contents:            req.Contents,
+		State:               toCompactionMicroState(req.State),
+		Spiller:             a.spiller,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &harness.MicroCompactResult{
+		Contents:     res.Contents,
+		State:        fromCompactionMicroState(res.State),
+		Advanced:     res.Advanced,
+		Trigger:      res.Trigger,
+		MaskedParts:  res.MaskedParts,
+		SavedBytes:   res.SavedBytes,
+		NewWatermark: res.NewWatermark,
+	}, nil
+}
+
 func (a compactionAdapter) Compact(ctx context.Context, req *harness.CompactionRequest) (*harness.CompactionResult, error) {
 	if a.mod == nil || req == nil {
 		return nil, fault.New(turn.ErrorCodeInvalidArgument, "compaction request and module must not be nil")
@@ -472,6 +641,19 @@ func (b *build) buildBuiltinTools(ctx context.Context) error {
 	}
 	if err := b.registerModule("filesystem", fsMod); err != nil {
 		return err
+	}
+	if b.artifacts != nil && b.db != nil && b.sessions != nil {
+		artMod, err := artifactsmod.New(&artifactsmod.Deps{
+			Artifacts: b.artifacts,
+			Access:    artifactSessionAccess{db: b.db, sessions: b.sessions},
+			Observe:   b.wiring.observeArtifactInspect,
+		})
+		if err != nil {
+			return err
+		}
+		if err := b.registerModule("artifacts", artMod); err != nil {
+			return err
+		}
 	}
 	if toolsCfg.Git != nil && toolsCfg.Git.Enabled {
 		gitMod, err := gittools.New(&gittools.Deps{
@@ -8253,7 +8435,14 @@ func workflowProposalOfferers(ports []runtimechannelhost.ChannelPort) []workflow
 	return offerers
 }
 
-var agentStepToolNames = []string{filesystem.ReadFileToolName, filesystem.ListDirToolName, search.ToolName, fetch.ToolName}
+var agentStepToolNames = []string{
+	filesystem.ReadFileToolName,
+	filesystem.ListDirToolName,
+	search.ToolName,
+	fetch.ToolName,
+	artifactsmod.ArtifactReadToolName,
+	artifactsmod.ArtifactGrepToolName,
+}
 
 type readOnlyAgentStepTools struct {
 	inner harness.BuiltinToolExecutor
@@ -8309,20 +8498,22 @@ func effectiveToolBudget(budget harness.ToolBudget) harness.ToolBudget {
 }
 
 type agentStepExecutorInput struct {
-	models            harness.ModelSource
-	modelName         string
-	sessions          harness.SessionPort
-	builtin           harness.BuiltinToolExecutor
-	ledger            *usage.Ledger
-	registry          *auraagent.Registry
-	routeModel        func(route string) (string, error)
-	routeModelDef     func(route string) (string, error)
-	toolBudget        harness.ToolBudget
-	deferredDiscovery *harness.DeferredDiscoveryConfig
-	doomLoopObserver  func(context.Context, string, string)
-	effortPolicy      *model.EffortPolicyConfig
-	effortObserver    func(context.Context, model.EffortDecision)
-	logger            *slog.Logger
+	models               harness.ModelSource
+	modelName            string
+	sessions             harness.SessionPort
+	builtin              harness.BuiltinToolExecutor
+	ledger               *usage.Ledger
+	registry             *auraagent.Registry
+	routeModel           func(route string) (string, error)
+	routeModelDef        func(route string) (string, error)
+	toolBudget           harness.ToolBudget
+	deferredDiscovery    *harness.DeferredDiscoveryConfig
+	doomLoopObserver     func(context.Context, string, string)
+	effortPolicy         *model.EffortPolicyConfig
+	effortObserver       func(context.Context, model.EffortDecision)
+	microCompactor       harness.MicroCompactor
+	microCompactObserver harness.MicroCompactObserver
+	logger               *slog.Logger
 }
 
 func deferredDiscoveryFromTools(t *appconfig.Tools) *harness.DeferredDiscoveryConfig {
@@ -8358,6 +8549,12 @@ func newAgentStepExecutor(in *agentStepExecutorInput) (*harness.Executor, error)
 	if in.effortObserver != nil {
 		opts = append(opts, harness.WithEffortObserver(in.effortObserver))
 	}
+	if in.microCompactor != nil {
+		opts = append(opts, harness.WithMicroCompactor(in.microCompactor))
+	}
+	if in.microCompactObserver != nil {
+		opts = append(opts, harness.WithMicroCompactObserver(in.microCompactObserver))
+	}
 	readOnly, err := newReadOnlyAgentStepTools(in.builtin)
 	if err != nil {
 		return nil, err
@@ -8385,26 +8582,29 @@ func (b *build) newAgentStepExecutor() (*harness.Executor, error) {
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
 		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), deferredDiscovery: deferredDiscoveryFromTools(b.cfg.Tools),
-		doomLoopObserver: b.doomLoopObserver(), effortPolicy: b.effortPolicy, effortObserver: b.effortObserver, logger: b.logger,
+		doomLoopObserver: b.doomLoopObserver(), effortPolicy: b.effortPolicy, effortObserver: b.effortObserver,
+		microCompactor: b.microCompactor, microCompactObserver: b.microCompactRecorder, logger: b.logger,
 	})
 }
 
 type childExecutorInput struct {
-	models            harness.ModelSource
-	modelName         string
-	sessions          harness.SessionPort
-	builtin           harness.BuiltinToolExecutor
-	ledger            *usage.Ledger
-	registry          *auraagent.Registry
-	routeModel        func(route string) (string, error)
-	routeModelDef     func(route string) (string, error)
-	toolBudget        harness.ToolBudget
-	deferredDiscovery *harness.DeferredDiscoveryConfig
-	taintObserver     func(context.Context, turn.TaintSource)
-	doomLoopObserver  func(context.Context, string, string)
-	effortPolicy      *model.EffortPolicyConfig
-	effortObserver    func(context.Context, model.EffortDecision)
-	logger            *slog.Logger
+	models               harness.ModelSource
+	modelName            string
+	sessions             harness.SessionPort
+	builtin              harness.BuiltinToolExecutor
+	ledger               *usage.Ledger
+	registry             *auraagent.Registry
+	routeModel           func(route string) (string, error)
+	routeModelDef        func(route string) (string, error)
+	toolBudget           harness.ToolBudget
+	deferredDiscovery    *harness.DeferredDiscoveryConfig
+	taintObserver        func(context.Context, turn.TaintSource)
+	doomLoopObserver     func(context.Context, string, string)
+	effortPolicy         *model.EffortPolicyConfig
+	effortObserver       func(context.Context, model.EffortDecision)
+	microCompactor       harness.MicroCompactor
+	microCompactObserver harness.MicroCompactObserver
+	logger               *slog.Logger
 }
 
 func newChildExecutor(in *childExecutorInput) (*harness.Executor, error) {
@@ -8431,6 +8631,12 @@ func newChildExecutor(in *childExecutorInput) (*harness.Executor, error) {
 	if in.effortObserver != nil {
 		opts = append(opts, harness.WithEffortObserver(in.effortObserver))
 	}
+	if in.microCompactor != nil {
+		opts = append(opts, harness.WithMicroCompactor(in.microCompactor))
+	}
+	if in.microCompactObserver != nil {
+		opts = append(opts, harness.WithMicroCompactObserver(in.microCompactObserver))
+	}
 	if in.builtin != nil && len(in.builtin.Definitions()) > 0 {
 		opts = append(opts, harness.WithBuiltinToolExecutor(in.builtin))
 	}
@@ -8449,7 +8655,8 @@ func (b *build) newChildExecutor() (*harness.Executor, error) {
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
 		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), deferredDiscovery: deferredDiscoveryFromTools(b.cfg.Tools),
 		taintObserver: taintObserver, doomLoopObserver: b.doomLoopObserver(),
-		effortPolicy: b.effortPolicy, effortObserver: b.effortObserver, logger: b.logger,
+		effortPolicy: b.effortPolicy, effortObserver: b.effortObserver,
+		microCompactor: b.microCompactor, microCompactObserver: b.microCompactRecorder, logger: b.logger,
 	})
 }
 

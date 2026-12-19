@@ -68,6 +68,12 @@ const (
 	MetricBenchmarkCostMicros    = "aura.benchmark.cost_micros"
 	MetricBenchmarkCacheHitRatio = "aura.benchmark.cache_hit_ratio"
 
+	MetricToolOutputOffloadedTotal                  = "aura.tool.output.offloaded_total"
+	MetricToolArtifactInspectTotal                  = "aura.tool.artifact_inspect_total"
+	MetricContextMicroCompactMaskedPartsTotal       = "aura.context.micro_compact.masked_parts_total"
+	MetricContextMicroCompactSavedBytesTotal        = "aura.context.micro_compact.saved_bytes_total"
+	MetricContextMicroCompactWatermarkAdvancesTotal = "aura.context.micro_compact.watermark_advances_total"
+
 	MetricPluginReloadEventsTotal   = "plugin.reload.events.total"
 	MetricPluginReloadDrainDuration = "plugin.reload.drain.duration"
 
@@ -135,6 +141,10 @@ const (
 	AttrBenchmarkLoopTriggered = "loop_triggered"
 	AttrBenchmarkVerdict       = "verdict"
 	AttrBenchmarkSurface       = "surface"
+
+	AttrToolNameLabel       = "tool_name"
+	AttrToolOutputStored    = "stored"
+	AttrMicroCompactTrigger = "trigger"
 
 	AttrCodeModeOutcome = "outcome"
 	AttrCodeModeTainted = "tainted"
@@ -260,46 +270,51 @@ var memoryRecallSpanAttrs = []string{
 }
 
 var metricLabelAttrs = map[string][]string{
-	MetricTurnsTotal:                       {AttrOrigin, AttrTerminalKind},
-	MetricTurnDuration:                     {AttrOrigin, AttrTerminalKind},
-	MetricModelDuration:                    {AttrGenAISystem, AttrGenAIOperationName},
-	MetricToolCallsTotal:                   {AttrToolName, AttrToolStatus, AttrToolPolicyOutcome, AttrToolApproval, AttrToolExecutor, AttrToolOutputBucket},
-	MetricToolCallDuration:                 {AttrToolName, AttrToolStatus, AttrToolPolicyOutcome, AttrToolApproval, AttrToolExecutor, AttrToolOutputBucket},
-	MetricMemoryRecallsTotal:               {AttrRecallOutcome, AttrRecallMode, AttrRecallModelSystem},
-	MetricMemoryRecallDuration:             {AttrRecallOutcome},
-	MetricMemoryRecallDocuments:            {AttrRecallOutcome},
-	MetricMCPCallsTotal:                    {AttrMCPServer, AttrMCPTransport, AttrMCPProtocol, AttrMCPTool, AttrMCPOutcome, AttrMCPCode},
-	MetricMCPCallDuration:                  {AttrMCPServer, AttrMCPProtocol, AttrMCPOutcome},
-	MetricMCPResponseSize:                  {AttrMCPServer, AttrMCPProtocol, AttrMCPOutcome},
-	MetricChildSpawnsTotal:                 {AttrChildResult},
-	MetricChildSettlesTotal:                {AttrChildState, AttrChildResult},
-	MetricChildActive:                      {AttrChildState},
-	MetricChildBudgetTokens:                nil,
-	MetricChildBudgetCost:                  nil,
-	MetricProfileExtractionsTotal:          {AttrProfileResult},
-	MetricProfileExtractionQueueAge:        {AttrProfileResult},
-	MetricProfileFactsCount:                {AttrProfileStatus, AttrProfileCategory},
-	MetricVisionOperationsTotal:            {AttrVisionOperation, AttrVisionResult, AttrVisionMIME, AttrVisionVersion, AttrVisionProtocol, AttrVisionImages, AttrVisionSizeBucket, AttrVisionPixelsBucket, AttrVisionDimensionBucket},
-	MetricCodeRunsTotal:                    {AttrCodeRuntime, AttrCodeResultClass, AttrCodePhase},
-	MetricCodeRunDuration:                  {AttrCodeRuntime, AttrCodeResultClass, AttrCodePhase},
-	MetricCodeRunCPU:                       {AttrCodeRuntime, AttrCodeResultClass, AttrCodePhase},
-	MetricCodeRunOutput:                    {AttrCodeRuntime},
-	MetricCodeRunArtifacts:                 {AttrCodeRuntime},
-	MetricVisionOperationDuration:          {AttrVisionOperation, AttrVisionResult, AttrVisionMIME, AttrVisionVersion, AttrVisionProtocol, AttrVisionImages, AttrVisionSizeBucket, AttrVisionPixelsBucket, AttrVisionDimensionBucket},
-	MetricToolBrokerTaintReliefTotal:       {AttrAuraToolName, AttrTaintRelief, AttrOutcome},
-	MetricToolBrokerTaintedTrustGrantTotal: {AttrOutcome},
-	MetricTurnTaintMarksTotal:              {AttrTaintSource},
-	MetricWorkspaceTaintRecordsTotal:       {AttrWorkspaceTaintKind},
-	MetricOperationConfirmationTotal:       {AttrOutcome},
-	MetricToolCacheEventsTotal:             {AttrToolCacheOutcome, AttrToolCacheDomain},
-	MetricModelAdaptiveDecisionsTotal:      {AttrModelAdaptiveTier, AttrModelAdaptiveReason, AttrModelAdaptiveEscalated},
-	MetricModelEffortDecisionsTotal:        {AttrModelEffortLevel, AttrModelEffortReason, AttrModelEffortEscalated},
-	MetricTurnDoomLoopEventsTotal:          {AttrTurnDoomLoopStage, AttrTurnDoomLoopKind},
-	MetricPluginReloadEventsTotal:          {AttrPluginReloadAction, AttrPluginReloadOutcome},
-	MetricPluginReloadDrainDuration:        {AttrPluginReloadAction},
-	MetricSearchRequestsTotal:              {AttrSearchProvider, AttrOutcome, AttrSearchFallbackCount},
-	MetricSearchProviderAttemptsTotal:      {AttrSearchProvider, AttrOutcome},
-	MetricSearchProviderDuration:           {AttrSearchProvider, AttrOutcome},
+	MetricTurnsTotal:                                {AttrOrigin, AttrTerminalKind},
+	MetricTurnDuration:                              {AttrOrigin, AttrTerminalKind},
+	MetricModelDuration:                             {AttrGenAISystem, AttrGenAIOperationName},
+	MetricToolCallsTotal:                            {AttrToolName, AttrToolStatus, AttrToolPolicyOutcome, AttrToolApproval, AttrToolExecutor, AttrToolOutputBucket},
+	MetricToolCallDuration:                          {AttrToolName, AttrToolStatus, AttrToolPolicyOutcome, AttrToolApproval, AttrToolExecutor, AttrToolOutputBucket},
+	MetricMemoryRecallsTotal:                        {AttrRecallOutcome, AttrRecallMode, AttrRecallModelSystem},
+	MetricMemoryRecallDuration:                      {AttrRecallOutcome},
+	MetricMemoryRecallDocuments:                     {AttrRecallOutcome},
+	MetricMCPCallsTotal:                             {AttrMCPServer, AttrMCPTransport, AttrMCPProtocol, AttrMCPTool, AttrMCPOutcome, AttrMCPCode},
+	MetricMCPCallDuration:                           {AttrMCPServer, AttrMCPProtocol, AttrMCPOutcome},
+	MetricMCPResponseSize:                           {AttrMCPServer, AttrMCPProtocol, AttrMCPOutcome},
+	MetricChildSpawnsTotal:                          {AttrChildResult},
+	MetricChildSettlesTotal:                         {AttrChildState, AttrChildResult},
+	MetricChildActive:                               {AttrChildState},
+	MetricChildBudgetTokens:                         nil,
+	MetricChildBudgetCost:                           nil,
+	MetricProfileExtractionsTotal:                   {AttrProfileResult},
+	MetricProfileExtractionQueueAge:                 {AttrProfileResult},
+	MetricProfileFactsCount:                         {AttrProfileStatus, AttrProfileCategory},
+	MetricVisionOperationsTotal:                     {AttrVisionOperation, AttrVisionResult, AttrVisionMIME, AttrVisionVersion, AttrVisionProtocol, AttrVisionImages, AttrVisionSizeBucket, AttrVisionPixelsBucket, AttrVisionDimensionBucket},
+	MetricCodeRunsTotal:                             {AttrCodeRuntime, AttrCodeResultClass, AttrCodePhase},
+	MetricCodeRunDuration:                           {AttrCodeRuntime, AttrCodeResultClass, AttrCodePhase},
+	MetricCodeRunCPU:                                {AttrCodeRuntime, AttrCodeResultClass, AttrCodePhase},
+	MetricCodeRunOutput:                             {AttrCodeRuntime},
+	MetricCodeRunArtifacts:                          {AttrCodeRuntime},
+	MetricVisionOperationDuration:                   {AttrVisionOperation, AttrVisionResult, AttrVisionMIME, AttrVisionVersion, AttrVisionProtocol, AttrVisionImages, AttrVisionSizeBucket, AttrVisionPixelsBucket, AttrVisionDimensionBucket},
+	MetricToolBrokerTaintReliefTotal:                {AttrAuraToolName, AttrTaintRelief, AttrOutcome},
+	MetricToolBrokerTaintedTrustGrantTotal:          {AttrOutcome},
+	MetricTurnTaintMarksTotal:                       {AttrTaintSource},
+	MetricWorkspaceTaintRecordsTotal:                {AttrWorkspaceTaintKind},
+	MetricOperationConfirmationTotal:                {AttrOutcome},
+	MetricToolCacheEventsTotal:                      {AttrToolCacheOutcome, AttrToolCacheDomain},
+	MetricModelAdaptiveDecisionsTotal:               {AttrModelAdaptiveTier, AttrModelAdaptiveReason, AttrModelAdaptiveEscalated},
+	MetricModelEffortDecisionsTotal:                 {AttrModelEffortLevel, AttrModelEffortReason, AttrModelEffortEscalated},
+	MetricTurnDoomLoopEventsTotal:                   {AttrTurnDoomLoopStage, AttrTurnDoomLoopKind},
+	MetricPluginReloadEventsTotal:                   {AttrPluginReloadAction, AttrPluginReloadOutcome},
+	MetricPluginReloadDrainDuration:                 {AttrPluginReloadAction},
+	MetricSearchRequestsTotal:                       {AttrSearchProvider, AttrOutcome, AttrSearchFallbackCount},
+	MetricSearchProviderAttemptsTotal:               {AttrSearchProvider, AttrOutcome},
+	MetricSearchProviderDuration:                    {AttrSearchProvider, AttrOutcome},
+	MetricToolOutputOffloadedTotal:                  {AttrToolNameLabel, AttrToolOutputStored},
+	MetricToolArtifactInspectTotal:                  {AttrToolNameLabel, AttrOutcome},
+	MetricContextMicroCompactMaskedPartsTotal:       {AttrMicroCompactTrigger},
+	MetricContextMicroCompactSavedBytesTotal:        nil,
+	MetricContextMicroCompactWatermarkAdvancesTotal: {AttrMicroCompactTrigger},
 }
 
 func AllowedSpanAttrs(spanName string) []string {

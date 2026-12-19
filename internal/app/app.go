@@ -640,6 +640,8 @@ type toolWiring struct {
 	resilience               *telemetry.ResilienceRecorder
 	observeReadCache         func(ctx context.Context, outcome, domain string)
 	actionReviewer           toolbroker.ActionReviewer
+	observeOutputOffloaded   func(ctx context.Context, toolName string, stored bool)
+	observeArtifactInspect   func(ctx context.Context, toolName, outcome string)
 }
 
 type toolExecutorInput struct {
@@ -726,6 +728,8 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 		ReadCache:                in.result.Config.Tools.ReadCache,
 		ObserveReadCache:         wiring.observeReadCache,
 		ActionReviewer:           wiring.actionReviewer,
+		SpillPreview:             in.result.Config.Tools.SpillPreview,
+		ObserveOutputOffloaded:   wiring.observeOutputOffloaded,
 	}
 	if in.securityPolicy != nil {
 		brokerOpts.ApprovalMode = in.securityPolicy.ApprovalModeFor
@@ -815,28 +819,30 @@ type build struct {
 	voiceMod         *voice.Module
 	liveVoiceRouter  *discordLiveVoiceRouter
 
-	registry         *auraagent.Registry
-	sessions         turnstore.SessionService
-	events           turnstore.EventStore
-	taintRecorder    *telemetry.TaintRecorder
-	doomLoopRecorder *telemetry.DoomLoopRecorder
-	effortPolicy     *model.EffortPolicyConfig
-	effortObserver   func(context.Context, model.EffortDecision)
-	workspaceTracker *workspace.Tracker
-	securityPolicy   *security.Policy
-	hooksEngine      *hooks.Engine
-	planMod          *plan.Module
-	delegationStore  *delegation.Store
-	wiring           toolWiring
-	liveEvents       *turn.EventBus
-	broker           *toolbroker.Broker
-	clock            durable.Clock
-	bindings         []operation.Binding
-	behaviors        []operation.Behavior
-	artifacts        storage.ArtifactStore
-	builtin          *harness.BrokerExecutor
-	routeModel       func(route string) (string, error)
-	ledger           *usage.Ledger
+	registry             *auraagent.Registry
+	sessions             turnstore.SessionService
+	events               turnstore.EventStore
+	taintRecorder        *telemetry.TaintRecorder
+	doomLoopRecorder     *telemetry.DoomLoopRecorder
+	effortPolicy         *model.EffortPolicyConfig
+	effortObserver       func(context.Context, model.EffortDecision)
+	microCompactRecorder *telemetry.MicroCompactRecorder
+	microCompactor       harness.MicroCompactor
+	workspaceTracker     *workspace.Tracker
+	securityPolicy       *security.Policy
+	hooksEngine          *hooks.Engine
+	planMod              *plan.Module
+	delegationStore      *delegation.Store
+	wiring               toolWiring
+	liveEvents           *turn.EventBus
+	broker               *toolbroker.Broker
+	clock                durable.Clock
+	bindings             []operation.Binding
+	behaviors            []operation.Behavior
+	artifacts            storage.ArtifactStore
+	builtin              *harness.BrokerExecutor
+	routeModel           func(route string) (string, error)
+	ledger               *usage.Ledger
 
 	execOpts      []harness.ExecutorOption
 	turnHooks     []turn.TurnHook
@@ -1496,6 +1502,11 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	b.doomLoopRecorder = doomLoopRecorder
+	microCompactRecorder, err := telemetry.NewMicroCompactRecorder(b.meters())
+	if err != nil {
+		return err
+	}
+	b.microCompactRecorder = microCompactRecorder
 	adaptiveObserver := func(ctx context.Context, d model.AdaptiveDecision) {
 		adaptiveRecorder.RecordDecision(ctx, string(d.Tier), d.Reason, d.Escalated)
 	}
@@ -1521,6 +1532,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 		harness.WithDoomLoopObserver(func(ctx context.Context, stage, kind string) {
 			doomLoopRecorder.RecordEvent(ctx, stage, kind)
 		}),
+		harness.WithMicroCompactObserver(microCompactRecorder),
 		ownerContextOption(ctx, b.cfg.Owner, b.logger))
 	return nil
 }
@@ -1788,6 +1800,8 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		resilience:               resilienceRecorder,
 		observeReadCache:         toolRecorder.RecordReadCacheEvent,
 		actionReviewer:           s.actionReviewer,
+		observeOutputOffloaded:   toolRecorder.RecordOutputOffloaded,
+		observeArtifactInspect:   toolRecorder.RecordArtifactInspect,
 	}, nil
 }
 
