@@ -16,6 +16,7 @@ const (
 	CapabilityApprovals     = "approvals"
 	CapabilityNotifications = "notifications"
 	CapabilityVoice         = "voice"
+	CapabilityVision        = "vision"
 	CapabilityCanvas        = "canvas"
 	CapabilityNodes         = "nodes"
 
@@ -81,6 +82,7 @@ var validCapabilities = map[string]bool{
 	CapabilityApprovals:     true,
 	CapabilityNotifications: true,
 	CapabilityVoice:         true,
+	CapabilityVision:        true,
 	CapabilityCanvas:        true,
 	CapabilityNodes:         true,
 }
