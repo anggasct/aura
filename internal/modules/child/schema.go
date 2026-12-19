@@ -46,7 +46,7 @@ const childSuppressWakeupVersion = 51
 const childAttributionVersion = 65
 const childWorktreeVersion = 79
 const childDiagnosticsVersion = 99
-const childHarvestVersion = 89
+const childHarvestVersion = 101
 
 const childDiagnosticsSQL = `
 ALTER TABLE child_run ADD COLUMN error_code TEXT NOT NULL DEFAULT '';
