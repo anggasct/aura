@@ -232,6 +232,8 @@ type Options struct {
 	ObserveReadCache         func(ctx context.Context, outcome, domain string)
 	PolicyPreGate            PolicyPreGate
 	ActionReviewer           ActionReviewer
+	SpillPreview             *SpillPreviewConfig
+	ObserveOutputOffloaded   func(ctx context.Context, toolName string, stored bool)
 }
 
 type ArgumentCheck func(arguments json.RawMessage) error
@@ -267,6 +269,8 @@ type Broker struct {
 	observeTaintRelief       func(ctx context.Context, toolName, relief, outcome string)
 	observeTaintedTrustGrant func(ctx context.Context, outcome string)
 	readCache                *ReadCache
+	spillPreview             *SpillPreviewConfig
+	observeOutputOffloaded   func(ctx context.Context, toolName string, stored bool)
 	batchGrants              batchGrantStore
 	retry                    RetryConfig
 	resilience               RetryRecorder
@@ -319,6 +323,14 @@ func New(options *Options) (*Broker, error) {
 			return nil, fmt.Errorf("toolbroker: invalid read cache config: %w", err)
 		}
 	}
+	var spillPreview *SpillPreviewConfig
+	if options.SpillPreview != nil {
+		if err := options.SpillPreview.Validate(); err != nil {
+			return nil, fmt.Errorf("toolbroker: invalid spill preview config: %w", err)
+		}
+		copied := *options.SpillPreview
+		spillPreview = &copied
+	}
 	return &Broker{
 		definitions:              definitions,
 		engine:                   engine,
@@ -354,6 +366,8 @@ func New(options *Options) (*Broker, error) {
 		readCache:                readCache,
 		preGate:                  options.PolicyPreGate,
 		reviewer:                 options.ActionReviewer,
+		spillPreview:             spillPreview,
+		observeOutputOffloaded:   options.ObserveOutputOffloaded,
 	}, nil
 }
 
@@ -1321,8 +1335,8 @@ func (b *Broker) finalize(ctx context.Context, canonical *ToolRequest, definitio
 	if result.SourceURL == "" {
 		result.SourceURL = extractOutputURL(result.Output)
 	}
-	if int64(len(result.Output)) > maxOutputBytes {
-		bounded, err := b.boundOutput(ctx, canonical, result.Output, maxOutputBytes)
+	if int64(len(result.Output)) > maxOutputBytes && !isArtifactInspectTool(canonical.ToolName) {
+		bounded, err := b.boundOutput(ctx, canonical, &result, maxOutputBytes)
 		if err != nil {
 			return ToolResult{}, err
 		}
@@ -1343,85 +1357,6 @@ func extractOutputURL(raw json.RawMessage) string {
 		return ""
 	}
 	return strings.TrimSpace(fields.URL)
-}
-
-type boundedOutput struct {
-	ArtifactID string `json:"artifact_id,omitempty"`
-	Digest     string `json:"digest"`
-	SizeBytes  int64  `json:"size_bytes"`
-	Truncated  bool   `json:"truncated"`
-	Body       string `json:"body,omitempty"`
-}
-
-func (b *Broker) boundOutput(ctx context.Context, canonical *ToolRequest, output json.RawMessage, maxOutputBytes int64) (json.RawMessage, error) {
-	digest := sha256.Sum256(output)
-	envelope := boundedOutput{
-		Digest:    hex.EncodeToString(digest[:]),
-		SizeBytes: int64(len(output)),
-		Truncated: true,
-	}
-	if b.artifacts != nil && canonical.SessionID != "" {
-		artifactID, err := randomArtifactID()
-		if err != nil {
-			return nil, errorf(ResultExecutionFailed, "generate artifact id: %v", err)
-		}
-		ref, err := b.artifacts.Put(ctx, strings.NewReader(string(output)), &storage.ArtifactMetadata{
-			ID:        artifactID,
-			SessionID: canonical.SessionID,
-			Filename:  canonical.ToolName + "-" + canonical.RequestID + ".json",
-			MediaType: "application/json",
-		})
-		if err == nil {
-			envelope.ArtifactID = ref.ID
-			envelope.Digest = ref.BlobDigest
-			envelope.Truncated = false
-		} else if ctx.Err() != nil && !errors.Is(context.Cause(ctx), errFinalizationTimeout) {
-			return nil, ctx.Err()
-		}
-	}
-	if envelope.ArtifactID == "" {
-		bodyBytes, err := boundedBodyBytes(envelope, output, maxOutputBytes)
-		if err != nil {
-			return nil, err
-		}
-		envelope.Body = string(output[:bodyBytes])
-	}
-	encoded, err := json.Marshal(envelope)
-	if err != nil {
-		return nil, errorf(ResultExecutionFailed, "encode bounded result: %v", err)
-	}
-	if int64(len(encoded)) > maxOutputBytes {
-		return nil, errorf(ResultExecutionFailed, "bounded result envelope exceeds output limit")
-	}
-	return encoded, nil
-}
-
-func boundedBodyBytes(envelope boundedOutput, output json.RawMessage, maxOutputBytes int64) (int, error) {
-	base := envelope
-	base.Body = ""
-	encoded, err := json.Marshal(base)
-	if err != nil {
-		return 0, errorf(ResultExecutionFailed, "encode bounded result: %v", err)
-	}
-	if int64(len(encoded)) > maxOutputBytes {
-		return 0, errorf(ResultExecutionFailed, "bounded result envelope exceeds output limit")
-	}
-	low, high := 0, len(output)
-	for low < high {
-		mid := low + (high-low+1)/2
-		candidate := envelope
-		candidate.Body = string(output[:mid])
-		encoded, err := json.Marshal(candidate)
-		if err != nil {
-			return 0, errorf(ResultExecutionFailed, "encode bounded result: %v", err)
-		}
-		if int64(len(encoded)) <= maxOutputBytes {
-			low = mid
-		} else {
-			high = mid - 1
-		}
-	}
-	return low, nil
 }
 
 const defaultFinalizationTimeout = 30 * time.Second

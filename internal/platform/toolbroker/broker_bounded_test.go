@@ -163,14 +163,11 @@ func TestBrokerOversizedOutputReturnsDecodableTruncationEnvelope(t *testing.T) {
 	if envelope.Digest != hex.EncodeToString(digest[:]) {
 		t.Fatalf("digest = %q, want sha256 of the full output", envelope.Digest)
 	}
-	if envelope.SizeBytes != int64(len(output)) || !envelope.Truncated || envelope.ArtifactID != "" {
+	if envelope.SizeBytes != int64(len(output)) || !envelope.Truncated || envelope.Offloaded || envelope.ArtifactID != "" {
 		t.Fatalf("envelope = %+v", envelope)
 	}
-	if envelope.Body == "" {
-		t.Fatal("inline body is empty")
-	}
-	if !strings.HasPrefix(string(output), envelope.Body) {
-		t.Fatal("inline body is not a prefix of the original output")
+	if envelope.HeadPreview == "" || envelope.TailPreview == "" || envelope.Body != "" {
+		t.Fatalf("expected head/tail previews without body, got %+v", envelope)
 	}
 }
 
@@ -197,8 +194,11 @@ func TestBrokerOversizedOutputSpillsToArtifact(t *testing.T) {
 	if err := json.Unmarshal(result.Output, &envelope); err != nil {
 		t.Fatalf("bounded output is not decodable JSON: %v", err)
 	}
-	if envelope.ArtifactID == "" || envelope.Truncated || envelope.Body != "" {
-		t.Fatalf("envelope = %+v, want artifact reference without inline body", envelope)
+	if envelope.ArtifactID == "" || !envelope.Offloaded || !envelope.Truncated || envelope.Body != "" {
+		t.Fatalf("envelope = %+v, want offloaded artifact reference without inline body", envelope)
+	}
+	if envelope.HeadPreview == "" || envelope.TailPreview == "" || envelope.InspectHint == "" {
+		t.Fatalf("expected previews and inspect hint, got %+v", envelope)
 	}
 	if envelope.SizeBytes != int64(len(output)) {
 		t.Fatalf("size = %d, want %d", envelope.SizeBytes, len(output))

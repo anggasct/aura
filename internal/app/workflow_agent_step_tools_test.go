@@ -58,6 +58,7 @@ func TestAgentStepBuiltinsExposeOnlyReadOnlyTools(t *testing.T) {
 	t.Parallel()
 	everything := []string{
 		"exec", "code_execute", "read_file", "write_file", "list_dir", "web_fetch", "web_search", "kb_search",
+		"artifact_read", "artifact_grep",
 		"email_send", "handoff_to_owner", "plugin_github_create_pr", "mcp_files_read", "workflow_start", "workflow_propose",
 	}
 	tests := []struct {
@@ -65,7 +66,7 @@ func TestAgentStepBuiltinsExposeOnlyReadOnlyTools(t *testing.T) {
 		registered []string
 		want       []string
 	}{
-		{"the full surface catalog", everything, []string{"read_file", "list_dir", "web_fetch", "web_search"}},
+		{"the full surface catalog", everything, []string{"read_file", "list_dir", "web_fetch", "web_search", "artifact_read", "artifact_grep"}},
 		{"a host without the web tools", []string{"read_file", "write_file", "list_dir", "exec"}, []string{"read_file", "list_dir"}},
 		{"a host with only write tools", []string{"write_file", "exec", "workflow_start"}, []string{}},
 		{"an empty catalog", nil, []string{}},

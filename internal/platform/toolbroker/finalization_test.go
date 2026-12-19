@@ -131,7 +131,7 @@ func TestFinalizationTimeoutFallsBackToInlineAndParentCancelStopsWithoutFallback
 		go func() {
 			_, err := broker.boundOutput(parentCtx, &ToolRequest{
 				RequestID: "req-2", SessionID: "session-1", ToolName: "big_effect",
-			}, json.RawMessage(`{"payload":"`+strings.Repeat("b", 1024)+`"}`), 256)
+			}, &ToolResult{Output: json.RawMessage(`{"payload":"` + strings.Repeat("b", 1024) + `"}`)}, 256)
 			done <- err
 		}()
 		<-artifacts.started
