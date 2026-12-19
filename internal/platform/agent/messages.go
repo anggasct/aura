@@ -90,6 +90,7 @@ const (
 	MessageCommandSummarySession       = "command_summary_session"
 	MessageCommandSummaryNew           = "command_summary_new"
 	MessageCommandSummaryCancel        = "command_summary_cancel"
+	MessageCommandSummaryRewind        = "command_summary_rewind"
 	MessageCommandSummarySkill         = "command_summary_skill"
 	MessageCommandSummaryFast          = "command_summary_fast"
 	MessageCommandSummaryDeep          = "command_summary_deep"
@@ -288,6 +289,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummarySession:       "Show or switch the current conversation",
 		MessageCommandSummaryNew:           "Start a new conversation",
 		MessageCommandSummaryCancel:        "Stop the current request",
+		MessageCommandSummaryRewind:        "Rewind chat and workspace to a checkpoint",
 		MessageCommandSummarySkill:         "Activate a skill",
 		MessageCommandSummaryFast:          "Force the fast model tier for this turn",
 		MessageCommandSummaryDeep:          "Force the deep model tier for this turn",
@@ -429,6 +431,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummarySession:       "Tampilkan atau ganti percakapan saat ini",
 		MessageCommandSummaryNew:           "Mulai percakapan baru",
 		MessageCommandSummaryCancel:        "Hentikan permintaan yang berjalan",
+		MessageCommandSummaryRewind:        "Kembalikan percakapan dan workspace ke checkpoint",
 		MessageCommandSummarySkill:         "Aktifkan skill",
 		MessageCommandSummaryFast:          "Gunakan tier model cepat untuk giliran ini",
 		MessageCommandSummaryDeep:          "Gunakan tier model mendalam untuk giliran ini",
