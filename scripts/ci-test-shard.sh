@@ -83,7 +83,8 @@ case "$SHARD" in
       ./internal/platform/secret/... \
       ./internal/platform/appdevice/... \
       ./internal/platform/logging/... \
-      ./internal/modules/exec/... \
+      ./internal/modules/shellexec/... \
+      ./internal/modules/codeexec/... \
       ./internal/modules/filesystem/... \
       ./internal/modules/lsptools/... \
       ./internal/channels/app/... \
