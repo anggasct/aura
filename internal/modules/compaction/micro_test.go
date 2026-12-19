@@ -217,3 +217,11 @@ func TestMicroCompactConfigValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestNewMicroCompactorAcceptsTriggerRatioAboveDefaultHighWater(t *testing.T) {
+	cfg := Default().MicroCompact
+	cfg.TriggerRatio = 0.92
+	if _, err := NewMicroCompactor(cfg, ConservativeEstimator{}); err != nil {
+		t.Fatalf("NewMicroCompactor(TriggerRatio=0.92) = %v, want nil", err)
+	}
+}

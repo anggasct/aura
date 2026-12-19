@@ -109,6 +109,24 @@ func requestToolText(cfg *llm.GenerateContentConfig) string {
 	return string(raw)
 }
 
+func findTurnAnchorIndex(contents []*llm.Content, anchorPart *llm.Part, anchorContent *llm.Content) int {
+	for i, c := range contents {
+		if c == nil {
+			continue
+		}
+		if anchorPart != nil {
+			for _, p := range c.Parts {
+				if p == anchorPart {
+					return i
+				}
+			}
+		} else if anchorContent != nil && c == anchorContent {
+			return i
+		}
+	}
+	return -1
+}
+
 func withMicroCompaction(
 	mc MicroCompactor,
 	observer MicroCompactObserver,
@@ -120,18 +138,37 @@ func withMicroCompaction(
 	}
 	state := &MicroCompactState{}
 	modelStep := 0
-	turnStartIdx := -1
+	var anchorPart *llm.Part
+	var anchorContent *llm.Content
+	anchored := false
 	return func(ctx context.Context, meta *CallMeta, req *llm.LLMRequest) (*llm.LLMResponse, error) {
 		if req == nil || len(req.Contents) == 0 {
 			return nil, nil
 		}
 		modelStep++
-		if turnStartIdx < 0 {
-			turnStartIdx = latestUserTurnIndex(req.Contents)
+		if !anchored {
+			idx := latestUserTurnIndex(req.Contents)
+			if idx < len(req.Contents) && req.Contents[idx] != nil {
+				anchorContent = req.Contents[idx]
+				for _, p := range anchorContent.Parts {
+					if p != nil {
+						anchorPart = p
+						break
+					}
+				}
+				anchored = true
+			}
 		}
-		startIdx := turnStartIdx
-		if startIdx >= len(req.Contents) {
-			startIdx = 0
+		startIdx := 0
+		if anchored {
+			if idx := findTurnAnchorIndex(req.Contents, anchorPart, anchorContent); idx >= 0 {
+				startIdx = idx
+			}
+		} else {
+			startIdx = latestUserTurnIndex(req.Contents)
+			if startIdx >= len(req.Contents) {
+				startIdx = 0
+			}
 		}
 		sid := sessionID
 		if sid == "" && meta != nil {

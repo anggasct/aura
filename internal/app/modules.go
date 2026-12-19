@@ -254,7 +254,8 @@ func (b *build) buildCompaction(ctx context.Context) error {
 		if b.artifacts != nil {
 			spiller = artifactSpillerAdapter{artifacts: b.artifacts}
 		}
-		b.execOpts = append(b.execOpts, harness.WithMicroCompactor(microCompactorAdapter{mc: mc, spiller: spiller}))
+		b.microCompactor = microCompactorAdapter{mc: mc, spiller: spiller}
+		b.execOpts = append(b.execOpts, harness.WithMicroCompactor(b.microCompactor))
 	}
 	if !compactEnabled {
 		return nil
@@ -8393,7 +8394,14 @@ func workflowProposalOfferers(ports []runtimechannelhost.ChannelPort) []workflow
 	return offerers
 }
 
-var agentStepToolNames = []string{filesystem.ReadFileToolName, filesystem.ListDirToolName, search.ToolName, fetch.ToolName}
+var agentStepToolNames = []string{
+	filesystem.ReadFileToolName,
+	filesystem.ListDirToolName,
+	search.ToolName,
+	fetch.ToolName,
+	artifactsmod.ArtifactReadToolName,
+	artifactsmod.ArtifactGrepToolName,
+}
 
 type readOnlyAgentStepTools struct {
 	inner harness.BuiltinToolExecutor
@@ -8449,20 +8457,22 @@ func effectiveToolBudget(budget harness.ToolBudget) harness.ToolBudget {
 }
 
 type agentStepExecutorInput struct {
-	models            harness.ModelSource
-	modelName         string
-	sessions          harness.SessionPort
-	builtin           harness.BuiltinToolExecutor
-	ledger            *usage.Ledger
-	registry          *auraagent.Registry
-	routeModel        func(route string) (string, error)
-	routeModelDef     func(route string) (string, error)
-	toolBudget        harness.ToolBudget
-	deferredDiscovery *harness.DeferredDiscoveryConfig
-	doomLoopObserver  func(context.Context, string, string)
-	effortPolicy      *model.EffortPolicyConfig
-	effortObserver    func(context.Context, model.EffortDecision)
-	logger            *slog.Logger
+	models               harness.ModelSource
+	modelName            string
+	sessions             harness.SessionPort
+	builtin              harness.BuiltinToolExecutor
+	ledger               *usage.Ledger
+	registry             *auraagent.Registry
+	routeModel           func(route string) (string, error)
+	routeModelDef        func(route string) (string, error)
+	toolBudget           harness.ToolBudget
+	deferredDiscovery    *harness.DeferredDiscoveryConfig
+	doomLoopObserver     func(context.Context, string, string)
+	effortPolicy         *model.EffortPolicyConfig
+	effortObserver       func(context.Context, model.EffortDecision)
+	microCompactor       harness.MicroCompactor
+	microCompactObserver harness.MicroCompactObserver
+	logger               *slog.Logger
 }
 
 func deferredDiscoveryFromTools(t *appconfig.Tools) *harness.DeferredDiscoveryConfig {
@@ -8498,6 +8508,12 @@ func newAgentStepExecutor(in *agentStepExecutorInput) (*harness.Executor, error)
 	if in.effortObserver != nil {
 		opts = append(opts, harness.WithEffortObserver(in.effortObserver))
 	}
+	if in.microCompactor != nil {
+		opts = append(opts, harness.WithMicroCompactor(in.microCompactor))
+	}
+	if in.microCompactObserver != nil {
+		opts = append(opts, harness.WithMicroCompactObserver(in.microCompactObserver))
+	}
 	readOnly, err := newReadOnlyAgentStepTools(in.builtin)
 	if err != nil {
 		return nil, err
@@ -8525,26 +8541,29 @@ func (b *build) newAgentStepExecutor() (*harness.Executor, error) {
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
 		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), deferredDiscovery: deferredDiscoveryFromTools(b.cfg.Tools),
-		doomLoopObserver: b.doomLoopObserver(), effortPolicy: b.effortPolicy, effortObserver: b.effortObserver, logger: b.logger,
+		doomLoopObserver: b.doomLoopObserver(), effortPolicy: b.effortPolicy, effortObserver: b.effortObserver,
+		microCompactor: b.microCompactor, microCompactObserver: b.microCompactRecorder, logger: b.logger,
 	})
 }
 
 type childExecutorInput struct {
-	models            harness.ModelSource
-	modelName         string
-	sessions          harness.SessionPort
-	builtin           harness.BuiltinToolExecutor
-	ledger            *usage.Ledger
-	registry          *auraagent.Registry
-	routeModel        func(route string) (string, error)
-	routeModelDef     func(route string) (string, error)
-	toolBudget        harness.ToolBudget
-	deferredDiscovery *harness.DeferredDiscoveryConfig
-	taintObserver     func(context.Context, turn.TaintSource)
-	doomLoopObserver  func(context.Context, string, string)
-	effortPolicy      *model.EffortPolicyConfig
-	effortObserver    func(context.Context, model.EffortDecision)
-	logger            *slog.Logger
+	models               harness.ModelSource
+	modelName            string
+	sessions             harness.SessionPort
+	builtin              harness.BuiltinToolExecutor
+	ledger               *usage.Ledger
+	registry             *auraagent.Registry
+	routeModel           func(route string) (string, error)
+	routeModelDef        func(route string) (string, error)
+	toolBudget           harness.ToolBudget
+	deferredDiscovery    *harness.DeferredDiscoveryConfig
+	taintObserver        func(context.Context, turn.TaintSource)
+	doomLoopObserver     func(context.Context, string, string)
+	effortPolicy         *model.EffortPolicyConfig
+	effortObserver       func(context.Context, model.EffortDecision)
+	microCompactor       harness.MicroCompactor
+	microCompactObserver harness.MicroCompactObserver
+	logger               *slog.Logger
 }
 
 func newChildExecutor(in *childExecutorInput) (*harness.Executor, error) {
@@ -8571,6 +8590,12 @@ func newChildExecutor(in *childExecutorInput) (*harness.Executor, error) {
 	if in.effortObserver != nil {
 		opts = append(opts, harness.WithEffortObserver(in.effortObserver))
 	}
+	if in.microCompactor != nil {
+		opts = append(opts, harness.WithMicroCompactor(in.microCompactor))
+	}
+	if in.microCompactObserver != nil {
+		opts = append(opts, harness.WithMicroCompactObserver(in.microCompactObserver))
+	}
 	if in.builtin != nil && len(in.builtin.Definitions()) > 0 {
 		opts = append(opts, harness.WithBuiltinToolExecutor(in.builtin))
 	}
@@ -8589,7 +8614,8 @@ func (b *build) newChildExecutor() (*harness.Executor, error) {
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
 		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), deferredDiscovery: deferredDiscoveryFromTools(b.cfg.Tools),
 		taintObserver: taintObserver, doomLoopObserver: b.doomLoopObserver(),
-		effortPolicy: b.effortPolicy, effortObserver: b.effortObserver, logger: b.logger,
+		effortPolicy: b.effortPolicy, effortObserver: b.effortObserver,
+		microCompactor: b.microCompactor, microCompactObserver: b.microCompactRecorder, logger: b.logger,
 	})
 }
 

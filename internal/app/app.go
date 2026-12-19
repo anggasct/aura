@@ -813,27 +813,29 @@ type build struct {
 	voiceMod         *voice.Module
 	liveVoiceRouter  *discordLiveVoiceRouter
 
-	registry         *auraagent.Registry
-	sessions         turnstore.SessionService
-	events           turnstore.EventStore
-	taintRecorder    *telemetry.TaintRecorder
-	doomLoopRecorder *telemetry.DoomLoopRecorder
-	effortPolicy     *model.EffortPolicyConfig
-	effortObserver   func(context.Context, model.EffortDecision)
-	workspaceTracker *workspace.Tracker
-	securityPolicy   *security.Policy
-	hooksEngine      *hooks.Engine
-	planMod          *plan.Module
-	wiring           toolWiring
-	liveEvents       *turn.EventBus
-	broker           *toolbroker.Broker
-	clock            durable.Clock
-	bindings         []operation.Binding
-	behaviors        []operation.Behavior
-	artifacts        storage.ArtifactStore
-	builtin          *harness.BrokerExecutor
-	routeModel       func(route string) (string, error)
-	ledger           *usage.Ledger
+	registry             *auraagent.Registry
+	sessions             turnstore.SessionService
+	events               turnstore.EventStore
+	taintRecorder        *telemetry.TaintRecorder
+	doomLoopRecorder     *telemetry.DoomLoopRecorder
+	effortPolicy         *model.EffortPolicyConfig
+	effortObserver       func(context.Context, model.EffortDecision)
+	microCompactRecorder *telemetry.MicroCompactRecorder
+	microCompactor       harness.MicroCompactor
+	workspaceTracker     *workspace.Tracker
+	securityPolicy       *security.Policy
+	hooksEngine          *hooks.Engine
+	planMod              *plan.Module
+	wiring               toolWiring
+	liveEvents           *turn.EventBus
+	broker               *toolbroker.Broker
+	clock                durable.Clock
+	bindings             []operation.Binding
+	behaviors            []operation.Behavior
+	artifacts            storage.ArtifactStore
+	builtin              *harness.BrokerExecutor
+	routeModel           func(route string) (string, error)
+	ledger               *usage.Ledger
 
 	execOpts      []harness.ExecutorOption
 	turnHooks     []turn.TurnHook
@@ -1484,6 +1486,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	b.microCompactRecorder = microCompactRecorder
 	adaptiveObserver := func(ctx context.Context, d model.AdaptiveDecision) {
 		adaptiveRecorder.RecordDecision(ctx, string(d.Tier), d.Reason, d.Escalated)
 	}

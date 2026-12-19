@@ -78,6 +78,31 @@ func Default() Config {
 	}
 }
 
+func (c *MicroCompactConfig) Validate() error {
+	if c == nil {
+		return nil
+	}
+	var problems []error
+	if c.TriggerRatio <= 0 || c.TriggerRatio >= 1 {
+		problems = append(problems, configkit.Invalid("trigger_ratio", "must be in (0,1)"))
+	}
+	if c.KeepRecentToolSteps < 1 || c.KeepRecentToolSteps > 32 {
+		problems = append(problems, configkit.Invalid("keep_recent_tool_steps", "must be in [1,32]"))
+	}
+	if c.BatchStride < 1 || c.BatchStride > 16 {
+		problems = append(problems, configkit.Invalid("batch_stride", "must be in [1,16]"))
+	}
+	if c.MinMaskBytes < 512 || c.MinMaskBytes > 65536 {
+		problems = append(problems, configkit.Invalid("min_mask_bytes", "must be in [512,65536]"))
+	}
+	if c.HeadPreviewBytes < 64 || c.HeadPreviewBytes > 1024 {
+		problems = append(problems, configkit.Invalid("head_preview_bytes", "must be in [64,1024]"))
+	} else if c.MinMaskBytes > 0 && c.HeadPreviewBytes >= c.MinMaskBytes {
+		problems = append(problems, configkit.Invalid("head_preview_bytes", "must be less than micro_compact.min_mask_bytes"))
+	}
+	return errors.Join(problems...)
+}
+
 func (c *Config) Validate() error {
 	if c == nil {
 		return nil
@@ -128,24 +153,13 @@ func (c *Config) Validate() error {
 	if c.AutoCompact.FailureCooldown < 0 {
 		problems = append(problems, configkit.Invalid("auto_compact.failure_cooldown", "must not be negative"))
 	}
-	if c.MicroCompact.TriggerRatio <= 0 || c.MicroCompact.TriggerRatio >= 1 {
-		problems = append(problems, configkit.Invalid("micro_compact.trigger_ratio", "must be in (0,1)"))
-	} else if c.HighWaterRatio > 0 && c.HighWaterRatio < 1 && c.MicroCompact.TriggerRatio > c.HighWaterRatio {
+	if err := configkit.Under("micro_compact", c.MicroCompact.Validate()); err != nil {
+		problems = append(problems, err)
+	}
+	if c.MicroCompact.TriggerRatio > 0 && c.MicroCompact.TriggerRatio < 1 &&
+		c.HighWaterRatio > 0 && c.HighWaterRatio < 1 &&
+		c.MicroCompact.TriggerRatio > c.HighWaterRatio {
 		problems = append(problems, configkit.Invalid("micro_compact.trigger_ratio", "must not exceed context.high_water_ratio"))
-	}
-	if c.MicroCompact.KeepRecentToolSteps < 1 || c.MicroCompact.KeepRecentToolSteps > 32 {
-		problems = append(problems, configkit.Invalid("micro_compact.keep_recent_tool_steps", "must be in [1,32]"))
-	}
-	if c.MicroCompact.BatchStride < 1 || c.MicroCompact.BatchStride > 16 {
-		problems = append(problems, configkit.Invalid("micro_compact.batch_stride", "must be in [1,16]"))
-	}
-	if c.MicroCompact.MinMaskBytes < 512 || c.MicroCompact.MinMaskBytes > 65536 {
-		problems = append(problems, configkit.Invalid("micro_compact.min_mask_bytes", "must be in [512,65536]"))
-	}
-	if c.MicroCompact.HeadPreviewBytes < 64 || c.MicroCompact.HeadPreviewBytes > 1024 {
-		problems = append(problems, configkit.Invalid("micro_compact.head_preview_bytes", "must be in [64,1024]"))
-	} else if c.MicroCompact.MinMaskBytes > 0 && c.MicroCompact.HeadPreviewBytes >= c.MicroCompact.MinMaskBytes {
-		problems = append(problems, configkit.Invalid("micro_compact.head_preview_bytes", "must be less than micro_compact.min_mask_bytes"))
 	}
 	return errors.Join(problems...)
 }

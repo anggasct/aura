@@ -75,9 +75,7 @@ type MicroCompactor struct {
 }
 
 func NewMicroCompactor(cfg MicroCompactConfig, counter TokenCounter) (*MicroCompactor, error) {
-	full := Default()
-	full.MicroCompact = cfg
-	if err := full.Validate(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	if counter == nil {
