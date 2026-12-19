@@ -45,17 +45,18 @@ const (
 const Variadic = -1
 
 type Definition struct {
-	Name     string
-	Aliases  []string
-	Usage    string
-	Summary  string
-	Audience Audience
-	Kind     Kind
-	Session  bool
-	MinArgs  int
-	MaxArgs  int
-	Prompt   string
-	Control  Control
+	Name      string
+	Operation string
+	Aliases   []string
+	Usage     string
+	Summary   string
+	Audience  Audience
+	Kind      Kind
+	Session   bool
+	MinArgs   int
+	MaxArgs   int
+	Prompt    string
+	Control   Control
 }
 
 type Style string
@@ -248,7 +249,7 @@ type Recorder interface {
 }
 
 func MessengerNames() []string {
-	return []string{"help", NameForgetMe, "status", "session", "new", "cancel", "skill", "fast", "deep", "effort"}
+	return []string{"help", NameForgetMe, "status", "session", "new", "cancel", "rewind", "skill", "fast", "deep", "effort"}
 }
 
 func Catalog() []Definition {
@@ -259,6 +260,7 @@ func Catalog() []Definition {
 		{Name: "session", Usage: "[id]", Summary: "show or switch to a session", Audience: AudienceOwner, Kind: KindLocal, Session: true, MaxArgs: 1},
 		{Name: "new", Summary: "start a new session", Audience: AudienceOwner, Kind: KindLocal, Session: true},
 		{Name: "cancel", Summary: "cancel the active turn", Audience: AudienceOwner, Kind: KindLocal, Session: true},
+		{Name: "rewind", Operation: "sessions.rewind", Usage: "[target]", Summary: "rewind chat and workspace to a checkpoint", Audience: AudienceOwner, Kind: KindOperation, Session: true, MaxArgs: Variadic},
 		{Name: "skill", Usage: "<name> [request…]", Summary: "activate a skill", Audience: AudienceOwner, Kind: KindTurn, Session: true, MinArgs: 1, MaxArgs: Variadic},
 		{Name: "fast", Usage: "<message…>", Summary: "run this turn on the fast model tier", Audience: AudienceOwner, Kind: KindTurn, Session: true, MinArgs: 1, MaxArgs: Variadic},
 		{Name: "deep", Usage: "<message…>", Summary: "run this turn on the deep model tier", Audience: AudienceOwner, Kind: KindTurn, Session: true, MinArgs: 1, MaxArgs: Variadic},

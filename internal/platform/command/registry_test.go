@@ -141,6 +141,7 @@ func TestHelpGoldenPerChannelAndClass(t *testing.T) {
   /session [id]                                      show or switch to a session
   /new                                               start a new session
   /cancel                                            cancel the active turn
+  /rewind [target]                                   rewind chat and workspace to a checkpoint
   /skill <name> [request…]                           activate a skill
   /fast <message…>                                   run this turn on the fast model tier
   /deep <message…>                                   run this turn on the deep model tier

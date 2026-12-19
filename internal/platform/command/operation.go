@@ -62,6 +62,15 @@ func (d *Dispatcher) planOperation(call *operationCall) (plan OperationPlan, tok
 	if err != nil {
 		return refuse(ErrorCodeUsage, tokenizeReply(err))
 	}
+	if def.Operation != "" {
+		if group, verb, ok := strings.Cut(def.Operation, "."); ok {
+			verbParts := strings.Split(verb, ".")
+			prefixed := make([]string, 0, len(verbParts)+len(tokens))
+			prefixed = append(prefixed, verbParts...)
+			prefixed = append(prefixed, tokens...)
+			return d.ports.Operations.Plan(group, prefixed), tokens
+		}
+	}
 	return d.ports.Operations.Plan(def.Name, tokens), tokens
 }
 
