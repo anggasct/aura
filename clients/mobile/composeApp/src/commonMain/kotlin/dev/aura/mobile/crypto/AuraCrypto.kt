@@ -1,6 +1,11 @@
 package dev.aura.mobile.crypto
 
 import dev.aura.mobile.protocol.IdentityProof
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 expect object PlatformCrypto {
     fun sha256(data: ByteArray): ByteArray
@@ -49,6 +54,7 @@ object AuraCrypto {
     private const val APPROVAL_UNLOCK_PREFIX = "aura-approval-unlock-v1"
     private const val OPERATION_UNLOCK_PREFIX = "aura-operation-unlock-v1"
     private const val REVIEWER_RESUME_PREFIX = "aura-reviewer-resume-v1"
+    const val CONFIG_APPLY_DOMAIN = "aura-config-apply-v1"
     private val VALID_UNLOCK_ACTIONS = setOf("approve", "allow_standing", "allow_scoped")
 
     fun generateChallengeNonceHex(numBytes: Int = 16): String {
@@ -193,6 +199,47 @@ object AuraCrypto {
                 REVIEWER_RESUME_PREFIX.encodeToByteArray(),
                 deviceId.encodeToByteArray(),
                 nonce.encodeToByteArray(),
+            ),
+        )
+    }
+
+    fun canonicalConfigJson(element: JsonElement): String = when (element) {
+        is JsonNull -> "null"
+        is JsonPrimitive -> element.toString()
+        is JsonArray -> element.joinToString(prefix = "[", postfix = "]", separator = ",") {
+            canonicalConfigJson(it)
+        }
+        is JsonObject -> element.entries
+            .sortedBy { it.key }
+            .joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
+                "${JsonPrimitive(k)}:${canonicalConfigJson(v)}"
+            }
+    }
+
+    fun canonicalConfigSha256(element: JsonElement): String {
+        val canonicalBytes = canonicalConfigJson(element).encodeToByteArray()
+        return HexCodec.encodeLower(PlatformCrypto.sha256(canonicalBytes))
+    }
+
+    fun buildConfigApplyMessage(
+        deviceId: String,
+        nonce: String,
+        baseRevision: Long,
+        payloadSha256: String,
+    ): ByteArray {
+        val normalizedDigest = payloadSha256.trim().lowercase()
+        require(deviceId.isNotBlank() && '\u0000' !in deviceId) { "invalid device_id" }
+        require(nonce.length >= 32 && '\u0000' !in nonce) { "invalid challenge nonce" }
+        require(baseRevision >= 0L) { "base_revision must be non-negative" }
+        require(normalizedDigest.length == 64 && '\u0000' !in normalizedDigest) { "invalid payload_sha256" }
+
+        return joinNullDelimited(
+            listOf(
+                CONFIG_APPLY_DOMAIN.encodeToByteArray(),
+                deviceId.encodeToByteArray(),
+                nonce.encodeToByteArray(),
+                baseRevision.toString().encodeToByteArray(),
+                normalizedDigest.encodeToByteArray(),
             ),
         )
     }

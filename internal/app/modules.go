@@ -5975,6 +5975,7 @@ func buildAppChannel(
 	staffClarifications appchannel.StaffClarificationService,
 	activityEmitter *appchannel.ActivityEmitter,
 	configControl appchannel.ConfigControl,
+	setupControl appchannel.SetupControl,
 	onPairingOpened func(context.Context, *durable.ApprovalCard),
 	commands *appCommandWiring,
 	logger *slog.Logger,
@@ -6031,6 +6032,7 @@ func buildAppChannel(
 			ActivityEmitter:     activityEmitter,
 			ConfigControl:       configControl,
 			WebAuthn:            webAuthnSvc,
+			SetupControl:        setupControl,
 			Logger:              logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
@@ -18177,4 +18179,85 @@ func applyStartupConfigOverlay(ctx context.Context, loaded *appconfig.LoadResult
 	}
 	loaded.Config = eff.Config
 	return cleanup, nil
+}
+
+func shouldEnableUnclaimedSetupMode(ctx context.Context, db *sql.DB, result *appconfig.LoadResult, cfg *appconfig.Config) bool {
+	if db == nil || cfg == nil {
+		return false
+	}
+	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+	if err != nil {
+		return false
+	}
+	claimed, err := store.HasActiveOwnerDevice(ctx)
+	if err != nil || claimed {
+		return false
+	}
+	defaultGenerated := result != nil && result.DefaultGenerated
+	return defaultGenerated || len(cfg.Models.Definitions) == 0
+}
+
+func resolveBootstrapListenAddress(cfg *appconfig.Config) string {
+	if envListen := strings.TrimSpace(os.Getenv("AURA_BOOTSTRAP_LISTEN")); envListen != "" {
+		return envListen
+	}
+	if cfg != nil && strings.TrimSpace(cfg.BootstrapListen) != "" {
+		return strings.TrimSpace(cfg.BootstrapListen)
+	}
+	if cfg != nil && strings.TrimSpace(cfg.Channels.App.ListenAddress) != "" {
+		return strings.TrimSpace(cfg.Channels.App.ListenAddress)
+	}
+	return appchannel.DefaultListenAddress
+}
+
+func buildSetupControlService(
+	ctx context.Context,
+	cfg *appconfig.Config,
+	db *sql.DB,
+	appStore *appdevice.Store,
+	identity *appdevice.ServerIdentity,
+	unclaimedSetupMode bool,
+	clock func() time.Time,
+	logger *slog.Logger,
+) (appchannel.SetupControl, error) {
+	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{Clock: clock})
+	if err != nil {
+		return nil, err
+	}
+	listenAddr := ""
+	publicBaseURL := ""
+	if cfg != nil {
+		listenAddr = strings.TrimSpace(cfg.Channels.App.ListenAddress)
+		publicBaseURL = strings.TrimSpace(cfg.Channels.App.PublicBaseURL)
+	}
+	if listenAddr == "" {
+		listenAddr = appchannel.DefaultListenAddress
+	}
+	svc := appchannel.NewSetupService(store, appStore, identity, listenAddr)
+	if unclaimedSetupMode && identity != nil {
+		token, expiresAt, tokErr := store.IssueSetupToken(ctx)
+		if tokErr != nil && !fault.HasCode(tokErr, configcontrol.ErrorCodeSetupAlreadyClaimed) {
+			return nil, tokErr
+		}
+		if tokErr == nil {
+			baseURL := publicBaseURL
+			if baseURL == "" {
+				baseURL = "http://" + listenAddr
+			}
+			deepLink, localURL := configcontrol.BuildSetupURIs(baseURL, identity.Fingerprint(), token)
+			card := configcontrol.FormatSetupCard(deepLink, localURL, identity.Fingerprint(), expiresAt)
+			if logger != nil {
+				logger.InfoContext(ctx, "unclaimed setup mode active",
+					"component", "app_setup",
+					"listen_address", listenAddr,
+					"local_url", localURL,
+					"mobile_uri", deepLink,
+					"fingerprint", identity.Fingerprint(),
+					"expires_at", expiresAt.UTC().Format(time.RFC3339),
+				)
+			}
+			_, _ = fmt.Fprintln(os.Stderr, card)
+		}
+	}
+	return svc, nil
 }

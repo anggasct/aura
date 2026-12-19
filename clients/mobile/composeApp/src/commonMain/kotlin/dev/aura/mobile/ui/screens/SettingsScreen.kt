@@ -89,6 +89,7 @@ fun SettingsScreen(
     onOpenDeviceCapabilities: () -> Unit = {},
     onOpenPairedDevices: () -> Unit = {},
     onOpenReviewerSafety: () -> Unit = {},
+    onOpenConfigControl: (dev.aura.mobile.ui.state.ConfigSectionTab) -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val monoFont = LocalAuraMonoFont.current
@@ -192,6 +193,45 @@ fun SettingsScreen(
                         )
                     }
                     Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            SettingsSection("SERVER CONTROL PLANE") {
+                dev.aura.mobile.ui.state.ConfigSectionTab.entries.forEachIndexed { idx, tab ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sizeIn(minHeight = 48.dp)
+                            .clickable(role = Role.Button) { onOpenConfigControl(tab) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = c.ink,
+                            )
+                            Text(
+                                text = tab.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.ink3,
+                            )
+                        }
+                        if (tab == dev.aura.mobile.ui.state.ConfigSectionTab.ADVANCED_INSPECTOR && state.configControl.pendingRestart) {
+                            Text(
+                                text = "Restart",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.warn,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                        }
+                        Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(16.dp))
+                    }
                 }
             }
 

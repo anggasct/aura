@@ -110,6 +110,7 @@ type HandlerOptions struct {
 	ActivityEmitter       *ActivityEmitter
 	ConfigControl         ConfigControl
 	WebAuthn              WebAuthnService
+	SetupControl          SetupControl
 	Clock                 func() time.Time
 	Logger                *slog.Logger
 }
@@ -140,6 +141,7 @@ type Handler struct {
 	reviewer              ReviewerControl
 	configControl         ConfigControl
 	webauthn              WebAuthnService
+	setupControl          SetupControl
 	reviewerResumeNonces  *reviewerResumeNonceStore
 	commands              *command.Dispatcher
 	commandEffects        chatcommand.Effects
@@ -205,6 +207,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		reviewer:              opts.Reviewer,
 		configControl:         opts.ConfigControl,
 		webauthn:              opts.WebAuthn,
+		setupControl:          opts.SetupControl,
 		reviewerResumeNonces:  newReviewerResumeNonceStore(clock),
 		commands:              opts.Commands,
 		commandEffects:        opts.CommandEffects,
@@ -275,6 +278,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/v1/app/pair/status/") && r.Method == http.MethodGet:
 		requestID := strings.TrimPrefix(path, "/v1/app/pair/status/")
 		h.handlePairStatus(w, r, requestID)
+		return
+	case path == "/v1/app/setup/status" && r.Method == http.MethodGet:
+		h.handleSetupStatus(w, r)
+		return
+	case path == "/v1/app/setup/claim" && r.Method == http.MethodPost:
+		h.handleSetupClaim(w, r)
 		return
 	}
 

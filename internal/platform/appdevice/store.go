@@ -1409,3 +1409,97 @@ func (s *Store) ScrubExpired(ctx context.Context) (int64, error) {
 	})
 	return total, err
 }
+
+type BootstrapOwnerDeviceRequest struct {
+	OwnerID      string
+	DeviceName   string
+	Platform     string
+	PublicKeyAlg string
+	PublicKeyB64 string
+	Capabilities []string
+}
+
+func (s *Store) CreateBootstrapOwnerDevice(ctx context.Context, req *BootstrapOwnerDeviceRequest) (*Device, string, error) {
+	if s == nil || s.db == nil {
+		return nil, "", invalidArg("app device store requires a database")
+	}
+	if req == nil {
+		return nil, "", invalidArg("bootstrap owner device request is required")
+	}
+	ownerID := strings.TrimSpace(req.OwnerID)
+	if ownerID == "" {
+		ownerID = principal.OwnerID
+	}
+	devName, err := ValidateDeviceName(req.DeviceName)
+	if err != nil {
+		return nil, "", err
+	}
+	platform, err := ValidatePlatform(req.Platform)
+	if err != nil {
+		return nil, "", err
+	}
+	keyAlg := strings.ToLower(strings.TrimSpace(req.PublicKeyAlg))
+	normalizedPub, err := NormalizeDevicePublicKey(keyAlg, req.PublicKeyB64)
+	if err != nil {
+		return nil, "", err
+	}
+	capsInput := append([]string{
+		CapabilityChat,
+		CapabilityApprovals,
+		CapabilityNotifications,
+		CapabilityConfigAdmin,
+	}, req.Capabilities...)
+	caps, err := NormalizeCapabilities(capsInput)
+	if err != nil {
+		return nil, "", err
+	}
+	capsJSON, err := json.Marshal(caps)
+	if err != nil {
+		return nil, "", fmt.Errorf("encode bootstrap owner capabilities: %w", err)
+	}
+	deviceID, err := randomBase32Lower(12)
+	if err != nil {
+		return nil, "", err
+	}
+	secretRaw, err := randomBase32Lower(52)
+	if err != nil {
+		return nil, "", err
+	}
+	fullCred := DeviceCredentialPrefix + deviceID + "_" + secretRaw
+	now := s.nowUTC()
+	nowStr := formatUTCNano(now)
+	idleExp := now.Add(s.deviceIdleExpiry)
+	idleExpStr := formatUTCNano(idleExp)
+
+	conn := dbsqlite.Conn(ctx, s.db)
+	if _, err := conn.ExecContext(ctx, `
+		INSERT INTO app_device (
+			id, owner_id, principal_id, principal_class, name, platform,
+			public_key_alg, public_key_b64, capabilities_json,
+			secret_sha256, prev_secret_sha256, prev_secret_expires_at, last_rotate_key,
+			credential_version, push_provider, push_target, push_environment,
+			paired_at, last_seen_at, idle_expires_at, revoked_at
+		) VALUES (?, ?, ?, 'owner', ?, ?, ?, ?, ?, ?, '', '', '', 1, '', '', '', ?, ?, ?, '')`,
+		deviceID, ownerID, ownerID, devName, platform,
+		keyAlg, normalizedPub, string(capsJSON), sha256Hex(secretRaw),
+		nowStr, nowStr, idleExpStr,
+	); err != nil {
+		return nil, "", fmt.Errorf("insert bootstrap owner device: %w", err)
+	}
+
+	return &Device{
+		ID:                deviceID,
+		OwnerID:           ownerID,
+		PrincipalID:       ownerID,
+		PrincipalClass:    string(principal.ClassOwner),
+		Name:              devName,
+		Platform:          platform,
+		PublicKeyAlg:      keyAlg,
+		PublicKeyB64:      normalizedPub,
+		Capabilities:      caps,
+		CredentialVersion: 1,
+		PairedAt:          now,
+		LastSeenAt:        now,
+		IdleExpiresAt:     idleExp,
+	}, fullCred, nil
+}

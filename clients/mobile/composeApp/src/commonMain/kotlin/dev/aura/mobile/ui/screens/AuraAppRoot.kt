@@ -232,6 +232,8 @@ fun AuraAppRoot(
             state.inspectingCanvasPanelId != null ||
             drawerState.isOpen ||
             state.route == AppRoute.SETTINGS ||
+            state.route == AppRoute.CONFIG_CONTROL ||
+            state.route == AppRoute.SETUP_WIZARD ||
             state.route == AppRoute.INBOX ||
             state.route == AppRoute.LIVE_AGENTS ||
             state.route == AppRoute.OPERATIONS ||
@@ -277,6 +279,12 @@ fun AuraAppRoot(
             }
             state.route == AppRoute.DEVICE_CAPABILITIES -> {
                 controller.navigate(AppRoute.SETTINGS)
+            }
+            state.route == AppRoute.CONFIG_CONTROL -> {
+                controller.navigate(AppRoute.SETTINGS)
+            }
+            state.route == AppRoute.SETUP_WIZARD -> {
+                controller.navigate(if (state.paired != null) AppRoute.CHAT else AppRoute.ONBOARDING)
             }
             state.route == AppRoute.SETTINGS ||
                 state.route == AppRoute.INBOX ||
@@ -606,6 +614,65 @@ fun AuraAppRoot(
                                 },
                                 onOpenPairedDevices = { controller.openPairedDevicesSheet() },
                                 onOpenReviewerSafety = { controller.openReviewerSafety() },
+                                onOpenConfigControl = { tab -> controller.openConfigControl(tab) },
+                            )
+                        }
+
+                        AppRoute.SETUP_WIZARD -> {
+                            var showSetupQr by remember { mutableStateOf(false) }
+                            if (showSetupQr) {
+                                qrScannerSlot(
+                                    { scanned ->
+                                        showSetupQr = false
+                                        controller.updateSetupWizardUri(scanned)
+                                    },
+                                    { showSetupQr = false },
+                                )
+                            } else {
+                                SetupWizardScreen(
+                                    state = state.setupWizard,
+                                    onBack = { controller.navigate(if (state.paired != null) AppRoute.CHAT else AppRoute.ONBOARDING) },
+                                    onOpenQrScanner = { showSetupQr = true },
+                                    onUpdateSetupUri = { controller.updateSetupWizardUri(it) },
+                                    onUpdateDeviceName = { controller.updateSetupWizardDeviceName(it) },
+                                    onClaimDevice = { controller.claimSetupOwnerDevice() },
+                                    onSelectProvider = { controller.selectSetupProvider(it) },
+                                    onUpdateModelId = { controller.updateSetupModelId(it) },
+                                    onUpdateBaseUrl = { controller.updateSetupBaseUrl(it) },
+                                    onUpdateApiKey = { controller.updateSetupApiKey(it) },
+                                    onTestProviderConnection = { controller.testSetupProviderConnection() },
+                                    onSaveProviderAndContinue = { controller.saveSetupProviderAndContinue() },
+                                    onUpdatePersonaName = { controller.updateSetupPersonaName(it) },
+                                    onUpdateInlineSoul = { controller.updateSetupInlineSoul(it) },
+                                    onUpdateBudgetTokens = { controller.updateSetupBudgetTokens(it) },
+                                    onSelectSafetyPreset = { controller.selectSetupSafetyPreset(it) },
+                                    onContinueToChannels = { controller.continueSetupToChannels() },
+                                    onSelectOptionalChannel = { controller.selectSetupOptionalChannel(it) },
+                                    onUpdateOptionalChannelToken = { controller.updateSetupOptionalChannelToken(it) },
+                                    onFinishSetup = { skip -> controller.finishSetupWizard(skip) },
+                                    onEnterApp = { controller.navigate(AppRoute.CHAT) },
+                                )
+                            }
+                        }
+
+                        AppRoute.CONFIG_CONTROL -> {
+                            ConfigControlScreen(
+                                state = state.configControl,
+                                onBack = { controller.navigate(AppRoute.SETTINGS) },
+                                onSelectTab = { controller.selectConfigTab(it) },
+                                onRefresh = { controller.refreshConfigControl() },
+                                onValidateAndPreview = { patch, reason -> controller.validateConfigPatch(patch, reason) },
+                                onConfirmPendingPatch = { controller.confirmPendingConfigPatch() },
+                                onDismissPendingPlan = { controller.dismissPendingConfigPlan() },
+                                onPutSecret = { name, value, scope -> controller.putVaultSecret(name, value, scope) },
+                                onDeleteSecret = { name, force -> controller.deleteVaultSecret(name, force) },
+                                onTestConnection = { req -> controller.testConfigConnection(req) },
+                                onRollbackToRevision = { rev, reason -> controller.rollbackConfigToRevision(rev, reason) },
+                                onExportYaml = { controller.exportConfigYaml() },
+                                onImportYaml = { yaml, reason -> controller.importConfigYaml(yaml, reason) },
+                                onRequestRestart = { controller.requestServerRestart() },
+                                onUpdateInspectorQuery = { controller.updateInspectorQuery(it) },
+                                onOpenPairedDevices = { controller.openPairedDevicesSheet() },
                             )
                         }
 

@@ -3,7 +3,10 @@ package dev.aura.mobile.ui.state
 import dev.aura.mobile.crypto.AuraCrypto
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
+import dev.aura.mobile.crypto.SetupUri
 import dev.aura.mobile.domain.ApprovalCoordinator
+import dev.aura.mobile.domain.ConfigControlCoordinator
+import dev.aura.mobile.domain.LlmProviderPreset
 import dev.aura.mobile.domain.OperationCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairPollOutcome
@@ -44,6 +47,11 @@ import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.CommandCatalog
 import dev.aura.mobile.protocol.CommandProgressPayload
 import dev.aura.mobile.protocol.CommandResponsePayload
+import dev.aura.mobile.protocol.ConfigSchemaFetchResult
+import dev.aura.mobile.protocol.ConfigSchemaParser
+import dev.aura.mobile.protocol.TestConnectionRequest
+import dev.aura.mobile.protocol.WsConfigRestartRequiredPayload
+import dev.aura.mobile.protocol.WsConfigUpdatedPayload
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.GovernanceParsers
 import dev.aura.mobile.protocol.HubFrame
@@ -147,6 +155,7 @@ import kotlinx.serialization.json.put
 enum class AppRoute {
     LOADING,
     ONBOARDING,
+    SETUP_WIZARD,
     SIGNED_OUT_REVOKED,
     CHAT,
     INBOX,
@@ -158,6 +167,7 @@ enum class AppRoute {
     SMART_HOME,
     VOICE,
     SETTINGS,
+    CONFIG_CONTROL,
     DEVICE_CAPABILITIES,
     DEVICE_ACTIVITY_LOG,
 }
@@ -187,6 +197,8 @@ data class AuraUiState(
     val connectionState: RealtimeConnectionState = RealtimeConnectionState.DISCONNECTED,
     val palette: AuraPalette = AuraPalette.MONOCHROME,
     val nodeUiState: dev.aura.mobile.node.DeviceCapabilitiesUiState = dev.aura.mobile.node.DeviceCapabilitiesUiState(),
+    val setupWizard: SetupWizardUiState = SetupWizardUiState(),
+    val configControl: ConfigControlUiState = ConfigControlUiState(),
     val themeMode: AuraThemeMode = AuraThemeMode.SYSTEM,
 
     val activePersona: String = "main",
@@ -318,6 +330,7 @@ class AuraAppController(
     private val revocationCoordinator: RevocationCoordinator,
     private val operationCoordinator: OperationCoordinator? = null,
     private val reviewerCoordinator: ReviewerCoordinator? = null,
+    private val configControlCoordinator: ConfigControlCoordinator? = null,
     private val platformNodeExecutor: PlatformNodeExecutor = NoopPlatformNodeExecutor(),
     private val serverPubKeyProvider: () -> ByteArray = { ByteArray(0) },
     private val deviceNameProvider: () -> String = { "Android Device" },
@@ -537,6 +550,10 @@ class AuraAppController(
     }
 
     fun verifyPairingUri(rawUri: String) {
+        if (SetupUri.isSetupUri(rawUri)) {
+            openSetupWizard(rawUri)
+            return
+        }
         pairingJob?.cancel()
         pairingJob = scope.launch {
             _state.update { it.copy(onboardingBusy = true, onboardingError = null) }
@@ -2489,6 +2506,48 @@ class AuraAppController(
     internal suspend fun handleHubFrame(frame: HubFrame) {
         val paired = _state.value.paired ?: return
         when (frame.stream) {
+            "system" -> {
+                when (frame.type) {
+                    "config.updated" -> {
+                        val payload = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement(WsConfigUpdatedPayload.serializer(), it) }.getOrNull()
+                        }
+                        if (payload != null) {
+                            _state.update { st ->
+                                val doc = st.configControl.document
+                                st.copy(
+                                    configControl = st.configControl.copy(
+                                        document = doc?.copy(
+                                            activeRevision = payload.activeRevision,
+                                            globalRevision = payload.globalRevision,
+                                            nodeLocalRevision = payload.nodeLocalRevision,
+                                        ),
+                                        statusNotice = "Synced config revision #${payload.revision}",
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    "config.restart_required" -> {
+                        val payload = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement(WsConfigRestartRequiredPayload.serializer(), it) }.getOrNull()
+                        }
+                        if (payload != null) {
+                            _state.update { st ->
+                                val doc = st.configControl.document
+                                st.copy(
+                                    configControl = st.configControl.copy(
+                                        document = doc?.copy(
+                                            pendingRestart = payload.pendingRestart,
+                                            pendingRestartFields = payload.pendingRestartFields,
+                                        ),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             "chat" -> {
                 val isCurrent = frame.sessionId == _state.value.activeSessionId
                 when (frame.type) {
@@ -6204,6 +6263,451 @@ class AuraAppController(
                 TalkWorkerCancelPayload(talkId = talk.talkId, callId = callId),
             )
             sendAudioJsonFrame("talk.worker_cancel", talk.sessionId.ifBlank { null }, payload)
+        }
+    }
+
+    fun openSetupWizard(prefillUri: String = "") {
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.SETUP_WIZARD,
+                setupWizard = st.setupWizard.copy(
+                    setupUriInput = prefillUri.ifBlank { st.setupWizard.setupUriInput },
+                    deviceName = st.setupWizard.deviceName.ifBlank { deviceNameProvider() },
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun updateSetupWizardUri(uri: String) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(setupUriInput = uri, error = null)) }
+    }
+
+    fun updateSetupWizardDeviceName(name: String) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(deviceName = name)) }
+    }
+
+    fun claimSetupOwnerDevice() {
+        val coord = configControlCoordinator ?: return
+        val wiz = _state.value.setupWizard
+        scope.launch {
+            _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.SIGNING_BIOMETRIC, error = null)) }
+            runCatching {
+                coord.claimSetupOwner(
+                    rawSetupUri = wiz.setupUriInput,
+                    deviceName = wiz.deviceName.ifBlank { deviceNameProvider() },
+                    platform = platformName,
+                )
+            }.onSuccess { paired ->
+                _state.update { st ->
+                    st.copy(
+                        paired = paired,
+                        setupWizard = st.setupWizard.copy(
+                            step = SetupWizardStep.LLM_PROVIDER,
+                            claimedDeviceId = paired.deviceId,
+                            serverFingerprint = paired.serverFingerprint,
+                            phase = ConfigControlPhase.IDLE,
+                            error = null,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Claim failed"))
+                }
+            }
+        }
+    }
+
+    fun selectSetupProvider(preset: LlmProviderPreset) {
+        _state.update {
+            it.copy(
+                setupWizard = it.setupWizard.copy(
+                    selectedProvider = preset,
+                    modelId = preset.defaultModel,
+                    baseUrl = preset.defaultBaseUrl,
+                    connectionTest = null,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun updateSetupModelId(modelId: String) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(modelId = modelId)) }
+    }
+
+    fun updateSetupBaseUrl(baseUrl: String) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(baseUrl = baseUrl)) }
+    }
+
+    fun updateSetupApiKey(apiKey: String) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(apiKey = apiKey)) }
+    }
+
+    fun testSetupProviderConnection() {
+        val coord = configControlCoordinator ?: return
+        val wiz = _state.value.setupWizard
+        scope.launch {
+            _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.PROBING_PROVIDER, error = null)) }
+            runCatching {
+                coord.testConnection(
+                    TestConnectionRequest(
+                        kind = "models",
+                        provider = wiz.selectedProvider.id,
+                        baseUrl = wiz.baseUrl.ifBlank { null },
+                        credentialRef = wiz.savedSecretRef.ifBlank { null },
+                        transientCredential = wiz.apiKey.ifBlank { null },
+                        allowPrivateEndpoint = wiz.selectedProvider.id == "ollama",
+                    ),
+                )
+            }.onSuccess { res ->
+                _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, connectionTest = res)) }
+            }.onFailure { err ->
+                _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Probe failed")) }
+            }
+        }
+    }
+
+    fun saveSetupProviderAndContinue() {
+        val coord = configControlCoordinator ?: return
+        val wiz = _state.value.setupWizard
+        scope.launch {
+            _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.SIGNING_BIOMETRIC, error = null)) }
+            runCatching {
+                var secretRef = wiz.savedSecretRef
+                if (wiz.selectedProvider.requiresApiKey && wiz.apiKey.isNotBlank()) {
+                    coord.putSecret(name = wiz.selectedProvider.secretName, value = wiz.apiKey)
+                    secretRef = "vault://${wiz.selectedProvider.secretName}"
+                }
+                secretRef
+            }.onSuccess { ref ->
+                _state.update {
+                    it.copy(
+                        setupWizard = it.setupWizard.copy(
+                            savedSecretRef = ref,
+                            step = SetupWizardStep.PERSONA_SAFETY,
+                            phase = ConfigControlPhase.IDLE,
+                            error = null,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Failed to store provider secret")) }
+            }
+        }
+    }
+
+    fun updateSetupPersonaName(name: String) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(personaName = name)) }
+    }
+
+    fun updateSetupInlineSoul(soul: String) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(inlineSoul = soul)) }
+    }
+
+    fun updateSetupBudgetTokens(tokens: Int) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(defaultBudgetTokens = tokens.coerceAtLeast(1000))) }
+    }
+
+    fun selectSetupSafetyPreset(preset: String) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(safetyPreset = preset)) }
+    }
+
+    fun continueSetupToChannels() {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(step = SetupWizardStep.OPTIONAL_CHANNELS, error = null)) }
+    }
+
+    fun selectSetupOptionalChannel(kind: String) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(optionalChannelKind = kind, error = null)) }
+    }
+
+    fun updateSetupOptionalChannelToken(token: String) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(optionalChannelToken = token)) }
+    }
+
+    fun finishSetupWizard(skipChannel: Boolean) {
+        val coord = configControlCoordinator ?: return
+        val wiz = _state.value.setupWizard
+        scope.launch {
+            _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.VALIDATING, error = null)) }
+            runCatching {
+                val doc = coord.fetchConfig()
+                val patches = ArrayList<kotlinx.serialization.json.JsonObject>()
+                patches.add(
+                    ConfigPatchBuilders.buildProviderAndModelPatch(
+                        providerId = wiz.selectedProvider.id,
+                        modelId = wiz.modelId,
+                        baseUrl = wiz.baseUrl,
+                        secretRef = wiz.savedSecretRef.ifBlank { null },
+                    ),
+                )
+                patches.add(
+                    ConfigPatchBuilders.buildPersonaInlineSoulAndBudgetPatch(
+                        personaId = "main",
+                        personaName = wiz.personaName,
+                        inlineSoul = wiz.inlineSoul,
+                        budgetTokens = wiz.defaultBudgetTokens,
+                    ),
+                )
+                patches.add(ConfigPatchBuilders.buildSecurityAndReviewerPatch(approvalMode = wiz.safetyPreset))
+                if (!skipChannel && wiz.optionalChannelKind.isNotBlank() && wiz.optionalChannelToken.isNotBlank()) {
+                    val secretName = "${wiz.optionalChannelKind}_bot_token"
+                    coord.putSecret(name = secretName, value = wiz.optionalChannelToken, baseRevision = doc.activeRevision)
+                    patches.add(
+                        ConfigPatchBuilders.buildChannelPatch(
+                            channelKind = wiz.optionalChannelKind,
+                            enabled = true,
+                            tokenSecretRef = "vault://$secretName",
+                        ),
+                    )
+                }
+                val combined = ConfigPatchBuilders.mergePatches(*patches.toTypedArray())
+                _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.APPLYING)) }
+                coord.applyPatch(
+                    baseRevision = doc.activeRevision,
+                    patch = combined,
+                    reason = "initial zero-yaml onboarding setup",
+                )
+            }.onSuccess { applied ->
+                _state.update {
+                    it.copy(
+                        setupWizard = it.setupWizard.copy(
+                            step = SetupWizardStep.COMPLETE,
+                            committedRevision = applied.revision,
+                            phase = ConfigControlPhase.IDLE,
+                            error = null,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Failed to commit setup"))
+                }
+            }
+        }
+    }
+
+    fun openConfigControl(initialTab: ConfigSectionTab = ConfigSectionTab.MODELS_BUDGET) {
+        _state.update {
+            it.copy(
+                route = AppRoute.CONFIG_CONTROL,
+                configControl = it.configControl.copy(activeTab = initialTab, error = null),
+            )
+        }
+        refreshConfigControl()
+    }
+
+    fun selectConfigTab(tab: ConfigSectionTab) {
+        _state.update { it.copy(configControl = it.configControl.copy(activeTab = tab, error = null, statusNotice = null)) }
+    }
+
+    fun updateInspectorQuery(query: String) {
+        _state.update { it.copy(configControl = it.configControl.copy(inspectorQuery = query)) }
+    }
+
+    fun refreshConfigControl() {
+        val coord = configControlCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.LOADING, error = null)) }
+            runCatching {
+                val doc = coord.fetchConfig()
+                val schemaResult = coord.fetchSchema(_state.value.configControl.schemaEtag.ifBlank { null })
+                val secrets = coord.listSecrets()
+                val revisions = coord.listRevisions()
+                Triple(doc, schemaResult, secrets to revisions)
+            }.onSuccess { (doc, schemaRes, secAndRev) ->
+                _state.update { st ->
+                    val cur = st.configControl
+                    val (nextEtag, nextSections) = when (schemaRes) {
+                        ConfigSchemaFetchResult.NotModified -> cur.schemaEtag to cur.schemaSections
+                        is ConfigSchemaFetchResult.Updated -> schemaRes.etag to ConfigSchemaParser.parseSections(schemaRes.schema)
+                    }
+                    st.copy(
+                        configControl = cur.copy(
+                            document = doc,
+                            schemaEtag = nextEtag,
+                            schemaSections = nextSections,
+                            secrets = secAndRev.first,
+                            revisions = secAndRev.second,
+                            phase = ConfigControlPhase.IDLE,
+                            error = null,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Failed to load configuration"))
+                }
+            }
+        }
+    }
+
+    fun validateConfigPatch(patch: kotlinx.serialization.json.JsonObject, reason: String) {
+        val coord = configControlCoordinator ?: return
+        val baseRev = _state.value.configControl.activeRevision
+        scope.launch {
+            _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.VALIDATING, error = null)) }
+            runCatching { coord.validatePatch(baseRev, patch) }
+                .onSuccess { plan ->
+                    _state.update {
+                        it.copy(
+                            configControl = it.configControl.copy(
+                                pendingPlan = plan,
+                                pendingPatch = patch,
+                                pendingPatchReason = reason,
+                                phase = ConfigControlPhase.IDLE,
+                                error = if (!plan.valid) plan.errors.joinToString("; ") { e -> "${e.path}: ${e.message}" } else null,
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Validation failed")) }
+                }
+        }
+    }
+
+    fun dismissPendingConfigPlan() {
+        _state.update { it.copy(configControl = it.configControl.copy(pendingPlan = null, pendingPatch = null)) }
+    }
+
+    fun confirmPendingConfigPatch() {
+        val coord = configControlCoordinator ?: return
+        val cur = _state.value.configControl
+        val patch = cur.pendingPatch ?: return
+        val plan = cur.pendingPlan
+        val baseRev = cur.activeRevision
+        scope.launch {
+            val nextPhase = if (plan?.biometricRequired == true) ConfigControlPhase.SIGNING_BIOMETRIC else ConfigControlPhase.APPLYING
+            _state.update { it.copy(configControl = it.configControl.copy(phase = nextPhase, error = null)) }
+            runCatching {
+                coord.applyPatch(
+                    baseRevision = baseRev,
+                    patch = patch,
+                    reason = cur.pendingPatchReason,
+                    knownPlan = plan,
+                )
+            }.onSuccess { applied ->
+                _state.update {
+                    it.copy(
+                        configControl = it.configControl.copy(
+                            pendingPlan = null,
+                            pendingPatch = null,
+                            phase = ConfigControlPhase.RELOADING_SUBSYSTEMS,
+                            statusNotice = "Applied revision #${applied.revision}",
+                        ),
+                    )
+                }
+                refreshConfigControl()
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Apply failed"))
+                }
+            }
+        }
+    }
+
+    fun putVaultSecret(name: String, value: String, meshScope: String = "global") {
+        val coord = configControlCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.SIGNING_BIOMETRIC, error = null)) }
+            runCatching { coord.putSecret(name, value, meshScope, _state.value.configControl.activeRevision) }
+                .onSuccess {
+                    _state.update { st -> st.copy(configControl = st.configControl.copy(statusNotice = "Stored vault://$name", phase = ConfigControlPhase.IDLE)) }
+                    refreshConfigControl()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Secret write failed")) }
+                }
+        }
+    }
+
+    fun deleteVaultSecret(name: String, force: Boolean = false) {
+        val coord = configControlCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.SIGNING_BIOMETRIC, error = null)) }
+            runCatching { coord.deleteSecret(name, force, _state.value.configControl.activeRevision) }
+                .onSuccess {
+                    _state.update { st -> st.copy(configControl = st.configControl.copy(statusNotice = "Deleted vault://$name", phase = ConfigControlPhase.IDLE)) }
+                    refreshConfigControl()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Secret delete failed")) }
+                }
+        }
+    }
+
+    fun testConfigConnection(request: TestConnectionRequest) {
+        val coord = configControlCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.PROBING_PROVIDER, error = null)) }
+            runCatching { coord.testConnection(request) }
+                .onSuccess { res ->
+                    _state.update { it.copy(configControl = it.configControl.copy(lastTestConnection = res, phase = ConfigControlPhase.IDLE)) }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Connection probe failed")) }
+                }
+        }
+    }
+
+    fun rollbackConfigToRevision(targetRevision: Long, reason: String) {
+        val coord = configControlCoordinator ?: return
+        val baseRev = _state.value.configControl.activeRevision
+        scope.launch {
+            _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.SIGNING_BIOMETRIC, error = null)) }
+            runCatching { coord.rollbackToRevision(baseRev, targetRevision, reason) }
+                .onSuccess { res ->
+                    _state.update { st -> st.copy(configControl = st.configControl.copy(statusNotice = "Rolled back via rev #${res.revision}", phase = ConfigControlPhase.IDLE)) }
+                    refreshConfigControl()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Rollback failed")) }
+                }
+        }
+    }
+
+    fun exportConfigYaml() {
+        val coord = configControlCoordinator ?: return
+        scope.launch {
+            runCatching { coord.exportYaml() }
+                .onSuccess { (yaml, rev) ->
+                    _state.update { it.copy(configControl = it.configControl.copy(exportedYaml = yaml, exportedYamlRevision = rev)) }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(configControl = it.configControl.copy(error = err.message ?: "YAML export failed")) }
+                }
+        }
+    }
+
+    fun importConfigYaml(yaml: String, reason: String) {
+        val coord = configControlCoordinator ?: return
+        val baseRev = _state.value.configControl.activeRevision
+        scope.launch {
+            _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.SIGNING_BIOMETRIC, error = null)) }
+            runCatching { coord.importYaml(baseRev, yaml, reason) }
+                .onSuccess { res ->
+                    _state.update { st -> st.copy(configControl = st.configControl.copy(statusNotice = "Imported YAML as rev #${res.revision}", phase = ConfigControlPhase.IDLE)) }
+                    refreshConfigControl()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "YAML import failed")) }
+                }
+        }
+    }
+
+    fun requestServerRestart() {
+        val coord = configControlCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.RESTARTING, error = null)) }
+            runCatching { coord.requestRestart(baseRevision = _state.value.configControl.activeRevision) }
+                .onSuccess {
+                    _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, statusNotice = "Graceful restart initiated")) }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Restart failed")) }
+                }
         }
     }
 }

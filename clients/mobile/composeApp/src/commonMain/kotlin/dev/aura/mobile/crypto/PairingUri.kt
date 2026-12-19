@@ -87,6 +87,89 @@ data class PairingUri(
     }
 }
 
+data class SetupUri(
+    val serverUrl: String,
+    val serverFingerprint: String,
+    val setupToken: String,
+) {
+    companion object {
+        private val FINGERPRINT_REGEX = Regex("^sha256:[0-9a-f]{64}$")
+        private val TOKEN_REGEX = Regex("^[0-9a-fA-F]{32,128}$")
+
+        fun isSetupUri(raw: String): Boolean = raw.trim().startsWith("aura://setup?")
+
+        fun parse(raw: String): SetupUri {
+            val trimmed = raw.trim()
+            require(trimmed.startsWith("aura://setup?")) { "setup URI must start with aura://setup?" }
+            val query = trimmed.substringAfter("aura://setup?")
+            require(!query.contains('#')) { "setup URI must not contain a fragment" }
+
+            val params = LinkedHashMap<String, String>()
+            for (segment in query.split('&')) {
+                if (segment.isEmpty()) continue
+                val eq = segment.indexOf('=')
+                require(eq > 0) { "malformed query parameter" }
+                val key = decodeComponent(segment.substring(0, eq))
+                val value = decodeComponent(segment.substring(eq + 1))
+                params[key] = value
+            }
+
+            val urlRaw = params["url"]?.trim()
+                ?: throw IllegalArgumentException("setup URI missing server url")
+            val canonicalUrl = CanonicalBaseUrl.normalize(urlRaw)
+
+            val fp = params["fp"]?.trim()?.lowercase()
+                ?: throw IllegalArgumentException("setup URI missing server fingerprint")
+            require(FINGERPRINT_REGEX.matches(fp)) { "invalid server fingerprint format" }
+
+            val token = params["token"]?.trim()
+                ?: throw IllegalArgumentException("setup URI missing setup token")
+            require(TOKEN_REGEX.matches(token)) { "invalid setup token format" }
+
+            return SetupUri(
+                serverUrl = canonicalUrl,
+                serverFingerprint = fp,
+                setupToken = token.lowercase(),
+            )
+        }
+
+        private fun decodeComponent(input: String): String {
+            val bytes = ArrayList<Byte>(input.length)
+            var i = 0
+            while (i < input.length) {
+                val c = input[i]
+                when {
+                    c == '+' -> {
+                        bytes.add(' '.code.toByte())
+                        i++
+                    }
+                    c == '%' && i + 2 < input.length -> {
+                        val hi = hexDigit(input[i + 1])
+                        val lo = hexDigit(input[i + 2])
+                        require(hi >= 0 && lo >= 0) { "invalid percent encoding" }
+                        bytes.add(((hi shl 4) or lo).toByte())
+                        i += 3
+                    }
+                    else -> {
+                        for (b in c.toString().encodeToByteArray()) {
+                            bytes.add(b)
+                        }
+                        i++
+                    }
+                }
+            }
+            return bytes.toByteArray().decodeToString()
+        }
+
+        private fun hexDigit(c: Char): Int = when (c) {
+            in '0'..'9' -> c - '0'
+            in 'a'..'f' -> c - 'a' + 10
+            in 'A'..'F' -> c - 'A' + 10
+            else -> -1
+        }
+    }
+}
+
 object CanonicalBaseUrl {
     fun normalize(raw: String): String {
         val trimmed = raw.trim()
