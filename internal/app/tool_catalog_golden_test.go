@@ -30,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/constitution"
+	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/devices"
 	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -514,6 +515,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		devicesMod.Bindings(),
 		nodeclient.Bindings(),
 		nodesMod.Bindings(),
+		desktop.NewOperations(nil).Bindings(),
 		effectOps.Bindings(),
 		capabilityeval.UnavailableOperations().Bindings(),
 		benchmark.UnavailableOperations().Bindings(),

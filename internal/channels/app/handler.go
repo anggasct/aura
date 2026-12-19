@@ -108,6 +108,7 @@ type HandlerOptions struct {
 	Nodes                 NodeService
 	NodeHandler           StreamFrameHandler
 	NodeLifecycle         NodeLifecycleHandler
+	Desktop               DesktopService
 	Reviewer              ReviewerControl
 	Commands              *command.Dispatcher
 	CommandEffects        chatcommand.Effects
@@ -152,6 +153,7 @@ type Handler struct {
 	nodes                 NodeService
 	nodeHandler           StreamFrameHandler
 	nodeLifecycle         NodeLifecycleHandler
+	desktop               DesktopService
 	reviewer              ReviewerControl
 	configControl         ConfigControl
 	webauthn              WebAuthnService
@@ -224,6 +226,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		nodes:                 opts.Nodes,
 		nodeHandler:           opts.NodeHandler,
 		nodeLifecycle:         opts.NodeLifecycle,
+		desktop:               opts.Desktop,
 		reviewer:              opts.Reviewer,
 		configControl:         opts.ConfigControl,
 		webauthn:              opts.WebAuthn,
@@ -476,6 +479,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(path, "/v1/app/meetings/"):
 		h.routeMeetings(w, r, dev, strings.TrimPrefix(path, "/v1/app/meetings/"))
+		return
+	case strings.HasPrefix(path, "/v1/app/desktop/"):
+		h.routeDesktop(w, r, dev, strings.TrimPrefix(path, "/v1/app/desktop/"))
 		return
 	case path == "/v1/app/config":
 		if !requireOwnerConfigAdmin(w, dev) {

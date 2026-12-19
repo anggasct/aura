@@ -11,7 +11,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	root := NewRootCommand()
 
 	wantTop := []string{
-		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "avatar", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "devices", "doctor",
+		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "avatar", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "desktop", "devices", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "images", "improve", "interpreter", "kb", "limitations", "mcp", "meetings", "memory", "mesh",
 		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "purchases", "reviewer",
 		"secrets", "security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "telephony", "todo", "usage", "version", "voice", "workflow", "workspace",
@@ -51,6 +51,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"constitution": {"estate-checkin", "estate-configure", "estate-recover", "halt", "resume", "set", "show", "trust-promote", "trust-status"},
 		"cron":         {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs"},
 		"delegation":   {"grant-issue", "grants-list", "receipt-verify", "receipts-list", "revoke"},
+		"desktop":      {"audit", "commit", "inspect", "navigate", "policy", "screenshot", "session", "type", "type-secret"},
 		"devices":      {"grant", "list", "pair", "rename", "revoke", "status"},
 		"effects":      {"approve", "list", "mark", "prune", "reconcile", "retry"},
 		"evals":        {"activate", "compare", "list", "propose", "results", "retire", "run", "show", "update"},

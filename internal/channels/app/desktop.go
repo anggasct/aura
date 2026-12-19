@@ -1,0 +1,194 @@
+package appchannel
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/fault"
+)
+
+type DesktopInputRelay struct {
+	ActionKind   string `json:"action_kind"`
+	NodeRefID    string `json:"node_ref_id,omitempty"`
+	X            int    `json:"x,omitempty"`
+	Y            int    `json:"y,omitempty"`
+	Text         string `json:"text,omitempty"`
+	KeyCombo     string `json:"key_combo,omitempty"`
+	ScrollDeltaX int    `json:"scroll_delta_x,omitempty"`
+	ScrollDeltaY int    `json:"scroll_delta_y,omitempty"`
+}
+
+type DesktopPolicyRequest struct {
+	AllowedApps           []string `json:"allowed_apps"`
+	ManifestSHA256        string   `json:"manifest_sha256"`
+	RequireScreenUnlocked *bool    `json:"require_screen_unlocked,omitempty"`
+	PanicHotkey           string   `json:"panic_hotkey,omitempty"`
+}
+
+type DesktopService interface {
+	AbortSession(ctx context.Context, dev *appdevice.Device, sessionID, source, reason string) (json.RawMessage, error)
+	PauseSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error)
+	ResumeSession(ctx context.Context, dev *appdevice.Device, sessionID string) (json.RawMessage, error)
+	RelayOwnerInput(ctx context.Context, dev *appdevice.Device, sessionID string, input *DesktopInputRelay) error
+	ListAudit(ctx context.Context, dev *appdevice.Device, sessionID string, limit int) (json.RawMessage, error)
+	RequestPolicyUpdate(ctx context.Context, dev *appdevice.Device, deviceID string, req *DesktopPolicyRequest) (json.RawMessage, error)
+	RevokePolicy(ctx context.Context, dev *appdevice.Device, deviceID string) error
+}
+
+func hasDesktopControlCap(dev *appdevice.Device) bool {
+	if dev == nil {
+		return false
+	}
+	return dev.HasCapability(appdevice.CapabilityDesktopUse) || dev.HasCapability(appdevice.CapabilityApprovals)
+}
+
+func (h *Handler) routeDesktop(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, rest string) {
+	if !hasDesktopControlCap(dev) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "missing desktop-use or approvals capability")
+		return
+	}
+	if h.desktop == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "desktop service is unavailable")
+		return
+	}
+
+	switch {
+	case strings.HasPrefix(rest, "sessions/"):
+		tail := strings.TrimPrefix(rest, "sessions/")
+		sessionID, action, ok := strings.Cut(tail, "/")
+		if !ok || strings.Contains(action, "/") || strings.TrimSpace(sessionID) == "" {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "desktop session endpoint not found")
+			return
+		}
+		h.routeDesktopSession(w, r, dev, sessionID, action)
+	case strings.HasPrefix(rest, "nodes/"):
+		tail := strings.TrimPrefix(rest, "nodes/")
+		deviceID, action, ok := strings.Cut(tail, "/")
+		if !ok || strings.Contains(action, "/") || strings.TrimSpace(deviceID) == "" {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "desktop node endpoint not found")
+			return
+		}
+		h.routeDesktopNode(w, r, dev, deviceID, action)
+	default:
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "desktop endpoint not found")
+	}
+}
+
+func (h *Handler) routeDesktopSession(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID, action string) {
+	switch {
+	case action == "abort" && r.Method == http.MethodPost:
+		var body struct {
+			Reason string `json:"reason"`
+		}
+		if r.ContentLength != 0 && !decodeJSONBody(w, r, &body) {
+			return
+		}
+		reason := strings.TrimSpace(body.Reason)
+		if reason == "" {
+			reason = "owner_remote_panic"
+		}
+		raw, err := h.desktop.AbortSession(r.Context(), dev, sessionID, "app_api", reason)
+		if err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, raw)
+	case action == "pause" && r.Method == http.MethodPost:
+		raw, err := h.desktop.PauseSession(r.Context(), dev, sessionID)
+		if err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, raw)
+	case action == "resume" && r.Method == http.MethodPost:
+		raw, err := h.desktop.ResumeSession(r.Context(), dev, sessionID)
+		if err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeRawJSON(w, http.StatusOK, raw)
+	case action == "input" && r.Method == http.MethodPost:
+		var body DesktopInputRelay
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		if err := h.desktop.RelayOwnerInput(r.Context(), dev, sessionID, &body); err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			SessionID string `json:"session_id"`
+			Accepted  bool   `json:"accepted"`
+		}{SessionID: sessionID, Accepted: true})
+	case action == "audit" && r.Method == http.MethodGet:
+		limit := 100
+		if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 1 || parsed > 500 {
+				writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "limit must be between 1 and 500")
+				return
+			}
+			limit = parsed
+		}
+		entries, err := h.desktop.ListAudit(r.Context(), dev, sessionID, limit)
+		if err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			SessionID string          `json:"session_id"`
+			Entries   json.RawMessage `json:"entries"`
+		}{SessionID: sessionID, Entries: entries})
+	default:
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "desktop session action not found")
+	}
+}
+
+func (h *Handler) routeDesktopNode(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, deviceID, action string) {
+	switch {
+	case action == "policy" && r.Method == http.MethodPost:
+		var body DesktopPolicyRequest
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		resp, err := h.desktop.RequestPolicyUpdate(r.Context(), dev, deviceID, &body)
+		if err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeRawJSON(w, http.StatusAccepted, resp)
+	case action == "revoke" && r.Method == http.MethodPost:
+		if err := h.desktop.RevokePolicy(r.Context(), dev, deviceID); err != nil {
+			writeDesktopServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			DeviceID string `json:"device_id"`
+			Revoked  bool   `json:"revoked"`
+		}{DeviceID: deviceID, Revoked: true})
+	default:
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "desktop node action not found")
+	}
+}
+
+func writeDesktopServiceError(w http.ResponseWriter, err error) {
+	code, _ := fault.CodeString(err)
+	switch code {
+	case "desktop_policy_denied", "desktop_app_not_allowed", "desktop_device_locked", "desktop_manifest_drift", "desktop_commit_step_required":
+		writeAppError(w, http.StatusForbidden, ErrorCode(code), err.Error())
+	case "desktop_session_not_found":
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, err.Error())
+	case "desktop_rate_limited":
+		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, err.Error())
+	case "desktop_secret_in_plaintext", "invalid_argument":
+		writeAppError(w, http.StatusBadRequest, ErrorCode(code), err.Error())
+	case "desktop_session_paused", "desktop_panic_aborted", "desktop_doom_loop_detected", "desktop_unexpected_dialog":
+		writeAppError(w, http.StatusConflict, ErrorCode(code), err.Error())
+	default:
+		writeFaultError(w, err)
+	}
+}

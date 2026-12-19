@@ -280,7 +280,7 @@ func buildProfile(profile Profile, pid uint32) (seccompProfile, error) {
 		return seccompProfile{allow: allow, rules: rules}, nil
 	case ProfileInterpreter:
 		return interpreterProfile(), nil
-	case ProfileBrowser:
+	case ProfileBrowser, ProfileDesktop:
 		return browserProfile(), nil
 	default:
 		return seccompProfile{}, Errorf(ErrorCodeInvalidArgument, "unknown sandbox profile")

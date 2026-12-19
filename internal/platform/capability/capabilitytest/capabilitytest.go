@@ -14,6 +14,7 @@ func Report(tb testing.TB, enabled ...string) capability.Report {
 		capability.DependencyProcessContainment:  true,
 		capability.DependencyInterpreterRuntime:  true,
 		capability.DependencyBrowserRuntime:      true,
+		capability.DependencyDesktopRuntime:      true,
 		capability.DependencyVoiceNativeRuntime:  true,
 		capability.DependencyMatrixNativeRuntime: true,
 	}

@@ -10,17 +10,24 @@ const (
 	ProfileConnector   Profile = "connector"
 	ProfileInterpreter Profile = "interpreter"
 	ProfileBrowser     Profile = "browser"
+	ProfileDesktop     Profile = "desktop"
 
 	browserMinMemoryBytes     = 256 << 20
 	browserMinProcesses       = 32
 	browserMinOpenFiles       = 256
 	browserMinRunDirBytes     = 64 << 20
 	browserMaxCPUQuotaPercent = 1600
+
+	desktopMinMemoryBytes     = 512 << 20
+	desktopMinProcesses       = 64
+	desktopMinOpenFiles       = 256
+	desktopMinRunDirBytes     = 128 << 20
+	desktopMaxCPUQuotaPercent = 1600
 )
 
 func (p Profile) validate() error {
 	switch p {
-	case ProfileBase, ProfileReadOnly, ProfileConnector, ProfileInterpreter, ProfileBrowser:
+	case ProfileBase, ProfileReadOnly, ProfileConnector, ProfileInterpreter, ProfileBrowser, ProfileDesktop:
 		return nil
 	default:
 		return Errorf(ErrorCodeInvalidArgument, "unknown sandbox profile")
@@ -41,6 +48,8 @@ func (p Profile) requireLimits(limits *Limits) error {
 		return requireInterpreterLimits(limits)
 	case ProfileBrowser:
 		return requireBrowserLimits(limits)
+	case ProfileDesktop:
+		return requireDesktopLimits(limits)
 	default:
 		return nil
 	}
@@ -81,6 +90,25 @@ func requireBrowserLimits(limits *Limits) error {
 		return Errorf(ErrorCodeInvalidArgument, "browser profile requires a run directory limit of at least 64MiB")
 	case limits.CPUQuotaPercent < 0 || limits.CPUQuotaPercent > browserMaxCPUQuotaPercent:
 		return Errorf(ErrorCodeInvalidArgument, "browser profile cpu_quota_percent must be between 0 and 1600")
+	default:
+		return nil
+	}
+}
+
+func requireDesktopLimits(limits *Limits) error {
+	switch {
+	case limits.MemoryBytes < desktopMinMemoryBytes:
+		return Errorf(ErrorCodeInvalidArgument, "desktop profile requires a memory limit of at least 512MiB")
+	case limits.MaxProcesses < desktopMinProcesses:
+		return Errorf(ErrorCodeInvalidArgument, "desktop profile requires a process limit of at least 64")
+	case limits.FileBytes <= 0:
+		return Errorf(ErrorCodeInvalidArgument, "desktop profile requires a file size limit")
+	case limits.MaxOpenFiles < desktopMinOpenFiles:
+		return Errorf(ErrorCodeInvalidArgument, "desktop profile requires an open file limit of at least 256")
+	case limits.RunDirBytes < desktopMinRunDirBytes:
+		return Errorf(ErrorCodeInvalidArgument, "desktop profile requires a run directory limit of at least 128MiB")
+	case limits.CPUQuotaPercent < 0 || limits.CPUQuotaPercent > desktopMaxCPUQuotaPercent:
+		return Errorf(ErrorCodeInvalidArgument, "desktop profile cpu_quota_percent must be between 0 and 1600")
 	default:
 		return nil
 	}

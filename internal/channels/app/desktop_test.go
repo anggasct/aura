@@ -1,0 +1,139 @@
+package appchannel
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/turn"
+)
+
+type spyDesktopService struct {
+	abortedSession string
+	abortReason    string
+	pausedSession  string
+	resumedSession string
+	relayedInputs  int
+	rejectInputErr error
+	revokedDevice  string
+}
+
+func (s *spyDesktopService) AbortSession(_ context.Context, _ *appdevice.Device, sessionID, _, reason string) (json.RawMessage, error) {
+	s.abortedSession = sessionID
+	s.abortReason = reason
+	return json.RawMessage(`{"id":"` + sessionID + `","state":"aborted_panic"}`), nil
+}
+
+func (s *spyDesktopService) PauseSession(_ context.Context, _ *appdevice.Device, sessionID string) (json.RawMessage, error) {
+	s.pausedSession = sessionID
+	return json.RawMessage(`{"id":"` + sessionID + `","state":"paused_owner"}`), nil
+}
+
+func (s *spyDesktopService) ResumeSession(_ context.Context, _ *appdevice.Device, sessionID string) (json.RawMessage, error) {
+	s.resumedSession = sessionID
+	return json.RawMessage(`{"id":"` + sessionID + `","state":"active"}`), nil
+}
+
+func (s *spyDesktopService) RelayOwnerInput(_ context.Context, _ *appdevice.Device, _ string, _ *DesktopInputRelay) error {
+	if s.rejectInputErr != nil {
+		return s.rejectInputErr
+	}
+	s.relayedInputs++
+	return nil
+}
+
+func (s *spyDesktopService) ListAudit(_ context.Context, _ *appdevice.Device, _ string, _ int) (json.RawMessage, error) {
+	return json.RawMessage(`[{"step_seq":1,"operation_id":"desktop.commit"}]`), nil
+}
+
+func (s *spyDesktopService) RequestPolicyUpdate(_ context.Context, _ *appdevice.Device, deviceID string, _ *DesktopPolicyRequest) (json.RawMessage, error) {
+	return json.RawMessage(`{"device_id":"` + deviceID + `","owner_enabled":true}`), nil
+}
+
+func (s *spyDesktopService) RevokePolicy(_ context.Context, _ *appdevice.Device, deviceID string) error {
+	s.revokedDevice = deviceID
+	return nil
+}
+
+func TestDesktopLivePreviewStreamAndTakeover(t *testing.T) {
+	t.Parallel()
+
+	desktopDev := &appdevice.Device{ID: "dev_desk", OwnerID: "owner-1", Capabilities: []string{appdevice.CapabilityDesktopUse}}
+	approvalsDev := &appdevice.Device{ID: "dev_apv", OwnerID: "owner-1", Capabilities: []string{appdevice.CapabilityApprovals}}
+	chatOnlyDev := &appdevice.Device{ID: "dev_chat", OwnerID: "owner-1", Capabilities: []string{appdevice.CapabilityChat}}
+
+	if !allowedOutboundStream(desktopDev, turn.HubStreamDesktop) {
+		t.Fatal("device with desktop-use capability must receive HubStreamDesktop")
+	}
+	if !allowedOutboundStream(approvalsDev, turn.HubStreamDesktop) {
+		t.Fatal("device with approvals capability must receive HubStreamDesktop")
+	}
+	if allowedOutboundStream(chatOnlyDev, turn.HubStreamDesktop) {
+		t.Fatal("chat-only device must not receive HubStreamDesktop")
+	}
+
+	spy := &spyDesktopService{}
+	h := &Handler{desktop: spy}
+
+	reqForbidden := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/abort", http.NoBody)
+	wForbidden := httptest.NewRecorder()
+	h.routeDesktop(wForbidden, reqForbidden, chatOnlyDev, "sessions/ds_1/abort")
+	if wForbidden.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for chat-only device, got %d", wForbidden.Code)
+	}
+
+	reqAbort := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/abort", http.NoBody)
+	wAbort := httptest.NewRecorder()
+	h.routeDesktop(wAbort, reqAbort, approvalsDev, "sessions/ds_1/abort")
+	if wAbort.Code != http.StatusOK || spy.abortedSession != "ds_1" {
+		t.Fatalf("abort failed: status=%d aborted=%q", wAbort.Code, spy.abortedSession)
+	}
+
+	reqPause := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/pause", http.NoBody)
+	wPause := httptest.NewRecorder()
+	h.routeDesktop(wPause, reqPause, desktopDev, "sessions/ds_1/pause")
+	if wPause.Code != http.StatusOK || spy.pausedSession != "ds_1" {
+		t.Fatalf("pause failed: status=%d", wPause.Code)
+	}
+
+	reqInput := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/input", bytes.NewBufferString(`{"action_kind":"click","x":10,"y":20}`))
+	wInput := httptest.NewRecorder()
+	h.routeDesktop(wInput, reqInput, desktopDev, "sessions/ds_1/input")
+	if wInput.Code != http.StatusOK || spy.relayedInputs != 1 {
+		t.Fatalf("virtual input relay failed: status=%d count=%d", wInput.Code, spy.relayedInputs)
+	}
+
+	spy.rejectInputErr = fault.New("desktop_policy_denied", "node input relay rejected")
+	reqNodeInput := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_node/input", bytes.NewBufferString(`{"action_kind":"click","x":10,"y":20}`))
+	wNodeInput := httptest.NewRecorder()
+	h.routeDesktop(wNodeInput, reqNodeInput, desktopDev, "sessions/ds_node/input")
+	if wNodeInput.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when rejecting input relay on live node session, got %d", wNodeInput.Code)
+	}
+
+	reqResume := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/sessions/ds_1/resume", http.NoBody)
+	wResume := httptest.NewRecorder()
+	h.routeDesktop(wResume, reqResume, desktopDev, "sessions/ds_1/resume")
+	if wResume.Code != http.StatusOK || spy.resumedSession != "ds_1" {
+		t.Fatalf("resume failed: status=%d", wResume.Code)
+	}
+
+	reqAudit := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/app/desktop/sessions/ds_1/audit?limit=10", http.NoBody)
+	wAudit := httptest.NewRecorder()
+	h.routeDesktop(wAudit, reqAudit, desktopDev, "sessions/ds_1/audit")
+	if wAudit.Code != http.StatusOK {
+		t.Fatalf("audit failed: status=%d", wAudit.Code)
+	}
+
+	reqRevoke := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/desktop/nodes/dev_1/revoke", http.NoBody)
+	wRevoke := httptest.NewRecorder()
+	h.routeDesktop(wRevoke, reqRevoke, desktopDev, "nodes/dev_1/revoke")
+	if wRevoke.Code != http.StatusOK || spy.revokedDevice != "dev_1" {
+		t.Fatalf("revoke failed: status=%d revoked=%q", wRevoke.Code, spy.revokedDevice)
+	}
+}

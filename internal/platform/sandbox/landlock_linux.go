@@ -63,6 +63,19 @@ func browserRuntimeRoots() []string {
 	}
 }
 
+func desktopRuntimeRoots() []string {
+	return append(browserRuntimeRoots(),
+		"/usr/bin",
+		"/usr/share/X11",
+		"/usr/share/dbus-1",
+		"/usr/share/icons",
+		"/usr/share/themes",
+		"/usr/share/glib-2.0",
+		"/etc/dbus-1",
+		"/etc/X11",
+	)
+}
+
 type landlockFileRule struct {
 	path   string
 	access uint64
@@ -83,7 +96,7 @@ func landlockDeviceRules(profile Profile, abiVersion int) []landlockFileRule {
 			{path: "/dev/urandom", access: unix.LANDLOCK_ACCESS_FS_READ_FILE},
 			{path: "/dev/null", access: null},
 		}
-	case ProfileBrowser:
+	case ProfileBrowser, ProfileDesktop:
 		procAccess := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE | unix.LANDLOCK_ACCESS_FS_READ_DIR | unix.LANDLOCK_ACCESS_FS_WRITE_FILE)
 		return []landlockFileRule{
 			{path: "/dev/urandom", access: unix.LANDLOCK_ACCESS_FS_READ_FILE},
@@ -102,6 +115,8 @@ func landlockRuntimeRoots(profile Profile) []string {
 		candidates = interpreterRuntimeRoots()
 	case ProfileBrowser:
 		candidates = browserRuntimeRoots()
+	case ProfileDesktop:
+		candidates = desktopRuntimeRoots()
 	default:
 		candidates = baseRuntimeRoots()
 	}
@@ -111,7 +126,7 @@ func landlockRuntimeRoots(profile Profile) []string {
 		if err != nil {
 			continue
 		}
-		if profile == ProfileBrowser || info.IsDir() {
+		if profile == ProfileBrowser || profile == ProfileDesktop || info.IsDir() {
 			roots = append(roots, c)
 		}
 	}
