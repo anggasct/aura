@@ -14153,6 +14153,8 @@ func (a *selfImproveBenchmarkAdapter) RunABGate(ctx context.Context, req *selfim
 			Violations:         violations,
 		},
 	}, nil
+}
+
 type archiveModuleWiring struct {
 	cfg          archive.Config
 	dataRoot     string
