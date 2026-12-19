@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -67,6 +68,8 @@ fun DrawerContent(
     state: AuraUiState,
     onNewSession: () -> Unit,
     onOpenInbox: () -> Unit,
+    onOpenOperationsHub: () -> Unit = {},
+    onOpenIntegrations: () -> Unit = {},
     onOpenCanvas: () -> Unit,
     onOpenPersonaPicker: () -> Unit,
     onSelectSession: (SessionSummary) -> Unit,
@@ -187,13 +190,20 @@ fun DrawerContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .clickable(onClick = onOpenInbox)
                 .padding(horizontal = 10.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("Approvals & Inbox", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(AuraIcons.Shield, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
+                Text("Approvals & Inbox", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+            }
             if (state.openApprovalsCount > 0) {
                 Text(
                     text = "${state.openApprovalsCount} open",
@@ -201,6 +211,54 @@ fun DrawerContent(
                     color = c.warn,
                 )
             }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp)
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onOpenOperationsHub)
+                .padding(horizontal = 10.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(AuraIcons.Sliders, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
+                Text("Operations Hub", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+            }
+            if (state.operationsBadgeCount > 0) {
+                Text(
+                    text = "${state.operationsBadgeCount}",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.warn,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp)
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onOpenIntegrations)
+                .padding(horizontal = 10.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(AuraIcons.Plug, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
+                Text("Integrations & Trust", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+            }
+            Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
         }
 
         if (state.canvasPanels.isNotEmpty()) {

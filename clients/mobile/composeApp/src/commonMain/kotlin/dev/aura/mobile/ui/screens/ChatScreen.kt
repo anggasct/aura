@@ -107,15 +107,20 @@ import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.ui.components.CanvasStatusDot
+import dev.aura.mobile.ui.components.CommandTimelineCard
+import dev.aura.mobile.ui.components.ComposerControlsBar
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.components.MarkdownContent
 import dev.aura.mobile.ui.components.PlatformImagePreview
+import dev.aura.mobile.ui.components.SlashAutocompleteSheet
 import dev.aura.mobile.ui.components.buildLinkifiedText
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ActiveToolActivity
 import dev.aura.mobile.ui.state.AssistantSegment
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.state.ChatTimelineItem
+import dev.aura.mobile.ui.state.CommandTimelineEntry
+import dev.aura.mobile.ui.state.SlashCommandEngine
 import dev.aura.mobile.ui.state.buildChatTimeline
 import dev.aura.mobile.ui.state.formatApprovalBadgeText
 import dev.aura.mobile.ui.state.formatRiskClassLabel
@@ -160,6 +165,10 @@ fun ChatScreen(
     onShareAttachment: (FileAttachmentRef) -> Unit = {},
     onCopyText: (String) -> Unit,
     onShareText: (String) -> Unit,
+    onSelectTierHint: (String?) -> Unit = {},
+    onOpenSkillPicker: () -> Unit = {},
+    onClearSkill: () -> Unit = {},
+    onReviewAndConfirmCommand: (CommandTimelineEntry) -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val haptics = LocalHapticFeedback.current
@@ -564,6 +573,14 @@ fun ChatScreen(
                     }
                 }
 
+                items(items = state.activeCommandEntries, key = { "cmd:${it.commandId}" }) { entry ->
+                    CommandTimelineCard(
+                        entry = entry,
+                        onCopy = onCopyText,
+                        onReviewAndConfirm = onReviewAndConfirmCommand,
+                    )
+                }
+
                 items(items = sessionApprovals, key = { "apr:${it.tokenId}" }) { card ->
                     InlineApprovalBlock(card = card, onClick = { onInspectApproval(card.tokenId) })
                 }
@@ -637,6 +654,27 @@ fun ChatScreen(
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onCancelTurn()
                 }
+
+                val slashSections = remember(draft, state.commandCatalog) {
+                    SlashCommandEngine.filterSuggestions(draft, state.commandCatalog)
+                }
+                if (slashSections.isNotEmpty()) {
+                    SlashAutocompleteSheet(
+                        sections = slashSections,
+                        onSelect = { suggestion ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDraftChange(suggestion.insertText)
+                        },
+                    )
+                }
+
+                ComposerControlsBar(
+                    selectedTierHint = state.selectedTierHint,
+                    selectedSkill = state.selectedSkill,
+                    onSelectTierHint = onSelectTierHint,
+                    onOpenSkillPicker = onOpenSkillPicker,
+                    onClearSkill = onClearSkill,
+                )
 
                 if (state.pendingAttachments.isNotEmpty() || state.uploadingAttachmentCount > 0) {
                     LazyRow(

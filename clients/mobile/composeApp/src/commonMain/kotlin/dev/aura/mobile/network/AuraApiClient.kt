@@ -18,6 +18,9 @@ import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.CanvasPanelEnvelope
 import dev.aura.mobile.protocol.CanvasPanelsResponse
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.CommandCatalog
+import dev.aura.mobile.protocol.CommandCatalogFetchResult
+import dev.aura.mobile.protocol.CommandResponsePayload
 import dev.aura.mobile.protocol.ContinueSessionResponse
 import dev.aura.mobile.protocol.DeleteSessionResponse
 import dev.aura.mobile.protocol.IdentityProof
@@ -34,15 +37,25 @@ import dev.aura.mobile.protocol.NodeCapabilityEnableResponse
 import dev.aura.mobile.protocol.NodeEventBatchRequest
 import dev.aura.mobile.protocol.NodeEventBatchResponse
 import dev.aura.mobile.protocol.NodeEventFrame
+import dev.aura.mobile.protocol.OperationChallengeRequest
+import dev.aura.mobile.protocol.OperationChallengeView
+import dev.aura.mobile.protocol.OperationExecuteOutcome
+import dev.aura.mobile.protocol.OperationExecuteRequest
+import dev.aura.mobile.protocol.OperationPreviewRequest
+import dev.aura.mobile.protocol.OperationPreviewStaleException
+import dev.aura.mobile.protocol.OperationPreviewView
+import dev.aura.mobile.protocol.OperationResultView
 import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.PairRedeemResponse
 import dev.aura.mobile.protocol.PairStatusResponse
 import dev.aura.mobile.protocol.PersonasResponse
+import dev.aura.mobile.protocol.PreviewStaleEnvelope
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.PushRegistrationResponse
 import dev.aura.mobile.protocol.ResolveApprovalRequest
 import dev.aura.mobile.protocol.ResolveApprovalResponse
 import dev.aura.mobile.protocol.RotateResponse
+import dev.aura.mobile.protocol.SendMessageOutcome
 import dev.aura.mobile.protocol.SendMessageRequest
 import dev.aura.mobile.protocol.SendMessageResponse
 import dev.aura.mobile.protocol.SessionEventsResponse
@@ -50,6 +63,9 @@ import dev.aura.mobile.protocol.SetDeliveryModeRequest
 import dev.aura.mobile.protocol.SetDeliveryModeResponse
 import dev.aura.mobile.protocol.SetSessionTitleRequest
 import dev.aura.mobile.protocol.SetSessionTitleResponse
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -227,6 +243,31 @@ class AuraApiClient(
         request: SendMessageRequest,
         idempotencyKey: String,
     ): SendMessageResponse {
+        val outcome = sendMessageOutcome(baseUrl, credential, sessionId, request, idempotencyKey)
+        return when (outcome) {
+            is SendMessageOutcome.Turn -> outcome.response
+            is SendMessageOutcome.Command -> SendMessageResponse(
+                kind = outcome.response.kind,
+                turnId = outcome.response.commandId,
+                sessionId = outcome.response.sessionId.ifBlank { sessionId },
+                state = "completed",
+            )
+            is SendMessageOutcome.CommandAsync -> SendMessageResponse(
+                kind = outcome.response.kind,
+                turnId = outcome.response.commandId,
+                sessionId = outcome.response.sessionId.ifBlank { sessionId },
+                state = "accepted",
+            )
+        }
+    }
+
+    suspend fun sendMessageOutcome(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        request: SendMessageRequest,
+        idempotencyKey: String,
+    ): SendMessageOutcome {
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$sessionId/messages"
         val response = httpClient.post(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
@@ -234,7 +275,126 @@ class AuraApiClient(
             contentType(ContentType.Application.Json)
             setBody(AuraWireJson.encodeToString(SendMessageRequest.serializer(), request))
         }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+        val raw = response.bodyAsText()
+        val obj = runCatching { AuraWireJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+        val kind = (obj?.get("kind") as? JsonPrimitive)?.contentOrNull
+        return when (kind) {
+            "command" -> SendMessageOutcome.Command(
+                AuraWireJson.decodeFromString(CommandResponsePayload.serializer(), raw),
+            )
+            "command_async" -> SendMessageOutcome.CommandAsync(
+                AuraWireJson.decodeFromString(CommandResponsePayload.serializer(), raw),
+            )
+            else -> SendMessageOutcome.Turn(
+                AuraWireJson.decodeFromString(SendMessageResponse.serializer(), raw),
+            )
+        }
+    }
+
+    suspend fun getCommandCatalog(
+        baseUrl: String,
+        credential: String,
+        ifNoneMatch: String? = null,
+    ): CommandCatalogFetchResult {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/commands"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!ifNoneMatch.isNullOrBlank()) {
+                header(HttpHeaders.IfNoneMatch, ifNoneMatch)
+            }
+        }
+        if (response.status.value == 304) {
+            return CommandCatalogFetchResult.NotModified
+        }
+        val catalog: CommandCatalog = decodeOrThrow(response)
+        val etag = response.headers[HttpHeaders.ETag].orEmpty()
+        return CommandCatalogFetchResult.Updated(etag = etag, catalog = catalog)
+    }
+
+    suspend fun previewOperation(
+        baseUrl: String,
+        credential: String,
+        operationId: String,
+        request: OperationPreviewRequest = OperationPreviewRequest(),
+    ): OperationPreviewView {
+        require('/' !in operationId && operationId.isNotBlank()) { "invalid operation_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/operations/$operationId/preview"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(OperationPreviewRequest.serializer(), request))
+        }
         return decodeOrThrow(response)
+    }
+
+    suspend fun createOperationChallenge(
+        baseUrl: String,
+        credential: String,
+        operationId: String,
+        request: OperationChallengeRequest,
+    ): OperationChallengeView {
+        require('/' !in operationId && operationId.isNotBlank()) { "invalid operation_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/operations/$operationId/challenge"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(OperationChallengeRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun executeOperation(
+        baseUrl: String,
+        credential: String,
+        operationId: String,
+        request: OperationExecuteRequest = OperationExecuteRequest(),
+        idempotencyKey: String? = null,
+    ): OperationExecuteOutcome {
+        require('/' !in operationId && operationId.isNotBlank()) { "invalid operation_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/operations/$operationId"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!idempotencyKey.isNullOrBlank()) {
+                header("Idempotency-Key", idempotencyKey)
+            }
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(OperationExecuteRequest.serializer(), request))
+        }
+        if (response.status.value == 409) {
+            val raw = runCatching { response.bodyAsText() }.getOrDefault("")
+            val stale = runCatching {
+                AuraWireJson.decodeFromString(PreviewStaleEnvelope.serializer(), raw)
+            }.getOrNull()
+            if (stale != null && stale.error.code == "preview_stale") {
+                throw OperationPreviewStaleException(
+                    refreshedPreview = stale.preview,
+                    message = stale.error.message.ifBlank { "The preview changed; please review it again." },
+                )
+            }
+            throw AppApiException(
+                statusCode = 409,
+                errorCode = stale?.error?.code ?: "conflict",
+                message = stale?.error?.message ?: raw.ifBlank { "HTTP 409" },
+            )
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+        val raw = response.bodyAsText()
+        val obj = runCatching { AuraWireJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+        val kind = (obj?.get("kind") as? JsonPrimitive)?.contentOrNull
+        return if (kind == "operation_async" || response.status.value == 202) {
+            OperationExecuteOutcome.Async(
+                AuraWireJson.decodeFromString(CommandResponsePayload.serializer(), raw),
+            )
+        } else {
+            OperationExecuteOutcome.Completed(
+                AuraWireJson.decodeFromString(OperationResultView.serializer(), raw),
+            )
+        }
     }
 
     suspend fun setDeliveryMode(
