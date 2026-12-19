@@ -370,25 +370,34 @@ func (s *Store) CommitRevision(ctx context.Context, req *CommitRequest) (*Revisi
 	return committed, nextState, nil
 }
 
-func (s *Store) LatestNodeLocalPatch(ctx context.Context) (string, error) {
-	if s == nil || s.db == nil {
-		return "", nil
+func (s *Store) ListRevisionsUpTo(ctx context.Context, maxRevision int64) ([]Revision, error) {
+	if s == nil || s.db == nil || maxRevision <= 0 {
+		return nil, nil
 	}
-	var patchJSON string
-	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT patch_json
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT revision, parent_revision, mesh_scope, patch_json, snapshot_json, snapshot_sha256,
+			tier_applied, restart_required, biometric_verified, reason, actor_principal_id,
+			actor_device_id, rollback_from_revision, hlc_ts, owner_sig_alg, owner_sig_b64, created_at
 		FROM config_revision
-		WHERE mesh_scope = ?
-		ORDER BY revision DESC
-		LIMIT 1`, MeshScopeNodeLocal,
-	).Scan(&patchJSON)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
+		WHERE revision <= ?
+		ORDER BY revision ASC`, maxRevision)
 	if err != nil {
-		return "", wrapError(ErrorCodeUnavailable, "read latest node_local revision", err)
+		return nil, wrapError(ErrorCodeUnavailable, "list config revisions up to active", err)
 	}
-	return patchJSON, nil
+	defer func() { _ = rows.Close() }()
+
+	out := make([]Revision, 0)
+	for rows.Next() {
+		rev, scanErr := scanRevision(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, *rev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, wrapError(ErrorCodeUnavailable, "iterate config revisions up to active", err)
+	}
+	return out, nil
 }
 
 func (s *Store) ClearPendingRestart(ctx context.Context) error {

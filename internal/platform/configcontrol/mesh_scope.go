@@ -12,10 +12,14 @@ import (
 
 type SecretScopeLookup func(name string) (scope string, found bool)
 
+func matchesPathPrefix(p, prefix string) bool {
+	return p == prefix || strings.HasPrefix(p, prefix+".")
+}
+
 func IsNodeLocalPath(dotPath string) bool {
 	p := strings.TrimPrefix(strings.TrimSpace(dotPath), ".")
 	if p == "" {
-		return false
+		return true
 	}
 	parts := strings.Split(p, ".")
 	cleanParts := make([]string, 0, len(parts))
@@ -34,23 +38,27 @@ func IsNodeLocalPath(dotPath string) bool {
 	case "version", "storage.path", "master_key_ref", "bootstrap_listen", "config_mode", "safe_mode", "security.sandbox_mode":
 		return true
 	}
-	switch {
-	case strings.HasPrefix(p, "skills.roots"),
-		strings.HasPrefix(p, "tools.workspace"),
-		strings.HasPrefix(p, "tools.exec"),
-		strings.HasPrefix(p, "workflows.definitions_dir"),
-		strings.HasPrefix(p, "channels.http"),
-		strings.HasPrefix(p, "channels.app.enabled"),
-		strings.HasPrefix(p, "channels.app.listen_address"),
-		strings.HasPrefix(p, "channels.app.public_base_url"),
-		strings.HasPrefix(p, "channels.app.tls_cert_file"),
-		strings.HasPrefix(p, "channels.app.tls_key_file"),
-		strings.HasPrefix(p, "channels.app.max_devices"),
-		strings.HasPrefix(p, "channels.app.device_idle_expiry"),
-		strings.HasPrefix(p, "smarthome.base_url"),
-		strings.HasPrefix(p, "smarthome.allow_private_endpoint"),
-		strings.HasPrefix(p, "smarthome.tls_ca_file"):
-		return true
+	nodeLocalPrefixes := []string{
+		"skills.roots",
+		"tools.workspace",
+		"tools.exec",
+		"workflows.definitions_dir",
+		"channels.http",
+		"channels.app.enabled",
+		"channels.app.listen_address",
+		"channels.app.public_base_url",
+		"channels.app.tls_cert_file",
+		"channels.app.tls_key_file",
+		"channels.app.max_devices",
+		"channels.app.device_idle_expiry",
+		"smarthome.base_url",
+		"smarthome.allow_private_endpoint",
+		"smarthome.tls_ca_file",
+	}
+	for _, pref := range nodeLocalPrefixes {
+		if matchesPathPrefix(p, pref) {
+			return true
+		}
 	}
 
 	section := p
@@ -58,13 +66,18 @@ func IsNodeLocalPath(dotPath string) bool {
 		section = head
 	}
 	switch section {
-	case "logging", "terminal", "capabilities", "hooks", "delegation",
-		"interpreter", "browser", "lsp", "code_mode",
-		"server", "webhook", "health", "telemetry", "sync",
-		"runtime", "replay", "storage":
-		return true
-	default:
+	case "agents", "bindings", "staff", "children", "command_center",
+		"models", "model_routes", "usage",
+		"owner", "memory", "profile", "context", "knowledge", "plan", "limitations", "skills",
+		"broadcast", "scheduler", "proactive", "goals",
+		"reviewer", "self_improvement",
+		"vision", "speech", "talk", "resilience",
+		"channels", "nodes", "smarthome", "tools", "workflows",
+		"security", "access",
+		"mcp", "mcp_server", "federation", "plugins", "registry":
 		return false
+	default:
+		return true
 	}
 }
 

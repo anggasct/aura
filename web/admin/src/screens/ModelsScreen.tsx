@@ -17,33 +17,58 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection }: M
 
   const [defName, setDefName] = useState(Object.keys(definitions)[0] || 'primary');
   const currentDef = definitions[defName] || {};
-  const [provider, setProvider] = useState(String(currentDef.provider || 'anthropic'));
+  const isOllamaDef = currentDef.protocol === 'openai_chat_compat' && !currentDef.provider;
+  const [provider, setProvider] = useState(isOllamaDef ? 'ollama' : String(currentDef.provider || 'anthropic'));
   const [modelId, setModelId] = useState(String(currentDef.model || 'claude-sonnet-4-5'));
   const [baseUrl, setBaseUrl] = useState(String(currentDef.base_url || ''));
   const [apiKeyRef, setApiKeyRef] = useState(String(currentDef.api_key_ref || ''));
-  const [dailyCap, setDailyCap] = useState(String(usageCfg.daily_cap_usd ?? '10'));
-  const [monthlyCap, setMonthlyCap] = useState(String(usageCfg.monthly_cap_usd ?? '100'));
+  const [dailyCap, setDailyCap] = useState(
+    String(typeof usageCfg.daily_budget_micros === 'number' ? usageCfg.daily_budget_micros / 1_000_000 : 10),
+  );
+  const [monthlyCap, setMonthlyCap] = useState(
+    String(typeof usageCfg.monthly_budget_micros === 'number' ? usageCfg.monthly_budget_micros / 1_000_000 : 100),
+  );
   const [phase, setPhase] = useState<string | null>(null);
   const [probe, setProbe] = useState<TestConnectionResponse | null>(null);
 
   const handleSave = async () => {
     setPhase('Validating → Applying model & budget changes → Reloading model.Registry');
     try {
+      const defPayload =
+        provider === 'ollama'
+          ? {
+              protocol: 'openai_chat_compat',
+              model: modelId.trim(),
+              base_url: baseUrl.trim() || 'http://127.0.0.1:11434/v1',
+              capabilities: {
+                egress_zone: 'local',
+                context_tokens: 131072,
+                tokenizer: 'heuristic',
+              },
+            }
+          : {
+              provider,
+              model: modelId.trim(),
+              ...(baseUrl.trim() ? { base_url: baseUrl.trim() } : {}),
+              ...(apiKeyRef.trim() ? { api_key_ref: apiKeyRef.trim() } : {}),
+            };
+      const key = defName.trim() || 'primary';
+      const nextDefinitions: Record<string, unknown> = { [key]: defPayload };
+      if (!definitions.auxiliary && key !== 'auxiliary') {
+        nextDefinitions.auxiliary = defPayload;
+      }
       await onApplyPatch(
         {
           models: {
-            definitions: {
-              [defName.trim() || 'primary']: {
-                provider,
-                model: modelId.trim(),
-                ...(baseUrl.trim() ? { base_url: baseUrl.trim() } : {}),
-                ...(apiKeyRef.trim() ? { api_key_ref: apiKeyRef.trim() } : {}),
-              },
-            },
+            definitions: nextDefinitions,
+          },
+          model_routes: {
+            default: { candidates: [key] },
+            auxiliary: { candidates: [definitions.auxiliary ? 'auxiliary' : key] },
           },
           usage: {
-            daily_cap_usd: Number(dailyCap) || 0,
-            monthly_cap_usd: Number(monthlyCap) || 0,
+            daily_budget_micros: Math.max(0, Math.round((Number(dailyCap) || 0) * 1_000_000)),
+            monthly_budget_micros: Math.max(0, Math.round((Number(monthlyCap) || 0) * 1_000_000)),
           },
         },
         'update models and usage caps',

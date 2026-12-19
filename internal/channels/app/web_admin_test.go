@@ -262,6 +262,15 @@ func buildTestAuthData(rpID string, flags byte, signCount uint32) []byte {
 }
 
 func TestWebAuthnPasskeyRegistrationAndConfigApplyUnlock(t *testing.T) {
+	loopRP, loopOrigins := configcontrol.ResolveWebAuthnOrigin("", "127.0.0.1:8285")
+	if loopRP != "localhost" || len(loopOrigins) != 1 || loopOrigins[0] != "http://localhost:8285" {
+		t.Fatalf("ResolveWebAuthnOrigin loopback = (%q, %v), want (localhost, [http://localhost:8285])", loopRP, loopOrigins)
+	}
+	normRP, normOrigins := configcontrol.ResolveWebAuthnOrigin("HTTPS://Aura.Example.COM:443", "")
+	if normRP != "aura.example.com" || len(normOrigins) != 1 || normOrigins[0] != "https://aura.example.com" {
+		t.Fatalf("ResolveWebAuthnOrigin normalized = (%q, %v)", normRP, normOrigins)
+	}
+
 	db, devStore, _ := openWebAdminTestDB(t)
 
 	const (
@@ -297,7 +306,6 @@ func TestWebAuthnPasskeyRegistrationAndConfigApplyUnlock(t *testing.T) {
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 
-	// Non-web device must be rejected on WebAuthn registration.
 	reqNonWeb, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/app/webauthn/register/begin", http.NoBody)
 	reqNonWeb.Header.Set("Authorization", "Bearer "+iosToken)
 	respNonWeb, err := http.DefaultClient.Do(reqNonWeb)
@@ -309,7 +317,6 @@ func TestWebAuthnPasskeyRegistrationAndConfigApplyUnlock(t *testing.T) {
 		t.Fatalf("non-web register/begin status = %d, want 403", respNonWeb.StatusCode)
 	}
 
-	// Register ES256 Passkey via HTTP endpoints.
 	beginReq, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/app/webauthn/register/begin", http.NoBody)
 	beginReq.Header.Set("Authorization", "Bearer "+webToken)
 	beginResp, err := http.DefaultClient.Do(beginReq)
@@ -390,7 +397,6 @@ func TestWebAuthnPasskeyRegistrationAndConfigApplyUnlock(t *testing.T) {
 		t.Fatalf("register/finish status=%d cred=%+v", finishResp.StatusCode, regCred)
 	}
 
-	// Also register an EdDSA Passkey on the same web device.
 	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("generate ed25519: %v", err)
@@ -418,7 +424,6 @@ func TestWebAuthnPasskeyRegistrationAndConfigApplyUnlock(t *testing.T) {
 		t.Fatalf("FinishWebAuthnRegistration ed25519: %v", err)
 	}
 
-	// Issue config challenge and verify WebAuthnOptions binding.
 	patchSHA := strings.Repeat("ab", 32)
 	ch, err := ccStore.IssueChallenge(context.Background(), webDev.ID, webDev.OwnerID, configcontrol.ActionConfigApply, 0, patchSHA)
 	if err != nil {
@@ -453,7 +458,6 @@ func TestWebAuthnPasskeyRegistrationAndConfigApplyUnlock(t *testing.T) {
 		}
 	}
 
-	// Reject missing UV flag.
 	if err := ccStore.VerifyAndConsumeConfigUnlock(context.Background(), webDev, configcontrol.ActionConfigApply, 0, patchSHA, &configcontrol.UnlockProof{
 		Nonce:    ch.Nonce,
 		WebAuthn: signES256Assertion(ch.WebAuthnOptions.Challenge, origin, rpID, 0x01, 1),
@@ -461,7 +465,6 @@ func TestWebAuthnPasskeyRegistrationAndConfigApplyUnlock(t *testing.T) {
 		t.Fatalf("expected failure when UV flag is missing")
 	}
 
-	// Reject wrong origin.
 	if err := ccStore.VerifyAndConsumeConfigUnlock(context.Background(), webDev, configcontrol.ActionConfigApply, 0, patchSHA, &configcontrol.UnlockProof{
 		Nonce:    ch.Nonce,
 		WebAuthn: signES256Assertion(ch.WebAuthnOptions.Challenge, "https://phishing.example.com", rpID, 0x01|0x04, 1),
@@ -469,7 +472,6 @@ func TestWebAuthnPasskeyRegistrationAndConfigApplyUnlock(t *testing.T) {
 		t.Fatalf("expected failure on wrong origin")
 	}
 
-	// Reject wrong rpIdHash.
 	if err := ccStore.VerifyAndConsumeConfigUnlock(context.Background(), webDev, configcontrol.ActionConfigApply, 0, patchSHA, &configcontrol.UnlockProof{
 		Nonce:    ch.Nonce,
 		WebAuthn: signES256Assertion(ch.WebAuthnOptions.Challenge, origin, "other.example.com", 0x01|0x04, 1),
@@ -477,7 +479,6 @@ func TestWebAuthnPasskeyRegistrationAndConfigApplyUnlock(t *testing.T) {
 		t.Fatalf("expected failure on wrong rpIdHash")
 	}
 
-	// Valid ES256 assertion with UP+UV and signCount=1 succeeds.
 	validProof := &configcontrol.UnlockProof{
 		Nonce:    ch.Nonce,
 		WebAuthn: signES256Assertion(ch.WebAuthnOptions.Challenge, origin, rpID, 0x01|0x04, 1),
@@ -486,12 +487,10 @@ func TestWebAuthnPasskeyRegistrationAndConfigApplyUnlock(t *testing.T) {
 		t.Fatalf("valid ES256 VerifyAndConsumeConfigUnlock failed: %v", err)
 	}
 
-	// Replaying the same consumed challenge must fail closed.
 	if err := ccStore.VerifyAndConsumeConfigUnlock(context.Background(), webDev, configcontrol.ActionConfigApply, 0, patchSHA, validProof); err == nil {
 		t.Fatalf("expected replay of consumed challenge to fail")
 	}
 
-	// Sign-count monotonicity: next challenge with signCount=1 (not > 1) must fail; signCount=2 succeeds.
 	ch2, err := ccStore.IssueChallenge(context.Background(), webDev.ID, webDev.OwnerID, configcontrol.ActionConfigApply, 1, patchSHA)
 	if err != nil {
 		t.Fatalf("IssueChallenge 2: %v", err)
@@ -509,7 +508,6 @@ func TestWebAuthnPasskeyRegistrationAndConfigApplyUnlock(t *testing.T) {
 		t.Fatalf("expected monotonic sign_count=2 to succeed: %v", err)
 	}
 
-	// EdDSA assertion verification also succeeds end-to-end.
 	ch3, err := ccStore.IssueChallenge(context.Background(), webDev.ID, webDev.OwnerID, configcontrol.ActionConfigApply, 2, patchSHA)
 	if err != nil {
 		t.Fatalf("IssueChallenge 3: %v", err)

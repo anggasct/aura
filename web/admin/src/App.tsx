@@ -409,7 +409,7 @@ export function App({ initialClient }: { initialClient?: AuraControlClient }) {
           <button
             type="button"
             className="btn btn-ghost"
-            style={{ minHeight: 40, padding: '0 10px' }}
+            style={{ padding: '0 12px' }}
             aria-label={theme === 'light' ? 'Switch to dark theme' : 'Switch to light theme'}
             onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
           >
@@ -507,6 +507,7 @@ export function App({ initialClient }: { initialClient?: AuraControlClient }) {
             <>
               {screen === 'models' && (
                 <ModelsScreen
+                  key={`models-${doc.active_revision}`}
                   doc={doc}
                   secrets={secrets}
                   onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
@@ -514,10 +515,15 @@ export function App({ initialClient }: { initialClient?: AuraControlClient }) {
                 />
               )}
               {screen === 'personas' && (
-                <PersonasScreen doc={doc} onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)} />
+                <PersonasScreen
+                  key={`personas-${doc.active_revision}`}
+                  doc={doc}
+                  onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
+                />
               )}
               {screen === 'secrets' && (
                 <SecretsScreen
+                  key={`secrets-${doc.active_revision}`}
                   secrets={secrets}
                   onPutSecret={handlePutSecret}
                   onDeleteSecret={handleDeleteSecret}
@@ -525,6 +531,7 @@ export function App({ initialClient }: { initialClient?: AuraControlClient }) {
               )}
               {screen === 'channels' && (
                 <ChannelsScreen
+                  key={`channels-${doc.active_revision}`}
                   doc={doc}
                   secrets={secrets}
                   onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
@@ -533,6 +540,7 @@ export function App({ initialClient }: { initialClient?: AuraControlClient }) {
               )}
               {screen === 'security' && (
                 <SecurityScreen
+                  key={`security-${doc.active_revision}`}
                   doc={doc}
                   passkeys={passkeys}
                   onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
@@ -540,10 +548,15 @@ export function App({ initialClient }: { initialClient?: AuraControlClient }) {
                 />
               )}
               {screen === 'broadcast' && (
-                <BroadcastScreen doc={doc} onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)} />
+                <BroadcastScreen
+                  key={`broadcast-${doc.active_revision}`}
+                  doc={doc}
+                  onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
+                />
               )}
               {screen === 'advanced' && (
                 <AdvancedInspectorScreen
+                  key={`advanced-${doc.active_revision}`}
                   doc={doc}
                   schema={schema}
                   schemaETag={schemaETag}

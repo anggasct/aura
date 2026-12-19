@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -46,12 +47,18 @@ type HLCGenerator struct {
 }
 
 func NewHLCGenerator(nodeID string) *HLCGenerator {
-	cleaned := strings.TrimSpace(nodeID)
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(nodeID) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
+			b.WriteRune(r)
+			if b.Len() == 64 {
+				break
+			}
+		}
+	}
+	cleaned := b.String()
 	if cleaned == "" {
 		cleaned = "local"
-	}
-	if len(cleaned) > 64 {
-		cleaned = cleaned[:64]
 	}
 	return &HLCGenerator{nodeID: cleaned}
 }
@@ -63,10 +70,14 @@ func (g *HLCGenerator) Next(now time.Time) string {
 	if raw := now.UTC().UnixMilli(); raw > 0 {
 		ms = uint64(raw)
 	}
-	if ms > g.lastMS {
+	switch {
+	case ms > g.lastMS:
 		g.lastMS = ms
 		g.logical = 0
-	} else {
+	case g.logical == math.MaxUint16:
+		g.lastMS++
+		g.logical = 0
+	default:
 		g.logical++
 	}
 	return fmt.Sprintf("%016x-%04x-%s", g.lastMS, g.logical, g.nodeID)
@@ -108,6 +119,22 @@ func BuildGlobalEnvelopeSigningPayload(env *GlobalRevisionEnvelope) ([]byte, err
 	if env.MeshScope != MeshScopeGlobal {
 		return nil, errorf(ErrorCodeMeshScopeViolation, "global envelope must have mesh_scope global")
 	}
+	if env.Revision <= 0 {
+		return nil, errorf(ErrorCodeEnvelopeInvalid, "global envelope revision must be positive")
+	}
+	if env.ParentRevision < 0 {
+		return nil, errorf(ErrorCodeEnvelopeInvalid, "global envelope parent_revision must be non-negative")
+	}
+	if strings.TrimSpace(env.ActorPrincipal) == "" {
+		return nil, errorf(ErrorCodeEnvelopeInvalid, "global envelope actor_principal_id is required")
+	}
+	snapSHA := strings.ToLower(strings.TrimSpace(env.SnapshotSHA256))
+	if len(snapSHA) != 64 {
+		return nil, errorf(ErrorCodeEnvelopeInvalid, "global envelope snapshot_sha256 must be 64 hex characters")
+	}
+	if _, err := hex.DecodeString(snapSHA); err != nil {
+		return nil, errorf(ErrorCodeEnvelopeInvalid, "global envelope snapshot_sha256 must be valid hex")
+	}
 	if err := ValidateHLCTS(env.HLCTS); err != nil {
 		return nil, err
 	}
@@ -120,7 +147,7 @@ func BuildGlobalEnvelopeSigningPayload(env *GlobalRevisionEnvelope) ([]byte, err
 		env.MeshScope,
 		env.HLCTS,
 		patchSHA,
-		strings.ToLower(strings.TrimSpace(env.SnapshotSHA256)),
+		snapSHA,
 		env.ActorPrincipal,
 		env.ActorDeviceID,
 	}
@@ -196,7 +223,10 @@ func VerifyGlobalEnvelope(
 	if strings.TrimSpace(env.OwnerSigAlg) == "" || strings.TrimSpace(env.OwnerSigB64) == "" {
 		return errorf(ErrorCodeEnvelopeInvalid, "global revision envelope is unsigned")
 	}
-	if ownerPubAlg != "" && env.OwnerSigAlg != ownerPubAlg {
+	if strings.TrimSpace(ownerPubAlg) == "" || strings.TrimSpace(ownerPubB64) == "" {
+		return errorf(ErrorCodeEnvelopeInvalid, "owner public key algorithm and material are required")
+	}
+	if env.OwnerSigAlg != ownerPubAlg {
 		return errorf(ErrorCodeEnvelopeInvalid, "envelope signature algorithm %q does not match owner key algorithm %q", env.OwnerSigAlg, ownerPubAlg)
 	}
 	if partitionCheck != nil {

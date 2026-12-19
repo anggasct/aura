@@ -182,10 +182,20 @@ func (r *webAuthnRegStore) consume(challenge, deviceID, ownerID string, now time
 
 func ResolveWebAuthnOrigin(publicBaseURL, listenAddr string) (rpID string, origins []string) {
 	if raw := strings.TrimSpace(publicBaseURL); raw != "" {
-		if parsed, err := url.Parse(raw); err == nil && parsed.Hostname() != "" && (parsed.Scheme == "https" || parsed.Scheme == "http") {
-			host := parsed.Hostname()
-			origin := parsed.Scheme + "://" + parsed.Host
-			return host, []string{origin}
+		if parsed, err := url.Parse(raw); err == nil && parsed.Hostname() != "" {
+			scheme := strings.ToLower(parsed.Scheme)
+			if scheme == "https" || scheme == "http" {
+				host := strings.ToLower(parsed.Hostname())
+				port := parsed.Port()
+				if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+					port = ""
+				}
+				hostPort := host
+				if port != "" {
+					hostPort = net.JoinHostPort(host, port)
+				}
+				return host, []string{scheme + "://" + hostPort}
+			}
 		}
 	}
 	addr := strings.TrimSpace(listenAddr)
@@ -194,13 +204,14 @@ func ResolveWebAuthnOrigin(publicBaseURL, listenAddr string) (rpID string, origi
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || host == "" {
-		host = "127.0.0.1"
+		host = "localhost"
 		port = "8285"
 	}
-	if host == "0.0.0.0" || host == "::" {
-		host = "127.0.0.1"
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "127.0.0.1" || host == "0.0.0.0" || host == "::" || host == "::1" || host == "localhost" {
+		host = "localhost"
 	}
-	if port == "" {
+	if port == "" || port == "80" {
 		return host, []string{"http://" + host}
 	}
 	return host, []string{"http://" + net.JoinHostPort(host, port)}
@@ -222,6 +233,9 @@ func (s *Store) BeginWebAuthnRegistration(ctx context.Context, dev *appdevice.De
 	}
 	if dev.Platform != appdevice.PlatformWeb {
 		return nil, errorf(ErrorCodeWebAuthnInvalid, "webauthn passkey registration requires platform web")
+	}
+	if !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+		return nil, errorf(ErrorCodeWebAuthnInvalid, "webauthn passkey registration requires config_admin capability")
 	}
 
 	var rawChallenge [32]byte
@@ -293,6 +307,9 @@ func (s *Store) FinishWebAuthnRegistration(ctx context.Context, dev *appdevice.D
 	if dev.Platform != appdevice.PlatformWeb {
 		return nil, errorf(ErrorCodeWebAuthnInvalid, "webauthn passkey registration requires platform web")
 	}
+	if !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+		return nil, errorf(ErrorCodeWebAuthnInvalid, "webauthn passkey registration requires config_admin capability")
+	}
 	if req == nil || req.Type != "public-key" {
 		return nil, errorf(ErrorCodeWebAuthnInvalid, "credential type must be public-key")
 	}
@@ -343,6 +360,9 @@ func (s *Store) FinishWebAuthnRegistration(ctx context.Context, dev *appdevice.D
 	credIDB64 := base64.RawURLEncoding.EncodeToString(parsedAtt.credentialID)
 	if req.ID != "" && req.ID != credIDB64 {
 		return nil, errorf(ErrorCodeWebAuthnInvalid, "credential id does not match attested credential data")
+	}
+	if req.RawID != "" && strings.TrimRight(req.RawID, "=") != credIDB64 {
+		return nil, errorf(ErrorCodeWebAuthnInvalid, "credential rawId does not match attested credential data")
 	}
 
 	transports := normalizeTransports(req.Response.Transports)
@@ -428,6 +448,9 @@ func (s *Store) verifyWebAuthnAssertionConn(
 	expectedChallengeDigest []byte,
 	assertion *WebAuthnAssertion,
 ) error {
+	if dev == nil || dev.Platform != appdevice.PlatformWeb {
+		return errorf(ErrorCodeUnlockInvalid, "webauthn assertion requires platform web device")
+	}
 	if assertion == nil || strings.TrimSpace(assertion.CredentialID) == "" ||
 		strings.TrimSpace(assertion.ClientDataJSON) == "" ||
 		strings.TrimSpace(assertion.AuthenticatorData) == "" ||
@@ -783,13 +806,18 @@ func (d *cborDecoder) decodeValue(depth int) (any, error) {
 			switch key := k.(type) {
 			case int64:
 				allStr = false
+				if _, dup := intMap[key]; dup {
+					return nil, errors.New("duplicate integer key in CBOR map")
+				}
 				intMap[key] = v
 			case string:
 				allInt = false
+				if _, dup := strMap[key]; dup {
+					return nil, errors.New("duplicate string key in CBOR map")
+				}
 				strMap[key] = v
 			default:
-				allInt = false
-				allStr = false
+				return nil, errors.New("unsupported CBOR map key type")
 			}
 		}
 		if allInt && len(intMap) > 0 {

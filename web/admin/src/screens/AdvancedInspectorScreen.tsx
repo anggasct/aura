@@ -193,7 +193,7 @@ export function AdvancedInspectorScreen({
               key={name}
               type="button"
               className={`btn ${name === activeSection ? 'btn-primary' : ''}`}
-              style={{ minHeight: 40, padding: '0 12px', fontSize: 13 }}
+              style={{ padding: '0 14px', fontSize: 13 }}
               onClick={() => {
                 setSelectedSection(name);
                 setPatchText(JSON.stringify({ [name]: doc.config[name] ?? {} }, null, 2));

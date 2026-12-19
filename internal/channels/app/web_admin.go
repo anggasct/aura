@@ -6,7 +6,6 @@ import (
 	"mime"
 	"net/http"
 	"path"
-	"path/filepath"
 	"strings"
 
 	webadmin "github.com/anggasct/aura/web/admin"
@@ -54,7 +53,7 @@ func (h *Handler) serveWebAdminSPA(w http.ResponseWriter, r *http.Request) bool 
 			serveEmbeddedAsset(w, r, distFS, rel, strings.HasPrefix(rel, "assets/"))
 			return true
 		}
-		if filepath.Ext(rel) != "" {
+		if path.Ext(rel) != "" {
 			setWebAdminSecurityHeaders(w)
 			http.NotFound(w, r)
 			return true
@@ -88,10 +87,7 @@ func serveEmbeddedAsset(w http.ResponseWriter, r *http.Request, fsys fs.FS, name
 		w.Header().Set("Cache-Control", "no-store")
 	}
 
-	ext := strings.ToLower(path.Ext(name))
-	if ext == ".html" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	} else if ctype := mime.TypeByExtension(ext); ctype != "" {
+	if ctype := embeddedContentType(path.Ext(name)); ctype != "" {
 		w.Header().Set("Content-Type", ctype)
 	}
 
@@ -100,4 +96,27 @@ func serveEmbeddedAsset(w http.ResponseWriter, r *http.Request, fsys fs.FS, name
 		return
 	}
 	_, _ = w.Write(data)
+}
+
+func embeddedContentType(ext string) string {
+	switch strings.ToLower(ext) {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".js", ".mjs":
+		return "application/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".woff2":
+		return "font/woff2"
+	case ".svg":
+		return "image/svg+xml"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".png":
+		return "image/png"
+	case ".ico":
+		return "image/x-icon"
+	default:
+		return mime.TypeByExtension(ext)
+	}
 }

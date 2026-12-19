@@ -77,7 +77,7 @@ export function RevisionsScreen({ activeRevision, revisions, onRollback }: Revis
                       <button
                         type="button"
                         className="btn"
-                        style={{ minHeight: 40, padding: '0 12px', fontSize: 13 }}
+                        style={{ padding: '0 14px', fontSize: 13 }}
                         onClick={() => onRollback(rev.revision)}
                       >
                         <HistoryIcon size={14} />

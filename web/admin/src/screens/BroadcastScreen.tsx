@@ -15,7 +15,8 @@ export function BroadcastScreen({ doc, onApplyPatch }: BroadcastScreenProps) {
   const [quietEnabled, setQuietEnabled] = useState(Boolean(quiet.enabled));
   const [quietStart, setQuietStart] = useState(String(quiet.start || '22:00'));
   const [quietEnd, setQuietEnd] = useState(String(quiet.end || '07:00'));
-  const [digestInterval, setDigestInterval] = useState(String(bcCfg.digest_interval || '6h'));
+  const [minDispatchGap, setMinDispatchGap] = useState(String(bcCfg.min_dispatch_gap || '5m'));
+  const [maxDigestItems, setMaxDigestItems] = useState(String(bcCfg.max_digest_items ?? '10'));
   const [phase, setPhase] = useState<string | null>(null);
 
   const handleSave = async () => {
@@ -25,7 +26,8 @@ export function BroadcastScreen({ doc, onApplyPatch }: BroadcastScreenProps) {
         {
           broadcast: {
             timezone: timezone.trim() || 'UTC',
-            digest_interval: digestInterval.trim() || '6h',
+            min_dispatch_gap: minDispatchGap.trim() || '5m',
+            max_digest_items: Number(maxDigestItems) || 10,
             quiet_hours: {
               enabled: quietEnabled,
               start: quietStart,
@@ -68,15 +70,27 @@ export function BroadcastScreen({ doc, onApplyPatch }: BroadcastScreenProps) {
           />
         </div>
         <div className="field">
-          <label className="field-label" htmlFor="bc-digest">
-            Digest Interval
+          <label className="field-label" htmlFor="bc-dispatch-gap">
+            Min Dispatch Gap (<code className="mono">min_dispatch_gap</code>)
           </label>
           <input
-            id="bc-digest"
+            id="bc-dispatch-gap"
             className="input mono"
-            value={digestInterval}
-            onChange={(e) => setDigestInterval(e.target.value)}
-            placeholder="6h"
+            value={minDispatchGap}
+            onChange={(e) => setMinDispatchGap(e.target.value)}
+            placeholder="5m"
+          />
+        </div>
+        <div className="field">
+          <label className="field-label" htmlFor="bc-digest-items">
+            Max Digest Items (<code className="mono">max_digest_items</code>)
+          </label>
+          <input
+            id="bc-digest-items"
+            type="number"
+            className="input mono"
+            value={maxDigestItems}
+            onChange={(e) => setMaxDigestItems(e.target.value)}
           />
         </div>
       </div>

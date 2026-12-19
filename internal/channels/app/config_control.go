@@ -74,6 +74,7 @@ type ConfigApplyResponse struct {
 type ConfigRollbackRequest struct {
 	BaseRevision   int64                      `json:"base_revision"`
 	TargetRevision int64                      `json:"target_revision"`
+	MeshScope      string                     `json:"mesh_scope,omitempty"`
 	Reason         string                     `json:"reason,omitempty"`
 	UnlockProof    *configcontrol.UnlockProof `json:"unlock_proof,omitempty"`
 }
@@ -81,6 +82,7 @@ type ConfigRollbackRequest struct {
 type ConfigImportRequest struct {
 	BaseRevision int64                      `json:"base_revision"`
 	YAML         string                     `json:"yaml"`
+	MeshScope    string                     `json:"mesh_scope,omitempty"`
 	Reason       string                     `json:"reason,omitempty"`
 	UnlockProof  *configcontrol.UnlockProof `json:"unlock_proof,omitempty"`
 }

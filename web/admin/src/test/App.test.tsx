@@ -20,7 +20,7 @@ function makeBaseDoc(pendingRestart = false) {
           primary: { provider: 'anthropic', model: 'claude-sonnet-4-5', api_key_ref: 'vault://anthropic_api_key' },
         },
       },
-      usage: { daily_cap_usd: 15, monthly_cap_usd: 150 },
+      usage: { daily_budget_micros: 15_000_000, monthly_budget_micros: 150_000_000 },
       agents: {
         definitions: [
           {
@@ -34,14 +34,14 @@ function makeBaseDoc(pendingRestart = false) {
         ],
       },
       channels: {
-        discord: { enabled: false },
-        telegram: { enabled: true, bot_token_ref: 'vault://telegram_bot_token' },
+        discord: { enabled: false, accounts: [] },
+        telegram: { enabled: true, accounts: [{ name: 'primary', bot_token_ref: 'vault://telegram_bot_token' }] },
         email: { enabled: false },
       },
-      security: { approval_mode: 'auto_safe', sandbox_mode: 'required' },
+      security: { approval_mode: 'auto_safe', sandbox_mode: 'enforce' },
       reviewer: { enabled: true },
       access: { standing_grant_ttl: '24h' },
-      broadcast: { timezone: 'Asia/Jakarta', digest_interval: '6h', quiet_hours: { enabled: true, start: '22:00', end: '07:00' } },
+      broadcast: { timezone: 'Asia/Jakarta', min_dispatch_gap: '5m', max_digest_items: 10, quiet_hours: { enabled: true, start: '22:00', end: '07:00' } },
       logging: { level: 'debug', format: 'json' },
     },
     provenance: {
@@ -209,7 +209,7 @@ describe('Aura Web Control Plane SPA', () => {
         }
         if (url.endsWith('/v1/app/setup/claim')) {
           return new Response(
-            JSON.stringify({ device_id: 'dev-web-1', owner_id: 'owner', bearer_token: 'tok-owner-new' }),
+            JSON.stringify({ device_id: 'dev-web-1', owner_id: 'owner', credential: 'tok-owner-new' }),
             { status: 200 },
           );
         }

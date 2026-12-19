@@ -160,7 +160,7 @@ export interface SetupStatusResponse {
 export interface SetupClaimResponse {
   device_id: string;
   owner_id: string;
-  bearer_token: string;
+  credential: string;
 }
 
 export interface WebAuthnCredentialInfo {

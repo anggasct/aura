@@ -98,7 +98,7 @@ export class AuraControlClient {
   }
 
   async claimSetup(payload: {
-    token: string;
+    setup_token: string;
     device_name: string;
     platform: 'web';
     public_key_alg: string;

@@ -16,10 +16,13 @@ export function ChannelsScreen({ doc, secrets, onApplyPatch, onTestConnection }:
   const telegram = chCfg.telegram || {};
   const email = chCfg.email || {};
 
+  const discordAccounts = (discord.accounts as Array<Record<string, unknown>> | undefined) || [];
+  const telegramAccounts = (telegram.accounts as Array<Record<string, unknown>> | undefined) || [];
+
   const [discordEnabled, setDiscordEnabled] = useState(Boolean(discord.enabled));
-  const [discordTokenRef, setDiscordTokenRef] = useState(String(discord.bot_token_ref || ''));
+  const [discordTokenRef, setDiscordTokenRef] = useState(String(discordAccounts[0]?.bot_token_ref || ''));
   const [telegramEnabled, setTelegramEnabled] = useState(Boolean(telegram.enabled));
-  const [telegramTokenRef, setTelegramTokenRef] = useState(String(telegram.bot_token_ref || ''));
+  const [telegramTokenRef, setTelegramTokenRef] = useState(String(telegramAccounts[0]?.bot_token_ref || ''));
   const [emailEnabled, setEmailEnabled] = useState(Boolean(email.enabled));
   const [phase, setPhase] = useState<string | null>(null);
   const [probe, setProbe] = useState<TestConnectionResponse | null>(null);
@@ -32,11 +35,15 @@ export function ChannelsScreen({ doc, secrets, onApplyPatch, onTestConnection }:
           channels: {
             discord: {
               enabled: discordEnabled,
-              ...(discordTokenRef ? { bot_token_ref: discordTokenRef } : {}),
+              ...(discordTokenRef
+                ? { accounts: [{ ...(discordAccounts[0] || {}), name: String(discordAccounts[0]?.name || 'primary'), bot_token_ref: discordTokenRef }] }
+                : {}),
             },
             telegram: {
               enabled: telegramEnabled,
-              ...(telegramTokenRef ? { bot_token_ref: telegramTokenRef } : {}),
+              ...(telegramTokenRef
+                ? { accounts: [{ ...(telegramAccounts[0] || {}), name: String(telegramAccounts[0]?.name || 'primary'), bot_token_ref: telegramTokenRef }] }
+                : {}),
             },
             email: {
               enabled: emailEnabled,

@@ -16,7 +16,7 @@ export function SecurityScreen({ doc, passkeys, onApplyPatch, onRegisterPasskey 
   const accessCfg = (doc.config.access as Record<string, unknown> | undefined) || {};
 
   const [approvalMode, setApprovalMode] = useState(String(secCfg.approval_mode || 'auto_safe'));
-  const [sandboxMode, setSandboxMode] = useState(String(secCfg.sandbox_mode || 'required'));
+  const [sandboxMode, setSandboxMode] = useState(String(secCfg.sandbox_mode || 'enforce'));
   const [reviewerEnabled, setReviewerEnabled] = useState(Boolean(reviewerCfg.enabled));
   const [standingGrantTTL, setStandingGrantTTL] = useState(String(accessCfg.standing_grant_ttl || '24h'));
   const [phase, setPhase] = useState<string | null>(null);
@@ -74,7 +74,7 @@ export function SecurityScreen({ doc, passkeys, onApplyPatch, onRegisterPasskey 
             >
               <option value="strict">Strict</option>
               <option value="auto_safe">Auto Safe</option>
-              <option value="unattended">Unattended</option>
+              <option value="bypass">Bypass</option>
             </select>
           </div>
 
@@ -88,9 +88,8 @@ export function SecurityScreen({ doc, passkeys, onApplyPatch, onRegisterPasskey 
               value={sandboxMode}
               onChange={(e) => setSandboxMode(e.target.value)}
             >
-              <option value="required">Required</option>
-              <option value="best_effort">Best Effort</option>
-              <option value="off">Off</option>
+              <option value="enforce">Enforce</option>
+              <option value="none">None</option>
             </select>
           </div>
 

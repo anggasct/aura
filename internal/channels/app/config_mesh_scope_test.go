@@ -68,11 +68,14 @@ func TestConfigRevisionMeshScopePartitionAndOwnerSignatureVerification(t *testin
 		return "", false
 	}
 
-	// 1. Reject node_local fields, env://, file://, and node_local vault secrets inside mesh_scope == "global".
 	nodeLocalCases := []struct {
 		name  string
 		patch map[string]any
 	}{
+		{
+			name:  "unknown_section_fails_closed",
+			patch: map[string]any{"unknown_host_section": map[string]any{"flag": true}},
+		},
 		{
 			name:  "logging.level",
 			patch: map[string]any{"logging": map[string]any{"level": "debug"}},
@@ -134,7 +137,6 @@ func TestConfigRevisionMeshScopePartitionAndOwnerSignatureVerification(t *testin
 		})
 	}
 
-	// 2. Commit a valid global revision and verify owner signature + canonical HLC envelope.
 	validGlobalPatch := map[string]any{
 		"broadcast": map[string]any{"timezone": "Asia/Jakarta"},
 		"models": map[string]any{
@@ -184,11 +186,26 @@ func TestConfigRevisionMeshScopePartitionAndOwnerSignatureVerification(t *testin
 		t.Fatalf("VerifyGlobalRevisionEnvelope valid failed: %v", err)
 	}
 
-	// 3. Unsigned, tampered, wrong-key, and node_local-contaminated global envelopes must fail closed.
 	unsigned := *env
 	unsigned.OwnerSigB64 = ""
 	if err := appchannel.VerifyGlobalRevisionEnvelope(&unsigned, appdevice.KeyAlgEd25519, ownerPubB64, secretLookup); err == nil {
 		t.Fatalf("expected unsigned global envelope to fail closed")
+	}
+	if err := appchannel.VerifyGlobalRevisionEnvelope(env, "", ownerPubB64, secretLookup); err == nil {
+		t.Fatalf("expected empty ownerPubAlg to fail closed")
+	}
+	if err := appchannel.VerifyGlobalRevisionEnvelope(env, appdevice.KeyAlgEd25519, "", secretLookup); err == nil {
+		t.Fatalf("expected empty ownerPubB64 to fail closed")
+	}
+	badRev := *env
+	badRev.Revision = 0
+	if err := appchannel.VerifyGlobalRevisionEnvelope(&badRev, appdevice.KeyAlgEd25519, ownerPubB64, secretLookup); err == nil {
+		t.Fatalf("expected non-positive revision to fail closed")
+	}
+	badSnap := *env
+	badSnap.SnapshotSHA256 = "not-a-sha256"
+	if err := appchannel.VerifyGlobalRevisionEnvelope(&badSnap, appdevice.KeyAlgEd25519, ownerPubB64, secretLookup); err == nil {
+		t.Fatalf("expected invalid snapshot_sha256 to fail closed")
 	}
 
 	tamperedPatch := *env
@@ -217,7 +234,6 @@ func TestConfigRevisionMeshScopePartitionAndOwnerSignatureVerification(t *testin
 		t.Fatalf("expected mesh scope violation for contaminated global envelope, got %v", err)
 	}
 
-	// 4. Node-local revision cannot be exported as a global envelope.
 	nodeRev, nodeState, err := ccStore.CommitRevision(context.Background(), &configcontrol.CommitRequest{
 		BaseRevision:     activeState.ActiveRevision,
 		MeshScope:        configcontrol.MeshScopeNodeLocal,

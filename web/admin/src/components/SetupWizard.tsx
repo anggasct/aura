@@ -93,14 +93,14 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
     try {
       const key = await generateWebDeviceKey();
       const claimRes = await client.claimSetup({
-        token: token.trim(),
+        setup_token: token.trim(),
         device_name: deviceName.trim() || 'Operator Browser',
         platform: 'web',
         public_key_alg: key.alg,
         public_key_b64: key.pubB64,
       });
-      client.setToken(claimRes.bearer_token);
-      setBearerToken(claimRes.bearer_token);
+      client.setToken(claimRes.credential);
+      setBearerToken(claimRes.credential);
 
       if (isWebAuthnSupported()) {
         const creationOpts = await client.beginWebAuthnRegistration();
@@ -156,15 +156,50 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         }
       }
 
-      const patch: Record<string, unknown> = {
-        models: {
-          definitions: {
-            primary: {
+      let telegramSecretStored = false;
+      if (telegramToken.trim()) {
+        const tgSHA = await sha256Hex(canonicalJson({ name: 'telegram_bot_token', mesh_scope: 'global' }));
+        const tgCh = await client.issueChallenge('secret_write', 0, tgSHA);
+        if (tgCh.webauthn_options) {
+          const tgProof = await getWebAuthnUnlockProof(tgCh.nonce, tgCh.webauthn_options);
+          await client.putSecret({
+            name: 'telegram_bot_token',
+            value: telegramToken.trim(),
+            meshScope: 'global',
+            unlockProof: tgProof,
+          });
+          telegramSecretStored = true;
+        }
+      }
+
+      const primaryModelDef =
+        preset.id === 'ollama'
+          ? {
+              protocol: 'openai_chat_compat',
+              model: modelName.trim() || preset.defaultModel,
+              base_url: 'http://127.0.0.1:11434/v1',
+              capabilities: {
+                egress_zone: 'local',
+                context_tokens: 131072,
+                tokenizer: 'heuristic',
+              },
+            }
+          : {
               provider: preset.id,
               model: modelName.trim() || preset.defaultModel,
               ...(apiKeyRef ? { api_key_ref: apiKeyRef } : {}),
-            },
+            };
+
+      const patch: Record<string, unknown> = {
+        models: {
+          definitions: {
+            primary: primaryModelDef,
+            auxiliary: primaryModelDef,
           },
+        },
+        model_routes: {
+          default: { candidates: ['primary'] },
+          auxiliary: { candidates: ['auxiliary'] },
         },
         agents: {
           definitions: [
@@ -181,9 +216,12 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         },
       };
 
-      if (telegramToken.trim()) {
+      if (telegramSecretStored) {
         patch.channels = {
-          telegram: { enabled: true, bot_token_ref: 'vault://telegram_bot_token' },
+          telegram: {
+            enabled: true,
+            accounts: [{ name: 'primary', bot_token_ref: 'vault://telegram_bot_token' }],
+          },
         };
       }
 

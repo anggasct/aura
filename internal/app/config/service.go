@@ -95,12 +95,12 @@ func (s *ControlService) currentEffectiveLocked(ctx context.Context) (*Effective
 		domainOverrides = s.domainOverrides(ctx)
 	}
 	var nodeLocalPaths map[string]bool
-	if !s.safeMode {
-		if rawNodePatch, nErr := s.store.LatestNodeLocalPatch(ctx); nErr == nil && strings.TrimSpace(rawNodePatch) != "" {
-			if decodedNodePatch, decErr := unmarshalJSONMapPreserveInts([]byte(rawNodePatch)); decErr == nil {
-				nodeLocalPaths = collectLeafPaths(decodedNodePatch)
-			}
+	if !s.safeMode && active.ActiveRevision > 0 {
+		revs, listErr := s.store.ListRevisionsUpTo(ctx, active.ActiveRevision)
+		if listErr != nil {
+			return nil, configcontrol.ActiveState{}, listErr
 		}
+		nodeLocalPaths = replayActiveNodeLocalPaths(revs)
 	}
 	eff, err := LoadEffective(&EffectiveOptions{
 		BaseYAMLPath:           s.baseYAMLPath,
@@ -198,7 +198,11 @@ func (s *ControlService) Validate(ctx context.Context, req appchannel.ConfigVali
 		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("invalid mesh_scope %q", req.MeshScope))
 	}
 	if req.MeshScope == MeshScopeGlobal {
-		if scopeErrs := ValidateMeshScopePartition(req.MeshScope, req.Patch, plan.Diff, s.secretScopeLookup(ctx)); len(scopeErrs) > 0 {
+		secretLookup, sErr := s.secretScopeLookup(ctx)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if scopeErrs := ValidateMeshScopePartition(req.MeshScope, req.Patch, plan.Diff, secretLookup); len(scopeErrs) > 0 {
 			plan.Valid = false
 			plan.Errors = append(plan.Errors, scopeErrs...)
 		}
@@ -257,7 +261,10 @@ func (s *ControlService) applyPatchLocked(
 	if meshScope != "" && meshScope != configcontrol.MeshScopeGlobal && meshScope != configcontrol.MeshScopeNodeLocal {
 		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("invalid mesh_scope %q", meshScope))
 	}
-	secretLookup := s.secretScopeLookup(ctx)
+	secretLookup, sErr := s.secretScopeLookup(ctx)
+	if sErr != nil {
+		return nil, sErr
+	}
 	if meshScope == configcontrol.MeshScopeGlobal {
 		if scopeErrs := ValidateMeshScopePartition(meshScope, patch, plan.Diff, secretLookup); len(scopeErrs) > 0 {
 			msgs := make([]string, 0, len(scopeErrs))
@@ -421,7 +428,7 @@ func (s *ControlService) Rollback(ctx context.Context, dev *appdevice.Device, re
 	if err != nil {
 		return nil, err
 	}
-	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, "", reason, configcontrol.ActionConfigRollback, req.TargetRevision, challengeSHA, req.UnlockProof)
+	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, req.MeshScope, reason, configcontrol.ActionConfigRollback, req.TargetRevision, challengeSHA, req.UnlockProof)
 }
 
 func (s *ControlService) ExportYAML(ctx context.Context) (yamlBytes []byte, revision int64, err error) {
@@ -467,7 +474,7 @@ func (s *ControlService) ImportYAML(ctx context.Context, dev *appdevice.Device, 
 	if err != nil {
 		return nil, err
 	}
-	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, "", reason, configcontrol.ActionConfigImport, 0, challengeSHA, req.UnlockProof)
+	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, req.MeshScope, reason, configcontrol.ActionConfigImport, 0, challengeSHA, req.UnlockProof)
 }
 
 func (s *ControlService) ListSecrets(ctx context.Context) ([]configcontrol.SecretMeta, error) {
@@ -731,13 +738,13 @@ func (s *ControlService) Store() *configcontrol.Store {
 	return s.store
 }
 
-func (s *ControlService) secretScopeLookup(ctx context.Context) SecretScopeLookup {
+func (s *ControlService) secretScopeLookup(ctx context.Context) (SecretScopeLookup, error) {
 	if s.secrets == nil {
-		return nil
+		return func(string) (string, bool) { return "", false }, nil
 	}
 	items, err := s.secrets.List(ctx)
 	if err != nil {
-		return nil
+		return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, "list secret scopes for mesh partition check", err)
 	}
 	scopes := make(map[string]string, len(items))
 	for i := range items {
@@ -746,6 +753,54 @@ func (s *ControlService) secretScopeLookup(ctx context.Context) SecretScopeLooku
 	return func(name string) (string, bool) {
 		sc, ok := scopes[name]
 		return sc, ok
+	}, nil
+}
+
+func replayActiveNodeLocalPaths(revs []configcontrol.Revision) map[string]bool {
+	active := map[string]bool{}
+	for i := range revs {
+		rev := &revs[i]
+		if strings.TrimSpace(rev.PatchJSON) == "" {
+			continue
+		}
+		patchMap, err := unmarshalJSONMapPreserveInts([]byte(rev.PatchJSON))
+		if err != nil {
+			continue
+		}
+		applyNodeLocalReplay(active, patchMap, "", rev.MeshScope == configcontrol.MeshScopeNodeLocal)
+	}
+	return active
+}
+
+func applyNodeLocalReplay(active map[string]bool, m map[string]any, prefix string, isNodeLocal bool) {
+	for k, v := range m {
+		next := k
+		if prefix != "" {
+			next = prefix + "." + k
+		}
+		if v == nil {
+			clearNodeLocalPathOrPrefix(active, next)
+			continue
+		}
+		if sub, ok := v.(map[string]any); ok && len(sub) > 0 {
+			applyNodeLocalReplay(active, sub, next, isNodeLocal)
+			continue
+		}
+		if isNodeLocal {
+			active[next] = true
+		} else {
+			clearNodeLocalPathOrPrefix(active, next)
+		}
+	}
+}
+
+func clearNodeLocalPathOrPrefix(active map[string]bool, target string) {
+	delete(active, target)
+	prefix := target + "."
+	for k := range active {
+		if strings.HasPrefix(k, prefix) {
+			delete(active, k)
+		}
 	}
 }
 
