@@ -34,6 +34,7 @@ func TestTurnStore_ListOwnerSessionsAndForkOrigin(t *testing.T) {
 		{ID: "wf-run-1", OwnerID: principal.OwnerID, AgentID: "main", CreatedAt: base, UpdatedAt: base.Add(4 * time.Minute)},
 		{ID: "cron:job1", OwnerID: principal.OwnerID, AgentID: "main", CreatedAt: base, UpdatedAt: base.Add(5 * time.Minute)},
 		{ID: "child/c1", OwnerID: principal.OwnerID, AgentID: "main", CreatedAt: base, UpdatedAt: base.Add(6 * time.Minute)},
+		{ID: "child:c2", OwnerID: principal.OwnerID, AgentID: "researcher", CreatedAt: base, UpdatedAt: base.Add(6*time.Minute + 30*time.Second)},
 		{ID: "broadcast:b1", OwnerID: principal.OwnerID, AgentID: "main", CreatedAt: base, UpdatedAt: base.Add(7 * time.Minute)},
 		{ID: "main/http/other", OwnerID: "guest:1", AgentID: "main", CreatedAt: base, UpdatedAt: base.Add(8 * time.Minute)},
 	}

@@ -9,12 +9,13 @@ import (
 )
 
 type SpecialistInfo struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	RoutingTags []string `json:"routing_tags"`
-	MemoryScope string   `json:"memory_scope"`
-	Tools       []string `json:"tools"`
+	ID                  string   `json:"id"`
+	Name                string   `json:"name"`
+	Description         string   `json:"description"`
+	RoutingTags         []string `json:"routing_tags"`
+	MemoryScope         string   `json:"memory_scope"`
+	Tools               []string `json:"tools"`
+	DefaultBudgetTokens int64    `json:"default_budget_tokens,omitempty"`
 }
 
 type SpecialistCatalog interface {
@@ -73,6 +74,11 @@ type DelegationRecord struct {
 	TokensUsed             int64
 	CostMicros             int64
 	Tainted                bool
+	Background             bool
+	BudgetTokens           int64
+	ErrorCode              string
+	ErrorMessage           string
+	FailedTool             string
 	ParentOrigin           string
 	ParentReplyContextJSON string
 	ParentWakeupDepth      int

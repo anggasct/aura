@@ -14,8 +14,9 @@ type Canceller interface {
 }
 
 type CancelService struct {
-	registry CancelRegistry
-	runs     Canceller
+	registry    CancelRegistry
+	runs        Canceller
+	activityBus *ActivityBus
 }
 
 type CancelRegistry interface {
@@ -29,13 +30,17 @@ type activeLister interface {
 }
 
 func NewCancelService(registry CancelRegistry, runs Canceller) (*CancelService, error) {
+	return NewCancelServiceWithActivity(registry, runs, nil)
+}
+
+func NewCancelServiceWithActivity(registry CancelRegistry, runs Canceller, activityBus *ActivityBus) (*CancelService, error) {
 	if registry == nil {
 		return nil, errNilArgument("registry")
 	}
 	if runs == nil {
 		return nil, errNilArgument("runs")
 	}
-	return &CancelService{registry: registry, runs: runs}, nil
+	return &CancelService{registry: registry, runs: runs, activityBus: activityBus}, nil
 }
 
 func (s *CancelService) Cancel(ctx stdcontext.Context, id string, now time.Time) (string, error) {
@@ -72,6 +77,9 @@ func (s *CancelService) Cancel(ctx stdcontext.Context, id string, now time.Time)
 		if err := s.registry.SetChildState(ctx, id, StatusDeadline, now); err != nil {
 			return "", err
 		}
+		if s.activityBus != nil {
+			s.activityBus.Publish(ActivityEvent{ChildID: id, State: StatusDeadline})
+		}
 		return StatusDeadline, nil
 	}
 	if err := s.runs.CancelRun(ctx, spawn.DurableKey); err != nil {
@@ -81,6 +89,9 @@ func (s *CancelService) Cancel(ctx stdcontext.Context, id string, now time.Time)
 	}
 	if err := s.registry.SetChildState(ctx, id, StatusCancelled, now); err != nil {
 		return "", err
+	}
+	if s.activityBus != nil {
+		s.activityBus.Publish(ActivityEvent{ChildID: id, State: StatusCancelled})
 	}
 	cleanupSpawnWorktree(ctx, &spawn)
 	return StatusCancelled, nil

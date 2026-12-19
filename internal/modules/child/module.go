@@ -41,18 +41,19 @@ type ModuleDeps struct {
 }
 
 type Module struct {
-	store      *SQLiteStore
-	registry   *StoreRegistry
-	runner     *SessionRunner
-	handler    *Handler
-	operations *Operations
-	tools      toolbroker.ToolProvider
-	messages   *MessageService
-	cancel     *CancelService
-	canceller  Canceller
-	outbox     *OutboxSweeper
-	bus        *SettlementBus
-	cfg        *Config
+	store       *SQLiteStore
+	registry    *StoreRegistry
+	runner      *SessionRunner
+	handler     *Handler
+	operations  *Operations
+	tools       toolbroker.ToolProvider
+	messages    *MessageService
+	cancel      *CancelService
+	canceller   Canceller
+	outbox      *OutboxSweeper
+	bus         *SettlementBus
+	activityBus *ActivityBus
+	cfg         *Config
 }
 
 func New(deps *ModuleDeps) (*Module, error) {
@@ -85,6 +86,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if events == nil {
 		events = turnstore.NewEventStore(deps.DB)
 	}
+	activityBus := NewActivityBus()
 	runner, err := NewSessionRunner(&SessionRunnerDeps{
 		Store:        store,
 		Sessions:     deps.Sessions,
@@ -95,6 +97,15 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Personas:     deps.Personas,
 		ModelName:    deps.ModelName,
 		ResolveModel: deps.ResolveModel,
+		OnProgress: func(childID, focusTool string, tokensUsed, costMicros int64) {
+			activityBus.Publish(ActivityEvent{
+				ChildID:    childID,
+				FocusTool:  focusTool,
+				TokensUsed: tokensUsed,
+				CostMicros: costMicros,
+				Progress:   true,
+			})
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -131,9 +142,16 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Signaler:    signaler,
 		Launcher:    launcher,
 		TaintReader: taintReader,
+		Vault:       deps.Vault,
 		Logger:      deps.Logger,
 		OnSettle: func(childID string, _ int, _ string) {
 			bus.Notify(childID)
+		},
+		OnStateChange: func(childID, state string) {
+			activityBus.Publish(ActivityEvent{
+				ChildID: childID,
+				State:   state,
+			})
 		},
 		OnOutbox: outbox.Nudge,
 	})
@@ -149,16 +167,17 @@ func New(deps *ModuleDeps) (*Module, error) {
 	}
 	var cancelSvc *CancelService
 	if canceller != nil {
-		cancelSvc, err = NewCancelService(registry, canceller)
+		cancelSvc, err = NewCancelServiceWithActivity(registry, canceller, activityBus)
 		if err != nil {
 			return nil, err
 		}
 	}
 	operations, err := NewOperations(&OperationDeps{
-		Store:    store,
-		Registry: registry,
-		Runs:     canceller,
-		Now:      deps.Now,
+		Store:       store,
+		Registry:    registry,
+		Runs:        canceller,
+		ActivityBus: activityBus,
+		Now:         deps.Now,
 	})
 	if err != nil {
 		return nil, err
@@ -197,19 +216,27 @@ func New(deps *ModuleDeps) (*Module, error) {
 		}
 	}
 	return &Module{
-		store:      store,
-		registry:   registry,
-		runner:     runner,
-		handler:    handler,
-		operations: operations,
-		tools:      toolProv,
-		messages:   messages,
-		cancel:     cancelSvc,
-		canceller:  canceller,
-		outbox:     outbox,
-		bus:        bus,
-		cfg:        cfg,
+		store:       store,
+		registry:    registry,
+		runner:      runner,
+		handler:     handler,
+		operations:  operations,
+		tools:       toolProv,
+		messages:    messages,
+		cancel:      cancelSvc,
+		canceller:   canceller,
+		outbox:      outbox,
+		bus:         bus,
+		activityBus: activityBus,
+		cfg:         cfg,
 	}, nil
+}
+
+func (m *Module) ActivityBus() *ActivityBus {
+	if m == nil {
+		return nil
+	}
+	return m.activityBus
 }
 
 func (m *Module) BindTurns(turns TurnRunner) error {

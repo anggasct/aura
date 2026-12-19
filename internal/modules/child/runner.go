@@ -449,6 +449,7 @@ func (r *StoreHandlerRuns) buildStoredResult(ctx context.Context, id string, res
 		CompletedAt: completedAt, Provenance: provenance,
 		ChildID: childID, SessionID: sessionID, ContextDigest: digest, DurableKey: durableKey,
 		SourceRange: sourceRange, Model: model, PromptVersion: promptVersion, Trust: trust,
+		ErrorCode: result.ErrorCode, ErrorMessage: result.ErrorMessage, FailedTool: result.FailedTool,
 	}, nil
 }
 
@@ -511,6 +512,7 @@ type SessionRunnerDeps struct {
 	Personas     PersonaKnowledge
 	ModelName    string
 	ResolveModel func(agentID string) (definitionID, modelName string)
+	OnProgress   func(childID, focusTool string, tokensUsed, costMicros int64)
 }
 
 type SessionRunner struct {
@@ -524,6 +526,14 @@ type SessionRunner struct {
 	personas     PersonaKnowledge
 	modelName    string
 	resolveModel func(agentID string) (definitionID, modelName string)
+	onProgress   func(childID, focusTool string, tokensUsed, costMicros int64)
+}
+
+func (r *SessionRunner) notifyProgress(childID, focusTool string, tokensUsed, costMicros int64) {
+	if r == nil || r.onProgress == nil || strings.TrimSpace(childID) == "" {
+		return
+	}
+	r.onProgress(childID, focusTool, tokensUsed, costMicros)
 }
 
 func (r *SessionRunner) BindTurns(turns TurnRunner) {
@@ -559,6 +569,7 @@ func NewSessionRunner(deps *SessionRunnerDeps) (*SessionRunner, error) {
 		personas:     deps.Personas,
 		modelName:    deps.ModelName,
 		resolveModel: deps.ResolveModel,
+		onProgress:   deps.OnProgress,
 	}, nil
 }
 
@@ -630,6 +641,9 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 	var cost int64
 	var steps int
 	var eventSeq int
+	var focusTool string
+	var lastFailedTool string
+	childID := cmp.Or(strings.TrimSpace(req.ChildID), strings.TrimSpace(projection.childID))
 	recordEventUsage := func(ev *turn.Event, at time.Time) {
 		if ev == nil {
 			return
@@ -662,12 +676,14 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 			at := time.Now().UTC()
 			recordEventUsage(&ev, at)
 			partial := partialUsageResult(sessionID, actualModel, tokens, cost, at, projection)
+			partial.FailedTool = lastFailedTool
 			if fault.HasCode(err, turn.ErrorCodeBudgetExhausted) ||
 				fault.HasCode(err, turn.ErrorCodeScopeBudgetExhausted) ||
 				fault.HasCode(err, aurausage.ErrorCodeBudgetExceeded) ||
 				fault.HasCode(err, aurausage.ErrorCodePoolBudgetExceeded) ||
 				fault.HasCode(err, aurausage.ErrorCodeScopeBudgetExceeded) ||
 				errors.Is(err, aurausage.ErrBudgetExceeded) {
+				partial.FailedTool = ""
 				return partial, fault.Wrap(ErrorCodeBudgetExceeded, "child budget is exceeded", err)
 			}
 			return partial, err
@@ -677,16 +693,28 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 		}
 		if err := r.persistEvent(ctx, sessionID, turnReq.TurnID, projection.ownerID, &ev, &eventSeq); err != nil {
 			partial := partialUsageResult(sessionID, actualModel, tokens, cost, time.Now().UTC(), projection)
+			partial.FailedTool = lastFailedTool
 			return partial, err
 		}
 		steps++
+		calledTool, failedTool := extractToolActivity(ev.Payload)
+		if calledTool != "" {
+			focusTool = calledTool
+		}
+		if failedTool != "" {
+			lastFailedTool = failedTool
+		}
 		for _, text := range childTextParts(ev.Payload) {
 			if strings.TrimSpace(text) == task {
 				continue
 			}
 			texts = append(texts, text)
 		}
+		prevTokens, prevCost := tokens, cost
 		recordEventUsage(&ev, time.Now().UTC())
+		if calledTool != "" || tokens != prevTokens || cost != prevCost {
+			r.notifyProgress(childID, focusTool, projection.tokensUsed+tokens, projection.costMicros+cost)
+		}
 	}
 	output := strings.TrimSpace(strings.Join(texts, "\n"))
 	if output == "" {

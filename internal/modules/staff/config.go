@@ -18,6 +18,12 @@ const (
 	defaultRetentionTTL            = 336 * time.Hour
 	minRetentionTTL                = 24 * time.Hour
 	maxRetentionTTLCap             = 2160 * time.Hour
+	defaultStaffBudgetTokens       = 64000
+	minStaffBudgetTokens           = 16000
+	maxStaffBudgetTokens           = 1000000
+	defaultMinBudgetTokensFloor    = 32000
+	minBudgetTokensFloorLower      = 4000
+	maxBudgetTokensFloorUpper      = 256000
 )
 
 type Config struct {
@@ -27,6 +33,8 @@ type Config struct {
 	MaxClarificationsPerChild int                `json:"max_clarifications_per_child"`
 	RetentionTTL              configkit.Duration `json:"retention_ttl"`
 	IncludeRosterInContext    bool               `json:"include_roster_in_context"`
+	DefaultBudgetTokens       int64              `json:"default_budget_tokens"`
+	MinBudgetTokensFloor      int64              `json:"min_budget_tokens_floor"`
 }
 
 func Default() *Config {
@@ -37,6 +45,8 @@ func Default() *Config {
 		MaxClarificationsPerChild: defaultMaxClarificationsPerRun,
 		RetentionTTL:              configkit.Duration(defaultRetentionTTL),
 		IncludeRosterInContext:    true,
+		DefaultBudgetTokens:       defaultStaffBudgetTokens,
+		MinBudgetTokensFloor:      defaultMinBudgetTokensFloor,
 	}
 }
 
@@ -58,6 +68,14 @@ func (c *Config) Validate() error {
 	ttl := time.Duration(c.RetentionTTL)
 	if ttl < minRetentionTTL || ttl > maxRetentionTTLCap {
 		problems = append(problems, configkit.Invalid("staff.retention_ttl", "must be between 24h and 2160h"))
+	}
+	if c.DefaultBudgetTokens < minStaffBudgetTokens || c.DefaultBudgetTokens > maxStaffBudgetTokens {
+		problems = append(problems, configkit.Invalid("staff.default_budget_tokens", "must be between 16000 and 1000000"))
+	}
+	if c.MinBudgetTokensFloor < minBudgetTokensFloorLower || c.MinBudgetTokensFloor > maxBudgetTokensFloorUpper {
+		problems = append(problems, configkit.Invalid("staff.min_budget_tokens_floor", "must be between 4000 and 256000"))
+	} else if c.DefaultBudgetTokens >= minStaffBudgetTokens && c.MinBudgetTokensFloor > c.DefaultBudgetTokens {
+		problems = append(problems, configkit.Invalid("staff.min_budget_tokens_floor", "must be less than or equal to staff.default_budget_tokens"))
 	}
 	return errors.Join(problems...)
 }

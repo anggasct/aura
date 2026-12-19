@@ -67,9 +67,14 @@ type DelegationOutcome struct {
 	State          string `json:"state"`
 	Status         string `json:"status,omitempty"`
 	Output         string `json:"output,omitempty"`
+	Background     bool   `json:"background"`
+	BudgetTokens   int64  `json:"budget_tokens,omitempty"`
 	TokensUsed     int64  `json:"tokens_used"`
 	CostMicros     int64  `json:"cost_micros"`
 	Tainted        bool   `json:"tainted"`
+	ErrorCode      string `json:"error_code,omitempty"`
+	ErrorMessage   string `json:"error_message,omitempty"`
+	FailedTool     string `json:"failed_tool,omitempty"`
 }
 
 type PendingClarificationView struct {
@@ -120,14 +125,20 @@ type ListFilter struct {
 
 type StaffSnapshotItem struct {
 	ChildID              string `json:"child_id"`
+	ChildSessionID       string `json:"child_session_id,omitempty"`
 	SpecialistID         string `json:"specialist_id"`
 	SpecialistName       string `json:"specialist_name"`
 	TaskSummary          string `json:"task_summary"`
 	State                string `json:"state"`
+	Background           bool   `json:"background"`
+	BudgetTokens         int64  `json:"budget_tokens,omitempty"`
 	TokensUsed           int64  `json:"tokens_used"`
 	CostMicros           int64  `json:"cost_micros"`
 	Tainted              bool   `json:"tainted"`
 	PendingClarification string `json:"pending_clarification"`
+	ErrorCode            string `json:"error_code,omitempty"`
+	ErrorMessage         string `json:"error_message,omitempty"`
+	FailedTool           string `json:"failed_tool,omitempty"`
 }
 
 type StaffSnapshot struct {
@@ -332,15 +343,10 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 				}
 			}
 		}
-		budgetTokens := t.BudgetTokens
-		if budgetTokens < 0 {
+		if t.BudgetTokens < 0 {
 			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d budget_tokens must be >= 0", i+1))
 		}
-		if perTaskTokenCap > 0 {
-			if budgetTokens == 0 || budgetTokens > perTaskTokenCap {
-				budgetTokens = perTaskTokenCap
-			}
-		}
+		budgetTokens := s.resolveTaskBudgetTokens(t.BudgetTokens, spec.DefaultBudgetTokens, perTaskTokenCap)
 		timeout := t.Timeout
 		if timeout <= 0 && t.TimeoutSeconds > 0 {
 			timeout = time.Duration(t.TimeoutSeconds) * time.Second
@@ -599,6 +605,8 @@ func buildBackgroundResponse(plans []resolvedTaskPlan, spawned []SpawnedDelegati
 			SpecialistName: plan.spec.Name,
 			TaskSummary:    plan.summary,
 			State:          sp.State,
+			Background:     true,
+			BudgetTokens:   plan.budgetTokens,
 			Tainted:        parentTainted,
 		})
 		resp.Attribution = append(resp.Attribution, AttributionEntry{
@@ -664,9 +672,14 @@ func (s *Service) buildCollectedResponse(
 			State:          rec.State,
 			Status:         rec.Status,
 			Output:         rec.Output,
+			Background:     rec.Background,
+			BudgetTokens:   plan.budgetTokens,
 			TokensUsed:     rec.TokensUsed,
 			CostMicros:     rec.CostMicros,
 			Tainted:        rec.Tainted,
+			ErrorCode:      rec.ErrorCode,
+			ErrorMessage:   rec.ErrorMessage,
+			FailedTool:     rec.FailedTool,
 		}
 		resp.Delegations = append(resp.Delegations, outcome)
 		resp.Attribution = append(resp.Attribution, AttributionEntry{
@@ -682,19 +695,33 @@ func (s *Service) buildCollectedResponse(
 			resp.CompletedCount++
 		case "deadline_exceeded":
 			resp.TimedOutCount++
+			detail := rec.ErrorMessage
+			if rec.ErrorCode != "" && detail != "" {
+				detail = rec.ErrorCode + ": " + detail
+			} else if rec.ErrorCode != "" {
+				detail = rec.ErrorCode
+			}
 			resp.Missing = append(resp.Missing, MissingDelegation{
 				ChildID:        rec.ChildID,
 				SpecialistID:   plan.spec.ID,
 				SpecialistName: plan.spec.Name,
 				Reason:         "timed_out",
+				Detail:         detail,
 			})
 		case "failed", "cancelled", "interrupted":
 			resp.FailedCount++
+			detail := rec.ErrorMessage
+			if rec.ErrorCode != "" && detail != "" {
+				detail = rec.ErrorCode + ": " + detail
+			} else if rec.ErrorCode != "" {
+				detail = rec.ErrorCode
+			}
 			resp.Missing = append(resp.Missing, MissingDelegation{
 				ChildID:        rec.ChildID,
 				SpecialistID:   plan.spec.ID,
 				SpecialistName: plan.spec.Name,
 				Reason:         rec.State,
+				Detail:         detail,
 			})
 		default:
 			if waitTimedOut {
@@ -784,14 +811,20 @@ func (s *Service) Snapshot(ctx context.Context, filter *ListFilter) (StaffSnapsh
 		}
 		rows = append(rows, StaffSnapshotItem{
 			ChildID:              rec.ChildID,
+			ChildSessionID:       rec.ChildSessionID,
 			SpecialistID:         rec.AgentID,
 			SpecialistName:       name,
 			TaskSummary:          rec.TaskSummary,
 			State:                rec.State,
+			Background:           rec.Background,
+			BudgetTokens:         rec.BudgetTokens,
 			TokensUsed:           rec.TokensUsed,
 			CostMicros:           rec.CostMicros,
 			Tainted:              rec.Tainted,
 			PendingClarification: pendingByChild[rec.ChildID],
+			ErrorCode:            rec.ErrorCode,
+			ErrorMessage:         rec.ErrorMessage,
+			FailedTool:           rec.FailedTool,
 		})
 	}
 	return StaffSnapshot{
@@ -848,6 +881,31 @@ func (s *Service) FinalizeCancel(ctx context.Context, targets []CancelTarget) er
 		}
 	}
 	return firstErr
+}
+
+func (s *Service) resolveTaskBudgetTokens(explicit, personaDefault, perTaskTokenCap int64) int64 {
+	budget := explicit
+	if budget <= 0 {
+		switch {
+		case personaDefault > 0:
+			budget = personaDefault
+		case s.cfg != nil && s.cfg.DefaultBudgetTokens > 0:
+			budget = s.cfg.DefaultBudgetTokens
+		default:
+			budget = defaultStaffBudgetTokens
+		}
+	}
+	floor := int64(defaultMinBudgetTokensFloor)
+	if s.cfg != nil && s.cfg.MinBudgetTokensFloor > 0 {
+		floor = s.cfg.MinBudgetTokensFloor
+	}
+	if budget < floor {
+		budget = floor
+	}
+	if perTaskTokenCap > 0 && budget > perTaskTokenCap {
+		budget = perTaskTokenCap
+	}
+	return budget
 }
 
 func isTerminalChildState(state string) bool {

@@ -58,6 +58,9 @@ type WorkerStateView struct {
 	TokensUsed     int64
 	CostMicros     int64
 	ResultOutput   string
+	ErrorCode      string
+	ErrorMessage   string
+	FailedTool     string
 	CompletedAt    time.Time
 }
 

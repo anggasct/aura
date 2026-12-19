@@ -8977,7 +8977,7 @@
                 },
                 "budget_tokens": {
                   "type": "integer",
-                  "minimum": 100
+                  "minimum": 4000
                 },
                 "timeout_seconds": {
                   "type": "integer",
@@ -9024,13 +9024,13 @@
           },
           "budget_tokens": {
             "type": "integer",
-            "minimum": 100,
+            "minimum": 4000,
             "description": "token budget cap"
           },
           "background": {
             "type": "boolean",
             "description": "run asynchronously",
-            "default": false
+            "default": true
           },
           "timeout_seconds": {
             "type": "integer",

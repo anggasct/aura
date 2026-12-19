@@ -105,6 +105,9 @@ type HandlerOptions struct {
 	CommandEffects        chatcommand.Effects
 	Skills                command.Skills
 	Operations            OperationProjection
+	Activity              ActivityService
+	StaffClarifications   StaffClarificationService
+	ActivityEmitter       *ActivityEmitter
 	Clock                 func() time.Time
 	Logger                *slog.Logger
 }
@@ -138,6 +141,9 @@ type Handler struct {
 	commandEffects        chatcommand.Effects
 	skills                command.Skills
 	operations            OperationProjection
+	activity              ActivityService
+	staffClarifications   StaffClarificationService
+	activityEmitter       *ActivityEmitter
 	clock                 func() time.Time
 	logger                *slog.Logger
 	async                 *asyncCommands
@@ -199,6 +205,9 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		skills:                opts.Skills,
 		operations:            opts.Operations,
 		async:                 newAsyncCommands(),
+		activity:              opts.Activity,
+		staffClarifications:   opts.StaffClarifications,
+		activityEmitter:       opts.ActivityEmitter,
 		clock:                 clock,
 		logger:                logger,
 		publicLimiter:         newFixedWindowLimiter(publicRatePerMin, time.Minute, clock),
@@ -350,13 +359,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
 			return
 		}
-		h.handleListClarifications(w, r)
+		h.handleListClarifications(w, r, dev)
 		return
 	case strings.HasPrefix(path, "/v1/app/clarifications/"):
 		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
 			return
 		}
 		h.routeClarifications(w, r, dev, strings.TrimPrefix(path, "/v1/app/clarifications/"))
+		return
+	case strings.HasPrefix(path, "/v1/app/activity/"):
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.routeActivity(w, r, dev, strings.TrimPrefix(path, "/v1/app/activity/"))
 		return
 	case path == "/v1/app/canvas/panels" && r.Method == http.MethodGet:
 		if !requireCap(w, dev, appdevice.CapabilityCanvas) {
@@ -851,6 +866,10 @@ func (h *Handler) handleSetSessionTitle(w http.ResponseWriter, r *http.Request, 
 }
 
 func (h *Handler) handleListSessionEvents(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	if turn.IsReservedSessionID(sessionID) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "internal session events cannot be accessed directly")
+		return
+	}
 	if h.sessions == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
 		return
@@ -1129,6 +1148,10 @@ func writeTurnAccepted(w http.ResponseWriter, submitted *SubmitResult, sessionID
 }
 
 func (h *Handler) handleCancelSession(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	if turn.IsReservedSessionID(sessionID) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "internal session cannot be cancelled directly")
+		return
+	}
 	if h.sessions == nil || h.turns == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "turn runtime is unavailable")
 		return
@@ -1349,10 +1372,15 @@ func (h *Handler) handleApprovalResolve(w http.ResponseWriter, r *http.Request, 
 }
 
 type clarificationView struct {
+	Kind                string          `json:"kind,omitempty"`
 	TokenID             string          `json:"token_id"`
 	ClarificationID     string          `json:"clarification_id"`
 	SessionID           string          `json:"session_id"`
+	ParentSessionID     string          `json:"parent_session_id,omitempty"`
 	TurnID              string          `json:"turn_id"`
+	ChildID             string          `json:"child_id,omitempty"`
+	SpecialistID        string          `json:"specialist_id,omitempty"`
+	SpecialistName      string          `json:"specialist_name,omitempty"`
 	Questions           json.RawMessage `json:"questions"`
 	DraftAnswers        json.RawMessage `json:"draft_answers"`
 	CurrentIndex        int             `json:"current_index"`
@@ -1374,6 +1402,7 @@ func toClarificationView(rec *durable.PendingClarification) clarificationView {
 		d = json.RawMessage(`{}`)
 	}
 	return clarificationView{
+		Kind:                "durable",
 		TokenID:             rec.TokenID,
 		ClarificationID:     rec.ClarificationID,
 		SessionID:           rec.SessionID,
@@ -1390,19 +1419,58 @@ func toClarificationView(rec *durable.PendingClarification) clarificationView {
 	}
 }
 
-func (h *Handler) handleListClarifications(w http.ResponseWriter, r *http.Request) {
-	if h.clarificationStore == nil {
+func staffClarificationToView(item *StaffClarificationItem) clarificationView {
+	qPayload := []struct {
+		Question string `json:"question"`
+		Context  string `json:"context,omitempty"`
+	}{{Question: item.Question, Context: item.ContextSummary}}
+	qRaw, err := json.Marshal(qPayload)
+	if err != nil {
+		qRaw = json.RawMessage(`[]`)
+	}
+	return clarificationView{
+		Kind:             "staff",
+		TokenID:          item.TokenID,
+		ClarificationID:  item.TokenID,
+		SessionID:        item.ParentSessionID,
+		ParentSessionID:  item.ParentSessionID,
+		ChildID:          item.ChildID,
+		SpecialistID:     item.SpecialistID,
+		SpecialistName:   item.SpecialistName,
+		Questions:        qRaw,
+		DraftAnswers:     json.RawMessage(`{}`),
+		AwaitingFreeText: item.State == "pending",
+		State:            item.State,
+		CreatedAt:        item.CreatedAt,
+		ExpiresAt:        item.ExpiresAt,
+	}
+}
+
+func (h *Handler) handleListClarifications(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	if h.clarificationStore == nil && h.staffClarifications == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "clarifications are unavailable")
 		return
 	}
-	recs, err := h.clarificationStore.ListOpen(r.Context(), "", 100)
-	if err != nil {
-		writeFaultError(w, err)
-		return
+	out := make([]clarificationView, 0)
+	if h.clarificationStore != nil {
+		recs, err := h.clarificationStore.ListOpen(r.Context(), "", 100)
+		if err != nil {
+			writeFaultError(w, err)
+			return
+		}
+		for i := range recs {
+			out = append(out, toClarificationView(&recs[i]))
+		}
 	}
-	out := make([]clarificationView, 0, len(recs))
-	for i := range recs {
-		out = append(out, toClarificationView(&recs[i]))
+	if h.staffClarifications != nil && dev != nil {
+		items, err := h.staffClarifications.ListPendingForOwner(r.Context(), dev.OwnerID, 100)
+		if err != nil {
+			writeFaultError(w, err)
+			return
+		}
+		for i := range items {
+			out = append(out, staffClarificationToView(&items[i]))
+		}
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Clarifications []clarificationView `json:"clarifications"`
@@ -1415,27 +1483,40 @@ func (h *Handler) routeClarifications(w http.ResponseWriter, r *http.Request, de
 		tokenID := strings.TrimSuffix(tail, "/answer")
 		h.handleAnswerClarification(w, r, dev, tokenID)
 	case !strings.Contains(tail, "/") && r.Method == http.MethodGet:
-		h.handleGetClarification(w, r, tail)
+		h.handleGetClarification(w, r, dev, tail)
 	default:
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "clarification endpoint not found")
 	}
 }
 
-func (h *Handler) handleGetClarification(w http.ResponseWriter, r *http.Request, tokenID string) {
-	if h.clarificationStore == nil {
+func (h *Handler) handleGetClarification(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tokenID string) {
+	if h.clarificationStore == nil && h.staffClarifications == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "clarifications are unavailable")
 		return
 	}
-	rec, found, err := h.clarificationStore.GetByToken(r.Context(), tokenID)
-	if err != nil {
-		writeFaultError(w, err)
-		return
+	if h.clarificationStore != nil {
+		rec, found, err := h.clarificationStore.GetByToken(r.Context(), tokenID)
+		if err != nil {
+			writeFaultError(w, err)
+			return
+		}
+		if found {
+			writeJSON(w, http.StatusOK, toClarificationView(rec))
+			return
+		}
 	}
-	if !found {
-		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "clarification not found")
-		return
+	if h.staffClarifications != nil && dev != nil {
+		item, found, err := h.staffClarifications.GetByTokenForOwner(r.Context(), dev.OwnerID, tokenID)
+		if err != nil {
+			writeFaultError(w, err)
+			return
+		}
+		if found {
+			writeJSON(w, http.StatusOK, staffClarificationToView(&item))
+			return
+		}
 	}
-	writeJSON(w, http.StatusOK, toClarificationView(rec))
+	writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "clarification not found")
 }
 
 type answerClarificationPayload struct {
@@ -1480,6 +1561,20 @@ func (h *Handler) answerClarificationAction(ctx context.Context, dev *appdevice.
 func (h *Handler) handleAnswerClarification(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tokenID string) {
 	var body answerClarificationPayload
 	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	if view, handled, err := h.tryAnswerStaffClarification(r.Context(), dev, tokenID, &body); handled {
+		if err != nil {
+			writeFaultError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			Clarification clarificationView `json:"clarification"`
+			Terminal      bool              `json:"terminal"`
+		}{
+			Clarification: view,
+			Terminal:      true,
+		})
 		return
 	}
 	res, err := h.answerClarificationAction(r.Context(), dev, tokenID, &body)
@@ -1552,11 +1647,11 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired):
 			status = http.StatusUnauthorized
-		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), canvasErrForbidden:
+		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), canvasErrForbidden, "staff_permission_denied":
 			status = http.StatusForbidden
-		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound:
+		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, "staff_not_found":
 			status = http.StatusNotFound
-		case string(ErrorCodeUnavailable), canvasErrUnavailable:
+		case string(ErrorCodeUnavailable), canvasErrUnavailable, "staff_unavailable":
 			status = http.StatusServiceUnavailable
 		case string(appdevice.ErrorCodePairingClaimed), string(appdevice.ErrorCodePairingExpired), string(durablesqlite.ErrorCodeApprovalExpired), string(durablesqlite.ErrorCodeClarificationExpired):
 			status = http.StatusGone
@@ -1564,7 +1659,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(appdevice.ErrorCodePairingLocked), string(ErrorCodeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks):
+		case string(ErrorCodeConflict), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), "staff_conflict":
 			status = http.StatusConflict
 		case string(ErrorCodePayloadTooLarge):
 			status = http.StatusRequestEntityTooLarge

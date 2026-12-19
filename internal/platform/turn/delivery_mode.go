@@ -80,6 +80,7 @@ func (o Origin) InteractiveSteerable() bool {
 func IsReservedSessionID(sessionID string) bool {
 	return strings.HasPrefix(sessionID, "wf-") ||
 		strings.HasPrefix(sessionID, "cron:") ||
+		strings.HasPrefix(sessionID, "child:") ||
 		strings.HasPrefix(sessionID, "child/") ||
 		strings.HasPrefix(sessionID, "broadcast:")
 }

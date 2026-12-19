@@ -149,7 +149,7 @@ type delegateOpInput struct {
 	RoutingTags    []string        `json:"routing_tags"`
 	Tools          []string        `json:"tools"`
 	BudgetTokens   int64           `json:"budget_tokens"`
-	Background     bool            `json:"background"`
+	Background     *bool           `json:"background"`
 	TimeoutSeconds int             `json:"timeout_seconds"`
 }
 
@@ -247,6 +247,11 @@ func (o *Operations) delegate(ctx context.Context, call *operation.Call) (operat
 		class = principal.ClassOwner
 	}
 
+	background := true
+	if in.Background != nil {
+		background = *in.Background
+	}
+
 	resp, err := o.service.Delegate(ctx, &DelegateRequest{
 		IdempotencyKey:     call.IdempotencyKey,
 		PrincipalClass:     class,
@@ -264,7 +269,7 @@ func (o *Operations) delegate(ctx context.Context, call *operation.Call) (operat
 		ParentBudgetTokens: call.Caller.BudgetMaxTokens,
 		ParentBudgetCost:   call.Caller.BudgetMaxCost,
 		ParentBudgetTools:  call.Caller.BudgetMaxTools,
-		Background:         in.Background,
+		Background:         background,
 		Timeout:            reqTimeout,
 		Tasks:              tasks,
 	})

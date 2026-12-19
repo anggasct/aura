@@ -11,17 +11,19 @@ import (
 )
 
 type OperationDeps struct {
-	Store    Store
-	Registry CancelRegistry
-	Runs     Canceller
-	Now      func() time.Time
+	Store       Store
+	Registry    CancelRegistry
+	Runs        Canceller
+	ActivityBus *ActivityBus
+	Now         func() time.Time
 }
 
 type Operations struct {
-	store    Store
-	registry CancelRegistry
-	runs     Canceller
-	now      func() time.Time
+	store       Store
+	registry    CancelRegistry
+	runs        Canceller
+	activityBus *ActivityBus
+	now         func() time.Time
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -33,10 +35,11 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		now = time.Now
 	}
 	return &Operations{
-		store:    deps.Store,
-		registry: deps.Registry,
-		runs:     deps.Runs,
-		now:      now,
+		store:       deps.Store,
+		registry:    deps.Registry,
+		runs:        deps.Runs,
+		activityBus: deps.ActivityBus,
+		now:         now,
 	}, nil
 }
 
@@ -72,12 +75,20 @@ type listInput struct {
 }
 
 type listRow struct {
-	ID       string `json:"id"`
-	Session  string `json:"session"`
-	State    string `json:"state"`
-	Durable  string `json:"durable"`
-	Deadline string `json:"deadline"`
-	Parent   string `json:"parent"`
+	ID           string `json:"id"`
+	Session      string `json:"session"`
+	State        string `json:"state"`
+	Durable      string `json:"durable"`
+	Deadline     string `json:"deadline"`
+	Parent       string `json:"parent"`
+	AgentID      string `json:"agent_id,omitempty"`
+	TaskSummary  string `json:"task_summary,omitempty"`
+	Background   bool   `json:"background"`
+	TokensUsed   int64  `json:"tokens_used"`
+	CostMicros   int64  `json:"cost_micros"`
+	ErrorCode    string `json:"error_code,omitempty"`
+	ErrorMessage string `json:"error_message,omitempty"`
+	FailedTool   string `json:"failed_tool,omitempty"`
 }
 
 func (o *Operations) list(ctx stdcontext.Context, call *operation.Call) (operation.Result, error) {
@@ -93,12 +104,20 @@ func (o *Operations) list(ctx stdcontext.Context, call *operation.Call) (operati
 	for i := range runs {
 		run := &runs[i]
 		rows = append(rows, listRow{
-			ID:       run.ID,
-			Session:  run.ChildSessionID,
-			State:    run.State,
-			Durable:  run.DurableKey,
-			Deadline: run.Deadline.UTC().Format(time.RFC3339),
-			Parent:   run.ParentInvocation,
+			ID:           run.ID,
+			Session:      run.ChildSessionID,
+			State:        run.State,
+			Durable:      run.DurableKey,
+			Deadline:     run.Deadline.UTC().Format(time.RFC3339),
+			Parent:       run.ParentInvocation,
+			AgentID:      run.AgentID,
+			TaskSummary:  run.TaskSummary,
+			Background:   run.Background,
+			TokensUsed:   run.TokensUsed,
+			CostMicros:   run.CostMicros,
+			ErrorCode:    run.ErrorCode,
+			ErrorMessage: run.ErrorMessage,
+			FailedTool:   run.FailedTool,
 		})
 	}
 	return operation.JSONResult(map[string]any{"rows": rows})
@@ -117,6 +136,9 @@ type shownChild struct {
 	ParentSession     string `json:"parent_session"`
 	ParentTurn        string `json:"parent_turn"`
 	ParentInvocation  string `json:"parent_invocation"`
+	AgentID           string `json:"agent_id,omitempty"`
+	TaskSummary       string `json:"task_summary,omitempty"`
+	Background        bool   `json:"background"`
 	ContextDigest     string `json:"context_digest"`
 	Grants            string `json:"grants"`
 	Budget            string `json:"budget"`
@@ -127,6 +149,9 @@ type shownChild struct {
 	ResultProvenance  string `json:"result_provenance,omitempty"`
 	ResultModel       string `json:"result_model,omitempty"`
 	ResultTrust       string `json:"result_trust,omitempty"`
+	ErrorCode         string `json:"error_code,omitempty"`
+	ErrorMessage      string `json:"error_message,omitempty"`
+	FailedTool        string `json:"failed_tool,omitempty"`
 }
 
 func (o *Operations) show(ctx stdcontext.Context, call *operation.Call) (operation.Result, error) {
@@ -162,6 +187,9 @@ func (o *Operations) show(ctx stdcontext.Context, call *operation.Call) (operati
 		ParentSession:     run.ParentSessionID,
 		ParentTurn:        run.ParentTurnID,
 		ParentInvocation:  run.ParentInvocation,
+		AgentID:           run.AgentID,
+		TaskSummary:       run.TaskSummary,
+		Background:        run.Background,
 		ContextDigest:     run.ContextDigest,
 		Grants:            run.GrantsJSON,
 		Budget:            run.BudgetJSON,
@@ -172,6 +200,9 @@ func (o *Operations) show(ctx stdcontext.Context, call *operation.Call) (operati
 		ResultProvenance:  run.ResultProvenance,
 		ResultModel:       run.ResultModel,
 		ResultTrust:       run.ResultTrust,
+		ErrorCode:         run.ErrorCode,
+		ErrorMessage:      run.ErrorMessage,
+		FailedTool:        run.FailedTool,
 	})
 }
 
@@ -225,6 +256,9 @@ func (o *Operations) cancel(ctx stdcontext.Context, call *operation.Call) (opera
 		}
 		if err := o.registry.SetChildState(ctx, id, targetState, now); err != nil {
 			return operation.Result{}, err
+		}
+		if o.activityBus != nil {
+			o.activityBus.Publish(ActivityEvent{ChildID: id, State: targetState})
 		}
 		return operation.JSONResult(map[string]any{"id": id, "state": targetState})
 	})

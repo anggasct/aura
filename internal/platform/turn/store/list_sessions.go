@@ -18,7 +18,7 @@ const (
 	defaultListSessionsLimit = 20
 	maxListSessionsLimit     = 100
 
-	internalSessionPredicate = "(s.id GLOB 'wf-*' OR s.id GLOB 'cron:*' OR s.id GLOB 'child/*' OR s.id GLOB 'broadcast:*')"
+	internalSessionPredicate = "(s.id GLOB 'wf-*' OR s.id GLOB 'cron:*' OR s.id GLOB 'child:*' OR s.id GLOB 'child/*' OR s.id GLOB 'broadcast:*')"
 )
 
 type ListSessionsFilter struct {

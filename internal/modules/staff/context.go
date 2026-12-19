@@ -46,7 +46,7 @@ func (p *ContextProvider) TurnContext(_ context.Context, req *turn.TurnRequest) 
 	}
 
 	const header = "[trusted_specialist_roster]\nAvailable specialists you can delegate to via aura_staff_delegate:\n"
-	const footer = "Rules: delegate parallel tasks with aura_staff_delegate; synthesize in one voice with attribution; surface specialist disagreements explicitly; report failed/timed-out pieces; answer clarifications with aura_staff_answer (or ask_question first if unsure).\n[/trusted_specialist_roster]"
+	const footer = "Rules: keep multi-step and research delegations non-blocking (background: true, default) with aura_staff_delegate, tell the owner briefly what was dispatched, and synthesize cleanly when the completion wakeup arrives; synthesize in one voice with attribution; surface specialist disagreements and failed/timed-out pieces explicitly; answer clarifications with aura_staff_answer (or ask_question first if unsure).\n[/trusted_specialist_roster]"
 
 	var body strings.Builder
 	body.WriteString(header)

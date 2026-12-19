@@ -23,7 +23,8 @@ const selectChildRunColumns = `SELECT id, idempotency_key, parent_session_id, pa
 	result_source_range, result_model, result_prompt_version, result_trust,
 	background, suppress_completion_wakeup, agent_id, parent_origin, parent_reply_context_json,
 	parent_wakeup_depth, parent_tainted, parent_taint_source, generation, task_summary, parent_agent_id,
-	workspace_root, worktree_branch, worktree_repo, worktree_base_commit FROM child_run`
+	workspace_root, worktree_branch, worktree_repo, worktree_base_commit,
+	error_code, error_message, failed_tool FROM child_run`
 
 type Run struct {
 	ID                       string
@@ -70,6 +71,9 @@ type Run struct {
 	WorktreeBranch           string
 	WorktreeRepo             string
 	WorktreeBaseCommit       string
+	ErrorCode                string
+	ErrorMessage             string
+	FailedTool               string
 }
 
 type StoredResult struct {
@@ -88,6 +92,9 @@ type StoredResult struct {
 	Model         string
 	PromptVersion string
 	Trust         string
+	ErrorCode     string
+	ErrorMessage  string
+	FailedTool    string
 }
 
 type Store interface {
@@ -236,6 +243,7 @@ func scanRun(rows *sql.Rows) (Run, error) {
 		&run.ParentWakeupDepth, &parentTainted, &parentTaintSource, &run.Generation,
 		&run.TaskSummary, &run.ParentAgentID,
 		&run.WorkspaceRoot, &run.WorktreeBranch, &run.WorktreeRepo, &run.WorktreeBaseCommit,
+		&run.ErrorCode, &run.ErrorMessage, &run.FailedTool,
 	); err != nil {
 		return Run{}, sqlite.Classify(fmt.Errorf("scan child run: %w", err))
 	}
@@ -412,15 +420,20 @@ func (s *SQLiteStore) setState(ctx context.Context, id string, generation int, s
 		if state == StatusFailed {
 			completedRaw = nowFormatted
 		}
+		defaultCode := classifyErrorCode(state, nil)
+		defaultMsg := humanFailureCause(defaultCode)
 		query = `UPDATE child_run SET state = ?, result_status = NULL, result_output = NULL,
 			result_artifacts_json = '[]',
 			completed_at = ?,
 			result_provenance = NULL, result_child_id = NULL, result_session_id = NULL,
 			result_context_digest = NULL, result_durable_key = NULL, result_source_range = NULL,
-			result_model = NULL, result_prompt_version = NULL, result_trust = NULL, updated_at = ?
+			result_model = NULL, result_prompt_version = NULL, result_trust = NULL,
+			error_code = CASE WHEN error_code = '' THEN ? ELSE error_code END,
+			error_message = CASE WHEN error_message = '' THEN ? ELSE error_message END,
+			updated_at = ?
 		 WHERE id = ? AND state NOT IN (?, ?, ?, ?, ?)`
 		args = []any{
-			state, completedRaw, nowFormatted, id,
+			state, completedRaw, defaultCode, defaultMsg, nowFormatted, id,
 			StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
 		}
 	} else {
@@ -534,7 +547,7 @@ func validateStoredResult(result *StoredResult, now time.Time) (artifactsJSON st
 	return artifactsJSON, completedRaw, provenanceRaw, nil
 }
 
-func (s *SQLiteStore) settleNonSuccess(ctx context.Context, id string, generation int, state string, currentTokens, currentCost, deltaTokens, deltaCost int64, now time.Time) error {
+func (s *SQLiteStore) settleNonSuccess(ctx context.Context, id string, generation int, state string, currentTokens, currentCost, deltaTokens, deltaCost int64, errorCode, errorMessage, failedTool string, now time.Time) error {
 	totalTokens, okT := addChecked(currentTokens, deltaTokens)
 	if !okT {
 		totalTokens = math.MaxInt64
@@ -554,9 +567,14 @@ func (s *SQLiteStore) settleNonSuccess(ctx context.Context, id string, generatio
 			tokens_used = ?, cost_micros = ?, completed_at = ?,
 			result_provenance = NULL, result_child_id = NULL, result_session_id = NULL,
 			result_context_digest = NULL, result_durable_key = NULL, result_source_range = NULL,
-			result_model = NULL, result_prompt_version = NULL, result_trust = NULL, updated_at = ?
+			result_model = NULL, result_prompt_version = NULL, result_trust = NULL,
+			error_code = ?, error_message = ?, failed_tool = ?, updated_at = ?
 		 WHERE id = ? AND generation = ? AND state NOT IN (?, ?, ?, ?, ?)`,
-		state, totalTokens, totalCost, completedRaw, nowFormatted,
+		state, totalTokens, totalCost, completedRaw,
+		truncateUTF8Bytes(strings.TrimSpace(errorCode), maxErrorCodeBytes),
+		truncateUTF8Bytes(strings.TrimSpace(errorMessage), maxErrorMessageBytes),
+		truncateUTF8Bytes(strings.TrimSpace(failedTool), maxFailedToolBytes),
+		nowFormatted,
 		id, generation,
 		StatusSucceeded, StatusFailed, StatusCancelled, StatusDeadline, StatusInterrupted,
 	)
@@ -634,13 +652,17 @@ func (s *SQLiteStore) SettleWithOutcome(ctx context.Context, id string, generati
 		}
 		conn := sqlite.Conn(txCtx, s.db)
 		finalState := state
+		var finalErrorCode, finalErrorMessage, finalFailedTool string
 		if result == nil || state != StatusSucceeded {
 			var deltaTokens, deltaCost int64
 			if result != nil {
 				deltaTokens = result.TokensUsed
 				deltaCost = result.CostMicros
+				finalErrorCode = result.ErrorCode
+				finalErrorMessage = result.ErrorMessage
+				finalFailedTool = result.FailedTool
 			}
-			if err := s.settleNonSuccess(txCtx, id, generation, state, current.TokensUsed, current.CostMicros, deltaTokens, deltaCost, now); err != nil {
+			if err := s.settleNonSuccess(txCtx, id, generation, state, current.TokensUsed, current.CostMicros, deltaTokens, deltaCost, finalErrorCode, finalErrorMessage, finalFailedTool, now); err != nil {
 				return err
 			}
 		} else {
@@ -649,7 +671,9 @@ func (s *SQLiteStore) SettleWithOutcome(ctx context.Context, id string, generati
 				if fault.HasCode(bErr, ErrorCodeBudgetExceeded) {
 					budgetErr = bErr
 					finalState = StatusFailed
-					if err := s.settleNonSuccess(txCtx, id, generation, StatusFailed, current.TokensUsed, current.CostMicros, result.TokensUsed, result.CostMicros, now); err != nil {
+					finalErrorCode = FailureCodeBudgetExceeded
+					finalErrorMessage = humanFailureCause(FailureCodeBudgetExceeded)
+					if err := s.settleNonSuccess(txCtx, id, generation, StatusFailed, current.TokensUsed, current.CostMicros, result.TokensUsed, result.CostMicros, finalErrorCode, finalErrorMessage, "", now); err != nil {
 						return err
 					}
 				} else {
@@ -661,6 +685,7 @@ func (s *SQLiteStore) SettleWithOutcome(ctx context.Context, id string, generati
 						tokens_used = ?, cost_micros = ?, completed_at = ?, result_provenance = ?,
 						result_child_id = ?, result_session_id = ?, result_context_digest = ?, result_durable_key = ?,
 						result_source_range = ?, result_model = ?, result_prompt_version = ?, result_trust = ?,
+						error_code = '', error_message = '', failed_tool = '',
 						updated_at = ?
 						WHERE id = ? AND generation = ? AND state NOT IN (?, ?, ?, ?, ?)`,
 					state, result.Status, result.Output, artifactsJSON,
@@ -691,6 +716,8 @@ func (s *SQLiteStore) SettleWithOutcome(ctx context.Context, id string, generati
 			summary := finalState
 			if finalState == StatusSucceeded && result != nil && strings.TrimSpace(result.Output) != "" {
 				summary = truncateRunes(result.Output, 4096)
+			} else if finalState != StatusSucceeded {
+				summary = FormatFailureOutboxSummary(finalState, finalErrorCode, finalErrorMessage, finalFailedTool)
 			}
 			outboxTainted := 0
 			if current.ParentTainted || tainted {
@@ -761,6 +788,7 @@ func (s *SQLiteStore) handoffQueuedMessagesTx(txCtx context.Context, current *Ru
 			`UPDATE child_run
 			 SET state = ?, generation = ?, durable_key = ?, deadline = ?,
 			     parent_tainted = 1, parent_taint_source = COALESCE(NULLIF(parent_taint_source, ''), ?),
+			     error_code = '', error_message = '', failed_tool = '',
 			     updated_at = ?
 			 WHERE id = ? AND generation = ?`,
 			StatusQueued, nextGen, nextKey, sqlite.FormatTime(nextDeadline),
@@ -771,7 +799,8 @@ func (s *SQLiteStore) handoffQueuedMessagesTx(txCtx context.Context, current *Ru
 	} else {
 		if _, err := conn.ExecContext(txCtx,
 			`UPDATE child_run
-			 SET state = ?, generation = ?, durable_key = ?, deadline = ?, updated_at = ?
+			 SET state = ?, generation = ?, durable_key = ?, deadline = ?,
+			     error_code = '', error_message = '', failed_tool = '', updated_at = ?
 			 WHERE id = ? AND generation = ?`,
 			StatusQueued, nextGen, nextKey, sqlite.FormatTime(nextDeadline),
 			nowFormatted, current.ID, generation,

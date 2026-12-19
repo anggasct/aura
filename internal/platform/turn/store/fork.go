@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	EventKindSessionForked = "session.forked.v1"
-	DefaultForkMaxEvents   = 10000
-	cronSessionPrefix      = "cron:"
-	childSessionPrefix     = "child/"
+	EventKindSessionForked  = "session.forked.v1"
+	DefaultForkMaxEvents    = 10000
+	cronSessionPrefix       = "cron:"
+	childSessionPrefix      = "child/"
+	childColonSessionPrefix = "child:"
 )
 
 var (
@@ -59,6 +60,7 @@ type sessionForkedPayload struct {
 func isRunSessionID(id string) bool {
 	return strings.HasPrefix(id, workflowSessionPrefix) ||
 		strings.HasPrefix(id, cronSessionPrefix) ||
+		strings.HasPrefix(id, childColonSessionPrefix) ||
 		strings.HasPrefix(id, childSessionPrefix)
 }
 

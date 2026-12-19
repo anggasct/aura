@@ -74,7 +74,7 @@ func TestForkSessionAtomicIdempotencyAndBoundaries(t *testing.T) {
 		t.Fatalf("Create(fork:*) = %v, want %s", err, ErrorCodeInvalidArgument)
 	}
 
-	for _, runID := range []string{"wf-123", "cron:job-1", "child/ch-1"} {
+	for _, runID := range []string{"wf-123", "cron:job-1", "child/ch-1", "child:ch-2"} {
 		if _, err := db.ExecContext(t.Context(),
 			`INSERT INTO session (id, owner_id, agent_id, metadata_json, created_at, updated_at) VALUES (?, 'owner-1', 'main', '{}', ?, ?)`,
 			runID, sqlite.FormatTime(now), sqlite.FormatTime(now),

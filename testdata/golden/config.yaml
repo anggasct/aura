@@ -356,6 +356,8 @@ staff:
   max_clarifications_per_child: 3
   retention_ttl: 336h0m0s
   include_roster_in_context: true
+  default_budget_tokens: 64000
+  min_budget_tokens_floor: 32000
 access:
   approval_timeout: 30m0s
   clarification_timeout: 15m0s

@@ -333,6 +333,7 @@ func (s *MessageService) Send(ctx context.Context, req *MessageRequest) (Message
 				`UPDATE child_run
 				 SET state = ?, generation = ?, durable_key = ?, budget_json = ?, deadline = ?, background = ?,
 				     parent_tainted = 1, parent_taint_source = COALESCE(NULLIF(parent_taint_source, ''), ?),
+				     error_code = '', error_message = '', failed_tool = '',
 				     updated_at = ?
 				 WHERE id = ?`,
 				StatusQueued, nextGen, nextKey, updatedBudgetJSON, sqlite.FormatTime(nextDeadline), bgInt,
@@ -341,7 +342,8 @@ func (s *MessageService) Send(ctx context.Context, req *MessageRequest) (Message
 		} else {
 			_, err = conn.ExecContext(txCtx,
 				`UPDATE child_run
-				 SET state = ?, generation = ?, durable_key = ?, budget_json = ?, deadline = ?, background = ?, updated_at = ?
+				 SET state = ?, generation = ?, durable_key = ?, budget_json = ?, deadline = ?, background = ?,
+				     error_code = '', error_message = '', failed_tool = '', updated_at = ?
 				 WHERE id = ?`,
 				StatusQueued, nextGen, nextKey, updatedBudgetJSON, sqlite.FormatTime(nextDeadline), bgInt,
 				nowFormatted, current.ID,

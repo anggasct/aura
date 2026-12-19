@@ -622,6 +622,9 @@
                   "turn_timeout": {
                     "type": "string",
                     "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                  },
+                  "default_budget_tokens": {
+                    "type": "integer"
                   }
                 },
                 "additionalProperties": false
@@ -2216,6 +2219,12 @@
         },
         "include_roster_in_context": {
           "type": "boolean"
+        },
+        "default_budget_tokens": {
+          "type": "integer"
+        },
+        "min_budget_tokens_floor": {
+          "type": "integer"
         }
       },
       "additionalProperties": false

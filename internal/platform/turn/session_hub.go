@@ -15,6 +15,7 @@ const (
 	HubStreamCanvas   = "canvas"
 	HubStreamNode     = "node"
 	HubStreamAudio    = "audio"
+	HubStreamActivity = "activity"
 	HubStreamSystem   = "system"
 
 	HubTypeSyncRequired = "sync.required"
