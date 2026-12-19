@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -37,17 +38,23 @@ const (
 )
 
 type DescriptionInput struct {
-	Turn     Turn
-	Search   bool
-	Listed   []string
-	Withheld []string
+	Turn           Turn
+	Search         bool
+	SearchToolName string
+	Listed         []string
+	Withheld       []string
 }
 
 func (d *Discovery) preamble(in *DescriptionInput) string {
 	var text strings.Builder
 	text.WriteString(introSentence)
 	if in.Search {
-		text.WriteString(searchSentence)
+		searchTool := cmp.Or(in.SearchToolName, tools.OperationSearchToolName)
+		if searchTool == tools.OperationSearchToolName {
+			text.WriteString(searchSentence)
+		} else {
+			text.WriteString("Call " + searchTool + " with a group or with words to load the operations you need, then call them. ")
+		}
 	} else {
 		text.WriteString(listedSentence)
 	}

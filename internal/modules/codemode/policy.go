@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/textsearch"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -38,7 +39,7 @@ func isPhase1Eligible(def *tools.Definition) error {
 	if def.Name == ToolName {
 		return Errorf(ErrorCodeRecursionDenied, "recursive code_mode_run calls are not permitted")
 	}
-	if def.Orchestration || def.Name == tools.OperationSearchToolName || def.Channel != "" {
+	if def.Orchestration || def.Name == tools.OperationSearchToolName || def.Name == tools.ToolSearchToolName || def.Channel != "" {
 		return Errorf(ErrorCodeToolNotAllowed, "tool is not permitted in code_mode_run")
 	}
 	if def.Effectful || def.StateChanging || def.RequiresApproval || def.NoStandingGrant || def.FreshApproval {
@@ -149,4 +150,87 @@ func eligibleToolsWithCeiling(broker Broker, agentID string, class principal.Cla
 		return strings.Compare(a.Name, b.Name)
 	})
 	return out
+}
+
+const (
+	searchToolsDefaultLimit      = 10
+	searchToolsMaxLimit          = 20
+	searchToolsMaxQueryBytes     = 256
+	searchToolsMaxNamespaceBytes = 64
+)
+
+func searchEligibleToolsWithCeiling(broker Broker, agentID string, class principal.Class, caps []string, resolver ToolResolver, ceiling map[string]struct{}, enforceCeiling bool, params *toolSearchParams) ([]toolSummary, error) {
+	if params == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "search params must not be nil")
+	}
+	if len(params.Query) > searchToolsMaxQueryBytes {
+		return nil, Errorf(ErrorCodeInvalidArgument, "query exceeds maximum length")
+	}
+	if len(params.Namespace) > searchToolsMaxNamespaceBytes {
+		return nil, Errorf(ErrorCodeInvalidArgument, "namespace exceeds maximum length")
+	}
+	limit := searchToolsDefaultLimit
+	if params.Limit != nil {
+		if *params.Limit < 1 || *params.Limit > searchToolsMaxLimit {
+			return nil, Errorf(ErrorCodeInvalidArgument, "limit must be between 1 and 20")
+		}
+		limit = *params.Limit
+	}
+	if broker == nil {
+		return []toolSummary{}, nil
+	}
+
+	query := strings.TrimSpace(params.Query)
+	namespace := strings.TrimSpace(params.Namespace)
+	defs := broker.Definitions()
+	eligible := make(map[string]toolSummary, len(defs))
+	docs := make([]textsearch.BM25Document, 0, len(defs))
+	names := make([]string, 0, len(defs))
+	for i := range defs {
+		def := &defs[i]
+		if checkInnerToolEligibilityWithCeiling(def, agentID, class, caps, resolver, ceiling, enforceCeiling) != nil {
+			continue
+		}
+		pluginID := ""
+		if def.Plugin != nil {
+			pluginID = def.Plugin.ID
+		}
+		ns := tools.Namespace(def.Name, def.Server, pluginID, def.Operation)
+		if namespace != "" && ns != namespace {
+			continue
+		}
+		eligible[def.Name] = toolSummary{
+			Name:        def.Name,
+			Namespace:   ns,
+			Description: def.Description,
+			Schema:      def.Schema,
+		}
+		names = append(names, def.Name)
+		docs = append(docs, textsearch.BM25Document{
+			ID:          def.Name,
+			Name:        def.Name,
+			Namespace:   ns,
+			Description: def.Description,
+		})
+	}
+	if len(eligible) == 0 {
+		return []toolSummary{}, nil
+	}
+	if query == "" {
+		slices.Sort(names)
+		if len(names) > limit {
+			names = names[:limit]
+		}
+		out := make([]toolSummary, 0, len(names))
+		for _, name := range names {
+			out = append(out, eligible[name])
+		}
+		return out, nil
+	}
+	hits := textsearch.NewBM25Index(docs).Search(query, limit)
+	out := make([]toolSummary, 0, len(hits))
+	for _, hit := range hits {
+		out = append(out, eligible[hit.ID])
+	}
+	return out, nil
 }

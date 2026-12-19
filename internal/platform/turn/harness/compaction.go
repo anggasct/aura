@@ -9,6 +9,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
+	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -305,11 +306,20 @@ type declarationProvider interface {
 func toolDefinitionsText(core []Tool, plan *operationPlan, binding *operationBinding, appended []*aurallm.Event) string {
 	var all []Tool
 	all = append(all, core...)
-	if plan != nil && plan.visible != nil && binding != nil && len(appended) > 0 {
-		loaded := recordedLoads(appended, plan.visible)
-		for _, name := range loaded {
-			if found, ok := binding.tools[name]; ok {
-				all = append(all, found)
+	if plan != nil && plan.visible != nil && len(appended) > 0 {
+		if plan.effectiveSearchToolName() == auratools.ToolSearchToolName {
+			loaded := recordedLoadsByCallFor(appended, auratools.ToolSearchToolName, plan.effectiveMaxHydrated(), plan.visible, nil).ordered
+			for _, name := range loaded {
+				if found, ok := plan.authorizedDeferred[name]; ok {
+					all = append(all, found)
+				}
+			}
+		} else if binding != nil {
+			loaded := recordedLoads(appended, plan.visible)
+			for _, name := range loaded {
+				if found, ok := binding.tools[name]; ok {
+					all = append(all, found)
+				}
 			}
 		}
 	}

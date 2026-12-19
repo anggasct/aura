@@ -391,6 +391,30 @@ func (s *rpcSession) serve(ctx context.Context, stdout io.Reader, stdin io.Write
 			if wErr := writeRPCResponse(stdin, &rpcResponse{JSONRPC: "2.0", ID: reqID, Result: list}); wErr != nil {
 				return runFinishParams{}, false, wErr
 			}
+		case "tool.search":
+			var params toolSearchParams
+			if pErr := decodeStrictJSON(req.Params, &params); pErr != nil {
+				return runFinishParams{}, false, pErr
+			}
+			ceiling, enforceCeiling := childAllowedToolsSet(s.outerReq)
+			list, sErr := searchEligibleToolsWithCeiling(s.broker, s.outerReq.AgentID, s.outerReq.PrincipalClass, s.caps, s.resolver, ceiling, enforceCeiling, &params)
+			if sErr != nil {
+				if wErr := writeRPCResponse(stdin, &rpcResponse{
+					JSONRPC: "2.0",
+					ID:      reqID,
+					Error: &rpcError{
+						Code:    -32602,
+						Message: sErr.Error(),
+						Data:    &rpcErrorData{Code: ErrorCodeInvalidArgument},
+					},
+				}); wErr != nil {
+					return runFinishParams{}, false, wErr
+				}
+				continue
+			}
+			if wErr := writeRPCResponse(stdin, &rpcResponse{JSONRPC: "2.0", ID: reqID, Result: list}); wErr != nil {
+				return runFinishParams{}, false, wErr
+			}
 		case "run.budget":
 			if len(bytes.TrimSpace(req.Params)) > 0 {
 				var empty struct{}

@@ -147,7 +147,23 @@ func cloneConfig(cfg *llm.GenerateContentConfig) *llm.GenerateContentConfig {
 	}
 	if len(cfg.Tools) > 0 {
 		cloned.Tools = make([]*llm.Tool, len(cfg.Tools))
-		copy(cloned.Tools, cfg.Tools)
+		for i, t := range cfg.Tools {
+			if t == nil {
+				continue
+			}
+			ct := &llm.Tool{}
+			if len(t.FunctionDeclarations) > 0 {
+				ct.FunctionDeclarations = make([]*llm.FunctionDeclaration, len(t.FunctionDeclarations))
+				for j, fd := range t.FunctionDeclarations {
+					if fd == nil {
+						continue
+					}
+					copied := *fd
+					ct.FunctionDeclarations[j] = &copied
+				}
+			}
+			cloned.Tools[i] = ct
+		}
 	}
 	if len(cfg.Labels) > 0 {
 		cloned.Labels = make(map[string]string, len(cfg.Labels))

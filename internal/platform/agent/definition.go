@@ -20,6 +20,7 @@ type Definition struct {
 	Instructions    string
 	SoulFile        string
 	Tools           []string
+	CoreTools       []string
 	RoutingTags     []string
 	ModelRoute      string
 	AdaptiveRouting *PersonaAdaptiveRouting
@@ -275,6 +276,9 @@ func (d *Definition) EvalDigest() string {
 	if len(d.DelegatesTo) > 0 {
 		canonical += "\ndelegates_to=" + sorted(d.DelegatesTo)
 	}
+	if len(d.CoreTools) > 0 {
+		canonical += "\ncore_tools=" + sorted(d.CoreTools)
+	}
 	return sha256Hex(canonical)
 }
 
@@ -295,6 +299,7 @@ func (d *Definition) clone() Definition {
 		Instructions:    d.Instructions,
 		SoulFile:        d.SoulFile,
 		Tools:           append([]string(nil), d.Tools...),
+		CoreTools:       slices.Clone(d.CoreTools),
 		RoutingTags:     append([]string(nil), d.RoutingTags...),
 		ModelRoute:      d.ModelRoute,
 		AdaptiveRouting: cloneAdaptiveRouting(d.AdaptiveRouting),

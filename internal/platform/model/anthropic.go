@@ -255,6 +255,7 @@ type anthropicTool struct {
 	InputSchema  json.RawMessage        `json:"input_schema"`
 	DeferLoading bool                   `json:"defer_loading,omitempty"`
 	CacheControl *anthropicCacheControl `json:"cache_control,omitempty"`
+	core         bool
 }
 
 type anthropicResponse struct {
@@ -361,6 +362,7 @@ func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, def
 					Name:        fd.Name,
 					Description: fd.Description,
 					InputSchema: params,
+					core:        fd.Core,
 				})
 				emitted[fd.Name] = true
 			}
@@ -402,11 +404,20 @@ func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, def
 
 func applyAnthropicCacheBreakpoints(body *anthropicRequest) {
 	if len(body.Tools) > 0 {
-		targetIdx := len(body.Tools) - 1
+		targetIdx := -1
 		for i := len(body.Tools) - 1; i >= 0; i-- {
-			if !body.Tools[i].DeferLoading {
+			if body.Tools[i].core && !body.Tools[i].DeferLoading {
 				targetIdx = i
 				break
+			}
+		}
+		if targetIdx < 0 {
+			targetIdx = len(body.Tools) - 1
+			for i := len(body.Tools) - 1; i >= 0; i-- {
+				if !body.Tools[i].DeferLoading {
+					targetIdx = i
+					break
+				}
 			}
 		}
 		body.Tools[targetIdx].CacheControl = &anthropicCacheControl{Type: "ephemeral"}

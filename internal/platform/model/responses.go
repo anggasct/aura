@@ -432,9 +432,10 @@ func contentToOpenAIResponsesInput(content *llm.Content, deferred *DeferredTools
 						if err != nil {
 							return nil, fmt.Errorf("model: failed to marshal tool result: %w", err)
 						}
+						tag := deferred.SearchToolName + "_result"
 						companionParts = append(companionParts, openAIResponsesContent{
 							Type: "input_text",
-							Text: "<aura_operation_search_result call_id=\"" + fr.ID + "\">" + string(encoded) + "</aura_operation_search_result>",
+							Text: "<" + tag + " call_id=\"" + fr.ID + "\">" + string(encoded) + "</" + tag + ">",
 						})
 					}
 					continue

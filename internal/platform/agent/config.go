@@ -75,6 +75,7 @@ type Persona struct {
 	SoulFile        string                  `json:"soul_file"`
 	Soul            string                  `json:"-"`
 	Tools           []string                `json:"tools"`
+	CoreTools       []string                `json:"core_tools,omitempty"`
 	RoutingTags     []string                `json:"routing_tags"`
 	ModelRoute      string                  `json:"model_route"`
 	AdaptiveRouting *PersonaAdaptiveRouting `json:"adaptive_routing,omitempty"`
@@ -191,7 +192,12 @@ func (c Config) validateAccess() error {
 		for _, list := range []struct {
 			name  string
 			tools []string
-		}{{"principal_tools", definition.PrincipalTools}, {"public_tools", definition.PublicTools}} {
+		}{{"principal_tools", definition.PrincipalTools}, {"public_tools", definition.PublicTools}, {"core_tools", definition.CoreTools}} {
+			for _, name := range list.tools {
+				if strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name || strings.ContainsFunc(name, unicode.IsControl) {
+					return configkit.Field(field+"."+list.name, fault.New(ErrorCodePersonaInvalid, "entries must be non-empty tool names without surrounding whitespace or control characters"))
+				}
+			}
 			sorted := slices.Clone(list.tools)
 			slices.Sort(sorted)
 			if len(slices.Compact(sorted)) != len(list.tools) {

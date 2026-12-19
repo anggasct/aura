@@ -13,6 +13,7 @@ const (
 	OperationToolPrefix = "aura_"
 
 	OperationSearchToolName = "aura_operation_search"
+	ToolSearchToolName      = "tool_search"
 )
 
 func IsOperationEntry(name string) bool {
@@ -88,6 +89,28 @@ const (
 
 func IsKnowledgeTool(name string) bool {
 	return name == KBSearchToolName || name == KBReadToolName
+}
+
+func Namespace(name, server, plugin, operation string) string {
+	if server != "" {
+		return server
+	}
+	if plugin != "" {
+		return plugin
+	}
+	if operation != "" {
+		if group, _, ok := strings.Cut(operation, "."); ok && group != "" {
+			return group
+		}
+		return operation
+	}
+	if strings.HasPrefix(name, OperationToolPrefix) {
+		rest := strings.TrimPrefix(name, OperationToolPrefix)
+		if group, _, ok := strings.Cut(rest, "_"); ok && group != "" {
+			return group
+		}
+	}
+	return "builtin"
 }
 
 type ReadCachePolicy struct {

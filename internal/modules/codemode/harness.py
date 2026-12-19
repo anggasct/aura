@@ -125,6 +125,18 @@ class _AuraSDK:
     def list_tools(self):
         return self._rpc.request("tool.list", {})
 
+    def search_tools(self, query="", namespace=None, limit=10):
+        if not isinstance(query, str):
+            raise TypeError("query must be a string")
+        if namespace is not None and not isinstance(namespace, str):
+            raise TypeError("namespace must be a string")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 20:
+            raise ValueError("limit must be an integer between 1 and 20")
+        params = {"query": query, "limit": limit}
+        if namespace is not None:
+            params["namespace"] = namespace
+        return self._rpc.request("tool.search", params)
+
     def budget(self):
         return self._rpc.request("run.budget", {})
 

@@ -31,6 +31,10 @@ tools:
   workspace: /srv/aura/workspace
   max_inline_result_bytes: 65536
   workspace_taint_scan_entries: 50000
+  deferred_discovery: true
+  deferred_threshold: 24
+  max_hydrated_per_turn: 32
+  auto_hydrate_limit: 5
   exec:
     timeout: 30s
     max_stdout_bytes: 65536
