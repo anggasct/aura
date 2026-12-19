@@ -52,6 +52,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/voice"
@@ -197,7 +198,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -967,6 +968,29 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("federation.New: %v", err)
 			}
+			smarthomeBridge := &rulesSmartHomeBridge{
+				entities: map[string]smarthome.EntitySnapshot{
+					"light.living_room": {EntityID: "light.living_room", Domain: "light", FriendlyName: "Living Room Light", State: "off"},
+					"lock.front_door":   {EntityID: "lock.front_door", Domain: "lock", FriendlyName: "Front Door", State: "locked"},
+				},
+			}
+			smarthomeMod, err := smarthome.New(&smarthome.ModuleDeps{
+				Config: smarthome.Default(),
+				DB:     db,
+				Bridge: smarthomeBridge,
+				Now:    clock.Now,
+			})
+			if err != nil {
+				t.Fatalf("smarthome.New: %v", err)
+			}
+			if _, _, _, err := smarthomeMod.Service().SyncDevices(t.Context()); err != nil {
+				t.Fatalf("seed smarthome devices: %v", err)
+			}
+			for _, id := range []string{"light.living_room", "lock.front_door"} {
+				if _, err := smarthomeMod.Store().AllowEntity(t.Context(), id, smarthome.AccessModeControl, "", principal.OwnerID, clock.Now()); err != nil {
+					t.Fatalf("allow smarthome entity %s: %v", id, err)
+				}
+			}
 			if _, err := canvasMod.Service().Present(t.Context(), &canvas.PresentInput{
 				PanelID:   "pnl_rules_1",
 				OwnerID:   principal.OwnerID,
@@ -1016,6 +1040,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				benchmarkOperations.Bindings(),
 				shellExecOperations.Bindings(),
 				goalsMod.Bindings(),
+				smarthomeMod.Bindings(),
 				handoffOperations.Bindings(),
 				interpreterOperations.Bindings(),
 				operations.Bindings(),
@@ -1226,6 +1251,11 @@ var registrySampleInput = map[string]string{
 	"aura_canvas_list":            `{}`,
 	"aura_canvas_present":         `{"panel_id":"pnl_rules_new","title":"Build Status","components":[{"type":"text","markdown":"All green"}]}`,
 	"aura_canvas_update":          `{"panel_id":"pnl_rules_1","status":"success"}`,
+	"aura_home_actuate":           `{"entity_id":"light.living_room","service":"turn_on"}`,
+	"aura_home_list":              `{}`,
+	"aura_home_rules_list":        `{}`,
+	"aura_home_security_actuate":  `{"entity_id":"lock.front_door","service":"unlock"}`,
+	"aura_home_status":            `{}`,
 	"aura_center_cancel":          `{"run_id":"cc-1"}`,
 	"aura_center_log":             `{"run_id":"cc-1"}`,
 	"aura_center_status":          `{}`,
@@ -1715,4 +1745,38 @@ func newStubRegistryClient(t *testing.T, now func() time.Time) *registry.Client 
 		t.Fatalf("registry.NewClient: %v", err)
 	}
 	return client
+}
+
+type rulesSmartHomeBridge struct {
+	entities map[string]smarthome.EntitySnapshot
+}
+
+func (b *rulesSmartHomeBridge) Probe(context.Context) (smarthome.BridgeInfo, error) {
+	return smarthome.BridgeInfo{Version: "2026.12.0", UnitSystem: "°C"}, nil
+}
+
+func (b *rulesSmartHomeBridge) ListEntities(context.Context) ([]smarthome.EntitySnapshot, error) {
+	out := make([]smarthome.EntitySnapshot, 0, len(b.entities))
+	for k := range b.entities {
+		out = append(out, b.entities[k])
+	}
+	return out, nil
+}
+
+func (b *rulesSmartHomeBridge) GetEntityState(_ context.Context, entityID string) (smarthome.EntitySnapshot, error) {
+	return b.entities[entityID], nil
+}
+
+func (b *rulesSmartHomeBridge) CallService(_ context.Context, call *smarthome.ServiceCall) ([]smarthome.EntitySnapshot, error) {
+	ent := b.entities[call.EntityID]
+	if exp := smarthome.DeriveExpectedState(call.Domain, call.Service, call.Data); exp != "" {
+		ent.State = exp
+		b.entities[call.EntityID] = ent
+	}
+	return []smarthome.EntitySnapshot{ent}, nil
+}
+
+func (b *rulesSmartHomeBridge) Subscribe(ctx context.Context, _ func(context.Context, *smarthome.StateChangeEvent), _ func(bool, string)) error {
+	<-ctx.Done()
+	return ctx.Err()
 }

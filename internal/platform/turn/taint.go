@@ -51,6 +51,7 @@ const (
 	TaintSourceLiveVision         TaintSource = "live_vision"
 	TaintSourceA2AInbound         TaintSource = "a2a_inbound"
 	TaintSourceA2APeerResponse    TaintSource = "a2a_peer_response"
+	TaintSourceSmartHome          TaintSource = "smart_home"
 )
 
 const MaxTaintDetailBytes = 120
@@ -135,6 +136,8 @@ func (m TaintMark) label() string {
 		return "an inbound A2A federation task"
 	case TaintSourceA2APeerResponse:
 		return "an external A2A peer response"
+	case TaintSourceSmartHome:
+		return "a smart home device state or event"
 	default:
 		return "content from outside your control"
 	}
@@ -204,7 +207,8 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceStaffClarification,
 		TaintSourceLiveVision,
 		TaintSourceA2AInbound,
-		TaintSourceA2APeerResponse:
+		TaintSourceA2APeerResponse,
+		TaintSourceSmartHome:
 		return true
 	default:
 		return false
@@ -230,7 +234,8 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceSelfImprove,
 		TaintSourceStaffClarification,
 		TaintSourceLiveVision,
-		TaintSourceA2AInbound:
+		TaintSourceA2AInbound,
+		TaintSourceSmartHome:
 		return true
 	default:
 		return false
@@ -283,6 +288,9 @@ func (r *TurnRequest) AdmissionTaint() (TaintMark, bool) {
 	case r == nil:
 		return TaintMark{Source: TaintSourceOrigin}, true
 	case r.Origin == OriginProactive:
+		if r.InputTainted && r.InputTaintSource != "" && IsValidTaintSource(r.InputTaintSource) {
+			return TaintMark{Source: r.InputTaintSource}, true
+		}
 		return TaintMark{Source: TaintSourceProactive}, true
 	case r.Origin == OriginSelfImprove:
 		return TaintMark{Source: TaintSourceSelfImprove}, true

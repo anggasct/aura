@@ -2,6 +2,8 @@ package egress
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -397,6 +399,31 @@ func NewAPIClient(resolver Resolver) *http.Client {
 	return newClient(resolver, originTarget)
 }
 
+func NewAPIClientWithTLS(resolver Resolver, rootCAs *x509.CertPool) *http.Client {
+	if resolver == nil {
+		resolver = systemResolver{}
+	}
+	inner := &http.Transport{
+		Proxy:       nil,
+		DialContext: (PinnedDialer{Resolver: resolver}).DialContext,
+		TLSClientConfig: &tls.Config{
+			RootCAs:            rootCAs,
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: false,
+		},
+	}
+	return &http.Client{
+		Transport: &validatingTransport{
+			resolver: resolver,
+			next:     inner,
+			target:   originTarget,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 type allowedHostsTransport struct {
 	resolver Resolver
 	allowed  map[string]struct{}
@@ -604,6 +631,10 @@ func validatePrivateResolvedIP(ip net.IP, endpoint ServiceEndpoint) error {
 }
 
 func NewPrivateServiceClient(endpoint ServiceEndpoint, resolver Resolver) (*http.Client, error) {
+	return NewPrivateServiceClientWithTLS(endpoint, resolver, nil)
+}
+
+func NewPrivateServiceClientWithTLS(endpoint ServiceEndpoint, resolver Resolver, rootCAs *x509.CertPool) (*http.Client, error) {
 	if endpoint.Scheme != "http" && endpoint.Scheme != "https" {
 		return nil, Errorf(ErrorCodeEgressDenied, "private service scheme must be http or https")
 	}
@@ -616,8 +647,11 @@ func NewPrivateServiceClient(endpoint ServiceEndpoint, resolver Resolver) (*http
 	}
 	endpoint.Host = strings.ToLower(endpoint.Host)
 	if endpoint.Loopback {
-		if endpoint.Scheme != "http" || (endpoint.Host != serviceLoopbackIPv4 && endpoint.Host != serviceLoopbackIPv6) {
-			return nil, Errorf(ErrorCodeEgressDenied, "loopback private service must use http on 127.0.0.1 or ::1")
+		if endpoint.Host != serviceLoopbackIPv4 && endpoint.Host != serviceLoopbackIPv6 {
+			return nil, Errorf(ErrorCodeEgressDenied, "loopback private service must use 127.0.0.1 or ::1")
+		}
+		if endpoint.Scheme == "https" && rootCAs == nil {
+			return nil, Errorf(ErrorCodeEgressDenied, "loopback https private service requires pinned root CAs")
 		}
 	} else {
 		if err := rejectLoopbackLookalike(endpoint.Host); err != nil {
@@ -650,6 +684,13 @@ func NewPrivateServiceClient(endpoint ServiceEndpoint, resolver Resolver) (*http
 			}
 			return dialer.DialContext(ctx, network, net.JoinHostPort(dest.IP.String(), endpoint.Port))
 		},
+	}
+	if endpoint.Scheme == "https" || rootCAs != nil {
+		inner.TLSClientConfig = &tls.Config{
+			RootCAs:            rootCAs,
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: false,
+		}
 	}
 	return &http.Client{
 		Transport: &privateServiceTransport{
