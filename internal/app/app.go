@@ -65,6 +65,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
+	"github.com/anggasct/aura/internal/modules/telephony"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/nodeclient"
@@ -950,6 +951,7 @@ type serverBuild struct {
 	nodeTransport            *deferredAppNodeTransport
 	canvasMod                *canvas.Module
 	talkMod                  *talk.Module
+	telephonyMod             *telephony.Module
 	federationMod            *federation.Module
 	delegationStore          *delegation.Store
 	operations               *operation.Registry
@@ -2778,6 +2780,32 @@ func (b *build) buildSchedule() error {
 	}); err != nil {
 		return err
 	}
+	telephonyMod, err := buildTelephonyModule(&telephonyModuleWiring{
+		db:               db,
+		cfg:              cfg.Telephony,
+		broadcastCfg:     cfg.Broadcast,
+		tts:              b.speechService,
+		constitutionGate: s.constitutionHaltGate,
+		usageLedger:      b.ledger,
+		push:             s.appPush,
+		now:              b.clock.Now,
+		logger:           logger,
+	})
+	if err != nil {
+		return err
+	}
+	s.telephonyMod = telephonyMod
+	if err := b.registerModule("telephony", s.telephonyMod); err != nil {
+		return err
+	}
+	if cfg.Telephony.Enabled {
+		if err := b.group.Defer("telephony", func(context.Context) error {
+			s.telephonyMod.Close()
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
 	federationMod, err := federation.New(&federation.ModuleDeps{
 		Config:  cfg.Federation,
 		DB:      db,
@@ -3507,7 +3535,7 @@ func (b *build) buildProbe() error {
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			s.canvasMod.Service(), s.talkMod.Manager(), s.reviewerMod, nodesSvc,
+			s.canvasMod.Service(), s.talkMod.Manager(), s.telephonyMod.Service(), s.reviewerMod, nodesSvc,
 			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			b.logger,

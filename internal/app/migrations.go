@@ -37,6 +37,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
+	"github.com/anggasct/aura/internal/modules/telephony"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/appdevice"
@@ -108,6 +109,7 @@ func Schemas() []sqlite.SchemaOwner {
 		ambient.Schema(),
 		mesh.Schema(),
 		constitution.Schema(),
+		telephony.Schema(),
 	}
 }
 

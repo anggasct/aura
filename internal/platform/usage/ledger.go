@@ -24,6 +24,7 @@ const (
 	PoolSelfImprovement = "self_improvement"
 	PoolReviewer        = "reviewer"
 	PoolConsolidation   = "consolidation"
+	PoolTelephony       = "telephony"
 
 	stateActive     = "active"
 	stateSettled    = "settled"
@@ -47,6 +48,8 @@ type capSnapshot struct {
 	reviewerMonthCap        int64
 	consolidationDailyCap   int64
 	consolidationMonthCap   int64
+	telephonyDailyCap       int64
+	telephonyMonthCap       int64
 	reservationTTL          time.Duration
 	principalCaps           map[string]int64
 }
@@ -68,6 +71,8 @@ type PoolCaps struct {
 	ReviewerMonthlyMicros        int64
 	ConsolidationDailyMicros     int64
 	ConsolidationMonthlyMicros   int64
+	TelephonyDailyMicros         int64
+	TelephonyMonthlyMicros       int64
 }
 
 type LedgerOptions struct {
@@ -86,7 +91,7 @@ func buildCapSnapshot(opts *LedgerOptions) (*capSnapshot, error) {
 	if opts == nil {
 		opts = &LedgerOptions{}
 	}
-	var proactiveDaily, proactiveMonth, selfImprovementDaily, selfImprovementMonth, reviewerDaily, reviewerMonth, consolidationDaily, consolidationMonth int64
+	var proactiveDaily, proactiveMonth, selfImprovementDaily, selfImprovementMonth, reviewerDaily, reviewerMonth, consolidationDaily, consolidationMonth, telephonyDaily, telephonyMonth int64
 	if opts.Pools != nil {
 		if opts.Pools.ProactiveDailyMicros < 0 || opts.Pools.ProactiveMonthlyMicros < 0 {
 			return nil, codedError(ErrorCodeInvalidArgument, "usage: proactive budget caps must not be negative", nil)
@@ -100,6 +105,9 @@ func buildCapSnapshot(opts *LedgerOptions) (*capSnapshot, error) {
 		if opts.Pools.ConsolidationDailyMicros < 0 || opts.Pools.ConsolidationMonthlyMicros < 0 {
 			return nil, codedError(ErrorCodeInvalidArgument, "usage: consolidation budget caps must not be negative", nil)
 		}
+		if opts.Pools.TelephonyDailyMicros < 0 || opts.Pools.TelephonyMonthlyMicros < 0 {
+			return nil, codedError(ErrorCodeInvalidArgument, "usage: telephony budget caps must not be negative", nil)
+		}
 		proactiveDaily = opts.Pools.ProactiveDailyMicros
 		proactiveMonth = opts.Pools.ProactiveMonthlyMicros
 		selfImprovementDaily = opts.Pools.SelfImprovementDailyMicros
@@ -108,6 +116,8 @@ func buildCapSnapshot(opts *LedgerOptions) (*capSnapshot, error) {
 		reviewerMonth = opts.Pools.ReviewerMonthlyMicros
 		consolidationDaily = opts.Pools.ConsolidationDailyMicros
 		consolidationMonth = opts.Pools.ConsolidationMonthlyMicros
+		telephonyDaily = opts.Pools.TelephonyDailyMicros
+		telephonyMonth = opts.Pools.TelephonyMonthlyMicros
 	}
 	currency := opts.Currency
 	if currency == "" {
@@ -133,6 +143,8 @@ func buildCapSnapshot(opts *LedgerOptions) (*capSnapshot, error) {
 		reviewerMonthCap:        reviewerMonth,
 		consolidationDailyCap:   consolidationDaily,
 		consolidationMonthCap:   consolidationMonth,
+		telephonyDailyCap:       telephonyDaily,
+		telephonyMonthCap:       telephonyMonth,
 		reservationTTL:          ttl,
 		principalCaps:           principalCaps,
 	}, nil
@@ -188,19 +200,20 @@ func (l *Ledger) capSnapshot() *capSnapshot {
 }
 
 type ReserveRequest struct {
-	InvocationID             string
-	Attempt                  int
-	ModelDefinitionID        string
-	AgentID                  string
-	PrincipalID              string
-	PrincipalClass           string
-	BudgetPool               string
-	ScopeKey                 string
-	KnownInputTokens         int64
-	RequestedMaxOutputTokens int64
-	EstimatedAudioSeconds    int64
-	EstimatedTTSChars        int64
-	EstimatedVisionFrames    int64
+	InvocationID              string
+	Attempt                   int
+	ModelDefinitionID         string
+	AgentID                   string
+	PrincipalID               string
+	PrincipalClass            string
+	BudgetPool                string
+	ScopeKey                  string
+	KnownInputTokens          int64
+	RequestedMaxOutputTokens  int64
+	EstimatedAudioSeconds     int64
+	EstimatedTTSChars         int64
+	EstimatedVisionFrames     int64
+	EstimatedTelephonySeconds int64
 }
 
 type Reservation struct {
@@ -467,7 +480,7 @@ func validateReserveRequest(req *ReserveRequest) error {
 	if req.ModelDefinitionID == "" {
 		return codedError(ErrorCodeInvalidArgument, "usage: model_definition_id must not be empty", nil)
 	}
-	if req.KnownInputTokens < 0 || req.RequestedMaxOutputTokens < 0 || req.EstimatedAudioSeconds < 0 || req.EstimatedTTSChars < 0 || req.EstimatedVisionFrames < 0 {
+	if req.KnownInputTokens < 0 || req.RequestedMaxOutputTokens < 0 || req.EstimatedAudioSeconds < 0 || req.EstimatedTTSChars < 0 || req.EstimatedVisionFrames < 0 || req.EstimatedTelephonySeconds < 0 {
 		return codedError(ErrorCodeInvalidArgument, "usage: token counts must not be negative", nil)
 	}
 	if _, err := normalizePool(req.BudgetPool); err != nil {
@@ -762,13 +775,15 @@ func normalizePool(pool string) (string, error) {
 		return PoolReviewer, nil
 	case PoolConsolidation:
 		return PoolConsolidation, nil
+	case PoolTelephony:
+		return PoolTelephony, nil
 	default:
 		return "", codedError(ErrorCodeInvalidArgument, fmt.Sprintf("usage: unknown budget pool %q", pool), nil)
 	}
 }
 
 func isCappedPool(pool string) bool {
-	return pool == PoolProactive || pool == PoolSelfImprovement || pool == PoolReviewer || pool == PoolConsolidation
+	return pool == PoolProactive || pool == PoolSelfImprovement || pool == PoolReviewer || pool == PoolConsolidation || pool == PoolTelephony
 }
 
 func (l *Ledger) defaultPoolCaps(pool string) (dailyCap, monthlyCap int64) {
@@ -782,6 +797,8 @@ func (l *Ledger) defaultPoolCaps(pool string) (dailyCap, monthlyCap int64) {
 		return caps.reviewerDailyCap, caps.reviewerMonthCap
 	case PoolConsolidation:
 		return caps.consolidationDailyCap, caps.consolidationMonthCap
+	case PoolTelephony:
+		return caps.telephonyDailyCap, caps.telephonyMonthCap
 	default:
 		return 0, 0
 	}

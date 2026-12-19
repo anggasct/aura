@@ -19,6 +19,7 @@ type Price struct {
 	MicrosPerAudioSecond     int64
 	MicrosPerTTSChar         int64
 	MicrosPerVisionFrame     int64
+	MicrosPerTelephonySecond int64
 	EffectiveFrom            time.Time
 	EffectiveTo              time.Time
 	Source                   string
@@ -36,6 +37,7 @@ func (p *Price) valid() bool {
 		p.MicrosPerAudioSecond >= 0 &&
 		p.MicrosPerTTSChar >= 0 &&
 		p.MicrosPerVisionFrame >= 0 &&
+		p.MicrosPerTelephonySecond >= 0 &&
 		p.MaxReservationRate >= 100
 }
 
@@ -64,7 +66,7 @@ func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
 	if req == nil {
 		return 1
 	}
-	if req.EstimatedAudioSeconds == 0 && req.EstimatedTTSChars == 0 && req.EstimatedVisionFrames == 0 {
+	if req.EstimatedAudioSeconds == 0 && req.EstimatedTTSChars == 0 && req.EstimatedVisionFrames == 0 && req.EstimatedTelephonySeconds == 0 {
 		return p.ReserveCostMicros(req.KnownInputTokens, req.RequestedMaxOutputTokens)
 	}
 	in := mulChecked(req.KnownInputTokens, p.MicrosPerInputToken)
@@ -72,7 +74,8 @@ func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
 	audio := mulChecked(req.EstimatedAudioSeconds, p.MicrosPerAudioSecond)
 	tts := mulChecked(req.EstimatedTTSChars, p.MicrosPerTTSChar)
 	vision := mulChecked(req.EstimatedVisionFrames, p.MicrosPerVisionFrame)
-	estimate := addChecked(addChecked(addChecked(addChecked(in, out), audio), tts), vision)
+	telephony := mulChecked(req.EstimatedTelephonySeconds, p.MicrosPerTelephonySecond)
+	estimate := addChecked(addChecked(addChecked(addChecked(addChecked(in, out), audio), tts), vision), telephony)
 	if estimate == 0 && req.KnownInputTokens == 0 && req.RequestedMaxOutputTokens == 0 {
 		return 0
 	}
@@ -104,6 +107,7 @@ func (p *Price) CostMicros(usage Usage) int64 {
 	total = addChecked(total, mulChecked(usage.AudioSeconds, p.MicrosPerAudioSecond))
 	total = addChecked(total, mulChecked(usage.TTSCharacters, p.MicrosPerTTSChar))
 	total = addChecked(total, mulChecked(usage.VisionFrames, p.MicrosPerVisionFrame))
+	total = addChecked(total, mulChecked(usage.TelephonySeconds, p.MicrosPerTelephonySecond))
 	return total
 }
 
@@ -116,6 +120,7 @@ type Usage struct {
 	AudioSeconds     int64
 	TTSCharacters    int64
 	VisionFrames     int64
+	TelephonySeconds int64
 }
 
 func (u Usage) valid() bool {

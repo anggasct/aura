@@ -507,6 +507,22 @@ talk:
       reconnect_backoff_base: 500ms
       circuit_breaker_failures: 5
       circuit_breaker_cooldown: 1m0s
+telephony:
+  enabled: false
+  app_call_ring_timeout: 25s
+  min_owner_call_gap: 5m0s
+  public_webhook_base_url: ""
+  blocked_prefixes: []
+  blocked_numbers: []
+  max_call_duration: 10m0s
+  max_call_usd: 2
+  monthly_budget_usd: 20
+  provider:
+    kind: ""
+    account_id_ref: ""
+    auth_token_ref: ""
+    caller_id_e164: ""
+    webhook_signing_secret_ref: ""
 limitations:
   enabled: true
   agent_reports_per_hour: 20

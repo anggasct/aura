@@ -78,8 +78,8 @@ func (o *Operations) status(ctx context.Context, call *operation.Call) (operatio
 			})
 		}
 	}
-	pools := make(map[string]any, 4)
-	for _, pool := range []string{PoolProactive, PoolSelfImprovement, PoolReviewer, PoolConsolidation} {
+	pools := make(map[string]any, 5)
+	for _, pool := range []string{PoolProactive, PoolSelfImprovement, PoolReviewer, PoolConsolidation, PoolTelephony} {
 		pst, perr := o.ledger.PoolStatus(ctx, pool)
 		if perr != nil {
 			return operation.Result{}, moduleFailure(perr)

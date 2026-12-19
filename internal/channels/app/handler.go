@@ -94,6 +94,7 @@ type HandlerOptions struct {
 	Attachments           *AttachmentDeps
 	RealtimeSpeech        speech.RealtimeSpeechPort
 	Talk                  TalkService
+	Telephony             TelephonyService
 	EgressResolver        egress.Resolver
 	OnPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	Canvas                CanvasService
@@ -132,6 +133,7 @@ type Handler struct {
 	attachments           *AttachmentDeps
 	realtimeSpeech        speech.RealtimeSpeechPort
 	talk                  TalkService
+	telephony             TelephonyService
 	egressResolver        egress.Resolver
 	onPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	canvas                CanvasService
@@ -198,6 +200,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		attachments:           opts.Attachments,
 		realtimeSpeech:        opts.RealtimeSpeech,
 		talk:                  opts.Talk,
+		telephony:             opts.Telephony,
 		egressResolver:        opts.EgressResolver,
 		onPairingOpened:       opts.OnPairingOpened,
 		canvas:                opts.Canvas,
@@ -285,6 +288,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case path == "/v1/app/setup/claim" && r.Method == http.MethodPost:
 		h.handleSetupClaim(w, r)
+		return
+	case path == "/v1/telephony/webhook" && r.Method == http.MethodPost:
+		h.handleTelephonyWebhook(w, r)
+		return
+	case path == "/v1/telephony/media" && r.Method == http.MethodGet:
+		h.handleTelephonyMediaStream(w, r)
 		return
 	}
 

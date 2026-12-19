@@ -54,6 +54,7 @@ func IsNodeLocalPath(dotPath string) bool {
 		"smarthome.base_url",
 		"smarthome.allow_private_endpoint",
 		"smarthome.tls_ca_file",
+		"telephony.public_webhook_base_url",
 	}
 	for _, pref := range nodeLocalPrefixes {
 		if matchesPathPrefix(p, pref) {
@@ -71,7 +72,7 @@ func IsNodeLocalPath(dotPath string) bool {
 		"owner", "memory", "profile", "context", "knowledge", "plan", "limitations", "skills",
 		"broadcast", "scheduler", "proactive", "goals",
 		"reviewer", "self_improvement",
-		"vision", "speech", "talk", "resilience",
+		"vision", "speech", "talk", "telephony", "resilience",
 		"channels", "nodes", "smarthome", "tools", "workflows",
 		"security", "access",
 		"mcp", "mcp_server", "federation", "plugins", "registry":

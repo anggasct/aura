@@ -41,6 +41,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
+	"github.com/anggasct/aura/internal/modules/telephony"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/capability"
@@ -135,6 +136,7 @@ type Config struct {
 	Vision          *vision.Config              `json:"vision,omitempty"`
 	Speech          speech.Config               `json:"speech"`
 	Talk            talk.Config                 `json:"talk"`
+	Telephony       telephony.Config            `json:"telephony"`
 	Knowledge       *knowledge.Config           `json:"knowledge,omitempty"`
 	Limitations     *limitation.Config          `json:"limitations,omitempty"`
 	SelfImprovement *selfimprove.Config         `json:"self_improvement,omitempty"`
@@ -212,6 +214,7 @@ func Default() Config {
 		Vision:          &defaultVision,
 		Speech:          speech.Default(),
 		Talk:            talk.Default(),
+		Telephony:       telephony.Default(),
 		Context:         &defaultContext,
 		Profile:         &defaultProfile,
 		Children:        child.Default(),

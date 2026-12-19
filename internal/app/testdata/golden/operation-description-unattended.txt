@@ -56,6 +56,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - storage: SQLite storage, backup, and reconciliation operations: backup (host), gc (host), reconcile, restore (host), upgrade (host), verify (host)
 - sync: Synchronize reviewed text assets with a Git remote: doctor, run?, status
 - talk: Manage realtime Talk Mode preferences and active voice sessions: status (owner), configure (owner), sessions (owner)
+- telephony: Manage two-direction voice telephony calls, disclosure policies, and live call controls: status (owner), configure (owner), call-owner?, call-outbound^, calls (owner), transcript (owner), hangup (owner), takeover (owner)
 - todo: Inspect or clear the session todo checklist: show (owner), clear (owner)
 - usage: Inspect model spend, entries, prices, and reconcile reservations: status, entries, prices, reconcile?
 - voice: Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences: status, configure?, transcribe?, speak?, join (owner), leave (owner)

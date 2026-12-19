@@ -58,6 +58,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
+	"github.com/anggasct/aura/internal/modules/telephony"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/nodeclient"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -413,6 +414,10 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("talk.New: %v", err)
 	}
+	telephonyMod, err := telephony.New(&telephony.ModuleDeps{DB: db, Config: telephony.Default()})
+	if err != nil {
+		t.Fatalf("telephony.New: %v", err)
+	}
 	federationMod, err := federation.New(&federation.ModuleDeps{DB: db})
 	if err != nil {
 		t.Fatalf("federation.New: %v", err)
@@ -518,6 +523,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		storageOperations.Bindings(),
 		gitsync.NewOperations(nil).Bindings(),
 		talkMod.Bindings(),
+		telephonyMod.Bindings(),
 		federationMod.Bindings(),
 		delegationStore.Bindings(),
 		usageOps.Bindings(),
