@@ -22,6 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/ambient"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
+	"github.com/anggasct/aura/internal/modules/avatar"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -1026,6 +1027,10 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("telephony.New: %v", err)
 			}
+			avatarMod, err := avatar.New(&avatar.ModuleDeps{DB: db, Now: clock.Now})
+			if err != nil {
+				t.Fatalf("avatar.New: %v", err)
+			}
 			federationMod, err := federation.New(&federation.ModuleDeps{DB: db})
 			if err != nil {
 				t.Fatalf("federation.New: %v", err)
@@ -1282,6 +1287,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				skillsOperations.Bindings(),
 				storageOperations.Bindings(),
 				syncOperations.Bindings(),
+				avatarMod.Bindings(),
 				talkMod.Bindings(),
 				telephonyMod.Bindings(),
 				federationMod.Bindings(),

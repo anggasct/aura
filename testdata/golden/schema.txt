@@ -64,6 +64,12 @@ CREATE TABLE archive_tombstone (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL CHEC
 table artifact_ref on artifact_ref
 CREATE TABLE artifact_ref (id TEXT PRIMARY KEY, blob_digest TEXT NOT NULL REFERENCES blob(digest) ON DELETE RESTRICT, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, event_id TEXT REFERENCES runtime_event(id) ON DELETE SET NULL, filename TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL)
 
+table avatar_consent_record on avatar_consent_record
+CREATE TABLE avatar_consent_record (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, subject_type TEXT NOT NULL CHECK (subject_type IN ('self_owner', 'consented_third_party')), subject_label TEXT NOT NULL, consent_statement_sha256 TEXT NOT NULL, owner_device_id TEXT NOT NULL, owner_signature_alg TEXT NOT NULL CHECK (owner_signature_alg IN ('ed25519', 'ecdsa_p256')), owner_signature_b64 TEXT NOT NULL, biometric_verified INTEGER NOT NULL DEFAULT 0 CHECK (biometric_verified IN (0, 1)), granted_at TEXT NOT NULL, revoked_at TEXT NOT NULL DEFAULT '')
+
+table avatar_persona_profile on avatar_persona_profile
+CREATE TABLE avatar_persona_profile (owner_id TEXT NOT NULL, agent_id TEXT NOT NULL, preset_id TEXT NOT NULL DEFAULT 'obsidian_orb' CHECK (preset_id IN ('obsidian_orb', 'cyan_prism', 'tactical_halo', 'geometric_glyph', 'minimal_waveform', 'custom_stylized', 'none')), display_scope TEXT NOT NULL DEFAULT 'talk_and_home' CHECK (display_scope IN ('off', 'talk_only', 'talk_and_home')), render_quality TEXT NOT NULL DEFAULT 'auto' CHECK (render_quality IN ('auto', 'standard', 'minimal')), accent_token TEXT NOT NULL DEFAULT 'electric_cyan' CHECK (accent_token IN ('electric_cyan', 'obsidian_silver', 'emerald_pulse', 'amber_signal', 'violet_prism')), likeness_class TEXT NOT NULL DEFAULT 'synthetic_ai' CHECK (likeness_class IN ('synthetic_ai', 'real_person')), consent_id TEXT NOT NULL DEFAULT '', rig_manifest_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(rig_manifest_json)), version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL, PRIMARY KEY (owner_id, agent_id))
+
 table benchmark_ab_comparison on benchmark_ab_comparison
 CREATE TABLE benchmark_ab_comparison (id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64), baseline_run_id TEXT NOT NULL REFERENCES benchmark_run(id) ON DELETE CASCADE, candidate_run_id TEXT NOT NULL REFERENCES benchmark_run(id) ON DELETE CASCADE, suite_digest TEXT NOT NULL CHECK (length(suite_digest) = 64), gate_policy_json TEXT NOT NULL CHECK (json_valid(gate_policy_json) AND length(gate_policy_json) <= 8192), verdict TEXT NOT NULL CHECK (verdict IN ('pass', 'fail', 'inconclusive_budget')), summary_json TEXT NOT NULL CHECK (json_valid(summary_json) AND length(summary_json) <= 32768), created_at TEXT NOT NULL)
 
@@ -807,6 +813,9 @@ CREATE INDEX idx_app_config_challenge_device_expires ON app_config_challenge(dev
 
 index idx_app_webauthn_credential_device on app_webauthn_credential
 CREATE INDEX idx_app_webauthn_credential_device ON app_webauthn_credential(device_id)
+
+index idx_avatar_consent_owner_active on avatar_consent_record
+CREATE INDEX idx_avatar_consent_owner_active ON avatar_consent_record(owner_id, revoked_at, granted_at DESC)
 
 index idx_canvas_interaction_owner_idempotency on canvas_interaction
 CREATE UNIQUE INDEX idx_canvas_interaction_owner_idempotency ON canvas_interaction(owner_id, idempotency_key) WHERE idempotency_key <> ''

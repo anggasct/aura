@@ -54,6 +54,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/archive"
 	artifactsmod "github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/attachments"
+	"github.com/anggasct/aura/internal/modules/avatar"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/cdp"
@@ -6125,6 +6126,7 @@ func buildAppChannel(
 	canvasSvc *canvas.Service,
 	talkMgr *talk.Manager,
 	telephonySvc *telephony.Service,
+	avatarSvc *avatar.Service,
 	reviewerMod *reviewer.Module,
 	nodesSvc *nodes.Service,
 	activitySvc appchannel.ActivityService,
@@ -6177,6 +6179,7 @@ func buildAppChannel(
 			RealtimeSpeech:      realtimeSpeech,
 			Talk:                newAppTalkServiceAdapter(talkMgr),
 			Telephony:           newAppTelephonyServiceAdapter(telephonySvc),
+			Avatar:              newAppAvatarServiceAdapter(avatarSvc),
 			OnPairingOpened:     onPairingOpened,
 			Canvas:              newAppCanvasServiceAdapter(canvasSvc),
 			CanvasHandler:       newAppCanvasFrameHandler(canvasSvc),
@@ -6331,10 +6334,11 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 			events:   turnstore.NewEventStore(w.db),
 			now:      w.now,
 		},
-		Turns:  turnSubmitter,
-		Hub:    hubSub,
-		Now:    w.now,
-		Logger: w.logger,
+		Turns:             turnSubmitter,
+		Hub:               hubSub,
+		ActivityPublisher: newAppTalkActivityPublisher(w.hub),
+		Now:               w.now,
+		Logger:            w.logger,
 	})
 }
 
@@ -6528,6 +6532,244 @@ func (a *appTelephonyServiceAdapter) Hangup(ctx context.Context, ownerID, callID
 
 func (a *appTelephonyServiceAdapter) ForwardOwnerAudio(ctx context.Context, ownerID, callID string, pcm16 []byte, seq uint32, gap bool) error {
 	return a.svc.ForwardOwnerAudio(ctx, ownerID, callID, pcm16, seq, gap)
+}
+
+type appTalkActivityPublisher struct {
+	hub *turn.SessionHub
+}
+
+func newAppTalkActivityPublisher(hub *turn.SessionHub) talk.ActivityPublisher {
+	if hub == nil {
+		return nil
+	}
+	return &appTalkActivityPublisher{hub: hub}
+}
+
+func (p *appTalkActivityPublisher) PublishActivity(ownerID string, frame *turn.HubFrame) {
+	if p == nil || p.hub == nil || frame == nil {
+		return
+	}
+	p.hub.Publish(ownerID, frame)
+}
+
+type avatarModuleWiring struct {
+	db       *sql.DB
+	appStore *appdevice.Store
+	hub      *turn.SessionHub
+	now      func() time.Time
+	logger   *slog.Logger
+}
+
+func buildAvatarModule(w *avatarModuleWiring) (*avatar.Module, error) {
+	if w == nil || w.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "avatar module wiring requires a database")
+	}
+	var deviceKeys avatar.DeviceKeyLookup
+	if w.appStore != nil {
+		deviceKeys = &appAvatarDeviceKeyLookup{store: w.appStore}
+	}
+	var broadcaster avatar.ProfileBroadcaster
+	if w.hub != nil {
+		broadcaster = &appAvatarProfileBroadcaster{hub: w.hub}
+	}
+	return avatar.New(&avatar.ModuleDeps{
+		DB:          w.db,
+		DeviceKeys:  deviceKeys,
+		Broadcaster: broadcaster,
+		Now:         w.now,
+		Logger:      w.logger,
+	})
+}
+
+type appAvatarDeviceKeyLookup struct {
+	store *appdevice.Store
+}
+
+func (l *appAvatarDeviceKeyLookup) GetOwnerDevice(ctx context.Context, ownerID, deviceID string) (avatar.OwnerDeviceKey, error) {
+	if l == nil || l.store == nil {
+		return avatar.OwnerDeviceKey{}, fault.New(avatar.ErrorCodeUnavailable, "device store is unavailable")
+	}
+	dev, found, err := l.store.GetDevice(ctx, deviceID)
+	if err != nil {
+		return avatar.OwnerDeviceKey{}, err
+	}
+	if !found || dev == nil {
+		return avatar.OwnerDeviceKey{}, fault.New(avatar.ErrorCodeNotFound, "paired owner device not found")
+	}
+	return avatar.OwnerDeviceKey{
+		DeviceID:     dev.ID,
+		OwnerID:      dev.OwnerID,
+		PublicKeyAlg: dev.PublicKeyAlg,
+		PublicKeyB64: dev.PublicKeyB64,
+		Revoked:      !dev.RevokedAt.IsZero(),
+	}, nil
+}
+
+type appAvatarProfileBroadcaster struct {
+	hub *turn.SessionHub
+}
+
+func (b *appAvatarProfileBroadcaster) PublishProfileUpdated(ownerID string, prof *avatar.Profile) {
+	if b == nil || b.hub == nil || prof == nil {
+		return
+	}
+	raw, err := json.Marshal(map[string]any{"profile": prof})
+	if err != nil {
+		return
+	}
+	b.hub.Publish(ownerID, &turn.HubFrame{
+		Stream:  turn.HubStreamActivity,
+		Type:    avatar.FrameTypeProfileUpdated,
+		Payload: raw,
+	})
+}
+
+type appAvatarServiceAdapter struct {
+	svc *avatar.Service
+}
+
+func newAppAvatarServiceAdapter(svc *avatar.Service) appchannel.AvatarService {
+	if svc == nil {
+		return nil
+	}
+	return &appAvatarServiceAdapter{svc: svc}
+}
+
+func (a *appAvatarServiceAdapter) ListPresets() ([]json.RawMessage, error) {
+	presets := a.svc.ListPresets()
+	out := make([]json.RawMessage, 0, len(presets))
+	for i := range presets {
+		raw, err := json.Marshal(presets[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, raw)
+	}
+	return out, nil
+}
+
+func (a *appAvatarServiceAdapter) ListProfiles(ctx context.Context, ownerID string) ([]json.RawMessage, error) {
+	profiles, err := a.svc.ListProfiles(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]json.RawMessage, 0, len(profiles))
+	for i := range profiles {
+		raw, err := json.Marshal(profiles[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, raw)
+	}
+	return out, nil
+}
+
+func (a *appAvatarServiceAdapter) SummariesByAgent(ctx context.Context, ownerID string) (map[string]appchannel.AvatarSummary, error) {
+	profiles, err := a.svc.ListProfiles(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]appchannel.AvatarSummary, len(profiles))
+	for i := range profiles {
+		sum := profiles[i].Summary()
+		out[profiles[i].AgentID] = appchannel.AvatarSummary{
+			PresetID:     sum.PresetID,
+			DisplayScope: sum.DisplayScope,
+			AccentToken:  sum.AccentToken,
+			Version:      sum.Version,
+		}
+	}
+	return out, nil
+}
+
+func (a *appAvatarServiceAdapter) SetProfile(ctx context.Context, ownerID, agentID string, req *appchannel.AvatarSetInput) (json.RawMessage, error) {
+	if req == nil {
+		return nil, fault.New(avatar.ErrorCodeInvalidArgument, "avatar set payload is required")
+	}
+	prof, err := a.svc.SetProfile(ctx, ownerID, &avatar.SetProfileRequest{
+		AgentID:       agentID,
+		PresetID:      req.PresetID,
+		DisplayScope:  req.DisplayScope,
+		RenderQuality: req.RenderQuality,
+		AccentToken:   req.AccentToken,
+		LikenessClass: req.LikenessClass,
+		ConsentID:     req.ConsentID,
+		RigManifest:   req.RigManifest,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(prof)
+}
+
+func (a *appAvatarServiceAdapter) StylizeImage(ctx context.Context, ownerID, agentID string, req *appchannel.AvatarStylizeInput) (json.RawMessage, error) {
+	if req == nil {
+		return nil, fault.New(avatar.ErrorCodeInvalidArgument, "stylize payload is required")
+	}
+	prof, err := a.svc.StylizeImage(ctx, ownerID, &avatar.StylizeImageRequest{
+		AgentID:            agentID,
+		ImageBytes:         req.ImageBytes,
+		DeclaredMIME:       req.DeclaredMIME,
+		LikenessClass:      req.LikenessClass,
+		ContainsRealPerson: req.ContainsRealPerson,
+		ConsentID:          req.ConsentID,
+		AccentToken:        req.AccentToken,
+		DisplayScope:       req.DisplayScope,
+		RenderQuality:      req.RenderQuality,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(prof)
+}
+
+func (a *appAvatarServiceAdapter) IssueConsentChallenge(ownerID, deviceID string) (json.RawMessage, error) {
+	challenge, err := a.svc.IssueConsentChallenge(ownerID, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(challenge)
+}
+
+func (a *appAvatarServiceAdapter) RecordConsent(ctx context.Context, ownerID string, req *appchannel.AvatarConsentInput) (json.RawMessage, error) {
+	if req == nil {
+		return nil, fault.New(avatar.ErrorCodeInvalidArgument, "consent payload is required")
+	}
+	rec, err := a.svc.RecordConsent(ctx, ownerID, &avatar.RecordConsentRequest{
+		SubjectType:            req.SubjectType,
+		SubjectLabel:           req.SubjectLabel,
+		ConsentStatementSHA256: req.ConsentStatementSHA256,
+		OwnerDeviceID:          req.OwnerDeviceID,
+		OwnerSignatureAlg:      req.OwnerSignatureAlg,
+		OwnerSignatureFormat:   req.OwnerSignatureFormat,
+		OwnerSignatureB64:      req.OwnerSignatureB64,
+		ChallengeNonce:         req.ChallengeNonce,
+		SignedAt:               req.SignedAt,
+		BiometricVerified:      req.BiometricVerified,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(rec)
+}
+
+func (a *appAvatarServiceAdapter) RevokeConsent(ctx context.Context, ownerID, consentID string) (appchannel.AvatarRevokeResult, error) {
+	rec, affected, err := a.svc.RevokeConsent(ctx, ownerID, consentID)
+	if err != nil {
+		return appchannel.AvatarRevokeResult{}, err
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return appchannel.AvatarRevokeResult{}, err
+	}
+	ids := make([]string, 0, len(affected))
+	for i := range affected {
+		ids = append(ids, affected[i].AgentID)
+	}
+	return appchannel.AvatarRevokeResult{
+		Consent:       raw,
+		ResetAgentIDs: ids,
+	}, nil
 }
 
 type appTalkToolExecutor struct {

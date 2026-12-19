@@ -34,6 +34,7 @@ type ManagerDeps struct {
 	ModelDefinitionID string
 	Turns             TurnSubmitter
 	Hub               HubSubscriber
+	ActivityPublisher ActivityPublisher
 	Now               func() time.Time
 	Logger            *slog.Logger
 }
@@ -52,6 +53,7 @@ type Manager struct {
 	modelDefID    string
 	turns         TurnSubmitter
 	hub           HubSubscriber
+	activityPub   ActivityPublisher
 	now           func() time.Time
 	logger        *slog.Logger
 
@@ -107,6 +109,7 @@ func NewManager(deps *ManagerDeps) (*Manager, error) {
 		modelDefID:    strings.TrimSpace(deps.ModelDefinitionID),
 		turns:         deps.Turns,
 		hub:           deps.Hub,
+		activityPub:   deps.ActivityPublisher,
 		now:           now,
 		logger:        logger,
 		sessions:      map[string]*TalkSession{},
@@ -424,6 +427,7 @@ func (m *Manager) StartSession(ctx context.Context, ownerID, deviceID string, re
 		startedAt:      m.now().UTC(),
 		sink:           sink,
 		hub:            m.hub,
+		activityPub:    m.activityPub,
 		stt:            m.stt,
 		tts:            m.tts,
 		speechCfg:      m.speechCfg,

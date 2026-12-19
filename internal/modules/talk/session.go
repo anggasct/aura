@@ -52,6 +52,7 @@ type sessionConfig struct {
 	startedAt      time.Time
 	sink           FrameSink
 	hub            HubSubscriber
+	activityPub    ActivityPublisher
 	stt            speech.SpeechToTextPort
 	tts            speech.TextToSpeechPort
 	speechCfg      speech.Config
@@ -84,6 +85,8 @@ type TalkSession struct {
 
 	sink          FrameSink
 	hub           HubSubscriber
+	activityPub   ActivityPublisher
+	viseme        *avatarVisemeTracker
 	stt           speech.SpeechToTextPort
 	tts           speech.TextToSpeechPort
 	speechCfg     speech.Config
@@ -161,6 +164,8 @@ func newTalkSession(cfg *sessionConfig) *TalkSession {
 		startedAt:        cfg.startedAt.UTC(),
 		sink:             cfg.sink,
 		hub:              cfg.hub,
+		activityPub:      cfg.activityPub,
+		viseme:           newAvatarVisemeTracker(),
 		stt:              cfg.stt,
 		tts:              cfg.tts,
 		speechCfg:        cfg.speechCfg,
@@ -416,6 +421,7 @@ func (s *TalkSession) HandleBargeIn(ctx context.Context, payload *BargeInPayload
 			s.mu.Unlock()
 		}
 	}
+	s.emitAvatarVisemeSilence(ctx, newGen)
 	s.emitAudioEnd(ctx, newGen)
 	if action == BargeInCancelTurn && s.turns != nil && sessionID != "" {
 		if _, cancelErr := s.turns.Cancel(ctx, sessionID); cancelErr != nil {
@@ -1017,6 +1023,7 @@ func (s *TalkSession) synthesizeAndStream(runCtx context.Context, job ttsJob) {
 		if err := s.sink.SendAudio(synthCtx, AudioChunk{PCM16: chunk, Seq: seq}); err != nil {
 			return
 		}
+		s.emitAvatarVisemeFromPCM(synthCtx, job.gen, chunk)
 	}
 }
 
@@ -1056,6 +1063,7 @@ func (s *TalkSession) emitState(ctx context.Context, state State, gen uint64, ac
 		ActiveTool:   activeTool,
 		WorkRunning:  workRunning,
 	})
+	s.emitAvatarState(ctx, mapTalkStateToAvatarState(state, workRunning), gen, activeTool)
 }
 
 func (s *TalkSession) emitTranscript(ctx context.Context, role, text string, final bool, gen uint64) {
@@ -1092,6 +1100,7 @@ func (s *TalkSession) emitError(ctx context.Context, code, message, fallback str
 		Message:  message,
 		Fallback: fallback,
 	})
+	s.emitAvatarState(ctx, AvatarStateError, s.currentGeneration(), code)
 }
 
 func extractToolName(payload json.RawMessage) string {

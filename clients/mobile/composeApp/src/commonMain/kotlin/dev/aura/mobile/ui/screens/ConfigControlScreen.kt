@@ -53,6 +53,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.aura.mobile.avatar.AvatarCustomizeSheet
+import dev.aura.mobile.avatar.AvatarProfile
 import dev.aura.mobile.protocol.ConfigPatchPlan
 import dev.aura.mobile.protocol.ConfigProvenanceEntry
 import dev.aura.mobile.protocol.ConfigRevisionEntry
@@ -578,6 +580,10 @@ private fun PersonasStaffSection(
     var audience by remember(state.activeRevision) {
         mutableStateOf(firstDef?.get("audience").asStr() ?: "owner")
     }
+    var avatarSheetOpen by remember { mutableStateOf(false) }
+    var avatarProfile by remember(personaId) {
+        mutableStateOf(AvatarProfile(agentId = personaId.ifBlank { "main" }))
+    }
 
     ControlCard(
         title = "Personas, Inline Soul & Staff",
@@ -624,7 +630,24 @@ private fun PersonasStaffSection(
                 onValidateAndPreview(patch, "update persona $personaId")
             },
         )
+        AuraActionButton(
+            label = "Customize Avatar Presence (${avatarProfile.presetId.label})",
+            variant = AuraButtonVariant.Secondary,
+            fullWidth = true,
+            onClick = { avatarSheetOpen = true },
+        )
     }
+
+    AvatarCustomizeSheet(
+        visible = avatarSheetOpen,
+        initialProfile = avatarProfile,
+        personaName = personaName.ifBlank { personaId.ifBlank { "Aura" } },
+        onDismiss = { avatarSheetOpen = false },
+        onSave = { updated ->
+            avatarProfile = updated
+            avatarSheetOpen = false
+        },
+    )
 }
 
 @Composable

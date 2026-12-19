@@ -296,6 +296,24 @@ export class AuraControlClient {
     });
   }
 
+  async setAvatarProfile(
+    agentId: string,
+    payload: {
+      preset_id: string;
+      display_scope: string;
+      render_quality: string;
+      accent_token: string;
+    },
+  ): Promise<{ profile: Record<string, unknown> }> {
+    return this.request<{ profile: Record<string, unknown> }>(
+      `/v1/app/avatars/profiles/${encodeURIComponent(agentId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
   async beginWebAuthnRegistration(): Promise<WebAuthnCreationOptions> {
     return this.request<WebAuthnCreationOptions>('/v1/app/webauthn/register/begin', {
       method: 'POST',

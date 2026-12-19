@@ -317,6 +317,7 @@ func (s *TalkSession) handleLiveEvent(ctx context.Context, ev *multimodal.LiveEv
 				Gap:   ev.Audio.Gap,
 			})
 		}
+		s.emitAvatarVisemeFromPCM(ctx, liveGen, ev.Audio.PCM16)
 
 	case multimodal.LiveEventToolDispatch:
 		if ev.ToolDispatch == nil {
@@ -587,6 +588,14 @@ func (s *TalkSession) emitWorkerStatus(ctx context.Context, callID string, gen u
 		State:        state,
 		Summary:      summary,
 	})
+	switch state {
+	case WorkerStateAwaitingApproval:
+		s.emitAvatarState(ctx, AvatarStateAwaitingApproval, gen, toolName)
+	case WorkerStateRunning:
+		s.emitAvatarState(ctx, AvatarStateWorkingInBackground, gen, toolName)
+	case WorkerStateFailed:
+		s.emitAvatarState(ctx, AvatarStateError, gen, toolName)
+	}
 }
 
 func (s *TalkSession) emitTerminated(ctx context.Context, reason, message string) {

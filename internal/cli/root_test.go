@@ -11,7 +11,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	root := NewRootCommand()
 
 	wantTop := []string{
-		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "devices", "doctor",
+		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "avatar", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "devices", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "improve", "interpreter", "kb", "limitations", "mcp", "memory", "mesh",
 		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "reviewer",
 		"secrets", "security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "telephony", "todo", "usage", "version", "voice", "workflow", "workspace",
@@ -39,6 +39,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"archive":      {"export", "forget", "import", "rebuild-indices", "rewrap", "verify"},
 		"mesh":         {"failover", "peers-approve", "peers-list", "peers-revoke", "status", "sync-now"},
 		"attachments":  {"list", "read", "send"},
+		"avatar":       {"clear", "get", "list-presets", "record-consent", "revoke-consent", "set"},
 		"benchmarks":   {"activate", "capture", "compare", "list", "retire", "run", "show"},
 		"bindings":     {"explain"},
 		"broadcast":    {"notify", "reconcile", "status"},

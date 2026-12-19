@@ -27,6 +27,12 @@ aura.doctor exposure=agent risk=read commit=none fresh=false notice=false sink=f
 aura.server exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 aura.status exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_aura_status
 aura.version exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_aura_version
+avatar.clear exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+avatar.get exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+avatar.list-presets exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+avatar.record-consent exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+avatar.revoke-consent exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+avatar.set exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 benchmarks.activate exposure=owner risk=trust_grant commit=transactional fresh=true notice=false sink=false untrusted=false preview=true confirm=preview_with_code network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 benchmarks.capture exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 benchmarks.compare exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_benchmarks_compare

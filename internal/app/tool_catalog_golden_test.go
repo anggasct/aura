@@ -19,6 +19,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/attachments"
+	"github.com/anggasct/aura/internal/modules/avatar"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -418,6 +419,10 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("telephony.New: %v", err)
 	}
+	avatarMod, err := avatar.New(&avatar.ModuleDeps{DB: db})
+	if err != nil {
+		t.Fatalf("avatar.New: %v", err)
+	}
 	federationMod, err := federation.New(&federation.ModuleDeps{DB: db})
 	if err != nil {
 		t.Fatalf("federation.New: %v", err)
@@ -522,6 +527,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		staff.UnavailableOperations().Bindings(),
 		storageOperations.Bindings(),
 		gitsync.NewOperations(nil).Bindings(),
+		avatarMod.Bindings(),
 		talkMod.Bindings(),
 		telephonyMod.Bindings(),
 		federationMod.Bindings(),

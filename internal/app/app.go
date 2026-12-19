@@ -30,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/ambient"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
+	"github.com/anggasct/aura/internal/modules/avatar"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -953,6 +954,7 @@ type serverBuild struct {
 	canvasMod                *canvas.Module
 	talkMod                  *talk.Module
 	telephonyMod             *telephony.Module
+	avatarMod                *avatar.Module
 	federationMod            *federation.Module
 	delegationStore          *delegation.Store
 	operations               *operation.Registry
@@ -2809,6 +2811,20 @@ func (b *build) buildSchedule() error {
 			return err
 		}
 	}
+	avatarMod, err := buildAvatarModule(&avatarModuleWiring{
+		db:       db,
+		appStore: s.appStore,
+		hub:      s.appHub,
+		now:      b.clock.Now,
+		logger:   logger,
+	})
+	if err != nil {
+		return err
+	}
+	s.avatarMod = avatarMod
+	if err := b.registerModule("avatar", s.avatarMod); err != nil {
+		return err
+	}
 	federationMod, err := federation.New(&federation.ModuleDeps{
 		Config:  cfg.Federation,
 		DB:      db,
@@ -3541,7 +3557,7 @@ func (b *build) buildProbe() error {
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			s.canvasMod.Service(), s.talkMod.Manager(), s.telephonyMod.Service(), s.reviewerMod, nodesSvc,
+			s.canvasMod.Service(), s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), s.reviewerMod, nodesSvc,
 			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			b.logger,

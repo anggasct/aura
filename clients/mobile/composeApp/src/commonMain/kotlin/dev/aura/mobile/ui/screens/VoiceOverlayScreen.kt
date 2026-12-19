@@ -66,6 +66,14 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aura.mobile.avatar.AvatarCanvasView
+import dev.aura.mobile.avatar.AvatarDisplayScope
+import dev.aura.mobile.avatar.AvatarPresetId
+import dev.aura.mobile.avatar.AvatarProfile
+import dev.aura.mobile.avatar.AvatarRuntimeSignals
+import dev.aura.mobile.avatar.AvatarStateMachine
+import dev.aura.mobile.avatar.AvatarSurface
+import dev.aura.mobile.avatar.AvatarVisemeWeights
 import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.TalkBackend
 import dev.aura.mobile.protocol.TalkCaptionEntry
@@ -120,6 +128,7 @@ fun VoiceOverlayScreen(
     onToggleScreenShare: () -> Unit = {},
     onStopVision: () -> Unit = {},
     onCancelTalkWorker: (String) -> Unit = {},
+    avatarProfile: AvatarProfile = AvatarProfile(),
     cameraPreviewSlot: @Composable (useFrontCamera: Boolean, onFrame: (ByteArray, Int, Int, Byte) -> Unit) -> Unit = { _, _ -> },
     onVideoFrameCaptured: (ByteArray, Int, Int, Byte) -> Unit = { _, _, _, _ -> },
 ) {
@@ -490,15 +499,39 @@ fun VoiceOverlayScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    IsolatedReactiveTalkWaveform(
-                        phase = talk.phase,
-                        isSpeaking = talk.isSpeaking,
-                        isMuted = talk.muted,
-                        isStandby = talk.standby,
-                        isDeviceTtsSpeaking = talk.deviceTtsSpeaking,
-                        micRmsFlow = micRmsFlow,
-                        playbackRmsFlow = playbackRmsFlow,
+                    val avatarStateMachine = remember { AvatarStateMachine() }
+                    val avatarPresence = avatarStateMachine.reduce(
+                        AvatarRuntimeSignals(
+                            talkPhase = talk.phase,
+                            isPlaybackActive = talk.isSpeaking || talk.deviceTtsSpeaking,
+                            activeWorkerCount = talk.activeWorkers.size + if (talk.workRunning && talk.activeWorkers.isEmpty()) 1 else 0,
+                            pendingApprovalCount = state.openApprovalsCount,
+                            hasActiveError = !talk.lastError.isNullOrBlank(),
+                        ),
                     )
+                    if (avatarProfile.presetId != AvatarPresetId.NONE && avatarProfile.displayScope != AvatarDisplayScope.OFF) {
+                        val activeRms by (if (talk.isSpeaking) playbackRmsFlow else micRmsFlow).collectAsState()
+                        AvatarCanvasView(
+                            profile = avatarProfile,
+                            presenceState = avatarPresence.state,
+                            visemeWeights = AvatarVisemeWeights(
+                                rms = activeRms,
+                                openJaw = (activeRms * 0.85f).coerceIn(0f, 1f),
+                            ),
+                            surface = AvatarSurface.TALK,
+                            size = 160.dp,
+                        )
+                    } else {
+                        IsolatedReactiveTalkWaveform(
+                            phase = talk.phase,
+                            isSpeaking = talk.isSpeaking,
+                            isMuted = talk.muted,
+                            isStandby = talk.standby,
+                            isDeviceTtsSpeaking = talk.deviceTtsSpeaking,
+                            micRmsFlow = micRmsFlow,
+                            playbackRmsFlow = playbackRmsFlow,
+                        )
+                    }
                     Text(
                         text = phaseLabel,
                         style = MaterialTheme.typography.labelMedium,
