@@ -269,6 +269,113 @@ func TestDeferredPartitionThresholdAndCoreIntersection(t *testing.T) {
 			t.Fatal("aura_operation_search was not superseded by tool_search")
 		}
 	})
+
+	t.Run("generated operations respect defaultCore and core_tools and pass accurate operation description input", func(t *testing.T) {
+		t.Parallel()
+		db, sessions, _ := newSessionTestDB(t)
+		mustCreateSession(t, db, "sess-op-core")
+
+		defs := syntheticToolDefs(8)
+		defs = append(defs, BuiltinToolDefinition{
+			Name:        "web_search",
+			Version:     auratools.Version,
+			Description: "Search the web",
+			Schema:      json.RawMessage(`{"type":"object"}`),
+			Risk:        auratools.RiskRead,
+		})
+		builtin := &fakeBuiltinExecutor{definitions: defs, output: json.RawMessage(`{"ok":true}`)}
+
+		opPort := NewOperationPort()
+		opDefs := []BuiltinToolDefinition{
+			{
+				Name:        auratools.OperationSearchToolName,
+				Version:     auratools.Version,
+				Description: "search operations",
+				Schema:      json.RawMessage(`{"type":"object"}`),
+			},
+			{
+				Name:        "aura_memory_search",
+				Version:     auratools.Version,
+				Operation:   "memory.search",
+				Description: "search memory",
+				Schema:      json.RawMessage(`{"type":"object"}`),
+				Risk:        auratools.RiskRead,
+			},
+			{
+				Name:        "aura_cron_list",
+				Version:     auratools.Version,
+				Operation:   "cron.list",
+				Description: "list cron jobs",
+				Schema:      json.RawMessage(`{"type":"object"}`),
+				Risk:        auratools.RiskRead,
+			},
+			{
+				Name:        "aura_cron_pause",
+				Version:     auratools.Version,
+				Operation:   "cron.pause",
+				Description: "pause cron job",
+				Schema:      json.RawMessage(`{"type":"object"}`),
+				Risk:        auratools.RiskChange,
+			},
+		}
+		opExec := &fakeBuiltinExecutor{definitions: opDefs, output: json.RawMessage(`{"ok":true}`)}
+		surface := &stubOpSurface{desc: "ops"}
+		if err := opPort.Bind(surface, opExec); err != nil {
+			t.Fatalf("opPort.Bind: %v", err)
+		}
+
+		model := &deferredCapturingModel{steps: []deferredScriptStep{{answer: "ok"}}}
+		resolver := &stubResolver{definition: auraagent.Definition{
+			ID:           "main",
+			Name:         "aura",
+			Audience:     auraagent.AudienceOwner,
+			Instructions: "test",
+			Tools:        []string{"read_file", "exec", "web_search", "mcp_svc", auratools.OperationSearchToolName},
+			CoreTools:    []string{"aura_cron_list"},
+		}}
+
+		exec, err := NewExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, sessions, &fakeBroker{}, nil, nil,
+			WithAgentResolver(resolver, nil),
+			WithBuiltinToolExecutor(builtin),
+			WithOperations(opPort),
+			WithDeferredDiscovery(DeferredDiscoveryConfig{
+				Enabled:            true,
+				Threshold:          5,
+				MaxHydratedPerTurn: 32,
+				AutoHydrateLimit:   5,
+			}),
+		)
+		if err != nil {
+			t.Fatalf("NewExecutor: %v", err)
+		}
+
+		drainTurn(t, exec, &turn.TurnRequest{
+			TurnID:         "turn-op-core",
+			SessionID:      "sess-op-core",
+			PrincipalID:    "owner-1",
+			PrincipalClass: principal.ClassOwner,
+			Origin:         turn.OriginTerminal,
+			Parts:          []runtimeingress.InputPart{{Text: "hi"}},
+		})
+
+		if len(model.requests) != 1 {
+			t.Fatalf("model calls = %d, want 1", len(model.requests))
+		}
+		got := declaredToolNames(model.requests[0])
+		want := []string{"aura_cron_list", "aura_memory_search", "exec", "read_file", auratools.ToolSearchToolName}
+		if !slices.Equal(got, want) {
+			t.Fatalf("step-1 declared tools = %v, want %v", got, want)
+		}
+		if surface.lastInput == nil {
+			t.Fatal("operation surface Describe was not called")
+		}
+		if !surface.lastInput.Search || surface.lastInput.SearchToolName != auratools.ToolSearchToolName {
+			t.Fatalf("Describe input Search=%v SearchToolName=%q, want true / %q", surface.lastInput.Search, surface.lastInput.SearchToolName, auratools.ToolSearchToolName)
+		}
+		if slices.Contains(surface.lastInput.Withheld, "web_search") {
+			t.Fatalf("authorized deferred builtin web_search was falsely marked withheld: %v", surface.lastInput.Withheld)
+		}
+	})
 }
 
 func TestDeferredOmitsToolSearchWhenDeferredEmpty(t *testing.T) {
@@ -388,9 +495,14 @@ func TestDeferredDiscoveryConfigAndCatalogGoldens(t *testing.T) {
 }
 
 type stubOpSurface struct {
-	desc string
+	desc      string
+	lastInput *operation.DescriptionInput
 }
 
-func (s *stubOpSurface) Describe(*operation.DescriptionInput) (string, error) {
+func (s *stubOpSurface) Describe(in *operation.DescriptionInput) (string, error) {
+	if in != nil {
+		copied := *in
+		s.lastInput = &copied
+	}
 	return s.desc, nil
 }

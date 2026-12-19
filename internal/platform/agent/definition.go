@@ -276,6 +276,9 @@ func (d *Definition) EvalDigest() string {
 	if len(d.DelegatesTo) > 0 {
 		canonical += "\ndelegates_to=" + sorted(d.DelegatesTo)
 	}
+	if len(d.CoreTools) > 0 {
+		canonical += "\ncore_tools=" + sorted(d.CoreTools)
+	}
 	return sha256Hex(canonical)
 }
 

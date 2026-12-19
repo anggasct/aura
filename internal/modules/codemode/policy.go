@@ -159,31 +159,6 @@ const (
 	searchToolsMaxNamespaceBytes = 64
 )
 
-func toolNamespace(def *tools.Definition) string {
-	if def == nil {
-		return "builtin"
-	}
-	if def.Server != "" {
-		return def.Server
-	}
-	if def.Plugin != nil && def.Plugin.ID != "" {
-		return def.Plugin.ID
-	}
-	if def.Operation != "" {
-		if group, _, ok := strings.Cut(def.Operation, "."); ok && group != "" {
-			return group
-		}
-		return def.Operation
-	}
-	if strings.HasPrefix(def.Name, tools.OperationToolPrefix) {
-		rest := strings.TrimPrefix(def.Name, tools.OperationToolPrefix)
-		if group, _, ok := strings.Cut(rest, "_"); ok && group != "" {
-			return group
-		}
-	}
-	return "builtin"
-}
-
 func searchEligibleToolsWithCeiling(broker Broker, agentID string, class principal.Class, caps []string, resolver ToolResolver, ceiling map[string]struct{}, enforceCeiling bool, params *toolSearchParams) ([]toolSummary, error) {
 	if params == nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "search params must not be nil")
@@ -216,7 +191,11 @@ func searchEligibleToolsWithCeiling(broker Broker, agentID string, class princip
 		if checkInnerToolEligibilityWithCeiling(def, agentID, class, caps, resolver, ceiling, enforceCeiling) != nil {
 			continue
 		}
-		ns := toolNamespace(def)
+		pluginID := ""
+		if def.Plugin != nil {
+			pluginID = def.Plugin.ID
+		}
+		ns := tools.Namespace(def.Name, def.Server, pluginID, def.Operation)
 		if namespace != "" && ns != namespace {
 			continue
 		}

@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/turn/harness"
 )
 
 const (
@@ -17,15 +18,15 @@ const (
 	MinWorkspaceTaintScanEntries     = 1000
 	MaxWorkspaceTaintScanEntries     = 1000000
 
-	DefaultDeferredDiscovery  = true
-	DefaultDeferredThreshold  = 24
-	MinDeferredThreshold      = 1
-	MaxDeferredThreshold      = 1000
-	DefaultMaxHydratedPerTurn = 32
-	MinMaxHydratedPerTurn     = 1
-	MaxMaxHydratedPerTurn     = 256
-	DefaultAutoHydrateLimit   = 5
-	MaxAutoHydrateLimit       = 20
+	DefaultDeferredDiscovery  = harness.DefaultDeferredDiscoveryEnabled
+	DefaultDeferredThreshold  = harness.DefaultDeferredThreshold
+	MinDeferredThreshold      = harness.MinDeferredThreshold
+	MaxDeferredThreshold      = harness.MaxDeferredThreshold
+	DefaultMaxHydratedPerTurn = harness.DefaultMaxHydratedPerTurn
+	MinMaxHydratedPerTurn     = harness.MinMaxHydratedPerTurn
+	MaxMaxHydratedPerTurn     = harness.MaxMaxHydratedPerTurn
+	DefaultAutoHydrateLimit   = harness.DefaultAutoHydrateLimit
+	MaxAutoHydrateLimit       = harness.MaxAutoHydrateLimit
 )
 
 type Tools struct {

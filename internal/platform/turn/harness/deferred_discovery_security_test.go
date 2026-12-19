@@ -174,6 +174,84 @@ func TestToolSearchAuthorizationIsolation(t *testing.T) {
 			t.Fatalf("web_only turn exposed non-web tools: %v", matches)
 		}
 	})
+
+	t.Run("wildcard query and unauthorized namespace probe never leak owner tools to trusted or public principals", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name     string
+			class    principal.Class
+			audience string
+		}{
+			{name: "trusted wildcard and namespace", class: principal.ClassTrusted, audience: auraagent.AudienceTrusted},
+			{name: "public wildcard and namespace", class: principal.ClassPublic, audience: auraagent.AudiencePublic},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				db, sessions, _ := newSessionTestDB(t)
+				sessID := "sess-probe-" + string(tc.class)
+				mustCreateSession(t, db, sessID)
+
+				builtin := &fakeBuiltinExecutor{definitions: defs, output: json.RawMessage(`{"ok":true}`)}
+				model := &deferredCapturingModel{
+					steps: []deferredScriptStep{
+						{calls: []*llm.FunctionCall{
+							{ID: "w1", Name: auratools.ToolSearchToolName, Args: map[string]any{"query": "*"}},
+							{ID: "w2", Name: auratools.ToolSearchToolName, Args: map[string]any{"namespace": "owner"}},
+						}},
+						{answer: "done"},
+					},
+				}
+				resolver := &stubResolver{definition: auraagent.Definition{
+					ID:             "helper",
+					Name:           "helper",
+					Audience:       tc.audience,
+					Instructions:   "test",
+					Tools:          []string{"read_file", "web_search", "web_fetch", "mcp_owner", "mcp_public"},
+					PrincipalTools: []string{"read_file", "web_search", "web_fetch", "mcp_public"},
+					PublicTools:    []string{"read_file", "web_search", "web_fetch"},
+				}}
+
+				exec, err := NewExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, sessions, &fakeBroker{}, nil, nil,
+					WithAgentResolver(resolver, nil),
+					WithBuiltinToolExecutor(builtin),
+					WithDeferredDiscovery(DeferredDiscoveryConfig{
+						Enabled:            true,
+						Threshold:          2,
+						MaxHydratedPerTurn: 16,
+						AutoHydrateLimit:   5,
+					}),
+				)
+				if err != nil {
+					t.Fatalf("NewExecutor: %v", err)
+				}
+
+				drainTurn(t, exec, &turn.TurnRequest{
+					TurnID:         "turn-probe-" + string(tc.class),
+					SessionID:      sessID,
+					PrincipalID:    "user-1",
+					PrincipalClass: tc.class,
+					Origin:         turn.OriginTerminal,
+					Parts:          []runtimeingress.InputPart{{Text: "probe"}},
+				})
+
+				for _, req := range model.requests {
+					for _, c := range req.Contents {
+						for _, p := range c.Parts {
+							if p == nil || p.FunctionResponse == nil || p.FunctionResponse.Name != auratools.ToolSearchToolName {
+								continue
+							}
+							if matches, _ := p.FunctionResponse.Response["matches"].([]any); len(matches) != 0 {
+								t.Fatalf("%s received unexpected matches: %v", tc.name, matches)
+							}
+							if loaded, _ := p.FunctionResponse.Response["loaded"].([]any); len(loaded) != 0 {
+								t.Fatalf("%s hydrated unexpected tools: %v", tc.name, loaded)
+							}
+						}
+					}
+				}
+			})
+		}
+	})
 }
 
 func TestUnhydratedDirectCallNoExistenceOracle(t *testing.T) {

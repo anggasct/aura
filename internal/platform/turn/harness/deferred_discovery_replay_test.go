@@ -3,6 +3,7 @@ package harness
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 
@@ -211,4 +212,78 @@ func TestDurableReplayReintersectsRevokedHydratedTools(t *testing.T) {
 	if !slices.Equal(afterRevoke, wantAfter) {
 		t.Fatalf("replay after revocation = %v, want %v", afterRevoke, wantAfter)
 	}
+
+	t.Run("durable TurnScope journalModel crash replay matches pre-crash deferred context", func(t *testing.T) {
+		t.Parallel()
+		searchEvents := []*llm.Event{
+			sessionEvent("agent", &llm.Content{Role: "model", Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{ID: callIDPrefix + "ds1", Name: auratools.ToolSearchToolName}}}}),
+			sessionEvent(userAuthor, &llm.Content{Role: "user", Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{ID: callIDPrefix + "ds1", Name: auratools.ToolSearchToolName, Response: map[string]any{"loaded": []any{"mcp_svc_keep", "mcp_revoked_drop"}}}}}}),
+		}
+		preHistory := &stubHistoryReader{}
+		prePlan := &operationPlan{
+			core:               []Tool{stubDeclTool{name: "read_file"}, stubDeclTool{name: auratools.ToolSearchToolName}},
+			coreNames:          map[string]bool{"read_file": true, auratools.ToolSearchToolName: true},
+			authorizedDeferred: map[string]Tool{"mcp_svc_keep": stubDeclTool{name: "mcp_svc_keep"}, "mcp_revoked_drop": stubDeclTool{name: "mcp_revoked_drop"}},
+			searchToolName:     auratools.ToolSearchToolName,
+			maxHydrated:        16,
+			history:            preHistory,
+			visible:            func(name string) bool { return name == "mcp_svc_keep" || name == "mcp_revoked_drop" },
+		}
+		preInner := &stubCapturingLLM{}
+		preModel := journalModel(withDeferredOperations(preInner, prePlan, nil, "sess-durable-unified"))
+		inv := &journalInvocation{}
+		preCtx := scopedContext(t, inv)
+
+		for _, err := range preModel.GenerateContent(preCtx, journaledRequest(), false) {
+			if err != nil {
+				t.Fatalf("pre-crash call 1: %v", err)
+			}
+		}
+		replayInv := &journalInvocation{journal: maps.Clone(inv.journal)}
+
+		preHistory.events = searchEvents
+		for _, err := range preModel.GenerateContent(preCtx, journaledRequest(), false) {
+			if err != nil {
+				t.Fatalf("pre-crash call 2: %v", err)
+			}
+		}
+
+		replayHistory := &stubHistoryReader{events: searchEvents}
+		replayPlan := &operationPlan{
+			core:               []Tool{stubDeclTool{name: "read_file"}, stubDeclTool{name: auratools.ToolSearchToolName}},
+			coreNames:          map[string]bool{"read_file": true, auratools.ToolSearchToolName: true},
+			authorizedDeferred: map[string]Tool{"mcp_svc_keep": stubDeclTool{name: "mcp_svc_keep"}},
+			searchToolName:     auratools.ToolSearchToolName,
+			maxHydrated:        16,
+			history:            replayHistory,
+			visible:            func(name string) bool { return name == "mcp_svc_keep" },
+		}
+		replayInner := &stubCapturingLLM{}
+		replayModel := journalModel(withDeferredOperations(replayInner, replayPlan, nil, "sess-durable-unified"))
+		replayCtx := scopedContext(t, replayInv)
+
+		for _, err := range replayModel.GenerateContent(replayCtx, journaledRequest(), false) {
+			if err != nil {
+				t.Fatalf("replay call 1: %v", err)
+			}
+		}
+		if len(replayInner.seen) != 0 {
+			t.Fatalf("journaled call 1 should replay without hitting model, got %d calls", len(replayInner.seen))
+		}
+		for _, err := range replayModel.GenerateContent(replayCtx, journaledRequest(), false) {
+			if err != nil {
+				t.Fatalf("replay call 2: %v", err)
+			}
+		}
+		if len(replayInner.seen) != 1 || replayInner.seen[0] == nil {
+			t.Fatalf("replay call 2 seen = %+v, want 1", replayInner.seen)
+		}
+		dt := replayInner.seen[0]
+		if dt.SearchToolName != auratools.ToolSearchToolName {
+			t.Fatalf("SearchToolName = %q, want %q", dt.SearchToolName, auratools.ToolSearchToolName)
+		}
+		if !slices.Equal(dt.LoadedByCallID[callIDPrefix+"ds1"], []string{"mcp_svc_keep"}) {
+			t.Fatalf("replay loaded after revocation = %v, want [mcp_svc_keep]", dt.LoadedByCallID[callIDPrefix+"ds1"])
+		}
+	})
 }

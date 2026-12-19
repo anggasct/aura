@@ -91,6 +91,28 @@ func IsKnowledgeTool(name string) bool {
 	return name == KBSearchToolName || name == KBReadToolName
 }
 
+func Namespace(name, server, plugin, operation string) string {
+	if server != "" {
+		return server
+	}
+	if plugin != "" {
+		return plugin
+	}
+	if operation != "" {
+		if group, _, ok := strings.Cut(operation, "."); ok && group != "" {
+			return group
+		}
+		return operation
+	}
+	if strings.HasPrefix(name, OperationToolPrefix) {
+		rest := strings.TrimPrefix(name, OperationToolPrefix)
+		if group, _, ok := strings.Cut(rest, "_"); ok && group != "" {
+			return group
+		}
+	}
+	return "builtin"
+}
+
 type ReadCachePolicy struct {
 	Cacheable  bool
 	Domain     string

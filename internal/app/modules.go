@@ -8098,17 +8098,30 @@ func effectiveToolBudget(budget harness.ToolBudget) harness.ToolBudget {
 }
 
 type agentStepExecutorInput struct {
-	models           harness.ModelSource
-	modelName        string
-	sessions         harness.SessionPort
-	builtin          harness.BuiltinToolExecutor
-	ledger           *usage.Ledger
-	registry         *auraagent.Registry
-	routeModel       func(route string) (string, error)
-	routeModelDef    func(route string) (string, error)
-	toolBudget       harness.ToolBudget
-	doomLoopObserver func(context.Context, string, string)
-	logger           *slog.Logger
+	models            harness.ModelSource
+	modelName         string
+	sessions          harness.SessionPort
+	builtin           harness.BuiltinToolExecutor
+	ledger            *usage.Ledger
+	registry          *auraagent.Registry
+	routeModel        func(route string) (string, error)
+	routeModelDef     func(route string) (string, error)
+	toolBudget        harness.ToolBudget
+	deferredDiscovery *harness.DeferredDiscoveryConfig
+	doomLoopObserver  func(context.Context, string, string)
+	logger            *slog.Logger
+}
+
+func deferredDiscoveryFromTools(t *appconfig.Tools) *harness.DeferredDiscoveryConfig {
+	if t == nil {
+		return nil
+	}
+	return &harness.DeferredDiscoveryConfig{
+		Enabled:            t.DeferredDiscovery,
+		Threshold:          t.DeferredThreshold,
+		MaxHydratedPerTurn: t.MaxHydratedPerTurn,
+		AutoHydrateLimit:   t.AutoHydrateLimit,
+	}
 }
 
 func newAgentStepExecutor(in *agentStepExecutorInput) (*harness.Executor, error) {
@@ -8116,6 +8129,9 @@ func newAgentStepExecutor(in *agentStepExecutorInput) (*harness.Executor, error)
 		harness.WithToolBudget(effectiveToolBudget(in.toolBudget)),
 		harness.WithBudgetLedger(in.ledger, "primary"),
 		harness.WithAgentResolver(in.registry, in.routeModel),
+	}
+	if in.deferredDiscovery != nil {
+		opts = append(opts, harness.WithDeferredDiscovery(*in.deferredDiscovery))
 	}
 	if in.routeModelDef != nil {
 		opts = append(opts, harness.WithModelDefinitionResolver(in.routeModelDef))
@@ -8149,23 +8165,25 @@ func (b *build) newAgentStepExecutor() (*harness.Executor, error) {
 	return newAgentStepExecutor(&agentStepExecutorInput{
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
-		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), doomLoopObserver: b.doomLoopObserver(), logger: b.logger,
+		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), deferredDiscovery: deferredDiscoveryFromTools(b.cfg.Tools),
+		doomLoopObserver: b.doomLoopObserver(), logger: b.logger,
 	})
 }
 
 type childExecutorInput struct {
-	models           harness.ModelSource
-	modelName        string
-	sessions         harness.SessionPort
-	builtin          harness.BuiltinToolExecutor
-	ledger           *usage.Ledger
-	registry         *auraagent.Registry
-	routeModel       func(route string) (string, error)
-	routeModelDef    func(route string) (string, error)
-	toolBudget       harness.ToolBudget
-	taintObserver    func(context.Context, turn.TaintSource)
-	doomLoopObserver func(context.Context, string, string)
-	logger           *slog.Logger
+	models            harness.ModelSource
+	modelName         string
+	sessions          harness.SessionPort
+	builtin           harness.BuiltinToolExecutor
+	ledger            *usage.Ledger
+	registry          *auraagent.Registry
+	routeModel        func(route string) (string, error)
+	routeModelDef     func(route string) (string, error)
+	toolBudget        harness.ToolBudget
+	deferredDiscovery *harness.DeferredDiscoveryConfig
+	taintObserver     func(context.Context, turn.TaintSource)
+	doomLoopObserver  func(context.Context, string, string)
+	logger            *slog.Logger
 }
 
 func newChildExecutor(in *childExecutorInput) (*harness.Executor, error) {
@@ -8173,6 +8191,9 @@ func newChildExecutor(in *childExecutorInput) (*harness.Executor, error) {
 		harness.WithToolBudget(effectiveToolBudget(in.toolBudget)),
 		harness.WithBudgetLedger(in.ledger, "primary"),
 		harness.WithAgentResolver(in.registry, in.routeModel),
+	}
+	if in.deferredDiscovery != nil {
+		opts = append(opts, harness.WithDeferredDiscovery(*in.deferredDiscovery))
 	}
 	if in.routeModelDef != nil {
 		opts = append(opts, harness.WithModelDefinitionResolver(in.routeModelDef))
@@ -8199,7 +8220,8 @@ func (b *build) newChildExecutor() (*harness.Executor, error) {
 	return newChildExecutor(&childExecutorInput{
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
-		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), taintObserver: taintObserver, doomLoopObserver: b.doomLoopObserver(), logger: b.logger,
+		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), deferredDiscovery: deferredDiscoveryFromTools(b.cfg.Tools),
+		taintObserver: taintObserver, doomLoopObserver: b.doomLoopObserver(), logger: b.logger,
 	})
 }
 
@@ -8269,6 +8291,11 @@ func (m *behaviorModels) newExecutorWithAttribution(attr *usage.Attribution, ses
 		harness.WithContextProvider(profileMarkerProvider{text: personaeval.MarkerProfile}),
 		harness.WithContextProvider(markerProvider{text: personaeval.MarkerSkill}),
 		harness.WithContextProvider(recallMarkerProvider{text: personaeval.MarkerRecall}),
+	}
+	if m.cfg != nil {
+		if dd := deferredDiscoveryFromTools(m.cfg.Tools); dd != nil {
+			opts = append(opts, harness.WithDeferredDiscovery(*dd))
+		}
 	}
 	if m.extraContext != nil {
 		opts = append(opts, harness.WithContextProvider(m.extraContext))

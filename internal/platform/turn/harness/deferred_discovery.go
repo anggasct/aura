@@ -21,14 +21,20 @@ import (
 const (
 	DefaultDeferredDiscoveryEnabled = true
 	DefaultDeferredThreshold        = 24
+	MinDeferredThreshold            = 1
+	MaxDeferredThreshold            = 1000
 	DefaultMaxHydratedPerTurn       = 32
+	MinMaxHydratedPerTurn           = 1
+	MaxMaxHydratedPerTurn           = 256
 	DefaultAutoHydrateLimit         = 5
+	MaxAutoHydrateLimit             = 20
 
 	toolSearchMaxQueryBytes     = 256
 	toolSearchMaxNamespaceBytes = 64
 	toolSearchMaxHydrateItems   = 8
 	toolSearchDefaultLimit      = 8
 	toolSearchMaxLimit          = 20
+	toolSearchMaxPerCallLoads   = toolSearchMaxHydrateItems + toolSearchMaxLimit
 	toolSearchMaxDescRunes      = 240
 	toolSearchMaxToolNameBytes  = 128
 
@@ -54,13 +60,13 @@ func DefaultDeferredDiscoveryConfig() DeferredDiscoveryConfig {
 
 func WithDeferredDiscovery(cfg DeferredDiscoveryConfig) ExecutorOption {
 	return func(e *Executor) error {
-		if cfg.Threshold < 1 || cfg.Threshold > 1000 {
+		if cfg.Threshold < MinDeferredThreshold || cfg.Threshold > MaxDeferredThreshold {
 			return invalidArgument("deferred discovery threshold must be between 1 and 1000")
 		}
-		if cfg.MaxHydratedPerTurn < 1 || cfg.MaxHydratedPerTurn > 256 {
+		if cfg.MaxHydratedPerTurn < MinMaxHydratedPerTurn || cfg.MaxHydratedPerTurn > MaxMaxHydratedPerTurn {
 			return invalidArgument("deferred discovery max hydrated per turn must be between 1 and 256")
 		}
-		if cfg.AutoHydrateLimit < 0 || cfg.AutoHydrateLimit > 20 {
+		if cfg.AutoHydrateLimit < 0 || cfg.AutoHydrateLimit > MaxAutoHydrateLimit {
 			return invalidArgument("deferred discovery auto hydrate limit must be between 0 and 20")
 		}
 		if cfg.AutoHydrateLimit > cfg.MaxHydratedPerTurn {
@@ -70,6 +76,10 @@ func WithDeferredDiscovery(cfg DeferredDiscoveryConfig) ExecutorOption {
 		e.deferredDiscoverySet = true
 		return nil
 	}
+}
+
+func (x *Executor) DeferredDiscovery() DeferredDiscoveryConfig {
+	return x.effectiveDeferredDiscovery()
 }
 
 func (x *Executor) effectiveDeferredDiscovery() DeferredDiscoveryConfig {
@@ -97,36 +107,11 @@ func deferredToolMetaFromDefinition(def *BuiltinToolDefinition) deferredToolMeta
 	}
 	return deferredToolMeta{
 		Name:        def.Name,
-		Namespace:   deferredNamespace(def),
+		Namespace:   auratools.Namespace(def.Name, def.Server, def.Plugin, def.Operation),
 		Risk:        risk,
 		Description: def.Description,
 		SearchTags:  slices.Clone(def.SearchTags),
 	}
-}
-
-func deferredNamespace(def *BuiltinToolDefinition) string {
-	if def == nil {
-		return "builtin"
-	}
-	if def.Server != "" {
-		return def.Server
-	}
-	if def.Plugin != "" {
-		return def.Plugin
-	}
-	if def.Operation != "" {
-		if group, _, ok := strings.Cut(def.Operation, "."); ok && group != "" {
-			return group
-		}
-		return def.Operation
-	}
-	if strings.HasPrefix(def.Name, auratools.OperationToolPrefix) {
-		rest := strings.TrimPrefix(def.Name, auratools.OperationToolPrefix)
-		if group, _, ok := strings.Cut(rest, "_"); ok && group != "" {
-			return group
-		}
-	}
-	return "builtin"
 }
 
 func isDefaultCoreTool(name string) bool {
@@ -447,13 +432,13 @@ func truncateRunes(s string, maxRunes int) string {
 	return b.String()
 }
 
-func recordedToolSearchLoads(response map[string]any, maxPerCall int) []string {
+func recordedToolSearchLoads(response map[string]any) []string {
 	if response == nil {
 		return nil
 	}
 	switch raw := response["loaded"].(type) {
 	case []any:
-		if maxPerCall > 0 && len(raw) > maxPerCall {
+		if len(raw) > toolSearchMaxPerCallLoads {
 			return nil
 		}
 		names := make([]string, 0, len(raw))
@@ -468,7 +453,7 @@ func recordedToolSearchLoads(response map[string]any, maxPerCall int) []string {
 		}
 		return names
 	case []string:
-		if maxPerCall > 0 && len(raw) > maxPerCall {
+		if len(raw) > toolSearchMaxPerCallLoads {
 			return nil
 		}
 		names := make([]string, 0, len(raw))

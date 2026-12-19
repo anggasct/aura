@@ -248,8 +248,14 @@ func (x *Executor) planUnifiedDeferred(ctx context.Context, in *planInput, autho
 					if !binding.generates(name) || coreNames[name] {
 						continue
 					}
+					opTool := binding.tools[name]
+					if personaCore[name] || (isDefaultCoreTool(name) && !isToolDeferred(opTool)) {
+						plan.core = append(plan.core, opTool)
+						coreNames[name] = true
+						continue
+					}
 					if _, exists := deferred[name]; !exists {
-						deferred[name] = binding.tools[name]
+						deferred[name] = opTool
 						if m, ok := binding.meta[name]; ok {
 							deferredMeta[name] = m
 						}
@@ -257,11 +263,16 @@ func (x *Executor) planUnifiedDeferred(ctx context.Context, in *planInput, autho
 				}
 			}
 			tracked := turnAccessFromContext(ctx).contentTaintTracked
+			searchToolName := ""
+			if len(deferred) > 0 {
+				searchToolName = auratools.ToolSearchToolName
+			}
 			description, err := binding.surface.Describe(&operation.DescriptionInput{
-				Turn:     operation.Turn{Origin: req.Origin, Kind: plan.kind, ContentTaintTracked: tracked},
-				Search:   opSearchAuthorized,
-				Listed:   namesOf(plan.core),
-				Withheld: x.withheldTools(plan.core),
+				Turn:           operation.Turn{Origin: req.Origin, Kind: plan.kind, ContentTaintTracked: tracked},
+				Search:         opSearchAuthorized && len(deferred) > 0,
+				SearchToolName: searchToolName,
+				Listed:         namesOf(authorized),
+				Withheld:       x.withheldTools(authorized),
 			})
 			if err != nil {
 				x.logger.WarnContext(ctx, "operation description unavailable", "component", "turn", "turn_id", req.TurnID, "error", err)
@@ -392,7 +403,7 @@ func recordedLoadsByCallFor(events []*llm.Event, searchToolName string, maxLoade
 				if searchToolName == auratools.OperationSearchToolName {
 					names = operation.RecordedLoads(part.FunctionResponse.Response)
 				} else {
-					names = recordedToolSearchLoads(part.FunctionResponse.Response, maxLoaded)
+					names = recordedToolSearchLoads(part.FunctionResponse.Response)
 				}
 				for _, name := range names {
 					if len(ordered) >= maxLoaded {
