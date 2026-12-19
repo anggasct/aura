@@ -23,6 +23,7 @@ type Deps struct {
 	Now             func() time.Time
 	Limitations     LimitationPort
 	Evals           EvalPort
+	Benchmarks      BenchmarkGatePort
 	PersonaEvals    PersonaEvalPort
 	Skills          SkillPort
 	Workflows       WorkflowPort
@@ -44,6 +45,7 @@ type Module struct {
 	now             func() time.Time
 	limitations     LimitationPort
 	evals           EvalPort
+	benchmarks      BenchmarkGatePort
 	personaEvals    PersonaEvalPort
 	skills          SkillPort
 	workflows       WorkflowPort
@@ -89,6 +91,7 @@ func New(deps *Deps) (*Module, error) {
 		now:             nowFn,
 		limitations:     deps.Limitations,
 		evals:           deps.Evals,
+		benchmarks:      deps.Benchmarks,
 		personaEvals:    deps.PersonaEvals,
 		skills:          deps.Skills,
 		workflows:       deps.Workflows,

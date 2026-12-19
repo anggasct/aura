@@ -30,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/devices"
+	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/federation"
@@ -79,6 +80,7 @@ import (
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	"github.com/anggasct/aura/internal/platform/storage"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
+	"github.com/anggasct/aura/internal/platform/telemetry"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
@@ -200,6 +202,7 @@ func operationCatalogs() []operation.Catalog {
 		attachments.Catalog(),
 		auraCatalog(),
 		agentops.BindingsCatalog(),
+		benchmark.Catalog(),
 		broadcast.Catalog(),
 		browser.Catalog(),
 		canvas.Catalog(),
@@ -256,6 +259,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Goals.Enabled
 	case limitation.GroupName, capabilityeval.GroupName:
 		return cfg.Limitations == nil || cfg.Limitations.Enabled
+	case benchmark.GroupName:
+		return cfg.Limitations == nil || (cfg.Limitations.Enabled && cfg.Limitations.Benchmark.Enabled)
 	case memory.GroupName:
 		return cfg.Memory.Enabled
 	case plan.PlanGroupName, plan.TodoGroupName:
@@ -568,6 +573,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		return nil, err
 	}
 	capabilityEvalStore, err := capabilityeval.NewSQLiteStore(a.db, nil)
+	if err != nil {
+		return nil, err
+	}
+	benchmarkStore, err := benchmark.NewSQLiteStore(a.db, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1036,6 +1045,24 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	benchmarkRecorder, _ := telemetry.NewBenchmarkRecorder(nil)
+	benchmarkRunner, err := newBenchmarkRunner(cfg, benchmarkStore, agentRegistry, modelSourceOrNil(a.models), priceReg, usageLedger, nil, benchmarkRecorder, a.logger)
+	if err != nil {
+		return nil, err
+	}
+	benchmarkOperations, err := benchmark.NewOperations(&benchmark.OperationDeps{
+		Store:       benchmarkStore,
+		Runner:      benchmarkRunner,
+		Lineage:     &turnstoreLineageAdapter{db: a.db},
+		Limitations: &limitationOccurrenceAdapter{store: limitationStore},
+		Config:      benchmarkConfigFromLimitation(cfg.Limitations),
+		Vault:       secretVault,
+		Telemetry:   benchmarkRecorder,
+		Logger:      a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	var liveRuns principal.LiveRunCanceller
 	if a.interpreter != nil {
 		runs := &erasureRuns{}
@@ -1241,6 +1268,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		devicesMod.Bindings(),
 		effectOperations.Bindings(),
 		capabilityEvalOperations.Bindings(),
+		benchmarkOperations.Bindings(),
 		shellexec.NewOperations(a.db, nil).Bindings(),
 		federationMod.Bindings(),
 		goalsMod.Bindings(),

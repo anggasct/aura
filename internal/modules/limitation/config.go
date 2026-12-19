@@ -25,7 +25,109 @@ const (
 	DefaultEvalAgentProposalsPerHour   = 10
 	DefaultEvalAgentProposalsPerSessHr = 3
 	MaxEvalBudgetMicros                = 50000000
+
+	DefaultBenchmarkTrials               = 3
+	DefaultBenchmarkBudgetMicros         = 2000000
+	DefaultBenchmarkMaxFixturesPerRun    = 50
+	DefaultBenchmarkMaxPassAt1Drop       = 0.00
+	DefaultBenchmarkMaxPassPowKDrop      = 0.05
+	DefaultBenchmarkMaxLoopRateIncrease  = 0.00
+	DefaultBenchmarkMaxCacheHitRatioDrop = 0.05
+	DefaultBenchmarkMaxCostIncreaseRatio = 0.20
+	DefaultBenchmarkMinCostDeltaMicros   = 500
+	MaxBenchmarkCostDeltaMicros          = 1000000
 )
+
+type BenchmarkGateConfig struct {
+	MaxPassAt1Drop       float64  `json:"max_pass_at_1_drop"`
+	MaxPassPowKDrop      float64  `json:"max_pass_pow_k_drop"`
+	MaxLoopRateIncrease  float64  `json:"max_loop_rate_increase"`
+	MaxCacheHitRatioDrop float64  `json:"max_cache_hit_ratio_drop"`
+	MaxCostIncreaseRatio float64  `json:"max_cost_increase_ratio"`
+	MinCostDeltaMicros   int64    `json:"min_cost_delta_micros"`
+	MinTargetPassAt1     *float64 `json:"min_target_pass_at_1,omitempty"`
+}
+
+func DefaultBenchmarkGateConfig() BenchmarkGateConfig {
+	return BenchmarkGateConfig{
+		MaxPassAt1Drop:       DefaultBenchmarkMaxPassAt1Drop,
+		MaxPassPowKDrop:      DefaultBenchmarkMaxPassPowKDrop,
+		MaxLoopRateIncrease:  DefaultBenchmarkMaxLoopRateIncrease,
+		MaxCacheHitRatioDrop: DefaultBenchmarkMaxCacheHitRatioDrop,
+		MaxCostIncreaseRatio: DefaultBenchmarkMaxCostIncreaseRatio,
+		MinCostDeltaMicros:   DefaultBenchmarkMinCostDeltaMicros,
+	}
+}
+
+func (g *BenchmarkGateConfig) Validate() error {
+	if g == nil {
+		return nil
+	}
+	var problems []error
+	if math.IsNaN(g.MaxPassAt1Drop) || math.IsInf(g.MaxPassAt1Drop, 0) || g.MaxPassAt1Drop < 0 || g.MaxPassAt1Drop > 0.5 {
+		problems = append(problems, configkit.Invalid("max_pass_at_1_drop", "must be between 0.0 and 0.5"))
+	}
+	if math.IsNaN(g.MaxPassPowKDrop) || math.IsInf(g.MaxPassPowKDrop, 0) || g.MaxPassPowKDrop < 0 || g.MaxPassPowKDrop > 0.5 {
+		problems = append(problems, configkit.Invalid("max_pass_pow_k_drop", "must be between 0.0 and 0.5"))
+	}
+	if math.IsNaN(g.MaxLoopRateIncrease) || math.IsInf(g.MaxLoopRateIncrease, 0) || g.MaxLoopRateIncrease < 0 || g.MaxLoopRateIncrease > 0.5 {
+		problems = append(problems, configkit.Invalid("max_loop_rate_increase", "must be between 0.0 and 0.5"))
+	}
+	if math.IsNaN(g.MaxCacheHitRatioDrop) || math.IsInf(g.MaxCacheHitRatioDrop, 0) || g.MaxCacheHitRatioDrop < 0 || g.MaxCacheHitRatioDrop > 0.5 {
+		problems = append(problems, configkit.Invalid("max_cache_hit_ratio_drop", "must be between 0.0 and 0.5"))
+	}
+	if math.IsNaN(g.MaxCostIncreaseRatio) || math.IsInf(g.MaxCostIncreaseRatio, 0) || g.MaxCostIncreaseRatio < 0 || g.MaxCostIncreaseRatio > 2.0 {
+		problems = append(problems, configkit.Invalid("max_cost_increase_ratio", "must be between 0.0 and 2.0"))
+	}
+	if g.MinCostDeltaMicros < 0 || g.MinCostDeltaMicros > MaxBenchmarkCostDeltaMicros {
+		problems = append(problems, configkit.Invalid("min_cost_delta_micros", "must be between 0 and 1000000"))
+	}
+	if g.MinTargetPassAt1 != nil {
+		v := *g.MinTargetPassAt1
+		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 1 {
+			problems = append(problems, configkit.Invalid("min_target_pass_at_1", "must be in (0.0, 1.0]"))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+type BenchmarkConfig struct {
+	Enabled             bool                `json:"enabled"`
+	DefaultTrials       int                 `json:"default_trials"`
+	DefaultBudgetMicros int64               `json:"default_budget_micros"`
+	MaxFixturesPerRun   int                 `json:"max_fixtures_per_run"`
+	Gate                BenchmarkGateConfig `json:"gate"`
+}
+
+func DefaultBenchmarkConfig() BenchmarkConfig {
+	return BenchmarkConfig{
+		Enabled:             true,
+		DefaultTrials:       DefaultBenchmarkTrials,
+		DefaultBudgetMicros: DefaultBenchmarkBudgetMicros,
+		MaxFixturesPerRun:   DefaultBenchmarkMaxFixturesPerRun,
+		Gate:                DefaultBenchmarkGateConfig(),
+	}
+}
+
+func (c *BenchmarkConfig) Validate() error {
+	if c == nil {
+		return nil
+	}
+	var problems []error
+	if c.DefaultTrials < 1 || c.DefaultTrials > 10 {
+		problems = append(problems, configkit.Invalid("default_trials", "must be between 1 and 10"))
+	}
+	if c.DefaultBudgetMicros < 0 || c.DefaultBudgetMicros > MaxEvalBudgetMicros {
+		problems = append(problems, configkit.Invalid("default_budget_micros", "must be between 0 and 50000000"))
+	}
+	if c.MaxFixturesPerRun < 1 || c.MaxFixturesPerRun > 200 {
+		problems = append(problems, configkit.Invalid("max_fixtures_per_run", "must be between 1 and 200"))
+	}
+	if err := c.Gate.Validate(); err != nil {
+		problems = append(problems, configkit.Under("gate", err))
+	}
+	return errors.Join(problems...)
+}
 
 type EvalConfig struct {
 	DefaultBudgetMicros          int64   `json:"default_budget_micros"`
@@ -90,6 +192,7 @@ type Config struct {
 	MaxOccurrencesPerEntry     int                `json:"max_occurrences_per_entry"`
 	Retention                  configkit.Duration `json:"retention"`
 	Eval                       EvalConfig         `json:"eval"`
+	Benchmark                  BenchmarkConfig    `json:"benchmark"`
 }
 
 func Default() *Config {
@@ -102,6 +205,7 @@ func Default() *Config {
 		MaxOccurrencesPerEntry:     DefaultMaxOccurrencesPerEntry,
 		Retention:                  configkit.Duration(DefaultRetention),
 		Eval:                       DefaultEvalConfig(),
+		Benchmark:                  DefaultBenchmarkConfig(),
 	}
 }
 
@@ -135,6 +239,9 @@ func (c *Config) Validate() error {
 	}
 	if err := c.Eval.Validate(); err != nil {
 		problems = append(problems, configkit.Under("eval", err))
+	}
+	if err := c.Benchmark.Validate(); err != nil {
+		problems = append(problems, configkit.Under("benchmark", err))
 	}
 	return errors.Join(problems...)
 }

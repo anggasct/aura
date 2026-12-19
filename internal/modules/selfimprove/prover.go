@@ -318,7 +318,81 @@ func (m *Module) runCapabilityEvalGate(
 	updatedArtifact json.RawMessage,
 	out *proofOutcome,
 ) error {
-	if m.evals == nil {
+	var evRes CandidateEvalResult
+	var compareRaw json.RawMessage
+	if m.evals != nil {
+		res, err := m.evals.RunBaselineAndCandidate(ctx, req)
+		if err != nil {
+			return err
+		}
+		evRes = res
+		if strings.EqualFold(evRes.CandidateStatus, "budget_exhausted") {
+			return errf(ErrorCodeBudgetExceeded, "candidate evaluation exhausted budget")
+		}
+		if evRes.HasActiveEvalCases {
+			out.HasActiveTargetEvalCase = true
+		}
+		compareRaw, err = marshalJSONRaw(&evRes.Compare)
+		if err != nil {
+			return err
+		}
+		if evRes.Compare.Verdict != "pass" || len(evRes.Compare.Regressed) > 0 || len(evRes.Compare.MissingTargets) > 0 {
+			_, _ = m.store.TransitionProposal(ctx, p.ID, StatusProving, func(cur *Proposal) error {
+				cur.ArtifactJSON = updatedArtifact
+				cur.ArtifactDigest = SHA256Hex(updatedArtifact)
+				cur.BaselineEvalRunID = evRes.BaselineRunID
+				cur.CandidateEvalRunID = evRes.CandidateRunID
+				cur.EvalCompareJSON = compareRaw
+				cur.CostMicros += evRes.CostMicros
+				return nil
+			}, "system", "loop", "eval comparison failed")
+			return errf(ErrorCodeProofFailed, "candidate eval failed zero-regression gate: verdict=%s regressed=%d missing=%d",
+				evRes.Compare.Verdict, len(evRes.Compare.Regressed), len(evRes.Compare.MissingTargets))
+		}
+	}
+
+	if m.benchmarks != nil && m.cfg.BenchmarkGateEnabled {
+		hasActive, fixtureIDs, err := m.benchmarks.HasActiveFixtures(ctx, p.LimitationID)
+		if err != nil {
+			return err
+		}
+		if hasActive {
+			bmReq := *req
+			bmReq.TargetFixtureIDs = fixtureIDs
+			bmRes, err := m.benchmarks.RunABGate(ctx, &bmReq)
+			if err != nil {
+				return err
+			}
+			if bmRes.Verdict == "inconclusive_budget" {
+				return errf(ErrorCodeBudgetExceeded, "candidate benchmark gate exhausted budget")
+			}
+			summary := bmRes.Summary
+			evRes.Compare.Benchmark = &summary
+			if evRes.Compare.Verdict == "" {
+				evRes.Compare.Verdict = bmRes.Verdict
+			}
+			evRes.CostMicros += bmRes.CostMicros
+			compareRaw, err = marshalJSONRaw(&evRes.Compare)
+			if err != nil {
+				return err
+			}
+			if bmRes.Verdict != "pass" {
+				_, _ = m.store.TransitionProposal(ctx, p.ID, StatusProving, func(cur *Proposal) error {
+					cur.ArtifactJSON = updatedArtifact
+					cur.ArtifactDigest = SHA256Hex(updatedArtifact)
+					cur.BaselineEvalRunID = evRes.BaselineRunID
+					cur.CandidateEvalRunID = evRes.CandidateRunID
+					cur.EvalCompareJSON = compareRaw
+					cur.CostMicros += evRes.CostMicros
+					return nil
+				}, "system", "loop", "benchmark regression gate failed")
+				return errf(ErrorCodeProofFailed, "candidate failed replay benchmark gate: verdict=%s violations=%d",
+					bmRes.Verdict, len(bmRes.Summary.Violations))
+			}
+		}
+	}
+
+	if m.evals == nil && len(compareRaw) == 0 {
 		updated, err := m.store.TransitionProposal(ctx, p.ID, StatusProving, func(cur *Proposal) error {
 			cur.ArtifactJSON = updatedArtifact
 			cur.ArtifactDigest = SHA256Hex(updatedArtifact)
@@ -329,34 +403,6 @@ func (m *Module) runCapabilityEvalGate(
 		}
 		out.Proposal = updated
 		return nil
-	}
-
-	evRes, err := m.evals.RunBaselineAndCandidate(ctx, req)
-	if err != nil {
-		return err
-	}
-	if strings.EqualFold(evRes.CandidateStatus, "budget_exhausted") {
-		return errf(ErrorCodeBudgetExceeded, "candidate evaluation exhausted budget")
-	}
-	if evRes.HasActiveEvalCases {
-		out.HasActiveTargetEvalCase = true
-	}
-	compareRaw, err := marshalJSONRaw(&evRes.Compare)
-	if err != nil {
-		return err
-	}
-	if evRes.Compare.Verdict != "pass" || len(evRes.Compare.Regressed) > 0 || len(evRes.Compare.MissingTargets) > 0 {
-		_, _ = m.store.TransitionProposal(ctx, p.ID, StatusProving, func(cur *Proposal) error {
-			cur.ArtifactJSON = updatedArtifact
-			cur.ArtifactDigest = SHA256Hex(updatedArtifact)
-			cur.BaselineEvalRunID = evRes.BaselineRunID
-			cur.CandidateEvalRunID = evRes.CandidateRunID
-			cur.EvalCompareJSON = compareRaw
-			cur.CostMicros += evRes.CostMicros
-			return nil
-		}, "system", "loop", "eval comparison failed")
-		return errf(ErrorCodeProofFailed, "candidate eval failed zero-regression gate: verdict=%s regressed=%d missing=%d",
-			evRes.Compare.Verdict, len(evRes.Compare.Regressed), len(evRes.Compare.MissingTargets))
 	}
 
 	updated, err := m.store.TransitionProposal(ctx, p.ID, StatusProving, func(cur *Proposal) error {

@@ -28,6 +28,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/devices"
+	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/federation"
@@ -195,7 +196,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -701,6 +702,29 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err != nil {
 		t.Fatalf("capabilityeval.NewOperations: %v", err)
 	}
+	benchmarkStore, err := benchmark.NewSQLiteStore(db, clock.Now)
+	if err != nil {
+		t.Fatalf("benchmark.NewSQLiteStore: %v", err)
+	}
+	benchmarkRunner, err := benchmark.NewRunner(&benchmark.RunnerDeps{
+		Store:  benchmarkStore,
+		Config: benchmark.DefaultConfig(),
+		Now:    clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("benchmark.NewRunner: %v", err)
+	}
+	benchmarkOperations, err := benchmark.NewOperations(&benchmark.OperationDeps{
+		Store:       benchmarkStore,
+		Runner:      benchmarkRunner,
+		Lineage:     &turnstoreLineageAdapter{db: db},
+		Limitations: &limitationOccurrenceAdapter{store: limitationStore},
+		Config:      benchmark.DefaultConfig(),
+		Now:         clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("benchmark.NewOperations: %v", err)
+	}
 	limitationOperations, err := limitation.NewOperations(&limitation.OperationDeps{
 		Store:    limitationStore,
 		Config:   limitation.Default(),
@@ -915,6 +939,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				devicesMod.Bindings(),
 				effectOperations.Bindings(),
 				capEvalOperations.Bindings(),
+				benchmarkOperations.Bindings(),
 				shellExecOperations.Bindings(),
 				goalsMod.Bindings(),
 				handoffOperations.Bindings(),

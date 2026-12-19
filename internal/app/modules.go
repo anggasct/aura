@@ -58,6 +58,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/devices"
 	"github.com/anggasct/aura/internal/modules/eval"
+	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/federation"
@@ -12530,6 +12531,10 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 	if err != nil {
 		return nil, err
 	}
+	bmStore, err := benchmark.NewSQLiteStore(w.db, nil)
+	if err != nil {
+		return nil, err
+	}
 	personaStore, err := personaeval.NewSQLiteStore(w.db)
 	if err != nil {
 		return nil, err
@@ -12597,6 +12602,15 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 		Evals: &selfImproveEvalsAdapter{
 			cfg:      w.cfg,
 			store:    capStore,
+			registry: w.registry,
+			models:   w.models,
+			prices:   w.prices,
+			ledger:   w.ledger,
+			logger:   w.logger,
+		},
+		Benchmarks: &selfImproveBenchmarkAdapter{
+			cfg:      w.cfg,
+			store:    bmStore,
 			registry: w.registry,
 			models:   w.models,
 			prices:   w.prices,
@@ -13488,4 +13502,444 @@ func (a selfImproveSessionTaintAdapter) SessionTainted(ctx context.Context, sess
 	}
 	_, tainted, err := a.reader.SessionTaint(ctx, sessionID, "", principal.OwnerID)
 	return tainted, err
+}
+
+func benchmarkConfigFromLimitation(cfg *limitation.Config) benchmark.Config {
+	if cfg == nil {
+		return benchmark.DefaultConfig()
+	}
+	b := cfg.Benchmark
+	return benchmark.Config{
+		Enabled:             b.Enabled,
+		DefaultTrials:       b.DefaultTrials,
+		DefaultBudgetMicros: b.DefaultBudgetMicros,
+		MaxFixturesPerRun:   b.MaxFixturesPerRun,
+		Gate: benchmark.GatePolicy{
+			MaxPassAt1Drop:       b.Gate.MaxPassAt1Drop,
+			MaxPassPowKDrop:      b.Gate.MaxPassPowKDrop,
+			MaxLoopRateIncrease:  b.Gate.MaxLoopRateIncrease,
+			MaxCacheHitRatioDrop: b.Gate.MaxCacheHitRatioDrop,
+			MaxCostIncreaseRatio: b.Gate.MaxCostIncreaseRatio,
+			MinCostDeltaMicros:   b.Gate.MinCostDeltaMicros,
+			MinTargetPassAt1:     b.Gate.MinTargetPassAt1,
+		},
+	}
+}
+
+type turnstoreLineageAdapter struct {
+	db *sql.DB
+}
+
+func (a *turnstoreLineageAdapter) ReadLineagePrefix(ctx context.Context, req *turnstore.LineagePrefixRequest) (*turnstore.LineagePrefix, error) {
+	return turnstore.ReadLineagePrefix(ctx, a.db, req)
+}
+
+type limitationOccurrenceAdapter struct {
+	store *limitation.SQLiteStore
+}
+
+func (a *limitationOccurrenceAdapter) LatestOwnerOccurrence(ctx context.Context, limitationID string) (benchmark.LimitationOccurrence, bool, error) {
+	if a == nil || a.store == nil {
+		return benchmark.LimitationOccurrence{}, false, nil
+	}
+	detail, err := a.store.Show(ctx, limitationID, 20)
+	if err != nil {
+		if fault.HasCode(err, limitation.ErrorCodeNotFound) {
+			return benchmark.LimitationOccurrence{}, false, nil
+		}
+		return benchmark.LimitationOccurrence{}, false, err
+	}
+	for i := range detail.RecentOccurrences {
+		occ := detail.RecentOccurrences[i]
+		if occ.PrincipalClass == "owner" && strings.TrimSpace(occ.SessionID) != "" && strings.TrimSpace(occ.TurnID) != "" {
+			return benchmark.LimitationOccurrence{
+				LimitationID: detail.ID,
+				SessionID:    occ.SessionID,
+				TurnID:       occ.TurnID,
+				AgentID:      occ.AgentID,
+				Title:        detail.Summary,
+				Tainted:      occ.Tainted,
+			}, true, nil
+		}
+	}
+	return benchmark.LimitationOccurrence{}, false, nil
+}
+
+type benchmarkOverlayContextProvider struct {
+	instruction string
+	skillName   string
+	skillBody   string
+}
+
+func (p benchmarkOverlayContextProvider) TurnContext(_ context.Context, _ *turn.TurnRequest) ([]turn.ContextBlock, error) {
+	var blocks []turn.ContextBlock
+	if strings.TrimSpace(p.instruction) != "" {
+		blocks = append(blocks, turn.ContextBlock{
+			Order:     88,
+			Placement: turn.ContextPlacementEphemeral,
+			Content:   p.instruction,
+		})
+	}
+	if strings.TrimSpace(p.skillBody) != "" {
+		header := "Candidate Skill"
+		if strings.TrimSpace(p.skillName) != "" {
+			header += ": " + p.skillName
+		}
+		blocks = append(blocks, turn.ContextBlock{
+			Order:     89,
+			Placement: turn.ContextPlacementEphemeral,
+			Content:   header + "\n\n" + p.skillBody,
+		})
+	}
+	return blocks, nil
+}
+
+func (p benchmarkOverlayContextProvider) Required(_ *turn.TurnRequest) bool {
+	return false
+}
+
+type benchmarkVariantFactory struct {
+	cfg          *appconfig.Config
+	registry     *auraagent.Registry
+	models       harness.ModelSource
+	ledger       *usage.Ledger
+	extraContext turn.ContextProvider
+	logger       *slog.Logger
+}
+
+type recordedBuiltinToolAdapter struct {
+	exec *benchmark.RecordedToolExecutor
+}
+
+func (a recordedBuiltinToolAdapter) Definitions() []harness.BuiltinToolDefinition {
+	names := a.exec.ToolNames()
+	defs := make([]harness.BuiltinToolDefinition, 0, len(names))
+	for _, name := range names {
+		defs = append(defs, harness.BuiltinToolDefinition{
+			Name:        name,
+			Version:     "1",
+			Description: "Recorded replay tool",
+			Schema:      json.RawMessage(`{"type":"object","additionalProperties":true}`),
+		})
+	}
+	return defs
+}
+
+func (a recordedBuiltinToolAdapter) Execute(ctx context.Context, req *harness.BuiltinToolRequest) (harness.BuiltinToolResult, error) {
+	if req == nil {
+		return harness.BuiltinToolResult{}, fault.New(benchmark.ErrorCodeInvalidArgument, "tool request must not be nil")
+	}
+	out, err := a.exec.Execute(ctx, &benchmark.ToolReplayRequest{
+		ToolName:  req.ToolName,
+		Arguments: req.Arguments,
+	})
+	if err != nil {
+		return harness.BuiltinToolResult{}, err
+	}
+	return harness.BuiltinToolResult{Output: out}, nil
+}
+
+func (f *benchmarkVariantFactory) ExecuteTrial(ctx context.Context, in *benchmark.TrialExecutionInput) (benchmark.TrialExecutionResult, error) {
+	if in == nil || in.Spec == nil || in.Fixture == nil || in.Variant == nil {
+		return benchmark.TrialExecutionResult{}, fault.New(benchmark.ErrorCodeInvalidArgument, "trial execution input is incomplete")
+	}
+	sessions := turnstore.NewSessionService(in.DB)
+	eventStore := turnstore.NewEventStore(in.DB)
+
+	var modelSource harness.ModelSource
+	var modelName string
+	modelDefID := in.Variant.ModelDefinitionID
+	if in.Mode == benchmark.ModeOfflineReplay {
+		recModel := benchmark.NewRecordedModel(in.Variant.Name, in.Spec.RecordedModel)
+		modelSource = recModel
+		modelName = recModel.Name()
+	} else {
+		if f.models == nil || f.cfg == nil {
+			return benchmark.TrialExecutionResult{}, fault.New(benchmark.ErrorCodeRunFailed, "live_ab benchmark execution requires configured models")
+		}
+		route := in.Variant.ModelRoute
+		if route == "" {
+			route = "agent"
+		}
+		if modelDefID == "" {
+			if target, ok := f.cfg.Models.Routing[route]; ok && strings.TrimSpace(target) != "" {
+				modelDefID = target
+			} else {
+				modelDefID = "primary"
+			}
+		}
+		def, ok := f.cfg.Models.Definitions[modelDefID]
+		if !ok || strings.TrimSpace(def.Model) == "" {
+			return benchmark.TrialExecutionResult{}, fault.New(benchmark.ErrorCodeRunFailed, fmt.Sprintf("model definition %q not found", modelDefID))
+		}
+		modelSource = f.models
+		modelName = def.Model
+	}
+
+	var loopMu sync.Mutex
+	loopCount := 0
+	opts := []harness.ExecutorOption{
+		harness.WithBuiltinToolExecutor(recordedBuiltinToolAdapter{exec: in.ToolExec}),
+		harness.WithDoomLoopObserver(func(_ context.Context, _, _ string) {
+			loopMu.Lock()
+			loopCount++
+			loopMu.Unlock()
+		}),
+	}
+	var budget harness.ToolBudget
+	if f.cfg != nil {
+		budget = newPersonaCapturer(f.cfg).budget
+	}
+	if in.Variant.MaxToolCalls != nil && *in.Variant.MaxToolCalls > 0 {
+		budget.MaxTools = *in.Variant.MaxToolCalls
+	}
+	if in.Variant.LoopBreakerEnabled != nil {
+		if !*in.Variant.LoopBreakerEnabled {
+			budget.MaxRepeatedToolCalls = 0
+			budget.LoopOscillationCycles = 0
+			budget.MaxLoopNudges = 0
+		} else {
+			threshold := 3
+			if in.Variant.LoopBreakerThreshold != nil && *in.Variant.LoopBreakerThreshold >= 2 {
+				threshold = *in.Variant.LoopBreakerThreshold
+			}
+			budget.MaxRepeatedToolCalls = threshold
+			budget.LoopOscillationCycles = threshold
+			if budget.MaxLoopNudges == 0 {
+				budget.MaxLoopNudges = 1
+			}
+		}
+	} else if in.Variant.LoopBreakerThreshold != nil && *in.Variant.LoopBreakerThreshold >= 2 {
+		budget.MaxRepeatedToolCalls = *in.Variant.LoopBreakerThreshold
+		budget.LoopOscillationCycles = *in.Variant.LoopBreakerThreshold
+	}
+	if budget != (harness.ToolBudget{}) {
+		opts = append(opts, harness.WithToolBudget(budget))
+	}
+
+	var providers []turn.ContextProvider
+	if f.extraContext != nil {
+		providers = append(providers, f.extraContext)
+	}
+	if strings.TrimSpace(in.Variant.InstructionOverlay) != "" || strings.TrimSpace(in.Variant.SkillOverlayInstructions) != "" {
+		providers = append(providers, benchmarkOverlayContextProvider{
+			instruction: in.Variant.InstructionOverlay,
+			skillName:   in.Variant.SkillOverlayName,
+			skillBody:   in.Variant.SkillOverlayInstructions,
+		})
+	}
+	for _, cp := range providers {
+		opts = append(opts, harness.WithContextProvider(cp))
+	}
+	if f.ledger != nil && modelDefID != "" && in.Mode == benchmark.ModeLiveAB {
+		opts = append(opts, harness.WithBudgetLedger(f.ledger, modelDefID))
+	}
+
+	executor, err := harness.NewExecutor("aura-benchmark", modelName, modelSource, sessions, in.ToolExec, nil, f.logger, opts...)
+	if err != nil {
+		return benchmark.TrialExecutionResult{}, fault.Wrap(benchmark.ErrorCodeRunFailed, "construct benchmark executor", err)
+	}
+	req := &turn.TurnRequest{
+		TurnID:         fmt.Sprintf("bench-%s-t%d", in.Fixture.Slug, in.TrialIndex),
+		SessionID:      in.SessionID,
+		PrincipalID:    principal.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.Origin(in.Spec.TriggerTurn.Origin),
+		AgentID:        in.AgentID,
+		Parts:          []runtimeingress.InputPart{{Text: in.Spec.TriggerTurn.Text}},
+	}
+	collected := make([]turn.Event, 0, 8)
+	var seq uint64
+	if existing, listErr := sessions.ListEvents(ctx, in.SessionID, 0, 1000); listErr == nil && len(existing) > 0 {
+		seq = existing[len(existing)-1].Sequence
+	}
+	for ev, execErr := range executor.Execute(ctx, req) {
+		if execErr != nil {
+			return benchmark.TrialExecutionResult{}, fault.Wrap(benchmark.ErrorCodeRunFailed, "execute benchmark trial", execErr)
+		}
+		seq++
+		ev.SessionID = in.SessionID
+		ev.TurnID = req.TurnID
+		ev.Sequence = seq
+		if ev.SchemaVersion == 0 {
+			ev.SchemaVersion = 1
+		}
+		if ev.CreatedAt.IsZero() {
+			ev.CreatedAt = time.Now().UTC()
+		}
+		if len(ev.Payload) == 0 {
+			ev.Payload = json.RawMessage(`{}`)
+		}
+		if err := eventStore.Append(ctx, &ev); err != nil {
+			return benchmark.TrialExecutionResult{}, fault.Wrap(benchmark.ErrorCodeRunFailed, "persist benchmark trial event", err)
+		}
+		collected = append(collected, ev)
+	}
+	loopMu.Lock()
+	observedLoops := loopCount
+	loopMu.Unlock()
+
+	return benchmark.TrialExecutionResult{
+		Outcome:           "completed",
+		Events:            collected,
+		AssistantReply:    benchmark.ExtractReplyFromEvents(collected),
+		LoopInterventions: observedLoops,
+		ModelDefinitionID: modelDefID,
+	}, nil
+}
+
+func newBenchmarkRunner(
+	cfg *appconfig.Config,
+	store *benchmark.SQLiteStore,
+	agentRegistry *auraagent.Registry,
+	models harness.ModelSource,
+	prices *usage.PriceRegistry,
+	ledger *usage.Ledger,
+	extraContext turn.ContextProvider,
+	recorder benchmark.MetricsRecorder,
+	logger *slog.Logger,
+) (*benchmark.Runner, error) {
+	bmCfg := benchmarkConfigFromLimitation(nil)
+	currency := "USD"
+	if cfg != nil {
+		bmCfg = benchmarkConfigFromLimitation(cfg.Limitations)
+		if cfg.Usage.Currency != "" {
+			currency = cfg.Usage.Currency
+		}
+	}
+	var pricer benchmark.CostPricer
+	if prices != nil {
+		pricer = &benchmark.PriceRegistryPricer{Registry: prices, Currency: currency}
+	}
+	deps := &benchmark.RunnerDeps{
+		Store:  store,
+		Config: bmCfg,
+		VariantFactory: &benchmarkVariantFactory{
+			cfg:          cfg,
+			registry:     agentRegistry,
+			models:       models,
+			ledger:       ledger,
+			extraContext: extraContext,
+			logger:       logger,
+		},
+		Prices:    pricer,
+		Telemetry: recorder,
+		Logger:    logger,
+	}
+	if models != nil && cfg != nil && cfg.Models.Definitions["primary"].Model != "" {
+		if bm, err := routedBehaviorModels(cfg, models); err == nil {
+			bm.ledger = ledger
+			bm.extraContext = extraContext
+			bm.logger = logger
+			deps.Judge = benchmark.RubricJudge(judgeMetered(bm, cfg, prices, currency, benchmark.DefaultJudgeRoute))
+		}
+	}
+	return benchmark.NewRunner(deps)
+}
+
+type selfImproveBenchmarkAdapter struct {
+	cfg      *appconfig.Config
+	store    *benchmark.SQLiteStore
+	registry *auraagent.Registry
+	models   harness.ModelSource
+	prices   *usage.PriceRegistry
+	ledger   *usage.Ledger
+	logger   *slog.Logger
+}
+
+func (a *selfImproveBenchmarkAdapter) HasActiveFixtures(ctx context.Context, limitationID string) (hasActive bool, fixtureIDs []string, err error) {
+	if a == nil || a.store == nil {
+		return false, nil, nil
+	}
+	seen := make(map[string]bool)
+	var ids []string
+	if strings.TrimSpace(limitationID) != "" {
+		linked, err := a.store.List(ctx, &benchmark.ListFilter{
+			Status:       benchmark.StatusActive,
+			LimitationID: limitationID,
+			Limit:        200,
+		})
+		if err != nil {
+			return false, nil, err
+		}
+		for i := range linked {
+			if !seen[linked[i].ID] {
+				seen[linked[i].ID] = true
+				ids = append(ids, linked[i].ID)
+			}
+		}
+	}
+	regressionFixtures, err := a.store.List(ctx, &benchmark.ListFilter{
+		Status:   benchmark.StatusActive,
+		Category: benchmark.CategoryRegression,
+		Limit:    200,
+	})
+	if err != nil {
+		return false, nil, err
+	}
+	for i := range regressionFixtures {
+		if !seen[regressionFixtures[i].ID] {
+			seen[regressionFixtures[i].ID] = true
+			ids = append(ids, regressionFixtures[i].ID)
+		}
+	}
+	return len(ids) > 0, ids, nil
+}
+
+func (a *selfImproveBenchmarkAdapter) RunABGate(ctx context.Context, req *selfimprove.CandidateEvalRequest) (selfimprove.BenchmarkGateResult, error) {
+	if req == nil {
+		return selfimprove.BenchmarkGateResult{}, errors.New("candidate benchmark request must not be nil")
+	}
+	evalCtx := usage.WithAttribution(ctx, &usage.Attribution{
+		BudgetPool: usage.PoolSelfImprovement,
+		ScopeKey:   selfimprove.ScopeKeyForProposal(req.ProposalID),
+	})
+	runner, err := newBenchmarkRunner(a.cfg, a.store, a.registry, a.models, a.prices, a.ledger, nil, nil, a.logger)
+	if err != nil {
+		return selfimprove.BenchmarkGateResult{}, err
+	}
+	candVariant := &benchmark.VariantConfig{Name: "candidate"}
+	if req.CandidateSkill != nil {
+		candVariant.SkillOverlayName = req.CandidateSkill.Name
+		candVariant.SkillOverlayInstructions = req.CandidateSkill.Instructions
+	}
+	if req.CandidateOverlay != nil {
+		candVariant.InstructionOverlay = req.CandidateOverlay.OverlayText
+	}
+	mode := benchmark.ModeOfflineReplay
+	if a.models != nil && a.cfg != nil && a.cfg.Models.Definitions["primary"].Model != "" {
+		mode = benchmark.ModeLiveAB
+	}
+	abReport, err := runner.RunAB(evalCtx, &benchmark.RunABRequest{
+		Mode:             mode,
+		Fixtures:         req.TargetFixtureIDs,
+		Targets:          req.TargetFixtureIDs,
+		Label:            "self_improve:" + req.ProposalID,
+		BaselineVariant:  &benchmark.VariantConfig{Name: "baseline"},
+		CandidateVariant: candVariant,
+		Surface:          "selfimprove",
+	})
+	if err != nil {
+		return selfimprove.BenchmarkGateResult{}, err
+	}
+	violations := make([]string, 0, len(abReport.Compare.Violations))
+	for i := range abReport.Compare.Violations {
+		violations = append(violations, abReport.Compare.Violations[i].Code)
+	}
+	return selfimprove.BenchmarkGateResult{
+		BaselineRunID:  abReport.Baseline.RunID,
+		CandidateRunID: abReport.Candidate.RunID,
+		Verdict:        abReport.Compare.Verdict,
+		CostMicros:     abReport.Baseline.TotalCostMicros + abReport.Candidate.TotalCostMicros,
+		Summary: selfimprove.BenchmarkCompareSummary{
+			ComparisonID:       abReport.Compare.ComparisonID,
+			Verdict:            abReport.Compare.Verdict,
+			PassAt1Delta:       abReport.Compare.PassAt1.Delta,
+			PassPowKDelta:      abReport.Compare.PassPowK.Delta,
+			LoopRateDelta:      abReport.Compare.LoopRate.Delta,
+			CacheHitRatioDelta: abReport.Compare.CacheHitRatio.Delta,
+			CostIncreaseRatio:  abReport.Compare.CostIncreaseRatio,
+			Violations:         violations,
+		},
+	}, nil
 }

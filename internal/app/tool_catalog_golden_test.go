@@ -24,6 +24,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/devices"
+	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/federation"
@@ -384,6 +385,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		devicesMod.Bindings(),
 		effectOps.Bindings(),
 		capabilityeval.UnavailableOperations().Bindings(),
+		benchmark.UnavailableOperations().Bindings(),
 		shellexec.UnavailableOperations().Bindings(),
 		goalsMod.Bindings(),
 		handoffOps.Bindings(),

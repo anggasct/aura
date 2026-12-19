@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
+	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/federation"
@@ -86,6 +87,7 @@ func Schemas() []sqlite.SchemaOwner {
 		canvas.Schema(),
 		talk.Schema(),
 		federation.Schema(),
+		benchmark.Schema(),
 	}
 }
 

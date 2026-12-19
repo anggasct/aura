@@ -234,14 +234,26 @@ type RollbackSnapshot struct {
 	BaseSoulSHA256          string `json:"base_soul_sha256,omitempty"`
 }
 
+type BenchmarkCompareSummary struct {
+	ComparisonID       string   `json:"comparison_id,omitempty"`
+	Verdict            string   `json:"verdict"`
+	PassAt1Delta       float64  `json:"pass_at_1_delta"`
+	PassPowKDelta      float64  `json:"pass_pow_k_delta"`
+	LoopRateDelta      float64  `json:"loop_rate_delta"`
+	CacheHitRatioDelta float64  `json:"cache_hit_ratio_delta"`
+	CostIncreaseRatio  float64  `json:"cost_increase_ratio"`
+	Violations         []string `json:"violations,omitempty"`
+}
+
 type EvalCompareSummary struct {
-	Verdict        string   `json:"verdict"`
-	BaselineRunID  string   `json:"baseline_run_id,omitempty"`
-	CandidateRunID string   `json:"candidate_run_id,omitempty"`
-	Improved       []string `json:"improved,omitempty"`
-	Regressed      []string `json:"regressed,omitempty"`
-	MissingTargets []string `json:"missing_targets,omitempty"`
-	Summary        string   `json:"summary,omitempty"`
+	Verdict        string                   `json:"verdict"`
+	BaselineRunID  string                   `json:"baseline_run_id,omitempty"`
+	CandidateRunID string                   `json:"candidate_run_id,omitempty"`
+	Improved       []string                 `json:"improved,omitempty"`
+	Regressed      []string                 `json:"regressed,omitempty"`
+	MissingTargets []string                 `json:"missing_targets,omitempty"`
+	Summary        string                   `json:"summary,omitempty"`
+	Benchmark      *BenchmarkCompareSummary `json:"benchmark,omitempty"`
 }
 
 func ScopeKeyForProposal(proposalID string) string {

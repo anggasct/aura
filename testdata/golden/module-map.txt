@@ -107,6 +107,7 @@ internal/modules/
   internal/modules/compaction
   internal/modules/devices
   internal/modules/eval
+  internal/modules/eval/benchmark
   internal/modules/eval/capability
   internal/modules/eval/persona (package personaeval)
   internal/modules/federation
