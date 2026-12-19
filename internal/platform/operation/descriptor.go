@@ -184,6 +184,9 @@ type Caller struct {
 	Tainted             bool
 	TaintSource         string
 	ContentTaintTracked bool
+	ActorChain          []string
+	TaskID              string
+	GrantID             string
 	ReplyContext        json.RawMessage
 	WakeupDepth         int
 	Deadline            time.Time
