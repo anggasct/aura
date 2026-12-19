@@ -809,6 +809,8 @@ type build struct {
 	events           turnstore.EventStore
 	taintRecorder    *telemetry.TaintRecorder
 	doomLoopRecorder *telemetry.DoomLoopRecorder
+	effortPolicy     *model.EffortPolicyConfig
+	effortObserver   func(context.Context, model.EffortDecision)
 	workspaceTracker *workspace.Tracker
 	securityPolicy   *security.Policy
 	planMod          *plan.Module
@@ -1465,11 +1467,22 @@ func (b *build) buildKernel(ctx context.Context) error {
 	adaptiveObserver := func(ctx context.Context, d model.AdaptiveDecision) {
 		adaptiveRecorder.RecordDecision(ctx, string(d.Tier), d.Reason, d.Escalated)
 	}
+	effortObserver := func(ctx context.Context, d model.EffortDecision) {
+		adaptiveRecorder.RecordEffortDecision(ctx, string(d.Level), d.Reason, d.Escalated)
+	}
+	var effortPolicy *model.EffortPolicyConfig
+	if b.cfg.Models.Adaptive != nil {
+		effortPolicy = b.cfg.Models.Adaptive.Effort
+	}
+	b.effortPolicy = effortPolicy
+	b.effortObserver = effortObserver
 	b.execOpts = append(b.execOpts,
 		harness.WithBudgetLedger(b.ledger, "primary"),
 		harness.WithAgentResolver(registry, routeModel),
 		harness.WithModelDefinitionResolver(routeModelDef),
-		harness.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver)),
+		harness.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver, effortObserver)),
+		harness.WithEffortPolicy(effortPolicy),
+		harness.WithEffortObserver(effortObserver),
 		harness.WithTaintObserver(func(ctx context.Context, source turn.TaintSource) {
 			b.taintRecorder.RecordMark(ctx, string(source))
 		}),

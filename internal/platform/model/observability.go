@@ -77,7 +77,7 @@ func (t *modelTelemetry) finish(ctx context.Context, response *llm.LLMResponse, 
 	if value, ok := ctx.Value(taskContextKey{}).(string); ok && value != "" {
 		task = value
 	}
-	t.logger.InfoContext(ctx, "model request",
+	attrs := []any{
 		"protocol", t.protocol,
 		"model", t.model,
 		"provider", t.provider,
@@ -90,7 +90,26 @@ func (t *modelTelemetry) finish(ctx context.Context, response *llm.LLMResponse, 
 		"cache_creation_tokens", cacheCreationTokens,
 		"reasoning_tokens", reasoningTokens,
 		"retry_count", t.retries,
-	)
+	}
+	effortLevel, effortReason := effortAttrsForLog(ctx, response)
+	if effortLevel != "" {
+		attrs = append(attrs, "effort_level", effortLevel)
+	}
+	if effortReason != "" {
+		attrs = append(attrs, "effort_reason", effortReason)
+	}
+	t.logger.InfoContext(ctx, "model request", attrs...)
+}
+
+func effortAttrsForLog(ctx context.Context, response *llm.LLMResponse) (level, reason string) {
+	if decision, ok := EffortDecisionFromContext(ctx); ok {
+		return string(decision.Level), decision.Reason
+	}
+	if response != nil && response.CustomMetadata != nil {
+		level, _ = response.CustomMetadata["effort_level"].(string)
+		reason, _ = response.CustomMetadata["effort_reason"].(string)
+	}
+	return level, reason
 }
 
 func (t *modelTelemetry) finishIfNeeded(ctx context.Context) {

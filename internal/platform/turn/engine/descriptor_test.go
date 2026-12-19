@@ -52,6 +52,7 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 		Persona:          &turn.PersonaFingerprint{AgentID: "main", SoulSHA256: "soul", ToolsSHA256: "tools", ModelRoute: "primary"},
 		Skill:            &turn.SkillPin{SkillID: "skill-1", Digest: "digest", InvocationID: "invocation", PolicyVersion: "policy"},
 		TierHint:         runtimeingress.TierHintFast,
+		EffortHint:       runtimeingress.EffortHigh,
 		StreamPartial:    true,
 		Knowledge:        []string{"support", "hr-docs"},
 		InputTainted:     true,

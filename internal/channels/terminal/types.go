@@ -46,6 +46,7 @@ type Request struct {
 	IdempotencyKey string
 	Skill          *command.SkillPin
 	TierHint       command.TierHint
+	EffortHint     command.EffortLevel
 }
 
 type Sessions interface {

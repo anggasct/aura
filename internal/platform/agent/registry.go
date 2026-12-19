@@ -12,6 +12,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
+	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
 
 var validID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
@@ -393,6 +394,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		ID:              override.ID,
 		Description:     override.Description,
 		ModelRoute:      override.ModelRoute,
+		ReasoningEffort: override.ReasoningEffort,
 		AdaptiveRouting: cloneAdaptiveRouting(override.AdaptiveRouting),
 		MemoryScope:     cmp.Or(override.MemoryScope, MemoryScopePersona),
 		Limits:          Limits{TurnTimeout: time.Duration(override.Limits.TurnTimeout)},
@@ -428,6 +430,11 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	}
 	if definition.KnowledgeContextMode != "" && !turn.ValidKnowledgeContextMode(definition.KnowledgeContextMode) {
 		return nil, codedError(ErrorCodeDefinitionInvalid, fmt.Sprintf("%s.knowledge_context_mode must be %q or %q", field, turn.KnowledgeContextModeAuto, turn.KnowledgeContextModeOnDemand))
+	}
+	if definition.ReasoningEffort != "" {
+		if _, ok := runtimeingress.ParseEffortLevel(definition.ReasoningEffort); !ok {
+			return nil, codedError(ErrorCodePersonaInvalid, field+`.reasoning_effort must be "auto", "off", "low", "medium", "high" or "max"`)
+		}
 	}
 	builtin, isBuiltin := builtinByID(override.ID)
 	if isBuiltin {

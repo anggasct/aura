@@ -81,6 +81,9 @@ func CanSteer(target, incoming *Descriptor) bool {
 	if incoming.TierHint != "" && incoming.TierHint != runtimeingress.TierHintAuto {
 		return false
 	}
+	if incoming.EffortHint != "" && incoming.EffortHint != runtimeingress.EffortAuto {
+		return false
+	}
 	if incoming.WebOnly != target.WebOnly {
 		return false
 	}

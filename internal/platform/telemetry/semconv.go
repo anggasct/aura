@@ -59,6 +59,7 @@ const (
 
 	MetricToolCacheEventsTotal        = "aura.tool.cache.events_total"
 	MetricModelAdaptiveDecisionsTotal = "aura.model.adaptive_decisions_total"
+	MetricModelEffortDecisionsTotal   = "aura.model.effort_decisions_total"
 	MetricTurnDoomLoopEventsTotal     = "aura.turn.doom_loop.events_total"
 
 	MetricPluginReloadEventsTotal   = "plugin.reload.events.total"
@@ -114,6 +115,10 @@ const (
 	AttrModelAdaptiveTier      = "aura.model.adaptive_tier"
 	AttrModelAdaptiveReason    = "aura.model.adaptive_reason"
 	AttrModelAdaptiveEscalated = "aura.model.adaptive_escalated"
+
+	AttrModelEffortLevel     = "aura.model.effort_level"
+	AttrModelEffortReason    = "aura.model.effort_reason"
+	AttrModelEffortEscalated = "aura.model.effort_escalated"
 
 	AttrTurnDoomLoopStage = "aura.turn.doom_loop.stage"
 	AttrTurnDoomLoopKind  = "aura.turn.doom_loop.kind"
@@ -275,6 +280,7 @@ var metricLabelAttrs = map[string][]string{
 	MetricOperationConfirmationTotal:       {AttrOutcome},
 	MetricToolCacheEventsTotal:             {AttrToolCacheOutcome, AttrToolCacheDomain},
 	MetricModelAdaptiveDecisionsTotal:      {AttrModelAdaptiveTier, AttrModelAdaptiveReason, AttrModelAdaptiveEscalated},
+	MetricModelEffortDecisionsTotal:        {AttrModelEffortLevel, AttrModelEffortReason, AttrModelEffortEscalated},
 	MetricTurnDoomLoopEventsTotal:          {AttrTurnDoomLoopStage, AttrTurnDoomLoopKind},
 	MetricPluginReloadEventsTotal:          {AttrPluginReloadAction, AttrPluginReloadOutcome},
 	MetricPluginReloadDrainDuration:        {AttrPluginReloadAction},

@@ -16,13 +16,15 @@ type scriptAdapter struct {
 	err       error
 	calls     int
 	sawBudget *InvocationBudget
+	lastReq   *llm.LLMRequest
 }
 
 func (s *scriptAdapter) Name() string { return s.name }
 
-func (s *scriptAdapter) GenerateContent(ctx context.Context, _ *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+func (s *scriptAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
 	return func(yield func(*llm.LLMResponse, error) bool) {
 		s.calls++
+		s.lastReq = req
 		s.sawBudget = BudgetFromContext(ctx)
 		if s.sawBudget != nil {
 			_ = s.sawBudget.RecordAttempt(ctx)
@@ -153,22 +155,22 @@ func TestAdaptiveRouteAdapterDeterministicDecisionsAndCapabilities(t *testing.T)
 			{InlineData: &llm.Blob{MIMEType: "image/png", Data: []byte{1, 2, 3}}},
 		}}},
 	}
-	fastHintCtx := WithAdaptiveHints(t.Context(), AdaptiveHints{TierHint: TierHintFast})
+	fastHintCtx := WithAdaptiveHints(t.Context(), &AdaptiveHints{TierHint: TierHintFast})
 	if d := adapter.Decide(fastHintCtx, visionReq); d.Tier != TierHintDeep || d.Reason != AdaptiveReasonCapabilityGate {
 		t.Errorf("vision with /fast decision = %+v, want deep/capability_gate", d)
 	}
 
-	deepHintCtx := WithAdaptiveHints(t.Context(), AdaptiveHints{TierHint: TierHintDeep})
+	deepHintCtx := WithAdaptiveHints(t.Context(), &AdaptiveHints{TierHint: TierHintDeep})
 	if d := adapter.Decide(deepHintCtx, simpleReq); d.Tier != TierHintDeep || d.Reason != AdaptiveReasonOwnerOverrideDeep {
 		t.Errorf("/deep decision = %+v, want deep/owner_override_deep", d)
 	}
 
-	originCtx := WithAdaptiveHints(t.Context(), AdaptiveHints{Origin: "workflow"})
+	originCtx := WithAdaptiveHints(t.Context(), &AdaptiveHints{Origin: "workflow"})
 	if d := adapter.Decide(originCtx, simpleReq); d.Tier != TierHintDeep || d.Reason != AdaptiveReasonOriginDeep {
 		t.Errorf("workflow origin decision = %+v, want deep/origin_deep", d)
 	}
 
-	skillCtx := WithAdaptiveHints(t.Context(), AdaptiveHints{HasSkillPin: true})
+	skillCtx := WithAdaptiveHints(t.Context(), &AdaptiveHints{HasSkillPin: true})
 	if d := adapter.Decide(skillCtx, simpleReq); d.Tier != TierHintDeep || d.Reason != AdaptiveReasonSkillActive {
 		t.Errorf("skill active decision = %+v, want deep/skill_active", d)
 	}
@@ -330,7 +332,7 @@ func TestAdaptiveRouteAdapterSharedBudgetAndPreStreamEscalation(t *testing.T) {
 			t.Fatalf("fast metadata = %+v, want model_definition_id=fast_def", gotFast)
 		}
 
-		deepCtx := WithAdaptiveHints(t.Context(), AdaptiveHints{TierHint: TierHintDeep})
+		deepCtx := WithAdaptiveHints(t.Context(), &AdaptiveHints{TierHint: TierHintDeep})
 		var gotDeep *llm.LLMResponse
 		for resp, err := range adapter.GenerateContent(deepCtx, simpleReq, false) {
 			if err != nil {
@@ -427,4 +429,167 @@ func TestCircuitManagerCanAllowDoesNotConsumeHalfOpenProbe(t *testing.T) {
 	if !allowed || !isProbe {
 		t.Fatalf("Allow() after canAllow() = (%v, %v), want (true, true)", allowed, isProbe)
 	}
+}
+
+func TestAdaptiveRouteAdapterEffortRoutingAndCapabilitySafety(t *testing.T) {
+	defs := adaptiveTestDefs()
+	simpleReq := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "hello"}}}},
+	}
+
+	t.Run("non-reasoning fast serves auto effort without capability gate and omits ThinkingConfig", func(t *testing.T) {
+		fast := &scriptAdapter{name: "fast", responses: []*llm.LLMResponse{textResponse("hi", "fast_def")}}
+		deep := &scriptAdapter{name: "deep", responses: []*llm.LLMResponse{textResponse("deep", "deep_def")}}
+		var observed []EffortDecision
+		adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+			Name:           "deep",
+			FastRouteName:  "fast",
+			FastRoute:      SingleCandidateRoute("fast_def"),
+			FastAdapter:    fast,
+			DeepRouteName:  "deep",
+			DeepRoute:      SingleCandidateRoute("deep_def"),
+			DeepAdapter:    deep,
+			Definitions:    defs,
+			Policy:         AdaptiveConfig{Enabled: true, FastRoute: "fast", DeepRoute: "deep"},
+			EffortObserver: func(_ context.Context, d EffortDecision) { observed = append(observed, d) },
+		})
+		if err != nil {
+			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+		}
+		var got *llm.LLMResponse
+		for resp, err := range adapter.GenerateContent(t.Context(), simpleReq, false) {
+			if err != nil {
+				t.Fatalf("GenerateContent: %v", err)
+			}
+			got = resp
+		}
+		if fast.calls != 1 || deep.calls != 0 {
+			t.Fatalf("calls = fast:%d deep:%d, want 1/0", fast.calls, deep.calls)
+		}
+		if fast.lastReq != nil && fast.lastReq.Config != nil && fast.lastReq.Config.ThinkingConfig != nil {
+			t.Fatalf("expected ThinkingConfig omitted on non-reasoning fast model, got %+v", fast.lastReq.Config.ThinkingConfig)
+		}
+		if got.CustomMetadata["effort_reason"] != EffortReasonCapabilityDisabled || got.CustomMetadata["effort_level"] != "off" {
+			t.Fatalf("metadata = %+v, want effort_capability_disabled/off", got.CustomMetadata)
+		}
+		if len(observed) != 1 || observed[0].Reason != EffortReasonCapabilityDisabled {
+			t.Fatalf("observed = %+v", observed)
+		}
+	})
+
+	t.Run("explicit /effort high and max route to deep with AdaptiveReasonEffortOverride", func(t *testing.T) {
+		for _, lvl := range []EffortLevel{EffortHigh, EffortMax} {
+			fast := &scriptAdapter{name: "fast", responses: []*llm.LLMResponse{textResponse("fast", "fast_def")}}
+			deep := &scriptAdapter{name: "deep", responses: []*llm.LLMResponse{textResponse("deep", "deep_def")}}
+			adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+				Name:          "deep",
+				FastRouteName: "fast",
+				FastRoute:     SingleCandidateRoute("fast_def"),
+				FastAdapter:   fast,
+				DeepRouteName: "deep",
+				DeepRoute:     SingleCandidateRoute("deep_def"),
+				DeepAdapter:   deep,
+				Definitions:   defs,
+				Policy:        AdaptiveConfig{Enabled: true, FastRoute: "fast", DeepRoute: "deep"},
+			})
+			if err != nil {
+				t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+			}
+			ctx := WithAdaptiveHints(t.Context(), &AdaptiveHints{EffortHint: lvl})
+			var got *llm.LLMResponse
+			for resp, err := range adapter.GenerateContent(ctx, simpleReq, false) {
+				if err != nil {
+					t.Fatalf("GenerateContent: %v", err)
+				}
+				got = resp
+			}
+			if fast.calls != 0 || deep.calls != 1 {
+				t.Fatalf("level=%s calls = fast:%d deep:%d, want 0/1", lvl, fast.calls, deep.calls)
+			}
+			if got.CustomMetadata["adaptive_reason"] != AdaptiveReasonEffortOverride {
+				t.Fatalf("adaptive_reason = %v, want %s", got.CustomMetadata["adaptive_reason"], AdaptiveReasonEffortOverride)
+			}
+			if deep.lastReq == nil || deep.lastReq.Config == nil || deep.lastReq.Config.ThinkingConfig == nil || deep.lastReq.Config.ThinkingConfig.ThinkingLevel != string(lvl) {
+				t.Fatalf("deep ThinkingConfig = %+v, want level %s", deep.lastReq, lvl)
+			}
+			if got.CustomMetadata["effort_level"] != string(lvl) || got.CustomMetadata["effort_reason"] != EffortReasonOwnerOverride {
+				t.Fatalf("effort metadata = %+v", got.CustomMetadata)
+			}
+		}
+	})
+
+	t.Run("fast failure escalation attaches medium ThinkingConfig on deep", func(t *testing.T) {
+		fast := &scriptAdapter{name: "fast", err: errors.New("upstream 503")}
+		deep := &scriptAdapter{name: "deep", responses: []*llm.LLMResponse{textResponse("recovered", "deep_def")}}
+		adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+			Name:          "deep",
+			FastRouteName: "fast",
+			FastRoute:     SingleCandidateRoute("fast_def"),
+			FastAdapter:   fast,
+			DeepRouteName: "deep",
+			DeepRoute:     SingleCandidateRoute("deep_def"),
+			DeepAdapter:   deep,
+			Definitions:   defs,
+			Policy:        AdaptiveConfig{Enabled: true, FastRoute: "fast", DeepRoute: "deep"},
+		})
+		if err != nil {
+			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+		}
+		var got *llm.LLMResponse
+		for resp, err := range adapter.GenerateContent(t.Context(), simpleReq, false) {
+			if err != nil {
+				t.Fatalf("GenerateContent: %v", err)
+			}
+			got = resp
+		}
+		if deep.lastReq == nil || deep.lastReq.Config == nil || deep.lastReq.Config.ThinkingConfig == nil || deep.lastReq.Config.ThinkingConfig.ThinkingLevel != string(EffortMedium) {
+			t.Fatalf("escalated deep ThinkingConfig = %+v, want medium", deep.lastReq)
+		}
+		if got.CustomMetadata["effort_level"] != string(EffortMedium) {
+			t.Fatalf("effort_level = %v, want medium", got.CustomMetadata["effort_level"])
+		}
+	})
+
+	t.Run("speculative fast failure does not double-escalate floor before deep retry", func(t *testing.T) {
+		reasoningDefs := adaptiveTestDefs()
+		fastDef := reasoningDefs["fast_def"]
+		fastDef.Capabilities.Reasoning = true
+		reasoningDefs["fast_def"] = fastDef
+
+		fast := &scriptAdapter{name: "fast", err: errors.New("upstream 503")}
+		deep := &scriptAdapter{name: "deep", responses: []*llm.LLMResponse{textResponse("recovered", "deep_def")}}
+		adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+			Name:          "deep",
+			FastRouteName: "fast",
+			FastRoute:     SingleCandidateRoute("fast_def"),
+			FastAdapter:   fast,
+			DeepRouteName: "deep",
+			DeepRoute:     SingleCandidateRoute("deep_def"),
+			DeepAdapter:   deep,
+			Definitions:   reasoningDefs,
+			Policy:        AdaptiveConfig{Enabled: true, FastRoute: "fast", DeepRoute: "deep"},
+		})
+		if err != nil {
+			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+		}
+		signals := NewEffortStepSignals()
+		signals.RecordToolResult(true)
+		ctx := WithAdaptiveHints(t.Context(), &AdaptiveHints{
+			PersonaEffort: EffortLow,
+			StepSignals:   signals,
+		})
+		var got *llm.LLMResponse
+		for resp, err := range adapter.GenerateContent(ctx, simpleReq, false) {
+			if err != nil {
+				t.Fatalf("GenerateContent: %v", err)
+			}
+			got = resp
+		}
+		if got == nil || got.CustomMetadata["effort_level"] != string(EffortMedium) {
+			t.Fatalf("effort_level = %v, want medium (no double bump on same step)", got)
+		}
+		if snap := signals.Snapshot(); snap.Floor != EffortMedium {
+			t.Fatalf("signals.Floor = %q, want medium", snap.Floor)
+		}
+	})
 }

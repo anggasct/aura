@@ -16,19 +16,20 @@ import (
 )
 
 type AdaptiveRouteOptions struct {
-	Name          string
-	FastRouteName string
-	FastRoute     ModelRoute
-	FastAdapter   llm.LLM
-	DeepRouteName string
-	DeepRoute     ModelRoute
-	DeepAdapter   llm.LLM
-	Definitions   map[string]Definition
-	Providers     map[string]ProviderPreset
-	Circuits      *CircuitManager
-	Policy        AdaptiveConfig
-	Logger        *slog.Logger
-	Observer      func(ctx context.Context, decision AdaptiveDecision)
+	Name           string
+	FastRouteName  string
+	FastRoute      ModelRoute
+	FastAdapter    llm.LLM
+	DeepRouteName  string
+	DeepRoute      ModelRoute
+	DeepAdapter    llm.LLM
+	Definitions    map[string]Definition
+	Providers      map[string]ProviderPreset
+	Circuits       *CircuitManager
+	Policy         AdaptiveConfig
+	Logger         *slog.Logger
+	Observer       func(ctx context.Context, decision AdaptiveDecision)
+	EffortObserver func(ctx context.Context, decision EffortDecision)
 }
 
 type AdaptiveRouteAdapter struct {
@@ -48,8 +49,10 @@ type AdaptiveRouteAdapter struct {
 	escalateOnFail   bool
 	forceDeepTools   map[string]bool
 	forceDeepOrigins map[string]bool
+	effortPolicy     *EffortPolicyConfig
 	logger           *slog.Logger
 	observer         func(ctx context.Context, decision AdaptiveDecision)
+	effortObserver   func(ctx context.Context, decision EffortDecision)
 }
 
 func NewAdaptiveRouteAdapter(opts *AdaptiveRouteOptions) (*AdaptiveRouteAdapter, error) {
@@ -88,8 +91,10 @@ func NewAdaptiveRouteAdapter(opts *AdaptiveRouteOptions) (*AdaptiveRouteAdapter,
 		escalateOnFail:   opts.Policy.EffectiveEscalateOnFastFailure(),
 		forceDeepTools:   forceTools,
 		forceDeepOrigins: forceOrigins,
+		effortPolicy:     opts.Policy.Effort,
 		logger:           opts.Logger,
 		observer:         opts.Observer,
+		effortObserver:   opts.EffortObserver,
 	}, nil
 }
 
@@ -139,6 +144,9 @@ func (a *AdaptiveRouteAdapter) Decide(ctx context.Context, req *llm.LLMRequest) 
 		return AdaptiveDecision{Tier: TierHintDeep, Route: a.deepRouteName, Reason: AdaptiveReasonCapabilityGate}
 	}
 	hints := AdaptiveHintsFromContext(ctx)
+	if (hints.EffortHint == EffortHigh || hints.EffortHint == EffortMax) && !a.fastSupportsReasoning() {
+		return AdaptiveDecision{Tier: TierHintDeep, Route: a.deepRouteName, Reason: AdaptiveReasonEffortOverride}
+	}
 	if hints.TierHint == TierHintDeep {
 		return AdaptiveDecision{Tier: TierHintDeep, Route: a.deepRouteName, Reason: AdaptiveReasonOwnerOverrideDeep}
 	}
@@ -181,15 +189,23 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *llm.LLM
 		}
 		decision := a.Decide(reqCtx, req)
 		if decision.Tier == TierHintDeep {
+			effortDecision := a.resolveEffort(reqCtx, req, decision, a.deepSupportsReasoning(), false)
+			deepReq := a.prepareEffortRequest(req, effortDecision)
+			deepCtx := WithEffortDecision(reqCtx, effortDecision)
 			a.emitDecision(reqCtx, decision)
-			a.streamFrom(reqCtx, a.deepAdapter, req, stream, decision, a.deepRoute, yield)
+			a.emitEffortDecision(reqCtx, effortDecision)
+			a.streamFrom(deepCtx, a.deepAdapter, deepReq, stream, decision, effortDecision, a.deepRoute, yield)
 			return
 		}
+
+		fastEffort := a.resolveEffort(reqCtx, req, decision, a.fastSupportsReasoning(), true)
+		fastReq := a.prepareEffortRequest(req, fastEffort)
+		fastCtx := WithEffortDecision(reqCtx, fastEffort)
 
 		emittedPartial := false
 		var finalResp *llm.LLMResponse
 		var fastErr error
-		for resp, err := range a.fastAdapter.GenerateContent(reqCtx, req, stream) {
+		for resp, err := range a.fastAdapter.GenerateContent(fastCtx, fastReq, stream) {
 			if err != nil {
 				fastErr = err
 				break
@@ -219,22 +235,32 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *llm.LLM
 				Reason:    AdaptiveReasonFastFailureEscalated,
 				Escalated: true,
 			}
+			deepEffort := a.resolveEffort(reqCtx, req, escalated, a.deepSupportsReasoning(), false)
+			deepReq := a.prepareEffortRequest(req, deepEffort)
+			deepCtx := WithEffortDecision(reqCtx, deepEffort)
 			a.emitDecision(reqCtx, escalated)
-			a.streamFrom(reqCtx, a.deepAdapter, req, stream, escalated, a.deepRoute, yield)
+			a.emitEffortDecision(reqCtx, deepEffort)
+			a.streamFrom(deepCtx, a.deepAdapter, deepReq, stream, escalated, deepEffort, a.deepRoute, yield)
 			return
 		}
 
+		if fastEffort.Escalated {
+			if sig := AdaptiveHintsFromContext(reqCtx).StepSignals; sig != nil {
+				sig.RaiseFloor(fastEffort.Level, fastEffort.Reason)
+			}
+		}
 		a.emitDecision(reqCtx, decision)
+		a.emitEffortDecision(reqCtx, fastEffort)
 		if fastErr != nil {
 			var errResp *llm.LLMResponse
 			if finalResp != nil {
-				errResp = stampAdaptiveResponse(finalResp, decision, a.fastRoute)
+				errResp = stampAdaptiveResponse(finalResp, decision, fastEffort, a.fastRoute)
 			}
 			yield(errResp, fastErr)
 			return
 		}
 		if finalResp != nil {
-			yield(stampAdaptiveResponse(finalResp, decision, a.fastRoute), nil)
+			yield(stampAdaptiveResponse(finalResp, decision, fastEffort, a.fastRoute), nil)
 		}
 	}
 }
@@ -272,6 +298,7 @@ func (a *AdaptiveRouteAdapter) streamFrom(
 	req *llm.LLMRequest,
 	stream bool,
 	decision AdaptiveDecision,
+	effort EffortDecision,
 	route ModelRoute,
 	yield func(*llm.LLMResponse, error) bool,
 ) {
@@ -281,12 +308,79 @@ func (a *AdaptiveRouteAdapter) streamFrom(
 			return
 		}
 		if resp != nil && !resp.Partial {
-			resp = stampAdaptiveResponse(resp, decision, route)
+			resp = stampAdaptiveResponse(resp, decision, effort, route)
 		}
 		if !yield(resp, nil) {
 			return
 		}
 	}
+}
+
+func (a *AdaptiveRouteAdapter) emitEffortDecision(ctx context.Context, decision EffortDecision) {
+	if a.effortObserver != nil {
+		a.effortObserver(ctx, decision)
+	}
+}
+
+func (a *AdaptiveRouteAdapter) fastSupportsReasoning() bool {
+	return adapterSupportsReasoning(a.fastAdapter, a.fastRoute, a.definitions)
+}
+
+func (a *AdaptiveRouteAdapter) deepSupportsReasoning() bool {
+	return adapterSupportsReasoning(a.deepAdapter, a.deepRoute, a.definitions)
+}
+
+func adapterSupportsReasoning(adapter llm.LLM, route ModelRoute, definitions map[string]Definition) bool {
+	if adapter != nil {
+		if provider, ok := adapter.(interface{ Capabilities() (Capabilities, bool) }); ok {
+			if caps, found := provider.Capabilities(); found {
+				return caps.Reasoning
+			}
+		}
+	}
+	if caps, found := routeCapabilities(route, definitions); found {
+		return caps.Reasoning
+	}
+	return false
+}
+
+func (a *AdaptiveRouteAdapter) resolveEffort(ctx context.Context, req *llm.LLMRequest, decision AdaptiveDecision, reasoningSupported, skipCommitFloor bool) EffortDecision {
+	hints := AdaptiveHintsFromContext(ctx)
+	var hasComplexTool, complexPrompt bool
+	if req != nil {
+		_, hasComplexTool = inspectToolHistory(req.Contents, a.forceDeepTools)
+		complexPrompt = isComplexLatestUserPrompt(req.Contents, a.shortPromptRunes)
+	}
+	return ResolveEffort(&EffortResolveInput{
+		EffortHint:              hints.EffortHint,
+		PersonaEffort:           hints.PersonaEffort,
+		Policy:                  a.effortPolicy,
+		Tier:                    decision.Tier,
+		FastFailureEscalated:    decision.Reason == AdaptiveReasonFastFailureEscalated,
+		ComplexPrompt:           complexPrompt,
+		HasSkillPin:             hints.HasSkillPin,
+		ForceDeepOrigin:         hints.Origin != "" && a.forceDeepOrigins[hints.Origin],
+		HasComplexTool:          hasComplexTool,
+		EscalateOnToolIteration: a.escalateToolIter,
+		Signals:                 hints.StepSignals,
+		ReasoningSupported:      reasoningSupported,
+		SkipCommitFloor:         skipCommitFloor,
+	})
+}
+
+func (a *AdaptiveRouteAdapter) prepareEffortRequest(req *llm.LLMRequest, decision EffortDecision) *llm.LLMRequest {
+	if req == nil || decision.Reason == EffortReasonCapabilityDisabled {
+		return req
+	}
+	var budgets map[string]int32
+	if a.effortPolicy != nil {
+		budgets = a.effortPolicy.Budgets
+	}
+	tc := ThinkingConfigForEffort(decision.Level, budgets)
+	if tc == nil {
+		return req
+	}
+	return cloneRequestWithThinking(req, tc)
 }
 
 func (a *AdaptiveRouteAdapter) emitDecision(ctx context.Context, decision AdaptiveDecision) {
@@ -467,12 +561,12 @@ func isMalformedOrEmptyResponse(resp *llm.LLMResponse) bool {
 	return !hasUseful
 }
 
-func stampAdaptiveResponse(resp *llm.LLMResponse, decision AdaptiveDecision, route ModelRoute) *llm.LLMResponse {
+func stampAdaptiveResponse(resp *llm.LLMResponse, decision AdaptiveDecision, effort EffortDecision, route ModelRoute) *llm.LLMResponse {
 	if resp == nil {
 		return nil
 	}
 	cloned := *resp
-	meta := make(map[string]any, len(resp.CustomMetadata)+4)
+	meta := make(map[string]any, len(resp.CustomMetadata)+7)
 	maps.Copy(meta, resp.CustomMetadata)
 	existingModelDefID, _ := meta["model_definition_id"].(string)
 	if strings.TrimSpace(existingModelDefID) == "" && len(route.Candidates) == 1 && strings.TrimSpace(route.Candidates[0]) != "" {
@@ -481,6 +575,9 @@ func stampAdaptiveResponse(resp *llm.LLMResponse, decision AdaptiveDecision, rou
 	meta["adaptive_tier"] = string(decision.Tier)
 	meta["adaptive_reason"] = decision.Reason
 	meta["adaptive_escalated"] = decision.Escalated
+	meta["effort_level"] = string(effort.Level)
+	meta["effort_reason"] = effort.Reason
+	meta["effort_escalated"] = effort.Escalated
 	cloned.CustomMetadata = meta
 	return &cloned
 }

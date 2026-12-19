@@ -421,6 +421,9 @@
               "model_route": {
                 "type": "string"
               },
+              "reasoning_effort": {
+                "type": "string"
+              },
               "adaptive_routing": {
                 "type": "object",
                 "properties": {
@@ -1106,6 +1109,26 @@
               "items": {
                 "type": "string"
               }
+            },
+            "effort": {
+              "type": "object",
+              "properties": {
+                "default": {
+                  "type": "string"
+                },
+                "auto_escalate": {
+                  "type": "boolean"
+                },
+                "budgets": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                  }
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false

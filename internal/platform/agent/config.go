@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
+	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
 
 const (
@@ -78,6 +79,7 @@ type Persona struct {
 	CoreTools       []string                `json:"core_tools,omitempty"`
 	RoutingTags     []string                `json:"routing_tags"`
 	ModelRoute      string                  `json:"model_route"`
+	ReasoningEffort string                  `json:"reasoning_effort,omitempty"`
 	AdaptiveRouting *PersonaAdaptiveRouting `json:"adaptive_routing,omitempty"`
 	MemoryScope     string                  `json:"memory_scope,omitempty"`
 	Limits          PersonaLimits           `json:"limits"`
@@ -248,6 +250,11 @@ func (c Config) validateAccess() error {
 					return configkit.Field(field+".a2a.skills", fault.New(ErrorCodePersonaInvalid, "must not list a skill twice"))
 				}
 				seenSkills[sk] = struct{}{}
+			}
+		}
+		if definition.ReasoningEffort != "" {
+			if _, ok := runtimeingress.ParseEffortLevel(definition.ReasoningEffort); !ok {
+				return configkit.Field(field+".reasoning_effort", fault.New(ErrorCodePersonaInvalid, "must be \"auto\", \"off\", \"low\", \"medium\", \"high\" or \"max\""))
 			}
 		}
 	}

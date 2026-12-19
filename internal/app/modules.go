@@ -1999,6 +1999,7 @@ func adaptiveModelResolver(
 	routeModel func(route string) (string, error),
 	logger *slog.Logger,
 	observer func(ctx context.Context, decision model.AdaptiveDecision),
+	effortObserver func(ctx context.Context, decision model.EffortDecision),
 ) func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel aurallm.LLM) (aurallm.LLM, error) {
 	if cfg == nil || registry == nil || routeModel == nil {
 		return nil
@@ -2052,19 +2053,20 @@ func adaptiveModelResolver(
 			deepRouteName = "primary"
 		}
 		return model.NewAdaptiveRouteAdapter(&model.AdaptiveRouteOptions{
-			Name:          deepRouteName,
-			FastRouteName: fastRouteName,
-			FastRoute:     modelRouteFor(cfg, fastRouteName),
-			FastAdapter:   fastAdapter,
-			DeepRouteName: deepRouteName,
-			DeepRoute:     modelRouteFor(cfg, deepRouteName),
-			DeepAdapter:   resolvedDeep,
-			Definitions:   cfg.Models.Definitions,
-			Providers:     cfg.Models.Providers,
-			Circuits:      registry.Circuits(),
-			Policy:        policy,
-			Logger:        logger,
-			Observer:      observer,
+			Name:           deepRouteName,
+			FastRouteName:  fastRouteName,
+			FastRoute:      modelRouteFor(cfg, fastRouteName),
+			FastAdapter:    fastAdapter,
+			DeepRouteName:  deepRouteName,
+			DeepRoute:      modelRouteFor(cfg, deepRouteName),
+			DeepAdapter:    resolvedDeep,
+			Definitions:    cfg.Models.Definitions,
+			Providers:      cfg.Models.Providers,
+			Circuits:       registry.Circuits(),
+			Policy:         policy,
+			Logger:         logger,
+			Observer:       observer,
+			EffortObserver: effortObserver,
 		})
 	}
 }
@@ -8229,6 +8231,8 @@ type agentStepExecutorInput struct {
 	toolBudget        harness.ToolBudget
 	deferredDiscovery *harness.DeferredDiscoveryConfig
 	doomLoopObserver  func(context.Context, string, string)
+	effortPolicy      *model.EffortPolicyConfig
+	effortObserver    func(context.Context, model.EffortDecision)
 	logger            *slog.Logger
 }
 
@@ -8259,6 +8263,12 @@ func newAgentStepExecutor(in *agentStepExecutorInput) (*harness.Executor, error)
 	if in.doomLoopObserver != nil {
 		opts = append(opts, harness.WithDoomLoopObserver(in.doomLoopObserver))
 	}
+	if in.effortPolicy != nil {
+		opts = append(opts, harness.WithEffortPolicy(in.effortPolicy))
+	}
+	if in.effortObserver != nil {
+		opts = append(opts, harness.WithEffortObserver(in.effortObserver))
+	}
 	readOnly, err := newReadOnlyAgentStepTools(in.builtin)
 	if err != nil {
 		return nil, err
@@ -8286,7 +8296,7 @@ func (b *build) newAgentStepExecutor() (*harness.Executor, error) {
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
 		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), deferredDiscovery: deferredDiscoveryFromTools(b.cfg.Tools),
-		doomLoopObserver: b.doomLoopObserver(), logger: b.logger,
+		doomLoopObserver: b.doomLoopObserver(), effortPolicy: b.effortPolicy, effortObserver: b.effortObserver, logger: b.logger,
 	})
 }
 
@@ -8303,6 +8313,8 @@ type childExecutorInput struct {
 	deferredDiscovery *harness.DeferredDiscoveryConfig
 	taintObserver     func(context.Context, turn.TaintSource)
 	doomLoopObserver  func(context.Context, string, string)
+	effortPolicy      *model.EffortPolicyConfig
+	effortObserver    func(context.Context, model.EffortDecision)
 	logger            *slog.Logger
 }
 
@@ -8324,6 +8336,12 @@ func newChildExecutor(in *childExecutorInput) (*harness.Executor, error) {
 	if in.doomLoopObserver != nil {
 		opts = append(opts, harness.WithDoomLoopObserver(in.doomLoopObserver))
 	}
+	if in.effortPolicy != nil {
+		opts = append(opts, harness.WithEffortPolicy(in.effortPolicy))
+	}
+	if in.effortObserver != nil {
+		opts = append(opts, harness.WithEffortObserver(in.effortObserver))
+	}
 	if in.builtin != nil && len(in.builtin.Definitions()) > 0 {
 		opts = append(opts, harness.WithBuiltinToolExecutor(in.builtin))
 	}
@@ -8341,7 +8359,8 @@ func (b *build) newChildExecutor() (*harness.Executor, error) {
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
 		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), deferredDiscovery: deferredDiscoveryFromTools(b.cfg.Tools),
-		taintObserver: taintObserver, doomLoopObserver: b.doomLoopObserver(), logger: b.logger,
+		taintObserver: taintObserver, doomLoopObserver: b.doomLoopObserver(),
+		effortPolicy: b.effortPolicy, effortObserver: b.effortObserver, logger: b.logger,
 	})
 }
 

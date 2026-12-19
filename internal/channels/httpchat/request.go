@@ -32,6 +32,7 @@ type wireRequest struct {
 	N        *int          `json:"n"`
 
 	StreamOptions *wireStreamOptions `json:"stream_options"`
+	EffortHint    string             `json:"effort_hint,omitempty"`
 }
 
 type wireStreamOptions struct {
@@ -71,6 +72,7 @@ type chatRequest struct {
 	messages     []message
 	stream       bool
 	includeUsage bool
+	effortHint   string
 }
 
 func (r *chatRequest) final() *message {
@@ -96,7 +98,7 @@ func parseRequestWithOptions(body []byte, allowAudio bool) (*chatRequest, *error
 	if len(wire.Messages) == 0 {
 		return nil, &errMessagesRequired
 	}
-	parsed := &chatRequest{model: wire.Model, messages: make([]message, 0, len(wire.Messages))}
+	parsed := &chatRequest{model: wire.Model, messages: make([]message, 0, len(wire.Messages)), effortHint: wire.EffortHint}
 	if wire.Stream != nil && *wire.Stream {
 		parsed.stream = true
 		parsed.includeUsage = wire.StreamOptions != nil && wire.StreamOptions.IncludeUsage != nil && *wire.StreamOptions.IncludeUsage

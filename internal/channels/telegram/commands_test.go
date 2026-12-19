@@ -827,3 +827,12 @@ func TestTelegramHelpIsLocalized(t *testing.T) {
 		}
 	})
 }
+
+func TestTelegramEffortCommandForwardsEffortHint(t *testing.T) {
+	rig := newCommandRig(t, accessOpts{})
+	rig.handle(t, privateText(91, ownerUserID, "/effort high analyze this"))
+	accepted := rig.sink.accepted()
+	if len(accepted) != 1 || accepted[0].EffortHint != runtimeingress.EffortHigh {
+		t.Fatalf("accepted = %+v, want 1 envelope with EffortHint=high", accepted)
+	}
+}

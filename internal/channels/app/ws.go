@@ -416,6 +416,7 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 				Text           string   `json:"text"`
 				AttachmentIDs  []string `json:"attachment_ids,omitempty"`
 				TierHint       string   `json:"tier_hint,omitempty"`
+				EffortHint     string   `json:"effort_hint,omitempty"`
 				IdempotencyKey string   `json:"idempotency_key,omitempty"`
 			}
 			if err := json.Unmarshal(frame.Payload, &body); err != nil {
@@ -430,6 +431,7 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 				Text:          body.Text,
 				AttachmentIDs: body.AttachmentIDs,
 				TierHint:      body.TierHint,
+				EffortHint:    body.EffortHint,
 			})
 			if err != nil {
 				h.writeWSError(ctx, client, turn.HubStreamChat, wsErrorCode(err, "message_rejected"), err.Error())

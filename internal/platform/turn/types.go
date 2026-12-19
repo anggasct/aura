@@ -97,6 +97,7 @@ type TurnRequest struct {
 	Persona              *PersonaFingerprint
 	Skill                *SkillPin
 	TierHint             runtimeingress.TierHint
+	EffortHint           runtimeingress.EffortLevel
 	StreamPartial        bool
 	Knowledge            []string
 	KnowledgeContextMode string

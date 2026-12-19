@@ -20,6 +20,7 @@ const (
 	paramN                = "n"
 	paramSessionHeader    = "X-Aura-Session"
 	paramAfter            = "after"
+	paramEffortHint       = "effort_hint"
 )
 
 type errorSpec struct {
@@ -106,6 +107,10 @@ var (
 	errTierHeaderInvalid = errorSpec{
 		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "invalid_request",
 		message: "The X-Aura-Tier header must be fast or deep.", param: TierHeader,
+	}
+	errEffortHintInvalid = errorSpec{
+		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "invalid_request",
+		message: "The effort_hint field must be auto, off, low, medium, high, or max.", param: paramEffortHint,
 	}
 	errCursorInvalid = errorSpec{
 		status: http.StatusBadRequest, kind: errorTypeInvalidRequest, code: "invalid_request",

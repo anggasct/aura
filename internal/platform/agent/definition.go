@@ -23,6 +23,7 @@ type Definition struct {
 	CoreTools       []string
 	RoutingTags     []string
 	ModelRoute      string
+	ReasoningEffort string
 	AdaptiveRouting *PersonaAdaptiveRouting
 	MemoryScope     string
 	Limits          Limits
@@ -280,6 +281,9 @@ func (d *Definition) EvalDigest() string {
 	if len(d.CoreTools) > 0 {
 		canonical += "\ncore_tools=" + sorted(d.CoreTools)
 	}
+	if d.ReasoningEffort != "" {
+		canonical += "\nreasoning_effort=" + d.ReasoningEffort
+	}
 	return sha256Hex(canonical)
 }
 
@@ -303,6 +307,7 @@ func (d *Definition) clone() Definition {
 		CoreTools:       slices.Clone(d.CoreTools),
 		RoutingTags:     append([]string(nil), d.RoutingTags...),
 		ModelRoute:      d.ModelRoute,
+		ReasoningEffort: d.ReasoningEffort,
 		AdaptiveRouting: cloneAdaptiveRouting(d.AdaptiveRouting),
 		MemoryScope:     d.MemoryScope,
 		Limits:          d.Limits,

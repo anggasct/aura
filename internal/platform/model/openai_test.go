@@ -747,3 +747,47 @@ func TestOpenAIResponsesPromptCacheKeyReasoningAndDisjointUsage(t *testing.T) {
 		t.Fatalf("streamed responses usage = %+v", finalStreamed.UsageMetadata)
 	}
 }
+
+func TestBuildOpenAIRequestEffortLevels(t *testing.T) {
+	cases := []struct {
+		level      EffortLevel
+		wantEffort string
+	}{
+		{EffortOff, ""},
+		{EffortLow, "low"},
+		{EffortMedium, "medium"},
+		{EffortHigh, "high"},
+		{EffortMax, "high"},
+	}
+	for _, tc := range cases {
+		t.Run("effort_"+string(tc.level), func(t *testing.T) {
+			req := &llm.LLMRequest{
+				Model: "o3-mini",
+				Contents: []*llm.Content{
+					{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "solve"}}},
+				},
+				Config: &llm.GenerateContentConfig{
+					ThinkingConfig: ThinkingConfigForEffort(tc.level, nil),
+				},
+			}
+			raw, err := buildOpenAIRequestWithCaps(req, false, "auto", true, true, false)
+			if err != nil {
+				t.Fatalf("buildOpenAIRequestWithCaps: %v", err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			got, present := decoded["reasoning_effort"]
+			if tc.wantEffort == "" {
+				if present {
+					t.Fatalf("reasoning_effort = %v, want omitted", got)
+				}
+				return
+			}
+			if got != tc.wantEffort {
+				t.Fatalf("reasoning_effort = %v, want %q", got, tc.wantEffort)
+			}
+		})
+	}
+}
