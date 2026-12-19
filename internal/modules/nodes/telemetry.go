@@ -50,12 +50,11 @@ func (t *telemetry) recordCommand(ctx context.Context, nodeClass, capabilityID, 
 	}
 }
 
-func (t *telemetry) recordEvent(ctx context.Context, nodeClass, capabilityID, status string) {
+func (t *telemetry) recordEvent(ctx context.Context, capabilityID, status string) {
 	if t == nil || t.eventsIngested == nil {
 		return
 	}
 	t.eventsIngested.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("node_class", nodeClass),
 		attribute.String("capability_id", capabilityID),
 		attribute.String("status", status),
 	))

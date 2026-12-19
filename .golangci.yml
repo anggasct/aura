@@ -315,6 +315,13 @@ linters:
         text: G204
         path: internal/modules/gittools/push_linux\.go
 
+      # Launching owner-defined desktop named actions from a 0600 actions.yaml
+      # with explicit argv[] and zero shell invocation is this file's purpose.
+      - linters:
+          - gosec
+        text: G204
+        path: internal/nodeclient/actions\.go
+
       # Isolated worker worktree management launches the fixed "git" binary
       # with hooks disabled and validated ref/ID arguments.
       - linters:
@@ -353,6 +360,13 @@ linters:
           - gosec
         text: G117
         path: internal/modules/plugin/auth/store\.go
+
+      # Serializing the paired desktop node credential is this file's purpose:
+      # it is persisted atomically to a 0600 owner-only file and never logged.
+      - linters:
+          - gosec
+        text: G117
+        path: internal/nodeclient/credentials\.go
 
       # Retry jitter is not a security context. Scoped to the one file that
       # needs it rather than excluded repository-wide.

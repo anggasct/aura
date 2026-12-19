@@ -162,7 +162,7 @@ func TestNodeClientEventOutboxFlushAndPairVerify(t *testing.T) {
 	defer srv.Close()
 
 	outbox := NewEventOutbox()
-	outbox.Enqueue(BufferedEvent{
+	outbox.Enqueue(&BufferedEvent{
 		ProtocolVersion: ProtocolVersionV1,
 		EventKind:       "device.state",
 		DedupeKey:       "dk-1",

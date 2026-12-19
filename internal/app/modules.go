@@ -14894,7 +14894,7 @@ func buildNodesModule(w *nodesModuleWiring) (*nodes.Module, error) {
 	if w.identity != nil {
 		signer = w.identity
 	}
-	svc, err := nodes.NewService(nodes.ServiceOptions{
+	svc, err := nodes.NewService(&nodes.ServiceOptions{
 		Config:          w.cfg,
 		Store:           store,
 		Devices:         devLookup,
@@ -15011,7 +15011,8 @@ func (s *nodesProactiveSource) Observe(ctx context.Context, _ time.Time) ([]proa
 		return nil, err
 	}
 	out := make([]proactive.Observation, 0, len(events))
-	for _, ev := range events {
+	for i := range events {
+		ev := &events[i]
 		occ, pErr := time.Parse(time.RFC3339Nano, ev.OccurredAt)
 		if pErr != nil {
 			occ = time.Now().UTC()

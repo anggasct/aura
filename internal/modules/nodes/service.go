@@ -95,8 +95,8 @@ type Service struct {
 	eventRates map[string]*eventRateWindow
 }
 
-func NewService(opts ServiceOptions) (*Service, error) {
-	if opts.Store == nil {
+func NewService(opts *ServiceOptions) (*Service, error) {
+	if opts == nil || opts.Store == nil {
 		return nil, newErr(ErrorCodeInvalidArgument, "nodes service requires a store")
 	}
 	cfg := opts.Config
@@ -143,7 +143,8 @@ func (s *Service) PushPolicyUpdated(ctx context.Context, deviceID, reason string
 		return
 	}
 	items := make([]PolicyUpdatedCapability, 0, len(caps))
-	for _, c := range caps {
+	for i := range caps {
+		c := &caps[i]
 		cfg := c.ConfigJSON
 		if len(cfg) == 0 {
 			cfg = json.RawMessage(`{}`)
@@ -273,7 +274,7 @@ func (s *Service) HandleNodeFrame(ctx context.Context, dev *appdevice.Device, fr
 		if err := json.Unmarshal(frame.Payload, &res); err != nil {
 			return newErr(ErrorCodeInvalidArgument, "invalid node.cmd.result payload")
 		}
-		s.deliverCommandResult(dev.ID, res)
+		s.deliverCommandResult(dev.ID, &res)
 		return nil
 
 	case FrameNodeEventV1:
@@ -350,7 +351,7 @@ func (s *Service) IngestEvent(ctx context.Context, dev *appdevice.Device, ev *Ev
 		return EventAckFrame{Accepted: false, Code: string(ErrorCodeInvalidArgument)}
 	}
 	if !s.allowEventRate(dev.ID) {
-		s.metrics.recordEvent(ctx, "", ev.EventKind, "rate_limited")
+		s.metrics.recordEvent(ctx, ev.EventKind, "rate_limited")
 		return EventAckFrame{DedupeKey: ev.DedupeKey, Accepted: false, Code: string(ErrorCodeRateLimited)}
 	}
 	if ev.ProtocolVersion != "" && ev.ProtocolVersion != ProtocolVersionV1 {
@@ -362,15 +363,15 @@ func (s *Service) IngestEvent(ctx context.Context, dev *appdevice.Device, ev *Ev
 	if reqCap := CapabilityForEventKind(ev.EventKind); reqCap != "" {
 		capRec, found, err := s.store.GetCapability(ctx, dev.ID, reqCap)
 		if err != nil || !found || !capRec.OSSupported {
-			s.metrics.recordEvent(ctx, "", reqCap, "unsupported")
+			s.metrics.recordEvent(ctx, reqCap, "unsupported")
 			return EventAckFrame{DedupeKey: ev.DedupeKey, Accepted: false, Code: string(ErrorCodeCapabilityUnsupported)}
 		}
 		if capRec.OSPermission != OSPermGranted {
-			s.metrics.recordEvent(ctx, "", reqCap, "os_permission_revoked")
+			s.metrics.recordEvent(ctx, reqCap, "os_permission_revoked")
 			return EventAckFrame{DedupeKey: ev.DedupeKey, Accepted: false, Code: string(ErrorCodeOSPermissionRevoked)}
 		}
 		if !capRec.OwnerEnabled {
-			s.metrics.recordEvent(ctx, "", reqCap, "disabled")
+			s.metrics.recordEvent(ctx, reqCap, "disabled")
 			return EventAckFrame{DedupeKey: ev.DedupeKey, Accepted: false, Code: string(ErrorCodeCapabilityDisabled)}
 		}
 	}
@@ -380,10 +381,10 @@ func (s *Service) IngestEvent(ctx context.Context, dev *appdevice.Device, ev *Ev
 		if code == "" {
 			code = string(ErrorCodeInvalidArgument)
 		}
-		s.metrics.recordEvent(ctx, "", ev.EventKind, "rejected")
+		s.metrics.recordEvent(ctx, ev.EventKind, "rejected")
 		return EventAckFrame{DedupeKey: ev.DedupeKey, Accepted: false, Code: code}
 	}
-	s.metrics.recordEvent(ctx, "", ev.EventKind, "accepted")
+	s.metrics.recordEvent(ctx, ev.EventKind, "accepted")
 	return EventAckFrame{DedupeKey: ev.DedupeKey, Accepted: true, Duplicate: dup}
 }
 
@@ -402,7 +403,10 @@ func (s *Service) IngestEventBatch(ctx context.Context, dev *appdevice.Device, e
 	return results, nil
 }
 
-func (s *Service) deliverCommandResult(deviceID string, res CommandResultFrame) {
+func (s *Service) deliverCommandResult(deviceID string, res *CommandResultFrame) {
+	if res == nil {
+		return
+	}
 	s.mu.Lock()
 	cmd, ok := s.inflight[res.CommandID]
 	if ok && cmd.deviceID == deviceID && (cmd.intentID == "" || res.IntentID == "" || cmd.intentID == res.IntentID) {
@@ -413,7 +417,7 @@ func (s *Service) deliverCommandResult(deviceID string, res CommandResultFrame) 
 	s.mu.Unlock()
 	if ok {
 		select {
-		case cmd.resultCh <- inflightOutcome{result: res}:
+		case cmd.resultCh <- inflightOutcome{result: *res}:
 		default:
 		}
 	}
@@ -426,7 +430,7 @@ type ArtifactUploadResult struct {
 	SizeBytes  int64  `json:"size_bytes"`
 }
 
-func allowedCaptureMediaType(mt string) (isClip bool, ok bool) {
+func allowedCaptureMediaType(mt string) (isClip, ok bool) {
 	base := strings.ToLower(strings.TrimSpace(strings.Split(mt, ";")[0]))
 	switch base {
 	case "image/jpeg", "image/png", "image/webp":
@@ -1009,7 +1013,7 @@ func validateDesktopActionParams(action *DesktopAction, params json.RawMessage) 
 		AdditionalProperties *bool                     `json:"additionalProperties"`
 	}
 	if err := json.Unmarshal(action.ArgsSchema, &schema); err != nil {
-		return nil
+		return wrapErr(ErrorCodeInvalidArgument, "invalid desktop action args_schema", err)
 	}
 	if schema.Type != "" && schema.Type != "object" {
 		return nil

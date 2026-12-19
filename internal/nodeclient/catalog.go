@@ -3,7 +3,9 @@ package nodeclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -18,12 +20,12 @@ const (
 	opActionsValidate = "node.actions.validate"
 )
 
-func fieldsOutput(kind operation.OutputKind, names ...string) operation.Output {
+func fieldsOutput(names ...string) operation.Output {
 	fields := make([]operation.OutputField, 0, len(names))
 	for _, name := range names {
 		fields = append(fields, operation.OutputField{Name: name})
 	}
-	return operation.Output{Kind: kind, Fields: fields}
+	return operation.Output{Kind: operation.OutputRecord, Fields: fields}
 }
 
 func Catalog() operation.Catalog {
@@ -43,7 +45,7 @@ func Catalog() operation.Catalog {
 					{Name: "uri", Kind: operation.KindString, Summary: "aura://pair URI from the server", Required: true, MinLength: 10, MaxLength: 2048},
 					{Name: "credentials", Kind: operation.KindPath, Summary: "optional credentials output path"},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "server_url", "fingerprint", "verified"),
+				Output: fieldsOutput("server_url", "fingerprint", "verified"),
 			},
 			{
 				ID:          opRun,
@@ -56,7 +58,7 @@ func Catalog() operation.Catalog {
 					{Name: "actions", Kind: operation.KindPath, Summary: "path to 0600 actions.yaml"},
 					{Name: "credentials", Kind: operation.KindPath, Summary: "optional credentials file path"},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "status"),
+				Output: fieldsOutput("status"),
 			},
 			{
 				ID:       opStatus,
@@ -67,7 +69,7 @@ func Catalog() operation.Catalog {
 				Params: []operation.Param{
 					{Name: "credentials", Kind: operation.KindPath, Summary: "optional credentials file path"},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "paired", "server_url", "device_id", "fingerprint"),
+				Output: fieldsOutput("paired", "server_url", "device_id", "fingerprint"),
 			},
 			{
 				ID:       opActionsValidate,
@@ -78,7 +80,7 @@ func Catalog() operation.Catalog {
 				Params: []operation.Param{
 					{Name: "path", Kind: operation.KindPath, Summary: "path to actions.yaml", Required: true, Position: 1},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "valid", "action_count"),
+				Output: fieldsOutput("valid", "action_count"),
 			},
 		},
 	}
@@ -181,7 +183,10 @@ func handleNodeStatus(_ context.Context, call *operation.Call) (operation.Result
 	}
 	creds, err := LoadCredentials(credPath)
 	if err != nil {
-		return operation.Result{Data: json.RawMessage(`{"paired":false,"server_url":"","device_id":"","fingerprint":""}`)}, nil
+		if errors.Is(err, os.ErrNotExist) {
+			return operation.Result{Data: json.RawMessage(`{"paired":false,"server_url":"","device_id":"","fingerprint":""}`)}, nil
+		}
+		return operation.Result{}, err
 	}
 	raw, err := json.Marshal(struct {
 		Paired      bool   `json:"paired"`

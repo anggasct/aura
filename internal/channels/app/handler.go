@@ -198,9 +198,6 @@ func (h *Handler) CloseDeviceConnections(deviceID string) {
 		return
 	}
 	h.wsMgr.closeDevice(deviceID)
-	if h.nodeLifecycle != nil {
-		h.nodeLifecycle.OnDeviceDisconnected(context.Background(), deviceID)
-	}
 }
 
 func (h *Handler) SendToDevice(ctx context.Context, deviceID string, frame *turn.HubFrame) error {
