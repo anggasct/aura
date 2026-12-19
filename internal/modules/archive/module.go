@@ -47,6 +47,9 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if cfg.DefaultEncAlg == "" {
 		cfg.DefaultEncAlg = DefaultEncAlg
 	}
+	if cfg.ChunkSize <= 0 {
+		cfg.ChunkSize = DefaultConfigChunkSize
+	}
 	if cfg.RebuildBatchSize <= 0 {
 		cfg.RebuildBatchSize = DefaultRebuildBatchSize
 	}

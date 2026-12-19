@@ -13,12 +13,12 @@ const (
 	operationRebuildIndices = "archive.rebuild-indices"
 )
 
-func fieldsOutput(kind operation.OutputKind, names ...string) operation.Output {
+func recordOutput(names ...string) operation.Output {
 	fields := make([]operation.OutputField, 0, len(names))
 	for _, name := range names {
 		fields = append(fields, operation.OutputField{Name: name})
 	}
-	return operation.Output{Kind: kind, Fields: fields}
+	return operation.Output{Kind: operation.OutputRecord, Fields: fields}
 }
 
 func Catalog() operation.Catalog {
@@ -33,8 +33,8 @@ func Catalog() operation.Catalog {
 			{
 				ID:          operationExport,
 				Summary:     "Export canonical personal truth to an aura-archive.v1 bundle",
-				Description: "Exports canonical sessions, events, memory documents, profile facts, goals, tombstones, and raw artifacts into a deterministic, signed aura-archive.v1 bundle (encrypted by default; fail-closed secret screening on plaintext export).",
-				Exposure:    operation.ExposureOwner,
+				Description: "Exports canonical sessions, events, memory documents, profile facts, evidence, goals, artifact refs, tombstones, and raw blobs into a deterministic, signed aura-archive.v1 bundle (encrypted by default; fail-closed secret screening on plaintext export).",
+				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitExternalIdempotent,
 				Params: []operation.Param{
@@ -42,8 +42,7 @@ func Catalog() operation.Catalog {
 					{Name: "encrypted", Kind: operation.KindBoolean, Summary: "encrypt archive with an aura-envelope.v1 AEAD envelope"},
 					{Name: "key_id", Kind: operation.KindString, Summary: "owner archive key id (defaults to active key)"},
 				},
-				Output: fieldsOutput(
-					operation.OutputRecord,
+				Output: recordOutput(
 					"archive_id",
 					"format_version",
 					"encrypted",
@@ -61,14 +60,13 @@ func Catalog() operation.Catalog {
 				ID:          operationVerify,
 				Summary:     "Verify archive signatures, stream digests, blobs, and tombstone hash chain",
 				Description: "Offline-capable verification of envelope and manifest signatures, every canonical JSONL stream SHA-256, every artifact blob digest, and the unbroken tombstone hash chain.",
-				Exposure:    operation.ExposureOwner,
+				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
 				Params: []operation.Param{
 					{Name: "input", Kind: operation.KindString, Required: true, Summary: "archive directory or .tar path to verify"},
 				},
-				Output: fieldsOutput(
-					operation.OutputRecord,
+				Output: recordOutput(
 					"valid",
 					"archive_id",
 					"format_version",
@@ -86,33 +84,34 @@ func Catalog() operation.Catalog {
 			{
 				ID:          operationImport,
 				Summary:     "Verify and idempotently import an aura-archive.v1 bundle",
-				Description: "Verifies an aura-archive.v1 bundle and imports canonical records and artifacts idempotently while enforcing tombstone anti-resurrection.",
-				Exposure:    operation.ExposureOwner,
+				Description: "Verifies an aura-archive.v1 bundle and imports canonical records and artifacts idempotently while enforcing tombstone anti-resurrection and retroactive purging.",
+				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskDestructive,
 				Commit:      operation.CommitTransactional,
 				Preview:     true,
 				Params: []operation.Param{
 					{Name: "input", Kind: operation.KindString, Required: true, Summary: "archive directory or .tar path to import"},
 				},
-				Output: fieldsOutput(
-					operation.OutputRecord,
+				Output: recordOutput(
 					"archive_id",
 					"manifest_sha256",
 					"sessions_imported",
 					"events_imported",
 					"memory_imported",
 					"profile_imported",
+					"evidence_imported",
 					"goals_imported",
 					"artifacts_imported",
 					"tombstones_imported",
 					"skipped_tombstoned",
+					"retroactively_purged",
 				),
 			},
 			{
 				ID:           operationRewrap,
 				Summary:      "Rotate keys or upgrade crypto suite on an encrypted archive envelope",
 				Description:  "Re-wraps an encrypted aura-envelope.v1 archive under a rotated key or upgraded crypto suite without modifying inner_manifest_sha256 or historical hash chains.",
-				Exposure:     operation.ExposureOwner,
+				Exposure:     operation.ExposureHost,
 				Risk:         operation.RiskTrustGrant,
 				Commit:       operation.CommitExternalIdempotent,
 				Preview:      true,
@@ -124,8 +123,7 @@ func Catalog() operation.Catalog {
 					{Name: "new_sig_alg", Kind: operation.KindString, Summary: "target signing algorithm"},
 					{Name: "new_enc_alg", Kind: operation.KindString, Summary: "target encryption algorithm"},
 				},
-				Output: fieldsOutput(
-					operation.OutputRecord,
+				Output: recordOutput(
 					"archive_id",
 					"inner_manifest_sha256",
 					"old_key_id",
@@ -162,9 +160,9 @@ func Catalog() operation.Catalog {
 					{Name: "reason", Kind: operation.KindString, Summary: "optional audit reason"},
 					{Name: "key_id", Kind: operation.KindString, Summary: "signing key id (defaults to active key)"},
 				},
-				Output: fieldsOutput(
-					operation.OutputRecord,
+				Output: recordOutput(
 					"tombstone_id",
+					"seq",
 					"target_kind",
 					"target_id",
 					"prev_tombstone_sha256",
@@ -184,8 +182,7 @@ func Catalog() operation.Catalog {
 				Params: []operation.Param{
 					{Name: "batch_size", Kind: operation.KindInteger, Minimum: &batchMin, Maximum: &batchMax, Summary: "maximum rows per backfill batch"},
 				},
-				Output: fieldsOutput(
-					operation.OutputRecord,
+				Output: recordOutput(
 					"memory_fts_rebuilt",
 					"memory_embeddings_rebuilt",
 					"profile_fts_rebuilt",

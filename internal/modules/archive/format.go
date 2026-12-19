@@ -9,15 +9,18 @@ import (
 )
 
 const (
-	FormatVersion   = "aura-archive.v1"
-	EnvelopeVersion = "aura-envelope.v1"
-	HashAlgSHA256   = "sha256"
+	FormatVersion    = "aura-archive.v1"
+	EnvelopeVersion  = "aura-envelope.v1"
+	HashAlgSHA256    = "sha256"
+	DefaultChunkSize = 64 * 1024
 
 	StreamSessions        = "sessions.jsonl"
 	StreamEvents          = "events.jsonl"
 	StreamMemoryDocuments = "memory_documents.jsonl"
 	StreamProfileFacts    = "profile_facts.jsonl"
+	StreamProfileEvidence = "profile_evidence.jsonl"
 	StreamGoals           = "goals.jsonl"
+	StreamArtifactRefs    = "artifact_refs.jsonl"
 	StreamTombstones      = "tombstones.jsonl"
 
 	ManifestFileName = "manifest.json"
@@ -69,15 +72,10 @@ type ManifestStream struct {
 }
 
 type ManifestArtifact struct {
-	ID           string  `json:"id"`
-	SHA256       string  `json:"sha256"`
-	MediaType    string  `json:"media_type"`
-	ByteSize     int64   `json:"byte_size"`
-	SessionID    string  `json:"session_id,omitempty"`
-	EventID      *string `json:"event_id,omitempty"`
-	Filename     string  `json:"filename,omitempty"`
-	MetadataJSON string  `json:"metadata_json,omitempty"`
-	CreatedAt    string  `json:"created_at,omitempty"`
+	ID        string `json:"id"`
+	SHA256    string `json:"sha256"`
+	MediaType string `json:"media_type"`
+	ByteSize  int64  `json:"byte_size"`
 }
 
 type Manifest struct {
@@ -88,7 +86,6 @@ type Manifest struct {
 	HashAlg                  string             `json:"hash_alg"`
 	SigAlg                   string             `json:"sig_alg"`
 	SignerKeyID              string             `json:"signer_key_id"`
-	EncAlg                   string             `json:"enc_alg"`
 	Streams                  []ManifestStream   `json:"streams"`
 	Artifacts                []ManifestArtifact `json:"artifacts"`
 	TombstoneChainHeadSHA256 string             `json:"tombstone_chain_head_sha256"`
@@ -100,10 +97,15 @@ type Envelope struct {
 	EncAlg              string `json:"enc_alg"`
 	KDFAlg              string `json:"kdf_alg"`
 	KeyID               string `json:"key_id"`
+	KEMEphemeralPubB64  string `json:"kem_ephemeral_pub_b64,omitempty"`
+	KEMCiphertextB64    string `json:"kem_ciphertext_b64,omitempty"`
+	KDFSaltB64          string `json:"kdf_salt_b64"`
+	WrapNonceB64        string `json:"wrap_nonce_b64"`
 	WrappedDEKB64       string `json:"wrapped_dek_b64"`
 	NonceB64            string `json:"nonce_b64"`
+	ChunkSize           int    `json:"chunk_size"`
 	InnerManifestSHA256 string `json:"inner_manifest_sha256"`
-	PayloadSHA256       string `json:"payload_sha256"`
+	CiphertextSHA256    string `json:"ciphertext_sha256"`
 	SigAlg              string `json:"sig_alg"`
 	SignerKeyID         string `json:"signer_key_id"`
 	SignatureB64        string `json:"signature_b64,omitempty"`
@@ -112,6 +114,7 @@ type Envelope struct {
 type Tombstone struct {
 	ID                  string `json:"id"`
 	OwnerID             string `json:"owner_id"`
+	Seq                 int64  `json:"seq"`
 	TargetKind          string `json:"target_kind"`
 	TargetID            string `json:"target_id"`
 	Reason              string `json:"reason"`
@@ -128,6 +131,7 @@ type tombstoneHashFields struct {
 	ID         string `json:"id"`
 	OwnerID    string `json:"owner_id"`
 	Reason     string `json:"reason"`
+	Seq        int64  `json:"seq"`
 	TargetID   string `json:"target_id"`
 	TargetKind string `json:"target_kind"`
 }
@@ -173,6 +177,7 @@ func ComputeTombstoneHash(prevHash string, t *Tombstone) (string, error) {
 		ID:         t.ID,
 		OwnerID:    t.OwnerID,
 		Reason:     t.Reason,
+		Seq:        t.Seq,
 		TargetID:   t.TargetID,
 		TargetKind: t.TargetKind,
 	}
@@ -193,6 +198,28 @@ func ManifestSigningBytes(m *Manifest) ([]byte, error) {
 	unsigned := *m
 	unsigned.ManifestSignatureB64 = ""
 	return CanonicalJSON(unsigned)
+}
+
+func EnvelopeHeaderAADBytes(e *Envelope) ([]byte, error) {
+	if e == nil {
+		return nil, errorf(ErrorCodeInvalidArgument, "envelope must not be nil")
+	}
+	aadHeader := struct {
+		ChunkSize           int    `json:"chunk_size"`
+		EncAlg              string `json:"enc_alg"`
+		EnvelopeVersion     string `json:"envelope_version"`
+		InnerManifestSHA256 string `json:"inner_manifest_sha256"`
+		KDFAlg              string `json:"kdf_alg"`
+		NonceB64            string `json:"nonce_b64"`
+	}{
+		ChunkSize:           e.ChunkSize,
+		EncAlg:              e.EncAlg,
+		EnvelopeVersion:     e.EnvelopeVersion,
+		InnerManifestSHA256: e.InnerManifestSHA256,
+		KDFAlg:              e.KDFAlg,
+		NonceB64:            e.NonceB64,
+	}
+	return CanonicalJSON(aadHeader)
 }
 
 func EnvelopeSigningBytes(e *Envelope) ([]byte, error) {

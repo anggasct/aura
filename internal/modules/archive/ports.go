@@ -73,6 +73,20 @@ type ProfileFactRecord struct {
 	UpdatedAt               string  `json:"updated_at"`
 }
 
+type ProfileEvidenceRecord struct {
+	ID                    string  `json:"id"`
+	FactID                string  `json:"fact_id"`
+	SourceEventID         *string `json:"source_event_id,omitempty"`
+	SourceDocID           *string `json:"source_doc_id,omitempty"`
+	SourceDigest          string  `json:"source_digest"`
+	ExtractorProvider     *string `json:"extractor_provider,omitempty"`
+	ExtractorModel        *string `json:"extractor_model,omitempty"`
+	ExtractorModelVersion *string `json:"extractor_model_version,omitempty"`
+	PromptVersion         *string `json:"prompt_version,omitempty"`
+	PromptDigest          *string `json:"prompt_digest,omitempty"`
+	ObservedAt            string  `json:"observed_at"`
+}
+
 type GoalRecord struct {
 	ID                       string `json:"id"`
 	OwnerID                  string `json:"owner_id"`
@@ -133,9 +147,12 @@ type MemoryPort interface {
 
 type ProfilePort interface {
 	ListOwnerFacts(ctx context.Context, ownerID string) ([]ProfileFactRecord, error)
+	ListOwnerEvidence(ctx context.Context, ownerID string) ([]ProfileEvidenceRecord, error)
 	ImportFact(ctx context.Context, record *ProfileFactRecord) (bool, error)
+	ImportEvidence(ctx context.Context, record *ProfileEvidenceRecord) (bool, error)
 	DeleteOwnerFact(ctx context.Context, ownerID, factID string) (bool, error)
 	DeleteOwnerEntity(ctx context.Context, ownerID, entityID string) (bool, error)
+	DeleteSessionEvidence(ctx context.Context, ownerID, sessionID string) error
 	RebuildFTS(ctx context.Context) error
 	BackfillEmbeddingsOnce(ctx context.Context, maxRows int) (int, error)
 }
@@ -149,7 +166,9 @@ type ArtifactPort interface {
 	ListOwnerArtifacts(ctx context.Context, ownerID string) ([]ArtifactRecord, error)
 	ReadBlob(ctx context.Context, digest string) ([]byte, error)
 	ImportArtifact(ctx context.Context, record *ArtifactRecord, content []byte) (bool, error)
-	DeleteOwnerArtifact(ctx context.Context, ownerID, artifactID string) (bool, error)
+	DeleteOwnerArtifact(ctx context.Context, ownerID, artifactID string) (bool, []string, error)
+	DeleteSessionArtifacts(ctx context.Context, ownerID, sessionID string) ([]string, error)
+	UnlinkBlobs(relPaths []string)
 }
 
 type KnowledgeRebuildPort interface {

@@ -44,6 +44,37 @@ type KeyResolver interface {
 	Load(keyID string) (DecodedKey, error)
 }
 
+type compositeKeyResolver struct {
+	store   *KeyStore
+	retired map[string]RetiredPublicKey
+}
+
+func newCompositeKeyResolver(store *KeyStore, retired []RetiredPublicKey) *compositeKeyResolver {
+	m := make(map[string]RetiredPublicKey, len(retired))
+	for i := range retired {
+		m[retired[i].KeyID] = retired[i]
+	}
+	return &compositeKeyResolver{store: store, retired: m}
+}
+
+func (r *compositeKeyResolver) Load(keyID string) (DecodedKey, error) {
+	if rk, ok := r.retired[keyID]; ok {
+		if rk.Status == KeyStatusRevoked {
+			return DecodedKey{}, errorf(ErrorCodeVerificationFailed, "archive signing key %q is revoked", keyID)
+		}
+		pub, err := base64.StdEncoding.DecodeString(rk.PublicKeyB64)
+		if err != nil {
+			return DecodedKey{}, wrapError(ErrorCodeVerificationFailed, "invalid retired public key encoding", err)
+		}
+		return DecodedKey{
+			KeyID:      rk.KeyID,
+			SigAlg:     rk.SigAlg,
+			SignPublic: pub,
+		}, nil
+	}
+	return r.store.Load(keyID)
+}
+
 func isTarPath(p string) bool {
 	return strings.HasSuffix(strings.ToLower(p), ".tar")
 }
@@ -128,11 +159,12 @@ func decodeTarEntries(raw []byte) (map[string][]byte, error) {
 			return nil, errorf(ErrorCodeVerificationFailed, "unsafe archive entry path")
 		}
 		limit := int64(maxStreamBytes)
-		if strings.HasPrefix(cleanName, BlobsDirName+"/") {
+		switch {
+		case strings.HasPrefix(cleanName, BlobsDirName+"/"):
 			limit = int64(maxBlobBytes)
-		} else if cleanName == ManifestFileName {
+		case cleanName == ManifestFileName:
 			limit = int64(maxManifestBytes)
-		} else if cleanName == EnvelopeFileName {
+		case cleanName == EnvelopeFileName:
 			limit = int64(maxEnvelopeBytes)
 		}
 		if hdr.Size < 0 || hdr.Size > limit {
@@ -204,7 +236,7 @@ func writePlaintextBundle(outputPath string, payload *bundlePayload, modTime tim
 	return nil
 }
 
-func writeEncryptedBundle(outputPath string, envBytes []byte, ciphertext []byte, modTime time.Time) error {
+func writeEncryptedBundle(outputPath string, envBytes, ciphertext []byte, modTime time.Time) error {
 	if isTarPath(outputPath) {
 		var buf bytes.Buffer
 		tw := tar.NewWriter(&buf)
@@ -303,9 +335,10 @@ func readBundleEntries(inputPath string) (map[string][]byte, error) {
 			continue
 		}
 		limit := maxStreamBytes
-		if name == ManifestFileName {
+		switch name {
+		case ManifestFileName:
 			limit = maxManifestBytes
-		} else if name == EnvelopeFileName {
+		case EnvelopeFileName:
 			limit = maxEnvelopeBytes
 		}
 		data, fErr := readFileFromRoot(root, name, limit)
@@ -333,12 +366,46 @@ func readFileFromRoot(root *os.Root, name string, limit int) ([]byte, error) {
 	return data, nil
 }
 
+func decodeEnvelopeWrappedDEK(env *Envelope) (WrappedDEK, error) {
+	var out WrappedDEK
+	var err error
+	if env.KEMEphemeralPubB64 != "" {
+		out.KEMEphemeralPub, err = base64.StdEncoding.DecodeString(env.KEMEphemeralPubB64)
+		if err != nil {
+			return WrappedDEK{}, wrapError(ErrorCodeVerificationFailed, "invalid kem_ephemeral_pub_b64 encoding", err)
+		}
+	}
+	if env.KEMCiphertextB64 != "" {
+		out.KEMCiphertext, err = base64.StdEncoding.DecodeString(env.KEMCiphertextB64)
+		if err != nil {
+			return WrappedDEK{}, wrapError(ErrorCodeVerificationFailed, "invalid kem_ciphertext_b64 encoding", err)
+		}
+	}
+	out.KDFSalt, err = base64.StdEncoding.DecodeString(env.KDFSaltB64)
+	if err != nil {
+		return WrappedDEK{}, wrapError(ErrorCodeVerificationFailed, "invalid kdf_salt_b64 encoding", err)
+	}
+	out.WrapNonce, err = base64.StdEncoding.DecodeString(env.WrapNonceB64)
+	if err != nil {
+		return WrappedDEK{}, wrapError(ErrorCodeVerificationFailed, "invalid wrap_nonce_b64 encoding", err)
+	}
+	out.Ciphertext, err = base64.StdEncoding.DecodeString(env.WrappedDEKB64)
+	if err != nil {
+		return WrappedDEK{}, wrapError(ErrorCodeVerificationFailed, "invalid wrapped_dek_b64 encoding", err)
+	}
+	return out, nil
+}
+
 func sealArchiveEnvelope(
 	reg *CryptoRegistry,
 	payload *bundlePayload,
 	key *DecodedKey,
+	chunkSize int,
 	modTime time.Time,
-) (Envelope, []byte, []byte, error) {
+) (env Envelope, envBytes, ciphertext []byte, err error) {
+	if chunkSize <= 0 {
+		chunkSize = DefaultConfigChunkSize
+	}
 	tarBytes, err := encodeTarPayload(payload, modTime)
 	if err != nil {
 		return Envelope{}, nil, nil, err
@@ -355,28 +422,40 @@ func sealArchiveEnvelope(
 	if _, err := io.ReadFull(rand.Reader, dek); err != nil {
 		return Envelope{}, nil, nil, wrapError(ErrorCodeCryptoFailed, "failed to generate DEK", err)
 	}
-	wrappedDEK, err := encSuite.WrapDEK(key.EncPublic, dek)
+	wrapped, err := encSuite.WrapDEK(key.EncPublic, dek)
 	if err != nil {
 		return Envelope{}, nil, nil, err
+	}
+	baseNonce := make([]byte, gcmNonceSize)
+	if _, err := io.ReadFull(rand.Reader, baseNonce); err != nil {
+		return Envelope{}, nil, nil, wrapError(ErrorCodeCryptoFailed, "failed to generate payload base nonce", err)
 	}
 	innerManifestSHA := sha256Hex(payload.ManifestBytes)
-	aad := []byte(EnvelopeVersion + ":" + innerManifestSHA)
-	nonce, ciphertext, err := encSuite.SealPayload(dek, aad, tarBytes)
-	if err != nil {
-		return Envelope{}, nil, nil, err
-	}
-	env := Envelope{
+	env = Envelope{
 		EnvelopeVersion:     EnvelopeVersion,
 		EncAlg:              encSuite.Algorithm(),
 		KDFAlg:              encSuite.KDFAlgorithm(),
 		KeyID:               key.KeyID,
-		WrappedDEKB64:       base64.StdEncoding.EncodeToString(wrappedDEK),
-		NonceB64:            base64.StdEncoding.EncodeToString(nonce),
+		KEMEphemeralPubB64:  base64.StdEncoding.EncodeToString(wrapped.KEMEphemeralPub),
+		KEMCiphertextB64:    base64.StdEncoding.EncodeToString(wrapped.KEMCiphertext),
+		KDFSaltB64:          base64.StdEncoding.EncodeToString(wrapped.KDFSalt),
+		WrapNonceB64:        base64.StdEncoding.EncodeToString(wrapped.WrapNonce),
+		WrappedDEKB64:       base64.StdEncoding.EncodeToString(wrapped.Ciphertext),
+		NonceB64:            base64.StdEncoding.EncodeToString(baseNonce),
+		ChunkSize:           chunkSize,
 		InnerManifestSHA256: innerManifestSHA,
-		PayloadSHA256:       sha256Hex(ciphertext),
 		SigAlg:              sigSuite.Algorithm(),
 		SignerKeyID:         key.KeyID,
 	}
+	headerAAD, err := EnvelopeHeaderAADBytes(&env)
+	if err != nil {
+		return Envelope{}, nil, nil, err
+	}
+	ciphertext, err = encSuite.SealChunks(dek, headerAAD, baseNonce, env.ChunkSize, tarBytes)
+	if err != nil {
+		return Envelope{}, nil, nil, err
+	}
+	env.CiphertextSHA256 = sha256Hex(ciphertext)
 	signBytes, err := EnvelopeSigningBytes(&env)
 	if err != nil {
 		return Envelope{}, nil, nil, err
@@ -386,7 +465,7 @@ func sealArchiveEnvelope(
 		return Envelope{}, nil, nil, err
 	}
 	env.SignatureB64 = base64.StdEncoding.EncodeToString(sig)
-	envBytes, err := CanonicalJSON(env)
+	envBytes, err = CanonicalJSON(env)
 	if err != nil {
 		return Envelope{}, nil, nil, err
 	}
@@ -424,14 +503,14 @@ func openAndVerifyBundle(
 		if env.EnvelopeVersion != EnvelopeVersion {
 			return nil, errorf(ErrorCodeVerificationFailed, "unsupported envelope version %q", env.EnvelopeVersion)
 		}
-		if sha256Hex(payloadCiphertext) != env.PayloadSHA256 {
+		if sha256Hex(payloadCiphertext) != env.CiphertextSHA256 {
 			return nil, errorf(ErrorCodeVerificationFailed, "encrypted payload SHA-256 mismatch")
 		}
 		sigSuite, err := reg.SigningSuite(env.SigAlg)
 		if err != nil {
 			return nil, err
 		}
-		signerKey, err := keys.Load(env.SignerKeyID)
+		outerSignerKey, err := keys.Load(env.SignerKeyID)
 		if err != nil {
 			return nil, err
 		}
@@ -443,7 +522,7 @@ func openAndVerifyBundle(
 		if err != nil {
 			return nil, err
 		}
-		if err := sigSuite.Verify(signerKey.SignPublic, envSignBytes, sigBytes); err != nil {
+		if err := sigSuite.Verify(outerSignerKey.SignPublic, envSignBytes, sigBytes); err != nil {
 			return nil, err
 		}
 
@@ -455,20 +534,23 @@ func openAndVerifyBundle(
 		if err != nil {
 			return nil, err
 		}
-		wrappedDEK, err := base64.StdEncoding.DecodeString(env.WrappedDEKB64)
-		if err != nil {
-			return nil, wrapError(ErrorCodeVerificationFailed, "invalid wrapped DEK encoding", err)
-		}
-		dek, err := encSuite.UnwrapDEK(encKey.EncPrivate, wrappedDEK)
+		wrappedDEK, err := decodeEnvelopeWrappedDEK(&env)
 		if err != nil {
 			return nil, err
 		}
-		nonce, err := base64.StdEncoding.DecodeString(env.NonceB64)
+		dek, err := encSuite.UnwrapDEK(encKey.EncPrivate, &wrappedDEK)
+		if err != nil {
+			return nil, err
+		}
+		baseNonce, err := base64.StdEncoding.DecodeString(env.NonceB64)
 		if err != nil {
 			return nil, wrapError(ErrorCodeVerificationFailed, "invalid envelope nonce encoding", err)
 		}
-		aad := []byte(EnvelopeVersion + ":" + env.InnerManifestSHA256)
-		tarPlaintext, err := encSuite.OpenPayload(dek, aad, nonce, payloadCiphertext)
+		headerAAD, err := EnvelopeHeaderAADBytes(&env)
+		if err != nil {
+			return nil, err
+		}
+		tarPlaintext, err := encSuite.OpenChunks(dek, headerAAD, baseNonce, env.ChunkSize, payloadCiphertext)
 		if err != nil {
 			return nil, err
 		}
@@ -501,11 +583,11 @@ func openAndVerifyBundle(
 	if manifest.HashAlg != HashAlgSHA256 {
 		return nil, errorf(ErrorCodeVerificationFailed, "unsupported archive hash algorithm %q", manifest.HashAlg)
 	}
-	sigSuite, err := reg.SigningSuite(manifest.SigAlg)
+	innerSigSuite, err := reg.SigningSuite(manifest.SigAlg)
 	if err != nil {
 		return nil, err
 	}
-	signerKey, err := keys.Load(manifest.SignerKeyID)
+	innerSignerKey, err := keys.Load(manifest.SignerKeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -517,7 +599,7 @@ func openAndVerifyBundle(
 	if err != nil {
 		return nil, err
 	}
-	if err := sigSuite.Verify(signerKey.SignPublic, manifestSignBytes, manifestSig); err != nil {
+	if err := innerSigSuite.Verify(innerSignerKey.SignPublic, manifestSignBytes, manifestSig); err != nil {
 		return nil, err
 	}
 
@@ -646,6 +728,10 @@ func verifyTombstoneStream(raw []byte, expectedHead string, reg *CryptoRegistry,
 	prev := genesisTombstoneHash
 	for i := range tombstones {
 		t := &tombstones[i]
+		expectedSeq := int64(i + 1)
+		if t.Seq != expectedSeq {
+			return errorf(ErrorCodeVerificationFailed, "tombstone sequence gap or reorder at %q", t.ID)
+		}
 		if t.PrevTombstoneSHA256 != prev {
 			return errorf(ErrorCodeVerificationFailed, "tombstone chain link broken at %q", t.ID)
 		}

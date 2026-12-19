@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/secret"
@@ -48,6 +49,7 @@ type Service struct {
 	secrets   secret.Screen
 	now       func() time.Time
 	logger    *slog.Logger
+	forgetMu  sync.Mutex
 }
 
 func NewService(deps *ServiceDeps) (*Service, error) {
@@ -66,6 +68,9 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 	}
 	if cfg.DefaultEncAlg == "" {
 		cfg.DefaultEncAlg = DefaultEncAlg
+	}
+	if cfg.ChunkSize <= 0 {
+		cfg.ChunkSize = DefaultConfigChunkSize
 	}
 	if cfg.RebuildBatchSize <= 0 {
 		cfg.RebuildBatchSize = DefaultRebuildBatchSize
@@ -161,16 +166,18 @@ type ImportRequest struct {
 }
 
 type ImportResult struct {
-	ArchiveID        string `json:"archive_id"`
-	ManifestSHA256   string `json:"manifest_sha256"`
-	SessionsImported int64  `json:"sessions_imported"`
-	EventsImported   int64  `json:"events_imported"`
-	MemoryImported   int64  `json:"memory_imported"`
-	ProfileImported  int64  `json:"profile_imported"`
-	GoalsImported    int64  `json:"goals_imported"`
-	ArtifactsAdded   int64  `json:"artifacts_imported"`
-	TombstonesAdded  int64  `json:"tombstones_imported"`
-	SkippedTombstone int64  `json:"skipped_tombstoned"`
+	ArchiveID           string `json:"archive_id"`
+	ManifestSHA256      string `json:"manifest_sha256"`
+	SessionsImported    int64  `json:"sessions_imported"`
+	EventsImported      int64  `json:"events_imported"`
+	MemoryImported      int64  `json:"memory_imported"`
+	ProfileImported     int64  `json:"profile_imported"`
+	EvidenceImported    int64  `json:"evidence_imported"`
+	GoalsImported       int64  `json:"goals_imported"`
+	ArtifactsAdded      int64  `json:"artifacts_imported"`
+	TombstonesAdded     int64  `json:"tombstones_imported"`
+	SkippedTombstone    int64  `json:"skipped_tombstoned"`
+	RetroactivelyPurged int64  `json:"retroactively_purged"`
 }
 
 type RewrapRequest struct {
@@ -200,6 +207,7 @@ type ForgetRequest struct {
 
 type ForgetResult struct {
 	TombstoneID         string `json:"tombstone_id"`
+	Seq                 int64  `json:"seq"`
 	TargetKind          string `json:"target_kind"`
 	TargetID            string `json:"target_id"`
 	PrevTombstoneSHA256 string `json:"prev_tombstone_sha256"`
@@ -268,6 +276,10 @@ func (s *Service) Export(ctx context.Context, ownerID string, req *ExportRequest
 	if err != nil {
 		return ExportResult{}, err
 	}
+	profileEvidence, err := s.listProfileEvidence(ctx, ownerID)
+	if err != nil {
+		return ExportResult{}, err
+	}
 	goals, err := s.listGoals(ctx, ownerID)
 	if err != nil {
 		return ExportResult{}, err
@@ -285,18 +297,19 @@ func (s *Service) Export(ctx context.Context, ownerID string, req *ExportRequest
 	sortEvents(events)
 	sortMemoryDocs(memoryDocs)
 	sortProfileFacts(profileFacts)
+	sortProfileEvidence(profileEvidence)
 	sortGoals(goals)
-	sortTombstones(tombstones)
+	sortTombstonesBySeq(tombstones)
 	sortArtifacts(artifacts)
 
 	if !encrypted {
-		if err := s.screenPlaintextRecords(ctx, sessions, events, memoryDocs, profileFacts, goals, tombstones, artifacts); err != nil {
+		if err := s.screenPlaintextRecords(ctx, sessions, events, memoryDocs, profileFacts, profileEvidence, goals, tombstones, artifacts); err != nil {
 			return ExportResult{}, err
 		}
 	}
 
-	streamMap := make(map[string][]byte, 6)
-	streamSpecs := make([]ManifestStream, 0, 6)
+	streamMap := make(map[string][]byte, 8)
+	streamSpecs := make([]ManifestStream, 0, 8)
 	var totalRecords int64
 
 	addStream := func(name string, raw []byte, count int) {
@@ -334,11 +347,23 @@ func (s *Service) Export(ctx context.Context, ownerID string, req *ExportRequest
 	}
 	addStream(StreamProfileFacts, rawProf, len(profileFacts))
 
+	rawEvid, err := encodeJSONLStream(profileEvidence)
+	if err != nil {
+		return ExportResult{}, err
+	}
+	addStream(StreamProfileEvidence, rawEvid, len(profileEvidence))
+
 	rawGoals, err := encodeJSONLStream(goals)
 	if err != nil {
 		return ExportResult{}, err
 	}
 	addStream(StreamGoals, rawGoals, len(goals))
+
+	rawArtRefs, err := encodeJSONLStream(artifacts)
+	if err != nil {
+		return ExportResult{}, err
+	}
+	addStream(StreamArtifactRefs, rawArtRefs, len(artifacts))
 
 	rawTombs, err := encodeJSONLStream(tombstones)
 	if err != nil {
@@ -361,23 +386,18 @@ func (s *Service) Export(ctx context.Context, ownerID string, req *ExportRequest
 			if _, matched := secret.MatchSensitive(string(blobBytes), s.secrets); matched {
 				s.logger.WarnContext(ctx, "archive plaintext export blocked by secret screen",
 					"component", "archive",
-					"stream", "artifacts",
+					"stream", StreamArtifactRefs,
 					"record_id", art.ID,
 				)
-				return ExportResult{}, errorf(ErrorCodeSecretDetected, "plaintext export blocked: secret detected in stream %q record %q", "artifacts", art.ID)
+				return ExportResult{}, errorf(ErrorCodeSecretDetected, "plaintext export blocked: secret detected in stream %q record %q", StreamArtifactRefs, art.ID)
 			}
 		}
 		blobs[art.BlobDigest] = blobBytes
 		manifestArtifacts = append(manifestArtifacts, ManifestArtifact{
-			ID:           art.ID,
-			SHA256:       art.BlobDigest,
-			MediaType:    art.MediaType,
-			ByteSize:     int64(len(blobBytes)),
-			SessionID:    art.SessionID,
-			EventID:      art.EventID,
-			Filename:     art.Filename,
-			MetadataJSON: art.MetadataJSON,
-			CreatedAt:    art.CreatedAt,
+			ID:        art.ID,
+			SHA256:    art.BlobDigest,
+			MediaType: art.MediaType,
+			ByteSize:  int64(len(blobBytes)),
 		})
 	}
 
@@ -404,7 +424,6 @@ func (s *Service) Export(ctx context.Context, ownerID string, req *ExportRequest
 		HashAlg:                  HashAlgSHA256,
 		SigAlg:                   key.SigAlg,
 		SignerKeyID:              key.KeyID,
-		EncAlg:                   encAlg,
 		Streams:                  streamSpecs,
 		Artifacts:                manifestArtifacts,
 		TombstoneChainHeadSHA256: chainHead,
@@ -435,7 +454,7 @@ func (s *Service) Export(ctx context.Context, ownerID string, req *ExportRequest
 	}
 
 	if encrypted {
-		_, envBytes, ciphertext, err := sealArchiveEnvelope(s.crypto, &payload, &key, now)
+		_, envBytes, ciphertext, err := sealArchiveEnvelope(s.crypto, &payload, &key, s.cfg.ChunkSize, now)
 		if err != nil {
 			return ExportResult{}, err
 		}
@@ -487,7 +506,7 @@ func (s *Service) Verify(ctx context.Context, ownerID string, req *VerifyRequest
 	if req == nil || strings.TrimSpace(req.InputPath) == "" {
 		return VerifyResult{}, errorf(ErrorCodeInvalidArgument, "archive input path is required")
 	}
-	opened, err := openAndVerifyBundle(req.InputPath, s.crypto, s.keys)
+	opened, err := openAndVerifyBundle(req.InputPath, s.crypto, s.keyResolver())
 	if err != nil {
 		return VerifyResult{}, err
 	}
@@ -500,7 +519,7 @@ func (s *Service) Verify(ctx context.Context, ownerID string, req *VerifyRequest
 		}
 	}
 	sigAlg := m.SigAlg
-	encAlg := m.EncAlg
+	encAlg := EncAlgNone
 	signerKeyID := m.SignerKeyID
 	if opened.Envelope != nil {
 		sigAlg = opened.Envelope.SigAlg
@@ -561,7 +580,7 @@ func (s *Service) Import(ctx context.Context, ownerID string, req *ImportRequest
 		return ImportResult{}, errorf(ErrorCodeInvalidArgument, "archive input path is required")
 	}
 
-	opened, err := openAndVerifyBundle(req.InputPath, s.crypto, s.keys)
+	opened, err := openAndVerifyBundle(req.InputPath, s.crypto, s.keyResolver())
 	if err != nil {
 		return ImportResult{}, err
 	}
@@ -582,7 +601,15 @@ func (s *Service) Import(ctx context.Context, ownerID string, req *ImportRequest
 	if err != nil {
 		return ImportResult{}, err
 	}
+	profileEvidence, err := decodeJSONLStream[ProfileEvidenceRecord](opened.Payload.Streams[StreamProfileEvidence])
+	if err != nil {
+		return ImportResult{}, err
+	}
 	goals, err := decodeJSONLStream[GoalRecord](opened.Payload.Streams[StreamGoals])
+	if err != nil {
+		return ImportResult{}, err
+	}
+	artifactRefs, err := decodeJSONLStream[ArtifactRecord](opened.Payload.Streams[StreamArtifactRefs])
 	if err != nil {
 		return ImportResult{}, err
 	}
@@ -595,6 +622,7 @@ func (s *Service) Import(ctx context.Context, ownerID string, req *ImportRequest
 	res.ArchiveID = opened.Payload.Manifest.ArchiveID
 	res.ManifestSHA256 = opened.InnerManifestSHA256
 
+	var blobsToUnlink []string
 	err = sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
 		for i := range archiveTombstones {
 			inserted, tErr := s.store.InsertTombstoneIdempotent(txCtx, &archiveTombstones[i])
@@ -611,6 +639,18 @@ func (s *Service) Import(ctx context.Context, ownerID string, req *ImportRequest
 			return tErr
 		}
 		tombstoned := buildTombstoneSet(allTombstones)
+
+		for i := range archiveTombstones {
+			t := &archiveTombstones[i]
+			purged, unlinked, pErr := s.purgeTargetInTx(txCtx, ownerID, t.TargetKind, t.TargetID)
+			if pErr != nil {
+				return pErr
+			}
+			if purged {
+				res.RetroactivelyPurged++
+			}
+			blobsToUnlink = append(blobsToUnlink, unlinked...)
+		}
 
 		if s.sessions != nil {
 			for i := range sessions {
@@ -676,6 +716,20 @@ func (s *Service) Import(ctx context.Context, ownerID string, req *ImportRequest
 					res.ProfileImported++
 				}
 			}
+			for i := range profileEvidence {
+				rec := &profileEvidence[i]
+				if isTombstoned(tombstoned, TargetKindProfileFact, rec.FactID) {
+					res.SkippedTombstone++
+					continue
+				}
+				inserted, eErr := s.profile.ImportEvidence(txCtx, rec)
+				if eErr != nil {
+					return eErr
+				}
+				if inserted {
+					res.EvidenceImported++
+				}
+			}
 		}
 
 		if s.goals != nil {
@@ -692,26 +746,18 @@ func (s *Service) Import(ctx context.Context, ownerID string, req *ImportRequest
 		}
 
 		if s.artifacts != nil {
-			for i := range opened.Payload.Manifest.Artifacts {
-				art := &opened.Payload.Manifest.Artifacts[i]
+			for i := range artifactRefs {
+				art := &artifactRefs[i]
 				if isTombstoned(tombstoned, TargetKindArtifact, art.ID) ||
 					(art.SessionID != "" && isTombstoned(tombstoned, TargetKindSession, art.SessionID)) {
 					res.SkippedTombstone++
 					continue
 				}
-				blobBytes := opened.Payload.Blobs[art.SHA256]
-				artRec := ArtifactRecord{
-					ID:           art.ID,
-					BlobDigest:   art.SHA256,
-					MediaType:    art.MediaType,
-					ByteSize:     art.ByteSize,
-					SessionID:    art.SessionID,
-					EventID:      art.EventID,
-					Filename:     art.Filename,
-					MetadataJSON: art.MetadataJSON,
-					CreatedAt:    art.CreatedAt,
+				blobBytes, ok := opened.Payload.Blobs[art.BlobDigest]
+				if !ok {
+					return errorf(ErrorCodeVerificationFailed, "missing blob payload for artifact %q", art.ID)
 				}
-				inserted, aErr := s.artifacts.ImportArtifact(txCtx, &artRec, blobBytes)
+				inserted, aErr := s.artifacts.ImportArtifact(txCtx, art, blobBytes)
 				if aErr != nil {
 					return aErr
 				}
@@ -721,19 +767,26 @@ func (s *Service) Import(ctx context.Context, ownerID string, req *ImportRequest
 			}
 		}
 
-		totalImported := res.SessionsImported + res.EventsImported + res.MemoryImported + res.ProfileImported + res.GoalsImported
+		encAlg := EncAlgNone
+		if opened.Envelope != nil {
+			encAlg = opened.Envelope.EncAlg
+		}
+		totalImported := res.SessionsImported + res.EventsImported + res.MemoryImported + res.ProfileImported + res.EvidenceImported + res.GoalsImported
 		return s.store.AppendAuditLog(txCtx, &AuditLogEntry{
 			OwnerID:        ownerID,
 			Action:         ActionImport,
 			ArchiveID:      res.ArchiveID,
 			ManifestSHA256: res.ManifestSHA256,
-			CryptoSuite:    opened.Payload.Manifest.SigAlg + "/" + opened.Payload.Manifest.EncAlg,
+			CryptoSuite:    opened.Payload.Manifest.SigAlg + "/" + encAlg,
 			RecordCount:    totalImported,
 			ArtifactCount:  res.ArtifactsAdded,
 		})
 	})
 	if err != nil {
 		return ImportResult{}, err
+	}
+	if s.artifacts != nil && len(blobsToUnlink) > 0 {
+		s.artifacts.UnlinkBlobs(blobsToUnlink)
 	}
 	return res, nil
 }
@@ -796,7 +849,7 @@ func (s *Service) Rewrap(ctx context.Context, ownerID string, req *RewrapRequest
 	if oldEnv.EnvelopeVersion != EnvelopeVersion {
 		return RewrapResult{}, errorf(ErrorCodeVerificationFailed, "unsupported envelope version %q", oldEnv.EnvelopeVersion)
 	}
-	if sha256Hex(ciphertext) != oldEnv.PayloadSHA256 {
+	if sha256Hex(ciphertext) != oldEnv.CiphertextSHA256 {
 		return RewrapResult{}, errorf(ErrorCodeVerificationFailed, "encrypted payload SHA-256 mismatch")
 	}
 
@@ -828,11 +881,11 @@ func (s *Service) Rewrap(ctx context.Context, ownerID string, req *RewrapRequest
 	if err != nil {
 		return RewrapResult{}, err
 	}
-	wrappedDEK, err := base64.StdEncoding.DecodeString(oldEnv.WrappedDEKB64)
+	oldWrapped, err := decodeEnvelopeWrappedDEK(&oldEnv)
 	if err != nil {
-		return RewrapResult{}, wrapError(ErrorCodeVerificationFailed, "invalid wrapped DEK encoding", err)
+		return RewrapResult{}, err
 	}
-	dek, err := oldEncSuite.UnwrapDEK(oldEncKey.EncPrivate, wrappedDEK)
+	dek, err := oldEncSuite.UnwrapDEK(oldEncKey.EncPrivate, &oldWrapped)
 	if err != nil {
 		return RewrapResult{}, err
 	}
@@ -862,16 +915,32 @@ func (s *Service) Rewrap(ctx context.Context, ownerID string, req *RewrapRequest
 	}
 
 	outNonceB64 := oldEnv.NonceB64
+	outChunkSize := oldEnv.ChunkSize
 	outCiphertext := ciphertext
 	outDEK := dek
 
+	newEnv := Envelope{
+		EnvelopeVersion:     EnvelopeVersion,
+		EncAlg:              newEncSuite.Algorithm(),
+		KDFAlg:              newEncSuite.KDFAlgorithm(),
+		KeyID:               newKey.KeyID,
+		NonceB64:            outNonceB64,
+		ChunkSize:           outChunkSize,
+		InnerManifestSHA256: oldEnv.InnerManifestSHA256,
+		SigAlg:              newSigSuite.Algorithm(),
+		SignerKeyID:         newKey.KeyID,
+	}
+
 	if newEncSuite.Algorithm() != oldEncSuite.Algorithm() {
-		oldNonce, err := base64.StdEncoding.DecodeString(oldEnv.NonceB64)
+		oldBaseNonce, err := base64.StdEncoding.DecodeString(oldEnv.NonceB64)
 		if err != nil {
 			return RewrapResult{}, wrapError(ErrorCodeVerificationFailed, "invalid envelope nonce encoding", err)
 		}
-		aad := []byte(EnvelopeVersion + ":" + oldEnv.InnerManifestSHA256)
-		tarPlaintext, err := oldEncSuite.OpenPayload(dek, aad, oldNonce, ciphertext)
+		oldHeaderAAD, err := EnvelopeHeaderAADBytes(&oldEnv)
+		if err != nil {
+			return RewrapResult{}, err
+		}
+		tarPlaintext, err := oldEncSuite.OpenChunks(dek, oldHeaderAAD, oldBaseNonce, oldEnv.ChunkSize, ciphertext)
 		if err != nil {
 			return RewrapResult{}, err
 		}
@@ -879,31 +948,33 @@ func (s *Service) Rewrap(ctx context.Context, ownerID string, req *RewrapRequest
 		if _, err := io.ReadFull(rand.Reader, outDEK); err != nil {
 			return RewrapResult{}, wrapError(ErrorCodeCryptoFailed, "failed to generate replacement DEK", err)
 		}
-		newNonce, newCiphertext, err := newEncSuite.SealPayload(outDEK, aad, tarPlaintext)
+		newBaseNonce := make([]byte, gcmNonceSize)
+		if _, err := io.ReadFull(rand.Reader, newBaseNonce); err != nil {
+			return RewrapResult{}, wrapError(ErrorCodeCryptoFailed, "failed to generate replacement base nonce", err)
+		}
+		newEnv.NonceB64 = base64.StdEncoding.EncodeToString(newBaseNonce)
+		newEnv.ChunkSize = DefaultChunkSize
+		newHeaderAAD, err := EnvelopeHeaderAADBytes(&newEnv)
 		if err != nil {
 			return RewrapResult{}, err
 		}
-		outNonceB64 = base64.StdEncoding.EncodeToString(newNonce)
-		outCiphertext = newCiphertext
+		outCiphertext, err = newEncSuite.SealChunks(outDEK, newHeaderAAD, newBaseNonce, newEnv.ChunkSize, tarPlaintext)
+		if err != nil {
+			return RewrapResult{}, err
+		}
 	}
 
-	newWrappedDEK, err := newEncSuite.WrapDEK(newKey.EncPublic, outDEK)
+	newWrapped, err := newEncSuite.WrapDEK(newKey.EncPublic, outDEK)
 	if err != nil {
 		return RewrapResult{}, err
 	}
+	newEnv.KEMEphemeralPubB64 = base64.StdEncoding.EncodeToString(newWrapped.KEMEphemeralPub)
+	newEnv.KEMCiphertextB64 = base64.StdEncoding.EncodeToString(newWrapped.KEMCiphertext)
+	newEnv.KDFSaltB64 = base64.StdEncoding.EncodeToString(newWrapped.KDFSalt)
+	newEnv.WrapNonceB64 = base64.StdEncoding.EncodeToString(newWrapped.WrapNonce)
+	newEnv.WrappedDEKB64 = base64.StdEncoding.EncodeToString(newWrapped.Ciphertext)
+	newEnv.CiphertextSHA256 = sha256Hex(outCiphertext)
 
-	newEnv := Envelope{
-		EnvelopeVersion:     EnvelopeVersion,
-		EncAlg:              newEncSuite.Algorithm(),
-		KDFAlg:              newEncSuite.KDFAlgorithm(),
-		KeyID:               newKey.KeyID,
-		WrappedDEKB64:       base64.StdEncoding.EncodeToString(newWrappedDEK),
-		NonceB64:            outNonceB64,
-		InnerManifestSHA256: oldEnv.InnerManifestSHA256,
-		PayloadSHA256:       sha256Hex(outCiphertext),
-		SigAlg:              newSigSuite.Algorithm(),
-		SignerKeyID:         newKey.KeyID,
-	}
 	newSignBytes, err := EnvelopeSigningBytes(&newEnv)
 	if err != nil {
 		return RewrapResult{}, err
@@ -922,7 +993,7 @@ func (s *Service) Rewrap(ctx context.Context, ownerID string, req *RewrapRequest
 		return RewrapResult{}, err
 	}
 
-	verified, err := openAndVerifyBundle(outputPath, s.crypto, s.keys)
+	verified, err := openAndVerifyBundle(outputPath, s.crypto, s.keyResolver())
 	if err != nil {
 		return RewrapResult{}, err
 	}
@@ -987,15 +1058,20 @@ func (s *Service) Forget(ctx context.Context, ownerID string, req *ForgetRequest
 		return ForgetResult{}, err
 	}
 
+	s.forgetMu.Lock()
+	defer s.forgetMu.Unlock()
+
 	var result ForgetResult
+	var blobsToUnlink []string
 	err = sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
-		prevHead, hErr := s.store.LatestTombstoneHead(txCtx, ownerID)
+		prevSeq, prevHead, hErr := s.store.LatestTombstoneHead(txCtx, ownerID)
 		if hErr != nil {
 			return hErr
 		}
 		t := Tombstone{
 			ID:                  "tmb_" + randomHex(12),
 			OwnerID:             ownerID,
+			Seq:                 prevSeq + 1,
 			TargetKind:          req.TargetKind,
 			TargetID:            req.TargetID,
 			Reason:              strings.TrimSpace(req.Reason),
@@ -1019,51 +1095,11 @@ func (s *Service) Forget(ctx context.Context, ownerID string, req *ForgetRequest
 			return err
 		}
 
-		var purged bool
-		switch req.TargetKind {
-		case TargetKindSession:
-			if s.sessions != nil {
-				deleted, dErr := s.sessions.DeleteOwnerSession(txCtx, ownerID, req.TargetID)
-				if dErr != nil {
-					return dErr
-				}
-				purged = deleted
-			}
-		case TargetKindMemoryDocument:
-			if s.memory != nil {
-				deleted, dErr := s.memory.DeleteOwnerDocument(txCtx, ownerID, req.TargetID)
-				if dErr != nil {
-					return dErr
-				}
-				purged = deleted
-			}
-		case TargetKindProfileFact:
-			if s.profile != nil {
-				deleted, dErr := s.profile.DeleteOwnerFact(txCtx, ownerID, req.TargetID)
-				if dErr != nil {
-					return dErr
-				}
-				purged = deleted
-			}
-		case TargetKindArtifact:
-			if s.artifacts != nil {
-				deleted, dErr := s.artifacts.DeleteOwnerArtifact(txCtx, ownerID, req.TargetID)
-				if dErr != nil {
-					return dErr
-				}
-				purged = deleted
-			}
-		case TargetKindEntity:
-			if s.profile != nil {
-				deleted, dErr := s.profile.DeleteOwnerEntity(txCtx, ownerID, req.TargetID)
-				if dErr != nil {
-					return dErr
-				}
-				purged = deleted
-			}
-		case TargetKindPlaybook:
-			purged = false
+		purged, unlinked, pErr := s.purgeTargetInTx(txCtx, ownerID, req.TargetKind, req.TargetID)
+		if pErr != nil {
+			return pErr
 		}
+		blobsToUnlink = append(blobsToUnlink, unlinked...)
 
 		if err := s.store.AppendAuditLog(txCtx, &AuditLogEntry{
 			OwnerID:     ownerID,
@@ -1076,6 +1112,7 @@ func (s *Service) Forget(ctx context.Context, ownerID string, req *ForgetRequest
 
 		result = ForgetResult{
 			TombstoneID:         t.ID,
+			Seq:                 t.Seq,
 			TargetKind:          t.TargetKind,
 			TargetID:            t.TargetID,
 			PrevTombstoneSHA256: t.PrevTombstoneSHA256,
@@ -1089,7 +1126,59 @@ func (s *Service) Forget(ctx context.Context, ownerID string, req *ForgetRequest
 	if err != nil {
 		return ForgetResult{}, err
 	}
+	if s.artifacts != nil && len(blobsToUnlink) > 0 {
+		s.artifacts.UnlinkBlobs(blobsToUnlink)
+	}
 	return result, nil
+}
+
+func (s *Service) purgeTargetInTx(ctx context.Context, ownerID, targetKind, targetID string) (purged bool, unlinked []string, err error) {
+	switch targetKind {
+	case TargetKindSession:
+		var unlinked []string
+		if s.profile != nil {
+			if err := s.profile.DeleteSessionEvidence(ctx, ownerID, targetID); err != nil {
+				return false, nil, err
+			}
+		}
+		if s.artifacts != nil {
+			paths, err := s.artifacts.DeleteSessionArtifacts(ctx, ownerID, targetID)
+			if err != nil {
+				return false, nil, err
+			}
+			unlinked = append(unlinked, paths...)
+		}
+		if s.sessions != nil {
+			deleted, err := s.sessions.DeleteOwnerSession(ctx, ownerID, targetID)
+			if err != nil {
+				return false, nil, err
+			}
+			return deleted, unlinked, nil
+		}
+		return false, unlinked, nil
+	case TargetKindMemoryDocument:
+		if s.memory != nil {
+			deleted, err := s.memory.DeleteOwnerDocument(ctx, ownerID, targetID)
+			return deleted, nil, err
+		}
+	case TargetKindProfileFact:
+		if s.profile != nil {
+			deleted, err := s.profile.DeleteOwnerFact(ctx, ownerID, targetID)
+			return deleted, nil, err
+		}
+	case TargetKindArtifact:
+		if s.artifacts != nil {
+			return s.artifacts.DeleteOwnerArtifact(ctx, ownerID, targetID)
+		}
+	case TargetKindEntity:
+		if s.profile != nil {
+			deleted, err := s.profile.DeleteOwnerEntity(ctx, ownerID, targetID)
+			return deleted, nil, err
+		}
+	case TargetKindPlaybook:
+		return false, nil, nil
+	}
+	return false, nil, nil
 }
 
 func (s *Service) RebuildIndices(ctx context.Context, ownerID string, req *RebuildIndicesRequest) (RebuildIndicesResult, error) {
@@ -1183,6 +1272,10 @@ func (s *Service) resolveOwnerKey(keyID string) (DecodedKey, error) {
 	return s.keys.EnsureActive(s.cfg.DefaultSigAlg, s.cfg.DefaultEncAlg)
 }
 
+func (s *Service) keyResolver() KeyResolver {
+	return newCompositeKeyResolver(s.keys, s.cfg.RetiredPublicKeys)
+}
+
 func (s *Service) listSessions(ctx context.Context, ownerID string) ([]SessionRecord, error) {
 	if s.sessions == nil {
 		return []SessionRecord{}, nil
@@ -1211,6 +1304,13 @@ func (s *Service) listProfileFacts(ctx context.Context, ownerID string) ([]Profi
 	return s.profile.ListOwnerFacts(ctx, ownerID)
 }
 
+func (s *Service) listProfileEvidence(ctx context.Context, ownerID string) ([]ProfileEvidenceRecord, error) {
+	if s.profile == nil {
+		return []ProfileEvidenceRecord{}, nil
+	}
+	return s.profile.ListOwnerEvidence(ctx, ownerID)
+}
+
 func (s *Service) listGoals(ctx context.Context, ownerID string) ([]GoalRecord, error) {
 	if s.goals == nil {
 		return []GoalRecord{}, nil
@@ -1231,6 +1331,7 @@ func (s *Service) screenPlaintextRecords(
 	events []EventRecord,
 	memoryDocs []MemoryDocumentRecord,
 	profileFacts []ProfileFactRecord,
+	profileEvidence []ProfileEvidenceRecord,
 	goals []GoalRecord,
 	tombstones []Tombstone,
 	artifacts []ArtifactRecord,
@@ -1255,6 +1356,11 @@ func (s *Service) screenPlaintextRecords(
 			return err
 		}
 	}
+	for i := range profileEvidence {
+		if err := s.screenRecord(ctx, StreamProfileEvidence, profileEvidence[i].ID, &profileEvidence[i]); err != nil {
+			return err
+		}
+	}
 	for i := range goals {
 		if err := s.screenRecord(ctx, StreamGoals, goals[i].ID, &goals[i]); err != nil {
 			return err
@@ -1266,7 +1372,7 @@ func (s *Service) screenPlaintextRecords(
 		}
 	}
 	for i := range artifacts {
-		if err := s.screenRecord(ctx, "artifacts", artifacts[i].ID, &artifacts[i]); err != nil {
+		if err := s.screenRecord(ctx, StreamArtifactRefs, artifacts[i].ID, &artifacts[i]); err != nil {
 			return err
 		}
 	}
@@ -1348,6 +1454,15 @@ func sortProfileFacts(items []ProfileFactRecord) {
 	})
 }
 
+func sortProfileEvidence(items []ProfileEvidenceRecord) {
+	slices.SortFunc(items, func(a, b ProfileEvidenceRecord) int {
+		if c := cmp.Compare(a.ObservedAt, b.ObservedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+}
+
 func sortGoals(items []GoalRecord) {
 	slices.SortFunc(items, func(a, b GoalRecord) int {
 		if c := cmp.Compare(a.CreatedAt, b.CreatedAt); c != 0 {
@@ -1357,21 +1472,18 @@ func sortGoals(items []GoalRecord) {
 	})
 }
 
-func sortTombstones(items []Tombstone) {
+func sortTombstonesBySeq(items []Tombstone) {
 	slices.SortFunc(items, func(a, b Tombstone) int {
-		if c := cmp.Compare(a.CreatedAt, b.CreatedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
+		return cmp.Compare(a.Seq, b.Seq)
 	})
 }
 
 func sortArtifacts(items []ArtifactRecord) {
 	slices.SortFunc(items, func(a, b ArtifactRecord) int {
-		if c := cmp.Compare(a.ID, b.ID); c != 0 {
+		if c := cmp.Compare(a.CreatedAt, b.CreatedAt); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.BlobDigest, b.BlobDigest)
+		return cmp.Compare(a.ID, b.ID)
 	})
 }
 

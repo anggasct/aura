@@ -14449,6 +14449,51 @@ func (a *appArchiveProfileAdapter) DeleteOwnerEntity(ctx context.Context, ownerI
 	return a.store.DeleteOwnerEntityForArchive(ctx, ownerID, entityID)
 }
 
+func (a *appArchiveProfileAdapter) ListOwnerEvidence(ctx context.Context, ownerID string) ([]archive.ProfileEvidenceRecord, error) {
+	rows, err := a.store.ListOwnerEvidenceForArchive(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]archive.ProfileEvidenceRecord, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out = append(out, archive.ProfileEvidenceRecord{
+			ID:                    r.ID,
+			FactID:                r.FactID,
+			SourceEventID:         r.SourceEventID,
+			SourceDocID:           r.SourceDocID,
+			SourceDigest:          r.SourceDigest,
+			ExtractorProvider:     r.ExtractorProvider,
+			ExtractorModel:        r.ExtractorModel,
+			ExtractorModelVersion: r.ExtractorModelVersion,
+			PromptVersion:         r.PromptVersion,
+			PromptDigest:          r.PromptDigest,
+			ObservedAt:            r.ObservedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *appArchiveProfileAdapter) ImportEvidence(ctx context.Context, rec *archive.ProfileEvidenceRecord) (bool, error) {
+	return a.store.ImportArchiveEvidence(ctx, &profile.ArchiveEvidence{
+		ID:                    rec.ID,
+		FactID:                rec.FactID,
+		SourceEventID:         rec.SourceEventID,
+		SourceDocID:           rec.SourceDocID,
+		SourceDigest:          rec.SourceDigest,
+		ExtractorProvider:     rec.ExtractorProvider,
+		ExtractorModel:        rec.ExtractorModel,
+		ExtractorModelVersion: rec.ExtractorModelVersion,
+		PromptVersion:         rec.PromptVersion,
+		PromptDigest:          rec.PromptDigest,
+		ObservedAt:            rec.ObservedAt,
+	})
+}
+
+func (a *appArchiveProfileAdapter) DeleteSessionEvidence(ctx context.Context, ownerID, sessionID string) error {
+	return a.store.DeleteSessionEvidenceForArchive(ctx, ownerID, sessionID)
+}
+
 func (a *appArchiveProfileAdapter) RebuildFTS(ctx context.Context) error {
 	return a.store.RebuildFTS(ctx)
 }
@@ -14579,8 +14624,16 @@ func (a *appArchiveArtifactAdapter) ImportArtifact(ctx context.Context, rec *arc
 	}, content)
 }
 
-func (a *appArchiveArtifactAdapter) DeleteOwnerArtifact(ctx context.Context, ownerID, artifactID string) (bool, error) {
+func (a *appArchiveArtifactAdapter) DeleteOwnerArtifact(ctx context.Context, ownerID, artifactID string) (deleted bool, unlinked []string, err error) {
 	return a.store.DeleteOwnerArtifact(ctx, ownerID, artifactID)
+}
+
+func (a *appArchiveArtifactAdapter) DeleteSessionArtifacts(ctx context.Context, ownerID, sessionID string) ([]string, error) {
+	return a.store.DeleteSessionArtifacts(ctx, ownerID, sessionID)
+}
+
+func (a *appArchiveArtifactAdapter) UnlinkBlobs(relPaths []string) {
+	a.store.UnlinkBlobs(relPaths)
 }
 
 type appArchiveKnowledgeAdapter struct {

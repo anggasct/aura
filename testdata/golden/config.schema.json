@@ -1348,8 +1348,32 @@
         "default_enc_alg": {
           "type": "string"
         },
+        "chunk_size": {
+          "type": "integer"
+        },
         "rebuild_batch_size": {
           "type": "integer"
+        },
+        "retired_public_keys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key_id": {
+                "type": "string"
+              },
+              "sig_alg": {
+                "type": "string"
+              },
+              "public_key_b64": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false

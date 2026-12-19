@@ -172,7 +172,15 @@ func (s *TurnStore) DeleteOwnerSessionForArchive(ctx context.Context, ownerID, s
 	if s == nil || s.db == nil {
 		return false, fault.New(ErrorCodeInvalidArgument, "turn store must not be nil")
 	}
-	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+	conn := sqlite.Conn(ctx, s.db)
+	if _, err := conn.ExecContext(ctx, `
+		DELETE FROM session_fork
+		WHERE source_session_id = ?
+		  AND EXISTS (SELECT 1 FROM session WHERE id = ? AND owner_id = ?)
+	`, sessionID, sessionID, ownerID); err != nil {
+		return false, sqlite.Classify(err)
+	}
+	res, err := conn.ExecContext(ctx, `
 		DELETE FROM session WHERE owner_id = ? AND id = ?
 	`, ownerID, sessionID)
 	if err != nil {
