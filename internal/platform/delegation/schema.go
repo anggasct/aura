@@ -4,8 +4,8 @@ import "github.com/anggasct/aura/internal/platform/sqlite"
 
 const (
 	SchemaOwnerName         = "delegation"
-	delegationSchemaStepVer = 89
-	schemaStep89SQL         = `
+	delegationSchemaStepVer = 93
+	schemaStep93SQL         = `
 CREATE TABLE delegation_grant (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -75,7 +75,7 @@ func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: SchemaOwnerName,
 		Steps: []sqlite.Step{
-			{Version: delegationSchemaStepVer, SQL: schemaStep89SQL},
+			{Version: delegationSchemaStepVer, SQL: schemaStep93SQL},
 		},
 	}
 }
