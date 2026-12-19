@@ -40,6 +40,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
+	imagegenmod "github.com/anggasct/aura/internal/modules/imagegen"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/knowledge/knowledgetest"
 	"github.com/anggasct/aura/internal/modules/limitation"
@@ -1311,6 +1312,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				broadcastOperations.Bindings(),
 				browserOperations.Bindings(),
 				canvasMod.Bindings(),
+				imagegenmod.UnavailableOperations().Bindings(),
 				commandcenter.UnavailableOperations().Bindings(),
 				staff.UnavailableOperations().Bindings(),
 				childOperations.Bindings(),
@@ -1533,6 +1535,10 @@ var registrySampleInput = map[string]string{
 	"aura_mesh_peers_revoke":             `{"node_id":"peer-laptop-1","owner_sig_b64":"AAAA","created_at":"2026-12-19T12:00:00Z"}`,
 	"aura_mesh_sync_now":                 `{}`,
 	"aura_mesh_failover":                 `{"target_node_id":"peer-laptop-1","fencing_epoch":2,"owner_sig_b64":"AAAA"}`,
+	"aura_images_generate":               `{"prompt":"a minimalist diagram of a tree","size":"1024x1024","count":1}`,
+	"aura_images_edit":                   `{"source_artifact_id":"art-img-1","prompt":"make it warmer"}`,
+	"aura_images_list":                   `{}`,
+	"aura_images_show":                   `{"id":"img-1"}`,
 	"aura_ambient_actuate":               `{"node_id":"amb_rules_1","actuator_id":"living_light","action":"turn_on"}`,
 	"aura_ambient_actuate_critical":      `{"node_id":"amb_rules_1","actuator_id":"front_lock","action":"unlock","preconditions":[{"name":"owner_home","source_node_id":"owner_phone","expected_state":"home","actual_state":"home","verified":true,"verified_at":"2026-08-12T09:00:00Z"}]}`,
 	"aura_ambient_nodes_list":            `{}`,

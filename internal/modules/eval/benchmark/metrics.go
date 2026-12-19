@@ -14,7 +14,7 @@ import (
 )
 
 type CostPricer interface {
-	PriceUsage(modelDefinitionID string, u usage.Usage, at time.Time) (int64, error)
+	PriceUsage(modelDefinitionID string, u *usage.Usage, at time.Time) (int64, error)
 }
 
 type LoopSignalExtractor func(events []turn.Event) (interventions int)
@@ -189,7 +189,7 @@ func ExtractTrialMetrics(events []turn.Event, defaultModelDefID string, prices C
 			if modelDefID == "" {
 				modelDefID = defaultModelDefID
 			}
-			cost, err := prices.PriceUsage(modelDefID, usage.Usage{
+			cost, err := prices.PriceUsage(modelDefID, &usage.Usage{
 				InputTokens:      prompt,
 				OutputTokens:     output,
 				CacheTokens:      cached,
@@ -291,7 +291,7 @@ type PriceRegistryPricer struct {
 	Currency string
 }
 
-func (p *PriceRegistryPricer) PriceUsage(modelDefinitionID string, u usage.Usage, at time.Time) (int64, error) {
+func (p *PriceRegistryPricer) PriceUsage(modelDefinitionID string, u *usage.Usage, at time.Time) (int64, error) {
 	if p == nil || p.Registry == nil {
 		return 0, errorf(ErrorCodeModelUnpriced, "price registry unavailable for model %q", modelDefinitionID)
 	}

@@ -495,6 +495,16 @@ func (h *Handler) handleAttachmentDownload(w http.ResponseWriter, r *http.Reques
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", `attachment; filename="`+sanitizeFilename(meta.Filename)+`"`)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if len(meta.Metadata) > 0 {
+		var metaObj struct {
+			OutputSHA256 string `json:"output_sha256"`
+		}
+		if err := json.Unmarshal(meta.Metadata, &metaObj); err == nil && metaObj.OutputSHA256 != "" {
+			w.Header().Set("ETag", `"`+metaObj.OutputSHA256+`"`)
+			w.Header().Set("Cache-Control", "private, max-age=3600, immutable")
+		}
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, reader)
 }

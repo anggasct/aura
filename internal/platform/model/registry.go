@@ -212,12 +212,19 @@ func PriceFromCapabilities(modelDefinitionID string, caps *Capabilities) (*usage
 	if caps == nil {
 		return nil, false
 	}
+	isLocalImage := (caps.ImageGeneration || caps.ImageEdit) && caps.EffectiveEgressZone() == EgressZoneLocal
 	if caps.MicrosPerInputToken <= 0 &&
 		caps.MicrosPerOutputToken <= 0 &&
 		caps.MicrosPerCacheToken <= 0 &&
 		caps.MicrosPerCacheWriteToken <= 0 &&
-		caps.MicrosPerReasoningToken <= 0 {
+		caps.MicrosPerReasoningToken <= 0 &&
+		caps.MicrosPerImage <= 0 &&
+		!isLocalImage {
 		return nil, false
+	}
+	source := "config"
+	if isLocalImage && caps.MicrosPerImage == 0 {
+		source = "operator_local"
 	}
 	return &usage.Price{
 		ModelDefinitionID:        modelDefinitionID,
@@ -227,9 +234,10 @@ func PriceFromCapabilities(modelDefinitionID string, caps *Capabilities) (*usage
 		MicrosPerCacheToken:      caps.MicrosPerCacheToken,
 		MicrosPerCacheWriteToken: caps.MicrosPerCacheWriteToken,
 		MicrosPerReasoningToken:  caps.MicrosPerReasoningToken,
+		MicrosPerImage:           caps.MicrosPerImage,
 		EffectiveFrom:            time.Unix(0, 0),
 		MaxReservationRate:       100,
-		Source:                   "config",
+		Source:                   source,
 	}, true
 }
 

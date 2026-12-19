@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	platformimagegen "github.com/anggasct/aura/internal/platform/imagegen"
 	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"iter"
@@ -78,6 +79,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gittools"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
+	imagegenmod "github.com/anggasct/aura/internal/modules/imagegen"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/lsptools"
@@ -6125,6 +6127,7 @@ func buildAppChannel(
 	speechIn *speech.Intake,
 	stt speech.SpeechToTextPort,
 	canvasSvc *canvas.Service,
+	imagesSvc platformimagegen.Service,
 	talkMgr *talk.Manager,
 	telephonySvc *telephony.Service,
 	avatarSvc *avatar.Service,
@@ -6186,6 +6189,7 @@ func buildAppChannel(
 			OnPairingOpened:     onPairingOpened,
 			Canvas:              newAppCanvasServiceAdapter(canvasSvc),
 			CanvasHandler:       newAppCanvasFrameHandler(canvasSvc),
+			Images:              imagesSvc,
 			Reviewer:            newAppReviewerControlAdapter(reviewerMod),
 			Nodes:               newAppNodeServiceAdapter(nodesSvc),
 			NodeHandler:         newAppNodeFrameHandler(nodesSvc),
@@ -7202,6 +7206,143 @@ func (r *appCanvasEventRecorder) RecordCanvasInteraction(ctx context.Context, ow
 		Payload:       payload,
 		CreatedAt:     now,
 	})
+}
+
+type imageGenModuleWiring struct {
+	cfg       *appconfig.Config
+	db        *sql.DB
+	hub       *turn.SessionHub
+	artifacts storage.ArtifactStore
+	ledger    *usage.Ledger
+	identity  *appdevice.ServerIdentity
+	circuits  *model.CircuitManager
+	now       func() time.Time
+	logger    *slog.Logger
+}
+
+type appImageSessionOwnership struct {
+	sessions turnstore.SessionService
+}
+
+func (a appImageSessionOwnership) SessionOwner(ctx context.Context, sessionID string) (string, error) {
+	sess, err := a.sessions.Get(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	return sess.OwnerID, nil
+}
+
+func buildImageGenModule(w *imageGenModuleWiring) (*imagegenmod.Module, bool, error) {
+	if w == nil || w.db == nil || w.cfg == nil {
+		return nil, false, nil
+	}
+	store, err := platformimagegen.NewSQLiteStore(w.db)
+	if err != nil {
+		return nil, false, err
+	}
+	artifacts := w.artifacts
+	dataRoot, _ := storage.ResolveDataRoot(&w.cfg.Storage)
+	if artifacts == nil && dataRoot != "" {
+		artifacts = storage.NewArtifactStore(w.db, dataRoot, int64(w.cfg.Storage.ArtifactQuota))
+	}
+	if artifacts == nil {
+		return nil, false, nil
+	}
+	identity := w.identity
+	if identity == nil && dataRoot != "" {
+		loaded, loadErr := appdevice.LoadOrCreateIdentity(dataRoot)
+		if loadErr != nil {
+			return nil, false, loadErr
+		}
+		identity = loaded
+	}
+	if identity == nil {
+		return nil, false, nil
+	}
+	vCfg := vision.Default()
+	if w.cfg.Vision != nil {
+		vCfg = *w.cfg.Vision
+	}
+	limits := vision.LimitsFromConfig(&vCfg)
+	limits.MaxEncodedBytes = w.cfg.ImageGeneration.MaxOutputBytes
+	limits.MaxPixels = w.cfg.ImageGeneration.MaxOutputPixels
+	limits.MaxDimension = w.cfg.ImageGeneration.MaxOutputDimension
+	if limits.MaxTransformMemory < limits.MaxPixels*4 {
+		limits.MaxTransformMemory = limits.MaxPixels * 4
+	}
+	visionSvc, vErr := vision.NewService(&limits)
+	if vErr != nil {
+		return nil, false, vErr
+	}
+	ledger := w.ledger
+	if ledger == nil {
+		prices := usage.NewPriceRegistry()
+		for name := range w.cfg.Models.Definitions {
+			def := w.cfg.Models.Definitions[name]
+			if price, ok := model.PriceFromCapabilities(name, &def.Capabilities); ok {
+				_ = prices.Put(price)
+			}
+		}
+		l, lErr := usage.NewTurnLedger(
+			&w.cfg.Usage,
+			w.cfg.Access,
+			w.db,
+			prices,
+			w.logger,
+			usage.WithImageGenPoolCaps(
+				w.cfg.ImageGeneration.DailyBudgetMicros,
+				w.cfg.ImageGeneration.MonthlyBudgetMicros,
+				w.cfg.ImageGeneration.MaxMicrosPerImage,
+				w.cfg.ImageGeneration.MaxImagesPerDay,
+				w.cfg.ImageGeneration.MaxImagesPerRequest,
+			),
+		)
+		if lErr != nil {
+			return nil, false, lErr
+		}
+		ledger = l
+	}
+	var router *platformimagegen.Router
+	if w.cfg.ImageGeneration.Enabled {
+		cands, cErr := platformimagegen.BuildCandidatesFromConfig(&w.cfg.ImageGeneration, &w.cfg.Models, nil)
+		if cErr != nil {
+			return nil, false, cErr
+		}
+		r, rErr := platformimagegen.NewRouter(&platformimagegen.RouterOptions{
+			Candidates: cands,
+			Circuits:   w.circuits,
+			Logger:     w.logger,
+		})
+		if rErr != nil {
+			return nil, false, rErr
+		}
+		router = r
+	}
+	var broadcaster platformimagegen.Broadcaster
+	if w.hub != nil {
+		broadcaster = appchannel.NewHubImageBroadcaster(w.hub)
+	}
+	svc, err := platformimagegen.NewService(&platformimagegen.ServiceDeps{
+		Config:      w.cfg.ImageGeneration,
+		Router:      router,
+		Store:       store,
+		Artifacts:   artifacts,
+		Vision:      visionSvc,
+		Ledger:      ledger,
+		Signer:      identity,
+		Sessions:    appImageSessionOwnership{sessions: turnstore.NewSessionService(w.db)},
+		Broadcaster: broadcaster,
+		Now:         w.now,
+		Logger:      w.logger,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	mod, err := imagegenmod.New(&imagegenmod.ModuleDeps{Service: svc})
+	if err != nil {
+		return nil, false, err
+	}
+	return mod, true, nil
 }
 
 type appCanvasTurnSubmitter struct {
@@ -10981,7 +11122,7 @@ func priceMetadata(prices *usage.PriceRegistry, modelDefID, currency string, met
 	if err != nil || price == nil {
 		return 0, fault.New(capabilityeval.ErrorCodeModelUnpriced, fmt.Sprintf("model %q has no price entry for currency %q", modelDefID, currency))
 	}
-	return price.CostMicros(usage.Usage{
+	return price.CostMicros(&usage.Usage{
 		InputTokens:      int64(meta.PromptTokenCount),
 		OutputTokens:     int64(meta.CandidatesTokenCount),
 		CacheTokens:      int64(meta.CachedContentTokenCount),
@@ -15227,7 +15368,7 @@ func (a *selfImproveModelsAdapter) InvokeZeroTool(ctx context.Context, req *self
 			currency = "USD"
 		}
 		if price, perr := a.prices.At(modelDefID, currency, time.Now().UTC()); perr == nil && price != nil {
-			costMicros = price.CostMicros(usage.Usage{
+			costMicros = price.CostMicros(&usage.Usage{
 				InputTokens:      promptTokens,
 				OutputTokens:     completionTokens,
 				CacheTokens:      cachedTokens,
@@ -16855,7 +16996,7 @@ func (a *reviewerModelsAdapter) InvokeZeroTool(ctx context.Context, req *reviewe
 	var costMicros int64
 	if a.prices != nil {
 		if price, pErr := a.prices.At(modelDefID, a.cfg.Usage.Currency, time.Now().UTC()); pErr == nil && price != nil {
-			costMicros = price.CostMicros(usage.Usage{
+			costMicros = price.CostMicros(&usage.Usage{
 				InputTokens:  promptTokens,
 				OutputTokens: completionTokens,
 			})
@@ -18684,6 +18825,11 @@ func (h usageReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) e
 			ReviewerMonthlyMicros:        cfg.Reviewer.Budget.MonthlyCapMicros,
 			ConsolidationDailyMicros:     cfg.Usage.ConsolidationDailyBudgetMicros,
 			ConsolidationMonthlyMicros:   cfg.Usage.ConsolidationMonthlyBudgetMicros,
+			ImageGenDailyMicros:          cfg.ImageGeneration.DailyBudgetMicros,
+			ImageGenMonthlyMicros:        cfg.ImageGeneration.MonthlyBudgetMicros,
+			ImageGenDailyCount:           cfg.ImageGeneration.MaxImagesPerDay,
+			ImageGenMaxMicrosPerImage:    cfg.ImageGeneration.MaxMicrosPerImage,
+			ImageGenMaxPerRequest:        cfg.ImageGeneration.MaxImagesPerRequest,
 		},
 		ReservationTTL: time.Duration(cfg.Usage.ReservationTTL),
 		PrincipalCaps:  usage.PrincipalTokenCaps(cfg.Access),

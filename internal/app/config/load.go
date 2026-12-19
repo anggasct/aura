@@ -173,6 +173,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		validateAccess(cfg.Access),
 		validateSync(cfg.Sync),
 		validateVision(cfg.Vision),
+		configkit.Under("image_generation", cfg.ImageGeneration.Validate()),
 		validateKnowledge(cfg.Knowledge),
 		configkit.Under("interpreter", cfg.Interpreter.Validate()),
 		configkit.Under("browser", cfg.Browser.Validate()),

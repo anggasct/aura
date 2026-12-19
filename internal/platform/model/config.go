@@ -16,10 +16,14 @@ import (
 )
 
 const (
-	ProtocolOpenAIResponses   = "openai_responses"
-	ProtocolOpenAIChatCompat  = "openai_chat_compat"
-	ProtocolAnthropicMessages = "anthropic_messages"
-	ProtocolGeminiNative      = "gemini_native"
+	ProtocolOpenAIResponses    = "openai_responses"
+	ProtocolOpenAIChatCompat   = "openai_chat_compat"
+	ProtocolAnthropicMessages  = "anthropic_messages"
+	ProtocolGeminiNative       = "gemini_native"
+	ProtocolGeminiImagen       = "gemini_imagen"
+	ProtocolOpenAIImages       = "openai_images"
+	ProtocolOpenAICompatImages = "openai_compat_images"
+	ProtocolComfyUI            = "comfyui"
 )
 
 const (
@@ -67,6 +71,8 @@ type Capabilities struct {
 	StructuredOutput         bool   `json:"structured_output"`
 	Vision                   bool   `json:"vision"`
 	Audio                    bool   `json:"audio"`
+	ImageGeneration          bool   `json:"image_generation,omitempty"`
+	ImageEdit                bool   `json:"image_edit,omitempty"`
 	Reasoning                bool   `json:"reasoning"`
 	ContextTokens            int    `json:"context_tokens"`
 	Tokenizer                string `json:"tokenizer"`
@@ -77,6 +83,7 @@ type Capabilities struct {
 	MicrosPerCacheToken      int64  `json:"micros_per_cache_token,omitempty"`
 	MicrosPerCacheWriteToken int64  `json:"micros_per_cache_write_token,omitempty"`
 	MicrosPerReasoningToken  int64  `json:"micros_per_reasoning_token,omitempty"`
+	MicrosPerImage           int64  `json:"micros_per_image,omitempty"`
 	EgressZone               string `json:"egress_zone,omitempty"`
 	AllowLANLocalHTTP        bool   `json:"allow_lan_local_http,omitempty"`
 }
@@ -126,8 +133,16 @@ func ProtocolNames() []string {
 	return []string{ProtocolOpenAIResponses, ProtocolOpenAIChatCompat, ProtocolAnthropicMessages, ProtocolGeminiNative}
 }
 
+func ImageProtocolNames() []string {
+	return []string{ProtocolGeminiImagen, ProtocolOpenAIImages, ProtocolOpenAICompatImages, ProtocolComfyUI}
+}
+
+func IsImageProtocol(p string) bool {
+	return slices.Contains(ImageProtocolNames(), p)
+}
+
 func ValidProtocol(p string) bool {
-	return slices.Contains(ProtocolNames(), p)
+	return slices.Contains(ProtocolNames(), p) || IsImageProtocol(p)
 }
 
 func Default() Config {
@@ -394,14 +409,17 @@ func secretProblems(name string, definition *Definition, baseURL string) []error
 
 func capabilityProblems(name, protocol string, definition *Definition) []error {
 	var problems []error
-	if definition.Capabilities.ContextTokens <= 0 || strings.TrimSpace(definition.Capabilities.Tokenizer) == "" {
-		problems = append(problems, configkit.Field("definitions."+name, fault.New(ErrorCodeCapabilityUnsupported, "requires positive context_tokens and a tokenizer")))
+	if !IsImageProtocol(protocol) {
+		if definition.Capabilities.ContextTokens <= 0 || strings.TrimSpace(definition.Capabilities.Tokenizer) == "" {
+			problems = append(problems, configkit.Field("definitions."+name, fault.New(ErrorCodeCapabilityUnsupported, "requires positive context_tokens and a tokenizer")))
+		}
 	}
 	if definition.Capabilities.MicrosPerInputToken < 0 ||
 		definition.Capabilities.MicrosPerOutputToken < 0 ||
 		definition.Capabilities.MicrosPerCacheToken < 0 ||
 		definition.Capabilities.MicrosPerCacheWriteToken < 0 ||
-		definition.Capabilities.MicrosPerReasoningToken < 0 {
+		definition.Capabilities.MicrosPerReasoningToken < 0 ||
+		definition.Capabilities.MicrosPerImage < 0 {
 		problems = append(problems, configkit.Field("definitions."+name+".capabilities", fault.New(ErrorCodeCapabilityUnsupported, "cost rates must not be negative")))
 	}
 	if definition.Capabilities.DeferredTools {

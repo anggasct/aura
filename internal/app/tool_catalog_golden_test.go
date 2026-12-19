@@ -40,6 +40,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/gittools"
 	"github.com/anggasct/aura/internal/modules/handoff"
+	imagegenmod "github.com/anggasct/aura/internal/modules/imagegen"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/lsptools"
@@ -496,6 +497,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		broadcastOps.Bindings(),
 		browser.UnavailableOperations(nil).Bindings(),
 		canvasMod.Bindings(),
+		imagegenmod.UnavailableOperations().Bindings(),
 		commandcenter.UnavailableOperations().Bindings(),
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, "", capability.Report{}),

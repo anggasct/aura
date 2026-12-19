@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
+	imagegenmod "github.com/anggasct/aura/internal/modules/imagegen"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
@@ -69,6 +70,7 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		goals.Catalog(),
 		principalops.GrantsCatalog(),
 		handoff.Catalog(),
+		imagegenmod.Catalog(),
 		codeexec.Catalog(),
 		schedule.Catalog(),
 		knowledge.Catalog(),

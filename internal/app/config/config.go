@@ -50,6 +50,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/hooks"
+	"github.com/anggasct/aura/internal/platform/imagegen"
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -137,6 +138,7 @@ type Config struct {
 	Access          *principal.Config           `json:"access,omitempty"`
 	Sync            *gitsync.Config             `json:"sync,omitempty"`
 	Vision          *vision.Config              `json:"vision,omitempty"`
+	ImageGeneration imagegen.Config             `json:"image_generation"`
 	Speech          speech.Config               `json:"speech"`
 	Talk            talk.Config                 `json:"talk"`
 	Telephony       telephony.Config            `json:"telephony"`
@@ -217,6 +219,7 @@ func Default() Config {
 		Skills:          &defaultSkills,
 		Sync:            gitsync.Default(),
 		Vision:          &defaultVision,
+		ImageGeneration: imagegen.Default(),
 		Speech:          speech.Default(),
 		Talk:            talk.Default(),
 		Telephony:       telephony.Default(),

@@ -85,8 +85,8 @@ func (f *FallbackAdapter) circuitKeyFor(candidate string, def *Definition) strin
 	return FormatCircuitKey(candidate, baseURL)
 }
 
-func (f *FallbackAdapter) costMicrosFor(definitionID string, u usage.Usage) int64 {
-	if u == (usage.Usage{}) {
+func (f *FallbackAdapter) costMicrosFor(definitionID string, u *usage.Usage) int64 {
+	if u == nil || *u == (usage.Usage{}) {
 		return 0
 	}
 	if f.prices != nil {
@@ -107,7 +107,7 @@ func (f *FallbackAdapter) recordCost(ctx context.Context, budget *InvocationBudg
 	if budget == nil || resp == nil || resp.UsageMetadata == nil {
 		return nil
 	}
-	cost := f.costMicrosFor(definitionID, usage.Usage{
+	cost := f.costMicrosFor(definitionID, &usage.Usage{
 		InputTokens:      int64(resp.UsageMetadata.PromptTokenCount),
 		OutputTokens:     int64(resp.UsageMetadata.CandidatesTokenCount),
 		CacheTokens:      int64(resp.UsageMetadata.CachedContentTokenCount),

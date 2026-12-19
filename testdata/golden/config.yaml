@@ -462,6 +462,25 @@ vision:
   orient_normalize: true
   detail: auto
   max_transform_memory_bytes: 256MiB
+image_generation:
+  enabled: false
+  route:
+    primary: ""
+  default_size: 1024x1024
+  default_quality: standard
+  default_count: 1
+  max_images_per_request: 4
+  max_images_per_day: 50
+  max_micros_per_image: 250000
+  daily_budget_micros: 2000000
+  monthly_budget_micros: 20000000
+  max_output_bytes: 20971520
+  max_output_pixels: 16777216
+  max_output_dimension: 4096
+  request_timeout: 1m30s
+  preserve_c2pa: true
+  store_prompt: true
+  comfyui_workflows: {}
 speech:
   stt_provider: ""
   tts_provider: ""

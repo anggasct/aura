@@ -22,6 +22,7 @@ import (
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/imagegen"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -103,6 +104,7 @@ type HandlerOptions struct {
 	OnPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	Canvas                CanvasService
 	CanvasHandler         StreamFrameHandler
+	Images                imagegen.Service
 	Nodes                 NodeService
 	NodeHandler           StreamFrameHandler
 	NodeLifecycle         NodeLifecycleHandler
@@ -145,6 +147,7 @@ type Handler struct {
 	onPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	canvas                CanvasService
 	canvasHandler         StreamFrameHandler
+	images                imagegen.Service
 	nodes                 NodeService
 	nodeHandler           StreamFrameHandler
 	nodeLifecycle         NodeLifecycleHandler
@@ -215,6 +218,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		onPairingOpened:       opts.OnPairingOpened,
 		canvas:                opts.Canvas,
 		canvasHandler:         opts.CanvasHandler,
+		images:                opts.Images,
 		nodes:                 opts.Nodes,
 		nodeHandler:           opts.NodeHandler,
 		nodeLifecycle:         opts.NodeLifecycle,
@@ -427,6 +431,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeCanvasPanels(w, r, dev, strings.TrimPrefix(path, "/v1/app/canvas/panels/"))
+		return
+	case path == "/v1/app/images" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleListImages(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/images/"):
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.routeImages(w, r, dev, strings.TrimPrefix(path, "/v1/app/images/"))
 		return
 	case strings.HasPrefix(path, "/v1/app/reviewer/"):
 		if !requireCap(w, dev, appdevice.CapabilityApprovals) {

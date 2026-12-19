@@ -44,6 +44,7 @@ func validateReferences(cfg *Config, doc *document) error {
 		embeddingReferenceProblems(cfg),
 		limitationEvalRouteProblem(cfg, doc),
 		reviewerModelRouteProblem(cfg),
+		imageGenerationReferenceProblems(cfg),
 		mcpServerReferenceProblems(cfg),
 		screenOwnerSecrets(cfg.Owner, cfg),
 	)
@@ -64,6 +65,36 @@ func reviewerModelRouteProblem(cfg *Config) error {
 		return nil
 	}
 	return configkit.Invalid("reviewer.model_route", "references unknown model definition or model route")
+}
+
+func imageGenerationReferenceProblems(cfg *Config) error {
+	if cfg == nil || !cfg.ImageGeneration.Enabled {
+		return nil
+	}
+	var problems []error
+	primary := strings.TrimSpace(cfg.ImageGeneration.Route.Primary)
+	if primary != "" {
+		def, ok := cfg.Models.Definitions[primary]
+		if !ok {
+			problems = append(problems, configkit.Invalid("image_generation.route.primary", "references unknown model definition"))
+		} else if !def.Capabilities.ImageGeneration {
+			problems = append(problems, configkit.Invalid("image_generation.route.primary", "references model definition without capabilities.image_generation"))
+		}
+	}
+	for i, fb := range cfg.ImageGeneration.Route.Fallbacks {
+		trimmed := strings.TrimSpace(fb)
+		if trimmed == "" {
+			continue
+		}
+		path := fmt.Sprintf("image_generation.route.fallbacks[%d]", i)
+		def, ok := cfg.Models.Definitions[trimmed]
+		if !ok {
+			problems = append(problems, configkit.Invalid(path, "references unknown model definition"))
+		} else if !def.Capabilities.ImageGeneration {
+			problems = append(problems, configkit.Invalid(path, "references model definition without capabilities.image_generation"))
+		}
+	}
+	return errors.Join(problems...)
 }
 
 func adaptiveRoutingReferenceProblems(models *model.Config, routes model.Routes, agents *auraagent.Config) error {

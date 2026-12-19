@@ -540,7 +540,7 @@ func TestIngestWebPFormats(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := tc.raw(t)
-			mime, ok := sniffFormat(raw[:clampPrefix(len(raw), sniffPrefixLen)])
+			mime, ok := sniffFormat(raw[:clampSniffPrefix(len(raw))])
 			if !ok || mime != MIMEWebP {
 				t.Fatalf("sniff = %q, %v", mime, ok)
 			}

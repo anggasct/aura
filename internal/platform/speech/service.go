@@ -348,7 +348,7 @@ func (s *Service) Transcribe(ctx context.Context, src *AudioSource, opts *Transc
 		if res.DurationMS <= 0 {
 			billedSec = estSeconds
 		}
-		costMicros := s.settleBudget(ctx, reservation, modelPriceID, usage.Usage{AudioSeconds: billedSec}, speechUsageMeta{
+		costMicros := s.settleBudget(ctx, reservation, modelPriceID, &usage.Usage{AudioSeconds: billedSec}, speechUsageMeta{
 			Op:           "stt",
 			ProviderID:   entry.id,
 			DurationMS:   res.DurationMS,
@@ -451,7 +451,7 @@ func (s *Service) Synthesize(ctx context.Context, text string, opts *SynthesizeO
 		}
 
 		permit.Complete(resilience.ProbeSuccess, "ok")
-		costMicros := s.settleBudget(ctx, reservation, modelPriceID, usage.Usage{TTSCharacters: chars}, speechUsageMeta{
+		costMicros := s.settleBudget(ctx, reservation, modelPriceID, &usage.Usage{TTSCharacters: chars}, speechUsageMeta{
 			Op:            "tts",
 			ProviderID:    entry.id,
 			TTSCharacters: chars,
@@ -522,8 +522,8 @@ func (s *Service) releaseBudget(ctx context.Context, res *usage.Reservation) {
 	_ = s.ledger.Release(context.WithoutCancel(ctx), res.ID)
 }
 
-func (s *Service) settleBudget(ctx context.Context, res *usage.Reservation, actualModelDefID string, u usage.Usage, meta speechUsageMeta) int64 {
-	if s.ledger == nil || res == nil {
+func (s *Service) settleBudget(ctx context.Context, res *usage.Reservation, actualModelDefID string, u *usage.Usage, meta speechUsageMeta) int64 {
+	if s.ledger == nil || res == nil || u == nil {
 		return 0
 	}
 	rawMeta, err := json.Marshal(meta)
@@ -533,7 +533,7 @@ func (s *Service) settleBudget(ctx context.Context, res *usage.Reservation, actu
 	settlement, err := s.ledger.Settle(ctx, &usage.SettleRequest{
 		ReservationID:           res.ID,
 		ActualModelDefinitionID: actualModelDefID,
-		Usage:                   u,
+		Usage:                   *u,
 		UsageJSON:               rawMeta,
 	})
 	if err != nil {

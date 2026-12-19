@@ -23,6 +23,7 @@ const (
 	PartMetadataKey = "image_ref"
 
 	TrustUntrustedExternal = "untrusted_external"
+	TrustGeneratedAI       = "generated_ai"
 
 	maxSniffBytes   = 64 << 10
 	maxAltTextChars = 512
@@ -251,7 +252,7 @@ func (s *Service) ingest(ctx context.Context, req *IngestRequest) (ImagePart, er
 	if len(raw) == 0 {
 		return ImagePart{}, Errorf(ErrorCodeVisionInvalid, "image is empty")
 	}
-	prefixLen := clampPrefix(len(raw), sniffPrefixLen)
+	prefixLen := clampSniffPrefix(len(raw))
 	mime, ok := sniffFormat(raw[:prefixLen])
 	if !ok {
 		return ImagePart{}, Errorf(ErrorCodeVisionFormatUnsupported, "image format is not supported")
@@ -367,6 +368,85 @@ func (s *Service) ingest(ctx context.Context, req *IngestRequest) (ImagePart, er
 		return ImagePart{}, err
 	}
 	return part, nil
+}
+
+type ValidatedOutput struct {
+	MIME            string
+	Width           int
+	Height          int
+	NormalizedBytes []byte
+}
+
+func (s *Service) ValidateOutput(ctx context.Context, raw []byte, declaredMIME string, allowGIF bool) (ValidatedOutput, error) {
+	if s == nil {
+		return ValidatedOutput{}, errNilArgument("vision service")
+	}
+	if ctx == nil {
+		return ValidatedOutput{}, errNilArgument("context")
+	}
+	if len(raw) == 0 {
+		return ValidatedOutput{}, Errorf(ErrorCodeVisionInvalid, "image is empty")
+	}
+	if int64(len(raw)) > s.limits.MaxEncodedBytes {
+		return ValidatedOutput{}, Errorf(ErrorCodeVisionLimitExceeded, "image exceeds the encoded byte limit")
+	}
+	select {
+	case s.sem <- struct{}{}:
+	default:
+		return ValidatedOutput{}, Errorf(ErrorCodeVisionLimitExceeded, "decode concurrency is exhausted")
+	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			<-s.sem
+		}
+	}()
+
+	prefixLen := clampSniffPrefix(len(raw))
+	mime, ok := sniffFormat(raw[:prefixLen])
+	if !ok {
+		return ValidatedOutput{}, Errorf(ErrorCodeVisionFormatUnsupported, "image format is not supported")
+	}
+	if !allowGIF && mime == MIMEgif {
+		return ValidatedOutput{}, Errorf(ErrorCodeVisionFormatUnsupported, "image format is not supported")
+	}
+	if declared := normalizeDeclaredMIME(declaredMIME); declared != "" && declared != mime {
+		return ValidatedOutput{}, Errorf(ErrorCodeVisionInvalid, "declared media type does not match sniffed bytes")
+	}
+	geometry, err := sniffDimensions(mime, raw)
+	if err != nil {
+		return ValidatedOutput{}, err
+	}
+	if geometry.animated || geometry.frames > 1 {
+		return ValidatedOutput{}, Errorf(ErrorCodeVisionLimitExceeded, "animated images beyond the first frame are not supported")
+	}
+	if err := checkGeometry(geometry.width, geometry.height, &s.limits); err != nil {
+		return ValidatedOutput{}, err
+	}
+	decoded, trans, err := s.decodeBounded(ctx, mime, raw)
+	transferred = trans
+	if err != nil {
+		return ValidatedOutput{}, err
+	}
+	oriented := applyOrientation(decoded.pixels, orientationOf(mime, raw), s.limits.OrientNormalize)
+	bounds := oriented.Bounds()
+	width, height := bounds.Dx(), bounds.Dy()
+	if err := checkGeometry(width, height, &s.limits); err != nil {
+		return ValidatedOutput{}, err
+	}
+	encoded, err := encodeNormalized(mime, oriented)
+	if err != nil {
+		return ValidatedOutput{}, err
+	}
+	if int64(len(encoded)) > s.limits.MaxEncodedBytes {
+		return ValidatedOutput{}, Errorf(ErrorCodeVisionLimitExceeded, "normalized image exceeds the encoded byte limit")
+	}
+	return ValidatedOutput{
+		MIME:            mime,
+		Width:           width,
+		Height:          height,
+		NormalizedBytes: encoded,
+	}, nil
 }
 
 func checkGeometry(width, height int, limits *Limits) error {
@@ -507,11 +587,11 @@ func derivedMediaType(mime string) string {
 	return MIMEPNG
 }
 
-func clampPrefix(length, bound int) int {
-	if length < bound {
+func clampSniffPrefix(length int) int {
+	if length < sniffPrefixLen {
 		return length
 	}
-	return bound
+	return sniffPrefixLen
 }
 
 func ValidatePart(part *ImagePart) error {
@@ -569,8 +649,8 @@ func ValidatePart(part *ImagePart) error {
 	if strings.TrimSpace(part.Provenance.IngestedAt) == "" {
 		return Errorf(ErrorCodeInvalidArgument, "image part provenance timestamp must not be empty")
 	}
-	if part.Trust != TrustUntrustedExternal {
-		return Errorf(ErrorCodeInvalidArgument, "image part trust must be untrusted_external")
+	if part.Trust != TrustUntrustedExternal && part.Trust != TrustGeneratedAI {
+		return Errorf(ErrorCodeInvalidArgument, "image part trust is not supported")
 	}
 	if len([]rune(part.AltText)) > maxAltTextChars {
 		return Errorf(ErrorCodeInvalidArgument, "alt text exceeds the character limit")

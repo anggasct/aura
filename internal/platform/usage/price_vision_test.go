@@ -26,7 +26,7 @@ func TestPriceVisionFrameAccounting(t *testing.T) {
 		t.Fatalf("ReserveRequestCostMicros = %d, want 15000", reserved)
 	}
 
-	cost := p.CostMicros(Usage{
+	cost := p.CostMicros(&Usage{
 		AudioSeconds: 6,
 		VisionFrames: 3,
 	})
@@ -34,7 +34,7 @@ func TestPriceVisionFrameAccounting(t *testing.T) {
 		t.Fatalf("CostMicros = %d, want 10500", cost)
 	}
 
-	if (Usage{VisionFrames: -1}).valid() {
+	if (&Usage{VisionFrames: -1}).valid() {
 		t.Fatal("expected negative VisionFrames to be invalid")
 	}
 }
