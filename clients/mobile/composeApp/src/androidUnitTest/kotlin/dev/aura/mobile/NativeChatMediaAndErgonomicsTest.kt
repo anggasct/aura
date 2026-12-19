@@ -26,7 +26,9 @@ import dev.aura.mobile.ui.components.calculateInSampleSize
 import dev.aura.mobile.ui.components.hasUnclosedCodeFence
 import dev.aura.mobile.ui.components.shouldHighlightCodeBlock
 import dev.aura.mobile.ui.state.AuraAppController
+import dev.aura.mobile.ui.state.DeliveryModeOptions
 import dev.aura.mobile.ui.state.SharedFileInput
+import dev.aura.mobile.ui.state.followUpPlaceholder
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
@@ -56,6 +58,72 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NativeChatMediaAndErgonomicsTest {
+
+    @Test
+    fun turnIndicatorIsScopedToTheSessionThatIsRunning() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    when (req.url.encodedPath) {
+                        "/v1/app/sessions" -> jsonResp(
+                            """{"sessions":[{"id":"sess-a","agent_id":"main","origin":"app","updated_at":"2026-12-19T05:00:00Z"},{"id":"sess-b","agent_id":"main","origin":"app","updated_at":"2026-12-19T04:00:00Z"}]}""",
+                        )
+                        "/v1/app/sessions/sess-a/events" -> jsonResp("""{"session_id":"sess-a","events":[]}""")
+                        "/v1/app/sessions/sess-b/events" -> jsonResp("""{"session_id":"sess-b","events":[]}""")
+                        "/v1/app/approvals" -> jsonResp("""{"approvals":[]}""")
+                        "/v1/app/clarifications" -> jsonResp("""{"clarifications":[]}""")
+                        else -> jsonResp("{}")
+                    }
+                }
+            },
+        )
+        val sessionA = SessionSummary(id = "sess-a", agentId = "main", origin = "app")
+        val sessionB = SessionSummary(id = "sess-b", agentId = "main", origin = "app")
+        val (controller, _, _) = createStartedController(
+            engine = engine,
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+            initialSessions = listOf(sessionA, sessionB),
+        )
+        runCurrent()
+
+        controller.openSession(sessionA)
+        runCurrent()
+        controller.handleHubFrame(HubFrame(stream = "chat", type = "turn.accepted", sessionId = "sess-a"))
+        assertTrue(controller.state.value.turnRunning)
+
+        controller.openSession(sessionB)
+        runCurrent()
+        assertFalse(controller.state.value.turnRunning)
+
+        controller.handleHubFrame(HubFrame(stream = "chat", type = "model.delta", sessionId = "sess-a", payload = JsonObject(mapOf("text" to JsonPrimitive("hi")))))
+        assertFalse(controller.state.value.turnRunning)
+        assertEquals("", controller.state.value.streamingBuffer)
+
+        controller.openSession(sessionA)
+        runCurrent()
+        assertTrue(controller.state.value.turnRunning)
+
+        controller.openSession(sessionB)
+        runCurrent()
+        controller.handleHubFrame(HubFrame(stream = "chat", type = "turn.completed", sessionId = "sess-a"))
+        runCurrent()
+        controller.openSession(sessionA)
+        runCurrent()
+        assertFalse(controller.state.value.turnRunning)
+        assertTrue(controller.state.value.runningTurnSessionIds.isEmpty())
+    }
+
+    @Test
+    fun followUpPlaceholderReflectsTheDeliveryMode() {
+        assertEquals("Add to this reply…", followUpPlaceholder("steer"))
+        assertEquals("Queue a follow-up…", followUpPlaceholder("queue"))
+        assertEquals("Interrupt with…", followUpPlaceholder("INTERRUPT"))
+        assertEquals("Queue a follow-up…", followUpPlaceholder(""))
+        assertEquals(listOf("steer", "queue", "interrupt"), DeliveryModeOptions.map { it.mode })
+    }
 
     @Test
     fun streamingBufferStaysVisibleUntilRefreshResolvesAndRetainsOnRefreshError() = runTest(UnconfinedTestDispatcher()) {

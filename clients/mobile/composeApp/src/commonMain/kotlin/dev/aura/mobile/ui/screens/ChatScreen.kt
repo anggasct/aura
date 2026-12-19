@@ -90,6 +90,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -117,6 +119,7 @@ import dev.aura.mobile.ui.state.ChatTimelineItem
 import dev.aura.mobile.ui.state.buildChatTimeline
 import dev.aura.mobile.ui.state.formatApprovalBadgeText
 import dev.aura.mobile.ui.state.formatRiskClassLabel
+import dev.aura.mobile.ui.state.followUpPlaceholder
 import dev.aura.mobile.ui.state.formatToolDisplayName
 import dev.aura.mobile.ui.state.panelHudIsIndeterminate
 import dev.aura.mobile.ui.state.panelHudProgressFraction
@@ -144,7 +147,6 @@ fun ChatScreen(
     onRetryRefreshSession: () -> Unit = {},
     onRetryOutbox: (String) -> Unit = {},
     onDiscardOutbox: (String) -> Unit = {},
-    onSetDeliveryMode: (String) -> Unit,
     onCancelTurn: () -> Unit,
     onContinueCrossChannel: () -> Unit,
     onInspectApproval: (String) -> Unit,
@@ -636,72 +638,6 @@ fun ChatScreen(
                     onCancelTurn()
                 }
 
-                AnimatedVisibility(visible = state.turnRunning) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(AuraRadius.Sm))
-                                .background(c.surface)
-                                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
-                                .padding(2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            listOf("steer", "queue", "interrupt").forEach { mode ->
-                                val selected = state.deliveryMode.equals(mode, ignoreCase = true)
-                                Box(
-                                    modifier = Modifier
-                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                                        .background(if (selected) c.surface2 else c.bg.copy(alpha = 0f))
-                                        .clickable(role = Role.Button) { onSetDeliveryMode(mode) }
-                                        .padding(horizontal = 10.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = mode.replaceFirstChar { it.uppercase() },
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (selected) c.ink else c.ink3,
-                                    )
-                                }
-                            }
-                        }
-
-                        if (hasInput) {
-                            Row(
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                                    .background(c.surface)
-                                    .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Sm))
-                                    .clickable(role = Role.Button, onClick = stopCurrentTurn)
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(RoundedCornerShape(1.5.dp))
-                                        .background(c.danger),
-                                )
-                                Text(
-                                    text = "Stop",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = c.danger,
-                                )
-                            }
-                        }
-                    }
-                }
-
                 if (state.pendingAttachments.isNotEmpty() || state.uploadingAttachmentCount > 0) {
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -810,7 +746,7 @@ fun ChatScreen(
                     Box(modifier = Modifier.weight(1f).padding(vertical = 12.dp)) {
                         if (draft.isEmpty()) {
                             Text(
-                                text = if (state.turnRunning) "Send follow-up…" else "Message $personaTitle",
+                                text = if (state.turnRunning) followUpPlaceholder(state.deliveryMode) else "Message $personaTitle",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = c.ink3,
                             )
@@ -827,6 +763,20 @@ fun ChatScreen(
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+
+                    if (hasInput && state.turnRunning) {
+                        IconButton(
+                            onClick = stopCurrentTurn,
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = "Stop current reply" },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(c.danger),
+                            )
+                        }
                     }
 
                     val actionMode = when {

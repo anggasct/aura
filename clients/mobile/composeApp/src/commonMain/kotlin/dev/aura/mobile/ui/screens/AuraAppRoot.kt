@@ -86,6 +86,7 @@ import dev.aura.mobile.protocol.TalkPhase
 import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkSessionState
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
+import dev.aura.mobile.ui.components.DeliveryModeSelector
 import dev.aura.mobile.ui.components.CanvasPanelContent
 import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.ImageLightboxOverlay
@@ -429,7 +430,6 @@ fun AuraAppRoot(
                                     onRetryRefreshSession = { controller.retryRefreshActiveSession() },
                                     onRetryOutbox = { controller.retryOutboxItem(it) },
                                     onDiscardOutbox = { controller.discardOutboxItem(it) },
-                                    onSetDeliveryMode = { controller.setDeliveryMode(it) },
                                     onCancelTurn = { controller.cancelActiveTurn() },
                                     onContinueCrossChannel = { controller.continueCrossChannelInApp() },
                                     onInspectApproval = { controller.inspectApproval(it) },
@@ -542,6 +542,8 @@ fun AuraAppRoot(
                 onDismiss = { showAttachSheet = false },
             ) {
                 AttachSheetContent(
+                    deliveryMode = state.deliveryMode,
+                    onSetDeliveryMode = { controller.setDeliveryMode(it) },
                     onPick = { key ->
                         showAttachSheet = false
                         when (key) {
@@ -1022,6 +1024,8 @@ private data class AttachOption(
 
 @Composable
 private fun AttachSheetContent(
+    deliveryMode: String,
+    onSetDeliveryMode: (String) -> Unit,
     onPick: (String) -> Unit,
 ) {
     val c = LocalAuraColors.current
@@ -1087,6 +1091,11 @@ private fun AttachSheetContent(
                 }
             }
         }
+        DeliveryModeSelector(
+            selected = deliveryMode,
+            onSelect = onSetDeliveryMode,
+            modifier = Modifier.padding(top = 12.dp),
+        )
     }
 }
 

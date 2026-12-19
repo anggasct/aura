@@ -127,7 +127,7 @@ data class AuraUiState(
     val activeSessionOrigin: String = "app",
     val activeSessionTainted: Boolean = false,
     val deliveryMode: String = "queue",
-    val turnRunning: Boolean = false,
+    val runningTurnSessionIds: Set<String> = emptySet(),
     val streamingBuffer: String = "",
     val streamRefreshError: String? = null,
     val activeToolSteps: List<ActiveToolActivity> = emptyList(),
@@ -189,6 +189,15 @@ data class AuraUiState(
 
     val activeDraft: String
         get() = sessionDrafts[activeSessionId].orEmpty()
+
+    val turnRunning: Boolean
+        get() = activeSessionId.isNotBlank() && activeSessionId in runningTurnSessionIds
+
+    fun withTurnRunning(sessionId: String?, running: Boolean): AuraUiState {
+        val sid = sessionId?.takeIf { it.isNotBlank() } ?: return this
+        val next = if (running) runningTurnSessionIds + sid else runningTurnSessionIds - sid
+        return if (next == runningTurnSessionIds) this else copy(runningTurnSessionIds = next)
+    }
 }
 
 class AuraAppController(
@@ -523,7 +532,6 @@ class AuraAppController(
                 streamRefreshError = null,
                 loadingSessionId = null,
                 activeToolSteps = emptyList(),
-                turnRunning = false,
                 toastMessage = "Persona: $displayName",
             )
         }
@@ -624,11 +632,10 @@ class AuraAppController(
                     pendingAttachments = emptyList(),
                     sessionDrafts = nextDrafts,
                     outbox = localStore.listOutboxForSession(sessionId),
-                    turnRunning = isOnline || it.turnRunning,
                     streamingBuffer = if (isOnline) "" else it.streamingBuffer,
                     streamRefreshError = null,
                     activeToolSteps = if (isOnline) emptyList() else it.activeToolSteps,
-                )
+                ).withTurnRunning(sessionId, isOnline || sessionId in it.runningTurnSessionIds)
             }
             flushOutboxSafe(originatingSessionId = sessionId)
         }
@@ -788,7 +795,7 @@ class AuraAppController(
             if (sessionId.isBlank()) return@launch
             try {
                 api.cancelTurn(paired.baseUrl, paired.credential, sessionId)
-                _state.update { it.copy(turnRunning = false, toastMessage = "Turn stopped") }
+                _state.update { it.withTurnRunning(sessionId, false).copy(toastMessage = "Turn stopped") }
             } catch (e: Exception) {
                 showToast(e.message ?: "Failed to stop turn")
             }
@@ -890,6 +897,7 @@ class AuraAppController(
                 st.copy(
                     sessions = remaining,
                     sessionDrafts = nextDrafts,
+                    runningTurnSessionIds = st.runningTurnSessionIds - removedSet,
                     pendingCascadeDeleteSessionId = st.pendingCascadeDeleteSessionId?.takeUnless { it in removedSet },
                 )
             } else if (nextSession != null) {
@@ -906,7 +914,7 @@ class AuraAppController(
                     streamingBuffer = "",
                     streamRefreshError = null,
                     activeToolSteps = emptyList(),
-                    turnRunning = false,
+                    runningTurnSessionIds = st.runningTurnSessionIds - removedSet,
                     pendingCascadeDeleteSessionId = null,
                 )
             } else {
@@ -922,7 +930,7 @@ class AuraAppController(
                     streamingBuffer = "",
                     streamRefreshError = null,
                     activeToolSteps = emptyList(),
-                    turnRunning = false,
+                    runningTurnSessionIds = st.runningTurnSessionIds - removedSet,
                     pendingCascadeDeleteSessionId = null,
                 )
             }
@@ -1068,14 +1076,13 @@ class AuraAppController(
                     } else {
                         st.canvasPanels
                     }
-                    val isCurrent = resp.sessionId.isNotBlank() && resp.sessionId == st.activeSessionId
-                    st.copy(
+                    val updated = st.copy(
                         canvasPanels = nextPanels,
                         canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
                         inspectingCanvasPanelId = null,
-                        turnRunning = if (resp.submittedTurn && isCurrent) true else st.turnRunning,
                         toastMessage = if (resp.submittedTurn) "Action sent to Aura" else "Action completed",
                     )
+                    if (resp.submittedTurn) updated.withTurnRunning(resp.sessionId, true) else updated
                 }
             } catch (e: Exception) {
                 _state.update { st ->
@@ -1707,8 +1714,8 @@ class AuraAppController(
                 nextWorkRunning -> TalkPhase.WORKING
                 else -> TalkPhase.LISTENING
             }
-            st.copy(
-                turnRunning = if (preserveWork) st.turnRunning else false,
+            val base = if (preserveWork) st else st.withTurnRunning(st.talk.sessionId.ifBlank { st.activeSessionId }, false)
+            base.copy(
                 talk = st.talk.copy(
                     phase = nextPhase,
                     workRunning = nextWorkRunning,
@@ -1984,17 +1991,9 @@ class AuraAppController(
             if (targetSid.isNotBlank()) {
                 val remaining = localStore.listOutboxForSession(targetSid)
                 val hasError = remaining.any { !it.lastError.isNullOrBlank() }
-                if (_state.value.activeSessionId == targetSid) {
-                    _state.update {
-                        if (it.activeSessionId != targetSid) {
-                            it
-                        } else {
-                            it.copy(
-                                outbox = remaining,
-                                turnRunning = if (hasError) false else it.turnRunning,
-                            )
-                        }
-                    }
+                _state.update {
+                    val tracked = if (hasError) it.withTurnRunning(targetSid, false) else it
+                    if (tracked.activeSessionId != targetSid) tracked else tracked.copy(outbox = remaining)
                 }
                 if (remaining.isEmpty()) {
                     refreshSessionEvents(targetSid)
@@ -2003,9 +2002,7 @@ class AuraAppController(
         } catch (c: CancellationException) {
             throw c
         } catch (_: Exception) {
-            if (targetSid.isBlank() || _state.value.activeSessionId == targetSid) {
-                _state.update { it.copy(turnRunning = false) }
-            }
+            _state.update { it.withTurnRunning(targetSid.ifBlank { it.activeSessionId }, false) }
         }
     }
 
@@ -2204,32 +2201,32 @@ class AuraAppController(
             "chat" -> {
                 val isCurrent = frame.sessionId == _state.value.activeSessionId
                 when (frame.type) {
-                    "turn.accepted", "message.accepted", "model.started" -> if (isCurrent) {
+                    "turn.accepted", "message.accepted", "model.started" -> {
                         _state.update {
-                            it.copy(
-                                turnRunning = true,
-                                streamingBuffer = "",
-                                streamRefreshError = null,
-                            )
+                            val tracked = it.withTurnRunning(frame.sessionId, true)
+                            if (isCurrent) tracked.copy(streamingBuffer = "", streamRefreshError = null) else tracked
                         }
                     }
-                    "model.delta" -> if (isCurrent) {
+                    "model.delta" -> if (!isCurrent) {
+                        _state.update { it.withTurnRunning(frame.sessionId, true) }
+                    } else {
                         val delta = (frame.payload as? JsonObject)?.get("text").asStringOrNull()
                             ?: (frame.payload as? JsonObject)?.get("delta").asStringOrNull()
                             ?: ""
                         if (delta.isNotEmpty()) {
-                            _state.update { it.copy(turnRunning = true, streamingBuffer = it.streamingBuffer + delta) }
+                            _state.update { it.withTurnRunning(frame.sessionId, true).copy(streamingBuffer = it.streamingBuffer + delta) }
                         }
                     }
-                    "tool.started", "tool.requested" -> if (isCurrent) {
+                    "tool.started", "tool.requested" -> if (!isCurrent) {
+                        _state.update { it.withTurnRunning(frame.sessionId, true) }
+                    } else {
                         val obj = frame.payload as? JsonObject
                         val name = obj?.get("tool_name").asStringOrNull()
                             ?: obj?.get("operation").asStringOrNull()
                             ?: obj?.get("name").asStringOrNull()
                             ?: "tool"
                         _state.update {
-                            it.copy(
-                                turnRunning = true,
+                            it.withTurnRunning(frame.sessionId, true).copy(
                                 activeToolSteps = it.activeToolSteps + ActiveToolActivity(name, "running", true),
                             )
                         }
@@ -2258,11 +2255,11 @@ class AuraAppController(
                                 if (!fnCall.isNullOrBlank()) {
                                     _state.update { st ->
                                         val alreadyRunning = st.activeToolSteps.any { it.toolName == fnCall && it.running }
+                                        val tracked = st.withTurnRunning(frame.sessionId, true)
                                         if (alreadyRunning) {
-                                            st.copy(turnRunning = true)
+                                            tracked
                                         } else {
-                                            st.copy(
-                                                turnRunning = true,
+                                            tracked.copy(
                                                 activeToolSteps = st.activeToolSteps + ActiveToolActivity(fnCall, "running", true),
                                             )
                                         }
@@ -2312,13 +2309,13 @@ class AuraAppController(
                         val completedSessionId = frame.sessionId?.takeIf { it.isNotBlank() } ?: _state.value.activeSessionId
                         val sessionMissingFromDrawer = completedSessionId.isNotBlank() &&
                             _state.value.sessions.none { it.id == completedSessionId }
+                        if (!isCurrent) {
+                            _state.update { it.withTurnRunning(completedSessionId, false) }
+                        }
                         if (isCurrent) {
                             val activeSid = _state.value.activeSessionId
                             _state.update {
-                                it.copy(
-                                    turnRunning = false,
-                                    streamRefreshError = null,
-                                )
+                                it.withTurnRunning(activeSid, false).copy(streamRefreshError = null)
                             }
                             scope.launch {
                                 val ok = refreshSessionEvents(activeSid)
