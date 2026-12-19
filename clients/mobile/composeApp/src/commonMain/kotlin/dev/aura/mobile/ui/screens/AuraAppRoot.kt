@@ -239,6 +239,9 @@ fun AuraAppRoot(
             state.rewindSheet != null ||
             state.inspectingApproval != null ||
             state.inspectingCanvasPanelId != null ||
+            state.fiduciaryCenter.inspectingReceipt != null ||
+            state.fiduciaryCenter.showEstateCheckinSheet ||
+            state.operationsHub.memorySovereign.inspectingPlaybook != null ||
             drawerState.isOpen ||
             state.route == AppRoute.SETTINGS ||
             state.route == AppRoute.CONFIG_CONTROL ||
@@ -251,6 +254,10 @@ fun AuraAppRoot(
             state.route == AppRoute.REVIEWER_SAFETY ||
             state.route == AppRoute.HEALTH_EVOLUTION ||
             state.route == AppRoute.SMART_HOME ||
+            state.route == AppRoute.FIDUCIARY_CENTER ||
+            state.route == AppRoute.AMBIENT_FLEET ||
+            state.route == AppRoute.PRIVACY_EDGE ||
+            state.route == AppRoute.MESH_SYNC ||
             state.route == AppRoute.DEVICE_CAPABILITIES ||
             state.route == AppRoute.DEVICE_ACTIVITY_LOG ||
             state.route == AppRoute.VOICE
@@ -278,6 +285,9 @@ fun AuraAppRoot(
             state.rewindSheet != null -> controller.dismissRewindSheet()
             state.inspectingApproval != null -> controller.dismissApprovalSheet()
             state.inspectingCanvasPanelId != null -> controller.dismissCanvasSheet()
+            state.fiduciaryCenter.inspectingReceipt != null -> controller.dismissReceiptSheet()
+            state.fiduciaryCenter.showEstateCheckinSheet -> controller.dismissEstateCheckinSheet()
+            state.operationsHub.memorySovereign.inspectingPlaybook != null -> controller.dismissPlaybookSheet()
             drawerState.isOpen -> scope.launch { drawerState.close() }
             state.route == AppRoute.VOICE -> {
                 onStopVoicePlayback()
@@ -296,6 +306,10 @@ fun AuraAppRoot(
             state.route == AppRoute.SETUP_WIZARD -> {
                 controller.navigate(if (state.paired != null) AppRoute.CHAT else AppRoute.ONBOARDING)
             }
+            state.route == AppRoute.PRIVACY_EDGE ||
+                state.route == AppRoute.MESH_SYNC -> {
+                controller.navigate(AppRoute.SETTINGS)
+            }
             state.route == AppRoute.SETTINGS ||
                 state.route == AppRoute.WORKSPACE_HUB ||
                 state.route == AppRoute.INBOX ||
@@ -304,7 +318,9 @@ fun AuraAppRoot(
                 state.route == AppRoute.INTEGRATIONS ||
                 state.route == AppRoute.REVIEWER_SAFETY ||
                 state.route == AppRoute.HEALTH_EVOLUTION ||
-                state.route == AppRoute.SMART_HOME -> {
+                state.route == AppRoute.SMART_HOME ||
+                state.route == AppRoute.FIDUCIARY_CENTER ||
+                state.route == AppRoute.AMBIENT_FLEET -> {
                 controller.navigate(AppRoute.CHAT)
             }
         }
@@ -318,8 +334,24 @@ fun AuraAppRoot(
             if (state.appLocked) {
                 AppLockOverlay(onUnlock = onUnlockAppBiometric)
             } else {
-                AnimatedContent(
-                    targetState = state.route,
+                Column(modifier = Modifier.fillMaxSize()) {
+                    GlobalSovereignSafetyBanners(
+                        halted = state.fiduciaryCenter.constitution.halted,
+                        haltEventId = state.fiduciaryCenter.constitution.haltEventId,
+                        estateChallengePending = state.fiduciaryCenter.constitution.estate?.deadManState == "challenge_pending",
+                        blindRelayActive = state.meshSync.transportMode == dev.aura.mobile.mesh.MeshTransportMode.BLIND_RELAY_STANDBY,
+                        onBiometricResume = { controller.requestBiometricResume() },
+                        onEstateCheckin = {
+                            controller.openFiduciaryCenter(
+                                tab = dev.aura.mobile.ui.state.FiduciaryTab.ESTATE,
+                                openCheckinSheet = true,
+                            )
+                        },
+                        onOpenMesh = { controller.openMeshSync() },
+                    )
+                    AnimatedContent(
+                        targetState = state.route,
+                        modifier = Modifier.weight(1f),
                     transitionSpec = {
                         val animSpec = tween<androidx.compose.ui.unit.IntOffset>(240, easing = FastOutSlowInEasing)
                         when {
@@ -505,6 +537,19 @@ fun AuraAppRoot(
                                 onAcceptProfileFact = { controller.acceptProfileFact(it) },
                                 onRejectProfileFact = { controller.rejectProfileFact(it) },
                                 onForgetProfileFact = { controller.forgetProfileFact(it) },
+                                onSelectMemorySubTab = { controller.selectMemorySovereignSubTab(it) },
+                                onGraphQueryChange = { controller.updateMemoryGraphQuery(it) },
+                                onSearchMemoryGraph = { controller.searchMemoryGraph() },
+                                onToggleConsolidateIgnoreIdle = { controller.toggleConsolidateIgnoreIdle(it) },
+                                onConsolidateMemoryNow = { controller.consolidateMemoryNow() },
+                                onRebuildMemoryGraph = { controller.rebuildMemoryGraph() },
+                                onSelectPlaybookFilter = { controller.selectPlaybookFilter(it) },
+                                onInspectPlaybook = { controller.inspectPlaybook(it) },
+                                onDismissPlaybook = { controller.dismissPlaybookSheet() },
+                                onApprovePlaybook = { controller.approvePlaybook(it) },
+                                onRetirePlaybook = { controller.retirePlaybook(it) },
+                                onCryptographicForget = { kind, id -> controller.requestCryptographicForget(kind, id) },
+                                onRebuildDerivedIndices = { controller.rebuildDerivedIndices() },
                             )
                         }
 
@@ -626,6 +671,9 @@ fun AuraAppRoot(
                                 onOpenPairedDevices = { controller.openPairedDevicesSheet() },
                                 onOpenReviewerSafety = { controller.openReviewerSafety() },
                                 onOpenConfigControl = { tab -> controller.openConfigControl(tab) },
+                                onOpenFiduciaryCenter = { controller.openFiduciaryCenter() },
+                                onOpenPrivacyEdge = { controller.openPrivacyEdge() },
+                                onOpenMeshSync = { controller.openMeshSync() },
                             )
                         }
 
@@ -716,6 +764,88 @@ fun AuraAppRoot(
                             )
                         }
 
+                        AppRoute.FIDUCIARY_CENTER -> {
+                            FiduciaryCenterScreen(
+                                state = state.fiduciaryCenter,
+                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onRefresh = { controller.refreshFiduciaryCenter() },
+                                onSelectTab = { controller.selectFiduciaryTab(it) },
+                                onEmergencyHalt = { controller.triggerEmergencyHalt(it) },
+                                onBiometricResume = { controller.requestBiometricResume() },
+                                onSaveConstitution = { tx, daily, domains -> controller.requestSaveConstitution(tx, daily, domains) },
+                                onPromoteTrustClass = { cls, lvl -> controller.requestPromoteTrustClass(cls, lvl) },
+                                onConfirmEstateCheckin = { nonce -> controller.requestEstateCheckin(nonce) },
+                                onDismissEstateCheckinSheet = { controller.dismissEstateCheckinSheet() },
+                                onConfigureEstate = { k, n, days, p, s, pm -> controller.requestConfigureEstate(k, n, days, p, s, pm) },
+                                onCascadeRevokeGrant = { controller.cascadeRevokeGrant(it) },
+                                onIssueGrant = { actor, aud, scopes, maxUses -> controller.requestIssueGrant(actor, aud, scopes, maxUses) },
+                                onInspectReceipt = { controller.inspectActionReceipt(it) },
+                                onDismissReceiptSheet = { controller.dismissReceiptSheet() },
+                                onShareReceiptJson = { receipt ->
+                                    val raw = dev.aura.mobile.protocol.AuraWireJson.encodeToString(
+                                        dev.aura.mobile.crypto.ActionReceiptPayload.serializer(),
+                                        receipt,
+                                    )
+                                    onShareText(raw)
+                                },
+                            )
+                        }
+
+                        AppRoute.AMBIENT_FLEET -> {
+                            AmbientFleetScreen(
+                                fleetState = state.ambientFleet,
+                                deviceState = state.nodeUiState,
+                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onRefresh = { controller.refreshAmbientFleet() },
+                                onSelectTab = { controller.selectAmbientFleetTab(it) },
+                                onToggleCapability = { cap, enabled ->
+                                    if (enabled) {
+                                        controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
+                                    } else {
+                                        controller.disableNodeCapability(cap.capabilityId)
+                                    }
+                                },
+                                onSelectPolicy = { cap, policy ->
+                                    controller.requestEnableNodeCapability(cap.capabilityId, policy)
+                                },
+                                onOpenActivityLog = {
+                                    controller.refreshNodeAudit()
+                                    controller.navigate(AppRoute.DEVICE_ACTIVITY_LOG)
+                                },
+                                onGrantPermission = { cap -> onRequestNodePermission(cap.capabilityId) },
+                                onApproveNode = { id, sha -> controller.approveAmbientNode(id, sha) },
+                                onRevokeNode = { controller.revokeAmbientNode(it) },
+                                onActuateNode = { id, hz, act -> controller.actuateAmbientNode(id, hz, act) },
+                                onUpsertRule = { name, ev, act, node, hz -> controller.upsertAmbientRule(name, ev, act, node, hz) },
+                            )
+                        }
+
+                        AppRoute.PRIVACY_EDGE -> {
+                            PrivacyEdgeScreen(
+                                state = state.privacyEdge,
+                                onBack = { controller.navigate(AppRoute.SETTINGS) },
+                                onRefresh = { controller.refreshPrivacyEdge() },
+                                onRunScrubTest = { controller.runPrivacyScrubTest(it) },
+                                onClearScrubTest = { controller.clearPrivacyScrubTest() },
+                                onActivateSlmModel = { controller.activateLocalSlmModel(it) },
+                                onDeactivateSlm = { controller.deactivateLocalSlm() },
+                                onDeleteSlmModel = { controller.deleteLocalSlmModel(it) },
+                                onRunOfflineAdvisoryTest = { controller.runOfflineAdvisoryTriage(it) },
+                            )
+                        }
+
+                        AppRoute.MESH_SYNC -> {
+                            MeshSyncScreen(
+                                state = state.meshSync,
+                                onBack = { controller.navigate(AppRoute.SETTINGS) },
+                                onRefresh = { controller.refreshMeshSync() },
+                                onSyncNow = { controller.triggerMeshSyncNow() },
+                                onApprovePeer = { controller.approveMeshPeer(it) },
+                                onRevokePeer = { controller.revokeMeshPeer(it) },
+                                onFailoverLeader = { controller.failoverMeshLeader(it) },
+                            )
+                        }
+
                         AppRoute.WORKSPACE_HUB -> {
                             WorkspaceHubScreen(
                                 state = buildWorkspaceHubState(state),
@@ -733,6 +863,10 @@ fun AuraAppRoot(
                                         WorkspaceModuleId.REVIEWER_SAFETY -> controller.openReviewerSafety()
                                         WorkspaceModuleId.HEALTH_EVOLUTION -> controller.openHealthEvolution()
                                         WorkspaceModuleId.SMART_HOME -> controller.openSmartHome()
+                                        WorkspaceModuleId.FIDUCIARY_CENTER -> controller.openFiduciaryCenter()
+                                        WorkspaceModuleId.AMBIENT_FLEET -> controller.openAmbientFleet()
+                                        WorkspaceModuleId.PRIVACY_EDGE -> controller.openPrivacyEdge()
+                                        WorkspaceModuleId.MESH_SYNC -> controller.openMeshSync()
                                     }
                                 },
                             )
@@ -902,6 +1036,7 @@ fun AuraAppRoot(
                             controller.showToast("Copied")
                         },
                     )
+                }
                 }
             }
 
@@ -1210,6 +1345,96 @@ fun AuraAppRoot(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlobalSovereignSafetyBanners(
+    halted: Boolean,
+    haltEventId: String,
+    estateChallengePending: Boolean,
+    blindRelayActive: Boolean,
+    onBiometricResume: () -> Unit,
+    onEstateCheckin: () -> Unit,
+    onOpenMesh: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    if (!halted && !estateChallengePending && !blindRelayActive) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (halted) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AuraRadius.Md))
+                    .background(c.dangerBg)
+                    .border(1.dp, c.danger, RoundedCornerShape(AuraRadius.Md))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(AuraIcons.AlertTriangle, contentDescription = null, tint = c.danger, modifier = Modifier.size(18.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("SYSTEM HALTED", style = MaterialTheme.typography.labelLarge, color = c.danger)
+                    if (haltEventId.isNotBlank()) {
+                        Text(haltEventId, style = MaterialTheme.typography.labelSmall, color = c.danger, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                AuraActionButton(
+                    label = "Biometric Resume",
+                    onClick = onBiometricResume,
+                    variant = AuraButtonVariant.Primary,
+                    dense = true,
+                )
+            }
+        }
+        if (estateChallengePending) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AuraRadius.Md))
+                    .background(c.warnBg)
+                    .border(1.dp, c.warn, RoundedCornerShape(AuraRadius.Md))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(AuraIcons.Clock, contentDescription = null, tint = c.warn, modifier = Modifier.size(18.dp))
+                Text(
+                    text = "Estate Check-In Required",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = c.warn,
+                    modifier = Modifier.weight(1f),
+                )
+                AuraActionButton(
+                    label = "Confirm I'm Safe",
+                    onClick = onEstateCheckin,
+                    variant = AuraButtonVariant.Secondary,
+                    dense = true,
+                )
+            }
+        }
+        if (blindRelayActive) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AuraRadius.Md))
+                    .background(c.surface2)
+                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                    .clickable(role = Role.Button, onClick = onOpenMesh)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Synced via Blind Relay · Standby", style = MaterialTheme.typography.labelSmall, color = c.ink2)
+                Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(14.dp))
             }
         }
     }

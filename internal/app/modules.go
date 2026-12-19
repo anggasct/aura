@@ -18807,11 +18807,14 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 		}
 	}
 	var trustees constitution.TrusteeNotifier
+	var challengeNotifier constitution.EstateChallengeNotifier
 	if w.broadcaster != nil {
-		trustees = &appConstitutionTrusteeNotifier{
+		notifier := &appConstitutionTrusteeNotifier{
 			broadcaster: w.broadcaster,
 			cfg:         w.broadcastCfg,
 		}
+		trustees = notifier
+		challengeNotifier = notifier
 	}
 	return constitution.New(&constitution.ModuleDeps{
 		Config:   w.cfg,
@@ -18824,11 +18827,12 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 			now:            w.now,
 			logger:         w.logger,
 		},
-		Archive:  archivePort,
-		Trustees: trustees,
-		Spend:    &appConstitutionDailySpendTracker{db: w.db, now: w.now},
-		Now:      w.now,
-		Logger:   w.logger,
+		Archive:           archivePort,
+		Trustees:          trustees,
+		ChallengeNotifier: challengeNotifier,
+		Spend:             &appConstitutionDailySpendTracker{db: w.db, now: w.now},
+		Now:               w.now,
+		Logger:            w.logger,
 	})
 }
 
@@ -19039,6 +19043,33 @@ func (n *appConstitutionTrusteeNotifier) NotifyTrustees(ctx context.Context, own
 		DestinationAlias: alias,
 		Priority:         broadcast.PriorityUrgent,
 		ContentJSON:      notifyContentJSON("Aura owner constitution dead-man switch halted awaiting trustee quorum (" + reason + ")"),
+		CreatedAt:        time.Now().UTC(),
+	})
+	return err
+}
+
+func (n *appConstitutionTrusteeNotifier) NotifyEstateChallenge(ctx context.Context, ownerID, challengeNonce string) error {
+	if n == nil || n.broadcaster == nil {
+		return nil
+	}
+	alias := ""
+	if n.cfg != nil {
+		alias = strings.TrimSpace(n.cfg.OwnerDestination)
+	}
+	raw, err := json.Marshal(map[string]any{
+		"event_type": "estate_checkin_challenge",
+		"ref_id":     ownerID,
+		"priority":   "urgent",
+	})
+	if err != nil {
+		return err
+	}
+	_, _, err = n.broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:         "constitution",
+		IdempotencyKey:   "estate-challenge-" + ownerID + "-" + challengeNonce,
+		DestinationAlias: alias,
+		Priority:         broadcast.PriorityUrgent,
+		ContentJSON:      string(raw),
 		CreatedAt:        time.Now().UTC(),
 	})
 	return err

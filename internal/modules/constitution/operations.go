@@ -32,6 +32,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationTrustStatus, Handle: o.trustStatus},
 		{ID: operationTrustPromote, Handle: o.trustPromote, Preview: o.previewTrustPromote},
 		{ID: operationEstateConfigure, Handle: o.estateConfigure, Preview: o.previewEstateConfigure},
+		{ID: operationEstateCheckin, Handle: o.estateCheckin, Preview: o.previewEstateCheckin},
 		{ID: operationEstateRecover, Handle: o.estateRecover, Preview: o.previewEstateRecover},
 	}
 }
@@ -51,7 +52,8 @@ func isPreEffectCode(code ErrorCode) bool {
 		ErrorCodeHalted,
 		ErrorCodeDenied,
 		ErrorCodeSignatureInvalid,
-		ErrorCodeEstateQuorumError:
+		ErrorCodeEstateQuorumError,
+		ErrorCodeEstateQuorumRequired:
 		return true
 	default:
 		return false
@@ -374,6 +376,50 @@ func (o *Operations) estateConfigure(ctx context.Context, call *operation.Call) 
 	}
 	res, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
 		out, txErr := o.service.ConfigureEstate(txCtx, ownerID, &in)
+		if txErr != nil {
+			return operation.Result{}, txErr
+		}
+		return operation.JSONResult(out)
+	})
+	if err != nil {
+		return res, preEffectFailure(err)
+	}
+	return res, nil
+}
+
+func (o *Operations) previewEstateCheckin(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	var in EstateCheckinRequest
+	ownerID, err := o.ready(call, &in)
+	if err != nil {
+		return operation.Preview{}, err
+	}
+	if _, err := o.service.PreviewEstateCheckin(ctx, ownerID, &in); err != nil {
+		return operation.Preview{}, preEffectFailure(err)
+	}
+	digest, err := canonicalPreviewDigest(map[string]any{
+		"op":              operationEstateCheckin,
+		"owner_id":        ownerID,
+		"challenge_nonce": strings.TrimSpace(in.ChallengeNonce),
+	})
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	return operation.Preview{
+		Lines: []string{
+			fmt.Sprintf("would confirm owner check-in for %s and reset estate dead-man switch to idle", tools.EscapeDisplayText(ownerID)),
+		},
+		Digest: digest,
+	}, nil
+}
+
+func (o *Operations) estateCheckin(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in EstateCheckinRequest
+	ownerID, err := o.ready(call, &in)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	res, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		out, txErr := o.service.EstateCheckinTx(txCtx, ownerID, &in)
 		if txErr != nil {
 			return operation.Result{}, txErr
 		}

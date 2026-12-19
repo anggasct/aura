@@ -34,6 +34,63 @@ data class OutboxMessage(
     val lastError: String? = null,
 )
 
+@Serializable
+data class MeshKeyEpochRecord(
+    val epoch: Long,
+    val cryptoSuite: String,
+    val unwrappedKeyB64: String,
+    val createdAtMs: Long,
+)
+
+@Serializable
+data class MeshCausalEntryRecord(
+    val entryId: String,
+    val originNodeId: String,
+    val senderSeq: Long,
+    val keyEpoch: Long,
+    val hlcTs: String,
+    val streamKind: String,
+    val payloadSha256: String,
+    val appliedAtMs: Long,
+)
+
+@Serializable
+data class MeshPendingCausalRecord(
+    val entryId: String,
+    val originNodeId: String,
+    val senderSeq: Long,
+    val missingParentsJson: String,
+    val envelopeB64: String,
+    val receivedAtMs: Long,
+)
+
+@Serializable
+data class MeshSyncCursorRecord(
+    val peerNodeId: String,
+    val lastAckedHlc: String,
+    val lastSenderSeq: Long,
+    val lastRelaySeq: Long,
+    val updatedAtMs: Long,
+)
+
+@Serializable
+data class EdgeTriageOutboxRecord(
+    val eventId: String,
+    val payloadJson: String,
+    val createdAtMs: Long,
+)
+
+@Serializable
+data class LocalSlmModelRecord(
+    val modelId: String,
+    val displayName: String,
+    val filePath: String,
+    val sha256: String,
+    val sizeBytes: Long,
+    val active: Boolean = false,
+    val installedAtMs: Long = 0L,
+)
+
 interface AuraLocalStore {
     suspend fun upsertSessions(sessions: List<SessionSummary>)
     suspend fun listSessions(): List<SessionSummary>
@@ -73,6 +130,33 @@ interface AuraLocalStore {
 
     suspend fun saveActivitySnapshot(snapshot: ActivityRunsResponse, updatedAtMs: Long = 0L) = Unit
     suspend fun loadActivitySnapshot(): ActivityRunsResponse? = null
+
+    suspend fun upsertMeshKeyEpoch(record: MeshKeyEpochRecord) = Unit
+    suspend fun getMeshKeyEpoch(epoch: Long): MeshKeyEpochRecord? = null
+    suspend fun listMeshKeyEpochs(): List<MeshKeyEpochRecord> = emptyList()
+
+    suspend fun upsertMeshCausalEntry(record: MeshCausalEntryRecord) = Unit
+    suspend fun hasMeshCausalEntry(entryId: String): Boolean = false
+    suspend fun listMeshCausalEntries(): List<MeshCausalEntryRecord> = emptyList()
+
+    suspend fun upsertMeshPendingCausal(record: MeshPendingCausalRecord) = Unit
+    suspend fun listMeshPendingCausal(): List<MeshPendingCausalRecord> = emptyList()
+    suspend fun deleteMeshPendingCausal(entryId: String) = Unit
+
+    suspend fun upsertMeshSyncCursor(record: MeshSyncCursorRecord) = Unit
+    suspend fun getMeshSyncCursor(peerNodeId: String): MeshSyncCursorRecord? = null
+    suspend fun listMeshSyncCursors(): List<MeshSyncCursorRecord> = emptyList()
+
+    suspend fun purgeTombstonedTarget(targetKind: String, targetId: String) = Unit
+
+    suspend fun enqueueEdgeTriageOutbox(record: EdgeTriageOutboxRecord) = Unit
+    suspend fun listEdgeTriageOutbox(limit: Int = 100): List<EdgeTriageOutboxRecord> = emptyList()
+    suspend fun deleteEdgeTriageOutbox(eventId: String) = Unit
+
+    suspend fun upsertLocalSlmModel(record: LocalSlmModelRecord) = Unit
+    suspend fun listLocalSlmModels(): List<LocalSlmModelRecord> = emptyList()
+    suspend fun setActiveLocalSlmModel(modelId: String?) = Unit
+    suspend fun deleteLocalSlmModel(modelId: String) = Unit
 
     suspend fun wipeAll()
 }

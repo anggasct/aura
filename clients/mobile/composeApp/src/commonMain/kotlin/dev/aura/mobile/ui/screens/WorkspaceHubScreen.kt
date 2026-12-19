@@ -47,6 +47,10 @@ enum class WorkspaceModuleId {
     REVIEWER_SAFETY,
     HEALTH_EVOLUTION,
     SMART_HOME,
+    FIDUCIARY_CENTER,
+    AMBIENT_FLEET,
+    PRIVACY_EDGE,
+    MESH_SYNC,
 }
 
 data class WorkspaceHubState(
@@ -61,6 +65,13 @@ data class WorkspaceHubState(
     val reviewerAlertCount: Int = 0,
     val showHealthEvolution: Boolean = true,
     val showSmartHome: Boolean = false,
+    val showFiduciaryCenter: Boolean = false,
+    val fiduciaryAlertCount: Int = 0,
+    val showAmbientFleet: Boolean = false,
+    val ambientNodeCount: Int = 0,
+    val showPrivacyEdge: Boolean = false,
+    val showMeshSync: Boolean = false,
+    val meshAlertCount: Int = 0,
     val openApprovalsCount: Int = 0,
 )
 
@@ -78,6 +89,8 @@ fun workspaceAttentionCount(state: WorkspaceHubState): Int {
     if (state.showOperationsHub) total += state.pendingHandoffsCount.coerceAtLeast(0)
     if (state.showLiveCanvas) total += state.canvasPanelCount.coerceAtLeast(0)
     if (state.showReviewerSafety) total += state.reviewerAlertCount.coerceAtLeast(0)
+    if (state.showFiduciaryCenter) total += state.fiduciaryAlertCount.coerceAtLeast(0)
+    if (state.showMeshSync) total += state.meshAlertCount.coerceAtLeast(0)
     return total
 }
 
@@ -163,6 +176,47 @@ fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = b
             ),
         )
     }
+    if (state.showFiduciaryCenter) {
+        add(
+            WorkspaceHubItem(
+                id = WorkspaceModuleId.FIDUCIARY_CENTER,
+                title = "Fiduciary & Delegation",
+                subtitle = "Kill-switch, trust & receipts",
+                badgeCount = state.fiduciaryAlertCount,
+                isAlert = state.fiduciaryAlertCount > 0,
+            ),
+        )
+    }
+    if (state.showAmbientFleet) {
+        add(
+            WorkspaceHubItem(
+                id = WorkspaceModuleId.AMBIENT_FLEET,
+                title = "Ambient Fleet",
+                subtitle = if (state.ambientNodeCount > 0) "${state.ambientNodeCount} nodes" else "Devices & spatial bus",
+                badgeCount = state.ambientNodeCount,
+            ),
+        )
+    }
+    if (state.showPrivacyEdge) {
+        add(
+            WorkspaceHubItem(
+                id = WorkspaceModuleId.PRIVACY_EDGE,
+                title = "Privacy & Edge AI",
+                subtitle = "PII scrub & on-device SLM",
+            ),
+        )
+    }
+    if (state.showMeshSync) {
+        add(
+            WorkspaceHubItem(
+                id = WorkspaceModuleId.MESH_SYNC,
+                title = "Mesh & Sync",
+                subtitle = "E2EE peers & blind relay",
+                badgeCount = state.meshAlertCount,
+                isAlert = state.meshAlertCount > 0,
+            ),
+        )
+    }
 }
 
 private fun WorkspaceModuleId.icon(): ImageVector = when (this) {
@@ -173,6 +227,10 @@ private fun WorkspaceModuleId.icon(): ImageVector = when (this) {
     WorkspaceModuleId.REVIEWER_SAFETY -> AuraIcons.Shield
     WorkspaceModuleId.HEALTH_EVOLUTION -> AuraIcons.Gauge
     WorkspaceModuleId.SMART_HOME -> AuraIcons.Sparkles
+    WorkspaceModuleId.FIDUCIARY_CENTER -> AuraIcons.Lock
+    WorkspaceModuleId.AMBIENT_FLEET -> AuraIcons.Activity
+    WorkspaceModuleId.PRIVACY_EDGE -> AuraIcons.Shield
+    WorkspaceModuleId.MESH_SYNC -> AuraIcons.GitBranch
 }
 
 @Composable

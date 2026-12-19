@@ -41,6 +41,7 @@ data class OperationsHubState(
     val memoryEntries: List<MemoryEntryItem> = emptyList(),
     val memorySearching: Boolean = false,
     val profileFacts: List<ProfileFactItem> = emptyList(),
+    val memorySovereign: MemorySovereignState = MemorySovereignState(),
     val busyActionId: String? = null,
 ) {
     val badgeCount: Int

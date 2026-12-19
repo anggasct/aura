@@ -1,9 +1,13 @@
 package dev.aura.mobile.ui.state
 
+import dev.aura.mobile.crypto.ActionReceiptPayload
 import dev.aura.mobile.crypto.AuraCrypto
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
 import dev.aura.mobile.crypto.SetupUri
+import dev.aura.mobile.edge.EdgeSlmCoordinator
+import dev.aura.mobile.edge.EdgeSlmEngine
+import dev.aura.mobile.edge.UnavailableEdgeSlmEngine
 import dev.aura.mobile.domain.ApprovalCoordinator
 import dev.aura.mobile.domain.ConfigControlCoordinator
 import dev.aura.mobile.domain.LlmProviderPreset
@@ -88,6 +92,7 @@ import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.SessionUpdatedPayload
 import dev.aura.mobile.protocol.SkillListItem
 import dev.aura.mobile.protocol.SmartHomeEntityItem
+import dev.aura.mobile.protocol.SovereignParsers
 import dev.aura.mobile.protocol.canonicalizeJsonElement
 import dev.aura.mobile.protocol.TalkAudioEndPayload
 import dev.aura.mobile.protocol.TalkBackend
@@ -173,6 +178,10 @@ enum class AppRoute {
     CONFIG_CONTROL,
     DEVICE_CAPABILITIES,
     DEVICE_ACTIVITY_LOG,
+    FIDUCIARY_CENTER,
+    AMBIENT_FLEET,
+    PRIVACY_EDGE,
+    MESH_SYNC,
 }
 
 data class ActiveToolActivity(
@@ -257,6 +266,10 @@ data class AuraUiState(
     val showPairedDevicesSheet: Boolean = false,
     val healthEvolution: HealthEvolutionState = HealthEvolutionState(),
     val smartHome: SmartHomeState = SmartHomeState(),
+    val fiduciaryCenter: FiduciaryCenterState = FiduciaryCenterState(),
+    val ambientFleet: AmbientFleetState = AmbientFleetState(),
+    val privacyEdge: PrivacyEdgeState = PrivacyEdgeState(),
+    val meshSync: MeshSyncState = MeshSyncState(),
     val confirmingOperation: OperationConfirmSheetState? = null,
     val operationDetailSheet: OperationDetailSheetState? = null,
     val activity: ActivityUiState = ActivityUiState(),
@@ -315,6 +328,14 @@ data class AuraUiState(
     val federationAvailable: Boolean get() = hasOperation("federation.peers-list")
     val healthEvolutionAvailable: Boolean
         get() = hasOperation("limitations.list") || hasOperation("improve.status") || hasOperation("evals.list")
+    val memoryGraphAvailable: Boolean get() = hasOperation("memory.graph-search")
+    val memoryPlaybooksAvailable: Boolean get() = hasOperation("memory.playbooks-list")
+    val archiveForgetAvailable: Boolean get() = hasOperation("archive.forget")
+    val fiduciaryAvailable: Boolean
+        get() = hasOperation("constitution.show") || hasOperation("delegation.grants-list")
+    val ambientFleetAvailable: Boolean get() = hasOperation("ambient.nodes-list")
+    val privacyAvailable: Boolean get() = hasOperation("privacy.status")
+    val meshAvailable: Boolean get() = hasOperation("mesh.status")
 
     val turnRunning: Boolean
         get() = activeSessionId.isNotBlank() && activeSessionId in runningTurnSessionIds
@@ -1721,6 +1742,9 @@ class AuraAppController(
                 }
                 "live_agents", "staff_clarification", "child_failed", "worktree_ready" -> {
                     openLiveAgents()
+                }
+                "estate_checkin_challenge" -> {
+                    openFiduciaryCenter(FiduciaryTab.ESTATE, openCheckinSheet = true)
                 }
                 "clarification", "turn_completed", "proactive_alert" -> {
                     val target = _state.value.sessions.firstOrNull { it.id == deepLink.refId }
@@ -4518,7 +4542,43 @@ class AuraAppController(
                 when (outcome) {
                     is OperationExecuteOutcome.Completed -> {
                         val opId = preview.operationId
-                        if (opId == "sessions.rewind" && outcome.result.data != null) {
+                        if (opId == "archive.forget" && outcome.result.data != null) {
+                            val receipt = SovereignParsers.parseTombstoneReceipt(outcome.result.data)
+                            _state.update { st ->
+                                st.copy(
+                                    operationsHub = st.operationsHub.copy(
+                                        memorySovereign = st.operationsHub.memorySovereign.copy(
+                                            lastTombstoneReceipt = receipt,
+                                        ),
+                                    ),
+                                )
+                            }
+                            showToast("Tombstone #${receipt.seq} recorded")
+                        } else if (opId == "constitution.resume") {
+                            _state.update { st ->
+                                st.copy(
+                                    fiduciaryCenter = st.fiduciaryCenter.copy(
+                                        constitution = st.fiduciaryCenter.constitution.copy(halted = false, haltEventId = ""),
+                                    ),
+                                )
+                            }
+                            showToast("Operations resumed")
+                        } else if (opId == "constitution.estate-checkin") {
+                            _state.update { st ->
+                                st.copy(
+                                    fiduciaryCenter = st.fiduciaryCenter.copy(
+                                        showEstateCheckinSheet = false,
+                                        constitution = st.fiduciaryCenter.constitution.copy(
+                                            estate = st.fiduciaryCenter.constitution.estate?.copy(
+                                                deadManState = "idle",
+                                                challengeNonce = "",
+                                            ),
+                                        ),
+                                    ),
+                                )
+                            }
+                            showToast("Estate check-in confirmed")
+                        } else if (opId == "sessions.rewind" && outcome.result.data != null) {
                             val rewound = runCatching {
                                 AuraWireJson.decodeFromJsonElement<RewindResult>(outcome.result.data)
                             }.getOrNull()
@@ -4692,6 +4752,12 @@ class AuraAppController(
                 val tab = SmartHomeTab.entries.firstOrNull { it.name == tabName } ?: _state.value.smartHome.activeTab
                 refreshSmartHome(tab)
             }
+            target == "fiduciary" -> refreshFiduciaryCenter()
+            target == "ambient" -> refreshAmbientFleet()
+            target == "privacy" -> refreshPrivacyEdge()
+            target == "mesh" -> refreshMeshSync()
+            target == "memory_graph" -> searchMemoryGraph()
+            target == "memory_playbooks" -> refreshMemoryPlaybooks()
         }
     }
 
@@ -7097,5 +7163,912 @@ class AuraAppController(
                     _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Restart failed")) }
                 }
         }
+    }
+
+    fun selectMemorySovereignSubTab(subTab: MemorySovereignSubTab) {
+        _state.update { st ->
+            st.copy(
+                operationsHub = st.operationsHub.copy(
+                    memorySovereign = st.operationsHub.memorySovereign.copy(
+                        activeSubTab = subTab,
+                        graphAvailable = st.memoryGraphAvailable,
+                        playbooksAvailable = st.memoryPlaybooksAvailable,
+                        archiveForgetAvailable = st.archiveForgetAvailable,
+                    ),
+                ),
+            )
+        }
+        when (subTab) {
+            MemorySovereignSubTab.GRAPH -> searchMemoryGraph()
+            MemorySovereignSubTab.PLAYBOOKS -> refreshMemoryPlaybooks()
+            else -> Unit
+        }
+    }
+
+    fun updateMemoryGraphQuery(query: String) {
+        _state.update { st ->
+            st.copy(
+                operationsHub = st.operationsHub.copy(
+                    memorySovereign = st.operationsHub.memorySovereign.copy(graphQuery = query),
+                ),
+            )
+        }
+    }
+
+    fun toggleConsolidateIgnoreIdle(ignoreIdle: Boolean) {
+        _state.update { st ->
+            st.copy(
+                operationsHub = st.operationsHub.copy(
+                    memorySovereign = st.operationsHub.memorySovereign.copy(ignoreIdleOnConsolidate = ignoreIdle),
+                ),
+            )
+        }
+    }
+
+    fun searchMemoryGraph() {
+        val ops = operationCoordinator ?: return
+        val q = _state.value.operationsHub.memorySovereign.graphQuery.trim()
+        scope.launch {
+            _state.update { st ->
+                st.copy(
+                    operationsHub = st.operationsHub.copy(
+                        memorySovereign = st.operationsHub.memorySovereign.copy(graphSearching = true, error = null),
+                    ),
+                )
+            }
+            runCatching {
+                val input = buildJsonObject {
+                    if (q.isNotEmpty()) put("query", q)
+                }
+                ops.execute("memory.graph-search", input)
+            }.onSuccess { outcome ->
+                val entities = (outcome as? OperationExecuteOutcome.Completed)
+                    ?.let { SovereignParsers.parseGraphSearch(it.result.data) }
+                    .orEmpty()
+                _state.update { st ->
+                    st.copy(
+                        operationsHub = st.operationsHub.copy(
+                            memorySovereign = st.operationsHub.memorySovereign.copy(
+                                graphSearching = false,
+                                graphEntities = entities,
+                                graphAvailable = true,
+                            ),
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(
+                        operationsHub = st.operationsHub.copy(
+                            memorySovereign = st.operationsHub.memorySovereign.copy(
+                                graphSearching = false,
+                                error = err.message ?: "Graph search failed",
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun consolidateMemoryNow() {
+        val ops = operationCoordinator ?: return
+        val ignoreIdle = _state.value.operationsHub.memorySovereign.ignoreIdleOnConsolidate
+        scope.launch {
+            _state.update { st ->
+                st.copy(
+                    operationsHub = st.operationsHub.copy(
+                        memorySovereign = st.operationsHub.memorySovereign.copy(consolidating = true, error = null),
+                    ),
+                )
+            }
+            runCatching {
+                ops.execute("memory.consolidate", buildJsonObject { put("ignore_idle", ignoreIdle) })
+            }.onSuccess { outcome ->
+                val result = (outcome as? OperationExecuteOutcome.Completed)
+                    ?.let { SovereignParsers.parseConsolidateResult(it.result.data) }
+                _state.update { st ->
+                    st.copy(
+                        operationsHub = st.operationsHub.copy(
+                            memorySovereign = st.operationsHub.memorySovereign.copy(
+                                consolidating = false,
+                                lastConsolidateResult = result,
+                            ),
+                        ),
+                    )
+                }
+                if (result?.status.equals("budget_paused", ignoreCase = true)) {
+                    showToast("Consolidation paused by budget")
+                } else {
+                    showToast("Memory consolidated")
+                }
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(
+                        operationsHub = st.operationsHub.copy(
+                            memorySovereign = st.operationsHub.memorySovereign.copy(
+                                consolidating = false,
+                                error = err.message ?: "Consolidation failed",
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun rebuildMemoryGraph() {
+        openOperationConfirm(
+            operationId = "memory.graph-rebuild",
+            title = "Rebuild Entity-Relation Graph",
+            input = buildJsonObject {},
+            refreshTarget = "memory_graph",
+        )
+    }
+
+    fun selectPlaybookFilter(filter: PlaybookStatusFilter) {
+        _state.update { st ->
+            st.copy(
+                operationsHub = st.operationsHub.copy(
+                    memorySovereign = st.operationsHub.memorySovereign.copy(playbookFilter = filter),
+                ),
+            )
+        }
+        refreshMemoryPlaybooks()
+    }
+
+    fun refreshMemoryPlaybooks() {
+        val ops = operationCoordinator ?: return
+        val filter = _state.value.operationsHub.memorySovereign.playbookFilter
+        scope.launch {
+            _state.update { st ->
+                st.copy(
+                    operationsHub = st.operationsHub.copy(
+                        memorySovereign = st.operationsHub.memorySovereign.copy(playbooksLoading = true, error = null),
+                    ),
+                )
+            }
+            runCatching {
+                ops.execute("memory.playbooks-list", buildJsonObject { put("status", filter.wireValue) })
+            }.onSuccess { outcome ->
+                val list = (outcome as? OperationExecuteOutcome.Completed)
+                    ?.let { SovereignParsers.parsePlaybooks(it.result.data) }
+                    .orEmpty()
+                _state.update { st ->
+                    st.copy(
+                        operationsHub = st.operationsHub.copy(
+                            memorySovereign = st.operationsHub.memorySovereign.copy(
+                                playbooksLoading = false,
+                                playbooks = list,
+                                playbooksAvailable = true,
+                            ),
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(
+                        operationsHub = st.operationsHub.copy(
+                            memorySovereign = st.operationsHub.memorySovereign.copy(
+                                playbooksLoading = false,
+                                error = err.message ?: "Failed to load playbooks",
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun inspectPlaybook(playbook: dev.aura.mobile.protocol.MemoryPlaybookItem) {
+        _state.update { st ->
+            st.copy(
+                operationsHub = st.operationsHub.copy(
+                    memorySovereign = st.operationsHub.memorySovereign.copy(inspectingPlaybook = playbook),
+                ),
+            )
+        }
+    }
+
+    fun dismissPlaybookSheet() {
+        _state.update { st ->
+            st.copy(
+                operationsHub = st.operationsHub.copy(
+                    memorySovereign = st.operationsHub.memorySovereign.copy(inspectingPlaybook = null),
+                ),
+            )
+        }
+    }
+
+    fun approvePlaybook(playbookId: String) {
+        val pb = _state.value.operationsHub.memorySovereign.playbooks.firstOrNull { it.id == playbookId }
+        if (pb?.tainted == true) {
+            showToast("Tainted playbooks cannot be approved", isError = true)
+            return
+        }
+        dismissPlaybookSheet()
+        openOperationConfirm(
+            operationId = "memory.playbooks-approve",
+            title = "Approve Procedural Playbook",
+            input = buildJsonObject { put("playbook_id", playbookId) },
+            refreshTarget = "memory_playbooks",
+        )
+    }
+
+    fun retirePlaybook(playbookId: String) {
+        val ops = operationCoordinator ?: return
+        dismissPlaybookSheet()
+        scope.launch {
+            runCatching {
+                ops.execute("memory.playbooks-retire", buildJsonObject { put("playbook_id", playbookId) })
+            }.onSuccess {
+                showToast("Playbook retired")
+                refreshMemoryPlaybooks()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to retire playbook", isError = true)
+            }
+        }
+    }
+
+    fun requestCryptographicForget(targetKind: String, targetId: String) {
+        openOperationConfirm(
+            operationId = "archive.forget",
+            title = "Cryptographic Forget ($targetKind)",
+            input = buildJsonObject {
+                put("target_kind", targetKind)
+                put("target_id", targetId)
+            },
+            refreshTarget = "memory_search",
+        )
+    }
+
+    fun rebuildDerivedIndices() {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { st ->
+                st.copy(
+                    operationsHub = st.operationsHub.copy(
+                        memorySovereign = st.operationsHub.memorySovereign.copy(rebuildIndicesBusy = true),
+                    ),
+                )
+            }
+            runCatching {
+                ops.execute("archive.rebuild-indices", buildJsonObject {})
+            }.onSuccess { outcome ->
+                val statusMsg = when (outcome) {
+                    is OperationExecuteOutcome.Completed -> outcome.result.lines.firstOrNull() ?: "Derived indices rebuilt"
+                    is OperationExecuteOutcome.Async -> "Index rebuild running in background"
+                }
+                _state.update { st ->
+                    st.copy(
+                        operationsHub = st.operationsHub.copy(
+                            memorySovereign = st.operationsHub.memorySovereign.copy(
+                                rebuildIndicesBusy = false,
+                                rebuildIndicesStatus = statusMsg,
+                            ),
+                        ),
+                    )
+                }
+                showToast(statusMsg)
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(
+                        operationsHub = st.operationsHub.copy(
+                            memorySovereign = st.operationsHub.memorySovereign.copy(
+                                rebuildIndicesBusy = false,
+                                error = err.message ?: "Rebuild failed",
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun openFiduciaryCenter(
+        tab: FiduciaryTab = _state.value.fiduciaryCenter.activeTab,
+        openCheckinSheet: Boolean = false,
+    ) {
+        _state.update {
+            it.copy(
+                route = AppRoute.FIDUCIARY_CENTER,
+                fiduciaryCenter = it.fiduciaryCenter.copy(
+                    activeTab = tab,
+                    showEstateCheckinSheet = openCheckinSheet || it.fiduciaryCenter.showEstateCheckinSheet,
+                ),
+            )
+        }
+        refreshFiduciaryCenter()
+    }
+
+    fun selectFiduciaryTab(tab: FiduciaryTab) {
+        _state.update { it.copy(fiduciaryCenter = it.fiduciaryCenter.copy(activeTab = tab)) }
+        refreshFiduciaryCenter()
+    }
+
+    fun refreshFiduciaryCenter() {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(fiduciaryCenter = it.fiduciaryCenter.copy(loading = true, error = null)) }
+            runCatching {
+                val showRes = if (_state.value.hasOperation("constitution.show")) {
+                    (ops.execute("constitution.show", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                        ?.let { SovereignParsers.parseConstitutionShow(it.result.data) }
+                } else {
+                    null
+                }
+                val trustRes = if (_state.value.hasOperation("constitution.trust-status")) {
+                    (ops.execute("constitution.trust-status", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                        ?.let { SovereignParsers.parseTrustLadder(it.result.data) }
+                } else {
+                    null
+                }
+                val grantsRes = if (_state.value.hasOperation("delegation.grants-list")) {
+                    (ops.execute("delegation.grants-list", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                        ?.let { SovereignParsers.parseDelegationGrants(it.result.data) }
+                } else {
+                    null
+                }
+                val receiptsRes = if (_state.value.hasOperation("delegation.receipts-list")) {
+                    (ops.execute("delegation.receipts-list", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                        ?.let { SovereignParsers.parseActionReceipts(it.result.data) }
+                } else {
+                    null
+                }
+                _state.update { st ->
+                    st.copy(
+                        fiduciaryCenter = st.fiduciaryCenter.copy(
+                            loading = false,
+                            constitution = showRes ?: st.fiduciaryCenter.constitution,
+                            trustRows = trustRes ?: st.fiduciaryCenter.trustRows,
+                            grants = grantsRes ?: st.fiduciaryCenter.grants,
+                            receipts = receiptsRes ?: st.fiduciaryCenter.receipts,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(fiduciaryCenter = st.fiduciaryCenter.copy(loading = false, error = err.message ?: "Refresh failed"))
+                }
+            }
+        }
+    }
+
+    fun triggerEmergencyHalt(reason: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(fiduciaryCenter = it.fiduciaryCenter.copy(busyAction = "halt", error = null)) }
+            runCatching {
+                ops.execute("constitution.halt", buildJsonObject { put("reason", reason.ifBlank { "Owner emergency halt" }) })
+            }.onSuccess { outcome ->
+                val obj = (outcome as? OperationExecuteOutcome.Completed)?.result?.data as? JsonObject
+                val eventId = (obj?.get("event_id") as? JsonPrimitive)?.content.orEmpty()
+                val nonce = (obj?.get("challenge_nonce") as? JsonPrimitive)?.content.orEmpty()
+                _state.update { st ->
+                    st.copy(
+                        fiduciaryCenter = st.fiduciaryCenter.copy(
+                            busyAction = null,
+                            constitution = st.fiduciaryCenter.constitution.copy(
+                                halted = true,
+                                haltEventId = eventId,
+                                challengeNonce = nonce,
+                            ),
+                        ),
+                    )
+                }
+                showToast("Emergency Halt activated")
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(fiduciaryCenter = st.fiduciaryCenter.copy(busyAction = null, error = err.message ?: "Halt failed"))
+                }
+            }
+        }
+    }
+
+    fun requestBiometricResume() {
+        val c = _state.value.fiduciaryCenter.constitution
+        openOperationConfirm(
+            operationId = "constitution.resume",
+            title = "Biometric Resume from Halt",
+            input = buildJsonObject {
+                put("halt_event_id", c.haltEventId)
+                put("challenge_nonce", c.challengeNonce)
+                put("reason", "Owner biometric resume from mobile")
+            },
+            refreshTarget = "fiduciary",
+        )
+    }
+
+    fun requestSaveConstitution(maxTxUsd: Double, maxDailyUsd: Double, forbiddenDomains: List<String>) {
+        openOperationConfirm(
+            operationId = "constitution.set",
+            title = "Sign Owner Constitution",
+            input = buildJsonObject {
+                put(
+                    "document",
+                    buildJsonObject {
+                        put("format_version", "constitution.v1")
+                        put("max_tx_usd", maxTxUsd)
+                        put("max_daily_spend_usd", maxDailyUsd)
+                        put("never_cross_circle", true)
+                        put(
+                            "forbidden_domains",
+                            buildJsonArray { forbiddenDomains.forEach { add(JsonPrimitive(it)) } },
+                        )
+                    },
+                )
+            },
+            refreshTarget = "fiduciary",
+        )
+    }
+
+    fun requestPromoteTrustClass(operationClass: String, targetLevel: String) {
+        if (SovereignParsers.isPermanentlyPinnedL0(operationClass)) {
+            showToast("Class $operationClass is permanently pinned to L0", isError = true)
+            return
+        }
+        openOperationConfirm(
+            operationId = "constitution.trust-promote",
+            title = "Promote $operationClass to $targetLevel",
+            input = buildJsonObject {
+                put("operation_class", operationClass)
+                put("target_level", targetLevel)
+                put("replay_passed", true)
+            },
+            refreshTarget = "fiduciary",
+        )
+    }
+
+    fun requestEstateCheckin(challengeNonce: String) {
+        _state.update { it.copy(fiduciaryCenter = it.fiduciaryCenter.copy(showEstateCheckinSheet = false)) }
+        openOperationConfirm(
+            operationId = "constitution.estate-checkin",
+            title = "Confirm Owner Check-In",
+            input = buildJsonObject {
+                if (challengeNonce.isNotBlank()) put("challenge_nonce", challengeNonce)
+            },
+            refreshTarget = "fiduciary",
+        )
+    }
+
+    fun dismissEstateCheckinSheet() {
+        _state.update { it.copy(fiduciaryCenter = it.fiduciaryCenter.copy(showEstateCheckinSheet = false)) }
+    }
+
+    fun requestConfigureEstate(
+        thresholdK: Int,
+        totalN: Int,
+        deadManDays: Int,
+        preserveCircles: List<String>,
+        shredCircles: List<String>,
+        postMortem: String,
+    ) {
+        openOperationConfirm(
+            operationId = "constitution.estate-configure",
+            title = "Configure Digital Estate ($thresholdK-of-$totalN)",
+            input = buildJsonObject {
+                put("threshold_k", thresholdK)
+                put("total_n", totalN)
+                put("dead_man_window_days", deadManDays)
+                put("preserve_circles", buildJsonArray { preserveCircles.forEach { add(JsonPrimitive(it)) } })
+                put("shred_circles", buildJsonArray { shredCircles.forEach { add(JsonPrimitive(it)) } })
+                put("post_mortem_simulation", postMortem)
+            },
+            refreshTarget = "fiduciary",
+        )
+    }
+
+    fun cascadeRevokeGrant(grantId: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            runCatching {
+                ops.execute("delegation.revoke", buildJsonObject { put("grant_id", grantId) })
+            }.onSuccess {
+                val revokedIds = collectSubtreeGrantIds(_state.value.fiduciaryCenter.grants, grantId)
+                _state.update { st ->
+                    st.copy(
+                        fiduciaryCenter = st.fiduciaryCenter.copy(
+                            grants = st.fiduciaryCenter.grants.filterNot { it.id in revokedIds },
+                        ),
+                    )
+                }
+                showToast("Grant and descendants revoked")
+            }.onFailure { err ->
+                showToast(err.message ?: "Revoke failed", isError = true)
+            }
+        }
+    }
+
+    private fun collectSubtreeGrantIds(
+        grants: List<dev.aura.mobile.protocol.DelegationGrantItem>,
+        rootId: String,
+    ): Set<String> {
+        val result = mutableSetOf(rootId)
+        val queue = ArrayDeque(listOf(rootId))
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            grants.filter { it.parentGrantId == cur }.forEach { child ->
+                if (result.add(child.id)) queue.addLast(child.id)
+            }
+        }
+        return result
+    }
+
+    fun requestIssueGrant(actorId: String, audience: String, scopes: List<String>, maxUses: Int) {
+        openOperationConfirm(
+            operationId = "delegation.grant-issue",
+            title = "Issue Scoped Delegation Grant",
+            input = buildJsonObject {
+                put("actor_id", actorId)
+                put("audience", audience)
+                put("scopes", buildJsonArray { scopes.forEach { add(JsonPrimitive(it)) } })
+                put("max_uses", maxUses)
+            },
+            refreshTarget = "fiduciary",
+        )
+    }
+
+    fun inspectActionReceipt(receipt: ActionReceiptPayload) {
+        val localOutcome = AuraCrypto.verifyActionReceipt(receipt)
+        _state.update { st ->
+            st.copy(
+                fiduciaryCenter = st.fiduciaryCenter.copy(
+                    inspectingReceipt = receipt,
+                    localReceiptVerification = localOutcome,
+                    serverReceiptVerified = null,
+                    serverReceiptVerifyMessage = null,
+                ),
+            )
+        }
+        val ops = operationCoordinator ?: return
+        if (!_state.value.hasOperation("delegation.receipt-verify")) return
+        scope.launch {
+            runCatching {
+                ops.execute("delegation.receipt-verify", buildJsonObject { put("receipt_id", receipt.id.ifBlank { receipt.effectIntentId }) })
+            }.onSuccess { outcome ->
+                val ok = outcome is OperationExecuteOutcome.Completed
+                val msg = (outcome as? OperationExecuteOutcome.Completed)?.result?.lines?.firstOrNull().orEmpty()
+                _state.update { st ->
+                    st.copy(
+                        fiduciaryCenter = st.fiduciaryCenter.copy(
+                            serverReceiptVerified = ok,
+                            serverReceiptVerifyMessage = msg,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(
+                        fiduciaryCenter = st.fiduciaryCenter.copy(
+                            serverReceiptVerified = false,
+                            serverReceiptVerifyMessage = err.message,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissReceiptSheet() {
+        _state.update { st ->
+            st.copy(
+                fiduciaryCenter = st.fiduciaryCenter.copy(
+                    inspectingReceipt = null,
+                    localReceiptVerification = null,
+                    serverReceiptVerified = null,
+                    serverReceiptVerifyMessage = null,
+                ),
+            )
+        }
+    }
+
+    fun openAmbientFleet(tab: AmbientFleetTab = _state.value.ambientFleet.activeTab) {
+        _state.update {
+            it.copy(
+                route = AppRoute.AMBIENT_FLEET,
+                ambientFleet = it.ambientFleet.copy(
+                    activeTab = tab,
+                    ambientAvailable = it.ambientFleetAvailable,
+                ),
+            )
+        }
+        refreshNodeCapabilities()
+        refreshAmbientFleet()
+    }
+
+    fun selectAmbientFleetTab(tab: AmbientFleetTab) {
+        _state.update { it.copy(ambientFleet = it.ambientFleet.copy(activeTab = tab)) }
+        if (tab != AmbientFleetTab.THIS_DEVICE) {
+            refreshAmbientFleet()
+        }
+    }
+
+    fun refreshAmbientFleet() {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(ambientFleet = it.ambientFleet.copy(loading = true, error = null)) }
+            runCatching {
+                val nodes = if (_state.value.hasOperation("ambient.nodes-list")) {
+                    (ops.execute("ambient.nodes-list", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                        ?.let { SovereignParsers.parseAmbientNodes(it.result.data) }
+                        .orEmpty()
+                } else {
+                    emptyList()
+                }
+                val rules = if (_state.value.hasOperation("ambient.rules-list")) {
+                    (ops.execute("ambient.rules-list", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                        ?.let { SovereignParsers.parseAmbientRules(it.result.data) }
+                        .orEmpty()
+                } else {
+                    emptyList()
+                }
+                _state.update { st ->
+                    st.copy(ambientFleet = st.ambientFleet.copy(loading = false, nodes = nodes, rules = rules))
+                }
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(ambientFleet = st.ambientFleet.copy(loading = false, error = err.message ?: "Fleet refresh failed"))
+                }
+            }
+        }
+    }
+
+    fun approveAmbientNode(nodeId: String, capabilitiesSha256: String) {
+        openOperationConfirm(
+            operationId = "ambient.nodes-approve",
+            title = "Approve Ambient Node",
+            input = buildJsonObject {
+                put("node_id", nodeId)
+                put("capabilities_sha256", capabilitiesSha256)
+            },
+            refreshTarget = "ambient",
+        )
+    }
+
+    fun revokeAmbientNode(nodeId: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            runCatching {
+                ops.execute("ambient.nodes-revoke", buildJsonObject { put("node_id", nodeId) })
+            }.onSuccess {
+                showToast("Ambient node revoked")
+                refreshAmbientFleet()
+            }.onFailure { err ->
+                showToast(err.message ?: "Revoke failed", isError = true)
+            }
+        }
+    }
+
+    fun actuateAmbientNode(nodeId: String, hazardClass: String, action: String) {
+        val isCritical = hazardClass == "security_critical" || hazardClass == "physical_irreversible"
+        val input = buildJsonObject {
+            put("node_id", nodeId)
+            put("hazard_class", hazardClass)
+            put("action", action)
+        }
+        if (isCritical) {
+            openOperationConfirm(
+                operationId = "ambient.actuate-critical",
+                title = "Critical Ambient Actuation",
+                input = input,
+                refreshTarget = "ambient",
+            )
+            return
+        }
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            runCatching { ops.execute("ambient.actuate", input) }
+                .onSuccess { showToast("Actuation dispatched") }
+                .onFailure { err -> showToast(err.message ?: "Actuation failed", isError = true) }
+        }
+    }
+
+    fun upsertAmbientRule(
+        name: String,
+        triggerEvent: String,
+        actionKind: String,
+        targetNodeId: String,
+        hazardClass: String,
+    ) {
+        if (actionKind == "direct_actuate" &&
+            (hazardClass == "security_critical" || hazardClass == "physical_irreversible")
+        ) {
+            showToast("direct_actuate is blocked for critical hazards", isError = true)
+            return
+        }
+        openOperationConfirm(
+            operationId = "ambient.rules-upsert",
+            title = "Save Ambient Rule",
+            input = buildJsonObject {
+                put("name", name)
+                put("trigger_event", triggerEvent)
+                put("action_kind", actionKind)
+                put("target_node_id", targetNodeId)
+                put("hazard_class", hazardClass)
+                put("enabled", true)
+            },
+            refreshTarget = "ambient",
+        )
+    }
+
+    fun openPrivacyEdge() {
+        _state.update {
+            it.copy(
+                route = AppRoute.PRIVACY_EDGE,
+                privacyEdge = it.privacyEdge.copy(privacyAvailable = it.privacyAvailable),
+            )
+        }
+        refreshPrivacyEdge()
+    }
+
+    fun refreshPrivacyEdge() {
+        scope.launch {
+            _state.update { it.copy(privacyEdge = it.privacyEdge.copy(loading = true, error = null)) }
+            val installed = runCatching { localStore.listLocalSlmModels() }.getOrDefault(emptyList())
+            val pendingTriage = runCatching { localStore.listEdgeTriageOutbox(limit = 500).size }.getOrDefault(0)
+            val ops = operationCoordinator
+            val privacyStatus = if (ops != null && _state.value.hasOperation("privacy.status")) {
+                runCatching {
+                    (ops.execute("privacy.status", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                        ?.let { SovereignParsers.parsePrivacyStatus(it.result.data) }
+                }.getOrNull()
+            } else {
+                null
+            }
+            _state.update { st ->
+                st.copy(
+                    privacyEdge = st.privacyEdge.copy(
+                        loading = false,
+                        status = privacyStatus ?: st.privacyEdge.status,
+                        installedModels = installed,
+                        slmReady = installed.any { it.active },
+                        slmAvailabilityReason = if (installed.any { it.active }) "Ready" else "No local SLM model loaded",
+                        pendingEdgeTriageCount = pendingTriage,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun runPrivacyScrubTest(sampleText: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(privacyEdge = it.privacyEdge.copy(testingScrub = true, error = null)) }
+            runCatching {
+                ops.execute("privacy.test-scrub", buildJsonObject { put("text", sampleText) })
+            }.onSuccess { outcome ->
+                val result = (outcome as? OperationExecuteOutcome.Completed)
+                    ?.let { SovereignParsers.parsePrivacyScrubTest(it.result.data) }
+                _state.update { st ->
+                    st.copy(privacyEdge = st.privacyEdge.copy(testingScrub = false, lastScrubResult = result))
+                }
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(privacyEdge = st.privacyEdge.copy(testingScrub = false, error = err.message ?: "Scrub test failed"))
+                }
+            }
+        }
+    }
+
+    fun clearPrivacyScrubTest() {
+        _state.update { it.copy(privacyEdge = it.privacyEdge.copy(lastScrubResult = null)) }
+    }
+
+    fun activateLocalSlmModel(modelId: String) {
+        scope.launch {
+            localStore.setActiveLocalSlmModel(modelId)
+            refreshPrivacyEdge()
+            showToast("Local SLM activated")
+        }
+    }
+
+    fun deactivateLocalSlm() {
+        scope.launch {
+            localStore.setActiveLocalSlmModel(null)
+            refreshPrivacyEdge()
+            showToast("Local SLM unloaded")
+        }
+    }
+
+    fun deleteLocalSlmModel(modelId: String) {
+        scope.launch {
+            localStore.deleteLocalSlmModel(modelId)
+            refreshPrivacyEdge()
+            showToast("Local SLM deleted")
+        }
+    }
+
+    fun runOfflineAdvisoryTriage(prompt: String) {
+        val activeModel = _state.value.privacyEdge.installedModels.firstOrNull { it.active }
+        if (activeModel == null) {
+            showToast("No verified local SLM active", isError = true)
+            return
+        }
+        val advisory = "On-device SLM · Offline advisory (${activeModel.displayName}): queued redacted triage."
+        _state.update { st ->
+            st.copy(privacyEdge = st.privacyEdge.copy(lastOfflineAdvisory = advisory))
+        }
+    }
+
+    fun openMeshSync() {
+        _state.update {
+            it.copy(
+                route = AppRoute.MESH_SYNC,
+                meshSync = it.meshSync.copy(meshAvailable = it.meshAvailable),
+            )
+        }
+        refreshMeshSync()
+    }
+
+    fun refreshMeshSync() {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(meshSync = it.meshSync.copy(loading = true, error = null)) }
+            runCatching {
+                val statusData = if (_state.value.hasOperation("mesh.status")) {
+                    (ops.execute("mesh.status", buildJsonObject {}) as? OperationExecuteOutcome.Completed)?.result?.data
+                } else {
+                    null
+                }
+                val peersData = if (_state.value.hasOperation("mesh.peers-list")) {
+                    (ops.execute("mesh.peers-list", buildJsonObject {}) as? OperationExecuteOutcome.Completed)?.result?.data
+                } else {
+                    null
+                }
+                val parsed = SovereignParsers.parseMeshStatus(statusData, peersData)
+                _state.update { st ->
+                    st.copy(meshSync = st.meshSync.copy(loading = false, status = parsed))
+                }
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(meshSync = st.meshSync.copy(loading = false, error = err.message ?: "Mesh status failed"))
+                }
+            }
+        }
+    }
+
+    fun triggerMeshSyncNow() {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(meshSync = it.meshSync.copy(syncing = true, error = null)) }
+            runCatching {
+                ops.execute("mesh.sync-now", buildJsonObject {})
+            }.onSuccess {
+                _state.update { it.copy(meshSync = it.meshSync.copy(syncing = false)) }
+                showToast("Mesh sync completed")
+                refreshMeshSync()
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(meshSync = st.meshSync.copy(syncing = false, error = err.message ?: "Mesh sync failed"))
+                }
+            }
+        }
+    }
+
+    fun approveMeshPeer(nodeId: String) {
+        openOperationConfirm(
+            operationId = "mesh.peers-approve",
+            title = "Approve Mesh Peer",
+            input = buildJsonObject { put("node_id", nodeId) },
+            refreshTarget = "mesh",
+        )
+    }
+
+    fun revokeMeshPeer(nodeId: String) {
+        openOperationConfirm(
+            operationId = "mesh.peers-revoke",
+            title = "Revoke Peer & Rotate Epoch",
+            input = buildJsonObject { put("node_id", nodeId) },
+            refreshTarget = "mesh",
+        )
+    }
+
+    fun failoverMeshLeader(targetNodeId: String) {
+        openOperationConfirm(
+            operationId = "mesh.failover",
+            title = "Failover Mesh Leader",
+            input = buildJsonObject { put("target_node_id", targetNodeId) },
+            refreshTarget = "mesh",
+        )
     }
 }

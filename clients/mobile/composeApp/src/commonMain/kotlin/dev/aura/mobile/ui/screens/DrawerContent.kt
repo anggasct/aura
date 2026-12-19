@@ -98,6 +98,13 @@ fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState = WorkspaceHub
     showReviewerSafety = state.reviewerAvailable || state.hasOperation("security.status"),
     showHealthEvolution = state.healthEvolutionAvailable,
     showSmartHome = state.smartHomeAvailable,
+    showFiduciaryCenter = state.fiduciaryAvailable,
+    fiduciaryAlertCount = state.fiduciaryCenter.attentionCount,
+    showAmbientFleet = state.ambientFleetAvailable,
+    ambientNodeCount = state.ambientFleet.nodes.size,
+    showPrivacyEdge = state.privacyAvailable,
+    showMeshSync = state.meshAvailable,
+    meshAlertCount = if (state.meshSync.withholdingAlert) 1 else 0,
     openApprovalsCount = state.openApprovalsCount,
 )
 

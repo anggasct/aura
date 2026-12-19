@@ -1,0 +1,460 @@
+package dev.aura.mobile
+
+import dev.aura.mobile.crypto.ActionReceiptPayload
+import dev.aura.mobile.crypto.ActionReceiptVerifier
+import dev.aura.mobile.crypto.AuraCrypto
+import dev.aura.mobile.crypto.HexCodec
+import dev.aura.mobile.crypto.PlatformCrypto
+import dev.aura.mobile.edge.EdgeSlmAvailability
+import dev.aura.mobile.edge.EdgeSlmCoordinator
+import dev.aura.mobile.edge.EdgeSlmEngine
+import dev.aura.mobile.edge.EdgeSlmTriageOutput
+import dev.aura.mobile.mesh.AuraMeshCrypto
+import dev.aura.mobile.mesh.AuraMeshSyncCoordinator
+import dev.aura.mobile.mesh.BlindRelayTransport
+import dev.aura.mobile.mesh.MESH_PAD_BUCKET_BYTES
+import dev.aura.mobile.mesh.MOBILE_EDGE_ROLE
+import dev.aura.mobile.mesh.MeshCausalEntryPayload
+import dev.aura.mobile.mesh.MeshCryptoException
+import dev.aura.mobile.mesh.MeshEnvelope
+import dev.aura.mobile.mesh.MeshIngestOutcome
+import dev.aura.mobile.mesh.MeshTransportMode
+import dev.aura.mobile.mesh.X25519MeshCryptoSuite
+import dev.aura.mobile.protocol.AuraWireJson
+import dev.aura.mobile.protocol.EdgeTriageResultFrame
+import dev.aura.mobile.protocol.SovereignParsers
+import dev.aura.mobile.storage.AuraLocalStore
+import dev.aura.mobile.storage.EdgeTriageOutboxRecord
+import dev.aura.mobile.storage.LocalSlmModelRecord
+import dev.aura.mobile.storage.MeshCausalEntryRecord
+import dev.aura.mobile.storage.MeshKeyEpochRecord
+import dev.aura.mobile.storage.MeshPendingCausalRecord
+import dev.aura.mobile.storage.MeshSyncCursorRecord
+import dev.aura.mobile.storage.OutboxMessage
+import dev.aura.mobile.storage.OutboxState
+import dev.aura.mobile.ui.screens.WorkspaceHubState
+import dev.aura.mobile.ui.screens.WorkspaceModuleId
+import dev.aura.mobile.ui.screens.buildWorkspaceHubItems
+import dev.aura.mobile.ui.screens.workspaceAttentionCount
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import org.bouncycastle.crypto.signers.Ed25519Signer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.security.KeyPairGenerator
+import java.security.SecureRandom
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+
+private class InMemorySovereignStore : AuraLocalStore {
+    val sessions = mutableMapOf<String, dev.aura.mobile.protocol.SessionSummary>()
+    val epochs = mutableMapOf<Long, MeshKeyEpochRecord>()
+    val causalEntries = mutableMapOf<String, MeshCausalEntryRecord>()
+    val pendingCausal = mutableMapOf<String, MeshPendingCausalRecord>()
+    val cursors = mutableMapOf<String, MeshSyncCursorRecord>()
+    val triageOutbox = mutableMapOf<String, EdgeTriageOutboxRecord>()
+    val slmModels = mutableMapOf<String, LocalSlmModelRecord>()
+    val purgedTargets = mutableListOf<Pair<String, String>>()
+
+    override suspend fun upsertSessions(sessions: List<dev.aura.mobile.protocol.SessionSummary>) {
+        sessions.forEach { this.sessions[it.id] = it }
+    }
+    override suspend fun listSessions(): List<dev.aura.mobile.protocol.SessionSummary> = sessions.values.toList()
+    override suspend fun upsertEvents(sessionId: String, events: List<dev.aura.mobile.protocol.TurnEvent>) = Unit
+    override suspend fun listEvents(sessionId: String): List<dev.aura.mobile.protocol.TurnEvent> = emptyList()
+    override suspend fun latestEventSequence(sessionId: String): Long = 0L
+    override suspend fun replaceOpenApprovals(approvals: List<dev.aura.mobile.protocol.ApprovalCardView>) = Unit
+    override suspend fun upsertApproval(approval: dev.aura.mobile.protocol.ApprovalCardView) = Unit
+    override suspend fun listApprovals(): List<dev.aura.mobile.protocol.ApprovalCardView> = emptyList()
+    override suspend fun replaceOpenClarifications(clarifications: List<dev.aura.mobile.protocol.ClarificationView>) = Unit
+    override suspend fun upsertClarification(clarification: dev.aura.mobile.protocol.ClarificationView) = Unit
+    override suspend fun listClarifications(): List<dev.aura.mobile.protocol.ClarificationView> = emptyList()
+    override suspend fun enqueueOutbox(message: OutboxMessage) = Unit
+    override suspend fun listPendingOutbox(): List<OutboxMessage> = emptyList()
+    override suspend fun listOutboxForSession(sessionId: String): List<OutboxMessage> = emptyList()
+    override suspend fun markOutboxState(idempotencyKey: String, state: OutboxState, attempts: Int, lastError: String?) = Unit
+    override suspend fun deleteOutbox(idempotencyKey: String) = Unit
+
+    override suspend fun upsertMeshKeyEpoch(record: MeshKeyEpochRecord) { epochs[record.epoch] = record }
+    override suspend fun getMeshKeyEpoch(epoch: Long): MeshKeyEpochRecord? = epochs[epoch]
+    override suspend fun listMeshKeyEpochs(): List<MeshKeyEpochRecord> = epochs.values.sortedBy { it.epoch }
+
+    override suspend fun upsertMeshCausalEntry(record: MeshCausalEntryRecord) { causalEntries[record.entryId] = record }
+    override suspend fun hasMeshCausalEntry(entryId: String): Boolean = entryId in causalEntries
+    override suspend fun listMeshCausalEntries(): List<MeshCausalEntryRecord> = causalEntries.values.toList()
+
+    override suspend fun upsertMeshPendingCausal(record: MeshPendingCausalRecord) { pendingCausal[record.entryId] = record }
+    override suspend fun listMeshPendingCausal(): List<MeshPendingCausalRecord> = pendingCausal.values.toList()
+    override suspend fun deleteMeshPendingCausal(entryId: String) { pendingCausal.remove(entryId) }
+
+    override suspend fun upsertMeshSyncCursor(record: MeshSyncCursorRecord) { cursors[record.peerNodeId] = record }
+    override suspend fun getMeshSyncCursor(peerNodeId: String): MeshSyncCursorRecord? = cursors[peerNodeId]
+    override suspend fun listMeshSyncCursors(): List<MeshSyncCursorRecord> = cursors.values.toList()
+
+    override suspend fun purgeTombstonedTarget(targetKind: String, targetId: String) {
+        purgedTargets.add(targetKind to targetId)
+        if (targetKind.equals("session", ignoreCase = true)) {
+            sessions.remove(targetId)
+        }
+    }
+
+    override suspend fun enqueueEdgeTriageOutbox(record: EdgeTriageOutboxRecord) { triageOutbox[record.eventId] = record }
+    override suspend fun listEdgeTriageOutbox(limit: Int): List<EdgeTriageOutboxRecord> = triageOutbox.values.take(limit)
+    override suspend fun deleteEdgeTriageOutbox(eventId: String) { triageOutbox.remove(eventId) }
+
+    override suspend fun upsertLocalSlmModel(record: LocalSlmModelRecord) { slmModels[record.modelId] = record }
+    override suspend fun listLocalSlmModels(): List<LocalSlmModelRecord> = slmModels.values.toList()
+    override suspend fun setActiveLocalSlmModel(modelId: String?) {
+        slmModels.keys.toList().forEach { id ->
+            slmModels[id] = slmModels[id]!!.copy(active = id == modelId)
+        }
+    }
+    override suspend fun deleteLocalSlmModel(modelId: String) { slmModels.remove(modelId) }
+
+    override suspend fun wipeAll() {
+        sessions.clear()
+        epochs.clear()
+        causalEntries.clear()
+        pendingCausal.clear()
+        cursors.clear()
+        triageOutbox.clear()
+        slmModels.clear()
+    }
+}
+
+private class TestEdgeSlmEngine : EdgeSlmEngine {
+    var loaded: LocalSlmModelRecord? = null
+    override suspend fun availability(): EdgeSlmAvailability =
+        if (loaded != null) EdgeSlmAvailability.Ready else EdgeSlmAvailability.Unavailable("none")
+    override suspend fun loadModel(model: LocalSlmModelRecord): Result<Unit> {
+        loaded = model
+        return Result.success(Unit)
+    }
+    override suspend fun unload() { loaded = null }
+    override suspend fun runOfflineTriage(prompt: String, cachedContext: List<String>): Result<EdgeSlmTriageOutput> =
+        Result.success(EdgeSlmTriageOutput("urgent_alert", 0.91, "Offline redacted summary"))
+}
+
+class SovereignFiduciaryAndMeshTest {
+    @Test
+    fun parseMemoryGraphPlaybooksAndTombstoneReceipt() {
+        val graphJson = Json.parseToJsonElement(
+            """{"entities":[{"id":"ent-1","name":"Aura","kind":"project","tainted":1,"relations":[{"id":"rel-1","subject":"Owner","predicate":"builds","object":"Aura","confidence":0.95,"valid_from":"2026-01-01","superseded_by":"","tainted":0}]}]}""",
+        )
+        val entities = SovereignParsers.parseGraphSearch(graphJson)
+        assertEquals(1, entities.size)
+        assertTrue(entities[0].tainted)
+        assertEquals("builds", entities[0].relations[0].predicate)
+
+        val consJson = Json.parseToJsonElement("""{"status":"budget_paused","documents_scanned":42,"entities_upserted":3,"relations_upserted":5}""")
+        val cons = SovereignParsers.parseConsolidateResult(consJson)
+        assertEquals("budget_paused", cons.status)
+        assertEquals(42, cons.documentsScanned)
+
+        val playbooksJson = Json.parseToJsonElement(
+            """{"playbooks":[{"id":"pb-1","title":"Morning triage","status":"quarantined","trigger_pattern":"morning","steps":["Check inbox","Summarize"],"source_session_count":4,"tainted":1}]}""",
+        )
+        val playbooks = SovereignParsers.parsePlaybooks(playbooksJson)
+        assertEquals(1, playbooks.size)
+        assertTrue(playbooks[0].tainted)
+
+        val tombstoneJson = Json.parseToJsonElement(
+            """{"seq":77,"target_kind":"memory_document","target_id":"doc-9","entry_sha256":"abcdef0123456789","sig_alg":"ed25519"}""",
+        )
+        val receipt = SovereignParsers.parseTombstoneReceipt(tombstoneJson)
+        assertEquals(77L, receipt.seq)
+        assertEquals("ed25519", receipt.sigAlg)
+    }
+
+    @Test
+    fun parseConstitutionTrustLadderAndDelegationTree() {
+        val trustJson = Json.parseToJsonElement(
+            """{"rows":[
+                {"operation_class":"destructive","stored_level":"L1","effective_level":"L0","clean_runs":30,"violation_count":0,"signature_valid":true},
+                {"operation_class":"memory.search","stored_level":"L2","effective_level":"L2","clean_runs":25,"violation_count":0,"signature_valid":false}
+            ]}""",
+        )
+        val rows = SovereignParsers.parseTrustLadder(trustJson)
+        assertEquals(2, rows.size)
+        assertTrue(rows[0].permanentlyPinnedL0)
+        assertEquals("L0", rows[1].effectiveLevel)
+        assertFalse(rows[1].signatureValid)
+
+        val grantsJson = Json.parseToJsonElement(
+            """{"grants":[
+                {"id":"g-child","parent_grant_id":"g-root","depth":1,"actor_id":"agent:sub","audience":"tool:read","scopes":["read"],"max_uses":3,"use_count":1,"tainted":1},
+                {"id":"g-root","parent_grant_id":"","depth":0,"actor_id":"agent:main","audience":"tool:all","scopes":["read","write"],"max_uses":10,"use_count":2,"tainted":0}
+            ]}""",
+        )
+        val ordered = SovereignParsers.parseDelegationGrants(grantsJson)
+        assertEquals(listOf("g-root", "g-child"), ordered.map { it.id })
+        assertEquals(0, ordered[0].depth)
+        assertEquals(1, ordered[1].depth)
+        assertTrue(ordered[1].tainted)
+    }
+
+    @Test
+    fun verifyActionReceiptEd25519AndEcdsaP256RejectsSingleByteTamper() {
+        val edPriv = Ed25519PrivateKeyParameters(SecureRandom())
+        val edPub = edPriv.generatePublicKey().encoded
+        val baseReceipt = ActionReceiptPayload(
+            id = "rcpt-1",
+            receiptVersion = ActionReceiptVerifier.RECEIPT_VERSION_V1,
+            ownerId = "owner",
+            effectIntentId = "eff-123",
+            grantId = "grant-9",
+            actorChain = listOf("owner", "agent:alpha"),
+            requestDigest = "a".repeat(64),
+            outcome = "committed",
+            settledAt = "2026-12-19T12:00:00Z",
+            sigAlg = "ed25519",
+            signerKeyId = "key-ed-1",
+            signerPubkeyB64 = PlatformCrypto.base64UrlEncode(edPub),
+        )
+        val canonical = ActionReceiptVerifier.canonicalReceiptBytes(baseReceipt)
+        val signer = Ed25519Signer()
+        signer.init(true, edPriv)
+        signer.update(canonical, 0, canonical.size)
+        val edSig = signer.generateSignature()
+        val signedEd = baseReceipt.copy(signatureB64 = PlatformCrypto.base64UrlEncode(edSig))
+
+        val okEd = AuraCrypto.verifyActionReceipt(signedEd, mapOf("key-ed-1" to ("ed25519" to edPub)))
+        assertTrue(okEd.verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(outcome = "failed")).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(requestDigest = "b".repeat(64))).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(actorChain = listOf("owner", "agent:beta"))).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(settledAt = "2026-12-19T12:00:01Z")).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(receiptVersion = "aura-receipt.v2")).verified)
+
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"))
+        val ecPair = kpg.generateKeyPair()
+        val ecBase = baseReceipt.copy(
+            sigAlg = "ecdsa_p256",
+            signerKeyId = "key-ec-1",
+            signerPubkeyB64 = PlatformCrypto.base64UrlEncode(ecPair.public.encoded),
+        )
+        val ecSigEngine = Signature.getInstance("SHA256withECDSA")
+        ecSigEngine.initSign(ecPair.private)
+        ecSigEngine.update(ActionReceiptVerifier.canonicalReceiptBytes(ecBase))
+        val ecSigned = ecBase.copy(signatureB64 = PlatformCrypto.base64UrlEncode(ecSigEngine.sign()))
+        assertTrue(AuraCrypto.verifyActionReceipt(ecSigned).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(ecSigned.copy(outcome = "tampered")).verified)
+    }
+
+    @Test
+    fun parseAmbientFleetSixClassesAndPrivacyStatus() {
+        val nodesJson = Json.parseToJsonElement(
+            """{"nodes":[
+                {"node_id":"n1","node_class":"mobile","owner_approved":true,"online":true,"capabilities_sha256":"abc"},
+                {"node_id":"n2","node_class":"desktop","owner_approved":true,"online":true},
+                {"node_id":"n3","node_class":"wearable","owner_approved":false,"online":false},
+                {"node_id":"n4","node_class":"spatial_ar","owner_approved":true,"online":true},
+                {"node_id":"n5","node_class":"smart_home","owner_approved":true,"online":true},
+                {"node_id":"n6","node_class":"embodied_robot","owner_approved":false,"online":false}
+            ]}""",
+        )
+        val nodes = SovereignParsers.parseAmbientNodes(nodesJson)
+        assertEquals(6, nodes.size)
+        assertEquals(
+            setOf("mobile", "desktop", "wearable", "spatial_ar", "smart_home", "embodied_robot"),
+            nodes.map { it.nodeClass }.toSet(),
+        )
+
+        val privacyJson = Json.parseToJsonElement(
+            """{"local_model_healthy":true,"local_model":"gemma-3-1b","egress_scrub_enabled":true,"scrubbed_replacements_total":12,"personas":[{"persona_id":"main","effective_mode":"scrub_cloud","egress_zone":"cloud"}]}""",
+        )
+        val privacy = SovereignParsers.parsePrivacyStatus(privacyJson)
+        assertTrue(privacy.localModelHealthy)
+        assertEquals(12L, privacy.scrubbedReplacementsTotal)
+        assertEquals("scrub_cloud", privacy.personas.first().effectiveMode)
+    }
+
+    @Test
+    fun edgeSlmSha256GuardrailAdvertisementAndSignedOutboxFlush() = runBlocking {
+        val store = InMemorySovereignStore()
+        val engine = TestEdgeSlmEngine()
+        val coord = EdgeSlmCoordinator(
+            store = store,
+            engine = engine,
+            signPayload = { bytes -> "ed25519" to PlatformCrypto.base64Encode(PlatformCrypto.sha256(bytes)) },
+            nowMs = { 1_700_000_000_000L },
+        )
+
+        assertFalse(coord.advertisedEdgeFeatures().localSlm)
+
+        val weights = "quantized-slm-weights-v1".encodeToByteArray()
+        val badSha = "0".repeat(64)
+        assertTrue(coord.installVerifiedModel("slm-1", "Gemma 1B", "/tmp/m", weights, badSha).isFailure)
+        assertFalse(coord.advertisedEdgeFeatures().localSlm)
+
+        val goodSha = HexCodec.encodeLower(PlatformCrypto.sha256(weights))
+        val installed = coord.installVerifiedModel("slm-1", "Gemma 1B", "/tmp/m", weights, goodSha)
+        assertTrue(installed.isSuccess)
+        val features = coord.advertisedEdgeFeatures()
+        assertTrue(features.localSlm)
+        assertTrue(features.offlineTriage)
+        assertEquals(listOf("slm-1"), features.models)
+
+        val triage = coord.runOfflineTriageAndQueue(
+            deviceId = "dev-phone-1",
+            prompt = "Urgent alert from home sensor",
+            eventId = "ev-triage-1",
+        )
+        assertTrue(triage.isSuccess)
+        assertEquals(EdgeSlmTriageOutput.OFFLINE_ADVISORY_BADGE, triage.getOrThrow().first.advisoryLabel)
+        assertEquals(1, coord.pendingOutboxCount())
+
+        val sent = mutableListOf<EdgeTriageResultFrame>()
+        val flushed = coord.flushOutbox { frame ->
+            sent.add(frame)
+            true
+        }
+        assertEquals(1, flushed)
+        assertEquals(0, coord.pendingOutboxCount())
+        assertEquals("ev-triage-1", sent.single().eventId)
+    }
+
+    @Test
+    fun meshCryptoEnvelopeSecurityAntiResurrectionAndBlindRelayFallback() = runBlocking {
+        val groupRoot = PlatformCrypto.randomBytes(32)
+        val relayGroupId = AuraMeshCrypto.deriveRelayGroupId(groupRoot, "owner")
+        val relayAuthKey = AuraMeshCrypto.deriveRelayAuthKey(groupRoot, "owner")
+        assertEquals(64, relayGroupId.length)
+        assertEquals(32, relayAuthKey.size)
+
+        val hmac = AuraMeshCrypto.computeRelayRequestHmac(relayAuthKey, relayGroupId, "GET", "/v1/relay/pull", "1700000000", "abc")
+        assertTrue(AuraMeshCrypto.verifyRelayRequestHmac(relayAuthKey, relayGroupId, "GET", "/v1/relay/pull", "1700000000", "abc", hmac))
+        assertFalse(AuraMeshCrypto.verifyRelayRequestHmac(relayAuthKey, relayGroupId, "POST", "/v1/relay/pull", "1700000000", "abc", hmac))
+
+        val (recipientPub, recipientPriv) = PlatformCrypto.x25519GenerateKeyPair()
+        val epochKey = PlatformCrypto.randomBytes(32)
+        val wrapAad = AuraMeshCrypto.canonicalEpochWrapAad("owner", relayGroupId, "node-phone", 1L)
+        val wrapped = X25519MeshCryptoSuite.wrapEpochKey(recipientPub, epochKey, wrapAad)
+        val unwrapped = AuraMeshCrypto.unwrapEpochKey(recipientPriv, wrapped, wrapAad)
+        assertTrue(epochKey.contentEquals(unwrapped))
+
+        val padded = AuraMeshCrypto.padPayload("hello".encodeToByteArray(), MESH_PAD_BUCKET_BYTES)
+        assertEquals(MESH_PAD_BUCKET_BYTES, padded.size)
+        assertEquals("hello", AuraMeshCrypto.unpadPayload(padded).decodeToString())
+        val tamperedPad = padded.copyOf().also { it[it.lastIndex] = 1 }
+        assertTrue(runCatching { AuraMeshCrypto.unpadPayload(tamperedPad) }.exceptionOrNull() is MeshCryptoException)
+
+        val store = InMemorySovereignStore()
+        store.upsertSessions(listOf(dev.aura.mobile.protocol.SessionSummary(id = "sess-secret", title = "Secret")))
+        var currentMs = 1_700_000_000_000L
+
+        val tombstoneEntry = MeshCausalEntryPayload(
+            entryId = "e-tomb-1",
+            ownerId = "owner",
+            originNodeId = "node-home",
+            senderSeq = 1L,
+            keyEpoch = 1L,
+            hlcTs = "2026-12-19T12:00:00Z#0",
+            hlcWallMs = currentMs,
+            streamKind = "tombstone",
+            targetKind = "session",
+            targetId = "sess-secret",
+        )
+        val tombstoneEnv = AuraMeshCrypto.sealEnvelope(
+            epochKey = epochKey,
+            relayGroupId = relayGroupId,
+            senderNodeId = "node-home",
+            keyEpoch = 1L,
+            senderSeq = 1L,
+            plaintext = AuraWireJson.encodeToString(MeshCausalEntryPayload.serializer(), tombstoneEntry).encodeToByteArray(),
+        )
+
+        val fakeRelay = object : BlindRelayTransport {
+            override suspend fun pullEnvelopes(
+                relayGroupId: String,
+                afterRelaySeq: Long,
+                authHmac: String,
+                timestamp: String,
+            ): List<Pair<Long, MeshEnvelope>> = listOf(10L to tombstoneEnv)
+        }
+
+        val meshCoord = AuraMeshSyncCoordinator(
+            store = store,
+            relayGroupId = relayGroupId,
+            relayAuthKey = relayAuthKey,
+            relayTransport = fakeRelay,
+            directFailureThreshold = 2,
+            nowMs = { currentMs },
+        )
+        assertEquals(MOBILE_EDGE_ROLE, meshCoord.role)
+        assertFalse(meshCoord.canBidForLeaderLease())
+        assertFalse(meshCoord.canExecuteUnattendedEffects())
+
+        assertEquals(MeshTransportMode.DIRECT_WS, meshCoord.recordDirectConnectionFailure(relayConfigured = true))
+        assertEquals(MeshTransportMode.BLIND_RELAY_STANDBY, meshCoord.recordDirectConnectionFailure(relayConfigured = true))
+
+        val pulled = meshCoord.pollBlindRelay(mapOf(1L to epochKey))
+        assertEquals(1, pulled.size)
+        assertTrue(pulled[0] is MeshIngestOutcome.Applied)
+        assertTrue(store.listSessions().isEmpty())
+
+        val replayOutcome = meshCoord.ingestEnvelope(epochKey, tombstoneEnv)
+        assertTrue(replayOutcome is MeshIngestOutcome.Rejected && replayOutcome.code == "mesh_replay_detected")
+
+        val driftedEntry = tombstoneEntry.copy(
+            entryId = "e-drift-2",
+            senderSeq = 2L,
+            hlcWallMs = currentMs + 120_000L,
+        )
+        val driftedEnv = AuraMeshCrypto.sealEnvelope(
+            epochKey,
+            relayGroupId,
+            "node-home",
+            1L,
+            2L,
+            AuraWireJson.encodeToString(MeshCausalEntryPayload.serializer(), driftedEntry).encodeToByteArray(),
+        )
+        val driftOutcome = meshCoord.ingestEnvelope(epochKey, driftedEnv)
+        assertTrue(driftOutcome is MeshIngestOutcome.Rejected && driftOutcome.code == "mesh_hlc_drift_exceeded")
+
+        val aadSwapped = driftedEnv.copy(senderSeq = 99L)
+        val swapOutcome = meshCoord.ingestEnvelope(epochKey, aadSwapped)
+        assertTrue(swapOutcome is MeshIngestOutcome.Rejected)
+
+        val gapEntry1 = tombstoneEntry.copy(entryId = "e-gap-5", senderSeq = 5L, streamKind = "event", targetId = "ev-5")
+        val gapEnv1 = AuraMeshCrypto.sealEnvelope(
+            epochKey,
+            relayGroupId,
+            "node-home",
+            1L,
+            5L,
+            AuraWireJson.encodeToString(MeshCausalEntryPayload.serializer(), gapEntry1).encodeToByteArray(),
+        )
+        meshCoord.ingestEnvelope(epochKey, gapEnv1)
+        val gapEntry2 = tombstoneEntry.copy(entryId = "e-gap-8", senderSeq = 8L, streamKind = "event", targetId = "ev-8")
+        val gapEnv2 = AuraMeshCrypto.sealEnvelope(
+            epochKey,
+            relayGroupId,
+            "node-home",
+            1L,
+            8L,
+            AuraWireJson.encodeToString(MeshCausalEntryPayload.serializer(), gapEntry2).encodeToByteArray(),
+        )
+        meshCoord.ingestEnvelope(epochKey, gapEnv2)
+        assertTrue(meshCoord.snapshot().withholdingSuspected)
+
+        val hubState = WorkspaceHubState(
+            showFiduciaryCenter = true,
+            fiduciaryAlertCount = 2,
+            showAmbientFleet = true,
+            showPrivacyEdge = true,
+            showMeshSync = true,
+            meshAlertCount = 1,
+        )
+        assertEquals(3, workspaceAttentionCount(hubState))
+        val ids = buildWorkspaceHubItems(hubState).map { it.id }
+        assertTrue(WorkspaceModuleId.FIDUCIARY_CENTER in ids)
+        assertTrue(WorkspaceModuleId.AMBIENT_FLEET in ids)
+        assertTrue(WorkspaceModuleId.PRIVACY_EDGE in ids)
+        assertTrue(WorkspaceModuleId.MESH_SYNC in ids)
+    }
+}
