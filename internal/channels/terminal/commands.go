@@ -26,9 +26,10 @@ func (c *Console) buildCommands() error {
 		return err
 	}
 	dispatcher, err := command.NewDispatcher(registry, &command.Ports{
-		Sessions: consoleSessions{console: c},
-		Turns:    idleTurns{},
-		Skills:   c.skills,
+		Sessions:   consoleSessions{console: c},
+		Turns:      idleTurns{},
+		Skills:     c.skills,
+		Operations: c.operations,
 	}, c.recorder)
 	if err != nil {
 		return err

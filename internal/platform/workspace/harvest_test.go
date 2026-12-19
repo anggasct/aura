@@ -173,46 +173,52 @@ func TestHarvestWorktreeDirtyGuardsAndConflictRollback(t *testing.T) {
 		}
 	})
 
-	t.Run("conflict rolls back cleanly to pre-merge HEAD", func(t *testing.T) {
-		t.Parallel()
-		repoDir, wtBase := setupHarvestRepo(t)
-		wt, err := workspace.CreateWorktree(t.Context(), &workspace.CreateWorktreeOptions{
-			RepoPath:        repoDir,
-			WorktreeBaseDir: wtBase,
-			ID:              "child-conflict",
-		})
-		if err != nil {
-			t.Fatalf("CreateWorktree: %v", err)
-		}
-		writeTestFile(t, filepath.Join(wt.Path, "README.md"), "child change\n")
-		runGitCmd(t, wt.Path, "add", "README.md")
-		runGitCmd(t, wt.Path, "commit", "-m", "child conflict commit")
+	for _, strategy := range []string{
+		workspace.HarvestStrategyMerge,
+		workspace.HarvestStrategySquash,
+		workspace.HarvestStrategyCherryPick,
+	} {
+		t.Run("conflict rolls back cleanly for "+strategy, func(t *testing.T) {
+			t.Parallel()
+			repoDir, wtBase := setupHarvestRepo(t)
+			wt, err := workspace.CreateWorktree(t.Context(), &workspace.CreateWorktreeOptions{
+				RepoPath:        repoDir,
+				WorktreeBaseDir: wtBase,
+				ID:              "child-conflict-" + strategy,
+			})
+			if err != nil {
+				t.Fatalf("CreateWorktree: %v", err)
+			}
+			writeTestFile(t, filepath.Join(wt.Path, "README.md"), "child change\n")
+			runGitCmd(t, wt.Path, "add", "README.md")
+			runGitCmd(t, wt.Path, "commit", "-m", "child conflict commit")
 
-		writeTestFile(t, filepath.Join(repoDir, "README.md"), "main conflicting change\n")
-		runGitCmd(t, repoDir, "add", "README.md")
-		runGitCmd(t, repoDir, "commit", "-m", "main conflict commit")
-		preHead := runGitCmd(t, repoDir, "rev-parse", "HEAD")
+			writeTestFile(t, filepath.Join(repoDir, "README.md"), "main conflicting change\n")
+			runGitCmd(t, repoDir, "add", "README.md")
+			runGitCmd(t, repoDir, "commit", "-m", "main conflict commit")
+			preHead := runGitCmd(t, repoDir, "rev-parse", "HEAD")
 
-		_, err = workspace.HarvestWorktree(t.Context(), &workspace.HarvestWorktreeOptions{
-			RepoRoot:     wt.RepoRoot,
-			WorktreePath: wt.Path,
-			BranchName:   wt.Branch,
-			BaseCommit:   wt.BaseCommit,
-			Strategy:     workspace.HarvestStrategyMerge,
+			_, err = workspace.HarvestWorktree(t.Context(), &workspace.HarvestWorktreeOptions{
+				RepoRoot:     wt.RepoRoot,
+				WorktreePath: wt.Path,
+				BranchName:   wt.Branch,
+				BaseCommit:   wt.BaseCommit,
+				Strategy:     strategy,
+			})
+			if !fault.HasCode(err, workspace.ErrorCodeHarvestConflict) {
+				t.Fatalf("conflict(%s) err = %v, want workspace_harvest_conflict", strategy, err)
+			}
+			var conflictErr *workspace.HarvestConflictError
+			if !errors.As(err, &conflictErr) || !slices.Contains(conflictErr.ConflictedFiles, "README.md") {
+				t.Fatalf("expected HarvestConflictError containing README.md for %s, got %v", strategy, err)
+			}
+			postHead := runGitCmd(t, repoDir, "rev-parse", "HEAD")
+			if postHead != preHead {
+				t.Fatalf("HEAD after %s conflict rollback = %q, want %q", strategy, postHead, preHead)
+			}
+			if status := runGitCmd(t, repoDir, "status", "--porcelain=v1"); status != "" {
+				t.Fatalf("working tree not clean after %s conflict rollback: %q", strategy, status)
+			}
 		})
-		if !fault.HasCode(err, workspace.ErrorCodeHarvestConflict) {
-			t.Fatalf("conflict err = %v, want workspace_harvest_conflict", err)
-		}
-		var conflictErr *workspace.HarvestConflictError
-		if !errors.As(err, &conflictErr) || !slices.Contains(conflictErr.ConflictedFiles, "README.md") {
-			t.Fatalf("expected HarvestConflictError containing README.md, got %v", err)
-		}
-		postHead := runGitCmd(t, repoDir, "rev-parse", "HEAD")
-		if postHead != preHead {
-			t.Fatalf("HEAD after conflict rollback = %q, want %q", postHead, preHead)
-		}
-		if status := runGitCmd(t, repoDir, "status", "--porcelain=v1"); status != "" {
-			t.Fatalf("working tree not clean after conflict rollback: %q", status)
-		}
-	})
+	}
 }

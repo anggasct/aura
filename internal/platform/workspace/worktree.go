@@ -328,26 +328,45 @@ func InspectWorktree(ctx context.Context, worktreePath, baseRef string) (Worktre
 }
 
 func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, branchName string, deleteBranch bool) error {
+	_, _, err := RemoveWorktreeDetailed(ctx, repoRoot, worktreePath, branchName, deleteBranch)
+	return err
+}
+
+func RemoveWorktreeDetailed(ctx context.Context, repoRoot, worktreePath, branchName string, deleteBranch bool) (removedWorktree, deletedBranch bool, err error) {
 	if ctx == nil {
-		return errors.New("workspace: context must not be nil")
+		return false, false, errors.New("workspace: context must not be nil")
 	}
 	trimmedRepo := strings.TrimSpace(repoRoot)
 	trimmedWT := strings.TrimSpace(worktreePath)
 	if trimmedRepo == "" || trimmedWT == "" {
-		return nil
+		return false, false, nil
+	}
+	wtExisted := false
+	if _, statErr := os.Stat(trimmedWT); statErr == nil {
+		wtExisted = true
 	}
 	var firstErr error
-	if _, err := runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "worktree", "remove", "--force", trimmedWT); err != nil {
-		firstErr = err
+	if _, rmErr := runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "worktree", "remove", "--force", trimmedWT); rmErr != nil {
+		firstErr = rmErr
 		if removeErr := os.RemoveAll(trimmedWT); removeErr == nil {
 			_, _ = runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "worktree", "prune")
 			firstErr = nil
+			removedWorktree = wtExisted
+		}
+	} else {
+		removedWorktree = wtExisted
+	}
+	trimmedBranch := strings.TrimSpace(branchName)
+	if deleteBranch && strings.HasPrefix(trimmedBranch, DefaultWorktreeBranchPrefix) {
+		if _, brErr := runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "branch", "-D", trimmedBranch); brErr == nil {
+			deletedBranch = true
+		} else if firstErr == nil {
+			if _, verifyErr := runGitHelper(ctx, trimmedRepo, defaultInspectTimeout, "rev-parse", "--verify", "refs/heads/"+trimmedBranch); verifyErr == nil {
+				firstErr = brErr
+			}
 		}
 	}
-	if deleteBranch && strings.HasPrefix(strings.TrimSpace(branchName), DefaultWorktreeBranchPrefix) {
-		_, _ = runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "branch", "-D", strings.TrimSpace(branchName))
-	}
-	return firstErr
+	return removedWorktree, deletedBranch, firstErr
 }
 
 func hardenedGitEnv() []string {

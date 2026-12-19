@@ -223,6 +223,7 @@ type OperationReply struct {
 	Code       ErrorCode
 	Fate       OperationFate
 	Record     json.RawMessage
+	SessionID  string
 	InProgress bool
 }
 

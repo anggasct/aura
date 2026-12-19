@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/command"
+	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
@@ -24,7 +25,7 @@ import (
 func TestSessionsRewindEndToEndAndSlashCommand(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), operation.Schema(), workspace.Schema())
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), durablesqlite.Schema(), operation.Schema(), workspace.Schema())
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	sessID := "main/terminal/default"
 	convKey := "terminal:default"
@@ -86,9 +87,10 @@ func TestSessionsRewindEndToEndAndSlashCommand(t *testing.T) {
 	}
 
 	chkMgr, err := workspace.NewCheckpointManager(&workspace.CheckpointManagerDeps{
-		DB:       db,
-		DataRoot: t.TempDir(),
-		Config:   workspace.DefaultCheckpointConfig(),
+		DB:                  db,
+		DataRoot:            t.TempDir(),
+		Config:              workspace.DefaultCheckpointConfig(),
+		LatestEventSequence: turnstore.NewEventStore(db).LastSequence,
 	})
 	if err != nil {
 		t.Fatalf("NewCheckpointManager: %v", err)
@@ -279,6 +281,22 @@ func TestSessionsRewindEndToEndAndSlashCommand(t *testing.T) {
 	gotMain2, err := os.ReadFile(filepath.Join(ws, "main.go"))
 	if err != nil || string(gotMain2) != "package main\n// broken\n" {
 		t.Fatalf("main.go after reversing rewind = %q (err=%v), want broken", string(gotMain2), err)
+	}
+
+	zeroChk, err := chkMgr.Capture(ctx, &workspace.CaptureCheckpointRequest{
+		SessionID:     sessID,
+		EventSequence: 0,
+		Kind:          workspace.CheckpointKindPreHarvest,
+		WorkspaceRoot: ws,
+	})
+	if err != nil {
+		t.Fatalf("Capture zero-seq checkpoint: %v", err)
+	}
+	if _, err := reg.Invoke(ctx, OperationRewind, &operation.Call{
+		Caller: ownerCaller,
+		Input:  json.RawMessage(`{"target":"` + zeroChk.ID + `","mode":"both"}`),
+	}); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
+		t.Fatalf("zero event_sequence chat rewind err = %v, want input_invalid", err)
 	}
 }
 

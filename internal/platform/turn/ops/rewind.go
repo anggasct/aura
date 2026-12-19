@@ -12,10 +12,11 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 
+	"github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
-	"github.com/anggasct/aura/internal/platform/sqlite"
+	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -150,19 +151,20 @@ func (o *Operations) handleRewind(ctx context.Context, call *operation.Call) (op
 		})
 	}
 
-	if o.hasActiveTurn != nil {
-		busy, busyErr := o.hasActiveTurn(ctx, sessionID)
-		if busyErr != nil {
-			return operation.Result{}, moduleFailure(busyErr)
-		}
-		if busy {
-			return operation.Result{}, moduleFailure(errorf(ErrorCodeRewindConflict, "cannot rewind a session with an active or queued turn"))
-		}
+	busy, busyErr := o.sessionHasActiveTurn(ctx, sessionID)
+	if busyErr != nil {
+		return operation.Result{}, moduleFailure(busyErr)
+	}
+	if busy {
+		return operation.Result{}, moduleFailure(errorf(ErrorCodeRewindConflict, "cannot rewind a session with an active or queued turn"))
 	}
 
 	chk, err := o.checkpoints.ResolveTarget(ctx, sessionID, target)
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
+	}
+	if (mode == RewindModeBoth || mode == RewindModeChat) && chk.EventSequence == 0 {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "checkpoint has no chat event sequence; use --mode workspace")
 	}
 
 	if in.DryRun {
@@ -206,13 +208,10 @@ func (o *Operations) handleRewind(ctx context.Context, call *operation.Call) (op
 
 		if mode == RewindModeBoth || mode == RewindModeChat {
 			targetSeq := chk.EventSequence
-			if targetSeq > 1 {
+			if chk.Kind == workspace.CheckpointKindPreTurn && targetSeq > 1 {
 				targetSeq--
 			}
-			if targetSeq == 0 {
-				targetSeq = 1
-			}
-			forkRes, forkErr := turnstore.ForkSessionInTx(txCtx, sqlite.Conn(txCtx, o.db), &turnstore.ForkRequest{
+			forkRes, forkErr := turnstore.ForkSessionInTx(txCtx, dbsqlite.Conn(txCtx, o.db), &turnstore.ForkRequest{
 				SourceSessionID: sessionID,
 				SourceSequence:  targetSeq,
 				CallerOwnerID:   callerPrincipal,
@@ -300,6 +299,24 @@ func (o *Operations) handleRewind(ctx context.Context, call *operation.Call) (op
 		"duration_ms", durationMS,
 	)
 	return res, nil
+}
+
+func (o *Operations) sessionHasActiveTurn(ctx context.Context, sessionID string) (bool, error) {
+	if o.hasActiveTurn != nil {
+		return o.hasActiveTurn(ctx, sessionID)
+	}
+	if o.db == nil {
+		return false, nil
+	}
+	store, err := sqlite.NewSessionStore(&sqlite.SessionStoreOptions{DB: o.db})
+	if err != nil {
+		return false, err
+	}
+	status, err := store.Status(ctx, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return status.ActiveTurnID != "" || status.QueueDepth > 0, nil
 }
 
 func newRewindEventID() (string, error) {

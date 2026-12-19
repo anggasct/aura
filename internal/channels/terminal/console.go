@@ -70,6 +70,7 @@ type Console struct {
 	sessionID           string
 	agentID             string
 	skills              command.Skills
+	operations          command.Operations
 	recorder            command.Recorder
 	commands            *command.Dispatcher
 	pending             *command.Invocation
@@ -102,6 +103,7 @@ type Deps struct {
 	SessionID       string
 	AgentID         string
 	Skills          command.Skills
+	Operations      command.Operations
 	CommandRecorder command.Recorder
 	CloseInput      func()
 	TTY             *TTYRenderer
@@ -151,6 +153,7 @@ func New(deps *Deps) (*Console, error) {
 		sessionID:      deps.SessionID,
 		agentID:        deps.AgentID,
 		skills:         deps.Skills,
+		operations:     deps.Operations,
 		recorder:       deps.CommandRecorder,
 		closeInput:     deps.CloseInput,
 		tty:            deps.TTY,

@@ -142,21 +142,23 @@ type RestoreResult struct {
 }
 
 type CheckpointManagerDeps struct {
-	DB       *sql.DB
-	DataRoot string
-	Config   CheckpointConfig
-	Tracker  *Tracker
-	Logger   *slog.Logger
-	Clock    func() time.Time
+	DB                  *sql.DB
+	DataRoot            string
+	Config              CheckpointConfig
+	Tracker             *Tracker
+	LatestEventSequence func(ctx context.Context, sessionID string) (uint64, error)
+	Logger              *slog.Logger
+	Clock               func() time.Time
 }
 
 type CheckpointManager struct {
-	db       *sql.DB
-	dataRoot string
-	cfg      CheckpointConfig
-	tracker  *Tracker
-	logger   *slog.Logger
-	clock    func() time.Time
+	db                  *sql.DB
+	dataRoot            string
+	cfg                 CheckpointConfig
+	tracker             *Tracker
+	latestEventSequence func(ctx context.Context, sessionID string) (uint64, error)
+	logger              *slog.Logger
+	clock               func() time.Time
 }
 
 type pathLockEntry struct {
@@ -219,12 +221,13 @@ func NewCheckpointManager(deps *CheckpointManagerDeps) (*CheckpointManager, erro
 		clock = func() time.Time { return time.Now().UTC() }
 	}
 	return &CheckpointManager{
-		db:       deps.DB,
-		dataRoot: filepath.Clean(dataRoot),
-		cfg:      cfg,
-		tracker:  deps.Tracker,
-		logger:   logger,
-		clock:    clock,
+		db:                  deps.DB,
+		dataRoot:            filepath.Clean(dataRoot),
+		cfg:                 cfg,
+		tracker:             deps.Tracker,
+		latestEventSequence: deps.LatestEventSequence,
+		logger:              logger,
+		clock:               clock,
 	}, nil
 }
 
@@ -245,10 +248,10 @@ func (m *CheckpointManager) Capture(ctx context.Context, req *CaptureCheckpointR
 	}
 	unlock := acquirePathLock(canonicalRoot)
 	defer unlock()
-	return m.captureLocked(ctx, req, canonicalRoot)
+	return m.captureLocked(ctx, req, canonicalRoot, false)
 }
 
-func (m *CheckpointManager) captureLocked(ctx context.Context, req *CaptureCheckpointRequest, canonicalRoot string) (Checkpoint, error) {
+func (m *CheckpointManager) captureLocked(ctx context.Context, req *CaptureCheckpointRequest, canonicalRoot string, skipRetention bool) (Checkpoint, error) {
 	sessionID := strings.TrimSpace(req.SessionID)
 	if sessionID == "" {
 		return Checkpoint{}, fault.New(ErrorCodeInvalidArgument, "session_id must not be empty")
@@ -343,7 +346,9 @@ func (m *CheckpointManager) captureLocked(ctx context.Context, req *CaptureCheck
 		return Checkpoint{}, fault.New(ErrorCodeCheckpointNotFound, "pre-turn checkpoint conflict without existing row")
 	}
 
-	m.enforceRetention(ctx, sessionID, now)
+	if !skipRetention {
+		m.enforceRetention(ctx, sessionID, now)
+	}
 
 	return Checkpoint{
 		ID:                id,
@@ -500,6 +505,9 @@ func (m *CheckpointManager) Diff(ctx context.Context, checkpointID string) (Chec
 	unlock := acquirePathLock(canonicalRoot)
 	defer unlock()
 
+	if err := m.validateCheckpointStorage(chk.ShadowRepo, chk.TreeOID); err != nil {
+		return CheckpointDiff{}, err
+	}
 	if err := verifyShadowTree(ctx, chk.ShadowRepo, chk.TreeOID); err != nil {
 		return CheckpointDiff{}, err
 	}
@@ -568,16 +576,25 @@ func (m *CheckpointManager) Restore(ctx context.Context, checkpointID string) (R
 	unlock := acquirePathLock(canonicalRoot)
 	defer unlock()
 
+	if err := m.validateCheckpointStorage(chk.ShadowRepo, chk.TreeOID); err != nil {
+		return RestoreResult{}, err
+	}
 	if err := verifyShadowTree(ctx, chk.ShadowRepo, chk.TreeOID); err != nil {
 		return RestoreResult{}, err
 	}
+	safetySeq := chk.EventSequence
+	if m.latestEventSequence != nil {
+		if latest, lErr := m.latestEventSequence(ctx, chk.SessionID); lErr == nil && latest > 0 {
+			safetySeq = latest
+		}
+	}
 	safety, err := m.captureLocked(ctx, &CaptureCheckpointRequest{
 		SessionID:     chk.SessionID,
-		EventSequence: chk.EventSequence,
+		EventSequence: safetySeq,
 		Kind:          CheckpointKindPreRewind,
 		WorkspaceRoot: canonicalRoot,
 		Label:         "pre-rewind before " + chk.ID,
-	}, canonicalRoot)
+	}, canonicalRoot, true)
 	if err != nil {
 		return RestoreResult{}, err
 	}
@@ -592,40 +609,13 @@ func (m *CheckpointManager) Restore(ctx context.Context, checkpointID string) (R
 	}
 	defer func() { _ = root.Close() }()
 
-	restoredFiles := make([]string, 0)
-	deletedFiles := make([]string, 0)
-
-	for i := range entries {
-		e := &entries[i]
-		if isGitInternalPath(e.path) {
-			continue
-		}
-		if err := ValidateRelative(e.path); err != nil {
-			return RestoreResult{}, err
-		}
-		switch e.status {
-		case "A", "M", "T":
-			blob, blobErr := runGitDirBytes(ctx, chk.ShadowRepo, defaultWorktreeTimeout, "cat-file", "blob", e.dstOID)
-			if blobErr != nil {
-				return RestoreResult{}, fmt.Errorf("workspace: read checkpoint blob: %w", blobErr)
-			}
-			perm := os.FileMode(0o600)
-			if e.dstMode == "100755" {
-				perm = 0o700
-			}
-			if err := writeFileAtomicInRoot(root, e.path, blob, perm); err != nil {
-				return RestoreResult{}, fmt.Errorf("workspace: restore file %q: %w", filepath.Base(e.path), err)
-			}
-			restoredFiles = append(restoredFiles, e.path)
-		case "D":
-			if err := root.Remove(e.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return RestoreResult{}, fmt.Errorf("workspace: remove post-checkpoint file %q: %w", filepath.Base(e.path), err)
-			}
-			pruneEmptyDirsInRoot(root, filepath.ToSlash(filepath.Dir(e.path)))
-			deletedFiles = append(deletedFiles, e.path)
-		}
+	restoredFiles, deletedFiles, applyErr := applyTreeDelta(ctx, root, chk.ShadowRepo, entries)
+	if applyErr != nil {
+		m.rollbackRestore(ctx, root, canonicalRoot, chk.ShadowRepo, safety.TreeOID)
+		return RestoreResult{}, applyErr
 	}
 
+	m.enforceRetention(ctx, chk.SessionID, m.clock().UTC())
 	m.reconcileTaintAfterRestore(ctx, &chk, restoredFiles, deletedFiles)
 
 	return RestoreResult{
@@ -635,6 +625,113 @@ func (m *CheckpointManager) Restore(ctx context.Context, checkpointID string) (R
 		WorkspaceRoot:      canonicalRoot,
 		Tainted:            chk.Tainted,
 	}, nil
+}
+
+func applyTreeDelta(ctx context.Context, root *os.Root, shadowRepo string, entries []treeDiffEntry) (restoredFiles, deletedFiles []string, err error) {
+	restoredFiles = make([]string, 0)
+	deletedFiles = make([]string, 0)
+
+	for i := range entries {
+		e := &entries[i]
+		if e.status != "D" || isGitInternalPath(e.path) {
+			continue
+		}
+		if err := ValidateRelative(e.path); err != nil {
+			return nil, nil, err
+		}
+		if err := root.Remove(e.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, fmt.Errorf("workspace: remove post-checkpoint file %q: %w", filepath.Base(e.path), err)
+		}
+		pruneEmptyDirsInRoot(root, filepath.ToSlash(filepath.Dir(e.path)))
+		deletedFiles = append(deletedFiles, e.path)
+	}
+
+	for i := range entries {
+		e := &entries[i]
+		if e.status == "D" || isGitInternalPath(e.path) {
+			continue
+		}
+		if err := ValidateRelative(e.path); err != nil {
+			return nil, nil, err
+		}
+		switch e.status {
+		case "A", "M", "T":
+			if !isHex40(e.dstOID) {
+				return nil, nil, fault.New(ErrorCodeCheckpointCorrupt, "invalid checkpoint blob oid")
+			}
+			blob, blobErr := runGitDirBytes(ctx, shadowRepo, defaultWorktreeTimeout, "cat-file", "blob", e.dstOID)
+			if blobErr != nil {
+				return nil, nil, fmt.Errorf("workspace: read checkpoint blob: %w", blobErr)
+			}
+			perm := os.FileMode(0o600)
+			if e.dstMode == "100755" {
+				perm = 0o700
+			}
+			if err := writeFileAtomicInRoot(root, e.path, blob, perm); err != nil {
+				return nil, nil, fmt.Errorf("workspace: restore file %q: %w", filepath.Base(e.path), err)
+			}
+			restoredFiles = append(restoredFiles, e.path)
+		}
+	}
+	return restoredFiles, deletedFiles, nil
+}
+
+func (m *CheckpointManager) rollbackRestore(ctx context.Context, root *os.Root, canonicalRoot, shadowRepo, safetyTreeOID string) {
+	cleanCtx := context.WithoutCancel(ctx)
+	tmpID, err := newCheckpointID()
+	if err != nil {
+		return
+	}
+	tmpRef := checkpointTempRefPrefix + tmpID
+	defer func() {
+		_, _ = runGitDirHelper(cleanCtx, shadowRepo, defaultInspectTimeout, "update-ref", "-d", tmpRef)
+	}()
+	partialSnap, err := m.snapshotToShadow(cleanCtx, canonicalRoot, shadowRepo, tmpRef)
+	if err != nil {
+		return
+	}
+	rbEntries, err := diffTrees(cleanCtx, shadowRepo, partialSnap.treeOID, safetyTreeOID)
+	if err != nil {
+		return
+	}
+	_, _, _ = applyTreeDelta(cleanCtx, root, shadowRepo, rbEntries)
+}
+
+func (m *CheckpointManager) validateCheckpointStorage(shadowRepo, treeOID string) error {
+	if !isHex40(treeOID) {
+		return fault.New(ErrorCodeCheckpointCorrupt, "checkpoint tree oid is not a valid 40-hex hash")
+	}
+	trimmedRepo := strings.TrimSpace(shadowRepo)
+	if trimmedRepo == "" || !filepath.IsAbs(trimmedRepo) {
+		return fault.New(ErrorCodeCheckpointCorrupt, "checkpoint shadow repo path is invalid")
+	}
+	checkpointsBase := filepath.Join(m.dataRoot, "checkpoints")
+	canonicalBase, err := filepath.EvalSymlinks(checkpointsBase)
+	if err != nil {
+		canonicalBase = filepath.Clean(checkpointsBase)
+	}
+	canonicalRepo, err := filepath.EvalSymlinks(filepath.Clean(trimmedRepo))
+	if err != nil {
+		return fault.Wrap(ErrorCodeCheckpointCorrupt, "checkpoint shadow repo could not be resolved", err)
+	}
+	rel, err := filepath.Rel(canonicalBase, canonicalRepo)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fault.New(ErrorCodeCheckpointCorrupt, "checkpoint shadow repo escapes data root")
+	}
+	return nil
+}
+
+func isHex40(v string) bool {
+	if len(v) != 40 {
+		return false
+	}
+	for i := range len(v) {
+		c := v[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *CheckpointManager) reconcileTaintAfterRestore(ctx context.Context, chk *Checkpoint, restoredFiles, deletedFiles []string) {
@@ -728,7 +825,9 @@ func (m *CheckpointManager) enforceRetention(ctx context.Context, sessionID stri
 		}
 		seen[p.id] = struct{}{}
 		_, _ = sqlite.Conn(ctx, m.db).ExecContext(ctx, `DELETE FROM workspace_checkpoint WHERE id = ?`, p.id)
-		_, _ = runGitDirHelper(ctx, p.shadowRepo, defaultInspectTimeout, "update-ref", "-d", checkpointRefPrefix+p.id)
+		if m.validateCheckpointStorage(p.shadowRepo, strings.Repeat("0", 40)) == nil {
+			_, _ = runGitDirHelper(ctx, p.shadowRepo, defaultInspectTimeout, "update-ref", "-d", checkpointRefPrefix+p.id)
+		}
 	}
 }
 
