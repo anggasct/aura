@@ -41,6 +41,7 @@ type Options struct {
 	StopGrace           time.Duration
 	RecoveryConcurrency int
 	ClockCheck          time.Duration
+	LeaderGate          durable.LeaderGate
 }
 
 type counters struct {
@@ -70,6 +71,7 @@ type Runtime struct {
 	stopGrace           time.Duration
 	recoveryConcurrency int
 	clockCheck          time.Duration
+	leaderGate          durable.LeaderGate
 	hostID              string
 
 	hosted   atomic.Bool
@@ -106,6 +108,7 @@ func New(opts *Options) (*Runtime, error) {
 		stopGrace:           orDefault(opts.StopGrace, defaultStopGrace),
 		recoveryConcurrency: orDefault(opts.RecoveryConcurrency, defaultRecoveryConcurrency),
 		clockCheck:          orDefault(opts.ClockCheck, defaultClockCheck),
+		leaderGate:          opts.LeaderGate,
 		hostID:              rand.Text(),
 		handlers:            map[string]durable.Handler{},
 		declared:            map[string]struct{}{},

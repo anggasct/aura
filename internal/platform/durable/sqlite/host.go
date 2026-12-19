@@ -190,7 +190,25 @@ func (h *host) logFailure(ctx context.Context, step string, err error) {
 	h.rt.logger.ErrorContext(ctx, "durable host step failed", "step", step, "error", err)
 }
 
+func (h *host) leaderAllowed(ctx context.Context) (bool, error) {
+	if h.rt.leaderGate == nil {
+		return true, nil
+	}
+	epoch, active, err := h.rt.leaderGate.LeaderFencingEpoch(ctx)
+	if err != nil {
+		return false, err
+	}
+	return active && epoch >= 1, nil
+}
+
 func (h *host) writeLease(ctx context.Context) error {
+	allowed, err := h.leaderAllowed(ctx)
+	if err != nil {
+		return fault.Wrap(ErrorCodeHostLease, "durable host leader lease check failed", err)
+	}
+	if !allowed {
+		return fault.New(ErrorCodeHostLease, "durable host lease refused: node is not active mesh leader")
+	}
 	wctx, cancel := detached(ctx)
 	defer cancel()
 	owner := h.currentOwner()
@@ -225,6 +243,13 @@ func (h *host) serve(ctx context.Context) {
 
 func (h *host) pass(ctx context.Context) {
 	if !h.leaseOK.Load() || ctx.Err() != nil {
+		return
+	}
+	if allowed, err := h.leaderAllowed(ctx); err != nil || !allowed {
+		if err != nil {
+			h.logFailure(ctx, "leader_gate", err)
+		}
+		h.loseLease(ctx)
 		return
 	}
 	if err := h.deleteExpiredHosts(ctx); err != nil {
@@ -595,6 +620,13 @@ WHERE state = 'running'
 func (h *host) renew(ctx context.Context) {
 	if !h.leaseOK.Load() {
 		h.restoreLease(ctx)
+		return
+	}
+	if allowed, err := h.leaderAllowed(ctx); err != nil || !allowed {
+		if err != nil {
+			h.logFailure(ctx, "leader_gate", err)
+		}
+		h.loseLease(ctx)
 		return
 	}
 	wctx, cancel := detached(ctx)

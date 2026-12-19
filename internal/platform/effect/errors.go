@@ -27,6 +27,7 @@ const (
 	ErrorCodeApprovalExpired           ErrorCode = "effect_approval_expired"
 	ErrorCodeApprovalConsumed          ErrorCode = "effect_approval_consumed"
 	ErrorCodeLeaseLost                 ErrorCode = "effect_lease_lost"
+	ErrorCodeLeaderFenced              ErrorCode = "effect_leader_fenced"
 	ErrorCodeInProgress                ErrorCode = "effect_in_progress"
 )
 

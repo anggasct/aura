@@ -167,7 +167,7 @@ func sectionMeta(section string) FieldMeta {
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "extensions"}
 	case "interpreter", "browser", "lsp", "code_mode":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "sandbox"}
-	case "server", "webhook", "health", "telemetry", "sync":
+	case "server", "webhook", "health", "telemetry", "sync", "mesh":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "network"}
 	case "runtime", "replay", "storage":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "runtime"}

@@ -97,28 +97,30 @@ const (
 )
 
 type RunnerDeps struct {
-	Jobs      RunStore
-	Turns     TurnRunner
-	Notify    Notifier
-	Starter   Starter
-	Logger    *slog.Logger
-	Retention time.Duration
-	Observer  Observer
-	Trigger   trigger.Evaluator
+	Jobs       RunStore
+	Turns      TurnRunner
+	Notify     Notifier
+	Starter    Starter
+	Logger     *slog.Logger
+	Retention  time.Duration
+	Observer   Observer
+	Trigger    trigger.Evaluator
+	LeaderGate durable.LeaderGate
 }
 
 type Runner struct {
-	jobs      RunStore
-	turns     TurnRunner
-	notify    Notifier
-	starter   Starter
-	overlap   time.Duration
-	retention time.Duration
-	logger    *slog.Logger
-	principal string
-	now       func() time.Time
-	observer  Observer
-	trigger   trigger.Evaluator
+	jobs       RunStore
+	turns      TurnRunner
+	notify     Notifier
+	starter    Starter
+	overlap    time.Duration
+	retention  time.Duration
+	logger     *slog.Logger
+	principal  string
+	now        func() time.Time
+	observer   Observer
+	trigger    trigger.Evaluator
+	leaderGate durable.LeaderGate
 }
 
 func NewRunner(deps *RunnerDeps) (*Runner, error) {
@@ -149,7 +151,8 @@ func NewRunner(deps *RunnerDeps) (*Runner, error) {
 		jobs: deps.Jobs, turns: deps.Turns, notify: deps.Notify, starter: deps.Starter,
 		overlap: overlapPollInterval, retention: retention, logger: logger,
 		principal: principal.OwnerID, observer: deps.Observer, trigger: deps.Trigger,
-		now: func() time.Time { return time.Now().UTC() },
+		leaderGate: deps.LeaderGate,
+		now:        func() time.Time { return time.Now().UTC() },
 	}, nil
 }
 
@@ -174,6 +177,15 @@ func (r *Runner) Handle(ctx context.Context, inv durable.Invocation) error {
 	}
 	if err := inv.Sleep(max(fire.Instant.Sub(r.now()), 0)); err != nil {
 		return err
+	}
+	if r.leaderGate != nil {
+		epoch, active, err := r.leaderGate.LeaderFencingEpoch(ctx)
+		if err != nil {
+			return Errorf(ErrorCodeUnavailable, "schedule runner leader lease check failed: %v", err)
+		}
+		if !active || epoch < 1 {
+			return Errorf(ErrorCodeUnavailable, "schedule runner refused: node is not active mesh leader")
+		}
 	}
 	next, occurrence, err := r.locate(ctx, inv, &fire)
 	if err != nil || next == stepEnd {

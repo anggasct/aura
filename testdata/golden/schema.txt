@@ -194,7 +194,7 @@ table effect_approval on effect_approval
 CREATE TABLE effect_approval (id TEXT PRIMARY KEY, intent_id TEXT NOT NULL REFERENCES effect_intent(id) ON DELETE RESTRICT, action TEXT NOT NULL CHECK (action IN ('mark_succeeded','mark_failed','retry')), request_digest TEXT NOT NULL, owner_id TEXT NOT NULL, reason TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, issued_at TEXT NOT NULL, expires_at TEXT NOT NULL, consumed_at TEXT)
 
 table effect_intent on effect_intent
-CREATE TABLE effect_intent (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, turn_id TEXT NOT NULL, tool_call_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, provider TEXT NOT NULL, operation TEXT NOT NULL, classification TEXT NOT NULL CHECK (classification IN ('read_only','idempotent','effectful','irreversible')), state TEXT NOT NULL CHECK (state IN ('prepared','started','succeeded','unknown','failed')), request_digest TEXT NOT NULL, request_json TEXT NOT NULL, provider_receipt_json TEXT, safe_error_code TEXT, retry_of TEXT REFERENCES effect_intent(id) ON DELETE SET NULL, prepared_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, reconciled_at TEXT, updated_at TEXT NOT NULL, result_json TEXT, result_digest TEXT CHECK ((result_json IS NULL) = (result_digest IS NULL) AND (result_json IS NULL OR (state = 'succeeded' AND typeof(result_json) = 'text' AND typeof(result_digest) = 'text' AND json_valid(result_json) AND length(CAST(result_json AS BLOB)) <= 1048576))), lease_token TEXT, lease_expires_at TEXT, request_redacted INTEGER NOT NULL DEFAULT 0 CHECK (request_redacted IN (0, 1)), reviewer_decision_id TEXT, reviewer_rule_id TEXT, UNIQUE (provider, operation, idempotency_key))
+CREATE TABLE effect_intent (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, turn_id TEXT NOT NULL, tool_call_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, provider TEXT NOT NULL, operation TEXT NOT NULL, classification TEXT NOT NULL CHECK (classification IN ('read_only','idempotent','effectful','irreversible')), state TEXT NOT NULL CHECK (state IN ('prepared','started','succeeded','unknown','failed')), request_digest TEXT NOT NULL, request_json TEXT NOT NULL, provider_receipt_json TEXT, safe_error_code TEXT, retry_of TEXT REFERENCES effect_intent(id) ON DELETE SET NULL, prepared_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, reconciled_at TEXT, updated_at TEXT NOT NULL, result_json TEXT, result_digest TEXT CHECK ((result_json IS NULL) = (result_digest IS NULL) AND (result_json IS NULL OR (state = 'succeeded' AND typeof(result_json) = 'text' AND typeof(result_digest) = 'text' AND json_valid(result_json) AND length(CAST(result_json AS BLOB)) <= 1048576))), lease_token TEXT, lease_expires_at TEXT, request_redacted INTEGER NOT NULL DEFAULT 0 CHECK (request_redacted IN (0, 1)), reviewer_decision_id TEXT, reviewer_rule_id TEXT, fencing_epoch INTEGER NOT NULL DEFAULT 0 CHECK (fencing_epoch >= 0), UNIQUE (provider, operation, idempotency_key))
 
 table email_cursor on email_cursor
 CREATE TABLE email_cursor (source TEXT PRIMARY KEY, uid_validity INTEGER NOT NULL CHECK (uid_validity >= 0), last_uid INTEGER NOT NULL CHECK (last_uid >= 0), updated_at TEXT NOT NULL)
@@ -285,6 +285,24 @@ CREATE TABLE memory_relation (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL CHECK 
 
 table memory_relation_source on memory_relation_source
 CREATE TABLE memory_relation_source (relation_id TEXT NOT NULL REFERENCES memory_relation(id) ON DELETE CASCADE, source_doc_id TEXT NOT NULL CHECK (length(trim(source_doc_id)) > 0), PRIMARY KEY (relation_id, source_doc_id))
+
+table mesh_causal_log on mesh_causal_log
+CREATE TABLE mesh_causal_log (entry_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, origin_node_id TEXT NOT NULL, sender_seq INTEGER NOT NULL CHECK (sender_seq >= 1), key_epoch INTEGER NOT NULL CHECK (key_epoch >= 1), hlc_ts TEXT NOT NULL, stream_kind TEXT NOT NULL CHECK (stream_kind IN ('event','session','memory','profile','goal','tombstone','constitution','delegation','estate_policy','trust_ladder_state','access_circle')), payload_enc BLOB, payload_blob_ref TEXT NOT NULL DEFAULT '', payload_sha256 TEXT NOT NULL, parent_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(parent_ids_json)), sig_alg TEXT NOT NULL CHECK (sig_alg IN ('ed25519','ecdsa_p256','ml_dsa_65')), signature_b64 TEXT NOT NULL, applied_at TEXT NOT NULL, CHECK ((payload_enc IS NOT NULL AND payload_blob_ref = '') OR (payload_enc IS NULL AND payload_blob_ref <> '')), UNIQUE (owner_id, origin_node_id, sender_seq))
+
+table mesh_key_epoch on mesh_key_epoch
+CREATE TABLE mesh_key_epoch (epoch INTEGER PRIMARY KEY CHECK (epoch >= 1), owner_id TEXT NOT NULL, crypto_suite TEXT NOT NULL, wrapped_keys_json TEXT NOT NULL CHECK (json_valid(wrapped_keys_json)), rotated_by_node_id TEXT NOT NULL, owner_sig_alg TEXT NOT NULL CHECK (owner_sig_alg IN ('ed25519','ecdsa_p256','ml_dsa_65')), owner_sig_b64 TEXT NOT NULL, created_at TEXT NOT NULL)
+
+table mesh_leader_lease on mesh_leader_lease
+CREATE TABLE mesh_leader_lease (owner_id TEXT PRIMARY KEY, leader_node_id TEXT NOT NULL, fencing_epoch INTEGER NOT NULL CHECK (fencing_epoch >= 1), lease_expires_at TEXT NOT NULL, quorum_signatures_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(quorum_signatures_json)), updated_at TEXT NOT NULL)
+
+table mesh_peer on mesh_peer
+CREATE TABLE mesh_peer (node_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('primary','standby','mobile_edge','witness')), sig_alg TEXT NOT NULL CHECK (sig_alg IN ('ed25519','ecdsa_p256','ml_dsa_65')), pubkey_sig_b64 TEXT NOT NULL, kem_alg TEXT NOT NULL CHECK (kem_alg IN ('x25519','x25519_ml_kem_768')), pubkey_kem_b64 TEXT NOT NULL, endpoint TEXT NOT NULL DEFAULT '', status TEXT NOT NULL CHECK (status IN ('pending','active','revoked')), last_sync_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)
+
+table mesh_pending_causal on mesh_pending_causal
+CREATE TABLE mesh_pending_causal (entry_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, origin_node_id TEXT NOT NULL, sender_seq INTEGER NOT NULL, key_epoch INTEGER NOT NULL, hlc_ts TEXT NOT NULL, missing_parents_json TEXT NOT NULL CHECK (json_valid(missing_parents_json)), envelope_blob BLOB NOT NULL, received_at TEXT NOT NULL)
+
+table mesh_sync_cursor on mesh_sync_cursor
+CREATE TABLE mesh_sync_cursor (peer_node_id TEXT PRIMARY KEY REFERENCES mesh_peer(node_id) ON DELETE CASCADE, last_acked_hlc TEXT NOT NULL DEFAULT '', last_sender_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_sender_seq >= 0), last_relay_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_relay_seq >= 0), updated_at TEXT NOT NULL)
 
 table model_circuit_checkpoint on model_circuit_checkpoint
 CREATE TABLE model_circuit_checkpoint (circuit_key TEXT PRIMARY KEY, config_digest TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('closed','open','half_open')), consecutive_failures INTEGER NOT NULL CHECK (consecutive_failures >= 0), open_until TEXT, updated_at TEXT NOT NULL)
@@ -685,6 +703,9 @@ CREATE UNIQUE INDEX durable_session_turn_active_idx ON durable_session_turn(sess
 index effect_approval_intent_idx on effect_approval
 CREATE INDEX effect_approval_intent_idx ON effect_approval(intent_id, issued_at)
 
+index effect_intent_fencing_epoch_idx on effect_intent
+CREATE INDEX effect_intent_fencing_epoch_idx ON effect_intent(fencing_epoch, state)
+
 index effect_intent_lease_idx on effect_intent
 CREATE INDEX effect_intent_lease_idx ON effect_intent(state, lease_expires_at) WHERE state = 'started'
 
@@ -819,6 +840,12 @@ CREATE INDEX memory_relation_source_doc_idx ON memory_relation_source(source_doc
 
 index memory_relation_subject_idx on memory_relation
 CREATE INDEX memory_relation_subject_idx ON memory_relation(owner_id, agent_id, subject_entity_id, predicate)
+
+index mesh_causal_log_hlc_idx on mesh_causal_log
+CREATE INDEX mesh_causal_log_hlc_idx ON mesh_causal_log(owner_id, hlc_ts, entry_id)
+
+index mesh_causal_log_stream_idx on mesh_causal_log
+CREATE INDEX mesh_causal_log_stream_idx ON mesh_causal_log(owner_id, stream_kind, hlc_ts)
 
 index operation_receipt_created_idx on operation_receipt
 CREATE INDEX operation_receipt_created_idx ON operation_receipt(created_at)

@@ -23,6 +23,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
+	"github.com/anggasct/aura/internal/modules/mesh"
 	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
@@ -104,6 +105,7 @@ func Schemas() []sqlite.SchemaOwner {
 		archive.Schema(),
 		configcontrol.Schema(),
 		ambient.Schema(),
+		mesh.Schema(),
 	}
 }
 

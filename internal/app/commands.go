@@ -45,6 +45,7 @@ import (
 	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
 	"github.com/anggasct/aura/internal/modules/memory"
 	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
+	"github.com/anggasct/aura/internal/modules/mesh"
 	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -213,6 +214,7 @@ func operationCatalogs() []operation.Catalog {
 		principalops.APIKeyCatalog(),
 		durableops.Catalog(),
 		archive.Catalog(),
+		mesh.Catalog(),
 		attachments.Catalog(),
 		auraCatalog(),
 		agentops.BindingsCatalog(),
@@ -1483,11 +1485,21 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	meshMod, err := mesh.New(&mesh.ModuleDeps{
+		Config:   cfg.Mesh,
+		DataRoot: filepath.Dir(artifactRoot),
+		DB:       a.db,
+		Logger:   a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	approvalSettlement.BindSelfImprove(&selfImproveApprovalHook{mod: selfImproveMod})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
 		approvalOperations.Bindings(),
 		archiveMod.Bindings(),
+		meshMod.Bindings(),
 		attachmentsMod.Bindings(),
 		auraBindings(cfg, a.db, a.result.CapabilityReport, nil),
 		broadcastOperations.Bindings(),

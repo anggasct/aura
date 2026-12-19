@@ -29,6 +29,7 @@ type ModuleDeps struct {
 	WorkflowChecker WorkflowChecker
 	WebTools        WebToolsOffered
 	Owner           OwnerDestination
+	LeaderGate      durable.LeaderGate
 }
 
 type Module struct {
@@ -36,6 +37,7 @@ type Module struct {
 	service      *Service
 	runner       *Runner
 	starter      Starter
+	leaderGate   durable.LeaderGate
 	passInterval time.Duration
 	logger       *slog.Logger
 	operations   *Operations
@@ -70,14 +72,15 @@ func New(deps *ModuleDeps) (*Module, error) {
 		logger = slog.Default()
 	}
 	runner, err := NewRunner(&RunnerDeps{
-		Jobs:      store,
-		Turns:     deps.Turns,
-		Notify:    deps.Notify,
-		Starter:   deps.Starter,
-		Logger:    logger,
-		Retention: time.Duration(deps.Config.OccurrenceRetention),
-		Observer:  deps.Observer,
-		Trigger:   deps.Trigger,
+		Jobs:       store,
+		Turns:      deps.Turns,
+		Notify:     deps.Notify,
+		Starter:    deps.Starter,
+		Logger:     logger,
+		Retention:  time.Duration(deps.Config.OccurrenceRetention),
+		Observer:   deps.Observer,
+		Trigger:    deps.Trigger,
+		LeaderGate: deps.LeaderGate,
 	})
 	if err != nil {
 		return nil, err
@@ -99,6 +102,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		service:      service,
 		runner:       runner,
 		starter:      deps.Starter,
+		leaderGate:   deps.LeaderGate,
 		passInterval: passInterval,
 		logger:       logger,
 		operations:   operations,
@@ -127,10 +131,11 @@ func (m *Module) Handle(ctx context.Context, inv durable.Invocation) error {
 
 func (m *Module) Resume(ctx context.Context) (int, error) {
 	return StartRuns(ctx, &RunsRequest{
-		Starter: m.starter,
-		Store:   m.store,
-		Now:     time.Now().UTC(),
-		Reuse:   durable.ReuseEnded,
+		Starter:    m.starter,
+		Store:      m.store,
+		Now:        time.Now().UTC(),
+		Reuse:      durable.ReuseEnded,
+		LeaderGate: m.leaderGate,
 	})
 }
 
@@ -143,9 +148,10 @@ func (m *Module) RunPass(ctx context.Context) {
 			return
 		case <-ticker.C:
 			if _, err := StartRuns(ctx, &RunsRequest{
-				Starter: m.starter,
-				Store:   m.store,
-				Now:     time.Now().UTC(),
+				Starter:    m.starter,
+				Store:      m.store,
+				Now:        time.Now().UTC(),
+				LeaderGate: m.leaderGate,
 			}); err != nil && ctx.Err() == nil {
 				m.logger.WarnContext(ctx, "schedule pass failed", "component", "schedule", "error", err)
 			}

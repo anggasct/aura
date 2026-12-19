@@ -17,10 +17,11 @@ type PassStore interface {
 }
 
 type RunsRequest struct {
-	Starter Starter
-	Store   PassStore
-	Now     time.Time
-	Reuse   durable.ReusePolicy
+	Starter    Starter
+	Store      PassStore
+	Now        time.Time
+	Reuse      durable.ReusePolicy
+	LeaderGate durable.LeaderGate
 }
 
 type passTally struct {
@@ -39,6 +40,15 @@ func (p *passTally) add(err error) {
 func StartRuns(ctx context.Context, req *RunsRequest) (int, error) {
 	if req == nil || req.Starter == nil || req.Store == nil {
 		return 0, Errorf(ErrorCodeInvalidArgument, "schedule pass needs a starter and a store")
+	}
+	if req.LeaderGate != nil {
+		epoch, active, err := req.LeaderGate.LeaderFencingEpoch(ctx)
+		if err != nil {
+			return 0, Errorf(ErrorCodeUnavailable, "schedule pass leader lease check failed: %v", err)
+		}
+		if !active || epoch < 1 {
+			return 0, Errorf(ErrorCodeUnavailable, "schedule pass refused: node is not active mesh leader")
+		}
 	}
 	fired, err := req.Store.FiredOccurrences(ctx, passLimit)
 	if err != nil {

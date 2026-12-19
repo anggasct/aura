@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -40,22 +41,24 @@ type ServiceDeps struct {
 	Sources          []Source
 	Now              func() time.Time
 	Logger           *slog.Logger
+	LeaderGate       durable.LeaderGate
 }
 
 type Service struct {
-	cfg       Config
-	store     *SQLiteStore
-	notifier  Notifier
-	ownerDest OwnerDestination
-	budget    BudgetLedger
-	judgment  JudgmentRunner
-	web       WebWatcher
-	mcp       MCPWatcher
-	sourcesMu sync.RWMutex
-	sources   map[string]Source
-	now       func() time.Time
-	logger    *slog.Logger
-	runMu     sync.Mutex
+	cfg        Config
+	store      *SQLiteStore
+	notifier   Notifier
+	ownerDest  OwnerDestination
+	budget     BudgetLedger
+	judgment   JudgmentRunner
+	web        WebWatcher
+	mcp        MCPWatcher
+	sourcesMu  sync.RWMutex
+	sources    map[string]Source
+	now        func() time.Time
+	logger     *slog.Logger
+	leaderGate durable.LeaderGate
+	runMu      sync.Mutex
 }
 
 func NewService(deps *ServiceDeps) (*Service, error) {
@@ -84,17 +87,18 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		srcMap[src.Name()] = src
 	}
 	return &Service{
-		cfg:       deps.Config,
-		store:     deps.Store,
-		notifier:  deps.Notifier,
-		ownerDest: deps.OwnerDestination,
-		budget:    deps.Budget,
-		judgment:  deps.Judgment,
-		web:       deps.Web,
-		mcp:       deps.MCP,
-		sources:   srcMap,
-		now:       now,
-		logger:    logger,
+		cfg:        deps.Config,
+		store:      deps.Store,
+		notifier:   deps.Notifier,
+		ownerDest:  deps.OwnerDestination,
+		budget:     deps.Budget,
+		judgment:   deps.Judgment,
+		web:        deps.Web,
+		mcp:        deps.MCP,
+		sources:    srcMap,
+		now:        now,
+		logger:     logger,
+		leaderGate: deps.LeaderGate,
 	}, nil
 }
 
@@ -581,9 +585,25 @@ func (s *Service) DeleteTriggersByConsumer(ctx context.Context, consumerRef stri
 	return s.store.DeleteTriggersByConsumer(ctx, consumerRef, s.now())
 }
 
+func (s *Service) leaderAllowed(ctx context.Context) (bool, error) {
+	if s.leaderGate == nil {
+		return true, nil
+	}
+	epoch, active, err := s.leaderGate.LeaderFencingEpoch(ctx)
+	if err != nil {
+		return false, err
+	}
+	return active && epoch >= 1, nil
+}
+
 func (s *Service) EvaluateConsumerTriggers(ctx context.Context, consumerPrefix string, now time.Time) (int, error) {
 	if strings.TrimSpace(consumerPrefix) == "" {
 		return 0, errorf(ErrorCodeInvalidArgument, "consumer prefix is required")
+	}
+	if allowed, err := s.leaderAllowed(ctx); err != nil {
+		return 0, err
+	} else if !allowed {
+		return 0, nil
 	}
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
@@ -643,6 +663,11 @@ func (s *Service) EvaluateConsumerTriggers(ctx context.Context, consumerPrefix s
 }
 
 func (s *Service) Tick(ctx context.Context) error {
+	if allowed, err := s.leaderAllowed(ctx); err != nil {
+		return err
+	} else if !allowed {
+		return nil
+	}
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 
@@ -692,6 +717,11 @@ func (s *Service) Tick(ctx context.Context) error {
 }
 
 func (s *Service) RunNow(ctx context.Context, kind string) (*CheckLog, error) {
+	if allowed, err := s.leaderAllowed(ctx); err != nil {
+		return nil, err
+	} else if !allowed {
+		return nil, errorf(ErrorCodeDisabled, "proactive execution refused: node is not active mesh leader")
+	}
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 

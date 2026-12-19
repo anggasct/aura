@@ -182,6 +182,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		configkit.Under("logging", cfg.Logging.Validate()),
 		configkit.Under("storage", cfg.Storage.Validate()),
 		configkit.Under("archive", cfg.Archive.Validate()),
+		configkit.Under("mesh", cfg.Mesh.Validate()),
 		configkit.Under("telemetry", cfg.Telemetry.Validate()),
 		configkit.Under("usage", cfg.Usage.Validate()),
 		configkit.Under("health", cfg.Health.Validate()),
