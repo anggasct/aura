@@ -7,21 +7,34 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 type OperationDeps struct {
-	Store    Store
-	Registry CancelRegistry
-	Runs     Canceller
-	Now      func() time.Time
+	Store       Store
+	Harvests    HarvestRecorder
+	Sessions    SessionStore
+	Registry    CancelRegistry
+	Runs        Canceller
+	Checkpoints *workspace.CheckpointManager
+	Tracker     *workspace.Tracker
+	Vault       *secret.Vault
+	Now         func() time.Time
 }
 
 type Operations struct {
-	store    Store
-	registry CancelRegistry
-	runs     Canceller
-	now      func() time.Time
+	store       Store
+	harvests    HarvestRecorder
+	sessions    SessionStore
+	registry    CancelRegistry
+	runs        Canceller
+	checkpoints *workspace.CheckpointManager
+	tracker     *workspace.Tracker
+	vault       *secret.Vault
+	now         func() time.Time
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -32,11 +45,22 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if now == nil {
 		now = time.Now
 	}
+	harvests := deps.Harvests
+	if harvests == nil {
+		if hr, ok := deps.Store.(HarvestRecorder); ok {
+			harvests = hr
+		}
+	}
 	return &Operations{
-		store:    deps.Store,
-		registry: deps.Registry,
-		runs:     deps.Runs,
-		now:      now,
+		store:       deps.Store,
+		harvests:    harvests,
+		sessions:    deps.Sessions,
+		registry:    deps.Registry,
+		runs:        deps.Runs,
+		checkpoints: deps.Checkpoints,
+		tracker:     deps.Tracker,
+		vault:       deps.Vault,
+		now:         now,
 	}, nil
 }
 
@@ -49,10 +73,16 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationCancel, Handle: o.cancel},
 		{ID: operationList, Handle: o.list},
 		{ID: operationShow, Handle: o.show},
+		{ID: operationDiff, Handle: o.diff},
+		{ID: operationMerge, Handle: o.merge, Preview: o.previewMerge},
+		{ID: operationDiscard, Handle: o.discard, Preview: o.previewDiscard},
 	}
 }
 
 func moduleFailure(err error) error {
+	if fault.HasCode(err, ErrorCodeChildForbidden) {
+		return fault.New(operation.ErrorCodePolicyDenied, "child access denied")
+	}
 	return operation.ModuleFailure[ErrorCode](err)
 }
 
@@ -127,6 +157,10 @@ type shownChild struct {
 	ResultProvenance  string `json:"result_provenance,omitempty"`
 	ResultModel       string `json:"result_model,omitempty"`
 	ResultTrust       string `json:"result_trust,omitempty"`
+	WorkspaceRoot     string `json:"workspace_root,omitempty"`
+	WorktreeBranch    string `json:"worktree_branch,omitempty"`
+	HarvestState      string `json:"harvest_state,omitempty"`
+	HarvestCommit     string `json:"harvest_commit,omitempty"`
 }
 
 func (o *Operations) show(ctx stdcontext.Context, call *operation.Call) (operation.Result, error) {
@@ -172,6 +206,10 @@ func (o *Operations) show(ctx stdcontext.Context, call *operation.Call) (operati
 		ResultProvenance:  run.ResultProvenance,
 		ResultModel:       run.ResultModel,
 		ResultTrust:       run.ResultTrust,
+		WorkspaceRoot:     run.WorkspaceRoot,
+		WorktreeBranch:    run.WorktreeBranch,
+		HarvestState:      run.HarvestState,
+		HarvestCommit:     run.HarvestCommit,
 	})
 }
 
