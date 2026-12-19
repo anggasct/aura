@@ -1098,6 +1098,8 @@ func (r *registryRig) requireNothingHappened(t *testing.T, before string) {
 }
 
 var registrySampleInput = map[string]string{
+	"aura_federation_peers_list":  `{}`,
+	"aura_federation_tasks_list":  `{}`,
 	"aura_agents_list":            `{}`,
 	"aura_agents_show":            `{"id":"main"}`,
 	"aura_attachments_list":       `{}`,

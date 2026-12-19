@@ -1319,16 +1319,17 @@ func newMCPServeHandler(cfg *appconfig.Config, regRef **operation.Registry, logg
 		if regRef != nil {
 			reg = *regRef
 		}
-		descs := make([]operation.Descriptor, 0, len(appconfig.OperationDescriptors()))
-		for _, d := range appconfig.OperationDescriptors() {
-			descs = append(descs, d)
+		opMap := appconfig.OperationDescriptors()
+		descs := make([]operation.Descriptor, 0, len(opMap))
+		for id := range opMap {
+			descs = append(descs, opMap[id])
 		}
-		exec := &operationRegistryExecutor{registry: reg}
+		opExec := &operationRegistryExecutor{registry: reg}
 		srv, err := mcpserver.New(&mcpserver.Options{
 			Config:      cfg.MCPServer,
 			Descriptors: descs,
-			Executor:    exec,
-			Resources:   exec,
+			Executor:    opExec,
+			Resources:   opExec,
 			DaemonProxy: &mcpserver.HTTPDaemonProxy{
 				URL:         cfg.MCPServer.DaemonURL,
 				BearerToken: strings.TrimSpace(os.Getenv("AURA_MCP_DAEMON_TOKEN")),

@@ -4678,8 +4678,8 @@ func (b *appMCPBackend) Execute(ctx context.Context, opID string, caller *httpch
 }
 
 func (b *appMCPBackend) ReadResource(ctx context.Context, uri string, caller *httpchat.Principal) (json.RawMessage, error) {
-	exec := &operationRegistryExecutor{registry: b.registry}
-	return exec.ReadResource(ctx, uri, &operation.Caller{
+	opExec := &operationRegistryExecutor{registry: b.registry}
+	return opExec.ReadResource(ctx, uri, &operation.Caller{
 		Surface:     operation.SurfaceChat,
 		PrincipalID: caller.ID,
 		Class:       caller.Class,

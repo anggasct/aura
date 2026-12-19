@@ -199,7 +199,7 @@ func TestAPIKeyExitCodes(t *testing.T) {
 func TestAPIKeyListShowsColumnsWithoutSecrets(t *testing.T) {
 	cfg := writePrincipalCLIConfig(t)
 	stdout, _, err := runAPIKey(t, cfg, "list")
-	if err != nil || strings.TrimSpace(stdout) != "ID\tPERSONA\tCLASS\tLABEL\tCREATED\tREVOKED" {
+	if err != nil || strings.TrimSpace(stdout) != "ID\tPERSONA\tCLASS\tLABEL\tSCOPES\tMAX_RPM\tDAILY_BUDGET_MICROS\tCREATED\tREVOKED" {
 		t.Fatalf("empty list = %q, %v", stdout, err)
 	}
 	active := createTestAPIKey(t, cfg)
@@ -216,7 +216,7 @@ func TestAPIKeyListShowsColumnsWithoutSecrets(t *testing.T) {
 		t.Fatalf("list: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(stdout), "\n")
-	if len(lines) != 3 || lines[0] != "ID\tPERSONA\tCLASS\tLABEL\tCREATED\tREVOKED" {
+	if len(lines) != 3 || lines[0] != "ID\tPERSONA\tCLASS\tLABEL\tSCOPES\tMAX_RPM\tDAILY_BUDGET_MICROS\tCREATED\tREVOKED" {
 		t.Fatalf("list output:\n%s", stdout)
 	}
 	activeID, err := httpchat.ParseKey(active)
@@ -226,20 +226,20 @@ func TestAPIKeyListShowsColumnsWithoutSecrets(t *testing.T) {
 	rows := map[string][]string{}
 	for _, line := range lines[1:] {
 		fields := strings.Split(line, "\t")
-		if len(fields) != 6 {
-			t.Fatalf("row %q has %d columns, want 6", line, len(fields))
+		if len(fields) != 9 {
+			t.Fatalf("row %q has %d columns, want 9", line, len(fields))
 		}
 		rows[fields[0]] = fields
 	}
-	if row := rows[activeID]; len(row) != 6 || row[1] != "main" || row[2] != "trusted" || row[3] != "laptop" || row[5] != "-" {
+	if row := rows[activeID]; len(row) != 9 || row[1] != "main" || row[2] != "trusted" || row[3] != "laptop" || row[8] != "-" {
 		t.Errorf("active row = %v", row)
-	} else if _, err := time.Parse(time.RFC3339, row[4]); err != nil {
-		t.Errorf("created column %q is not RFC3339", row[4])
+	} else if _, err := time.Parse(time.RFC3339, row[7]); err != nil {
+		t.Errorf("created column %q is not RFC3339", row[7])
 	}
 	if row := rows[revokedID]; row == nil {
 		t.Errorf("revoked row missing from %v", rows)
-	} else if _, err := time.Parse(time.RFC3339, row[5]); err != nil {
-		t.Errorf("revoked column %q is not RFC3339", row[5])
+	} else if _, err := time.Parse(time.RFC3339, row[8]); err != nil {
+		t.Errorf("revoked column %q is not RFC3339", row[8])
 	}
 	for _, key := range []string{active, revoked} {
 		if strings.Contains(stdout, key[len(httpchat.KeyPrefix)+httpchat.KeyIDLength+1:]) {
