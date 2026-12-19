@@ -219,6 +219,8 @@ type journaledTool struct {
 	constraints        approval.Constraints
 	adapter            Adapter
 	effectful          bool
+	externalDispatch   bool
+	disableEffectRetry bool
 	stateChanging      bool
 	idempotentEffect   bool
 	allowReadCache     bool
@@ -250,7 +252,7 @@ func (b *Broker) runJournaledTool(ctx context.Context, call *journaledTool) (enc
 	callCtx, cancel := b.withCallDeadline(ctx, call.canonical.Deadline)
 	defer cancel()
 	var result ToolResult
-	if call.effectful {
+	if call.effectful || call.externalDispatch {
 		result, err = b.executeEffect(callCtx, call)
 	} else {
 		result, cacheHit, err = b.executeDirectWithCache(callCtx, call)

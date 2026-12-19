@@ -12473,6 +12473,7 @@ type compositeApprovalSettlementHook struct {
 	mu          sync.RWMutex
 	appDevice   durable.ApprovalSettlementHook
 	selfImprove durable.ApprovalSettlementHook
+	nodes       durable.ApprovalSettlementHook
 }
 
 func (c *compositeApprovalSettlementHook) BindSelfImprove(hook durable.ApprovalSettlementHook) {
@@ -12481,11 +12482,23 @@ func (c *compositeApprovalSettlementHook) BindSelfImprove(hook durable.ApprovalS
 	c.selfImprove = hook
 }
 
+func (c *compositeApprovalSettlementHook) BindNodes(hook durable.ApprovalSettlementHook) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.nodes = hook
+}
+
 func (c *compositeApprovalSettlementHook) targetFor(card *durable.ApprovalCard) durable.ApprovalSettlementHook {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if card != nil && card.EffectiveKind() == durable.ApprovalKindSelfImprove {
-		return c.selfImprove
+	if card != nil {
+		if card.EffectiveKind() == durable.ApprovalKindSelfImprove {
+			return c.selfImprove
+		}
+		if card.EffectiveKind() == durable.ApprovalKindDeviceGrant &&
+			(strings.HasPrefix(card.ApprovalID, "node_cap:") || strings.HasPrefix(card.ToolName, "node_cap:")) {
+			return c.nodes
+		}
 	}
 	return c.appDevice
 }

@@ -17,6 +17,7 @@ const (
 	SourceMCP       = "mcp"
 	SourceGoals     = "goals"
 	SourcePersonal  = "personal"
+	SourceNodes     = "nodes"
 	SourceAny       = "any"
 
 	TriggerDeliveryNotify  = "notify"

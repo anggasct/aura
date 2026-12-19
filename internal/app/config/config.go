@@ -23,6 +23,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
@@ -93,6 +94,7 @@ type Config struct {
 	Scheduler       schedule.Config             `json:"scheduler"`
 	Proactive       proactive.Config            `json:"proactive"`
 	Goals           goals.Config                `json:"goals"`
+	Nodes           nodes.Config                `json:"nodes"`
 	Memory          memory.Config               `json:"memory"`
 	Skills          *skills.Config              `json:"skills,omitempty"`
 	Context         *compaction.Config          `json:"context,omitempty"`
@@ -163,6 +165,7 @@ func Default() Config {
 		Scheduler:       schedule.Default(),
 		Proactive:       proactive.Default(),
 		Goals:           goals.Default(),
+		Nodes:           nodes.Default(),
 		Memory:          memory.Default(),
 		Interpreter:     codeexec.Default(),
 		Browser:         browser.Default(),

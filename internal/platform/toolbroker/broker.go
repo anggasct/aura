@@ -49,6 +49,7 @@ type ToolRequest struct {
 	Trust             approval.TrustLabel
 	Deadline          time.Time
 	IdempotencyKey    string
+	EffectIntentID    string
 	Approval          *approval.ApprovalGrant
 	EventSequence     uint64
 	EventInvocation   string
@@ -260,6 +261,7 @@ type Broker struct {
 	previewers               map[string]Previewer
 	recoveries               map[string]Recovery
 	durableWaits             map[string]DurableWaitHandler
+	dynamicPolicies          map[string]DynamicPolicy
 	clock                    durable.Clock
 	finalizationTimeout      time.Duration
 	webOnly                  WebOnlyLimits
@@ -341,6 +343,7 @@ func New(options *Options) (*Broker, error) {
 		previewers:               map[string]Previewer{},
 		recoveries:               map[string]Recovery{},
 		durableWaits:             map[string]DurableWaitHandler{},
+		dynamicPolicies:          map[string]DynamicPolicy{},
 		clock:                    clock,
 		finalizationTimeout:      finalizationTimeout,
 		webOnly:                  options.WebOnly,
@@ -496,6 +499,7 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 	oldPreviewer, hadOldPreviewer := b.previewers[key]
 	oldRecovery, hadOldRecovery := b.recoveries[key]
 	oldDurableWait, hadOldDurableWait := b.durableWaits[key]
+	oldDynamicPolicy, hadOldDynamicPolicy := b.dynamicPolicies[key]
 	oldScoper, hadOldScoper := b.scopers[defCopy.Name]
 
 	b.definitions[key] = &defCopy
@@ -503,6 +507,7 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 	delete(b.previewers, key)
 	delete(b.recoveries, key)
 	delete(b.durableWaits, key)
+	delete(b.dynamicPolicies, key)
 	delete(b.scopers, defCopy.Name)
 
 	if err := b.engine.RegisterRule(rule); err != nil {
@@ -525,6 +530,9 @@ func (b *Broker) RegisterTool(definition *tools.Definition, adapter Adapter, rul
 		if hadOldDurableWait {
 			b.durableWaits[key] = oldDurableWait
 		}
+		if hadOldDynamicPolicy {
+			b.dynamicPolicies[key] = oldDynamicPolicy
+		}
 		if hadOldScoper {
 			b.scopers[defCopy.Name] = oldScoper
 		}
@@ -545,6 +553,7 @@ func (b *Broker) UnregisterTool(toolName, toolVersion string) {
 	delete(b.previewers, key)
 	delete(b.recoveries, key)
 	delete(b.durableWaits, key)
+	delete(b.dynamicPolicies, key)
 	delete(b.guards, toolName)
 	delete(b.scopers, toolName)
 	b.engine.UnregisterRule(toolName)
@@ -629,6 +638,7 @@ func (b *Broker) ReplacePluginTools(pluginID string, regs []ToolRegistration) er
 		delete(b.argumentChecks, key)
 		delete(b.previewers, key)
 		delete(b.recoveries, key)
+		delete(b.dynamicPolicies, key)
 		delete(b.guards, name)
 		delete(b.scopers, name)
 	}
@@ -652,6 +662,9 @@ func (b *Broker) ReplacePluginTools(pluginID string, regs []ToolRegistration) er
 		}
 		if reg.Recovery != nil {
 			b.recoveries[key] = reg.Recovery
+		}
+		if reg.DynamicPolicy != nil {
+			b.dynamicPolicies[key] = reg.DynamicPolicy
 		}
 	}
 	b.catalogVersion.Add(1)
@@ -832,6 +845,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	bypass := mode == security.ApprovalModeBypass
 	strict := mode == security.ApprovalModeStrict
 	var previewLines []string
+	var dynDecision DynamicPolicyDecision
 	if definition.Operation != "" {
 		if err := operationPolicyOutcome(&decision, &canonical, definition); err != nil {
 			policyOutcome = PolicyOutcomeDeny
@@ -872,6 +886,21 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				return ToolResult{}, err
 			}
 		}
+		if dynPolicy := b.dynamicPolicyFor(definition); dynPolicy != nil {
+			var dynErr error
+			dynDecision, dynErr = dynPolicy(ctx, &canonical)
+			if dynErr != nil {
+				policyOutcome = PolicyOutcomeDeny
+				return ToolResult{}, dynErr
+			}
+			if dynDecision.Outcome == DynamicPolicyDeny {
+				policyOutcome = PolicyOutcomeDeny
+				if dynDecision.DenyErr != nil {
+					return ToolResult{}, dynDecision.DenyErr
+				}
+				return ToolResult{}, errorf(ResultPolicyDenied, "tool %q denied by dynamic policy", canonical.ToolName)
+			}
+		}
 		admitted, err := b.admitOperation(ctx, slot, &operationCall{canonical: &canonical, definition: definition})
 		if err != nil {
 			policyOutcome = PolicyOutcomeDeny
@@ -881,6 +910,26 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return b.finalize(ctx, &canonical, definition, &pendingResult{result: admitted.result, limit: b.outputLimit(decision.Constraints)})
 		}
 		previewLines = admitted.lines
+		if len(dynDecision.PreviewLines) > 0 {
+			previewLines = append(previewLines, dynDecision.PreviewLines...)
+		}
+	} else if dynPolicy := b.dynamicPolicyFor(definition); dynPolicy != nil {
+		var dynErr error
+		dynDecision, dynErr = dynPolicy(ctx, &canonical)
+		if dynErr != nil {
+			policyOutcome = PolicyOutcomeDeny
+			return ToolResult{}, dynErr
+		}
+		if dynDecision.Outcome == DynamicPolicyDeny {
+			policyOutcome = PolicyOutcomeDeny
+			if dynDecision.DenyErr != nil {
+				return ToolResult{}, dynDecision.DenyErr
+			}
+			return ToolResult{}, errorf(ResultPolicyDenied, "tool %q denied by dynamic policy", canonical.ToolName)
+		}
+		if len(dynDecision.PreviewLines) > 0 {
+			previewLines = append(previewLines, dynDecision.PreviewLines...)
+		}
 	}
 	guarded, err := b.guardRequires(ctx, &canonical)
 	if err != nil {
@@ -928,6 +977,17 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		}
 		policyOutcome = decision.Outcome
 	}
+	if dynDecision.Outcome == DynamicPolicyRequireApproval {
+		if decision.Outcome == approval.OutcomeAllow {
+			decision.Outcome = approval.OutcomeRequireApproval
+			if dynDecision.ReasonCode != "" {
+				decision.ReasonCode = dynDecision.ReasonCode
+			}
+		} else if decision.ReasonCode == "" && dynDecision.ReasonCode != "" {
+			decision.ReasonCode = dynDecision.ReasonCode
+		}
+		policyOutcome = decision.Outcome
+	}
 	if decision.Outcome == approval.OutcomeAllow {
 		if err := b.rejectConfiguredSecretArguments(definition, canonical.Arguments); err != nil {
 			policyOutcome = PolicyOutcomeDeny
@@ -943,7 +1003,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	} else if hookApproval && decision.Outcome == approval.OutcomeRequireApproval {
 		decision.ReasonCode = "hook:" + strings.TrimSpace(canonical.ForceApprovalReason)
 	}
-	if definition.Effectful {
+	journaledExternal := definition.Effectful || definition.ExternalDispatch
+	if journaledExternal {
 		if b.effects == nil {
 			return ToolResult{}, errorf(ResultCapabilityUnavailable, "effect journal is required for tool %q", key)
 		}
@@ -1046,12 +1107,13 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			definition:      definition,
 			decision:        decision,
 			previewLines:    previewLines,
-			standingAllowed: definition.StandingGrantAllowed() && !guarded && !hookApproval && !strict && !preGatePinsOwner && canonical.Origin != turn.OriginChild,
+			exactDisplay:    definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval,
+			standingAllowed: definition.StandingGrantAllowed() && !dynDecision.NoStandingGrant && !guarded && !hookApproval && !strict && !preGatePinsOwner && canonical.Origin != turn.OriginChild,
 			preGate:         preGate,
 			strict:          strict,
 			unattended:      unattended,
 		}
-		if !strict && !hookApproval && !preGatePinsOwner && decision.Outcome == approval.OutcomeRequireApproval && standingCovers(class, definition, guarded, canonical.Tainted) {
+		if !strict && !hookApproval && !dynDecision.NoStandingGrant && !preGatePinsOwner && decision.Outcome == approval.OutcomeRequireApproval && standingCovers(class, definition, guarded, canonical.Tainted) {
 			call.standing, err = b.standingGrant(ctx, slot, call)
 			if err != nil {
 				approvalState = ApprovalRejected
@@ -1131,6 +1193,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		constraints:        decision.Constraints,
 		adapter:            adapter,
 		effectful:          definition.Effectful,
+		externalDispatch:   definition.ExternalDispatch,
+		disableEffectRetry: definition.ExternalDispatch || definition.DisableEffectRetry,
 		stateChanging:      definition.StateChanging,
 		idempotentEffect:   definition.IdempotentEffect,
 		allowReadCache:     allowReadCache,
@@ -1157,7 +1221,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		}
 	} else {
 		execCall.liveExecuted = true
-		if definition.Effectful {
+		if journaledExternal {
 			result, err = b.executeEffect(ctx, execCall)
 		} else {
 			result, cacheHit, err = b.executeDirectWithCache(ctx, execCall)
@@ -1181,7 +1245,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	observedDependencyID = execCall.dependencyID
 	b.emitRetryTelemetry(ctx, execCall)
 	switch {
-	case definition.Effectful:
+	case journaledExternal:
 		executorClass = ExecutorEffect
 	case cacheHit:
 		executorClass = ExecutorCache
@@ -1463,6 +1527,7 @@ type effectInvocation struct {
 	failure             error
 	takeover            bool
 	supportsIdempotency bool
+	disableRetry        bool
 	retry               RetryConfig
 	clock               durable.Clock
 	randFloat64         func() float64
@@ -1474,15 +1539,21 @@ func (i *effectInvocation) SupportsIdempotency() bool { return i.supportsIdempot
 
 func (i *effectInvocation) SupportsTakeover() bool { return i.takeover }
 
-func (i *effectInvocation) Invoke(ctx context.Context, _ *effect.Invocation) (effect.Outcome, error) {
+func (i *effectInvocation) Invoke(ctx context.Context, inv *effect.Invocation) (effect.Outcome, error) {
 	maxAttempts := 1
-	if i.retry.Enabled && i.retry.MaxAttempts > 1 {
+	if !i.disableRetry && i.retry.Enabled && i.retry.MaxAttempts > 1 {
 		maxAttempts = i.retry.MaxAttempts
+	}
+	req := i.request
+	if inv != nil && inv.IntentID != "" && i.request != nil {
+		copied := *i.request
+		copied.EffectIntentID = inv.IntentID
+		req = &copied
 	}
 	var lastReason string
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		i.notDone = nil
-		result, err := i.adapter(ctx, i.request, i.constraints)
+		result, err := i.adapter(ctx, req, i.constraints)
 		if err == nil {
 			if attempt > 1 && i.call != nil {
 				i.call.retryAttempts = attempt - 1
@@ -1766,6 +1837,7 @@ func (b *Broker) executeEffect(ctx context.Context, call *journaledTool) (ToolRe
 		withTimeout:         b.withFinalizationTimeout,
 		takeover:            call.recovery != nil,
 		supportsIdempotency: call.idempotentEffect,
+		disableRetry:        call.disableEffectRetry,
 		retry:               b.retry,
 		clock:               b.clock,
 		randFloat64:         b.randFloat64,
@@ -2150,7 +2222,7 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 	}
 	var display, fullArgs string
 	var fullView bool
-	if !call.definition.ExactDisplay {
+	if !call.definition.ExactDisplay && !call.exactDisplay {
 		display, err = b.cardText(call.definition, request.Arguments, call.previewLines)
 		if err != nil {
 			return nil, err

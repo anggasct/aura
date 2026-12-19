@@ -129,6 +129,8 @@ type Definition struct {
 	RequiredCapabilities    []string
 	RequiresApproval        bool
 	Effectful               bool
+	ExternalDispatch        bool
+	DisableEffectRetry      bool
 	IdempotentEffect        bool
 	OptIn                   bool
 	OwnerOptIn              bool
@@ -230,14 +232,14 @@ func (d *Definition) ResultMayTaint() bool {
 }
 
 func (d *Definition) RunsAlone() bool {
-	return d.Effectful || d.Orchestration
+	return d.Effectful || d.ExternalDispatch || d.Orchestration
 }
 
 func (d *Definition) IsReadCacheEligible() bool {
 	if d == nil || d.ReadCache == nil || !d.ReadCache.Cacheable || strings.TrimSpace(d.ReadCache.Domain) == "" {
 		return false
 	}
-	if d.Effectful || d.StateChanging || d.RequiresApproval ||
+	if d.Effectful || d.ExternalDispatch || d.StateChanging || d.RequiresApproval ||
 		d.Orchestration || d.FreshApproval || d.NoStandingGrant ||
 		d.PreviewUntilApply {
 		return false

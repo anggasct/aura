@@ -1,9 +1,29 @@
 package toolbroker
 
 import (
+	"context"
+
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
+
+type DynamicPolicyOutcome string
+
+const (
+	DynamicPolicyAllow           DynamicPolicyOutcome = "allow"
+	DynamicPolicyRequireApproval DynamicPolicyOutcome = "require_approval"
+	DynamicPolicyDeny            DynamicPolicyOutcome = "deny"
+)
+
+type DynamicPolicyDecision struct {
+	Outcome         DynamicPolicyOutcome
+	ReasonCode      string
+	NoStandingGrant bool
+	PreviewLines    []string
+	DenyErr         error
+}
+
+type DynamicPolicy func(ctx context.Context, request *ToolRequest) (DynamicPolicyDecision, error)
 
 type ToolRegistration struct {
 	Definition     tools.Definition
@@ -15,6 +35,7 @@ type ToolRegistration struct {
 	Preview        Previewer
 	Recovery       Recovery
 	DurableWait    DurableWaitHandler
+	DynamicPolicy  DynamicPolicy
 }
 
 type ToolProvider interface {
@@ -106,6 +127,20 @@ func (b *Broker) RegisterProvider(provider ToolProvider) error {
 		} else {
 			delete(b.durableWaits, key)
 		}
+		if registrations[i].DynamicPolicy != nil {
+			b.dynamicPolicies[key] = registrations[i].DynamicPolicy
+		} else {
+			delete(b.dynamicPolicies, key)
+		}
 	}
 	return nil
+}
+
+func (b *Broker) dynamicPolicyFor(definition *tools.Definition) DynamicPolicy {
+	if b == nil || definition == nil {
+		return nil
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.dynamicPolicies[definition.Key()]
 }

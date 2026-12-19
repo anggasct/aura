@@ -35,6 +35,9 @@ func (r *Registry) buildTools() error {
 		if descriptor.Preview {
 			registration.Preview = r.previewer(found)
 		}
+		if found.binding.DynamicPolicy != nil {
+			registration.DynamicPolicy = r.dynamicPolicy(found)
+		}
 		if definition.Effectful {
 			registration.Recovery = r.recovery(found)
 		}
@@ -67,6 +70,8 @@ func (r *Registry) definition(descriptor *Descriptor) (tools.Definition, error) 
 		Schema:               schema,
 		RequiredCapabilities: append([]string(nil), descriptor.RequiredCapabilities...),
 		ExternalSink:         descriptor.Sink,
+		ExternalDispatch:     descriptor.ExternalDispatch,
+		DisableEffectRetry:   descriptor.ExternalDispatch || descriptor.Commit == CommitExternal,
 		ReachesNetwork:       descriptor.ReachesNetwork,
 		Risk:                 tools.Risk(descriptor.Risk),
 		ActionCategory:       descriptor.ActionCategory,
@@ -118,6 +123,7 @@ func agentCall(request *toolbroker.ToolRequest) *Call {
 		},
 		Input:          request.Arguments,
 		IdempotencyKey: request.IdempotencyKey,
+		EffectIntentID: request.EffectIntentID,
 		RequestDigest:  request.RequestDigest,
 		PreviewDigest:  request.PreviewDigest,
 	}
@@ -153,6 +159,38 @@ func (r *Registry) previewer(found *entry) toolbroker.Previewer {
 			return toolbroker.Preview{}, brokerError(err, runInfo{})
 		}
 		return toolbroker.Preview{Lines: preview.Lines, Digest: preview.Digest, Empty: preview.Empty}, nil
+	}
+}
+
+func (r *Registry) dynamicPolicy(found *entry) toolbroker.DynamicPolicy {
+	return func(ctx context.Context, request *toolbroker.ToolRequest) (toolbroker.DynamicPolicyDecision, error) {
+		if request == nil {
+			return toolbroker.DynamicPolicyDecision{}, nilArgument("tool request")
+		}
+		decision, err := found.binding.DynamicPolicy(ctx, agentCall(request))
+		if err != nil {
+			info := runInfo{}
+			if code, ok := definitiveRefusal(err); ok {
+				info.notPerformed = true
+				info.code = code
+			}
+			return toolbroker.DynamicPolicyDecision{}, brokerError(err, info)
+		}
+		out := toolbroker.DynamicPolicyDecision{
+			Outcome:         toolbroker.DynamicPolicyOutcome(decision.Outcome),
+			ReasonCode:      decision.ReasonCode,
+			NoStandingGrant: decision.NoStandingGrant,
+			PreviewLines:    append([]string(nil), decision.PreviewLines...),
+		}
+		if decision.DenyErr != nil {
+			info := runInfo{}
+			if code, ok := definitiveRefusal(decision.DenyErr); ok {
+				info.notPerformed = true
+				info.code = code
+			}
+			out.DenyErr = brokerError(decision.DenyErr, info)
+		}
+		return out, nil
 	}
 }
 
