@@ -544,6 +544,31 @@
             }
           },
           "additionalProperties": false
+        },
+        "checkpoints": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "max_per_session": {
+              "type": "integer"
+            },
+            "retention": {
+              "type": "string",
+              "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+            },
+            "max_file_bytes": {
+              "type": "integer"
+            },
+            "max_snapshot_bytes": {
+              "type": "integer"
+            },
+            "max_files": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
