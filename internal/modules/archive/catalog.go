@@ -27,7 +27,7 @@ func Catalog() operation.Catalog {
 	return operation.Catalog{
 		Group: operation.Group{
 			Name:    GroupName,
-			Summary: "Export, verify, import, re-wrap, forget, and rebuild portable canonical archives",
+			Summary: "Manage portable canonical archives",
 		},
 		Descriptors: []operation.Descriptor{
 			{

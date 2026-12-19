@@ -26,6 +26,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
+	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
@@ -929,6 +930,7 @@ type serverBuild struct {
 	federationMod          *federation.Module
 	delegationStore        *delegation.Store
 	operations             *operation.Registry
+	archiveMod             *archive.Module
 	attachmentsMod         *attachments.Module
 	emailMailboxes         []*email.Adapter
 	ownerRoute             *approval.OwnerRoute
@@ -2662,6 +2664,23 @@ func (b *build) buildSchedule() error {
 	}
 	s.attachmentsMod = attachmentsMod
 	if err := b.registerModule("attachments", s.attachmentsMod); err != nil {
+		return err
+	}
+	archiveMod, err := buildArchiveModule(&archiveModuleWiring{
+		cfg:          cfg.Archive,
+		artifactRoot: b.artifactRoot,
+		db:           db,
+		memorySvc:    b.memory,
+		knowledgeSvc: b.knowledge,
+		vault:        resolvedAllSecrets(cfg),
+		now:          b.clock.Now,
+		logger:       logger,
+	})
+	if err != nil {
+		return err
+	}
+	s.archiveMod = archiveMod
+	if err := b.registerModule("archive", s.archiveMod); err != nil {
 		return err
 	}
 	if err := b.group.Add(server.Background("self_improvement", func(ctx context.Context) {

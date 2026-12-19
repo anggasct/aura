@@ -45,6 +45,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
+	"github.com/anggasct/aura/internal/modules/archive"
 	artifactsmod "github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
@@ -14824,6 +14825,458 @@ func (a *selfImproveBenchmarkAdapter) RunABGate(ctx context.Context, req *selfim
 			Violations:         violations,
 		},
 	}, nil
+type archiveModuleWiring struct {
+	cfg          archive.Config
+	dataRoot     string
+	artifactRoot string
+	db           *sql.DB
+	memorySvc    *memory.Service
+	profileStore *profile.SQLiteStore
+	knowledgeSvc *knowledge.Service
+	vault        *secret.Vault
+	now          func() time.Time
+	logger       *slog.Logger
+}
+
+func buildArchiveModule(w *archiveModuleWiring) (*archive.Module, error) {
+	if w == nil || w.db == nil {
+		return nil, fault.New(archive.ErrorCodeInvalidArgument, "archive wiring and database must not be nil")
+	}
+	dataRoot := strings.TrimSpace(w.dataRoot)
+	if dataRoot == "" && strings.TrimSpace(w.artifactRoot) != "" {
+		dataRoot = filepath.Dir(w.artifactRoot)
+	}
+	memStore, err := memory.NewSQLiteStore(w.db, turnstore.NewSessionService(w.db))
+	if err != nil {
+		return nil, err
+	}
+	profStore := w.profileStore
+	if profStore == nil {
+		profStore, err = profile.NewSQLiteStore(w.db)
+		if err != nil {
+			return nil, err
+		}
+	}
+	goalStore, err := goals.NewSQLiteStore(w.db)
+	if err != nil {
+		return nil, err
+	}
+	var kbStore *knowledge.SQLiteStore
+	if w.knowledgeSvc == nil {
+		kbStore, err = knowledge.NewSQLiteStore(w.db)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var screen secret.Screen
+	if w.vault != nil {
+		screen = w.vault
+	}
+	var artifactPort archive.ArtifactPort
+	if strings.TrimSpace(w.artifactRoot) != "" {
+		artifactPort = &appArchiveArtifactAdapter{store: storage.NewArtifactArchiveStore(w.db, w.artifactRoot)}
+	}
+	return archive.New(&archive.ModuleDeps{
+		Config:    w.cfg,
+		DataRoot:  dataRoot,
+		DB:        w.db,
+		Sessions:  &appArchiveSessionAdapter{store: turnstore.NewTurnStore(w.db)},
+		Memory:    &appArchiveMemoryAdapter{store: memStore, svc: w.memorySvc},
+		Profile:   &appArchiveProfileAdapter{store: profStore},
+		Goals:     &appArchiveGoalAdapter{store: goalStore},
+		Artifacts: artifactPort,
+		Knowledge: &appArchiveKnowledgeAdapter{svc: w.knowledgeSvc, store: kbStore},
+		Secrets:   screen,
+		Now:       w.now,
+		Logger:    w.logger,
+	})
+}
+
+type appArchiveSessionAdapter struct {
+	store *turnstore.TurnStore
+}
+
+func (a *appArchiveSessionAdapter) ListOwnerSessions(ctx context.Context, ownerID string) ([]archive.SessionRecord, error) {
+	rows, err := a.store.ListOwnerSessionsForArchive(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]archive.SessionRecord, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out = append(out, archive.SessionRecord{
+			ID:           r.ID,
+			OwnerID:      r.OwnerID,
+			AgentID:      r.AgentID,
+			Origin:       r.Origin,
+			DeliveryMode: r.DeliveryMode,
+			Title:        r.Title,
+			TitleLocked:  r.TitleLocked,
+			MetadataJSON: r.MetadataJSON,
+			CreatedAt:    r.CreatedAt,
+			UpdatedAt:    r.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *appArchiveSessionAdapter) ListOwnerEvents(ctx context.Context, ownerID string) ([]archive.EventRecord, error) {
+	rows, err := a.store.ListOwnerEventsForArchive(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]archive.EventRecord, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out = append(out, archive.EventRecord{
+			ID:                r.ID,
+			SessionID:         r.SessionID,
+			Sequence:          r.Sequence,
+			TurnID:            r.TurnID,
+			InvocationID:      r.InvocationID,
+			Branch:            r.Branch,
+			Author:            r.Author,
+			Kind:              r.Kind,
+			SchemaVersion:     r.SchemaVersion,
+			PayloadJSON:       r.PayloadJSON,
+			ProviderUsageJSON: r.ProviderUsageJSON,
+			CreatedAt:         r.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *appArchiveSessionAdapter) ImportSession(ctx context.Context, rec *archive.SessionRecord) (bool, error) {
+	return a.store.ImportArchiveSession(ctx, &turnstore.ArchiveSession{
+		ID:           rec.ID,
+		OwnerID:      rec.OwnerID,
+		AgentID:      rec.AgentID,
+		Origin:       rec.Origin,
+		DeliveryMode: rec.DeliveryMode,
+		Title:        rec.Title,
+		TitleLocked:  rec.TitleLocked,
+		MetadataJSON: rec.MetadataJSON,
+		CreatedAt:    rec.CreatedAt,
+		UpdatedAt:    rec.UpdatedAt,
+	})
+}
+
+func (a *appArchiveSessionAdapter) ImportEvent(ctx context.Context, rec *archive.EventRecord) (bool, error) {
+	return a.store.ImportArchiveEvent(ctx, &turnstore.ArchiveEvent{
+		ID:                rec.ID,
+		SessionID:         rec.SessionID,
+		Sequence:          rec.Sequence,
+		TurnID:            rec.TurnID,
+		InvocationID:      rec.InvocationID,
+		Branch:            rec.Branch,
+		Author:            rec.Author,
+		Kind:              rec.Kind,
+		SchemaVersion:     rec.SchemaVersion,
+		PayloadJSON:       rec.PayloadJSON,
+		ProviderUsageJSON: rec.ProviderUsageJSON,
+		CreatedAt:         rec.CreatedAt,
+	})
+}
+
+func (a *appArchiveSessionAdapter) DeleteOwnerSession(ctx context.Context, ownerID, sessionID string) (bool, error) {
+	return a.store.DeleteOwnerSessionForArchive(ctx, ownerID, sessionID)
+}
+
+type appArchiveMemoryAdapter struct {
+	store *memory.SQLiteStore
+	svc   *memory.Service
+}
+
+func (a *appArchiveMemoryAdapter) ListOwnerDocuments(ctx context.Context, ownerID string) ([]archive.MemoryDocumentRecord, error) {
+	rows, err := a.store.ListOwnerDocumentsForArchive(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]archive.MemoryDocumentRecord, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out = append(out, archive.MemoryDocumentRecord{
+			ID:                 r.ID,
+			OwnerID:            r.OwnerID,
+			AgentID:            r.AgentID,
+			SessionID:          r.SessionID,
+			Kind:               r.Kind,
+			SourceFromSequence: r.SourceFromSequence,
+			SourceToSequence:   r.SourceToSequence,
+			Content:            r.Content,
+			TrustLabel:         r.TrustLabel,
+			PromptVersion:      r.PromptVersion,
+			ModelProtocol:      r.ModelProtocol,
+			ModelName:          r.ModelName,
+			Tainted:            r.Tainted,
+			CreatedAt:          r.CreatedAt,
+			ExpiresAt:          r.ExpiresAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *appArchiveMemoryAdapter) ImportDocument(ctx context.Context, rec *archive.MemoryDocumentRecord) (bool, error) {
+	return a.store.ImportArchiveDocument(ctx, &memory.ArchiveDocument{
+		ID:                 rec.ID,
+		OwnerID:            rec.OwnerID,
+		AgentID:            rec.AgentID,
+		SessionID:          rec.SessionID,
+		Kind:               rec.Kind,
+		SourceFromSequence: rec.SourceFromSequence,
+		SourceToSequence:   rec.SourceToSequence,
+		Content:            rec.Content,
+		TrustLabel:         rec.TrustLabel,
+		PromptVersion:      rec.PromptVersion,
+		ModelProtocol:      rec.ModelProtocol,
+		ModelName:          rec.ModelName,
+		Tainted:            rec.Tainted,
+		CreatedAt:          rec.CreatedAt,
+		ExpiresAt:          rec.ExpiresAt,
+	})
+}
+
+func (a *appArchiveMemoryAdapter) DeleteOwnerDocument(ctx context.Context, ownerID, documentID string) (bool, error) {
+	return a.store.DeleteOwnerDocumentForArchive(ctx, ownerID, documentID)
+}
+
+func (a *appArchiveMemoryAdapter) RebuildFTS(ctx context.Context) error {
+	return a.store.RebuildFTS(ctx)
+}
+
+func (a *appArchiveMemoryAdapter) BackfillEmbeddingsOnce(ctx context.Context, maxRows int) (int, error) {
+	if a.svc == nil {
+		return 0, nil
+	}
+	return a.svc.BackfillEmbeddingsOnce(ctx, maxRows)
+}
+
+type appArchiveProfileAdapter struct {
+	store *profile.SQLiteStore
+}
+
+func (a *appArchiveProfileAdapter) ListOwnerFacts(ctx context.Context, ownerID string) ([]archive.ProfileFactRecord, error) {
+	rows, err := a.store.ListOwnerFactsForArchive(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]archive.ProfileFactRecord, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out = append(out, archive.ProfileFactRecord{
+			ID:                      r.ID,
+			OwnerID:                 r.OwnerID,
+			AgentID:                 r.AgentID,
+			Category:                r.Category,
+			FactKey:                 r.FactKey,
+			FactValue:               r.FactValue,
+			ValueDigest:             r.ValueDigest,
+			Status:                  r.Status,
+			Origin:                  r.Origin,
+			OwnerVerified:           r.OwnerVerified,
+			Confidence:              r.Confidence,
+			ConfidencePolicyVersion: r.ConfidencePolicyVersion,
+			ConflictsWithID:         r.ConflictsWithID,
+			SupersededByID:          r.SupersededByID,
+			ValidFrom:               r.ValidFrom,
+			ValidUntil:              r.ValidUntil,
+			FadedAt:                 r.FadedAt,
+			TaintSource:             r.TaintSource,
+			CreatedAt:               r.CreatedAt,
+			UpdatedAt:               r.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *appArchiveProfileAdapter) ImportFact(ctx context.Context, rec *archive.ProfileFactRecord) (bool, error) {
+	return a.store.ImportArchiveFact(ctx, &profile.ArchiveFact{
+		ID:                      rec.ID,
+		OwnerID:                 rec.OwnerID,
+		AgentID:                 rec.AgentID,
+		Category:                rec.Category,
+		FactKey:                 rec.FactKey,
+		FactValue:               rec.FactValue,
+		ValueDigest:             rec.ValueDigest,
+		Status:                  rec.Status,
+		Origin:                  rec.Origin,
+		OwnerVerified:           rec.OwnerVerified,
+		Confidence:              rec.Confidence,
+		ConfidencePolicyVersion: rec.ConfidencePolicyVersion,
+		ConflictsWithID:         rec.ConflictsWithID,
+		SupersededByID:          rec.SupersededByID,
+		ValidFrom:               rec.ValidFrom,
+		ValidUntil:              rec.ValidUntil,
+		FadedAt:                 rec.FadedAt,
+		TaintSource:             rec.TaintSource,
+		CreatedAt:               rec.CreatedAt,
+		UpdatedAt:               rec.UpdatedAt,
+	})
+}
+
+func (a *appArchiveProfileAdapter) DeleteOwnerFact(ctx context.Context, ownerID, factID string) (bool, error) {
+	return a.store.DeleteOwnerFactForArchive(ctx, ownerID, factID)
+}
+
+func (a *appArchiveProfileAdapter) DeleteOwnerEntity(ctx context.Context, ownerID, entityID string) (bool, error) {
+	return a.store.DeleteOwnerEntityForArchive(ctx, ownerID, entityID)
+}
+
+func (a *appArchiveProfileAdapter) RebuildFTS(ctx context.Context) error {
+	return a.store.RebuildFTS(ctx)
+}
+
+func (a *appArchiveProfileAdapter) BackfillEmbeddingsOnce(ctx context.Context, maxRows int) (int, error) {
+	return a.store.BackfillEmbeddingsOnce(ctx, maxRows)
+}
+
+type appArchiveGoalAdapter struct {
+	store *goals.SQLiteStore
+}
+
+func (a *appArchiveGoalAdapter) ListOwnerGoals(ctx context.Context, ownerID string) ([]archive.GoalRecord, error) {
+	rows, err := a.store.ListOwnerGoalsForArchive(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]archive.GoalRecord, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out = append(out, archive.GoalRecord{
+			ID:                       r.ID,
+			OwnerID:                  r.OwnerID,
+			AgentID:                  r.AgentID,
+			Title:                    r.Title,
+			Intent:                   r.Intent,
+			Status:                   r.Status,
+			ConstraintsJSON:          r.ConstraintsJSON,
+			ResourceKeysJSON:         r.ResourceKeysJSON,
+			RequiredDependenciesJSON: r.RequiredDependenciesJSON,
+			BudgetMicros:             r.BudgetMicros,
+			DeadlineAt:               r.DeadlineAt,
+			LeadTimeSeconds:          r.LeadTimeSeconds,
+			ActiveEnvelopeID:         r.ActiveEnvelopeID,
+			ActivePlanRevision:       r.ActivePlanRevision,
+			OriginSessionID:          r.OriginSessionID,
+			ReplyChannel:             r.ReplyChannel,
+			ReplyAccount:             r.ReplyAccount,
+			ReplyChannelID:           r.ReplyChannelID,
+			ReplyThreadID:            r.ReplyThreadID,
+			TaintedExternal:          r.TaintedExternal,
+			PauseReason:              r.PauseReason,
+			Summary:                  r.Summary,
+			DeadlineRiskAlertedAt:    r.DeadlineRiskAlertedAt,
+			ConflictAlertedDigest:    r.ConflictAlertedDigest,
+			CreatedAt:                r.CreatedAt,
+			UpdatedAt:                r.UpdatedAt,
+			CompletedAt:              r.CompletedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *appArchiveGoalAdapter) ImportGoal(ctx context.Context, rec *archive.GoalRecord) (bool, error) {
+	return a.store.ImportArchiveGoal(ctx, &goals.ArchiveGoal{
+		ID:                       rec.ID,
+		OwnerID:                  rec.OwnerID,
+		AgentID:                  rec.AgentID,
+		Title:                    rec.Title,
+		Intent:                   rec.Intent,
+		Status:                   rec.Status,
+		ConstraintsJSON:          rec.ConstraintsJSON,
+		ResourceKeysJSON:         rec.ResourceKeysJSON,
+		RequiredDependenciesJSON: rec.RequiredDependenciesJSON,
+		BudgetMicros:             rec.BudgetMicros,
+		DeadlineAt:               rec.DeadlineAt,
+		LeadTimeSeconds:          rec.LeadTimeSeconds,
+		ActiveEnvelopeID:         rec.ActiveEnvelopeID,
+		ActivePlanRevision:       rec.ActivePlanRevision,
+		OriginSessionID:          rec.OriginSessionID,
+		ReplyChannel:             rec.ReplyChannel,
+		ReplyAccount:             rec.ReplyAccount,
+		ReplyChannelID:           rec.ReplyChannelID,
+		ReplyThreadID:            rec.ReplyThreadID,
+		TaintedExternal:          rec.TaintedExternal,
+		PauseReason:              rec.PauseReason,
+		Summary:                  rec.Summary,
+		DeadlineRiskAlertedAt:    rec.DeadlineRiskAlertedAt,
+		ConflictAlertedDigest:    rec.ConflictAlertedDigest,
+		CreatedAt:                rec.CreatedAt,
+		UpdatedAt:                rec.UpdatedAt,
+		CompletedAt:              rec.CompletedAt,
+	})
+}
+
+type appArchiveArtifactAdapter struct {
+	store *storage.ArtifactArchiveStore
+}
+
+func (a *appArchiveArtifactAdapter) ListOwnerArtifacts(ctx context.Context, ownerID string) ([]archive.ArtifactRecord, error) {
+	rows, err := a.store.ListOwnerArtifacts(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]archive.ArtifactRecord, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out = append(out, archive.ArtifactRecord{
+			ID:           r.ID,
+			BlobDigest:   r.BlobDigest,
+			MediaType:    r.MediaType,
+			ByteSize:     r.ByteSize,
+			SessionID:    r.SessionID,
+			EventID:      r.EventID,
+			Filename:     r.Filename,
+			MetadataJSON: r.MetadataJSON,
+			CreatedAt:    r.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *appArchiveArtifactAdapter) ReadBlob(ctx context.Context, digest string) ([]byte, error) {
+	return a.store.ReadBlob(ctx, digest)
+}
+
+func (a *appArchiveArtifactAdapter) ImportArtifact(ctx context.Context, rec *archive.ArtifactRecord, content []byte) (bool, error) {
+	return a.store.ImportArtifact(ctx, &storage.ArchiveArtifact{
+		ID:           rec.ID,
+		BlobDigest:   rec.BlobDigest,
+		MediaType:    rec.MediaType,
+		ByteSize:     rec.ByteSize,
+		SessionID:    rec.SessionID,
+		EventID:      rec.EventID,
+		Filename:     rec.Filename,
+		MetadataJSON: rec.MetadataJSON,
+		CreatedAt:    rec.CreatedAt,
+	}, content)
+}
+
+func (a *appArchiveArtifactAdapter) DeleteOwnerArtifact(ctx context.Context, ownerID, artifactID string) (bool, error) {
+	return a.store.DeleteOwnerArtifact(ctx, ownerID, artifactID)
+}
+
+type appArchiveKnowledgeAdapter struct {
+	svc   *knowledge.Service
+	store *knowledge.SQLiteStore
+}
+
+func (a *appArchiveKnowledgeAdapter) RebuildIndex(ctx context.Context) (int, error) {
+	if a.svc != nil {
+		report, err := a.svc.Rebuild(ctx)
+		if err != nil {
+			return 0, err
+		}
+		return report.IndexedChunks, nil
+	}
+	if a.store != nil {
+		report, err := a.store.RebuildIndex(ctx)
+		if err != nil {
+			return 0, err
+		}
+		return report.IndexedChunks, nil
+	}
+	return 0, nil
 }
 
 type reviewerModuleWiring struct {

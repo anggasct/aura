@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
@@ -203,7 +204,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -1093,6 +1094,14 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 					t.Fatalf("allow smarthome entity %s: %v", id, err)
 				}
 			}
+			archiveMod, err := archive.New(&archive.ModuleDeps{
+				DB:       db,
+				DataRoot: t.TempDir(),
+				Now:      clock.Now,
+			})
+			if err != nil {
+				t.Fatalf("archive.New: %v", err)
+			}
 			if _, err := canvasMod.Service().Present(t.Context(), &canvas.PresentInput{
 				PanelID:   "pnl_rules_1",
 				OwnerID:   principal.OwnerID,
@@ -1128,6 +1137,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				auraBindings(nil, nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
 				approvalOperations.Bindings(),
+				archiveMod.Bindings(),
 				attachmentsMod.Bindings(),
 				broadcastOperations.Bindings(),
 				browserOperations.Bindings(),
