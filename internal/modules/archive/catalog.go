@@ -33,13 +33,13 @@ func Catalog() operation.Catalog {
 			{
 				ID:          operationExport,
 				Summary:     "Export canonical personal truth to an aura-archive.v1 bundle",
-				Description: "Exports canonical sessions, events, memory documents, profile facts, evidence, goals, artifact refs, tombstones, and raw blobs into a deterministic, signed aura-archive.v1 bundle (encrypted by default; fail-closed secret screening on plaintext export).",
+				Description: "Exports canonical sessions, events, memory documents, profile facts, evidence, goals, envelopes, plans, artifact refs, tombstones, and raw blobs into a deterministic, signed aura-archive.v1 bundle (encrypted by default; fail-closed secret screening on plaintext export).",
 				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitExternalIdempotent,
 				Params: []operation.Param{
-					{Name: "output", Kind: operation.KindString, Summary: "destination directory or .tar path"},
-					{Name: "encrypted", Kind: operation.KindBoolean, Summary: "encrypt archive with an aura-envelope.v1 AEAD envelope"},
+					{Name: "output", Kind: operation.KindString, Summary: "destination file or directory path"},
+					{Name: "encrypted", Kind: operation.KindBoolean, Summary: "encrypt archive with an aura-envelope.v1 chunked AEAD envelope"},
 					{Name: "key_id", Kind: operation.KindString, Summary: "owner archive key id (defaults to active key)"},
 				},
 				Output: recordOutput(
@@ -59,12 +59,12 @@ func Catalog() operation.Catalog {
 			{
 				ID:          operationVerify,
 				Summary:     "Verify archive signatures, stream digests, blobs, and tombstone hash chain",
-				Description: "Offline-capable verification of envelope and manifest signatures, every canonical JSONL stream SHA-256, every artifact blob digest, and the unbroken tombstone hash chain.",
+				Description: "Offline-capable verification of outer envelope and inner manifest signatures (supporting active and retired historical keys), every canonical JSONL stream SHA-256, every artifact blob digest, and the unbroken tombstone hash chain.",
 				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
 				Params: []operation.Param{
-					{Name: "input", Kind: operation.KindString, Required: true, Summary: "archive directory or .tar path to verify"},
+					{Name: "input", Kind: operation.KindString, Required: true, Summary: "archive file or directory path to verify"},
 				},
 				Output: recordOutput(
 					"valid",
@@ -73,7 +73,9 @@ func Catalog() operation.Catalog {
 					"encrypted",
 					"sig_alg",
 					"enc_alg",
-					"signer_key_id",
+					"outer_signer_key_id",
+					"inner_signer_key_id",
+					"inner_key_status",
 					"manifest_sha256",
 					"record_count",
 					"artifact_count",
@@ -90,7 +92,7 @@ func Catalog() operation.Catalog {
 				Commit:      operation.CommitTransactional,
 				Preview:     true,
 				Params: []operation.Param{
-					{Name: "input", Kind: operation.KindString, Required: true, Summary: "archive directory or .tar path to import"},
+					{Name: "input", Kind: operation.KindString, Required: true, Summary: "archive file or directory path to import"},
 				},
 				Output: recordOutput(
 					"archive_id",
@@ -101,6 +103,7 @@ func Catalog() operation.Catalog {
 					"profile_imported",
 					"evidence_imported",
 					"goals_imported",
+					"playbooks_imported",
 					"artifacts_imported",
 					"tombstones_imported",
 					"skipped_tombstoned",
@@ -115,7 +118,7 @@ func Catalog() operation.Catalog {
 				Risk:         operation.RiskTrustGrant,
 				Commit:       operation.CommitExternalIdempotent,
 				Preview:      true,
-				Confirmation: operation.ConfirmPreviewUntilApply,
+				Confirmation: operation.ConfirmPreviewWithCode,
 				Params: []operation.Param{
 					{Name: "input", Kind: operation.KindString, Required: true, Summary: "encrypted archive path to re-wrap"},
 					{Name: "output", Kind: operation.KindString, Summary: "destination path (defaults to in-place atomic replace)"},
@@ -170,6 +173,7 @@ func Catalog() operation.Catalog {
 					"sig_alg",
 					"signer_key_id",
 					"purged",
+					"affected_child_fork_ids",
 				),
 			},
 			{
@@ -178,7 +182,8 @@ func Catalog() operation.Catalog {
 				Description: "Deterministically regenerates FTS5 tables, embedding vectors, and knowledge indices in bounded batches from canonical truth onto currently configured models.",
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
-				Commit:      operation.CommitExternalIdempotent,
+				Commit:      operation.CommitTransactional,
+				Needs:       []string{"memory", "profile", "knowledge"},
 				Params: []operation.Param{
 					{Name: "batch_size", Kind: operation.KindInteger, Minimum: &batchMin, Maximum: &batchMax, Summary: "maximum rows per backfill batch"},
 				},

@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
+	"path/filepath"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -19,6 +21,48 @@ func NewOperations(service *Service) (*Operations, error) {
 		return nil, errorf(ErrorCodeInvalidArgument, "archive service must not be nil")
 	}
 	return &Operations{service: service}, nil
+}
+
+func NewOfflineVerifyOperations(cfg *Config, dataRoot string, logger *slog.Logger) (*Operations, error) {
+	effective := Default()
+	if cfg != nil {
+		effective = *cfg
+	}
+	if effective.DefaultSigAlg == "" {
+		effective.DefaultSigAlg = DefaultSigAlg
+	}
+	if effective.DefaultEncAlg == "" {
+		effective.DefaultEncAlg = DefaultEncAlg
+	}
+	if effective.ChunkSize <= 0 {
+		effective.ChunkSize = DefaultConfigChunkSize
+	}
+	if effective.RebuildBatchSize <= 0 {
+		effective.RebuildBatchSize = DefaultRebuildBatchSize
+	}
+	keyPath := strings.TrimSpace(effective.KeyPath)
+	if keyPath == "" && strings.TrimSpace(dataRoot) != "" {
+		keyPath = filepath.Join(dataRoot, "archive-keys")
+	}
+	cryptoReg := NewDefaultCryptoRegistry()
+	var keys *KeyStore
+	if keyPath != "" {
+		var err error
+		keys, err = NewKeyStore(keyPath, cryptoReg, nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	svc, err := NewService(&ServiceDeps{
+		Config: effective,
+		Keys:   keys,
+		Crypto: cryptoReg,
+		Logger: logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return NewOperations(svc)
 }
 
 func UnavailableOperations() *Operations {
@@ -138,7 +182,7 @@ func (o *Operations) previewRewrap(ctx context.Context, call *operation.Call) (o
 		return operation.Preview{}, moduleFailure(err)
 	}
 	return operation.Preview{
-		Lines:  []string{fmt.Sprintf("would rewrap archive %s (current key %s, suite %s/%s)", res.ArchiveID, res.SignerKeyID, res.SigAlg, res.EncAlg)},
+		Lines:  []string{fmt.Sprintf("would rewrap archive %s (outer signer %s, inner signer %s [%s], suite %s/%s)", res.ArchiveID, res.OuterSignerKeyID, res.InnerSignerKeyID, res.InnerKeyStatus, res.SigAlg, res.EncAlg)},
 		Digest: res.ManifestSHA256,
 	}, nil
 }
@@ -166,8 +210,12 @@ func (o *Operations) previewForget(ctx context.Context, call *operation.Call) (o
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
+	lines := []string{fmt.Sprintf("would append signed forgetting tombstone and purge %s %q", res.TargetKind, res.TargetID)}
+	if len(res.AffectedChildForkIDs) > 0 {
+		lines = append(lines, "affected child session forks: "+strings.Join(res.AffectedChildForkIDs, ", "))
+	}
 	return operation.Preview{
-		Lines:  []string{fmt.Sprintf("would append signed forgetting tombstone and purge %s %q", res.TargetKind, res.TargetID)},
+		Lines:  lines,
 		Digest: sha256Hex([]byte(res.TargetKind + ":" + res.TargetID)),
 	}, nil
 }

@@ -12,19 +12,21 @@ import (
 )
 
 type ModuleDeps struct {
-	Config    Config
-	DataRoot  string
-	DB        *sql.DB
-	Crypto    *CryptoRegistry
-	Sessions  SessionPort
-	Memory    MemoryPort
-	Profile   ProfilePort
-	Goals     GoalPort
-	Artifacts ArtifactPort
-	Knowledge KnowledgeRebuildPort
-	Secrets   secret.Screen
-	Now       func() time.Time
-	Logger    *slog.Logger
+	Config        Config
+	DataRoot      string
+	DB            *sql.DB
+	Crypto        *CryptoRegistry
+	Sessions      SessionPort
+	Memory        MemoryPort
+	Profile       ProfilePort
+	Goals         GoalPort
+	Playbooks     PlaybookPort
+	Consolidation ConsolidationErasurePort
+	Artifacts     ArtifactPort
+	Knowledge     KnowledgeRebuildPort
+	Secrets       secret.Screen
+	Now           func() time.Time
+	Logger        *slog.Logger
 }
 
 type Module struct {
@@ -56,8 +58,8 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if strings.TrimSpace(cfg.Directory) == "" && strings.TrimSpace(deps.DataRoot) != "" {
 		cfg.Directory = filepath.Join(deps.DataRoot, "archives")
 	}
-	if strings.TrimSpace(cfg.KeyDirectory) == "" && strings.TrimSpace(deps.DataRoot) != "" {
-		cfg.KeyDirectory = filepath.Join(deps.DataRoot, "archive-keys")
+	if strings.TrimSpace(cfg.KeyPath) == "" && strings.TrimSpace(deps.DataRoot) != "" {
+		cfg.KeyPath = filepath.Join(deps.DataRoot, "archive-keys")
 	}
 
 	cryptoReg := deps.Crypto
@@ -68,24 +70,26 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys, err := NewKeyStore(cfg.KeyDirectory, cryptoReg, deps.Now)
+	keys, err := NewKeyStore(cfg.KeyPath, cryptoReg, deps.Now)
 	if err != nil {
 		return nil, err
 	}
 	service, err := NewService(&ServiceDeps{
-		Config:    cfg,
-		Store:     store,
-		Keys:      keys,
-		Crypto:    cryptoReg,
-		Sessions:  deps.Sessions,
-		Memory:    deps.Memory,
-		Profile:   deps.Profile,
-		Goals:     deps.Goals,
-		Artifacts: deps.Artifacts,
-		Knowledge: deps.Knowledge,
-		Secrets:   deps.Secrets,
-		Now:       deps.Now,
-		Logger:    deps.Logger,
+		Config:        cfg,
+		Store:         store,
+		Keys:          keys,
+		Crypto:        cryptoReg,
+		Sessions:      deps.Sessions,
+		Memory:        deps.Memory,
+		Profile:       deps.Profile,
+		Goals:         deps.Goals,
+		Playbooks:     deps.Playbooks,
+		Consolidation: deps.Consolidation,
+		Artifacts:     deps.Artifacts,
+		Knowledge:     deps.Knowledge,
+		Secrets:       deps.Secrets,
+		Now:           deps.Now,
+		Logger:        deps.Logger,
 	})
 	if err != nil {
 		return nil, err

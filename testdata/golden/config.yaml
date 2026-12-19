@@ -159,10 +159,10 @@ storage:
   backup_retention: 7
 archive:
   directory: ""
-  key_directory: ""
-  encrypt_by_default: true
+  key_path: ""
+  default_encrypted: true
   default_sig_alg: ed25519
-  default_enc_alg: x25519-hkdf-sha256-aes256gcm
+  default_enc_alg: x25519-hkdf-sha256-aes256gcm-chunked
   chunk_size: 1048576
   rebuild_batch_size: 100
 telemetry:

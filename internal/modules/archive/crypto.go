@@ -1,7 +1,6 @@
 package archive
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -15,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,18 +23,19 @@ import (
 )
 
 const (
-	SigAlgEd25519                 = "ed25519"
-	EncAlgNone                    = "none"
-	EncAlgX25519HKDFAES256GCM     = "x25519-hkdf-sha256-aes256gcm"
-	KDFAlgHKDFSHA256              = "hkdf-sha256"
-	dekSizeBytes                  = 32
-	kdfSaltSizeBytes              = 32
-	gcmNonceSize                  = 12
-	gcmTagSize                    = 16
-	wrapHKDFInfo                  = "aura-archive.v1/dek-wrap"
-	keyFileMode               int = 0o600
-	keyDirMode                int = 0o700
-	maxKeyFileBytes               = 64 * 1024
+	SigAlgEd25519                        = "ed25519"
+	EncAlgNone                           = "none"
+	EncAlgX25519HKDFAES256GCMChunked     = "x25519-hkdf-sha256-aes256gcm-chunked"
+	KDFAlgHKDFSHA256                     = "hkdf-sha256"
+	dekSizeBytes                         = 32
+	kdfSaltSizeBytes                     = 32
+	gcmNonceSize                         = 12
+	payloadNoncePrefixSize               = 8
+	gcmTagSize                           = 16
+	wrapHKDFInfo                         = "aura-archive.v1/dek-wrap"
+	keyFileMode                      int = 0o600
+	keyDirMode                       int = 0o700
+	maxKeyFileBytes                      = 64 * 1024
 )
 
 type WrappedDEK struct {
@@ -47,19 +48,20 @@ type WrappedDEK struct {
 
 type SigningSuite interface {
 	Algorithm() string
-	GenerateKey() (pub []byte, priv []byte, err error)
-	Sign(priv []byte, message []byte) ([]byte, error)
-	Verify(pub []byte, message []byte, sig []byte) error
+	GenerateKey() (pub, priv []byte, err error)
+	Sign(priv, message []byte) ([]byte, error)
+	Verify(pub, message, sig []byte) error
 }
 
 type EncryptionSuite interface {
 	Algorithm() string
 	KDFAlgorithm() string
-	GenerateKey() (pub []byte, priv []byte, err error)
-	WrapDEK(recipientPub []byte, dek []byte) (WrappedDEK, error)
-	UnwrapDEK(recipientPriv []byte, wrapped *WrappedDEK) ([]byte, error)
-	SealChunks(dek []byte, headerAAD []byte, baseNonce []byte, chunkSize int, plaintext []byte) ([]byte, error)
-	OpenChunks(dek []byte, headerAAD []byte, baseNonce []byte, chunkSize int, ciphertext []byte) ([]byte, error)
+	PayloadAEADAlgorithm() string
+	GenerateKey() (pub, priv []byte, err error)
+	WrapDEK(recipientPub, dek, aad []byte) (WrappedDEK, error)
+	UnwrapDEK(recipientPriv []byte, wrapped *WrappedDEK, aad []byte) ([]byte, error)
+	SealStream(dek []byte, headerPrefixSHA256 [32]byte, noncePrefix []byte, chunkSize int, src io.Reader, dst io.Writer) (ciphertextSHA256 string, err error)
+	OpenStream(dek []byte, headerPrefixSHA256 [32]byte, noncePrefix []byte, chunkSize int, src io.Reader, dst io.Writer) error
 }
 
 type CryptoRegistry struct {
@@ -74,7 +76,7 @@ func NewDefaultCryptoRegistry() *CryptoRegistry {
 		enc:     make(map[string]EncryptionSuite),
 	}
 	reg.signing[SigAlgEd25519] = ed25519Suite{}
-	reg.enc[EncAlgX25519HKDFAES256GCM] = x25519AESGCMSuite{}
+	reg.enc[EncAlgX25519HKDFAES256GCMChunked] = x25519AESGCMSuite{}
 	return reg
 }
 
@@ -161,11 +163,15 @@ func (ed25519Suite) Verify(pub, message, sig []byte) error {
 type x25519AESGCMSuite struct{}
 
 func (x25519AESGCMSuite) Algorithm() string {
-	return EncAlgX25519HKDFAES256GCM
+	return EncAlgX25519HKDFAES256GCMChunked
 }
 
 func (x25519AESGCMSuite) KDFAlgorithm() string {
 	return KDFAlgHKDFSHA256
+}
+
+func (x25519AESGCMSuite) PayloadAEADAlgorithm() string {
+	return PayloadAEADAlg
 }
 
 func (x25519AESGCMSuite) GenerateKey() (pub, priv []byte, err error) {
@@ -176,7 +182,7 @@ func (x25519AESGCMSuite) GenerateKey() (pub, priv []byte, err error) {
 	return key.PublicKey().Bytes(), key.Bytes(), nil
 }
 
-func (x25519AESGCMSuite) WrapDEK(recipientPub, dek []byte) (WrappedDEK, error) {
+func (x25519AESGCMSuite) WrapDEK(recipientPub, dek, aad []byte) (WrappedDEK, error) {
 	if len(dek) != dekSizeBytes {
 		return WrappedDEK{}, errorf(ErrorCodeCryptoFailed, "invalid DEK length")
 	}
@@ -213,7 +219,10 @@ func (x25519AESGCMSuite) WrapDEK(recipientPub, dek []byte) (WrappedDEK, error) {
 	if _, err := io.ReadFull(rand.Reader, wrapNonce); err != nil {
 		return WrappedDEK{}, wrapError(ErrorCodeCryptoFailed, "failed to generate wrap nonce", err)
 	}
-	sealed := gcm.Seal(nil, wrapNonce, dek, ephPub)
+	fullAAD := make([]byte, 0, len(aad)+len(ephPub))
+	fullAAD = append(fullAAD, aad...)
+	fullAAD = append(fullAAD, ephPub...)
+	sealed := gcm.Seal(nil, wrapNonce, dek, fullAAD)
 	return WrappedDEK{
 		KEMEphemeralPub: ephPub,
 		KDFSalt:         salt,
@@ -222,7 +231,7 @@ func (x25519AESGCMSuite) WrapDEK(recipientPub, dek []byte) (WrappedDEK, error) {
 	}, nil
 }
 
-func (x25519AESGCMSuite) UnwrapDEK(recipientPriv []byte, wrapped *WrappedDEK) ([]byte, error) {
+func (x25519AESGCMSuite) UnwrapDEK(recipientPriv []byte, wrapped *WrappedDEK, aad []byte) ([]byte, error) {
 	if wrapped == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "wrapped DEK must not be nil")
 	}
@@ -253,131 +262,200 @@ func (x25519AESGCMSuite) UnwrapDEK(recipientPriv []byte, wrapped *WrappedDEK) ([
 	if len(wrapped.WrapNonce) != gcm.NonceSize() {
 		return nil, errorf(ErrorCodeCryptoFailed, "invalid wrap nonce length")
 	}
-	dek, err := gcm.Open(nil, wrapped.WrapNonce, wrapped.Ciphertext, wrapped.KEMEphemeralPub)
+	fullAAD := make([]byte, 0, len(aad)+len(wrapped.KEMEphemeralPub))
+	fullAAD = append(fullAAD, aad...)
+	fullAAD = append(fullAAD, wrapped.KEMEphemeralPub...)
+	dek, err := gcm.Open(nil, wrapped.WrapNonce, wrapped.Ciphertext, fullAAD)
 	if err != nil {
 		return nil, wrapError(ErrorCodeCryptoFailed, "failed to unwrap DEK", err)
 	}
 	return dek, nil
 }
 
-func (x25519AESGCMSuite) SealChunks(dek, headerAAD, baseNonce []byte, chunkSize int, plaintext []byte) ([]byte, error) {
-	return SealAESGCMChunks(dek, headerAAD, baseNonce, chunkSize, plaintext)
+func (x25519AESGCMSuite) SealStream(dek []byte, headerPrefixSHA256 [32]byte, noncePrefix []byte, chunkSize int, src io.Reader, dst io.Writer) (string, error) {
+	return SealAESGCMStream(dek, headerPrefixSHA256, noncePrefix, chunkSize, src, dst)
 }
 
-func (x25519AESGCMSuite) OpenChunks(dek, headerAAD, baseNonce []byte, chunkSize int, ciphertext []byte) ([]byte, error) {
-	return OpenAESGCMChunks(dek, headerAAD, baseNonce, chunkSize, ciphertext)
+func (x25519AESGCMSuite) OpenStream(dek []byte, headerPrefixSHA256 [32]byte, noncePrefix []byte, chunkSize int, src io.Reader, dst io.Writer) error {
+	return OpenAESGCMStream(dek, headerPrefixSHA256, noncePrefix, chunkSize, src, dst)
 }
 
-func SealAESGCMChunks(dek, headerAAD, baseNonce []byte, chunkSize int, plaintext []byte) ([]byte, error) {
+func SealAESGCMStream(dek []byte, headerPrefixSHA256 [32]byte, noncePrefix []byte, chunkSize int, src io.Reader, dst io.Writer) (string, error) {
 	if len(dek) != dekSizeBytes {
-		return nil, errorf(ErrorCodeCryptoFailed, "invalid DEK length")
+		return "", errorf(ErrorCodeCryptoFailed, "invalid DEK length")
 	}
-	if chunkSize <= 0 {
-		return nil, errorf(ErrorCodeInvalidArgument, "chunk size must be positive")
+	if chunkSize < MinChunkSize || chunkSize > MaxChunkSize {
+		return "", errorf(ErrorCodeInvalidArgument, "chunk size %d out of bounds [%d..%d]", chunkSize, MinChunkSize, MaxChunkSize)
+	}
+	if len(noncePrefix) != payloadNoncePrefixSize {
+		return "", errorf(ErrorCodeCryptoFailed, "invalid payload nonce prefix length")
 	}
 	block, err := aes.NewCipher(dek)
 	if err != nil {
-		return nil, wrapError(ErrorCodeCryptoFailed, "failed to initialize AES cipher", err)
+		return "", wrapError(ErrorCodeCryptoFailed, "failed to initialize AES cipher", err)
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return nil, wrapError(ErrorCodeCryptoFailed, "failed to initialize AES-GCM", err)
-	}
-	if len(baseNonce) != gcm.NonceSize() {
-		return nil, errorf(ErrorCodeCryptoFailed, "invalid base nonce length")
+		return "", wrapError(ErrorCodeCryptoFailed, "failed to initialize AES-GCM", err)
 	}
 
-	var out bytes.Buffer
-	totalLen := len(plaintext)
-	if totalLen == 0 {
-		nonce := deriveChunkNonce(baseNonce, 0)
-		aad := deriveChunkAAD(headerAAD, 0, true)
-		sealed := gcm.Seal(nil, nonce, nil, aad)
-		out.Write(sealed)
-		return out.Bytes(), nil
-	}
+	hasher := sha256.New()
+	mw := io.MultiWriter(dst, hasher)
+	buf := make([]byte, chunkSize+1)
+	var sealedBuf []byte
+	var chunkIdx uint32
 
-	var chunkIdx uint64
-	for offset := 0; offset < totalLen; offset += chunkSize {
-		end := min(offset+chunkSize, totalLen)
-		isFinal := end == totalLen
-		nonce := deriveChunkNonce(baseNonce, chunkIdx)
-		aad := deriveChunkAAD(headerAAD, chunkIdx, isFinal)
-		sealed := gcm.Seal(nil, nonce, plaintext[offset:end], aad)
-		out.Write(sealed)
+	for {
+		n, readErr := io.ReadFull(src, buf)
+		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+			return "", wrapError(ErrorCodeIOFailed, "failed to read plaintext chunk", readErr)
+		}
+		if n == 0 && chunkIdx > 0 {
+			break
+		}
+		isFinal := n <= chunkSize
+		plainLen := n
+		var carry byte
+		if !isFinal {
+			plainLen = chunkSize
+			carry = buf[chunkSize]
+		}
+		nonce := makeChunkNonce(noncePrefix, chunkIdx)
+		aad := makeChunkAAD(headerPrefixSHA256, chunkIdx, isFinal)
+		sealedBuf = gcm.Seal(sealedBuf[:0], nonce, buf[:plainLen], aad)
+		if _, err := mw.Write(sealedBuf); err != nil {
+			return "", wrapError(ErrorCodeIOFailed, "failed to write encrypted chunk", err)
+		}
+		if isFinal {
+			break
+		}
+		if chunkIdx == math.MaxUint32 {
+			return "", errorf(ErrorCodeCryptoFailed, "archive exceeds maximum chunk count")
+		}
 		chunkIdx++
+		buf[0] = carry
+		rem, remErr := io.ReadFull(src, buf[1:])
+		if remErr != nil && !errors.Is(remErr, io.EOF) && !errors.Is(remErr, io.ErrUnexpectedEOF) {
+			return "", wrapError(ErrorCodeIOFailed, "failed to read next plaintext chunk", remErr)
+		}
+		total := 1 + rem
+		for {
+			isLast := total <= chunkSize
+			curLen := total
+			var nextCarry byte
+			if !isLast {
+				curLen = chunkSize
+				nextCarry = buf[chunkSize]
+			}
+			nonce = makeChunkNonce(noncePrefix, chunkIdx)
+			aad = makeChunkAAD(headerPrefixSHA256, chunkIdx, isLast)
+			sealedBuf = gcm.Seal(sealedBuf[:0], nonce, buf[:curLen], aad)
+			if _, err := mw.Write(sealedBuf); err != nil {
+				return "", wrapError(ErrorCodeIOFailed, "failed to write encrypted chunk", err)
+			}
+			if isLast {
+				return hex.EncodeToString(hasher.Sum(nil)), nil
+			}
+			if chunkIdx == math.MaxUint32 {
+				return "", errorf(ErrorCodeCryptoFailed, "archive exceeds maximum chunk count")
+			}
+			chunkIdx++
+			buf[0] = nextCarry
+			rem, remErr = io.ReadFull(src, buf[1:])
+			if remErr != nil && !errors.Is(remErr, io.EOF) && !errors.Is(remErr, io.ErrUnexpectedEOF) {
+				return "", wrapError(ErrorCodeIOFailed, "failed to read next plaintext chunk", remErr)
+			}
+			total = 1 + rem
+		}
 	}
-	return out.Bytes(), nil
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-func OpenAESGCMChunks(dek, headerAAD, baseNonce []byte, chunkSize int, ciphertext []byte) ([]byte, error) {
+func OpenAESGCMStream(dek []byte, headerPrefixSHA256 [32]byte, noncePrefix []byte, chunkSize int, src io.Reader, dst io.Writer) error {
 	if len(dek) != dekSizeBytes {
-		return nil, errorf(ErrorCodeCryptoFailed, "invalid DEK length")
+		return errorf(ErrorCodeCryptoFailed, "invalid DEK length")
 	}
-	if chunkSize <= 0 {
-		return nil, errorf(ErrorCodeVerificationFailed, "invalid chunk size")
+	if chunkSize < MinChunkSize || chunkSize > MaxChunkSize {
+		return errorf(ErrorCodeVerificationFailed, "chunk size %d out of bounds [%d..%d]", chunkSize, MinChunkSize, MaxChunkSize)
+	}
+	if len(noncePrefix) != payloadNoncePrefixSize {
+		return errorf(ErrorCodeVerificationFailed, "invalid payload nonce prefix length")
 	}
 	block, err := aes.NewCipher(dek)
 	if err != nil {
-		return nil, wrapError(ErrorCodeCryptoFailed, "failed to initialize AES cipher", err)
+		return wrapError(ErrorCodeCryptoFailed, "failed to initialize AES cipher", err)
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return nil, wrapError(ErrorCodeCryptoFailed, "failed to initialize AES-GCM", err)
-	}
-	if len(baseNonce) != gcm.NonceSize() {
-		return nil, errorf(ErrorCodeVerificationFailed, "invalid base nonce length")
-	}
-	if len(ciphertext) < gcmTagSize {
-		return nil, errorf(ErrorCodeVerificationFailed, "encrypted payload is truncated")
+		return wrapError(ErrorCodeCryptoFailed, "failed to initialize AES-GCM", err)
 	}
 
 	encChunkSize := chunkSize + gcmTagSize
-	var out bytes.Buffer
-	var chunkIdx uint64
-	for offset := 0; offset < len(ciphertext); offset += encChunkSize {
-		end := min(offset+encChunkSize, len(ciphertext))
-		isFinal := end == len(ciphertext)
-		chunk := ciphertext[offset:end]
-		if len(chunk) < gcmTagSize {
-			return nil, errorf(ErrorCodeVerificationFailed, "encrypted chunk is truncated")
+	buf := make([]byte, encChunkSize+1)
+	var plainBuf []byte
+	var chunkIdx uint32
+
+	n, readErr := io.ReadFull(src, buf)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return wrapError(ErrorCodeIOFailed, "failed to read encrypted chunk", readErr)
+	}
+	if n < gcmTagSize {
+		return errorf(ErrorCodeVerificationFailed, "encrypted payload is truncated")
+	}
+
+	for {
+		isFinal := n <= encChunkSize
+		curLen := n
+		var carry byte
+		if !isFinal {
+			curLen = encChunkSize
+			carry = buf[encChunkSize]
 		}
-		nonce := deriveChunkNonce(baseNonce, chunkIdx)
-		aad := deriveChunkAAD(headerAAD, chunkIdx, isFinal)
-		plain, err := gcm.Open(nil, nonce, chunk, aad)
+		if curLen < gcmTagSize {
+			return errorf(ErrorCodeVerificationFailed, "encrypted chunk is truncated")
+		}
+		nonce := makeChunkNonce(noncePrefix, chunkIdx)
+		aad := makeChunkAAD(headerPrefixSHA256, chunkIdx, isFinal)
+		plainBuf, err = gcm.Open(plainBuf[:0], nonce, buf[:curLen], aad)
 		if err != nil {
-			return nil, wrapError(ErrorCodeVerificationFailed, "failed to authenticate encrypted archive chunk", err)
+			return wrapError(ErrorCodeVerificationFailed, "failed to authenticate encrypted archive chunk", err)
 		}
-		out.Write(plain)
+		if len(plainBuf) > 0 {
+			if _, err := dst.Write(plainBuf); err != nil {
+				return wrapError(ErrorCodeIOFailed, "failed to write decrypted chunk", err)
+			}
+		}
+		if isFinal {
+			return nil
+		}
+		if chunkIdx == math.MaxUint32 {
+			return errorf(ErrorCodeVerificationFailed, "archive exceeds maximum chunk count")
+		}
 		chunkIdx++
+		buf[0] = carry
+		rem, remErr := io.ReadFull(src, buf[1:])
+		if remErr != nil && !errors.Is(remErr, io.EOF) && !errors.Is(remErr, io.ErrUnexpectedEOF) {
+			return wrapError(ErrorCodeIOFailed, "failed to read next encrypted chunk", remErr)
+		}
+		n = 1 + rem
 	}
-	return out.Bytes(), nil
 }
 
-func deriveChunkNonce(baseNonce []byte, chunkIdx uint64) []byte {
-	nonce := make([]byte, len(baseNonce))
-	copy(nonce, baseNonce)
-	var idxBuf [8]byte
-	binary.BigEndian.PutUint64(idxBuf[:], chunkIdx)
-	start := len(nonce) - 8
-	for i := range 8 {
-		nonce[start+i] ^= idxBuf[i]
-	}
-	return nonce
+func makeChunkNonce(noncePrefix []byte, chunkIdx uint32) []byte {
+	var nonce [gcmNonceSize]byte
+	copy(nonce[:payloadNoncePrefixSize], noncePrefix)
+	binary.BigEndian.PutUint32(nonce[payloadNoncePrefixSize:], chunkIdx)
+	return nonce[:]
 }
 
-func deriveChunkAAD(headerAAD []byte, chunkIdx uint64, isFinal bool) []byte {
-	aad := make([]byte, 0, len(headerAAD)+9)
-	aad = append(aad, headerAAD...)
-	var idxBuf [8]byte
-	binary.BigEndian.PutUint64(idxBuf[:], chunkIdx)
-	aad = append(aad, idxBuf[:]...)
+func makeChunkAAD(headerPrefixSHA256 [32]byte, chunkIdx uint32, isFinal bool) []byte {
+	var aad [32 + 4 + 1]byte
+	copy(aad[:32], headerPrefixSHA256[:])
+	binary.BigEndian.PutUint32(aad[32:36], chunkIdx)
 	if isFinal {
-		aad = append(aad, 1)
-	} else {
-		aad = append(aad, 0)
+		aad[36] = 1
 	}
-	return aad
+	return aad[:]
 }
 
 type KeyMaterial struct {
@@ -445,9 +523,14 @@ type keyRingIndex struct {
 	ActiveKeyID string `json:"active_key_id"`
 }
 
-func NewKeyStore(dir string, registry *CryptoRegistry, now func() time.Time) (*KeyStore, error) {
-	if strings.TrimSpace(dir) == "" {
-		return nil, errorf(ErrorCodeInvalidArgument, "key directory must not be empty")
+func NewKeyStore(keyPathOrDir string, registry *CryptoRegistry, now func() time.Time) (*KeyStore, error) {
+	clean := strings.TrimSpace(keyPathOrDir)
+	if clean == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "key path must not be empty")
+	}
+	dir := clean
+	if strings.HasSuffix(strings.ToLower(clean), ".json") {
+		dir = filepath.Dir(clean)
 	}
 	if registry == nil {
 		registry = NewDefaultCryptoRegistry()
@@ -520,6 +603,29 @@ func (s *KeyStore) Load(keyID string) (DecodedKey, error) {
 	}
 	defer func() { _ = root.Close() }()
 	return readKeyFromRoot(root, keyID)
+}
+
+func (s *KeyStore) Delete(keyID string) error {
+	if s == nil {
+		return errorf(ErrorCodeInvalidArgument, "key store must not be nil")
+	}
+	if !isSafeKeyID(keyID) {
+		return errorf(ErrorCodeInvalidArgument, "invalid key identifier")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return wrapError(ErrorCodeIOFailed, "failed to open key directory", err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.Remove(keyFileName(keyID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return wrapError(ErrorCodeIOFailed, "failed to remove archive key", err)
+	}
+	return nil
 }
 
 func (s *KeyStore) generateAndStoreLocked(root *os.Root, sigAlg, encAlg string, activate bool) (DecodedKey, error) {

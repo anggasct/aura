@@ -81,7 +81,7 @@ func (s *SQLiteStore) AppendTombstone(ctx context.Context, t *Tombstone) error {
 	return nil
 }
 
-func (s *SQLiteStore) InsertTombstoneIdempotent(ctx context.Context, t *Tombstone) (bool, error) {
+func (s *SQLiteStore) MergeTombstone(ctx context.Context, t *Tombstone) (bool, error) {
 	if s == nil || s.db == nil {
 		return false, errorf(ErrorCodeInvalidArgument, "archive store must not be nil")
 	}
@@ -91,23 +91,26 @@ func (s *SQLiteStore) InsertTombstoneIdempotent(ctx context.Context, t *Tombston
 	if !validTargetKind(t.TargetKind) {
 		return false, errorf(ErrorCodeInvalidArgument, "unsupported target kind %q", t.TargetKind)
 	}
-	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		INSERT OR IGNORE INTO archive_tombstone (
-			id, owner_id, seq, target_kind, target_id, reason,
-			prev_tombstone_sha256, entry_sha256,
-			sig_alg, signer_key_id, signature_b64, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, t.ID, t.OwnerID, t.Seq, t.TargetKind, t.TargetID, t.Reason,
-		t.PrevTombstoneSHA256, t.EntrySHA256,
-		t.SigAlg, t.SignerKeyID, t.SignatureB64, t.CreatedAt)
-	if err != nil {
-		return false, classifyStorageError(err, "failed to import archive tombstone")
+	conn := sqlite.Conn(ctx, s.db)
+	var existingEntryHash string
+	err := conn.QueryRowContext(ctx, `
+		SELECT entry_sha256
+		FROM archive_tombstone
+		WHERE owner_id = ? AND seq = ?
+	`, t.OwnerID, t.Seq).Scan(&existingEntryHash)
+	if err == nil {
+		if existingEntryHash == t.EntrySHA256 {
+			return false, nil
+		}
+		return false, errorf(ErrorCodeVerificationFailed, "diverging tombstone chain at seq %d", t.Seq)
 	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return false, classifyStorageError(err, "failed to inspect tombstone import count")
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, classifyStorageError(err, "failed to check existing tombstone sequence")
 	}
-	return affected > 0, nil
+	if err := s.AppendTombstone(ctx, t); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *SQLiteStore) ListTombstones(ctx context.Context, ownerID string) ([]Tombstone, error) {

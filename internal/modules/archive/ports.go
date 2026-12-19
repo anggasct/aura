@@ -4,17 +4,28 @@ import (
 	"context"
 )
 
+type SessionForkRecord struct {
+	ID                string  `json:"id"`
+	SourceSessionID   string  `json:"source_session_id"`
+	ChildSessionID    string  `json:"child_session_id"`
+	SourceSequence    int64   `json:"source_sequence"`
+	SourceEventDigest string  `json:"source_event_digest"`
+	IdempotencyKey    *string `json:"idempotency_key,omitempty"`
+	CreatedAt         string  `json:"created_at"`
+}
+
 type SessionRecord struct {
-	ID           string `json:"id"`
-	OwnerID      string `json:"owner_id"`
-	AgentID      string `json:"agent_id"`
-	Origin       string `json:"origin"`
-	DeliveryMode string `json:"delivery_mode"`
-	Title        string `json:"title"`
-	TitleLocked  bool   `json:"title_locked"`
-	MetadataJSON string `json:"metadata_json"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	ID           string              `json:"id"`
+	OwnerID      string              `json:"owner_id"`
+	AgentID      string              `json:"agent_id"`
+	Origin       string              `json:"origin"`
+	DeliveryMode string              `json:"delivery_mode"`
+	Title        string              `json:"title"`
+	TitleLocked  bool                `json:"title_locked"`
+	MetadataJSON string              `json:"metadata_json"`
+	CreatedAt    string              `json:"created_at"`
+	UpdatedAt    string              `json:"updated_at"`
+	Forks        []SessionForkRecord `json:"forks,omitempty"`
 }
 
 type EventRecord struct {
@@ -87,6 +98,20 @@ type ProfileEvidenceRecord struct {
 	ObservedAt            string  `json:"observed_at"`
 }
 
+type ProfileForgetTombstoneRecord struct {
+	ID           string `json:"id"`
+	OwnerID      string `json:"owner_id"`
+	AgentID      string `json:"agent_id"`
+	ScopeKind    string `json:"scope_kind"`
+	Category     string `json:"category"`
+	FactKey      string `json:"fact_key"`
+	ValueDigest  string `json:"value_digest"`
+	EntityKey    string `json:"entity_key"`
+	TopicQuery   string `json:"topic_query"`
+	SourceCutoff string `json:"source_cutoff_at"`
+	CreatedAt    string `json:"created_at"`
+}
+
 type GoalRecord struct {
 	ID                       string `json:"id"`
 	OwnerID                  string `json:"owner_id"`
@@ -117,6 +142,56 @@ type GoalRecord struct {
 	CompletedAt              string `json:"completed_at"`
 }
 
+type GoalEnvelopeRecord struct {
+	ID                    string `json:"id"`
+	GoalID                string `json:"goal_id"`
+	Revision              int64  `json:"revision"`
+	AllowedToolsJSON      string `json:"allowed_tools_json"`
+	AllowedRecipientsJSON string `json:"allowed_recipients_json"`
+	AllowedDomainsJSON    string `json:"allowed_domains_json"`
+	MaxBudgetMicros       int64  `json:"max_budget_micros"`
+	MaxRuns               int64  `json:"max_runs"`
+	MaxStepsPerRun        int64  `json:"max_steps_per_run"`
+	Digest                string `json:"digest"`
+	ApprovedBy            string `json:"approved_by"`
+	ApprovedAt            string `json:"approved_at"`
+	ExpiresAt             string `json:"expires_at"`
+	RevokedAt             string `json:"revoked_at"`
+}
+
+type GoalPlanRecord struct {
+	ID                   string `json:"id"`
+	GoalID               string `json:"goal_id"`
+	Revision             int64  `json:"revision"`
+	Status               string `json:"status"`
+	Summary              string `json:"summary"`
+	StepsJSON            string `json:"steps_json"`
+	WorkflowsJSON        string `json:"workflows_json"`
+	WatchersJSON         string `json:"watchers_json"`
+	ProposedEnvelopeJSON string `json:"proposed_envelope_json"`
+	RenderedPlan         string `json:"rendered_plan"`
+	PlanDigest           string `json:"plan_digest"`
+	ExpansionReasonsJSON string `json:"expansion_reasons_json"`
+	TaintedSource        bool   `json:"tainted_source"`
+	ApprovalRequestedAt  string `json:"approval_requested_at"`
+	ApprovalRemindedAt   string `json:"approval_reminded_at"`
+	ApprovedAt           string `json:"approved_at"`
+	CreatedAt            string `json:"created_at"`
+	UpdatedAt            string `json:"updated_at"`
+}
+
+type PlaybookRecord struct {
+	ID          string `json:"id"`
+	OwnerID     string `json:"owner_id"`
+	AgentID     string `json:"agent_id"`
+	Name        string `json:"name"`
+	Content     string `json:"content"`
+	Status      string `json:"status"`
+	MetadataRaw string `json:"metadata_json"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
 type ArtifactRecord struct {
 	ID           string  `json:"id"`
 	BlobDigest   string  `json:"blob_digest"`
@@ -133,7 +208,9 @@ type SessionPort interface {
 	ListOwnerSessions(ctx context.Context, ownerID string) ([]SessionRecord, error)
 	ListOwnerEvents(ctx context.Context, ownerID string) ([]EventRecord, error)
 	ImportSession(ctx context.Context, record *SessionRecord) (bool, error)
+	ImportSessionFork(ctx context.Context, record *SessionForkRecord) (bool, error)
 	ImportEvent(ctx context.Context, record *EventRecord) (bool, error)
+	ListChildForkIDs(ctx context.Context, ownerID, sessionID string) ([]string, error)
 	DeleteOwnerSession(ctx context.Context, ownerID, sessionID string) (bool, error)
 }
 
@@ -148,25 +225,43 @@ type MemoryPort interface {
 type ProfilePort interface {
 	ListOwnerFacts(ctx context.Context, ownerID string) ([]ProfileFactRecord, error)
 	ListOwnerEvidence(ctx context.Context, ownerID string) ([]ProfileEvidenceRecord, error)
-	ImportFact(ctx context.Context, record *ProfileFactRecord) (bool, error)
+	ListOwnerForgetTombstones(ctx context.Context, ownerID string) ([]ProfileForgetTombstoneRecord, error)
+	ImportFactWithoutLinks(ctx context.Context, record *ProfileFactRecord) (bool, error)
+	UpdateFactLinks(ctx context.Context, ownerID, factID string, conflictsWithID, supersededByID *string) error
 	ImportEvidence(ctx context.Context, record *ProfileEvidenceRecord) (bool, error)
+	ImportForgetTombstone(ctx context.Context, record *ProfileForgetTombstoneRecord) (bool, error)
 	DeleteOwnerFact(ctx context.Context, ownerID, factID string) (bool, error)
 	DeleteOwnerEntity(ctx context.Context, ownerID, entityID string) (bool, error)
 	DeleteSessionEvidence(ctx context.Context, ownerID, sessionID string) error
+	DeleteDocumentEvidence(ctx context.Context, ownerID, documentID string) error
 	RebuildFTS(ctx context.Context) error
 	BackfillEmbeddingsOnce(ctx context.Context, maxRows int) (int, error)
 }
 
 type GoalPort interface {
 	ListOwnerGoals(ctx context.Context, ownerID string) ([]GoalRecord, error)
+	ListOwnerGoalEnvelopes(ctx context.Context, ownerID string) ([]GoalEnvelopeRecord, error)
+	ListOwnerGoalPlans(ctx context.Context, ownerID string) ([]GoalPlanRecord, error)
 	ImportGoal(ctx context.Context, record *GoalRecord) (bool, error)
+	ImportGoalEnvelope(ctx context.Context, record *GoalEnvelopeRecord) (bool, error)
+	ImportGoalPlan(ctx context.Context, record *GoalPlanRecord) (bool, error)
+}
+
+type PlaybookPort interface {
+	ListOwnerPlaybooks(ctx context.Context, ownerID string) ([]PlaybookRecord, error)
+	ImportPlaybook(ctx context.Context, record *PlaybookRecord) (bool, error)
+	DeleteOwnerPlaybook(ctx context.Context, ownerID, playbookID string) (bool, error)
+}
+
+type ConsolidationErasurePort interface {
+	EraseTarget(ctx context.Context, ownerID, targetKind, targetID string) error
 }
 
 type ArtifactPort interface {
 	ListOwnerArtifacts(ctx context.Context, ownerID string) ([]ArtifactRecord, error)
 	ReadBlob(ctx context.Context, digest string) ([]byte, error)
 	ImportArtifact(ctx context.Context, record *ArtifactRecord, content []byte) (bool, error)
-	DeleteOwnerArtifact(ctx context.Context, ownerID, artifactID string) (bool, []string, error)
+	DeleteOwnerArtifact(ctx context.Context, ownerID, artifactID string) (deleted bool, unlinked []string, err error)
 	DeleteSessionArtifacts(ctx context.Context, ownerID, sessionID string) ([]string, error)
 	UnlinkBlobs(relPaths []string)
 }

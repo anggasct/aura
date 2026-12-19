@@ -32,6 +32,34 @@ type ArchiveFact struct {
 	UpdatedAt               string
 }
 
+type ArchiveEvidence struct {
+	ID                    string
+	FactID                string
+	SourceEventID         *string
+	SourceDocID           *string
+	SourceDigest          string
+	ExtractorProvider     *string
+	ExtractorModel        *string
+	ExtractorModelVersion *string
+	PromptVersion         *string
+	PromptDigest          *string
+	ObservedAt            string
+}
+
+type ArchiveForgetTombstone struct {
+	ID           string
+	OwnerID      string
+	AgentID      string
+	ScopeKind    string
+	Category     string
+	FactKey      string
+	ValueDigest  string
+	EntityKey    string
+	TopicQuery   string
+	SourceCutoff string
+	CreatedAt    string
+}
+
 func (s *SQLiteStore) ListOwnerFactsForArchive(ctx context.Context, ownerID string) ([]ArchiveFact, error) {
 	if s == nil || s.db == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "profile store must not be nil")
@@ -107,13 +135,7 @@ func (s *SQLiteStore) ImportArchiveFact(ctx context.Context, rec *ArchiveFact) (
 	if rec.OwnerVerified {
 		ownerVerified = 1
 	}
-	var conflictsWith, supersededBy, validFrom, validUntil, fadedAt, taintSource any
-	if rec.ConflictsWithID != nil {
-		conflictsWith = *rec.ConflictsWithID
-	}
-	if rec.SupersededByID != nil {
-		supersededBy = *rec.SupersededByID
-	}
+	var validFrom, validUntil, fadedAt, taintSource any
 	if rec.ValidFrom != nil {
 		validFrom = *rec.ValidFrom
 	}
@@ -132,11 +154,10 @@ func (s *SQLiteStore) ImportArchiveFact(ctx context.Context, rec *ArchiveFact) (
 			status, origin, owner_verified, confidence, confidence_policy_version,
 			conflicts_with_id, superseded_by_id, valid_from, valid_until, faded_at,
 			taint_source, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)
 	`, rec.ID, rec.OwnerID, rec.AgentID, rec.Category, rec.FactKey, rec.FactValue, rec.ValueDigest,
 		rec.Status, rec.Origin, ownerVerified, rec.Confidence, rec.ConfidencePolicyVersion,
-		conflictsWith, supersededBy, validFrom, validUntil, fadedAt,
-		taintSource, rec.CreatedAt, rec.UpdatedAt)
+		validFrom, validUntil, fadedAt, taintSource, rec.CreatedAt, rec.UpdatedAt)
 	if err != nil {
 		return false, sqlite.Classify(err)
 	}
@@ -145,6 +166,28 @@ func (s *SQLiteStore) ImportArchiveFact(ctx context.Context, rec *ArchiveFact) (
 		return false, sqlite.Classify(err)
 	}
 	return n > 0, nil
+}
+
+func (s *SQLiteStore) UpdateArchiveFactLinks(ctx context.Context, ownerID, factID string, conflictsWithID, supersededByID *string) error {
+	if s == nil || s.db == nil {
+		return fault.New(ErrorCodeInvalidArgument, "profile store must not be nil")
+	}
+	var cw, sb any
+	if conflictsWithID != nil {
+		cw = *conflictsWithID
+	}
+	if supersededByID != nil {
+		sb = *supersededByID
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE profile_fact
+		SET conflicts_with_id = COALESCE(?, conflicts_with_id),
+		    superseded_by_id = COALESCE(?, superseded_by_id)
+		WHERE owner_id = ? AND id = ?
+	`, cw, sb, ownerID, factID); err != nil {
+		return sqlite.Classify(err)
+	}
+	return nil
 }
 
 func (s *SQLiteStore) DeleteOwnerFactForArchive(ctx context.Context, ownerID, factID string) (bool, error) {
@@ -179,20 +222,6 @@ func (s *SQLiteStore) DeleteOwnerEntityForArchive(ctx context.Context, ownerID, 
 		return false, sqlite.Classify(err)
 	}
 	return n > 0, nil
-}
-
-type ArchiveEvidence struct {
-	ID                    string
-	FactID                string
-	SourceEventID         *string
-	SourceDocID           *string
-	SourceDigest          string
-	ExtractorProvider     *string
-	ExtractorModel        *string
-	ExtractorModelVersion *string
-	PromptVersion         *string
-	PromptDigest          *string
-	ObservedAt            string
 }
 
 func (s *SQLiteStore) ListOwnerEvidenceForArchive(ctx context.Context, ownerID string) ([]ArchiveEvidence, error) {
@@ -306,6 +335,63 @@ func (s *SQLiteStore) ImportArchiveEvidence(ctx context.Context, rec *ArchiveEvi
 	return n > 0, nil
 }
 
+func (s *SQLiteStore) ListOwnerForgetTombstonesForArchive(ctx context.Context, ownerID string) ([]ArchiveForgetTombstone, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "profile store must not be nil")
+	}
+	if strings.TrimSpace(ownerID) == "" {
+		return nil, fault.New(ErrorCodeInvalidArgument, "owner id must not be empty")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT id, owner_id, agent_id, scope_kind, category, fact_key,
+		       value_digest, entity_key, topic_query, source_cutoff_at, created_at
+		FROM profile_forget_tombstone
+		WHERE owner_id = ?
+		ORDER BY created_at ASC, id ASC
+	`, ownerID)
+	if err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]ArchiveForgetTombstone, 0)
+	for rows.Next() {
+		var rec ArchiveForgetTombstone
+		if err := rows.Scan(
+			&rec.ID, &rec.OwnerID, &rec.AgentID, &rec.ScopeKind, &rec.Category, &rec.FactKey,
+			&rec.ValueDigest, &rec.EntityKey, &rec.TopicQuery, &rec.SourceCutoff, &rec.CreatedAt,
+		); err != nil {
+			return nil, sqlite.Classify(err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) ImportArchiveForgetTombstone(ctx context.Context, rec *ArchiveForgetTombstone) (bool, error) {
+	if s == nil || s.db == nil || rec == nil {
+		return false, fault.New(ErrorCodeInvalidArgument, "profile store and forget tombstone must not be nil")
+	}
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT OR IGNORE INTO profile_forget_tombstone (
+			id, owner_id, agent_id, scope_kind, category, fact_key,
+			value_digest, entity_key, topic_query, source_cutoff_at, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, rec.ID, rec.OwnerID, rec.AgentID, rec.ScopeKind, rec.Category, rec.FactKey,
+		rec.ValueDigest, rec.EntityKey, rec.TopicQuery, rec.SourceCutoff, rec.CreatedAt)
+	if err != nil {
+		return false, sqlite.Classify(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, sqlite.Classify(err)
+	}
+	return n > 0, nil
+}
+
 func (s *SQLiteStore) DeleteSessionEvidenceForArchive(ctx context.Context, ownerID, sessionID string) error {
 	if s == nil || s.db == nil {
 		return fault.New(ErrorCodeInvalidArgument, "profile store must not be nil")
@@ -315,6 +401,21 @@ func (s *SQLiteStore) DeleteSessionEvidenceForArchive(ctx context.Context, owner
 		WHERE fact_id IN (SELECT id FROM profile_fact WHERE owner_id = ?)
 		  AND source_event_id IN (SELECT id FROM runtime_event WHERE session_id = ?)
 	`, ownerID, sessionID)
+	if err != nil {
+		return sqlite.Classify(err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) DeleteDocumentEvidenceForArchive(ctx context.Context, ownerID, documentID string) error {
+	if s == nil || s.db == nil {
+		return fault.New(ErrorCodeInvalidArgument, "profile store must not be nil")
+	}
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		DELETE FROM profile_evidence
+		WHERE fact_id IN (SELECT id FROM profile_fact WHERE owner_id = ?)
+		  AND source_doc_id = ?
+	`, ownerID, documentID)
 	if err != nil {
 		return sqlite.Classify(err)
 	}

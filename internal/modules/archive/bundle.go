@@ -5,7 +5,10 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -37,11 +40,15 @@ type openedBundle struct {
 	Encrypted           bool
 	Envelope            *Envelope
 	InnerManifestSHA256 string
+	OuterSignerKeyID    string
+	InnerSignerKeyID    string
+	InnerKeyStatus      string
 	Payload             bundlePayload
 }
 
 type KeyResolver interface {
-	Load(keyID string) (DecodedKey, error)
+	ResolveVerifyKey(keyID, sigAlg string) (pub []byte, status string, err error)
+	ResolveDecryptKey(keyID string) (DecodedKey, error)
 }
 
 type compositeKeyResolver struct {
@@ -57,20 +64,39 @@ func newCompositeKeyResolver(store *KeyStore, retired []RetiredPublicKey) *compo
 	return &compositeKeyResolver{store: store, retired: m}
 }
 
-func (r *compositeKeyResolver) Load(keyID string) (DecodedKey, error) {
+func (r *compositeKeyResolver) ResolveVerifyKey(keyID, sigAlg string) (pub []byte, status string, err error) {
 	if rk, ok := r.retired[keyID]; ok {
 		if rk.Status == KeyStatusRevoked {
-			return DecodedKey{}, errorf(ErrorCodeVerificationFailed, "archive signing key %q is revoked", keyID)
+			return nil, "", errorf(ErrorCodeVerificationFailed, "archive signing key %q is revoked", keyID)
 		}
-		pub, err := base64.StdEncoding.DecodeString(rk.PublicKeyB64)
-		if err != nil {
-			return DecodedKey{}, wrapError(ErrorCodeVerificationFailed, "invalid retired public key encoding", err)
+		if rk.SigAlg != sigAlg {
+			return nil, "", errorf(ErrorCodeVerificationFailed, "signing algorithm mismatch for retired key %q", keyID)
 		}
-		return DecodedKey{
-			KeyID:      rk.KeyID,
-			SigAlg:     rk.SigAlg,
-			SignPublic: pub,
-		}, nil
+		decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(rk.PublicKeyB64))
+		if decErr != nil || len(decoded) == 0 {
+			return nil, "", wrapError(ErrorCodeVerificationFailed, "invalid retired public key encoding", decErr)
+		}
+		return decoded, KeyStatusRetired, nil
+	}
+	if r.store == nil {
+		return nil, "", errorf(ErrorCodeKeyNotFound, "archive key %q not found", keyID)
+	}
+	k, loadErr := r.store.Load(keyID)
+	if loadErr != nil {
+		return nil, "", loadErr
+	}
+	if k.SigAlg != sigAlg {
+		return nil, "", errorf(ErrorCodeVerificationFailed, "signing algorithm mismatch for key %q", keyID)
+	}
+	return k.SignPublic, KeyStatusActive, nil
+}
+
+func (r *compositeKeyResolver) ResolveDecryptKey(keyID string) (DecodedKey, error) {
+	if rk, ok := r.retired[keyID]; ok && rk.Status == KeyStatusRevoked {
+		return DecodedKey{}, errorf(ErrorCodeVerificationFailed, "archive decryption key %q is revoked", keyID)
+	}
+	if r.store == nil {
+		return DecodedKey{}, errorf(ErrorCodeKeyNotFound, "archive key %q not found", keyID)
 	}
 	return r.store.Load(keyID)
 }
@@ -79,44 +105,35 @@ func isTarPath(p string) bool {
 	return strings.HasSuffix(strings.ToLower(p), ".tar")
 }
 
-func encodeTarPayload(payload *bundlePayload, modTime time.Time) ([]byte, error) {
+func writeTarPayload(w io.Writer, payload *bundlePayload) error {
 	if payload == nil {
-		return nil, errorf(ErrorCodeInvalidArgument, "bundle payload must not be nil")
+		return errorf(ErrorCodeInvalidArgument, "bundle payload must not be nil")
 	}
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
+	entries := make(map[string][]byte, 1+len(payload.Streams)+len(payload.Blobs))
+	entries[ManifestFileName] = payload.ManifestBytes
+	for name, data := range payload.Streams {
+		entries[name] = data
+	}
+	for digest, data := range payload.Blobs {
+		entries[path.Join(BlobsDirName, digest)] = data
+	}
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	slices.Sort(names)
 
-	if err := writeTarEntry(tw, ManifestFileName, payload.ManifestBytes, modTime); err != nil {
-		return nil, err
-	}
-
-	streamNames := make([]string, 0, len(payload.Streams))
-	for name := range payload.Streams {
-		streamNames = append(streamNames, name)
-	}
-	slices.Sort(streamNames)
-	for _, name := range streamNames {
-		if err := writeTarEntry(tw, name, payload.Streams[name], modTime); err != nil {
-			return nil, err
+	tw := tar.NewWriter(w)
+	zeroTime := time.Unix(0, 0).UTC()
+	for _, name := range names {
+		if err := writeTarEntry(tw, name, entries[name], zeroTime); err != nil {
+			return err
 		}
 	}
-
-	blobDigests := make([]string, 0, len(payload.Blobs))
-	for digest := range payload.Blobs {
-		blobDigests = append(blobDigests, digest)
-	}
-	slices.Sort(blobDigests)
-	for _, digest := range blobDigests {
-		entryName := path.Join(BlobsDirName, digest)
-		if err := writeTarEntry(tw, entryName, payload.Blobs[digest], modTime); err != nil {
-			return nil, err
-		}
-	}
-
 	if err := tw.Close(); err != nil {
-		return nil, wrapError(ErrorCodeIOFailed, "failed to finalize archive tar", err)
+		return wrapError(ErrorCodeIOFailed, "failed to finalize archive tar", err)
 	}
-	return buf.Bytes(), nil
+	return nil
 }
 
 func writeTarEntry(tw *tar.Writer, name string, data []byte, modTime time.Time) error {
@@ -137,8 +154,8 @@ func writeTarEntry(tw *tar.Writer, name string, data []byte, modTime time.Time) 
 	return nil
 }
 
-func decodeTarEntries(raw []byte) (map[string][]byte, error) {
-	tr := tar.NewReader(bytes.NewReader(raw))
+func decodeTarEntriesFromReader(r io.Reader) (map[string][]byte, error) {
+	tr := tar.NewReader(r)
 	entries := make(map[string][]byte)
 	for range maxTarEntryCount {
 		hdr, err := tr.Next()
@@ -158,14 +175,15 @@ func decodeTarEntries(raw []byte) (map[string][]byte, error) {
 		if cleanName == "." || strings.HasPrefix(cleanName, "/") || strings.HasPrefix(cleanName, "..") || strings.Contains(cleanName, "/../") {
 			return nil, errorf(ErrorCodeVerificationFailed, "unsafe archive entry path")
 		}
+		if _, dup := entries[cleanName]; dup {
+			return nil, errorf(ErrorCodeVerificationFailed, "duplicate archive entry %q", cleanName)
+		}
 		limit := int64(maxStreamBytes)
 		switch {
 		case strings.HasPrefix(cleanName, BlobsDirName+"/"):
 			limit = int64(maxBlobBytes)
 		case cleanName == ManifestFileName:
 			limit = int64(maxManifestBytes)
-		case cleanName == EnvelopeFileName:
-			limit = int64(maxEnvelopeBytes)
 		}
 		if hdr.Size < 0 || hdr.Size > limit {
 			return nil, errorf(ErrorCodeVerificationFailed, "archive entry %q exceeds size limit", cleanName)
@@ -182,24 +200,37 @@ func decodeTarEntries(raw []byte) (map[string][]byte, error) {
 	return nil, errorf(ErrorCodeVerificationFailed, "archive exceeds maximum entry count")
 }
 
-func writePlaintextBundle(outputPath string, payload *bundlePayload, modTime time.Time) error {
+func writePlaintextBundle(outputPath string, payload *bundlePayload) error {
 	if isTarPath(outputPath) {
-		tarBytes, err := encodeTarPayload(payload, modTime)
-		if err != nil {
+		var buf bytes.Buffer
+		if err := writeTarPayload(&buf, payload); err != nil {
 			return err
 		}
-		return atomicWriteFile(outputPath, tarBytes)
+		return atomicWriteFile(outputPath, buf.Bytes())
 	}
-	if err := os.MkdirAll(outputPath, os.FileMode(keyDirMode)); err != nil {
-		return wrapError(ErrorCodeIOFailed, "failed to create archive output directory", err)
+	parentDir := filepath.Dir(outputPath)
+	if err := os.MkdirAll(parentDir, os.FileMode(keyDirMode)); err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to create archive parent directory", err)
 	}
-	root, err := os.OpenRoot(outputPath)
+	stageDir, err := os.MkdirTemp(parentDir, ".archive-stage-*")
 	if err != nil {
-		return wrapError(ErrorCodeIOFailed, "failed to open archive output directory", err)
+		return wrapError(ErrorCodeIOFailed, "failed to create archive staging directory", err)
 	}
-	defer func() { _ = root.Close() }()
-
-	if err := atomicWriteInRoot(outputPath, root, ManifestFileName, payload.ManifestBytes); err != nil {
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+	if err := os.Chmod(stageDir, os.FileMode(keyDirMode)); err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to set archive staging permissions", err)
+	}
+	root, err := os.OpenRoot(stageDir)
+	if err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to open archive staging directory", err)
+	}
+	if err := atomicWriteInRoot(stageDir, root, ManifestFileName, payload.ManifestBytes); err != nil {
+		_ = root.Close()
 		return err
 	}
 	streamNames := make([]string, 0, len(payload.Streams))
@@ -208,12 +239,16 @@ func writePlaintextBundle(outputPath string, payload *bundlePayload, modTime tim
 	}
 	slices.Sort(streamNames)
 	for _, name := range streamNames {
-		if err := atomicWriteInRoot(outputPath, root, name, payload.Streams[name]); err != nil {
+		if err := atomicWriteInRoot(stageDir, root, name, payload.Streams[name]); err != nil {
+			_ = root.Close()
 			return err
 		}
 	}
+	if err := root.Close(); err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to close archive staging root", err)
+	}
 	if len(payload.Blobs) > 0 {
-		blobsDir := filepath.Join(outputPath, BlobsDirName)
+		blobsDir := filepath.Join(stageDir, BlobsDirName)
 		if err := os.MkdirAll(blobsDir, os.FileMode(keyDirMode)); err != nil {
 			return wrapError(ErrorCodeIOFailed, "failed to create archive blobs directory", err)
 		}
@@ -221,7 +256,6 @@ func writePlaintextBundle(outputPath string, payload *bundlePayload, modTime tim
 		if err != nil {
 			return wrapError(ErrorCodeIOFailed, "failed to open archive blobs directory", err)
 		}
-		defer func() { _ = blobsRoot.Close() }()
 		digests := make([]string, 0, len(payload.Blobs))
 		for digest := range payload.Blobs {
 			digests = append(digests, digest)
@@ -229,70 +263,86 @@ func writePlaintextBundle(outputPath string, payload *bundlePayload, modTime tim
 		slices.Sort(digests)
 		for _, digest := range digests {
 			if err := atomicWriteInRoot(blobsDir, blobsRoot, digest, payload.Blobs[digest]); err != nil {
+				_ = blobsRoot.Close()
 				return err
 			}
 		}
+		if err := blobsRoot.Close(); err != nil {
+			return wrapError(ErrorCodeIOFailed, "failed to close archive blobs root", err)
+		}
+	}
+	if err := os.RemoveAll(outputPath); err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to clear existing archive destination", err)
+	}
+	if err := os.Rename(stageDir, outputPath); err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to commit archive directory", err)
+	}
+	cleanup = false
+	if err := syncDir(parentDir); err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to sync archive parent directory", err)
 	}
 	return nil
 }
 
-func writeEncryptedBundle(outputPath string, envBytes, ciphertext []byte, modTime time.Time) error {
-	if isTarPath(outputPath) {
-		var buf bytes.Buffer
-		tw := tar.NewWriter(&buf)
-		if err := writeTarEntry(tw, EnvelopeFileName, envBytes, modTime); err != nil {
-			return err
-		}
-		if err := writeTarEntry(tw, PayloadFileName, ciphertext, modTime); err != nil {
-			return err
-		}
-		if err := tw.Close(); err != nil {
-			return wrapError(ErrorCodeIOFailed, "failed to finalize encrypted archive tar", err)
-		}
-		return atomicWriteFile(outputPath, buf.Bytes())
+func writeFramedEnvelopeFile(outputPath string, envBytes []byte, ciphertextSrc io.Reader) error {
+	n := len(envBytes)
+	if n == 0 || n > maxEnvelopeBytes {
+		return errorf(ErrorCodeCryptoFailed, "envelope header size out of bounds")
 	}
-	if err := os.MkdirAll(outputPath, os.FileMode(keyDirMode)); err != nil {
-		return wrapError(ErrorCodeIOFailed, "failed to create archive output directory", err)
+	parentDir := filepath.Dir(outputPath)
+	baseName := filepath.Base(outputPath)
+	if err := os.MkdirAll(parentDir, os.FileMode(keyDirMode)); err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to create archive destination directory", err)
 	}
-	root, err := os.OpenRoot(outputPath)
+	root, err := os.OpenRoot(parentDir)
 	if err != nil {
-		return wrapError(ErrorCodeIOFailed, "failed to open archive output directory", err)
+		return wrapError(ErrorCodeIOFailed, "failed to open archive destination directory", err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := atomicWriteInRoot(outputPath, root, EnvelopeFileName, envBytes); err != nil {
-		return err
+
+	tmpName := baseName + ".tmp." + randomHex(8)
+	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, os.FileMode(keyFileMode))
+	if err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to create temporary archive file", err)
 	}
-	return atomicWriteInRoot(outputPath, root, PayloadFileName, ciphertext)
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = root.Remove(tmpName)
+		}
+	}()
+
+	lenBuf := [4]byte{byte((n >> 24) & 0xff), byte((n >> 16) & 0xff), byte((n >> 8) & 0xff), byte(n & 0xff)}
+	if _, err := f.Write(lenBuf[:]); err != nil {
+		_ = f.Close()
+		return wrapError(ErrorCodeIOFailed, "failed to write envelope header length", err)
+	}
+	if _, err := f.Write(envBytes); err != nil {
+		_ = f.Close()
+		return wrapError(ErrorCodeIOFailed, "failed to write envelope header", err)
+	}
+	if _, err := io.Copy(f, ciphertextSrc); err != nil {
+		_ = f.Close()
+		return wrapError(ErrorCodeIOFailed, "failed to stream encrypted payload", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return wrapError(ErrorCodeIOFailed, "failed to sync archive file", err)
+	}
+	if err := f.Close(); err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to close archive file", err)
+	}
+	if err := root.Rename(tmpName, baseName); err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to commit archive file", err)
+	}
+	cleanup = false
+	if err := syncDir(parentDir); err != nil {
+		return wrapError(ErrorCodeIOFailed, "failed to sync archive parent directory", err)
+	}
+	return nil
 }
 
-func readBundleEntries(inputPath string) (map[string][]byte, error) {
-	info, err := os.Stat(inputPath)
-	if err != nil {
-		return nil, wrapError(ErrorCodeIOFailed, "archive path does not exist", err)
-	}
-	if !info.IsDir() {
-		dir := filepath.Dir(inputPath)
-		base := filepath.Base(inputPath)
-		root, err := os.OpenRoot(dir)
-		if err != nil {
-			return nil, wrapError(ErrorCodeIOFailed, "failed to open archive parent directory", err)
-		}
-		defer func() { _ = root.Close() }()
-		f, err := root.Open(base)
-		if err != nil {
-			return nil, wrapError(ErrorCodeIOFailed, "failed to open archive file", err)
-		}
-		defer func() { _ = f.Close() }()
-		raw, err := io.ReadAll(io.LimitReader(f, maxStreamBytes+1))
-		if err != nil {
-			return nil, wrapError(ErrorCodeIOFailed, "failed to read archive file", err)
-		}
-		if len(raw) > maxStreamBytes {
-			return nil, errorf(ErrorCodeVerificationFailed, "archive file exceeds size limit")
-		}
-		return decodeTarEntries(raw)
-	}
-
+func readDirectoryBundleEntries(inputPath string) (map[string][]byte, error) {
 	root, err := os.OpenRoot(inputPath)
 	if err != nil {
 		return nil, wrapError(ErrorCodeIOFailed, "failed to open archive directory", err)
@@ -308,7 +358,7 @@ func readBundleEntries(inputPath string) (map[string][]byte, error) {
 		name := de.Name()
 		if de.IsDir() {
 			if name != BlobsDirName {
-				continue
+				return nil, errorf(ErrorCodeVerificationFailed, "unexpected directory %q in archive", name)
 			}
 			blobsDir := filepath.Join(inputPath, BlobsDirName)
 			blobsRoot, bErr := os.OpenRoot(blobsDir)
@@ -322,7 +372,8 @@ func readBundleEntries(inputPath string) (map[string][]byte, error) {
 			}
 			for _, be := range blobEntries {
 				if be.IsDir() {
-					continue
+					_ = blobsRoot.Close()
+					return nil, errorf(ErrorCodeVerificationFailed, "unexpected subdirectory in blobs")
 				}
 				data, fErr := readFileFromRoot(blobsRoot, be.Name(), maxBlobBytes)
 				if fErr != nil {
@@ -335,11 +386,8 @@ func readBundleEntries(inputPath string) (map[string][]byte, error) {
 			continue
 		}
 		limit := maxStreamBytes
-		switch name {
-		case ManifestFileName:
+		if name == ManifestFileName {
 			limit = maxManifestBytes
-		case EnvelopeFileName:
-			limit = maxEnvelopeBytes
 		}
 		data, fErr := readFileFromRoot(root, name, limit)
 		if fErr != nil {
@@ -364,6 +412,32 @@ func readFileFromRoot(root *os.Root, name string, limit int) ([]byte, error) {
 		return nil, errorf(ErrorCodeVerificationFailed, "archive file %q exceeds size limit", name)
 	}
 	return data, nil
+}
+
+func readFramedEnvelopeHeader(r io.Reader) (env Envelope, isFramed bool, err error) {
+	var lenBuf [4]byte
+	if _, err = io.ReadFull(r, lenBuf[:]); err != nil {
+		return Envelope{}, false, wrapError(ErrorCodeVerificationFailed, "failed to read archive file header", err)
+	}
+	hdrLen := binary.BigEndian.Uint32(lenBuf[:])
+	if hdrLen == 0 || hdrLen > maxEnvelopeBytes {
+		return Envelope{}, false, nil
+	}
+	hdrBytes := make([]byte, hdrLen)
+	n, _ := io.ReadFull(r, hdrBytes)
+	if n != int(hdrLen) || len(hdrBytes) == 0 || hdrBytes[0] != '{' {
+		return Envelope{}, false, nil
+	}
+	if !json.Valid(hdrBytes) {
+		return Envelope{}, false, nil
+	}
+	if err := json.Unmarshal(hdrBytes, &env); err != nil {
+		return Envelope{}, false, err
+	}
+	if env.EnvelopeVersion == "" {
+		return Envelope{}, false, nil
+	}
+	return env, true, nil
 }
 
 func decodeEnvelopeWrappedDEK(env *Envelope) (WrappedDEK, error) {
@@ -396,80 +470,120 @@ func decodeEnvelopeWrappedDEK(env *Envelope) (WrappedDEK, error) {
 	return out, nil
 }
 
-func sealArchiveEnvelope(
+func sealArchiveEnvelopeToFile(
+	outputPath string,
 	reg *CryptoRegistry,
 	payload *bundlePayload,
 	key *DecodedKey,
 	chunkSize int,
-	modTime time.Time,
-) (env Envelope, envBytes, ciphertext []byte, err error) {
-	if chunkSize <= 0 {
+) (Envelope, error) {
+	if chunkSize < MinChunkSize || chunkSize > MaxChunkSize {
 		chunkSize = DefaultConfigChunkSize
-	}
-	tarBytes, err := encodeTarPayload(payload, modTime)
-	if err != nil {
-		return Envelope{}, nil, nil, err
 	}
 	encSuite, err := reg.EncryptionSuite(key.EncAlg)
 	if err != nil {
-		return Envelope{}, nil, nil, err
+		return Envelope{}, err
 	}
 	sigSuite, err := reg.SigningSuite(key.SigAlg)
 	if err != nil {
-		return Envelope{}, nil, nil, err
+		return Envelope{}, err
 	}
 	dek := make([]byte, dekSizeBytes)
 	if _, err := io.ReadFull(rand.Reader, dek); err != nil {
-		return Envelope{}, nil, nil, wrapError(ErrorCodeCryptoFailed, "failed to generate DEK", err)
-	}
-	wrapped, err := encSuite.WrapDEK(key.EncPublic, dek)
-	if err != nil {
-		return Envelope{}, nil, nil, err
-	}
-	baseNonce := make([]byte, gcmNonceSize)
-	if _, err := io.ReadFull(rand.Reader, baseNonce); err != nil {
-		return Envelope{}, nil, nil, wrapError(ErrorCodeCryptoFailed, "failed to generate payload base nonce", err)
+		return Envelope{}, wrapError(ErrorCodeCryptoFailed, "failed to generate DEK", err)
 	}
 	innerManifestSHA := sha256Hex(payload.ManifestBytes)
-	env = Envelope{
-		EnvelopeVersion:     EnvelopeVersion,
-		EncAlg:              encSuite.Algorithm(),
-		KDFAlg:              encSuite.KDFAlgorithm(),
-		KeyID:               key.KeyID,
-		KEMEphemeralPubB64:  base64.StdEncoding.EncodeToString(wrapped.KEMEphemeralPub),
-		KEMCiphertextB64:    base64.StdEncoding.EncodeToString(wrapped.KEMCiphertext),
-		KDFSaltB64:          base64.StdEncoding.EncodeToString(wrapped.KDFSalt),
-		WrapNonceB64:        base64.StdEncoding.EncodeToString(wrapped.WrapNonce),
-		WrappedDEKB64:       base64.StdEncoding.EncodeToString(wrapped.Ciphertext),
-		NonceB64:            base64.StdEncoding.EncodeToString(baseNonce),
-		ChunkSize:           chunkSize,
-		InnerManifestSHA256: innerManifestSHA,
-		SigAlg:              sigSuite.Algorithm(),
-		SignerKeyID:         key.KeyID,
-	}
-	headerAAD, err := EnvelopeHeaderAADBytes(&env)
+	wrapAAD := DEKWrapAAD(EnvelopeVersion, encSuite.Algorithm(), key.KeyID, innerManifestSHA)
+	wrapped, err := encSuite.WrapDEK(key.EncPublic, dek, wrapAAD)
 	if err != nil {
-		return Envelope{}, nil, nil, err
+		return Envelope{}, err
 	}
-	ciphertext, err = encSuite.SealChunks(dek, headerAAD, baseNonce, env.ChunkSize, tarBytes)
+	noncePrefix := make([]byte, payloadNoncePrefixSize)
+	if _, err := io.ReadFull(rand.Reader, noncePrefix); err != nil {
+		return Envelope{}, wrapError(ErrorCodeCryptoFailed, "failed to generate payload nonce prefix", err)
+	}
+	env := Envelope{
+		EnvelopeVersion:       EnvelopeVersion,
+		EncAlg:                encSuite.Algorithm(),
+		KDFAlg:                encSuite.KDFAlgorithm(),
+		KDFSaltB64:            base64.StdEncoding.EncodeToString(wrapped.KDFSalt),
+		RecipientKeyID:        key.KeyID,
+		KEMEphemeralPubB64:    base64.StdEncoding.EncodeToString(wrapped.KEMEphemeralPub),
+		KEMCiphertextB64:      base64.StdEncoding.EncodeToString(wrapped.KEMCiphertext),
+		WrapNonceB64:          base64.StdEncoding.EncodeToString(wrapped.WrapNonce),
+		WrappedDEKB64:         base64.StdEncoding.EncodeToString(wrapped.Ciphertext),
+		PayloadAEADAlg:        encSuite.PayloadAEADAlgorithm(),
+		ChunkSize:             chunkSize,
+		PayloadNoncePrefixB64: base64.StdEncoding.EncodeToString(noncePrefix),
+		InnerManifestSHA256:   innerManifestSHA,
+		SigAlg:                sigSuite.Algorithm(),
+		SignerKeyID:           key.KeyID,
+	}
+	headerPrefixSHA, err := EnvelopeHeaderPrefixSHA256(&env)
 	if err != nil {
-		return Envelope{}, nil, nil, err
+		return Envelope{}, err
 	}
-	env.CiphertextSHA256 = sha256Hex(ciphertext)
+
+	parentDir := filepath.Dir(outputPath)
+	if err := os.MkdirAll(parentDir, os.FileMode(keyDirMode)); err != nil {
+		return Envelope{}, wrapError(ErrorCodeIOFailed, "failed to create archive destination directory", err)
+	}
+	ctTmp, err := os.CreateTemp(parentDir, ".archive-ct-*")
+	if err != nil {
+		return Envelope{}, wrapError(ErrorCodeIOFailed, "failed to create ciphertext staging file", err)
+	}
+	ctPath := ctTmp.Name()
+	defer func() { _ = os.Remove(ctPath) }()
+
+	pr, pw := io.Pipe()
+	tarErrCh := make(chan error, 1)
+	go func() {
+		tarErrCh <- pw.CloseWithError(writeTarPayload(pw, payload))
+	}()
+
+	ciphertextSHA, sealErr := encSuite.SealStream(dek, headerPrefixSHA, noncePrefix, chunkSize, pr, ctTmp)
+	_ = pr.Close()
+	tarErr := <-tarErrCh
+	if sealErr != nil {
+		_ = ctTmp.Close()
+		return Envelope{}, sealErr
+	}
+	if tarErr != nil {
+		_ = ctTmp.Close()
+		return Envelope{}, tarErr
+	}
+	if _, err := ctTmp.Seek(0, io.SeekStart); err != nil {
+		_ = ctTmp.Close()
+		return Envelope{}, wrapError(ErrorCodeIOFailed, "failed to rewind ciphertext staging file", err)
+	}
+
+	env.CiphertextSHA256 = ciphertextSHA
 	signBytes, err := EnvelopeSigningBytes(&env)
 	if err != nil {
-		return Envelope{}, nil, nil, err
+		_ = ctTmp.Close()
+		return Envelope{}, err
 	}
 	sig, err := sigSuite.Sign(key.SignPrivate, signBytes)
 	if err != nil {
-		return Envelope{}, nil, nil, err
+		_ = ctTmp.Close()
+		return Envelope{}, err
 	}
 	env.SignatureB64 = base64.StdEncoding.EncodeToString(sig)
-	envBytes, err = CanonicalJSON(env)
+	envBytes, err := CanonicalJSON(env)
 	if err != nil {
-		return Envelope{}, nil, nil, err
+		_ = ctTmp.Close()
+		return Envelope{}, err
 	}
-	return env, envBytes, ciphertext, nil
+
+	writeErr := writeFramedEnvelopeFile(outputPath, envBytes, ctTmp)
+	closeErr := ctTmp.Close()
+	if writeErr != nil {
+		return Envelope{}, writeErr
+	}
+	if closeErr != nil {
+		return Envelope{}, wrapError(ErrorCodeIOFailed, "failed to close ciphertext staging file", closeErr)
+	}
+	return env, nil
 }
 
 func openAndVerifyBundle(
@@ -483,84 +597,56 @@ func openAndVerifyBundle(
 	if keys == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "key resolver must not be nil")
 	}
-	entries, err := readBundleEntries(inputPath)
+	info, err := os.Stat(inputPath)
 	if err != nil {
-		return nil, err
+		return nil, wrapError(ErrorCodeIOFailed, "archive path does not exist", err)
 	}
 
 	result := &openedBundle{}
-	innerEntries := entries
+	var innerEntries map[string][]byte
 
-	if envBytes, encrypted := entries[EnvelopeFileName]; encrypted {
-		payloadCiphertext, hasPayload := entries[PayloadFileName]
-		if !hasPayload {
-			return nil, errorf(ErrorCodeVerificationFailed, "encrypted archive missing payload")
-		}
-		var env Envelope
-		if err := json.Unmarshal(envBytes, &env); err != nil {
-			return nil, wrapError(ErrorCodeVerificationFailed, "invalid archive envelope JSON", err)
-		}
-		if env.EnvelopeVersion != EnvelopeVersion {
-			return nil, errorf(ErrorCodeVerificationFailed, "unsupported envelope version %q", env.EnvelopeVersion)
-		}
-		if sha256Hex(payloadCiphertext) != env.CiphertextSHA256 {
-			return nil, errorf(ErrorCodeVerificationFailed, "encrypted payload SHA-256 mismatch")
-		}
-		sigSuite, err := reg.SigningSuite(env.SigAlg)
+	if info.IsDir() {
+		innerEntries, err = readDirectoryBundleEntries(inputPath)
 		if err != nil {
 			return nil, err
 		}
-		outerSignerKey, err := keys.Load(env.SignerKeyID)
-		if err != nil {
-			return nil, err
+	} else {
+		dir := filepath.Dir(inputPath)
+		base := filepath.Base(inputPath)
+		root, openRootErr := os.OpenRoot(dir)
+		if openRootErr != nil {
+			return nil, wrapError(ErrorCodeIOFailed, "failed to open archive parent directory", openRootErr)
 		}
-		sigBytes, err := base64.StdEncoding.DecodeString(env.SignatureB64)
-		if err != nil {
-			return nil, wrapError(ErrorCodeVerificationFailed, "invalid envelope signature encoding", err)
-		}
-		envSignBytes, err := EnvelopeSigningBytes(&env)
-		if err != nil {
-			return nil, err
-		}
-		if err := sigSuite.Verify(outerSignerKey.SignPublic, envSignBytes, sigBytes); err != nil {
-			return nil, err
-		}
+		defer func() { _ = root.Close() }()
 
-		encSuite, err := reg.EncryptionSuite(env.EncAlg)
-		if err != nil {
-			return nil, err
+		f, openErr := root.Open(base)
+		if openErr != nil {
+			return nil, wrapError(ErrorCodeIOFailed, "failed to open archive file", openErr)
 		}
-		encKey, err := keys.Load(env.KeyID)
-		if err != nil {
-			return nil, err
+		defer func() { _ = f.Close() }()
+
+		env, isFramed, hdrErr := readFramedEnvelopeHeader(f)
+		if hdrErr != nil {
+			return nil, hdrErr
 		}
-		wrappedDEK, err := decodeEnvelopeWrappedDEK(&env)
-		if err != nil {
-			return nil, err
+		if isFramed {
+			innerEntries, err = verifyAndDecryptFramedEnvelope(f, &env, reg, keys)
+			if err != nil {
+				return nil, err
+			}
+			result.Encrypted = true
+			envCopy := env
+			result.Envelope = &envCopy
+			result.OuterSignerKeyID = env.SignerKeyID
+		} else {
+			if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+				return nil, wrapError(ErrorCodeIOFailed, "failed to rewind archive file", seekErr)
+			}
+			innerEntries, err = decodeTarEntriesFromReader(f)
+			if err != nil {
+				return nil, err
+			}
 		}
-		dek, err := encSuite.UnwrapDEK(encKey.EncPrivate, &wrappedDEK)
-		if err != nil {
-			return nil, err
-		}
-		baseNonce, err := base64.StdEncoding.DecodeString(env.NonceB64)
-		if err != nil {
-			return nil, wrapError(ErrorCodeVerificationFailed, "invalid envelope nonce encoding", err)
-		}
-		headerAAD, err := EnvelopeHeaderAADBytes(&env)
-		if err != nil {
-			return nil, err
-		}
-		tarPlaintext, err := encSuite.OpenChunks(dek, headerAAD, baseNonce, env.ChunkSize, payloadCiphertext)
-		if err != nil {
-			return nil, err
-		}
-		innerEntries, err = decodeTarEntries(tarPlaintext)
-		if err != nil {
-			return nil, err
-		}
-		result.Encrypted = true
-		envCopy := env
-		result.Envelope = &envCopy
 	}
 
 	manifestBytes, ok := innerEntries[ManifestFileName]
@@ -587,7 +673,7 @@ func openAndVerifyBundle(
 	if err != nil {
 		return nil, err
 	}
-	innerSignerKey, err := keys.Load(manifest.SignerKeyID)
+	innerPub, innerKeyStatus, err := keys.ResolveVerifyKey(manifest.SignerKeyID, manifest.SigAlg)
 	if err != nil {
 		return nil, err
 	}
@@ -599,12 +685,23 @@ func openAndVerifyBundle(
 	if err != nil {
 		return nil, err
 	}
-	if err := innerSigSuite.Verify(innerSignerKey.SignPublic, manifestSignBytes, manifestSig); err != nil {
+	if err := innerSigSuite.Verify(innerPub, manifestSignBytes, manifestSig); err != nil {
 		return nil, err
 	}
+	result.InnerSignerKeyID = manifest.SignerKeyID
+	result.InnerKeyStatus = innerKeyStatus
+	if result.OuterSignerKeyID == "" {
+		result.OuterSignerKeyID = manifest.SignerKeyID
+	}
+
+	declaredEntries := make(map[string]struct{}, 1+len(manifest.Streams)+len(manifest.Artifacts))
+	declaredEntries[ManifestFileName] = struct{}{}
 
 	streams := make(map[string][]byte, len(manifest.Streams))
 	for _, st := range manifest.Streams {
+		if _, dup := streams[st.Name]; dup {
+			return nil, errorf(ErrorCodeVerificationFailed, "duplicate stream %q in manifest", st.Name)
+		}
 		raw, exists := innerEntries[st.Name]
 		if !exists {
 			return nil, errorf(ErrorCodeVerificationFailed, "archive missing stream %q", st.Name)
@@ -623,6 +720,13 @@ func openAndVerifyBundle(
 			return nil, errorf(ErrorCodeVerificationFailed, "stream %q record count mismatch", st.Name)
 		}
 		streams[st.Name] = raw
+		declaredEntries[st.Name] = struct{}{}
+	}
+
+	for _, reqStream := range mandatoryStreamNames() {
+		if _, exists := streams[reqStream]; !exists {
+			return nil, errorf(ErrorCodeVerificationFailed, "archive manifest missing required stream %q", reqStream)
+		}
 	}
 
 	blobs := make(map[string][]byte, len(manifest.Artifacts))
@@ -639,6 +743,13 @@ func openAndVerifyBundle(
 			return nil, errorf(ErrorCodeVerificationFailed, "artifact blob %q SHA-256 mismatch", art.SHA256)
 		}
 		blobs[art.SHA256] = raw
+		declaredEntries[blobPath] = struct{}{}
+	}
+
+	for entryName := range innerEntries {
+		if _, allowed := declaredEntries[entryName]; !allowed {
+			return nil, errorf(ErrorCodeVerificationFailed, "archive contains unsigned extra file %q", entryName)
+		}
 	}
 
 	if err := verifyTombstoneStream(streams[StreamTombstones], manifest.TombstoneChainHeadSHA256, reg, keys); err != nil {
@@ -652,6 +763,91 @@ func openAndVerifyBundle(
 		Blobs:         blobs,
 	}
 	return result, nil
+}
+
+func verifyAndDecryptFramedEnvelope(
+	ciphertextReader io.Reader,
+	env *Envelope,
+	reg *CryptoRegistry,
+	keys KeyResolver,
+) (map[string][]byte, error) {
+	if env.EnvelopeVersion != EnvelopeVersion {
+		return nil, errorf(ErrorCodeVerificationFailed, "unsupported envelope version %q", env.EnvelopeVersion)
+	}
+	if env.ChunkSize < MinChunkSize || env.ChunkSize > MaxChunkSize {
+		return nil, errorf(ErrorCodeVerificationFailed, "envelope chunk_size %d out of bounds", env.ChunkSize)
+	}
+	sigSuite, err := reg.SigningSuite(env.SigAlg)
+	if err != nil {
+		return nil, err
+	}
+	outerPub, _, err := keys.ResolveVerifyKey(env.SignerKeyID, env.SigAlg)
+	if err != nil {
+		return nil, err
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(env.SignatureB64)
+	if err != nil {
+		return nil, wrapError(ErrorCodeVerificationFailed, "invalid envelope signature encoding", err)
+	}
+	envSignBytes, err := EnvelopeSigningBytes(env)
+	if err != nil {
+		return nil, err
+	}
+	if err := sigSuite.Verify(outerPub, envSignBytes, sigBytes); err != nil {
+		return nil, err
+	}
+
+	encSuite, err := reg.EncryptionSuite(env.EncAlg)
+	if err != nil {
+		return nil, err
+	}
+	encKey, err := keys.ResolveDecryptKey(env.RecipientKeyID)
+	if err != nil {
+		return nil, err
+	}
+	wrappedDEK, err := decodeEnvelopeWrappedDEK(env)
+	if err != nil {
+		return nil, err
+	}
+	wrapAAD := DEKWrapAAD(env.EnvelopeVersion, env.EncAlg, env.RecipientKeyID, env.InnerManifestSHA256)
+	dek, err := encSuite.UnwrapDEK(encKey.EncPrivate, &wrappedDEK, wrapAAD)
+	if err != nil {
+		return nil, err
+	}
+	noncePrefix, err := base64.StdEncoding.DecodeString(env.PayloadNoncePrefixB64)
+	if err != nil {
+		return nil, wrapError(ErrorCodeVerificationFailed, "invalid payload nonce prefix encoding", err)
+	}
+	headerPrefixSHA, err := EnvelopeHeaderPrefixSHA256(env)
+	if err != nil {
+		return nil, err
+	}
+
+	ctHasher := sha256.New()
+	teeReader := io.TeeReader(ciphertextReader, ctHasher)
+
+	pr, pw := io.Pipe()
+	decErrCh := make(chan error, 1)
+	go func() {
+		decErr := encSuite.OpenStream(dek, headerPrefixSHA, noncePrefix, env.ChunkSize, teeReader, pw)
+		_ = pw.CloseWithError(decErr)
+		decErrCh <- decErr
+	}()
+
+	entries, tarErr := decodeTarEntriesFromReader(pr)
+	_, _ = io.Copy(io.Discard, pr)
+	_ = pr.Close()
+	decErr := <-decErrCh
+	if decErr != nil {
+		return nil, decErr
+	}
+	if tarErr != nil {
+		return nil, tarErr
+	}
+	if hex.EncodeToString(ctHasher.Sum(nil)) != env.CiphertextSHA256 {
+		return nil, errorf(ErrorCodeVerificationFailed, "encrypted payload SHA-256 mismatch")
+	}
+	return entries, nil
 }
 
 func countJSONLLines(raw []byte) (int64, error) {
@@ -746,7 +942,7 @@ func verifyTombstoneStream(raw []byte, expectedHead string, reg *CryptoRegistry,
 		if err != nil {
 			return err
 		}
-		signerKey, err := keys.Load(t.SignerKeyID)
+		signerPub, _, err := keys.ResolveVerifyKey(t.SignerKeyID, t.SigAlg)
 		if err != nil {
 			return err
 		}
@@ -754,7 +950,7 @@ func verifyTombstoneStream(raw []byte, expectedHead string, reg *CryptoRegistry,
 		if err != nil {
 			return wrapError(ErrorCodeVerificationFailed, "invalid tombstone signature encoding", err)
 		}
-		if err := sigSuite.Verify(signerKey.SignPublic, []byte(t.EntrySHA256), sigBytes); err != nil {
+		if err := sigSuite.Verify(signerPub, []byte(t.EntrySHA256), sigBytes); err != nil {
 			return err
 		}
 		prev = t.EntrySHA256

@@ -455,6 +455,24 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 				return err
 			}
 			return run(cmd.Context(), invoker)
+		case "archive.verify":
+			result, logger, err := loadCommandConfig(cmd, gf)
+			if err != nil {
+				return err
+			}
+			_, artifactRoot, _, err := storage.ResolvePaths(&result.Config.Storage)
+			if err != nil {
+				return err
+			}
+			archiveOps, err := archive.NewOfflineVerifyOperations(&result.Config.Archive, filepath.Dir(artifactRoot), logger)
+			if err != nil {
+				return err
+			}
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{archive.Catalog()}, archiveOps.Bindings())
+			if err != nil {
+				return err
+			}
+			return run(cmd.Context(), invoker)
 		}
 		result, err := appconfig.Load(gf.ConfigPath)
 		if err != nil {
@@ -1398,6 +1416,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		artifactRoot: artifactRoot,
 		db:           a.db,
 		memorySvc:    a.memory,
+		profileStore: a.profileStore,
 		knowledgeSvc: a.knowledge,
 		vault:        resolvedAllSecrets(cfg),
 		logger:       a.logger,

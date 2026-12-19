@@ -2741,6 +2741,7 @@ func (b *build) buildProfile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	b.profileStore = mod.Store()
 	if err := b.registerModule("profile", mod); err != nil {
 		return err
 	}
@@ -14904,6 +14905,19 @@ func (a *appArchiveSessionAdapter) ListOwnerSessions(ctx context.Context, ownerI
 	out := make([]archive.SessionRecord, 0, len(rows))
 	for i := range rows {
 		r := &rows[i]
+		forks := make([]archive.SessionForkRecord, 0, len(r.Forks))
+		for j := range r.Forks {
+			fk := &r.Forks[j]
+			forks = append(forks, archive.SessionForkRecord{
+				ID:                fk.ID,
+				SourceSessionID:   fk.SourceSessionID,
+				ChildSessionID:    fk.ChildSessionID,
+				SourceSequence:    fk.SourceSequence,
+				SourceEventDigest: fk.SourceEventDigest,
+				IdempotencyKey:    fk.IdempotencyKey,
+				CreatedAt:         fk.CreatedAt,
+			})
+		}
 		out = append(out, archive.SessionRecord{
 			ID:           r.ID,
 			OwnerID:      r.OwnerID,
@@ -14915,6 +14929,7 @@ func (a *appArchiveSessionAdapter) ListOwnerSessions(ctx context.Context, ownerI
 			MetadataJSON: r.MetadataJSON,
 			CreatedAt:    r.CreatedAt,
 			UpdatedAt:    r.UpdatedAt,
+			Forks:        forks,
 		})
 	}
 	return out, nil
@@ -14980,6 +14995,22 @@ func (a *appArchiveSessionAdapter) ImportEvent(ctx context.Context, rec *archive
 
 func (a *appArchiveSessionAdapter) DeleteOwnerSession(ctx context.Context, ownerID, sessionID string) (bool, error) {
 	return a.store.DeleteOwnerSessionForArchive(ctx, ownerID, sessionID)
+}
+
+func (a *appArchiveSessionAdapter) ImportSessionFork(ctx context.Context, rec *archive.SessionForkRecord) (bool, error) {
+	return a.store.ImportArchiveSessionFork(ctx, &turnstore.ArchiveSessionFork{
+		ID:                rec.ID,
+		SourceSessionID:   rec.SourceSessionID,
+		ChildSessionID:    rec.ChildSessionID,
+		SourceSequence:    rec.SourceSequence,
+		SourceEventDigest: rec.SourceEventDigest,
+		IdempotencyKey:    rec.IdempotencyKey,
+		CreatedAt:         rec.CreatedAt,
+	})
+}
+
+func (a *appArchiveSessionAdapter) ListChildForkIDs(ctx context.Context, ownerID, sessionID string) ([]string, error) {
+	return a.store.ListChildForkIDsForArchive(ctx, ownerID, sessionID)
 }
 
 type appArchiveMemoryAdapter struct {
@@ -15089,7 +15120,7 @@ func (a *appArchiveProfileAdapter) ListOwnerFacts(ctx context.Context, ownerID s
 	return out, nil
 }
 
-func (a *appArchiveProfileAdapter) ImportFact(ctx context.Context, rec *archive.ProfileFactRecord) (bool, error) {
+func (a *appArchiveProfileAdapter) ImportFactWithoutLinks(ctx context.Context, rec *archive.ProfileFactRecord) (bool, error) {
 	return a.store.ImportArchiveFact(ctx, &profile.ArchiveFact{
 		ID:                      rec.ID,
 		OwnerID:                 rec.OwnerID,
@@ -15112,6 +15143,55 @@ func (a *appArchiveProfileAdapter) ImportFact(ctx context.Context, rec *archive.
 		CreatedAt:               rec.CreatedAt,
 		UpdatedAt:               rec.UpdatedAt,
 	})
+}
+
+func (a *appArchiveProfileAdapter) UpdateFactLinks(ctx context.Context, ownerID, factID string, conflictsWithID, supersededByID *string) error {
+	return a.store.UpdateArchiveFactLinks(ctx, ownerID, factID, conflictsWithID, supersededByID)
+}
+
+func (a *appArchiveProfileAdapter) ListOwnerForgetTombstones(ctx context.Context, ownerID string) ([]archive.ProfileForgetTombstoneRecord, error) {
+	rows, err := a.store.ListOwnerForgetTombstonesForArchive(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]archive.ProfileForgetTombstoneRecord, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out = append(out, archive.ProfileForgetTombstoneRecord{
+			ID:           r.ID,
+			OwnerID:      r.OwnerID,
+			AgentID:      r.AgentID,
+			ScopeKind:    r.ScopeKind,
+			Category:     r.Category,
+			FactKey:      r.FactKey,
+			ValueDigest:  r.ValueDigest,
+			EntityKey:    r.EntityKey,
+			TopicQuery:   r.TopicQuery,
+			SourceCutoff: r.SourceCutoff,
+			CreatedAt:    r.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *appArchiveProfileAdapter) ImportForgetTombstone(ctx context.Context, rec *archive.ProfileForgetTombstoneRecord) (bool, error) {
+	return a.store.ImportArchiveForgetTombstone(ctx, &profile.ArchiveForgetTombstone{
+		ID:           rec.ID,
+		OwnerID:      rec.OwnerID,
+		AgentID:      rec.AgentID,
+		ScopeKind:    rec.ScopeKind,
+		Category:     rec.Category,
+		FactKey:      rec.FactKey,
+		ValueDigest:  rec.ValueDigest,
+		EntityKey:    rec.EntityKey,
+		TopicQuery:   rec.TopicQuery,
+		SourceCutoff: rec.SourceCutoff,
+		CreatedAt:    rec.CreatedAt,
+	})
+}
+
+func (a *appArchiveProfileAdapter) DeleteDocumentEvidence(ctx context.Context, ownerID, documentID string) error {
+	return a.store.DeleteDocumentEvidenceForArchive(ctx, ownerID, documentID)
 }
 
 func (a *appArchiveProfileAdapter) DeleteOwnerFact(ctx context.Context, ownerID, factID string) (bool, error) {
@@ -15249,6 +15329,108 @@ func (a *appArchiveGoalAdapter) ImportGoal(ctx context.Context, rec *archive.Goa
 		CreatedAt:                rec.CreatedAt,
 		UpdatedAt:                rec.UpdatedAt,
 		CompletedAt:              rec.CompletedAt,
+	})
+}
+
+func (a *appArchiveGoalAdapter) ListOwnerGoalEnvelopes(ctx context.Context, ownerID string) ([]archive.GoalEnvelopeRecord, error) {
+	rows, err := a.store.ListOwnerGoalEnvelopesForArchive(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]archive.GoalEnvelopeRecord, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out = append(out, archive.GoalEnvelopeRecord{
+			ID:                    r.ID,
+			GoalID:                r.GoalID,
+			Revision:              r.Revision,
+			AllowedToolsJSON:      r.AllowedToolsJSON,
+			AllowedRecipientsJSON: r.AllowedRecipientsJSON,
+			AllowedDomainsJSON:    r.AllowedDomainsJSON,
+			MaxBudgetMicros:       r.MaxBudgetMicros,
+			MaxRuns:               r.MaxRuns,
+			MaxStepsPerRun:        r.MaxStepsPerRun,
+			Digest:                r.Digest,
+			ApprovedBy:            r.ApprovedBy,
+			ApprovedAt:            r.ApprovedAt,
+			ExpiresAt:             r.ExpiresAt,
+			RevokedAt:             r.RevokedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *appArchiveGoalAdapter) ListOwnerGoalPlans(ctx context.Context, ownerID string) ([]archive.GoalPlanRecord, error) {
+	rows, err := a.store.ListOwnerGoalPlansForArchive(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]archive.GoalPlanRecord, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		out = append(out, archive.GoalPlanRecord{
+			ID:                   r.ID,
+			GoalID:               r.GoalID,
+			Revision:             r.Revision,
+			Status:               r.Status,
+			Summary:              r.Summary,
+			StepsJSON:            r.StepsJSON,
+			WorkflowsJSON:        r.WorkflowsJSON,
+			WatchersJSON:         r.WatchersJSON,
+			ProposedEnvelopeJSON: r.ProposedEnvelopeJSON,
+			RenderedPlan:         r.RenderedPlan,
+			PlanDigest:           r.PlanDigest,
+			ExpansionReasonsJSON: r.ExpansionReasonsJSON,
+			TaintedSource:        r.TaintedSource,
+			ApprovalRequestedAt:  r.ApprovalRequestedAt,
+			ApprovalRemindedAt:   r.ApprovalRemindedAt,
+			ApprovedAt:           r.ApprovedAt,
+			CreatedAt:            r.CreatedAt,
+			UpdatedAt:            r.UpdatedAt,
+		})
+	}
+	return out, nil
+}
+
+func (a *appArchiveGoalAdapter) ImportGoalEnvelope(ctx context.Context, rec *archive.GoalEnvelopeRecord) (bool, error) {
+	return a.store.ImportArchiveGoalEnvelope(ctx, &goals.ArchiveGoalEnvelope{
+		ID:                    rec.ID,
+		GoalID:                rec.GoalID,
+		Revision:              rec.Revision,
+		AllowedToolsJSON:      rec.AllowedToolsJSON,
+		AllowedRecipientsJSON: rec.AllowedRecipientsJSON,
+		AllowedDomainsJSON:    rec.AllowedDomainsJSON,
+		MaxBudgetMicros:       rec.MaxBudgetMicros,
+		MaxRuns:               rec.MaxRuns,
+		MaxStepsPerRun:        rec.MaxStepsPerRun,
+		Digest:                rec.Digest,
+		ApprovedBy:            rec.ApprovedBy,
+		ApprovedAt:            rec.ApprovedAt,
+		ExpiresAt:             rec.ExpiresAt,
+		RevokedAt:             rec.RevokedAt,
+	})
+}
+
+func (a *appArchiveGoalAdapter) ImportGoalPlan(ctx context.Context, rec *archive.GoalPlanRecord) (bool, error) {
+	return a.store.ImportArchiveGoalPlan(ctx, &goals.ArchiveGoalPlan{
+		ID:                   rec.ID,
+		GoalID:               rec.GoalID,
+		Revision:             rec.Revision,
+		Status:               rec.Status,
+		Summary:              rec.Summary,
+		StepsJSON:            rec.StepsJSON,
+		WorkflowsJSON:        rec.WorkflowsJSON,
+		WatchersJSON:         rec.WatchersJSON,
+		ProposedEnvelopeJSON: rec.ProposedEnvelopeJSON,
+		RenderedPlan:         rec.RenderedPlan,
+		PlanDigest:           rec.PlanDigest,
+		ExpansionReasonsJSON: rec.ExpansionReasonsJSON,
+		TaintedSource:        rec.TaintedSource,
+		ApprovalRequestedAt:  rec.ApprovalRequestedAt,
+		ApprovalRemindedAt:   rec.ApprovalRemindedAt,
+		ApprovedAt:           rec.ApprovedAt,
+		CreatedAt:            rec.CreatedAt,
+		UpdatedAt:            rec.UpdatedAt,
 	})
 }
 

@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,13 +11,14 @@ import (
 
 const (
 	DefaultSigAlg           = "ed25519"
-	DefaultEncAlg           = "x25519-hkdf-sha256-aes256gcm"
+	DefaultEncAlg           = "x25519-hkdf-sha256-aes256gcm-chunked"
 	DefaultRebuildBatchSize = 100
 	MaxRebuildBatchSize     = 1000
 	MinChunkSize            = 64 * 1024
 	DefaultConfigChunkSize  = 1024 * 1024
 	MaxChunkSize            = 16 * 1024 * 1024
 
+	KeyStatusActive  = "active"
 	KeyStatusRetired = "retired"
 	KeyStatusRevoked = "revoked"
 )
@@ -30,8 +32,8 @@ type RetiredPublicKey struct {
 
 type Config struct {
 	Directory         string             `json:"directory"`
-	KeyDirectory      string             `json:"key_directory"`
-	EncryptByDefault  bool               `json:"encrypt_by_default"`
+	KeyPath           string             `json:"key_path"`
+	DefaultEncrypted  bool               `json:"default_encrypted"`
 	DefaultSigAlg     string             `json:"default_sig_alg"`
 	DefaultEncAlg     string             `json:"default_enc_alg"`
 	ChunkSize         int                `json:"chunk_size"`
@@ -41,7 +43,7 @@ type Config struct {
 
 func Default() Config {
 	return Config{
-		EncryptByDefault: true,
+		DefaultEncrypted: true,
 		DefaultSigAlg:    DefaultSigAlg,
 		DefaultEncAlg:    DefaultEncAlg,
 		ChunkSize:        DefaultConfigChunkSize,
@@ -66,17 +68,24 @@ func (c *Config) Validate() error {
 	if c.RebuildBatchSize < 1 || c.RebuildBatchSize > MaxRebuildBatchSize {
 		problems = append(problems, configkit.Invalid("rebuild_batch_size", "must be between 1 and 1000"))
 	}
+	seenKeys := make(map[string]struct{}, len(c.RetiredPublicKeys))
 	for i := range c.RetiredPublicKeys {
 		k := &c.RetiredPublicKeys[i]
 		prefix := fmt.Sprintf("retired_public_keys[%d]", i)
 		if !isSafeKeyID(k.KeyID) {
 			problems = append(problems, configkit.Invalid(prefix+".key_id", "must be a valid key identifier"))
+		} else {
+			if _, dup := seenKeys[k.KeyID]; dup {
+				problems = append(problems, configkit.Invalid(prefix+".key_id", "must not duplicate another retired key id"))
+			}
+			seenKeys[k.KeyID] = struct{}{}
 		}
 		if strings.TrimSpace(k.SigAlg) == "" {
 			problems = append(problems, configkit.Invalid(prefix+".sig_alg", "must not be empty"))
 		}
-		if strings.TrimSpace(k.PublicKeyB64) == "" {
-			problems = append(problems, configkit.Invalid(prefix+".public_key_b64", "must not be empty"))
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(k.PublicKeyB64))
+		if err != nil || len(decoded) == 0 {
+			problems = append(problems, configkit.Invalid(prefix+".public_key_b64", "must be non-empty valid base64"))
 		}
 		if k.Status != KeyStatusRetired && k.Status != KeyStatusRevoked {
 			problems = append(problems, configkit.Invalid(prefix+".status", "must be retired or revoked"))
