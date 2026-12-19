@@ -183,7 +183,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitTransactional,
-				Needs:       []string{"memory", "profile", "knowledge"},
 				Params: []operation.Param{
 					{Name: "batch_size", Kind: operation.KindInteger, Minimum: &batchMin, Maximum: &batchMax, Summary: "maximum rows per backfill batch"},
 				},
