@@ -5,7 +5,7 @@ import (
 )
 
 const taintStepVersion = 32
-const checkpointStepVersion = 89
+const checkpointStepVersion = 93
 
 const taintStepSQL = `
 CREATE TABLE workspace_taint (
