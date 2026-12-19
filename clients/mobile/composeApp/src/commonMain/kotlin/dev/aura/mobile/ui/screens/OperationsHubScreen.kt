@@ -67,8 +67,10 @@ import dev.aura.mobile.ui.components.AuraTextField
 import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
+import dev.aura.mobile.ui.state.MemorySovereignSubTab
 import dev.aura.mobile.ui.state.OperationsHubState
 import dev.aura.mobile.ui.state.OperationsHubTab
+import dev.aura.mobile.ui.state.PlaybookStatusFilter
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
@@ -98,6 +100,19 @@ fun OperationsHubScreen(
     onAcceptProfileFact: (String) -> Unit,
     onRejectProfileFact: (String) -> Unit,
     onForgetProfileFact: (String) -> Unit,
+    onSelectMemorySubTab: (MemorySovereignSubTab) -> Unit = {},
+    onGraphQueryChange: (String) -> Unit = {},
+    onSearchMemoryGraph: () -> Unit = {},
+    onToggleConsolidateIgnoreIdle: (Boolean) -> Unit = {},
+    onConsolidateMemoryNow: () -> Unit = {},
+    onRebuildMemoryGraph: () -> Unit = {},
+    onSelectPlaybookFilter: (PlaybookStatusFilter) -> Unit = {},
+    onInspectPlaybook: (dev.aura.mobile.protocol.MemoryPlaybookItem) -> Unit = {},
+    onDismissPlaybook: () -> Unit = {},
+    onApprovePlaybook: (String) -> Unit = {},
+    onRetirePlaybook: (String) -> Unit = {},
+    onCryptographicForget: (targetKind: String, targetId: String) -> Unit = { _, _ -> },
+    onRebuildDerivedIndices: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
 
@@ -188,19 +203,49 @@ fun OperationsHubScreen(
                     onRunNow = onRunCronJobNow,
                     onConfirm = onConfirmCronJob,
                 )
-                OperationsHubTab.MEMORY_PROFILE -> MemoryProfileTabContent(
-                    query = state.memoryQuery,
-                    searching = state.memorySearching,
-                    memories = state.memoryEntries,
-                    profileFacts = state.profileFacts,
-                    busyId = state.busyActionId,
-                    onQueryChange = onMemoryQueryChange,
-                    onSearch = onSearchMemory,
-                    onForgetMemory = onForgetMemory,
-                    onAcceptFact = onAcceptProfileFact,
-                    onRejectFact = onRejectProfileFact,
-                    onForgetFact = onForgetProfileFact,
-                )
+                OperationsHubTab.MEMORY_PROFILE -> Column(modifier = Modifier.fillMaxSize()) {
+                    MemorySovereignSubTabBar(
+                        state = state.memorySovereign,
+                        onSelectSubTab = onSelectMemorySubTab,
+                    )
+                    when (state.memorySovereign.activeSubTab) {
+                        MemorySovereignSubTab.SEARCH_PROFILE -> MemoryProfileTabContent(
+                            query = state.memoryQuery,
+                            searching = state.memorySearching,
+                            memories = state.memoryEntries,
+                            profileFacts = state.profileFacts,
+                            busyId = state.busyActionId,
+                            onQueryChange = onMemoryQueryChange,
+                            onSearch = onSearchMemory,
+                            onForgetMemory = onForgetMemory,
+                            onAcceptFact = onAcceptProfileFact,
+                            onRejectFact = onRejectProfileFact,
+                            onForgetFact = onForgetProfileFact,
+                        )
+                        MemorySovereignSubTab.GRAPH -> MemoryGraphSubView(
+                            state = state.memorySovereign,
+                            onGraphQueryChange = onGraphQueryChange,
+                            onSearchGraph = onSearchMemoryGraph,
+                            onToggleIgnoreIdle = onToggleConsolidateIgnoreIdle,
+                            onConsolidateNow = onConsolidateMemoryNow,
+                            onRebuildGraph = onRebuildMemoryGraph,
+                            onCryptographicForget = onCryptographicForget,
+                        )
+                        MemorySovereignSubTab.PLAYBOOKS -> MemoryPlaybooksSubView(
+                            state = state.memorySovereign,
+                            onSelectFilter = onSelectPlaybookFilter,
+                            onInspectPlaybook = onInspectPlaybook,
+                            onDismissPlaybook = onDismissPlaybook,
+                            onApprovePlaybook = onApprovePlaybook,
+                            onRetirePlaybook = onRetirePlaybook,
+                        )
+                        MemorySovereignSubTab.MAINTENANCE -> MemoryVaultMaintenanceSubView(
+                            state = state.memorySovereign,
+                            onCryptographicForget = onCryptographicForget,
+                            onRebuildDerivedIndices = onRebuildDerivedIndices,
+                        )
+                    }
+                }
             }
         }
     }

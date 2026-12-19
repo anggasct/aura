@@ -11,16 +11,17 @@ import (
 )
 
 type ModuleDeps struct {
-	Config    Config
-	DataRoot  string
-	DB        *sql.DB
-	Crypto    *CryptoRegistry
-	Canceller InFlightCanceller
-	Archive   ArchiveEstatePort
-	Trustees  TrusteeNotifier
-	Spend     DailySpendTracker
-	Now       func() time.Time
-	Logger    *slog.Logger
+	Config            Config
+	DataRoot          string
+	DB                *sql.DB
+	Crypto            *CryptoRegistry
+	Canceller         InFlightCanceller
+	Archive           ArchiveEstatePort
+	Trustees          TrusteeNotifier
+	ChallengeNotifier EstateChallengeNotifier
+	Spend             DailySpendTracker
+	Now               func() time.Time
+	Logger            *slog.Logger
 }
 
 type Module struct {
@@ -65,18 +66,19 @@ func New(deps *ModuleDeps) (*Module, error) {
 	}
 	anchor := NewTrustAnchor(anchorPath, deps.Now)
 	service, err := NewService(&ServiceDeps{
-		Config:    cfg,
-		Store:     store,
-		Keys:      keys,
-		CircleKey: circleKeys,
-		Anchor:    anchor,
-		Crypto:    deps.Crypto,
-		Canceller: deps.Canceller,
-		Archive:   deps.Archive,
-		Trustees:  deps.Trustees,
-		Spend:     deps.Spend,
-		Now:       deps.Now,
-		Logger:    deps.Logger,
+		Config:            cfg,
+		Store:             store,
+		Keys:              keys,
+		CircleKey:         circleKeys,
+		Anchor:            anchor,
+		Crypto:            deps.Crypto,
+		Canceller:         deps.Canceller,
+		Archive:           deps.Archive,
+		Trustees:          deps.Trustees,
+		ChallengeNotifier: deps.ChallengeNotifier,
+		Spend:             deps.Spend,
+		Now:               deps.Now,
+		Logger:            deps.Logger,
 	})
 	if err != nil {
 		return nil, err

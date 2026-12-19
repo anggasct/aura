@@ -718,10 +718,9 @@ func TestConstitutionSchemaMigrationAndCatalogGolden(t *testing.T) {
 		t.Fatal("expected CHECK constraint failure for dead_man_window_days = 7")
 	}
 
-	// Verify catalog descriptors & operation bindings parity.
 	cat := constitution.Catalog()
-	if cat.Group.Name != constitution.GroupName || len(cat.Descriptors) != 8 {
-		t.Fatalf("catalog = %s (%d descriptors), want constitution (8)", cat.Group.Name, len(cat.Descriptors))
+	if cat.Group.Name != constitution.GroupName || len(cat.Descriptors) != 9 {
+		t.Fatalf("catalog = %s (%d descriptors), want constitution (9)", cat.Group.Name, len(cat.Descriptors))
 	}
 	mod, err := constitution.New(&constitution.ModuleDeps{DB: db, DataRoot: t.TempDir()})
 	if err != nil {
@@ -730,7 +729,105 @@ func TestConstitutionSchemaMigrationAndCatalogGolden(t *testing.T) {
 	if _, err := operation.NewOfflineInvoker([]operation.Catalog{cat}, mod.Bindings()); err != nil {
 		t.Fatalf("operation.NewOfflineInvoker: %v", err)
 	}
-	if len(mod.Bindings()) != 8 {
-		t.Fatalf("bindings = %d, want 8", len(mod.Bindings()))
+	if len(mod.Bindings()) != 9 {
+		t.Fatalf("bindings = %d, want 9", len(mod.Bindings()))
+	}
+}
+
+type stubChallengeNotifier struct {
+	ownerIDs []string
+	nonces   []string
+}
+
+func (n *stubChallengeNotifier) NotifyEstateChallenge(_ context.Context, ownerID, challengeNonce string) error {
+	n.ownerIDs = append(n.ownerIDs, ownerID)
+	n.nonces = append(n.nonces, challengeNonce)
+	return nil
+}
+
+func TestConstitutionEstateCheckinResetAndQuorumGuard(t *testing.T) {
+	db := openConstitutionDB(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	notifier := &stubChallengeNotifier{}
+	mod, err := constitution.New(&constitution.ModuleDeps{
+		DB:                db,
+		DataRoot:          t.TempDir(),
+		ChallengeNotifier: notifier,
+		Now:               func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("constitution.New: %v", err)
+	}
+	svc := mod.Service()
+	if _, err := svc.SetConstitution(ctx, principal.OwnerID, &constitution.SetRequest{
+		Document: constitution.OwnerConstitution{
+			FormatVersion:    constitution.DocumentFormatVersion,
+			NeverCrossCircle: true,
+		},
+	}); err != nil {
+		t.Fatalf("SetConstitution: %v", err)
+	}
+	if _, err := svc.ConfigureEstate(ctx, principal.OwnerID, &constitution.EstateConfigureRequest{
+		ThresholdK:           2,
+		TotalN:               3,
+		DeadManWindowDays:    14,
+		PreserveCircles:      []string{constitution.CircleSpouseFamily},
+		ShredCircles:         []string{constitution.CirclePrivateSelf},
+		PostMortemSimulation: constitution.PostMortemForbid,
+	}); err != nil {
+		t.Fatalf("ConfigureEstate: %v", err)
+	}
+
+	now = now.Add(15 * 24 * time.Hour)
+	evalRes, err := svc.EvaluateDeadManSwitch(ctx, principal.OwnerID)
+	if err != nil {
+		t.Fatalf("EvaluateDeadManSwitch idle->challenge: %v", err)
+	}
+	if evalRes.State != constitution.DeadManStateChallengePending || evalRes.ChallengeNonce == "" || !evalRes.Notified {
+		t.Fatalf("evalRes = %+v, want challenge_pending with nonce and notified=true", evalRes)
+	}
+	if len(notifier.nonces) != 1 || notifier.nonces[0] != evalRes.ChallengeNonce {
+		t.Fatalf("notifier.nonces = %v, want [%s]", notifier.nonces, evalRes.ChallengeNonce)
+	}
+
+	if _, err := svc.EstateCheckinTx(ctx, principal.OwnerID, &constitution.EstateCheckinRequest{
+		ChallengeNonce: "wrong-nonce",
+	}); !constitution.IsCode(err, constitution.ErrorCodeSignatureInvalid) {
+		t.Fatalf("wrong nonce checkin = %v, want signature_invalid", err)
+	}
+
+	checkinRes, err := svc.EstateCheckinTx(ctx, principal.OwnerID, &constitution.EstateCheckinRequest{
+		ChallengeNonce: evalRes.ChallengeNonce,
+	})
+	if err != nil {
+		t.Fatalf("EstateCheckinTx valid: %v", err)
+	}
+	if checkinRes.DeadManState != constitution.DeadManStateIdle || checkinRes.LastCheckinAt == "" || checkinRes.NextCheckinDueAt == "" {
+		t.Fatalf("checkinRes = %+v, want idle with timestamps", checkinRes)
+	}
+
+	showRes, err := svc.Show(ctx, principal.OwnerID)
+	if err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	if showRes.Estate == nil || showRes.Estate.DeadManState != constitution.DeadManStateIdle || showRes.Estate.ChallengeNonce != "" {
+		t.Fatalf("showRes.Estate = %+v, want idle with cleared nonce", showRes.Estate)
+	}
+
+	now = now.Add(15 * 24 * time.Hour)
+	if _, err := svc.EvaluateDeadManSwitch(ctx, principal.OwnerID); err != nil {
+		t.Fatalf("EvaluateDeadManSwitch second trigger: %v", err)
+	}
+	now = now.Add(73 * time.Hour)
+	expiredRes, err := svc.EvaluateDeadManSwitch(ctx, principal.OwnerID)
+	if err != nil {
+		t.Fatalf("EvaluateDeadManSwitch expire->quorum: %v", err)
+	}
+	if expiredRes.State != constitution.DeadManStateHaltedAwaitingQuorum {
+		t.Fatalf("expiredRes.State = %q, want halted_awaiting_quorum", expiredRes.State)
+	}
+	if _, err := svc.EstateCheckinTx(ctx, principal.OwnerID, &constitution.EstateCheckinRequest{}); !constitution.IsCode(err, constitution.ErrorCodeEstateQuorumRequired) {
+		t.Fatalf("checkin while halted_awaiting_quorum = %v, want estate_quorum_required", err)
 	}
 }

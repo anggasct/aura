@@ -16,6 +16,7 @@ const (
 	operationTrustStatus     = "constitution.trust-status"
 	operationTrustPromote    = "constitution.trust-promote"
 	operationEstateConfigure = "constitution.estate-configure"
+	operationEstateCheckin   = "constitution.estate-checkin"
 	operationEstateRecover   = "constitution.estate-recover"
 )
 
@@ -62,6 +63,7 @@ func Catalog() operation.Catalog {
 					"halt_event_id",
 					"challenge_nonce",
 					"document",
+					"estate",
 					"created_at",
 				),
 			},
@@ -239,6 +241,26 @@ func Catalog() operation.Catalog {
 					"policy_sha256",
 					"key_check_tag_b64",
 					"shares",
+				),
+			},
+			{
+				ID:            operationEstateCheckin,
+				Summary:       "Confirm owner check-in and reset estate dead-man challenge",
+				Description:   "Verifies owner check-in against any active estate challenge nonce while in idle or challenge_pending state, resets dead_man_state to idle, and updates last_checkin_at.",
+				Exposure:      operation.ExposureOwner,
+				Risk:          operation.RiskTrustGrant,
+				Commit:        operation.CommitTransactional,
+				FreshApproval: true,
+				Preview:       true,
+				Confirmation:  operation.ConfirmPreviewWithCode,
+				Params: []operation.Param{
+					{Name: "challenge_nonce", Kind: operation.KindString, Summary: "active dead-man challenge nonce when dead_man_state is challenge_pending"},
+				},
+				Output: recordOutput(
+					"owner_id",
+					"dead_man_state",
+					"last_checkin_at",
+					"next_checkin_due_at",
 				),
 			},
 			{

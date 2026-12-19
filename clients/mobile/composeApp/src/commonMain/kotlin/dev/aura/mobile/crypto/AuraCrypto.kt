@@ -10,9 +10,18 @@ import kotlinx.serialization.json.JsonPrimitive
 expect object PlatformCrypto {
     fun sha256(data: ByteArray): ByteArray
     fun verifyEd25519(publicKey32: ByteArray, message: ByteArray, signature64: ByteArray): Boolean
+    fun verifyEcdsaP256Der(spkiPublicKey: ByteArray, message: ByteArray, derSignature: ByteArray): Boolean
+    fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray
+    fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray
+    fun x25519GenerateKeyPair(): Pair<ByteArray, ByteArray>
+    fun x25519KeyAgreement(privateKey32: ByteArray, publicKey32: ByteArray): ByteArray
+    fun aes256GcmSeal(key32: ByteArray, nonce12: ByteArray, plaintext: ByteArray, aad: ByteArray): ByteArray
+    fun aes256GcmOpen(key32: ByteArray, nonce12: ByteArray, ciphertextWithTag: ByteArray, aad: ByteArray): ByteArray?
     fun randomBytes(count: Int): ByteArray
     fun base64Encode(data: ByteArray): String
     fun base64Decode(text: String): ByteArray
+    fun base64UrlEncode(data: ByteArray): String
+    fun base64UrlDecode(text: String): ByteArray
 }
 
 object HexCodec {
@@ -259,6 +268,11 @@ object AuraCrypto {
             ),
         )
     }
+
+    fun verifyActionReceipt(
+        receipt: ActionReceiptPayload,
+        trustedPublicKeysByKeyId: Map<String, Pair<String, ByteArray>> = emptyMap(),
+    ): ReceiptVerificationOutcome = ActionReceiptVerifier.verify(receipt, trustedPublicKeysByKeyId)
 
     private fun joinNullDelimited(parts: List<ByteArray>): ByteArray {
         val totalLen = parts.sumOf { it.size } + (parts.size - 1)

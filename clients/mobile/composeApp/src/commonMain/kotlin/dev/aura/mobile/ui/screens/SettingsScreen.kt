@@ -96,6 +96,9 @@ fun SettingsScreen(
     onOpenPairedDevices: () -> Unit = {},
     onOpenReviewerSafety: () -> Unit = {},
     onOpenConfigControl: (ConfigSectionTab) -> Unit = {},
+    onOpenFiduciaryCenter: () -> Unit = {},
+    onOpenPrivacyEdge: () -> Unit = {},
+    onOpenMeshSync: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val paired = state.paired
@@ -411,6 +414,27 @@ fun SettingsScreen(
                     title = "Reviewer, Security & Budget",
                     subtitle = "Approval rules, sandbox posture & spend caps",
                     onClick = onOpenReviewerSafety,
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.Lock,
+                    title = "Fiduciary & Emergency Halt",
+                    subtitle = "Constitution, trust ladder, estate & receipts",
+                    onClick = onOpenFiduciaryCenter,
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.Sparkles,
+                    title = "Privacy & Edge AI",
+                    subtitle = "PII scrub status, tester & on-device SLM",
+                    onClick = onOpenPrivacyEdge,
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.GitBranch,
+                    title = "Mesh & Sync",
+                    subtitle = "E2EE peers, failover & blind-relay status",
+                    onClick = onOpenMeshSync,
                 )
             }
 
