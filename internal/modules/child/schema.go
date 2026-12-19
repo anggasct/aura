@@ -45,7 +45,7 @@ const childMultiStepVersion = 41
 const childSuppressWakeupVersion = 51
 const childAttributionVersion = 65
 const childWorktreeVersion = 79
-const childHarvestVersion = 86
+const childHarvestVersion = 89
 
 const childHarvestSQL = `
 ALTER TABLE child_run
