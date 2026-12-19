@@ -21,7 +21,7 @@ PROFILES  := core exec-linux browser-linux native-linux
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: build build-all build-profiles build-voice-native test-voice-native plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google plugin-caldav plugin-carddav plugins-dav test e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check clean
+.PHONY: build build-all build-profiles build-voice-native test-voice-native plugin-gmail plugin-github plugin-google-calendar plugin-google-sheets plugin-google-drive plugin-google-contacts plugin-google-tasks plugins-google plugin-caldav plugin-carddav plugins-dav test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check static-check static-check-darwin verify security eval load integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check clean
 
 build:
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/aura
@@ -112,6 +112,9 @@ plugins-dav: plugin-caldav plugin-carddav
 test:
 	$(GO) test -race -timeout 25m ./...
 	$(GO) test -race -tags e2e -count=1 ./internal/channels/terminal/...
+
+test-shard:
+	GO=$(GO) bash scripts/ci-test-shard.sh "$(SHARD)"
 
 e2e:
 	$(GO) test -race -tags e2e -count=1 ./internal/channels/terminal/...

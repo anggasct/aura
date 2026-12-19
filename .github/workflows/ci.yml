@@ -73,8 +73,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        shard: [app-1, app-2, app-3, packages]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -85,8 +86,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Race tests
-        run: make test
+      - name: Race tests (${{ matrix.shard }})
+        run: make test-shard SHARD=${{ matrix.shard }}
 
   durable:
     runs-on: ubuntu-latest
