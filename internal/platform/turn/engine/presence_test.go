@@ -391,12 +391,12 @@ func TestEngineRoutesPresenceToOwningAdapter(t *testing.T) {
 
 func TestCancelledDurableTurnClosesItsPresence(t *testing.T) {
 	gate := make(chan struct{})
-	t.Cleanup(func() { close(gate) })
 	executor := turntest.NewFakeExecutor([]turntest.FakeStep{{Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Block: gate}})
 	capture := &presenceCapture{}
 	rig := newDurableHostRig(t, Deps{Config: testLimits(4, 16), Channels: []runtimechannelhost.ChannelPort{capture}}, executor)
 	mustCreateSession(t, rig.db, "channel:333")
 	rig.startHost()
+	t.Cleanup(func() { close(gate) })
 	outcome := callTurn(context.WithoutCancel(t.Context()), rig.engine, channelTurnRequest("channel:333", "turn-cancelled"))
 	eventually(t, "the turn reaches the executor", func() bool { return executor.StartCount() == 1 })
 	if _, cancelled, err := rig.engine.CancelActive(t.Context(), "channel:333"); err != nil || !cancelled {

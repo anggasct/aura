@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -340,9 +341,9 @@ func TestCallTaintRecordIsJournaledInCallOrder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("toolbroker.New: %v", err)
 		}
-		var fetchRuns int
+		var fetchRuns atomic.Int64
 		if err := broker2.RegisterTool(&fetchDef, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
-			fetchRuns++
+			fetchRuns.Add(1)
 			return toolbroker.ToolResult{Output: json.RawMessage(`{"ok":true}`)}, nil
 		}, &fetchRule); err != nil {
 			t.Fatalf("register web_fetch: %v", err)
@@ -379,8 +380,8 @@ func TestCallTaintRecordIsJournaledInCallOrder(t *testing.T) {
 				t.Fatalf("Execute: %v", err)
 			}
 		}
-		if fetchRuns != 2 {
-			t.Errorf("fetchRuns = %d, want 2 (cap of 2 preserved after replay of call-1-0/taint)", fetchRuns)
+		if got := fetchRuns.Load(); got != 2 {
+			t.Errorf("fetchRuns = %d, want 2 (cap of 2 preserved after replay of call-1-0/taint)", got)
 		}
 		rec1, ok1 := decodeCallTaintRecord(inv.actions["call-1-1/taint"])
 		rec2, ok2 := decodeCallTaintRecord(inv.actions["call-1-2/taint"])

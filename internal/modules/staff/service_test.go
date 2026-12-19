@@ -27,6 +27,7 @@ type fakeBackend struct {
 	nextSubID      int
 	cancelledKeys  []string
 	onSpawn        func(rec DelegationRecord)
+	onSubscribe    func()
 }
 
 func newFakeBackend(db *sql.DB, t *testing.T) *fakeBackend {
@@ -150,7 +151,11 @@ func (b *fakeBackend) SubscribeSettlement(fn func(childID string)) func() {
 	b.nextSubID++
 	id := b.nextSubID
 	b.settlementSubs[id] = fn
+	onSubscribe := b.onSubscribe
 	b.mu.Unlock()
+	if onSubscribe != nil {
+		onSubscribe()
+	}
 	return func() {
 		b.mu.Lock()
 		delete(b.settlementSubs, id)
@@ -546,9 +551,18 @@ func TestServiceSyncWaitPropagatesContextCancellation(t *testing.T) {
 		t.Fatalf("NewService: %v", err)
 	}
 	waitCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waiting := make(chan struct{})
+	var closeWaiting sync.Once
+	backend.onSubscribe = func() {
+		closeWaiting.Do(func() { close(waiting) })
+	}
 	go func() {
-		time.Sleep(25 * time.Millisecond)
-		cancel()
+		select {
+		case <-waiting:
+			cancel()
+		case <-waitCtx.Done():
+		}
 	}()
 	_, err = svc.Delegate(waitCtx, &DelegateRequest{
 		PrincipalClass:     principal.ClassOwner,

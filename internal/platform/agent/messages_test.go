@@ -234,6 +234,16 @@ func TestCommandSummaryValidation(t *testing.T) {
 		t.Errorf("IsCommandSummaryMessage mismatch")
 	}
 
+	var wantSummaryCount int
+	for key := range messageBundles[DefaultMessageLanguage] {
+		if IsCommandSummaryMessage(key) {
+			wantSummaryCount++
+		}
+	}
+	if wantSummaryCount < 50 {
+		t.Fatalf("default bundle command_summary_* count = %d, want at least 50", wantSummaryCount)
+	}
+
 	for _, lang := range slices.Sorted(maps.Keys(messageBundles)) {
 		bundle := messageBundles[lang]
 		var summaryCount int
@@ -252,8 +262,8 @@ func TestCommandSummaryValidation(t *testing.T) {
 				t.Errorf("%s.%s has unexpected placeholders", lang, key)
 			}
 		}
-		if summaryCount != 61 {
-			t.Errorf("bundle %q command_summary_* count = %d, want 61", lang, summaryCount)
+		if summaryCount != wantSummaryCount {
+			t.Errorf("bundle %q command_summary_* count = %d, want %d", lang, summaryCount, wantSummaryCount)
 		}
 	}
 

@@ -78,6 +78,7 @@ func newRefusingTestRuntime(t *testing.T, executor TurnExecutor, refusedKind str
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { _ = engine.Shutdown(context.Background()) })
 	if live {
 		backend := durabletest.NewFake()
 		engine.sessionStore = newHookedSessionStore(t, db)
