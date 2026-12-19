@@ -31,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/workflow"
@@ -92,6 +93,7 @@ type Config struct {
 	Broadcast       broadcast.Config            `json:"broadcast"`
 	Scheduler       schedule.Config             `json:"scheduler"`
 	Proactive       proactive.Config            `json:"proactive"`
+	SmartHome       smarthome.Config            `json:"smarthome"`
 	Goals           goals.Config                `json:"goals"`
 	Memory          memory.Config               `json:"memory"`
 	Skills          *skills.Config              `json:"skills,omitempty"`
@@ -162,6 +164,7 @@ func Default() Config {
 		Broadcast:       broadcast.Default(),
 		Scheduler:       schedule.Default(),
 		Proactive:       proactive.Default(),
+		SmartHome:       smarthome.Default(),
 		Goals:           goals.Default(),
 		Memory:          memory.Default(),
 		Interpreter:     codeexec.Default(),

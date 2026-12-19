@@ -42,7 +42,7 @@ func Default() Config {
 		DestinationAlias:            "",
 		MorningBriefTime:            "",
 		EveningBriefTime:            "",
-		EnabledSources:              []string{SourceApprovals, SourceWorkflows, SourceSchedule, SourceEmail, SourceGoals, SourcePersonal},
+		EnabledSources:              []string{SourceApprovals, SourceWorkflows, SourceSchedule, SourceEmail, SourceGoals, SourcePersonal, SourceSmartHome},
 		SourceFailureAlertThreshold: 3,
 		LogRetention:                configkit.Duration(30 * 24 * time.Hour),
 		PassInterval:                configkit.Duration(time.Minute),
@@ -85,7 +85,7 @@ func (c *Config) Validate() error {
 	seenSources := make(map[string]struct{}, len(c.EnabledSources))
 	for i, src := range c.EnabledSources {
 		if !isKnownSourceName(src) {
-			errs = append(errs, configkit.Invalid("enabled_sources["+strconv.Itoa(i)+"]", "must be one of approvals, workflows, schedule, email, web, mcp, goals, personal"))
+			errs = append(errs, configkit.Invalid("enabled_sources["+strconv.Itoa(i)+"]", "must be one of approvals, workflows, schedule, email, web, mcp, goals, personal, smart_home"))
 			continue
 		}
 		if _, dup := seenSources[src]; dup {
@@ -132,5 +132,6 @@ func isKnownSourceName(name string) bool {
 		SourceMCP,
 		SourceGoals,
 		SourcePersonal,
+		SourceSmartHome,
 	}, name)
 }

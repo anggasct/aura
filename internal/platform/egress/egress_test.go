@@ -2,6 +2,8 @@ package egress
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/http"
@@ -712,6 +714,50 @@ func TestPrivateServiceClientEnforcesPinningAndSSRFGuards(t *testing.T) {
 					t.Fatalf("Do(%q) = %v, want egress_denied", tc.targetURL, err)
 				}
 			})
+		}
+	})
+
+	t.Run("accepts tls-pinned loopback https with root CAs", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		}))
+		defer srv.Close()
+
+		ep, err := ParsePrivateServiceEndpoint(srv.URL)
+		if err != nil {
+			t.Fatalf("ParsePrivateServiceEndpoint(%q): %v", srv.URL, err)
+		}
+		pool := x509.NewCertPool()
+		pool.AddCert(srv.Certificate())
+
+		client, err := NewPrivateServiceClientWithTLS(ep, nil, pool)
+		if err != nil {
+			t.Fatalf("NewPrivateServiceClientWithTLS: %v", err)
+		}
+		transport, ok := client.Transport.(*privateServiceTransport)
+		if !ok {
+			t.Fatalf("transport type = %T, want *privateServiceTransport", client.Transport)
+		}
+		inner, ok := transport.next.(*http.Transport)
+		if !ok || inner.TLSClientConfig == nil {
+			t.Fatalf("expected inner *http.Transport with TLSClientConfig")
+		}
+		if inner.TLSClientConfig.MinVersion != tls.VersionTLS12 || inner.TLSClientConfig.InsecureSkipVerify {
+			t.Fatalf("unexpected TLSClientConfig: min=%d insecure=%v", inner.TLSClientConfig.MinVersion, inner.TLSClientConfig.InsecureSkipVerify)
+		}
+
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+		if err != nil {
+			t.Fatalf("NewRequestWithContext: %v", err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
 		}
 	})
 

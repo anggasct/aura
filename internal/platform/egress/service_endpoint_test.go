@@ -143,6 +143,16 @@ func TestPrivateServiceEndpointParsing(t *testing.T) {
 			want:     ServiceEndpoint{Scheme: "http", Host: "::1", Port: "8888", Path: "/search", Loopback: true},
 			wantAuth: "[::1]:8888",
 		},
+		"loopback ipv4 https": {
+			raw:      "https://127.0.0.1:8888/search",
+			want:     ServiceEndpoint{Scheme: "https", Host: "127.0.0.1", Port: "8888", Path: "/search", Loopback: true},
+			wantAuth: "127.0.0.1:8888",
+		},
+		"loopback ipv6 https": {
+			raw:      "https://[::1]:8888/search",
+			want:     ServiceEndpoint{Scheme: "https", Host: "::1", Port: "8888", Path: "/search", Loopback: true},
+			wantAuth: "[::1]:8888",
+		},
 		"rfc1918 192.168 http": {
 			raw:      "http://192.168.1.50:8080/search",
 			want:     ServiceEndpoint{Scheme: "http", Host: "192.168.1.50", Port: "8080", Path: "/search", Private: true},
@@ -195,8 +205,6 @@ func TestPrivateServiceEndpointParsing(t *testing.T) {
 	}
 
 	rejected := []string{
-		"https://127.0.0.1:8888/search",
-		"https://[::1]:8888/search",
 		"http://localhost:8888/search",
 		"http://127.0.0.2:8888/search",
 		"http://127.1:8888/search",

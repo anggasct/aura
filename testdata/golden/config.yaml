@@ -204,9 +204,29 @@ proactive:
     - email
     - goals
     - personal
+    - smart_home
   source_failure_alert_threshold: 3
   log_retention: 720h0m0s
   pass_interval: 1m0s
+smarthome:
+  enabled: false
+  base_url: ""
+  token_ref: ""
+  allow_private_endpoint: true
+  tls_ca_file: ""
+  request_timeout: 10s
+  ws_ping_interval: 30s
+  ws_reconnect_max: 1m0s
+  event_rate_limit_per_entity: 10
+  event_rate_burst: 5
+  event_log_retention: 168h0m0s
+  rule_override_cooldown: 30m0s
+  comfort_temp_min_c: 16
+  comfort_temp_max_c: 28
+  canvas_panel_enabled: true
+  canvas_refresh_min_interval: 5s
+  destination_alias: ""
+  sync_presence_to_ha_entity: ""
 goals:
   enabled: false
   check_interval: 2m0s
