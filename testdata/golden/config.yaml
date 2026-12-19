@@ -400,6 +400,18 @@ limitations:
     regression_tolerance: 0.1
     agent_proposals_per_hour: 10
     agent_proposals_per_session_hour: 3
+  benchmark:
+    enabled: true
+    default_trials: 3
+    default_budget_micros: 2000000
+    max_fixtures_per_run: 50
+    gate:
+      max_pass_at_1_drop: 0
+      max_pass_pow_k_drop: 0.05
+      max_loop_rate_increase: 0
+      max_cache_hit_ratio_drop: 0.05
+      max_cost_increase_ratio: 0.2
+      min_cost_delta_micros: 500
 self_improvement:
   enabled: false
   cycle_interval: 6h0m0s
@@ -415,6 +427,7 @@ self_improvement:
   reject_cooldown_occurrences: 5
   log_retention: 2160h0m0s
   destination_alias: ""
+  benchmark_gate_enabled: true
   zones:
     skills: build_and_approve
     routines: build_and_approve

@@ -2555,6 +2555,51 @@
             }
           },
           "additionalProperties": false
+        },
+        "benchmark": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "default_trials": {
+              "type": "integer"
+            },
+            "default_budget_micros": {
+              "type": "integer"
+            },
+            "max_fixtures_per_run": {
+              "type": "integer"
+            },
+            "gate": {
+              "type": "object",
+              "properties": {
+                "max_pass_at_1_drop": {
+                  "type": "number"
+                },
+                "max_pass_pow_k_drop": {
+                  "type": "number"
+                },
+                "max_loop_rate_increase": {
+                  "type": "number"
+                },
+                "max_cache_hit_ratio_drop": {
+                  "type": "number"
+                },
+                "max_cost_increase_ratio": {
+                  "type": "number"
+                },
+                "min_cost_delta_micros": {
+                  "type": "integer"
+                },
+                "min_target_pass_at_1": {
+                  "type": "number"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -2608,6 +2653,9 @@
         },
         "destination_alias": {
           "type": "string"
+        },
+        "benchmark_gate_enabled": {
+          "type": "boolean"
         },
         "zones": {
           "type": "object",

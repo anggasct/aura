@@ -23,6 +23,167 @@ type LineageSegment struct {
 	ForkID            string
 }
 
+type LineagePrefixRequest struct {
+	SourceSessionID string
+	SourceSequence  uint64
+	TargetTurnID    string
+	CallerOwnerID   string
+	ExpectedDigest  string
+	MaxEvents       int
+}
+
+type LineagePrefix struct {
+	Session           turn.Session
+	SourceSequence    uint64
+	SourceEventDigest string
+	PrefixEvents      []turn.Event
+	TurnEvents        []turn.Event
+	Tainted           bool
+	TaintMark         turn.TaintMark
+}
+
+func ReadLineagePrefix(ctx context.Context, db *sql.DB, req *LineagePrefixRequest) (*LineagePrefix, error) {
+	if db == nil {
+		return nil, errNilArgument("db")
+	}
+	if req == nil {
+		return nil, errNilArgument("request")
+	}
+	if req.CallerOwnerID == "" {
+		return nil, errorf(ErrorCodePolicyDenied, "caller owner id is required")
+	}
+	if req.SourceSessionID == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "source_session_id must not be empty")
+	}
+	q := sqlite.Conn(ctx, db)
+	source, err := loadSessionInTx(ctx, q, req.SourceSessionID)
+	if err != nil {
+		return nil, err
+	}
+	if source.OwnerID != req.CallerOwnerID {
+		return nil, errorf(ErrorCodePolicyDenied, "session access denied")
+	}
+	if isRunSessionID(source.ID) {
+		return nil, errorf(ErrorCodeInvalidArgument, "run sessions cannot be captured")
+	}
+
+	segments, err := resolveLineage(ctx, q, source.ID)
+	if err != nil {
+		return nil, err
+	}
+	ancestorEvents, parentCutoff, err := verifyAncestorPrefix(ctx, q, segments)
+	if err != nil {
+		return nil, err
+	}
+
+	maxEvents := req.MaxEvents
+	if maxEvents <= 0 {
+		maxEvents = DefaultForkMaxEvents
+	}
+
+	allLeaf, err := listSingleSessionEvents(ctx, q, source.ID, parentCutoff, maxEvents+1)
+	if err != nil {
+		return nil, err
+	}
+	combined := make([]turn.Event, 0, len(ancestorEvents)+len(allLeaf))
+	combined = append(combined, ancestorEvents...)
+	combined = append(combined, allLeaf...)
+
+	sourceSeq := req.SourceSequence
+	var turnEvents []turn.Event
+	if req.TargetTurnID != "" {
+		firstIdx := -1
+		for i := range combined {
+			if combined[i].TurnID == req.TargetTurnID {
+				if firstIdx == -1 {
+					firstIdx = i
+				}
+				turnEvents = append(turnEvents, combined[i])
+			}
+		}
+		if firstIdx == -1 {
+			return nil, errorf(ErrorCodeEventBoundaryInvalid, "target turn does not exist on source session lineage")
+		}
+		if firstIdx > 0 {
+			sourceSeq = combined[firstIdx-1].Sequence
+		} else {
+			sourceSeq = 0
+		}
+	} else {
+		if sourceSeq == 0 {
+			return nil, errorf(ErrorCodeEventBoundaryInvalid, "source_sequence must be positive")
+		}
+		foundBoundary := false
+		for i := range combined {
+			if combined[i].Sequence == sourceSeq {
+				foundBoundary = true
+				break
+			}
+		}
+		if !foundBoundary {
+			return nil, errorf(ErrorCodeEventBoundaryInvalid, "source_sequence does not exist on source session lineage")
+		}
+		var nextTurnID string
+		for i := range combined {
+			if combined[i].Sequence <= sourceSeq {
+				continue
+			}
+			if nextTurnID == "" {
+				nextTurnID = combined[i].TurnID
+			}
+			if nextTurnID != "" && combined[i].TurnID == nextTurnID {
+				turnEvents = append(turnEvents, combined[i])
+			} else if nextTurnID != "" {
+				break
+			}
+		}
+	}
+
+	prefixEvents := make([]turn.Event, 0, len(combined))
+	for i := range combined {
+		if combined[i].Sequence <= sourceSeq {
+			prefixEvents = append(prefixEvents, combined[i])
+		}
+	}
+	if len(prefixEvents) > maxEvents {
+		return nil, errorf(ErrorCodeReplayTooLarge, "source lineage prefix exceeds max_events")
+	}
+
+	var sourceDigest string
+	if len(prefixEvents) > 0 {
+		sourceDigest, err = ComputeEventRangeDigest(prefixEvents)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if req.ExpectedDigest != "" && req.ExpectedDigest != sourceDigest {
+		return nil, errorf(ErrorCodeReplaySourceChanged, "source session event digest does not match expected digest")
+	}
+
+	taintSeq := sourceSeq
+	if len(turnEvents) > 0 && turnEvents[len(turnEvents)-1].Sequence > taintSeq {
+		taintSeq = turnEvents[len(turnEvents)-1].Sequence
+	}
+	var taintMark turn.TaintMark
+	var tainted bool
+	if taintSeq > 0 {
+		taintMark, tainted, err = resolveLineageTaint(ctx, q, segments, taintSeq, source.OwnerID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return &LineagePrefix{
+		Session:           source,
+		SourceSequence:    sourceSeq,
+		SourceEventDigest: sourceDigest,
+		PrefixEvents:      prefixEvents,
+		TurnEvents:        turnEvents,
+		Tainted:           tainted,
+		TaintMark:         taintMark,
+	}, nil
+}
+
 func ResolveLineage(ctx context.Context, db *sql.DB, sessionID string) ([]LineageSegment, error) {
 	if db == nil {
 		return nil, errNilArgument("db")

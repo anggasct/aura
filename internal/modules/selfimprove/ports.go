@@ -33,6 +33,7 @@ type CandidateEvalRequest struct {
 	ProposalID        string
 	Zone              string
 	TargetCaseIDs     []string
+	TargetFixtureIDs  []string
 	CandidateSkill    *SkillArtifact
 	CandidateRoutine  *RoutineArtifact
 	CandidateOverlay  *InstructionOverlayArtifact
@@ -60,6 +61,19 @@ type EvalPort interface {
 	HasActiveTargetCase(ctx context.Context, limitationID string) (bool, []string, error)
 	RunBaselineAndCandidate(ctx context.Context, req *CandidateEvalRequest) (CandidateEvalResult, error)
 	ProposeCase(ctx context.Context, in *ProposeEvalCaseInput) (string, error)
+}
+
+type BenchmarkGateResult struct {
+	BaselineRunID  string
+	CandidateRunID string
+	Verdict        string
+	CostMicros     int64
+	Summary        BenchmarkCompareSummary
+}
+
+type BenchmarkGatePort interface {
+	HasActiveFixtures(ctx context.Context, limitationID string) (bool, []string, error)
+	RunABGate(ctx context.Context, req *CandidateEvalRequest) (BenchmarkGateResult, error)
 }
 
 type PersonaEvalGateResult struct {

@@ -102,6 +102,7 @@ type Config struct {
 	RejectCooldownOccurrences int                `json:"reject_cooldown_occurrences"`
 	LogRetention              configkit.Duration `json:"log_retention"`
 	DestinationAlias          string             `json:"destination_alias"`
+	BenchmarkGateEnabled      bool               `json:"benchmark_gate_enabled"`
 	Zones                     ZonesConfig        `json:"zones"`
 }
 
@@ -118,6 +119,7 @@ func Default() Config {
 		StaleRoutineDays:          defaultStaleRoutineDays,
 		RejectCooldownOccurrences: defaultRejectCooldownOccur,
 		LogRetention:              configkit.Duration(defaultLogRetention),
+		BenchmarkGateEnabled:      true,
 		Zones:                     DefaultZones(),
 	}
 }

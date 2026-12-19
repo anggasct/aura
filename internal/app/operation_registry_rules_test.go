@@ -28,6 +28,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/devices"
+	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
 	"github.com/anggasct/aura/internal/modules/federation"
@@ -195,7 +196,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -701,6 +702,79 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err != nil {
 		t.Fatalf("capabilityeval.NewOperations: %v", err)
 	}
+	benchmarkStore, err := benchmark.NewSQLiteStore(db, clock.Now)
+	if err != nil {
+		t.Fatalf("benchmark.NewSQLiteStore: %v", err)
+	}
+	_, benchCanon, err := benchmark.ValidateAndCanonicalizeFixture(json.RawMessage(`{"schema_version":1,"prefix_events":[],"trigger_turn":{"text":"hello","origin":"cli"},"tool_replay_policy":"strict_deny","expectation":{"outcome":"completed","required_kinds":["turn.message"],"min_score":100}}`), nil)
+	if err != nil {
+		t.Fatalf("benchmark.ValidateAndCanonicalizeFixture: %v", err)
+	}
+	seededBench, err := benchmarkStore.CreateActive(t.Context(), &benchmark.CapturedFixtureInput{
+		Slug:          "seeded-active-benchmark",
+		Title:         "Seeded active benchmark fixture",
+		Category:      benchmark.CategoryRegression,
+		AgentID:       "main",
+		Origin:        benchmark.OriginOwner,
+		FixtureJSON:   benchCanon,
+		ContentDigest: benchmark.ContentDigest(benchmark.CategoryRegression, "main", benchCanon),
+		Surface:       "cli",
+	})
+	if err != nil {
+		t.Fatalf("benchmarkStore.CreateActive: %v", err)
+	}
+	benchSuiteDigest := benchmark.SuiteDigest([]benchmark.Fixture{seededBench})
+	_, benchVarJSON, benchVarDigest, err := benchmark.CanonicalizeVariant(&benchmark.VariantConfig{Name: "default"})
+	if err != nil {
+		t.Fatalf("benchmark.CanonicalizeVariant: %v", err)
+	}
+	for _, runID := range []string{"bmr_rules_base", "bmr_rules_cand"} {
+		if err := benchmarkStore.SaveRun(t.Context(), &benchmark.BenchmarkRun{
+			ID:               runID,
+			AgentID:          "main",
+			Mode:             benchmark.ModeOfflineReplay,
+			Status:           benchmark.RunStatusPassed,
+			SuiteDigest:      benchSuiteDigest,
+			VariantName:      "default",
+			VariantJSON:      benchVarJSON,
+			VariantDigest:    benchVarDigest,
+			FixturesTotal:    1,
+			TrialsPerFixture: 1,
+			KValue:           1,
+			TrialsCompleted:  1,
+			TrialsPassed:     1,
+			PassAt1:          1.0,
+			PassAtK:          1.0,
+			PassPowK:         1.0,
+		}, []benchmark.BenchmarkTrial{{
+			FixtureID:     seededBench.ID,
+			TrialIndex:    1,
+			FixtureDigest: seededBench.ContentDigest,
+			Passed:        true,
+			Score:         1.0,
+		}}); err != nil {
+			t.Fatalf("benchmarkStore.SaveRun(%s): %v", runID, err)
+		}
+	}
+	benchmarkRunner, err := benchmark.NewRunner(&benchmark.RunnerDeps{
+		Store:  benchmarkStore,
+		Config: benchmark.DefaultConfig(),
+		Now:    clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("benchmark.NewRunner: %v", err)
+	}
+	benchmarkOperations, err := benchmark.NewOperations(&benchmark.OperationDeps{
+		Store:       benchmarkStore,
+		Runner:      benchmarkRunner,
+		Lineage:     &turnstoreLineageAdapter{db: db},
+		Limitations: &limitationOccurrenceAdapter{store: limitationStore},
+		Config:      benchmark.DefaultConfig(),
+		Now:         clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("benchmark.NewOperations: %v", err)
+	}
 	limitationOperations, err := limitation.NewOperations(&limitation.OperationDeps{
 		Store:    limitationStore,
 		Config:   limitation.Default(),
@@ -915,6 +989,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				devicesMod.Bindings(),
 				effectOperations.Bindings(),
 				capEvalOperations.Bindings(),
+				benchmarkOperations.Bindings(),
 				shellExecOperations.Bindings(),
 				goalsMod.Bindings(),
 				handoffOperations.Bindings(),
@@ -1111,6 +1186,9 @@ var registrySampleInput = map[string]string{
 	"aura_aura_doctor":            `{}`,
 	"aura_aura_status":            `{}`,
 	"aura_aura_version":           `{}`,
+	"aura_benchmarks_compare":     `{"baseline":"bmr_rules_base","candidate":"bmr_rules_cand"}`,
+	"aura_benchmarks_list":        `{}`,
+	"aura_benchmarks_show":        `{"id":"seeded-active-benchmark"}`,
 	"aura_bindings_explain":       `{"channel":"discord","account":"office"}`,
 	"aura_broadcast_notify":       `{"message":"status check"}`,
 	"aura_broadcast_status":       `{}`,

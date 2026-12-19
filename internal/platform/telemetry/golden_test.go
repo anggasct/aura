@@ -83,6 +83,11 @@ func TestMetricNamesPinned(t *testing.T) {
 		"MetricToolCacheEventsTotal":        MetricToolCacheEventsTotal,
 		"MetricModelAdaptiveDecisionsTotal": MetricModelAdaptiveDecisionsTotal,
 		"MetricTurnDoomLoopEventsTotal":     MetricTurnDoomLoopEventsTotal,
+		"MetricBenchmarkRuns":               MetricBenchmarkRuns,
+		"MetricBenchmarkTrials":             MetricBenchmarkTrials,
+		"MetricBenchmarkABVerdicts":         MetricBenchmarkABVerdicts,
+		"MetricBenchmarkCostMicros":         MetricBenchmarkCostMicros,
+		"MetricBenchmarkCacheHitRatio":      MetricBenchmarkCacheHitRatio,
 
 		"MetricPluginReloadEventsTotal":   MetricPluginReloadEventsTotal,
 		"MetricPluginReloadDrainDuration": MetricPluginReloadDrainDuration,
@@ -140,6 +145,11 @@ func TestMetricNamesPinned(t *testing.T) {
 		"MetricToolCacheEventsTotal":        "aura.tool.cache.events_total",
 		"MetricModelAdaptiveDecisionsTotal": "aura.model.adaptive_decisions_total",
 		"MetricTurnDoomLoopEventsTotal":     "aura.turn.doom_loop.events_total",
+		"MetricBenchmarkRuns":               "aura.benchmark.runs",
+		"MetricBenchmarkTrials":             "aura.benchmark.trials",
+		"MetricBenchmarkABVerdicts":         "aura.benchmark.ab_verdicts",
+		"MetricBenchmarkCostMicros":         "aura.benchmark.cost_micros",
+		"MetricBenchmarkCacheHitRatio":      "aura.benchmark.cache_hit_ratio",
 
 		"MetricPluginReloadEventsTotal":   "plugin.reload.events.total",
 		"MetricPluginReloadDrainDuration": "plugin.reload.drain.duration",

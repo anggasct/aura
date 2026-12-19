@@ -62,6 +62,12 @@ const (
 	MetricModelEffortDecisionsTotal   = "aura.model.effort_decisions_total"
 	MetricTurnDoomLoopEventsTotal     = "aura.turn.doom_loop.events_total"
 
+	MetricBenchmarkRuns          = "aura.benchmark.runs"
+	MetricBenchmarkTrials        = "aura.benchmark.trials"
+	MetricBenchmarkABVerdicts    = "aura.benchmark.ab_verdicts"
+	MetricBenchmarkCostMicros    = "aura.benchmark.cost_micros"
+	MetricBenchmarkCacheHitRatio = "aura.benchmark.cache_hit_ratio"
+
 	MetricPluginReloadEventsTotal   = "plugin.reload.events.total"
 	MetricPluginReloadDrainDuration = "plugin.reload.drain.duration"
 
@@ -122,6 +128,13 @@ const (
 
 	AttrTurnDoomLoopStage = "aura.turn.doom_loop.stage"
 	AttrTurnDoomLoopKind  = "aura.turn.doom_loop.kind"
+
+	AttrBenchmarkMode          = "mode"
+	AttrBenchmarkStatus        = "status"
+	AttrBenchmarkOutcome       = "outcome"
+	AttrBenchmarkLoopTriggered = "loop_triggered"
+	AttrBenchmarkVerdict       = "verdict"
+	AttrBenchmarkSurface       = "surface"
 
 	AttrCodeModeOutcome = "outcome"
 	AttrCodeModeTainted = "tainted"

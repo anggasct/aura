@@ -334,6 +334,7 @@ plugins:
 #   reject_cooldown_occurrences: 5
 #   log_retention: 2160h
 #   destination_alias: ""
+#   benchmark_gate_enabled: true
 #   zones:
 #     skills: build_and_approve
 #     routines: build_and_approve

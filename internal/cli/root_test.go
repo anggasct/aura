@@ -11,7 +11,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	root := NewRootCommand()
 
 	wantTop := []string{
-		"agents", "apikey", "approvals", "attachments", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "devices", "doctor",
+		"agents", "apikey", "approvals", "attachments", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "devices", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "hooks", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
 		"models", "owner", "pairing", "persona", "plan", "plugin", "principal", "proactive", "profile",
 		"security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "todo", "usage", "version", "voice", "workflow", "workspace",
@@ -36,6 +36,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"apikey":      {"create", "list", "revoke"},
 		"approvals":   {"list", "resolve", "show"},
 		"attachments": {"list", "read", "send"},
+		"benchmarks":  {"activate", "capture", "compare", "list", "retire", "run", "show"},
 		"bindings":    {"explain"},
 		"broadcast":   {"notify", "reconcile", "status"},
 		"browser":     {"close", "install", "remove", "status"},

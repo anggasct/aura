@@ -553,6 +553,227 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_benchmarks_compare@v1",
+      "name": "aura_benchmarks_compare",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Compare baseline and candidate benchmark runs against gate policy\n\nEvaluate two persisted benchmark runs across pass@1, pass^k, loop rate, prompt-cache hit ratio, cost, and target fixture floors.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/benchmarks.compare/v1",
+        "type": "object",
+        "properties": {
+          "baseline": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "baseline benchmark run identifier"
+          },
+          "candidate": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "candidate benchmark run identifier"
+          },
+          "target": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "maxItems": 32,
+            "description": "target fixture IDs or slugs required to pass"
+          },
+          "max_pass_at_1_drop": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "override max pass@1 drop in 0.00..0.50"
+          },
+          "max_pass_pow_k_drop": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "override max pass^k drop in 0.00..0.50"
+          },
+          "max_loop_rate_increase": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "override max loop rate increase in 0.00..0.50"
+          },
+          "max_cache_hit_ratio_drop": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "override max cache hit ratio drop in 0.00..0.50"
+          },
+          "max_cost_increase_ratio": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "override max cost increase ratio in 0.00..2.00"
+          }
+        },
+        "required": [
+          "baseline",
+          "candidate"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "baseline",
+        "candidate",
+        "target",
+        "max_pass_at_1_drop",
+        "max_pass_pow_k_drop",
+        "max_loop_rate_increase",
+        "max_cache_hit_ratio_drop",
+        "max_cost_increase_ratio"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "benchmarks.compare",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_benchmarks_list@v1",
+      "name": "aura_benchmarks_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List replay benchmark fixtures\n\nList replay benchmark fixtures filtered by status, category, agent, or limitation.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/benchmarks.list/v1",
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "proposed",
+              "retired",
+              "all"
+            ],
+            "description": "filter by fixture status",
+            "default": "active"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "regression",
+              "doom_loop",
+              "compaction",
+              "prompt_cache",
+              "tool_failure",
+              "taint_safety",
+              "other"
+            ],
+            "description": "filter by fixture category"
+          },
+          "agent_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "filter by agent identifier"
+          },
+          "limitation_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "filter by linked limitation identifier"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "maximum number of fixtures to return",
+            "default": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "status",
+        "category",
+        "agent_id",
+        "limitation_id",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "benchmarks.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_benchmarks_show@v1",
+      "name": "aura_benchmarks_show",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show a replay benchmark fixture and recent trial aggregates\n\nInspect a replay benchmark fixture by ID or slug, including its metadata, content digest, expectation, and recent trial aggregates.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/benchmarks.show/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "fixture identifier or slug"
+          },
+          "runs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 20,
+            "description": "number of recent trial summaries to include",
+            "default": 5
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "id",
+        "runs"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "benchmarks.show",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "aura_bindings_explain@v1",
       "name": "aura_bindings_explain",
       "version": "v1",
@@ -11845,6 +12066,54 @@
     },
     {
       "tool_name": "aura_aura_version",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_benchmarks_compare",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_benchmarks_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_benchmarks_show",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,
