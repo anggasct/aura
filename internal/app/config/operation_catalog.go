@@ -32,6 +32,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
+	"github.com/anggasct/aura/internal/platform/delegation"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -56,6 +57,7 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		canvas.Catalog(),
 		commandcenter.Catalog(),
 		child.Catalog(),
+		delegation.Catalog(),
 		devices.Catalog(),
 		effectops.Catalog(),
 		capabilityeval.Catalog(),

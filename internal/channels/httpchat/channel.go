@@ -15,6 +15,7 @@ import (
 type Deps struct {
 	Config                *Config
 	Keys                  KeyStore
+	Capabilities          CapabilityVerifier
 	Sessions              SessionStore
 	Replies               HandoffReplySource
 	CommandCenter         cc.ControlService
@@ -84,6 +85,7 @@ func New(deps *Deps) (*Server, error) {
 	}
 	handler, err := NewHandler(&Options{
 		Keys:                  deps.Keys,
+		Capabilities:          deps.Capabilities,
 		Chat:                  chat,
 		Replies:               replies,
 		DurableApprovals:      durableApprovals,

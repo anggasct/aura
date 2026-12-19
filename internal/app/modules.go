@@ -95,6 +95,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/command"
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/configkit"
+	platformdelegation "github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
@@ -4703,9 +4704,32 @@ func (b *appMCPBackend) AllowedOperations() []httpchat.MCPOperationInfo {
 	return out
 }
 
+type delegationReceiptHook struct {
+	store *platformdelegation.Store
+}
+
+func (h *delegationReceiptHook) OnEffectSettled(ctx context.Context, intent *effect.Intent) error {
+	if h == nil || h.store == nil || intent == nil {
+		return nil
+	}
+	settledAt := intent.UpdatedAt
+	if intent.FinishedAt != nil {
+		settledAt = *intent.FinishedAt
+	}
+	_, err := h.store.EmitReceiptForSettlement(ctx, principal.OwnerID, intent.ID, intent.RequestDigest, string(intent.State), settledAt)
+	return err
+}
+
 func (b *appMCPBackend) Execute(ctx context.Context, opID string, caller *httpchat.Principal, arguments json.RawMessage, idempotencyKey string) (json.RawMessage, error) {
 	if b == nil || b.registry == nil {
 		return nil, fault.New(mcpserver.ErrorCodeInternal, "operation registry is not configured")
+	}
+	if caller.Delegated {
+		ctx = platformdelegation.WithDelegationContext(ctx, platformdelegation.DelegationContext{
+			OwnerID:    caller.ID,
+			GrantID:    caller.GrantID,
+			ActorChain: caller.ActorChain,
+		})
 	}
 	res, err := b.registry.Invoke(ctx, opID, &operation.Call{
 		Caller: operation.Caller{
@@ -4715,6 +4739,11 @@ func (b *appMCPBackend) Execute(ctx context.Context, opID string, caller *httpch
 			AgentID:     caller.PersonaID,
 			Channel:     principal.ChannelHTTP,
 			Direct:      true,
+			Tainted:     caller.Tainted,
+			TaintSource: caller.TaintSource,
+			ActorChain:  caller.ActorChain,
+			TaskID:      caller.TaskID,
+			GrantID:     caller.GrantID,
 		},
 		Input:          arguments,
 		IdempotencyKey: idempotencyKey,
@@ -4726,6 +4755,13 @@ func (b *appMCPBackend) Execute(ctx context.Context, opID string, caller *httpch
 }
 
 func (b *appMCPBackend) ReadResource(ctx context.Context, uri string, caller *httpchat.Principal) (json.RawMessage, error) {
+	if caller.Delegated {
+		ctx = platformdelegation.WithDelegationContext(ctx, platformdelegation.DelegationContext{
+			OwnerID:    caller.ID,
+			GrantID:    caller.GrantID,
+			ActorChain: caller.ActorChain,
+		})
+	}
 	opExec := &operationRegistryExecutor{registry: b.registry}
 	return opExec.ReadResource(ctx, uri, &operation.Caller{
 		Surface:     operation.SurfaceChat,
@@ -4734,6 +4770,11 @@ func (b *appMCPBackend) ReadResource(ctx context.Context, uri string, caller *ht
 		AgentID:     caller.PersonaID,
 		Channel:     principal.ChannelHTTP,
 		Direct:      true,
+		Tainted:     caller.Tainted,
+		TaintSource: caller.TaintSource,
+		ActorChain:  caller.ActorChain,
+		TaskID:      caller.TaskID,
+		GrantID:     caller.GrantID,
 	})
 }
 

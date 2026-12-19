@@ -67,6 +67,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -642,15 +643,16 @@ type toolWiring struct {
 }
 
 type toolExecutorInput struct {
-	result         *appconfig.LoadResult
-	db             *sql.DB
-	artifactRoot   string
-	logger         *slog.Logger
-	wiring         *toolWiring
-	events         *turn.EventBus
-	clock          durable.Clock
-	securityPolicy *security.Policy
-	planReadOnly   func(ctx context.Context, sessionID string) bool
+	result          *appconfig.LoadResult
+	db              *sql.DB
+	artifactRoot    string
+	logger          *slog.Logger
+	wiring          *toolWiring
+	events          *turn.EventBus
+	clock           durable.Clock
+	securityPolicy  *security.Policy
+	planReadOnly    func(ctx context.Context, sessionID string) bool
+	delegationStore *delegation.Store
 }
 
 func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerExecutor, storage.ArtifactStore, error) {
@@ -677,7 +679,11 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	journal, err := effect.NewJournal(in.db, effect.Options{Logger: logger, Events: in.events, Turns: turnstore.NewTurnStore(in.db)}, effect.WithRetainedOwners(retainedOwners))
+	journalOpts := []effect.JournalOption{effect.WithRetainedOwners(retainedOwners)}
+	if in.result.Config.Delegation.Enabled && in.delegationStore != nil {
+		journalOpts = append(journalOpts, effect.WithSettlementHook(&delegationReceiptHook{store: in.delegationStore}))
+	}
+	journal, err := effect.NewJournal(in.db, effect.Options{Logger: logger, Events: in.events, Turns: turnstore.NewTurnStore(in.db)}, journalOpts...)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -820,6 +826,7 @@ type build struct {
 	securityPolicy   *security.Policy
 	hooksEngine      *hooks.Engine
 	planMod          *plan.Module
+	delegationStore  *delegation.Store
 	wiring           toolWiring
 	liveEvents       *turn.EventBus
 	broker           *toolbroker.Broker
@@ -863,6 +870,7 @@ type serverBuild struct {
 	canvasMod              *canvas.Module
 	talkMod                *talk.Module
 	federationMod          *federation.Module
+	delegationStore        *delegation.Store
 	operations             *operation.Registry
 	attachmentsMod         *attachments.Module
 	emailMailboxes         []*email.Adapter
@@ -1419,10 +1427,22 @@ func (b *build) buildKernel(ctx context.Context) error {
 		if b.planMod != nil {
 			planReadOnly = b.planMod.IsReadOnlyPlanning
 		}
+		if b.delegationStore == nil {
+			delStore, delErr := delegation.NewStore(&delegation.StoreOptions{
+				DB:     b.db,
+				Config: b.cfg.Delegation,
+				Clock:  b.clock.Now,
+				Logger: b.logger,
+			})
+			if delErr != nil {
+				return delErr
+			}
+			b.delegationStore = delStore
+		}
 		broker, builtin, artifacts, err := newToolBroker(&toolExecutorInput{
 			result: b.result, db: b.db, artifactRoot: b.artifactRoot, logger: b.logger, wiring: &b.wiring,
 			events: b.liveEvents, clock: b.clock, securityPolicy: b.securityPolicy,
-			planReadOnly: planReadOnly,
+			planReadOnly: planReadOnly, delegationStore: b.delegationStore,
 		})
 		if err != nil {
 			return err
@@ -2447,6 +2467,22 @@ func (b *build) buildSchedule() error {
 	if err := b.registerModule("federation", s.federationMod); err != nil {
 		return err
 	}
+	if b.delegationStore == nil {
+		delStore, delErr := delegation.NewStore(&delegation.StoreOptions{
+			DB:     db,
+			Config: cfg.Delegation,
+			Clock:  b.clock.Now,
+			Logger: logger,
+		})
+		if delErr != nil {
+			return delErr
+		}
+		b.delegationStore = delStore
+	}
+	s.delegationStore = b.delegationStore
+	if err := b.registerModule("delegation", s.delegationStore); err != nil {
+		return err
+	}
 	attachmentsWorkspace := ""
 	if cfg.Tools != nil {
 		attachmentsWorkspace = cfg.Tools.Workspace
@@ -2892,6 +2928,9 @@ func (b *build) buildProbe() error {
 		}
 		deps.ClarificationStore = s.clarificationStore
 		deps.ClarificationResolver = s.clarificationResolver
+		if cfg.Delegation.Enabled && s.delegationStore != nil {
+			deps.Capabilities = s.delegationStore
+		}
 		if b.commandCenterMod != nil {
 			deps.CommandCenter = b.commandCenterMod.Control()
 		}

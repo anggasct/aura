@@ -11,7 +11,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	root := NewRootCommand()
 
 	wantTop := []string{
-		"agents", "apikey", "approvals", "attachments", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "devices", "doctor",
+		"agents", "apikey", "approvals", "attachments", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "delegation", "devices", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "hooks", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
 		"models", "owner", "pairing", "persona", "plan", "plugin", "principal", "proactive", "profile", "reviewer",
 		"security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "todo", "usage", "version", "voice", "workflow", "workspace",
@@ -45,6 +45,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"children":    {"cancel", "list", "show"},
 		"config":      {"check", "init", "inspect", "schema"},
 		"cron":        {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs"},
+		"delegation":  {"grant-issue", "grants-list", "receipt-verify", "receipts-list", "revoke"},
 		"devices":     {"grant", "list", "pair", "rename", "revoke", "status"},
 		"effects":     {"approve", "list", "mark", "prune", "reconcile", "retry"},
 		"evals":       {"activate", "compare", "list", "propose", "results", "retire", "run", "show", "update"},

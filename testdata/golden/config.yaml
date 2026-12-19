@@ -19,6 +19,16 @@ replay:
   max_transcript_bytes: 8MiB
 capabilities:
   enabled: []
+delegation:
+  enabled: false
+  default_token_ttl: 15m0s
+  max_token_ttl: 1h0m0s
+  upstream_max_ttl: 5m0s
+  max_depth: 3
+  signing_key_alg: ed25519
+  key_rotation_days: 90
+  receipt_retention_days: 0
+  rfc7009_timeout: 5s
 security:
   approval_mode: auto_safe
   sandbox_mode: enforce

@@ -60,6 +60,7 @@ import (
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/capability"
+	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
@@ -967,6 +968,10 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("federation.New: %v", err)
 			}
+			delegationStore, err := delegation.NewStore(&delegation.StoreOptions{DB: db})
+			if err != nil {
+				t.Fatalf("delegation.NewStore: %v", err)
+			}
 			if _, err := canvasMod.Service().Present(t.Context(), &canvas.PresentInput{
 				PanelID:   "pnl_rules_1",
 				OwnerID:   principal.OwnerID,
@@ -1040,6 +1045,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				syncOperations.Bindings(),
 				talkMod.Bindings(),
 				federationMod.Bindings(),
+				delegationStore.Bindings(),
 				usageOperations.Bindings(),
 				voiceMod.Bindings(),
 				workflowOperations.Bindings(),

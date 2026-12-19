@@ -44,6 +44,10 @@ var (
 		status: http.StatusUnauthorized, kind: errorTypeAuthentication, code: "invalid_api_key",
 		message: "The API key is missing or invalid.",
 	}
+	errDelegationHalted = errorSpec{
+		status: http.StatusForbidden, kind: errorTypePermission, code: "delegation_halted",
+		message: "Delegated capability execution is halted by owner constitution.",
+	}
 	errRuntimeOverloaded = errorSpec{
 		status: http.StatusServiceUnavailable, kind: errorTypeServer, code: "runtime_overloaded",
 		message: "Too many requests are in flight for this API key.",
