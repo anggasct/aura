@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn/harness"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 const (
@@ -43,6 +44,7 @@ type Tools struct {
 	Git                       *gittools.Config               `json:"git,omitempty"`
 	ReadCache                 *toolbroker.ReadCacheConfig    `json:"read_cache,omitempty"`
 	SpillPreview              *toolbroker.SpillPreviewConfig `json:"spill_preview,omitempty"`
+	Checkpoints               workspace.CheckpointConfig     `json:"checkpoints"`
 }
 
 func DefaultTools() *Tools {
@@ -57,6 +59,7 @@ func DefaultTools() *Tools {
 		Exec:                      shellexec.Default(),
 		Fetch:                     fetch.Default(),
 		WebSearch:                 search.Default(),
+		Checkpoints:               workspace.DefaultCheckpointConfig(),
 	}
 }
 
@@ -116,5 +119,5 @@ func (t *Tools) Validate() error {
 			return configkit.Invalid("spill_preview", "head_bytes + tail_bytes must be less than max_inline_result_bytes")
 		}
 	}
-	return nil
+	return configkit.Under("checkpoints", t.Checkpoints.Validate())
 }

@@ -425,6 +425,7 @@ func TestDiscordHelpGoldensPerClass(t *testing.T) {
 		"  /session [id]                                      Show or switch the current conversation\n" +
 		"  /new                                               Start a new conversation\n" +
 		"  /cancel                                            Stop the current request\n" +
+		"  /rewind [target]                                   rewind chat and workspace to a checkpoint\n" +
 		"  /skill <name> [request…]                           Activate a skill\n" +
 		"  /fast <message…>                                   Force the fast model tier for this turn\n" +
 		"  /deep <message…>                                   Force the deep model tier for this turn\n" +

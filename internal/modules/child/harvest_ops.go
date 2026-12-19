@@ -184,12 +184,12 @@ func (o *Operations) previewMerge(ctx stdcontext.Context, call *operation.Call) 
 		return operation.Preview{}, moduleFailure(Errorf(ErrorCodeChildInvalid, "%v", err))
 	}
 	lines := []string{
-		fmt.Sprintf("child_id: %s", run.ID),
-		fmt.Sprintf("branch: %s", run.WorktreeBranch),
-		fmt.Sprintf("target_repo: %s", run.WorktreeRepo),
-		fmt.Sprintf("strategy: %s", strategy),
+		"child_id: " + run.ID,
+		"branch: " + run.WorktreeBranch,
+		"target_repo: " + run.WorktreeRepo,
+		"strategy: " + strategy,
 		fmt.Sprintf("commits_ahead: %d", diff.CommitsAhead),
-		fmt.Sprintf("changed_files: %s", strings.Join(diff.ChangedFiles, ", ")),
+		"changed_files: " + strings.Join(diff.ChangedFiles, ", "),
 	}
 	if diff.DiffStat != "" {
 		lines = append(lines, "diff_stat: "+o.redactText(diff.DiffStat))
@@ -307,8 +307,8 @@ func (o *Operations) previewDiscard(ctx stdcontext.Context, call *operation.Call
 	}
 	return operation.Preview{
 		Lines: []string{
-			fmt.Sprintf("child_id: %s", run.ID),
-			fmt.Sprintf("branch: %s", run.WorktreeBranch),
+			"child_id: " + run.ID,
+			"branch: " + run.WorktreeBranch,
 			fmt.Sprintf("dirty: %v", diff.Dirty),
 			fmt.Sprintf("commits_ahead: %d", diff.CommitsAhead),
 			fmt.Sprintf("force: %v", in.Force),

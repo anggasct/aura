@@ -659,6 +659,7 @@ type toolExecutorInput struct {
 	securityPolicy  *security.Policy
 	planReadOnly    func(ctx context.Context, sessionID string) bool
 	delegationStore *delegation.Store
+	checkpoints     *workspace.CheckpointManager
 }
 
 func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerExecutor, storage.ArtifactStore, error) {
@@ -740,6 +741,40 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 	}
 	if in.planReadOnly != nil {
 		brokerOpts.PlanningReadOnly = in.planReadOnly
+	}
+	if in.checkpoints != nil && in.checkpoints.Enabled() {
+		wsRoot := strings.TrimSpace(in.result.Config.Tools.Workspace)
+		if wsRoot != "" {
+			turnStore := turnstore.NewTurnStore(in.db)
+			checkpoints := in.checkpoints
+			brokerOpts.BeforeFirstWorkspaceMutation = func(ctx context.Context, req *toolbroker.ToolRequest) error {
+				seq, _, seqErr := turnStore.TurnAcceptedSequence(ctx, req.SessionID, req.TurnID)
+				if seqErr != nil {
+					logger.WarnContext(ctx, "workspace checkpoint turn sequence lookup failed",
+						"component", "workspace",
+						"session_id", req.SessionID,
+						"turn_id", req.TurnID,
+						"error", seqErr,
+					)
+				}
+				if _, capErr := checkpoints.Capture(ctx, &workspace.CaptureCheckpointRequest{
+					SessionID:     req.SessionID,
+					TurnID:        req.TurnID,
+					EventSequence: seq,
+					Kind:          workspace.CheckpointKindPreTurn,
+					WorkspaceRoot: wsRoot,
+					Label:         "before " + req.ToolName,
+				}); capErr != nil {
+					logger.WarnContext(ctx, "workspace pre-turn checkpoint capture failed",
+						"component", "workspace",
+						"session_id", req.SessionID,
+						"turn_id", req.TurnID,
+						"error", capErr,
+					)
+				}
+				return nil
+			}
+		}
 	}
 	broker, err := toolbroker.New(brokerOpts)
 	if err != nil {
@@ -842,6 +877,7 @@ type build struct {
 	privacyRecorder      *telemetry.PrivacyRecorder
 	microCompactor       harness.MicroCompactor
 	workspaceTracker     *workspace.Tracker
+	checkpoints          *workspace.CheckpointManager
 	securityPolicy       *security.Policy
 	hooksEngine          *hooks.Engine
 	planMod              *plan.Module
@@ -1413,6 +1449,22 @@ func (b *build) buildKernel(ctx context.Context) error {
 			},
 			b.logger,
 		)
+		if b.cfg.Tools.Checkpoints.Enabled {
+			if dataRoot, dErr := storage.ResolveDataRoot(&b.cfg.Storage); dErr == nil && strings.TrimSpace(dataRoot) != "" {
+				chkMgr, chkErr := workspace.NewCheckpointManager(&workspace.CheckpointManagerDeps{
+					DB:       b.db,
+					DataRoot: dataRoot,
+					Config:   b.cfg.Tools.Checkpoints,
+					Tracker:  b.workspaceTracker,
+					Logger:   b.logger,
+					Clock:    b.clock.Now,
+				})
+				if chkErr != nil {
+					return chkErr
+				}
+				b.checkpoints = chkMgr
+			}
+		}
 	}
 	if err := b.registerLegacyTaint(); err != nil {
 		return err
@@ -1466,7 +1518,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 		broker, builtin, artifacts, err := newToolBroker(&toolExecutorInput{
 			result: b.result, db: b.db, artifactRoot: b.artifactRoot, logger: b.logger, wiring: &b.wiring,
 			events: b.liveEvents, clock: b.clock, securityPolicy: b.securityPolicy,
-			planReadOnly: planReadOnly, delegationStore: b.delegationStore,
+			planReadOnly: planReadOnly, delegationStore: b.delegationStore, checkpoints: b.checkpoints,
 		})
 		if err != nil {
 			return err
@@ -2815,12 +2867,18 @@ func (b *build) buildOperations() error {
 		DB:         b.db,
 		Migrations: Migrations(),
 	})
+	var hasActiveTurn func(ctx context.Context, sessionID string) (bool, error)
+	if b.engine != nil {
+		hasActiveTurn = b.engine.HasActiveTurn
+	}
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
 		DB:                  b.db,
 		Config:              &b.cfg.Replay,
 		DefaultDeliveryMode: b.cfg.Runtime.DeliveryMode,
 		Vault:               resolvedAllSecrets(b.cfg),
 		Compactor:           sessionCompactorOrNil(b.compaction),
+		Checkpoints:         b.checkpoints,
+		HasActiveTurn:       hasActiveTurn,
 		Logger:              b.logger,
 		Clock:               b.clock,
 	})

@@ -234,7 +234,7 @@ func (s *TurnStore) AcceptedTurns(ctx context.Context, turns []turn.SessionTurn)
 	return accepted, nil
 }
 
-func (s *TurnStore) TurnAcceptedSequence(ctx context.Context, sessionID, turnID string) (uint64, bool, error) {
+func (s *TurnStore) TurnAcceptedSequence(ctx context.Context, sessionID, turnID string) (sequence uint64, found bool, err error) {
 	if s == nil || s.db == nil {
 		return 0, false, errNilArgument("db")
 	}
@@ -242,7 +242,7 @@ func (s *TurnStore) TurnAcceptedSequence(ctx context.Context, sessionID, turnID 
 		return 0, false, fault.New(ErrorCodeInvalidArgument, "session_id and turn_id must not be empty")
 	}
 	var seq int64
-	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+	err = sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
 		`SELECT sequence FROM runtime_event
 		WHERE session_id = ? AND turn_id = ? AND kind = ?
 		ORDER BY sequence ASC LIMIT 1`,
