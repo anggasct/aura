@@ -6,6 +6,7 @@ type ErrorCode string
 
 const (
 	ErrorCodeInvalidArgument  ErrorCode = "invalid_argument"
+	ErrorCodeInvalidCursor    ErrorCode = "invalid_cursor"
 	ErrorCodeUnauthorized     ErrorCode = "unauthorized"
 	ErrorCodeForbidden        ErrorCode = "forbidden"
 	ErrorCodeCapabilityDenied ErrorCode = "capability_denied"

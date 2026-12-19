@@ -87,7 +87,7 @@ class AndroidEncryptedLocalStore(
     override suspend fun listSessions(): List<SessionSummary> = mutex.withLock {
         withContext(Dispatchers.IO) {
             val out = mutableListOf<SessionSummary>()
-            db().rawQuery("SELECT payload_json FROM sessions ORDER BY updated_at DESC", null).use { c ->
+            db().rawQuery("SELECT payload_json FROM sessions ORDER BY updated_at DESC, id DESC", null).use { c ->
                 while (c.moveToNext()) {
                     out.add(AuraWireJson.decodeFromString(SessionSummary.serializer(), c.getString(0)))
                 }

@@ -24,6 +24,154 @@ fun groupSessionsByDate(
     sessions: List<SessionSummary>,
     nowEpochMillis: Long,
     timezoneOffsetProvider: (Long) -> Long = ::localTimezoneOffsetMillis,
+): List<SessionGroup> = groupSessionsByTimestamp(
+    sessions = sessions,
+    nowEpochMillis = nowEpochMillis,
+    timestampSelector = { it.updatedAt.ifBlank { it.createdAt } },
+    timezoneOffsetProvider = timezoneOffsetProvider,
+)
+
+enum class SessionDrawerViewMode(val label: String) {
+    ALL("All"),
+    ACTIVE("Active"),
+}
+
+enum class SessionDrawerSortMode(val label: String, val chipLabel: String) {
+    RECENT("Recent Activity", "Recent"),
+    CREATED("Date Created", "Created"),
+}
+
+data class DrawerSessionSection(
+    val key: String,
+    val label: String,
+    val sessions: List<SessionSummary>,
+    val isLiveActive: Boolean = false,
+)
+
+fun availableDrawerChannels(sessions: List<SessionSummary>): List<Pair<String, String>> {
+    val present = linkedSetOf<String>()
+    sessions.forEach { s ->
+        present.add(s.origin.ifBlank { "app" }.lowercase())
+    }
+    val preferred = listOf("app", "discord", "telegram", "email", "http", "terminal")
+    return buildList {
+        add("all" to "All")
+        for (key in preferred) {
+            if (key in present) {
+                add(key to key.replaceFirstChar { it.uppercase() })
+                present.remove(key)
+            }
+        }
+        for (extra in present.sorted()) {
+            add(extra to extra.replaceFirstChar { it.uppercase() })
+        }
+    }
+}
+
+fun buildDrawerSessionSections(
+    sessions: List<SessionSummary>,
+    viewMode: SessionDrawerViewMode = SessionDrawerViewMode.ALL,
+    sortMode: SessionDrawerSortMode = SessionDrawerSortMode.RECENT,
+    nowEpochMillis: Long,
+    activeSessionId: String,
+    runningTurnSessionIds: Set<String>,
+    pendingActionSessionIds: Set<String>,
+    timezoneOffsetProvider: (Long) -> Long = ::localTimezoneOffsetMillis,
+): List<DrawerSessionSection> {
+    if (sessions.isEmpty()) return emptyList()
+
+    val timestampSelector: (SessionSummary) -> String = when (sortMode) {
+        SessionDrawerSortMode.RECENT -> { s -> s.updatedAt.ifBlank { s.createdAt } }
+        SessionDrawerSortMode.CREATED -> { s -> s.createdAt.ifBlank { s.updatedAt } }
+    }
+
+    if (viewMode == SessionDrawerViewMode.ACTIVE) {
+        val activeIds = buildSet {
+            addAll(runningTurnSessionIds)
+            addAll(pendingActionSessionIds)
+            if (activeSessionId.isNotBlank()) add(activeSessionId)
+        }
+        val activeSessions = sessions
+            .filter { it.id in activeIds }
+            .sortedWith(
+                compareBy<SessionSummary> { session ->
+                    when {
+                        session.id in runningTurnSessionIds -> 0
+                        session.id in pendingActionSessionIds -> 1
+                        session.id == activeSessionId -> 2
+                        else -> 3
+                    }
+                }
+                    .thenByDescending(timestampSelector)
+                    .thenByDescending { it.id },
+            )
+        return if (activeSessions.isEmpty()) {
+            emptyList()
+        } else {
+            listOf(
+                DrawerSessionSection(
+                    key = "active:filtered",
+                    label = "ACTIVE NOW",
+                    sessions = activeSessions,
+                    isLiveActive = true,
+                ),
+            )
+        }
+    }
+
+    val livePinnedIds = runningTurnSessionIds + pendingActionSessionIds
+    val (liveSessionsRaw, restSessionsRaw) = sessions.partition { it.id in livePinnedIds }
+    val sections = mutableListOf<DrawerSessionSection>()
+
+    if (liveSessionsRaw.isNotEmpty()) {
+        val liveOrdered = liveSessionsRaw.sortedWith(
+            compareBy<SessionSummary> { session ->
+                if (session.id in runningTurnSessionIds) 0 else 1
+            }
+                .thenByDescending(timestampSelector)
+                .thenByDescending { it.id },
+        )
+        sections.add(
+            DrawerSessionSection(
+                key = "active:now",
+                label = "ACTIVE NOW",
+                sessions = liveOrdered,
+                isLiveActive = true,
+            ),
+        )
+    }
+
+    if (restSessionsRaw.isNotEmpty()) {
+        val ordered = restSessionsRaw.sortedWith(
+            compareByDescending(timestampSelector)
+                .thenByDescending { it.id },
+        )
+        val keyPrefix = if (sortMode == SessionDrawerSortMode.CREATED) "created" else "recent"
+        groupSessionsByTimestamp(
+            sessions = ordered,
+            nowEpochMillis = nowEpochMillis,
+            timestampSelector = timestampSelector,
+            timezoneOffsetProvider = timezoneOffsetProvider,
+        ).forEach { group ->
+            sections.add(
+                DrawerSessionSection(
+                    key = "$keyPrefix:${group.bucket.name}",
+                    label = group.bucket.label,
+                    sessions = group.sessions,
+                    isLiveActive = false,
+                ),
+            )
+        }
+    }
+
+    return sections
+}
+
+private fun groupSessionsByTimestamp(
+    sessions: List<SessionSummary>,
+    nowEpochMillis: Long,
+    timestampSelector: (SessionSummary) -> String,
+    timezoneOffsetProvider: (Long) -> Long,
 ): List<SessionGroup> {
     if (sessions.isEmpty()) return emptyList()
     val todayLocalDay = floorDiv(nowEpochMillis + timezoneOffsetProvider(nowEpochMillis), MILLIS_PER_DAY)
@@ -34,7 +182,7 @@ fun groupSessionsByDate(
         SessionDateBucket.OLDER to mutableListOf(),
     )
     sessions.forEach { session ->
-        val rawTs = session.updatedAt.ifBlank { session.createdAt }
+        val rawTs = timestampSelector(session)
         val bucket = classifyIsoDateBucket(rawTs, todayLocalDay, timezoneOffsetProvider)
         buckets.getValue(bucket).add(session)
     }

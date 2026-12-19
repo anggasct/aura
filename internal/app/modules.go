@@ -5521,6 +5521,10 @@ func (a *appSessionStoreAdapter) ListEvents(ctx context.Context, sessionID strin
 	return a.ss.ListEvents(ctx, sessionID, afterSequence, limit)
 }
 
+func (a *appSessionStoreAdapter) ListEventsPage(ctx context.Context, filter turnstore.ListEventsFilter) (turnstore.ListEventsPage, error) {
+	return a.ts.ListEventsPage(ctx, filter)
+}
+
 func (a *appSessionStoreAdapter) ListOwnerSessions(ctx context.Context, filter turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error) {
 	return a.ts.ListOwnerSessions(ctx, filter)
 }

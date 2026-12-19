@@ -126,6 +126,7 @@ data class SessionSummary(
 data class ListSessionsResponse(
     val sessions: List<SessionSummary> = emptyList(),
     @SerialName("next_cursor") val nextCursor: String? = null,
+    @SerialName("has_more") val hasMore: Boolean = false,
 )
 
 @Serializable
@@ -165,6 +166,9 @@ data class TurnEvent(
 data class SessionEventsResponse(
     @SerialName("session_id") val sessionId: String,
     val events: List<TurnEvent> = emptyList(),
+    @SerialName("has_more_before") val hasMoreBefore: Boolean = false,
+    @SerialName("oldest_seq") val oldestSeq: Long = 0,
+    @SerialName("latest_seq") val latestSeq: Long = 0,
 )
 
 @Serializable

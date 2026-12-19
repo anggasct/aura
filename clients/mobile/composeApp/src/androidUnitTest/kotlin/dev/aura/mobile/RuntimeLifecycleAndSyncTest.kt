@@ -306,6 +306,14 @@ class RuntimeLifecycleAndSyncTest {
             controller.start()
             runCurrent()
 
+            local.upsertEvents(
+                "s_paged",
+                listOf(
+                    AuraWireJson.decodeFromString(
+                        """{"ID":"ev_1","SessionID":"s_paged","Sequence":1,"TurnID":"t1","Author":"assistant","Kind":"message.completed","SchemaVersion":1,"Payload":{"text":"m1"},"CreatedAt":"2026-12-19T02:00:00Z"}""",
+                    ),
+                ),
+            )
             controller.openSession(SessionSummary(id = "s_paged", agentId = "main", origin = "app"))
             runCurrent()
             assertEquals(250, controller.state.value.events.size)

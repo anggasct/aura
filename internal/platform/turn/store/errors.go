@@ -12,6 +12,7 @@ type ErrorCode string
 
 const (
 	ErrorCodeInvalidArgument           ErrorCode = "invalid_argument"
+	ErrorCodeInvalidCursor             ErrorCode = "invalid_cursor"
 	ErrorCodeSessionIDConflict         ErrorCode = "session_id_conflict"
 	ErrorCodeSessionNotFound           ErrorCode = "session_not_found"
 	ErrorCodeSessionBusy               ErrorCode = "session_busy"

@@ -41,6 +41,7 @@ type SessionStore interface {
 	Create(ctx context.Context, sess *turn.Session) error
 	Get(ctx context.Context, sessionID string) (turn.Session, error)
 	ListEvents(ctx context.Context, sessionID string, afterSequence uint64, limit int) ([]turn.Event, error)
+	ListEventsPage(ctx context.Context, filter turnstore.ListEventsFilter) (turnstore.ListEventsPage, error)
 	ListOwnerSessions(ctx context.Context, filter turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error)
 	LatestSessionSequence(ctx context.Context, sessionID string) (uint64, error)
 	ForkSession(ctx context.Context, req *turnstore.ForkRequest) (*turnstore.ForkResult, error)
@@ -707,9 +708,11 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 	writeJSON(w, http.StatusOK, struct {
 		Sessions   []sessionListItem `json:"sessions"`
 		NextCursor string            `json:"next_cursor,omitempty"`
+		HasMore    bool              `json:"has_more"`
 	}{
 		Sessions:   items,
 		NextCursor: page.NextCursor,
+		HasMore:    page.HasMore,
 	})
 }
 
@@ -941,6 +944,7 @@ func (h *Handler) handleListSessionEvents(w http.ResponseWriter, r *http.Request
 	}
 	q := r.URL.Query()
 	var afterSeq uint64
+	hasAfter := false
 	if raw := strings.TrimSpace(q.Get("after_seq")); raw != "" {
 		parsed, pErr := strconv.ParseUint(raw, 10, 64)
 		if pErr != nil {
@@ -948,6 +952,31 @@ func (h *Handler) handleListSessionEvents(w http.ResponseWriter, r *http.Request
 			return
 		}
 		afterSeq = parsed
+		hasAfter = true
+	}
+	var beforeSeq uint64
+	hasBefore := false
+	if raw := strings.TrimSpace(q.Get("before_seq")); raw != "" {
+		parsed, pErr := strconv.ParseUint(raw, 10, 64)
+		if pErr != nil {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "before_seq must be an unsigned integer")
+			return
+		}
+		beforeSeq = parsed
+		hasBefore = true
+	}
+	tail := false
+	if raw := strings.TrimSpace(q.Get("tail")); raw != "" {
+		parsed, pErr := strconv.ParseBool(raw)
+		if pErr != nil {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "tail must be a boolean")
+			return
+		}
+		tail = parsed
+	}
+	if (hasAfter && hasBefore) || (hasAfter && tail) || (hasBefore && tail) {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "after_seq, before_seq, and tail are mutually exclusive")
+		return
 	}
 	limit := defaultSessionEventsLimit
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
@@ -958,20 +987,35 @@ func (h *Handler) handleListSessionEvents(w http.ResponseWriter, r *http.Request
 		}
 		limit = parsed
 	}
-	events, err := h.sessions.ListEvents(r.Context(), sessionID, afterSeq, limit)
+	page, err := h.sessions.ListEventsPage(r.Context(), turnstore.ListEventsFilter{
+		SessionID: sessionID,
+		AfterSeq:  afterSeq,
+		HasAfter:  hasAfter,
+		BeforeSeq: beforeSeq,
+		HasBefore: hasBefore,
+		Tail:      tail,
+		Limit:     limit,
+	})
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
+	events := page.Events
 	if events == nil {
 		events = []turn.Event{}
 	}
 	writeJSON(w, http.StatusOK, struct {
-		SessionID string       `json:"session_id"`
-		Events    []turn.Event `json:"events"`
+		SessionID     string       `json:"session_id"`
+		Events        []turn.Event `json:"events"`
+		HasMoreBefore bool         `json:"has_more_before"`
+		OldestSeq     uint64       `json:"oldest_seq"`
+		LatestSeq     uint64       `json:"latest_seq"`
 	}{
-		SessionID: sessionID,
-		Events:    events,
+		SessionID:     sessionID,
+		Events:        events,
+		HasMoreBefore: page.HasMoreBefore,
+		OldestSeq:     page.OldestSeq,
+		LatestSeq:     page.LatestSeq,
 	})
 }
 
@@ -1699,7 +1743,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 		code = ErrorCode(rawCode)
 		msg = err.Error()
 		switch rawCode {
-		case string(ErrorCodeInvalidArgument), string(ErrorCodeSkillUnavailable), string(appdevice.ErrorCodePushInvalid), canvasErrInvalidSpec:
+		case string(ErrorCodeInvalidArgument), string(ErrorCodeInvalidCursor), string(ErrorCodeSkillUnavailable), string(appdevice.ErrorCodePushInvalid), canvasErrInvalidSpec:
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired):
 			status = http.StatusUnauthorized

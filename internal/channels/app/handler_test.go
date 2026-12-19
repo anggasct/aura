@@ -52,6 +52,10 @@ func (s *testSessionStore) ListEvents(ctx context.Context, sessionID string, aft
 	return s.ss.ListEvents(ctx, sessionID, afterSequence, limit)
 }
 
+func (s *testSessionStore) ListEventsPage(ctx context.Context, filter turnstore.ListEventsFilter) (turnstore.ListEventsPage, error) {
+	return s.ts.ListEventsPage(ctx, filter)
+}
+
 func (s *testSessionStore) ListOwnerSessions(ctx context.Context, filter turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error) {
 	return s.ts.ListOwnerSessions(ctx, filter)
 }

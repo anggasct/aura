@@ -71,7 +71,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -146,6 +148,7 @@ import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -187,6 +190,7 @@ fun ChatScreen(
     onOpenSkillPicker: () -> Unit = {},
     onClearSkill: () -> Unit = {},
     onReviewAndConfirmCommand: (CommandTimelineEntry) -> Unit = {},
+    onLoadOlderEvents: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val haptics = LocalHapticFeedback.current
@@ -270,16 +274,84 @@ fun ChatScreen(
     val latestAssistantTurnKey = remember(timeline) {
         timeline.lastOrNull { it is ChatTimelineItem.AssistantTurn }?.key
     }
+    var initialScrollDoneForSession by remember { mutableStateOf("") }
+    var prevSessionIdForAnchor by remember { mutableStateOf(state.activeSessionId) }
+    var prevFirstTimelineKey by remember { mutableStateOf<String?>(null) }
+    var prevHadOlderHeader by remember { mutableStateOf(false) }
+
+    val showOlderHeader = state.hasMoreBefore && timeline.isNotEmpty()
+    val latestHasMoreBefore by rememberUpdatedState(state.hasMoreBefore)
+    val latestLoadingOlderEvents by rememberUpdatedState(state.loadingOlderEvents)
+    val latestOnLoadOlderEvents by rememberUpdatedState(onLoadOlderEvents)
 
     LaunchedEffect(state.activeSessionId, forceScrollTrigger) {
-        val count = listState.layoutInfo.totalItemsCount
-        if (count > 0) {
-            runCatching { listState.scrollToItem(count - 1) }
+        initialScrollDoneForSession = ""
+        if (timeline.isNotEmpty()) {
+            val count = listState.layoutInfo.totalItemsCount
+            if (count > 0) {
+                runCatching { listState.scrollToItem(count - 1) }
+            }
+            initialScrollDoneForSession = state.activeSessionId
         }
     }
 
+    LaunchedEffect(state.activeSessionId, timeline.firstOrNull()?.key, timeline.size, showOlderHeader) {
+        val currentSession = state.activeSessionId
+        val firstKey = timeline.firstOrNull()?.key
+        val isSameSession = currentSession == prevSessionIdForAnchor
+        val prevKey = prevFirstTimelineKey
+        val wasInitialTailArrival = isSameSession && prevKey == null && firstKey != null
+        val wasPrepend = isSameSession &&
+            prevKey != null &&
+            firstKey != null &&
+            firstKey != prevKey
+
+        if (wasPrepend) {
+            val newAnchorIdx = timeline.indexOfFirst { it.key == prevKey }
+            if (newAnchorIdx > 0) {
+                val currentFirstVisibleKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String
+                val visibleTimelineIdx = if (currentFirstVisibleKey != null) {
+                    timeline.indexOfFirst { it.key == currentFirstVisibleKey }
+                } else {
+                    -1
+                }
+                if (visibleTimelineIdx < newAnchorIdx) {
+                    val targetIndex = (if (showOlderHeader) 1 else 0) + newAnchorIdx
+                    val savedOffset = listState.firstVisibleItemScrollOffset
+                    runCatching { listState.scrollToItem(targetIndex, savedOffset) }
+                }
+            }
+        } else if (wasInitialTailArrival || (!isSameSession && timeline.isNotEmpty())) {
+            val count = listState.layoutInfo.totalItemsCount
+            if (count > 0) {
+                runCatching { listState.scrollToItem(count - 1) }
+            }
+            initialScrollDoneForSession = currentSession
+        }
+
+        prevSessionIdForAnchor = currentSession
+        prevFirstTimelineKey = firstKey
+        prevHadOlderHeader = showOlderHeader
+    }
+
+    LaunchedEffect(listState, state.activeSessionId, initialScrollDoneForSession) {
+        if (initialScrollDoneForSession != state.activeSessionId) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val total = listState.layoutInfo.totalItemsCount
+            total > 0 && listState.firstVisibleItemIndex <= 2
+        }
+            .distinctUntilChanged()
+            .collect { nearTop ->
+                if (nearTop && latestHasMoreBefore && !latestLoadingOlderEvents) {
+                    latestOnLoadOlderEvents()
+                }
+            }
+    }
+
     LaunchedEffect(
-        timeline.size,
+        timeline.lastOrNull()?.key,
         state.outbox.size,
         state.streamingBuffer.length,
         state.activeToolSteps.size,
@@ -516,6 +588,21 @@ fun ChatScreen(
                                 },
                             )
                         }
+                    }
+                }
+
+                if (showOlderHeader && !isLoadingSession) {
+                    item(key = "load-earlier-history") {
+                        LoadEarlierMessagesBanner(
+                            loading = state.loadingOlderEvents,
+                            reducedMotion = reducedMotion,
+                            onClick = {
+                                if (!state.loadingOlderEvents) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onLoadOlderEvents()
+                                }
+                            },
+                        )
                     }
                 }
 
@@ -2964,6 +3051,62 @@ private fun LiveCanvasHudStrip(
                                 .background(c.primaryBg),
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadEarlierMessagesBanner(
+    loading: Boolean,
+    reducedMotion: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp, bottom = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(99.dp))
+                .background(c.surface)
+                .border(1.dp, c.hairline, RoundedCornerShape(99.dp))
+                .clickable(
+                    enabled = !loading,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
+        ) {
+            Text(
+                text = if (loading) "Loading earlier messages" else "Load earlier messages",
+                style = MaterialTheme.typography.labelMedium,
+                color = c.ink3,
+            )
+            if (loading) {
+                if (reducedMotion) {
+                    Box(
+                        modifier = Modifier
+                            .width(84.dp)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(c.hairlineStrong),
+                    )
+                } else {
+                    IndeterminateProgressBar(
+                        trackColor = c.surface2,
+                        fillColor = c.ink3,
+                        modifier = Modifier
+                            .width(84.dp)
+                            .height(2.dp),
+                    )
                 }
             }
         }

@@ -216,6 +216,11 @@ data class AuraUiState(
     val streamRefreshError: String? = null,
     val activeToolSteps: List<ActiveToolActivity> = emptyList(),
     val loadingSessionId: String? = null,
+    val sessionHasMoreBefore: Map<String, Boolean> = emptyMap(),
+    val loadingOlderEventsSessionIds: Set<String> = emptySet(),
+    val sessionsNextCursor: String? = null,
+    val hasMoreSessions: Boolean = false,
+    val loadingMoreSessions: Boolean = false,
     val sessionDrafts: Map<String, String> = emptyMap(),
     val pendingCascadeDeleteSessionId: String? = null,
     val deletingSessionId: String? = null,
@@ -313,6 +318,12 @@ data class AuraUiState(
     val turnRunning: Boolean
         get() = activeSessionId.isNotBlank() && activeSessionId in runningTurnSessionIds
 
+    val hasMoreBefore: Boolean
+        get() = activeSessionId.isNotBlank() && (sessionHasMoreBefore[activeSessionId] == true)
+
+    val loadingOlderEvents: Boolean
+        get() = activeSessionId.isNotBlank() && activeSessionId in loadingOlderEventsSessionIds
+
     fun withTurnRunning(sessionId: String?, running: Boolean): AuraUiState {
         val sid = sessionId?.takeIf { it.isNotBlank() } ?: return this
         val next = if (running) runningTurnSessionIds + sid else runningTurnSessionIds - sid
@@ -364,6 +375,7 @@ class AuraAppController(
 
     companion object {
         private const val EVENT_PAGE_LIMIT: Int = 100
+        private const val SESSION_PAGE_LIMIT: Int = 50
         private const val MAX_RETAINED_EVENTS: Int = 2_000
         private const val MAX_EVENT_PAGES: Int = 50
         private val NODE_ISO_REGEX = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z$""")
@@ -398,6 +410,27 @@ class AuraAppController(
     private var nodeRuntimeController: NodeRuntimeController? = null
     private var cachedServerPubKey32: ByteArray? = null
     private var nodeCapabilityGranted: Boolean? = null
+    private val sessionEventWindowLimits = mutableMapOf<String, Int>()
+    private var sessionsPaginatedBeyondFirstPage: Boolean = false
+
+    private data class SeededEventWindow(
+        val events: List<TurnEvent>,
+        val hasMoreBefore: Boolean?,
+    )
+
+    private fun seedCachedEventWindow(sessionId: String, cached: List<TurnEvent>): SeededEventWindow {
+        sessionEventWindowLimits[sessionId] = EVENT_PAGE_LIMIT
+        if (cached.isEmpty()) {
+            return SeededEventWindow(events = emptyList(), hasMoreBefore = null)
+        }
+        val window = if (cached.size > EVENT_PAGE_LIMIT) {
+            cached.takeLast(EVENT_PAGE_LIMIT)
+        } else {
+            cached
+        }
+        val hasMore = cached.size > EVENT_PAGE_LIMIT || cached.first().sequence > 1L
+        return SeededEventWindow(events = window, hasMoreBefore = hasMore)
+    }
 
     init {
         scope.launch {
@@ -454,6 +487,8 @@ class AuraAppController(
             val activePersonaId = firstSession?.agentId?.ifBlank { "main" } ?: "main"
             val activeId = firstSession?.id ?: NativeSessionId.generate(activePersonaId)
             val cachedEvents = localStore.listEvents(activeId)
+            val seeded = seedCachedEventWindow(activeId, cachedEvents)
+            val initialHasMoreBefore = seeded.hasMoreBefore?.let { mapOf(activeId to it) }.orEmpty()
             val cachedOutbox = localStore.listOutboxForSession(activeId)
             val cachedApprovals = localStore.listApprovals()
             val cachedClarifications = localStore.listClarifications()
@@ -477,7 +512,8 @@ class AuraAppController(
                     deliveryMode = firstSession?.deliveryMode ?: paired.defaultDeliveryMode,
                     defaultDeliveryMode = paired.defaultDeliveryMode,
                     sessions = cachedSessions,
-                    events = cachedEvents,
+                    events = seeded.events,
+                    sessionHasMoreBefore = it.sessionHasMoreBefore + initialHasMoreBefore,
                     outbox = cachedOutbox,
                     approvals = cachedApprovals,
                     clarifications = cachedClarifications,
@@ -707,7 +743,11 @@ class AuraAppController(
         scope.launch {
             val cached = localStore.listEvents(session.id)
             val queued = localStore.listOutboxForSession(session.id)
+            val seeded = seedCachedEventWindow(session.id, cached)
             _state.update {
+                val nextHasMore = seeded.hasMoreBefore?.let { hasMore ->
+                    it.sessionHasMoreBefore + (session.id to hasMore)
+                } ?: it.sessionHasMoreBefore
                 it.copy(
                     route = AppRoute.CHAT,
                     activeSessionId = session.id,
@@ -715,7 +755,8 @@ class AuraAppController(
                     activeSessionOrigin = session.origin.ifBlank { "app" },
                     activeSessionTainted = session.tainted,
                     deliveryMode = session.deliveryMode.ifBlank { "queue" },
-                    events = cached,
+                    events = seeded.events,
+                    sessionHasMoreBefore = nextHasMore,
                     outbox = queued,
                     streamingBuffer = "",
                     streamRefreshError = null,
@@ -1130,14 +1171,15 @@ class AuraAppController(
         if (removedSet.isEmpty()) return
         for (id in removedSet) {
             localStore.deleteSession(id)
+            sessionEventWindowLimits.remove(id)
         }
         val remaining = localStore.listSessions().filterNot { it.id in removedSet }
         val activeDeleted = _state.value.activeSessionId in removedSet
         val nextSession = if (activeDeleted) remaining.firstOrNull() else null
-        val nextEvents = if (activeDeleted && nextSession != null) {
-            localStore.listEvents(nextSession.id)
+        val nextSeeded = if (activeDeleted && nextSession != null) {
+            seedCachedEventWindow(nextSession.id, localStore.listEvents(nextSession.id))
         } else {
-            emptyList()
+            SeededEventWindow(emptyList(), null)
         }
         val nextOutbox = if (activeDeleted && nextSession != null) {
             localStore.listOutboxForSession(nextSession.id)
@@ -1149,14 +1191,21 @@ class AuraAppController(
             for (id in removedSet) {
                 nextDrafts.remove(id)
             }
+            val cleanedHasMore = st.sessionHasMoreBefore - removedSet
+            val cleanedLoadingOlder = st.loadingOlderEventsSessionIds - removedSet
             if (!activeDeleted) {
                 st.copy(
                     sessions = remaining,
                     sessionDrafts = nextDrafts,
+                    sessionHasMoreBefore = cleanedHasMore,
+                    loadingOlderEventsSessionIds = cleanedLoadingOlder,
                     runningTurnSessionIds = st.runningTurnSessionIds - removedSet,
                     pendingCascadeDeleteSessionId = st.pendingCascadeDeleteSessionId?.takeUnless { it in removedSet },
                 )
             } else if (nextSession != null) {
+                val updatedHasMore = nextSeeded.hasMoreBefore?.let { hasMore ->
+                    cleanedHasMore + (nextSession.id to hasMore)
+                } ?: cleanedHasMore
                 st.copy(
                     sessions = remaining,
                     sessionDrafts = nextDrafts,
@@ -1165,7 +1214,9 @@ class AuraAppController(
                     activeSessionOrigin = nextSession.origin.ifBlank { "app" },
                     activeSessionTainted = nextSession.tainted,
                     deliveryMode = nextSession.deliveryMode.ifBlank { "queue" },
-                    events = nextEvents,
+                    events = nextSeeded.events,
+                    sessionHasMoreBefore = updatedHasMore,
+                    loadingOlderEventsSessionIds = cleanedLoadingOlder,
                     outbox = nextOutbox,
                     streamingBuffer = "",
                     streamRefreshError = null,
@@ -1182,6 +1233,8 @@ class AuraAppController(
                     activeSessionOrigin = "app",
                     activeSessionTainted = false,
                     events = emptyList(),
+                    sessionHasMoreBefore = cleanedHasMore,
+                    loadingOlderEventsSessionIds = cleanedLoadingOlder,
                     outbox = emptyList(),
                     streamingBuffer = "",
                     streamRefreshError = null,
@@ -2367,7 +2420,7 @@ class AuraAppController(
     private suspend fun refreshSessionsAndApprovals(paired: PairedDeviceState) {
         try {
             val snapshot = coroutineScope {
-                val sessionsDeferred = async { api.listSessions(paired.baseUrl, paired.credential, limit = 50).sessions }
+                val sessionsDeferred = async { api.listSessions(paired.baseUrl, paired.credential, limit = SESSION_PAGE_LIMIT) }
                 val approvalsDeferred = async { api.listApprovals(paired.baseUrl, paired.credential).approvals }
                 val clarificationsDeferred = async { api.listClarifications(paired.baseUrl, paired.credential).clarifications }
                 val personasDeferred = async {
@@ -2397,7 +2450,7 @@ class AuraAppController(
                         null
                     }
                 }
-                val sessions = sessionsDeferred.await()
+                val sessionsResp = sessionsDeferred.await()
                 val approvals = approvalsDeferred.await()
                 val clarifications = clarificationsDeferred.await()
                 val personasResp = personasDeferred.await()
@@ -2423,12 +2476,17 @@ class AuraAppController(
                         )
                     }
                 }
-                SyncSnapshot(sessions, approvals, clarifications, personasResp, canvasResp)
+                SyncSnapshot(sessionsResp, approvals, clarifications, personasResp, canvasResp)
             }
-            localStore.upsertSessions(snapshot.sessions)
+            localStore.upsertSessions(snapshot.sessionsResp.sessions)
             localStore.replaceOpenApprovals(snapshot.approvals)
             localStore.replaceOpenClarifications(snapshot.clarifications)
             val storedSessions = localStore.listSessions()
+            val page1NextCursor = snapshot.sessionsResp.nextCursor?.takeIf { it.isNotBlank() }
+            val page1HasMore = snapshot.sessionsResp.hasMore || page1NextCursor != null
+            if (!page1HasMore) {
+                sessionsPaginatedBeyondFirstPage = false
+            }
             val storedApprovals = localStore.listApprovals()
             val storedClarifications = localStore.listClarifications()
             val resolvedPersonas = if (snapshot.personasResp != null && snapshot.personasResp.personas.isNotEmpty()) {
@@ -2455,8 +2513,11 @@ class AuraAppController(
                 val resolvedInspectingCanvas = st.inspectingCanvasPanelId?.takeIf { id ->
                     resolvedCanvas.any { it.id == id }
                 }
+                val preservePaginatedCursor = sessionsPaginatedBeyondFirstPage && page1HasMore
                 st.copy(
                     sessions = storedSessions,
+                    sessionsNextCursor = if (preservePaginatedCursor) st.sessionsNextCursor else page1NextCursor,
+                    hasMoreSessions = if (preservePaginatedCursor) st.hasMoreSessions else page1HasMore,
                     personas = resolvedPersonas,
                     approvals = storedApprovals,
                     clarifications = storedClarifications,
@@ -2473,18 +2534,196 @@ class AuraAppController(
     }
 
     private data class SyncSnapshot(
-        val sessions: List<SessionSummary>,
+        val sessionsResp: dev.aura.mobile.protocol.ListSessionsResponse,
         val approvals: List<ApprovalCardView>,
         val clarifications: List<ClarificationView>,
         val personasResp: dev.aura.mobile.protocol.PersonasResponse?,
         val canvasResp: dev.aura.mobile.protocol.CanvasPanelsResponse?,
     )
 
+    fun loadMoreSessions() {
+        scope.launch {
+            loadMoreSessionsInternal()
+        }
+    }
+
+    internal suspend fun loadMoreSessionsInternal(): Boolean {
+        var pairedRef: PairedDeviceState? = null
+        var claimedCursor: String? = null
+        _state.update { st ->
+            val p = st.paired
+            val cur = st.sessionsNextCursor?.takeIf { it.isNotBlank() }
+            if (p == null || cur == null || !st.hasMoreSessions || st.loadingMoreSessions) {
+                st
+            } else {
+                pairedRef = p
+                claimedCursor = cur
+                st.copy(loadingMoreSessions = true)
+            }
+        }
+        val paired = pairedRef ?: return false
+        val cursor = claimedCursor ?: return false
+        return try {
+            val resp = api.listSessions(
+                baseUrl = paired.baseUrl,
+                credential = paired.credential,
+                limit = SESSION_PAGE_LIMIT,
+                cursor = cursor,
+            )
+            if (resp.sessions.isNotEmpty()) {
+                localStore.upsertSessions(resp.sessions)
+            }
+            sessionsPaginatedBeyondFirstPage = true
+            val nextCursor = resp.nextCursor?.takeIf { it.isNotBlank() }
+            val hasMore = (resp.hasMore || nextCursor != null) && resp.sessions.isNotEmpty()
+            _state.update { st ->
+                val merged = mergeSessionsPreservingOrder(st.sessions, resp.sessions)
+                st.copy(
+                    sessions = merged,
+                    sessionsNextCursor = nextCursor,
+                    hasMoreSessions = hasMore,
+                    loadingMoreSessions = false,
+                )
+            }
+            true
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            _state.update { it.copy(loadingMoreSessions = false) }
+            false
+        }
+    }
+
+    fun loadOlderEvents(sessionId: String = _state.value.activeSessionId) {
+        if (sessionId.isBlank()) return
+        scope.launch {
+            loadOlderEventsInternal(sessionId)
+        }
+    }
+
+    internal suspend fun loadOlderEventsInternal(sessionId: String): Boolean {
+        if (sessionId.isBlank()) return false
+        var claimed = false
+        _state.update { st ->
+            if (sessionId in st.loadingOlderEventsSessionIds || st.sessionHasMoreBefore[sessionId] == false) {
+                st
+            } else {
+                claimed = true
+                st.copy(loadingOlderEventsSessionIds = st.loadingOlderEventsSessionIds + sessionId)
+            }
+        }
+        if (!claimed) return false
+
+        return try {
+            val allStored = localStore.listEvents(sessionId)
+            val initialDisplayed = if (_state.value.activeSessionId == sessionId && _state.value.events.isNotEmpty()) {
+                _state.value.events
+            } else {
+                val limit = sessionEventWindowLimits[sessionId] ?: EVENT_PAGE_LIMIT
+                if (allStored.size > limit) allStored.takeLast(limit) else allStored
+            }
+            val oldestLoadedSeq = initialDisplayed.firstOrNull()?.sequence ?: return false
+
+            val olderCached = allStored.filter { it.sequence < oldestLoadedSeq }
+            if (olderCached.isNotEmpty()) {
+                val page = olderCached.takeLast(EVENT_PAGE_LIMIT)
+                val stillHasMore = olderCached.size > page.size || page.first().sequence > 1L
+                _state.update { st ->
+                    val nextEvents = if (st.activeSessionId == sessionId) {
+                        val merged = mergeEventsAscending(page, st.events)
+                        sessionEventWindowLimits[sessionId] = maxOf(
+                            sessionEventWindowLimits[sessionId] ?: EVENT_PAGE_LIMIT,
+                            merged.size,
+                        )
+                        merged
+                    } else {
+                        st.events
+                    }
+                    st.copy(
+                        events = nextEvents,
+                        sessionHasMoreBefore = st.sessionHasMoreBefore + (sessionId to stillHasMore),
+                    )
+                }
+                return true
+            }
+
+            val paired = _state.value.paired ?: return false
+            val resp = api.listSessionEvents(
+                baseUrl = paired.baseUrl,
+                credential = paired.credential,
+                sessionId = sessionId,
+                limit = EVENT_PAGE_LIMIT,
+                beforeSeq = oldestLoadedSeq,
+            )
+            if (resp.events.isNotEmpty()) {
+                localStore.upsertEvents(sessionId, resp.events)
+            }
+            val nextHasMore = resp.hasMoreBefore && resp.events.isNotEmpty()
+            _state.update { st ->
+                val nextEvents = if (st.activeSessionId == sessionId) {
+                    val merged = mergeEventsAscending(resp.events, st.events)
+                    sessionEventWindowLimits[sessionId] = maxOf(
+                        sessionEventWindowLimits[sessionId] ?: EVENT_PAGE_LIMIT,
+                        merged.size,
+                    )
+                    merged
+                } else {
+                    st.events
+                }
+                st.copy(
+                    events = nextEvents,
+                    sessionHasMoreBefore = st.sessionHasMoreBefore + (sessionId to nextHasMore),
+                )
+            }
+            true
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            false
+        } finally {
+            _state.update { st ->
+                if (sessionId in st.loadingOlderEventsSessionIds) {
+                    st.copy(loadingOlderEventsSessionIds = st.loadingOlderEventsSessionIds - sessionId)
+                } else {
+                    st
+                }
+            }
+        }
+    }
+
     internal suspend fun refreshSessionEvents(sessionId: String): Boolean {
         val paired = _state.value.paired ?: return false
         return try {
-            var cursor = localStore.latestEventSequence(sessionId)
-            val fetched = mutableListOf<TurnEvent>()
+            val latestLocalSeq = localStore.latestEventSequence(sessionId)
+            if (latestLocalSeq == 0L) {
+                val resp = api.listSessionEvents(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    sessionId = sessionId,
+                    limit = EVENT_PAGE_LIMIT,
+                    tail = true,
+                )
+                val tailEvents = resp.events.sortedBy { it.sequence }
+                if (tailEvents.isNotEmpty()) {
+                    localStore.upsertEvents(sessionId, tailEvents)
+                }
+                sessionEventWindowLimits[sessionId] = maxOf(EVENT_PAGE_LIMIT, tailEvents.size)
+                _state.update { st ->
+                    val nextHasMore = st.sessionHasMoreBefore + (sessionId to resp.hasMoreBefore)
+                    if (st.activeSessionId == sessionId) {
+                        st.copy(
+                            events = tailEvents,
+                            sessionHasMoreBefore = nextHasMore,
+                        )
+                    } else {
+                        st.copy(sessionHasMoreBefore = nextHasMore)
+                    }
+                }
+                return true
+            }
+
+            var cursor = latestLocalSeq
+            var fetchedCount = 0
             var pages = 0
             while (pages < MAX_EVENT_PAGES) {
                 pages++
@@ -2497,25 +2736,41 @@ class AuraAppController(
                 )
                 val page = resp.events
                 if (page.isEmpty()) break
-                fetched.addAll(page)
-                if (fetched.size > MAX_RETAINED_EVENTS) {
-                    fetched.subList(0, fetched.size - MAX_RETAINED_EVENTS).clear()
-                }
+                localStore.upsertEvents(sessionId, page)
+                fetchedCount += page.size
                 val maxSeq = page.maxOf { it.sequence }
                 if (page.size < EVENT_PAGE_LIMIT || maxSeq <= cursor) break
                 cursor = maxSeq
             }
-            if (fetched.isNotEmpty()) {
-                localStore.upsertEvents(sessionId, fetched)
-                val allStored = localStore.listEvents(sessionId)
-                val bounded = if (allStored.size > MAX_RETAINED_EVENTS) {
-                    allStored.takeLast(MAX_RETAINED_EVENTS)
+            val allStored = localStore.listEvents(sessionId)
+            if (fetchedCount > 0) {
+                val currentWindow = sessionEventWindowLimits[sessionId] ?: EVENT_PAGE_LIMIT
+                val targetWindow = (currentWindow + fetchedCount).coerceAtMost(MAX_RETAINED_EVENTS)
+                sessionEventWindowLimits[sessionId] = targetWindow
+                val bounded = if (allStored.size > targetWindow) {
+                    allStored.takeLast(targetWindow)
                 } else {
                     allStored
                 }
-                if (_state.value.activeSessionId == sessionId) {
-                    _state.update {
-                        if (it.activeSessionId == sessionId) it.copy(events = bounded) else it
+                val hasMore = allStored.size > bounded.size ||
+                    (_state.value.sessionHasMoreBefore[sessionId] == true) ||
+                    (bounded.firstOrNull()?.sequence?.let { it > 1L } == true)
+                _state.update { st ->
+                    val nextHasMore = st.sessionHasMoreBefore + (sessionId to hasMore)
+                    if (st.activeSessionId == sessionId) {
+                        st.copy(events = bounded, sessionHasMoreBefore = nextHasMore)
+                    } else {
+                        st.copy(sessionHasMoreBefore = nextHasMore)
+                    }
+                }
+            } else if (sessionId !in _state.value.sessionHasMoreBefore && allStored.isNotEmpty()) {
+                val window = sessionEventWindowLimits[sessionId] ?: EVENT_PAGE_LIMIT
+                val hasMore = allStored.size > window || allStored.first().sequence > 1L
+                _state.update { st ->
+                    if (sessionId in st.sessionHasMoreBefore) {
+                        st
+                    } else {
+                        st.copy(sessionHasMoreBefore = st.sessionHasMoreBefore + (sessionId to hasMore))
                     }
                 }
             }
@@ -2525,6 +2780,33 @@ class AuraAppController(
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun mergeEventsAscending(older: List<TurnEvent>, current: List<TurnEvent>): List<TurnEvent> {
+        if (older.isEmpty()) return current
+        val bySeq = LinkedHashMap<Long, TurnEvent>(older.size + current.size)
+        for (ev in older) {
+            bySeq[ev.sequence] = ev
+        }
+        for (ev in current) {
+            bySeq[ev.sequence] = ev
+        }
+        return bySeq.values.sortedBy { it.sequence }
+    }
+
+    private fun mergeSessionsPreservingOrder(
+        existing: List<SessionSummary>,
+        incoming: List<SessionSummary>,
+    ): List<SessionSummary> {
+        if (incoming.isEmpty()) return existing
+        val byId = LinkedHashMap<String, SessionSummary>(existing.size + incoming.size)
+        for (s in existing) {
+            byId[s.id] = s
+        }
+        for (s in incoming) {
+            byId[s.id] = s
+        }
+        return byId.values.toList()
     }
 
     fun retryRefreshActiveSession() {
@@ -3623,14 +3905,19 @@ class AuraAppController(
             val existing = _state.value.sessions.firstOrNull { it.id == targetSessionId }
             val cached = localStore.listEvents(targetSessionId)
             val queued = localStore.listOutboxForSession(targetSessionId)
+            val seeded = seedCachedEventWindow(targetSessionId, cached)
             _state.update {
+                val nextHasMore = seeded.hasMoreBefore?.let { hasMore ->
+                    it.sessionHasMoreBefore + (targetSessionId to hasMore)
+                } ?: it.sessionHasMoreBefore
                 it.copy(
                     route = AppRoute.CHAT,
                     activeSessionId = targetSessionId,
                     activePersona = existing?.agentId?.ifBlank { it.activePersona } ?: it.activePersona,
                     activeSessionOrigin = existing?.origin?.ifBlank { "app" } ?: "app",
                     activeSessionTainted = existing?.tainted ?: false,
-                    events = cached,
+                    events = seeded.events,
+                    sessionHasMoreBefore = nextHasMore,
                     outbox = queued,
                     streamingBuffer = "",
                     streamRefreshError = null,
