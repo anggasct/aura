@@ -42,6 +42,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
@@ -55,6 +56,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
+	"github.com/anggasct/aura/internal/nodeclient"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	"github.com/anggasct/aura/internal/platform/appdevice"
@@ -228,6 +230,8 @@ func operationCatalogs() []operation.Catalog {
 		mcp.Catalog(),
 		memory.Catalog(),
 		model.Catalog(),
+		nodeclient.Catalog(),
+		nodes.Catalog(),
 		principalops.OwnerCatalog(),
 		principalops.PairingCatalog(),
 		personaeval.Catalog(),
@@ -267,6 +271,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Limitations == nil || (cfg.Limitations.Enabled && cfg.Limitations.Benchmark.Enabled)
 	case memory.GroupName:
 		return cfg.Memory.Enabled
+	case nodes.GroupName:
+		return cfg.Nodes.EffectiveEnabled(cfg.Channels.App.Enabled)
 	case plan.PlanGroupName, plan.TodoGroupName:
 		return cfg.Plan.Enabled
 	case profile.GroupName:
@@ -755,6 +761,18 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	nodesMod, err := buildNodesModule(&nodesModuleWiring{
+		cfg:           cfg.Nodes,
+		db:            a.db,
+		devices:       appStore,
+		identity:      appIdentity,
+		approvalCards: approvalCardsStore,
+		logger:        a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	approvalSettlement.BindNodes(nodesMod.Service().Store())
 	effectOperations, err := effectops.NewOperations(&effectops.OperationDeps{
 		Journal:     effects.Journal(),
 		Executor:    effects,
@@ -1311,6 +1329,8 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		mcpOperations.Bindings(),
 		memoryOperations.Bindings(),
 		modelOperations.Bindings(),
+		nodeclient.Bindings(),
+		nodesMod.Bindings(),
 		personaOperations.Bindings(),
 		planMod.Bindings(),
 		pluginOperations.Bindings(),

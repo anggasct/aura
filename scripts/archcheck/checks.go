@@ -24,7 +24,7 @@ type group struct {
 	name string
 }
 
-var allowedInternalDirs = []string{"app", "channels", "cli", "modules", "platform"}
+var allowedInternalDirs = []string{"app", "channels", "cli", "modules", "nodeclient", "platform"}
 
 const (
 	pluginWire     = "internal/modules/plugin/wire"

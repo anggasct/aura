@@ -31,6 +31,8 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - mcp: Review configured MCP servers and their trust state: list, trust approve^, trust revoke?, serve (host)
 - memory: Inspect and forget projected session memory: inspect, search, forget^, purge^
 - models: Inspect model routes and circuit breaker states: routes, circuits, circuit-reset?
+- node: Run the desktop device node companion on this machine: pair (host), run (host), status (host), actions validate (host)
+- nodes: Use paired phone and desktop device capabilities: capability enable (owner), capability policy (owner), capability disable (owner), audit (owner), list, capture, sense, query, calendar write?, message send^, command?, delete^
 - owner: Inspect the owner principal and migrate owner keys: rekey (host), whoami
 - pairing: Approve and manage DM pairing requests: approve (owner), clear-pending (owner), list (owner), revoke (owner)
 - persona: Inspect personas and run persona evaluations: eval?, eval-results, list
