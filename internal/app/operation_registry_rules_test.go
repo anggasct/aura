@@ -1458,6 +1458,8 @@ var registrySampleInput = map[string]string{
 	"aura_canvas_dismiss":           `{"panel_id":"pnl_rules_1"}`,
 	"aura_canvas_list":              `{}`,
 	"aura_canvas_present":           `{"panel_id":"pnl_rules_new","title":"Build Status","components":[{"type":"text","markdown":"All green"}]}`,
+	"aura_canvas_present_a2ui":      `{"panel_id":"pnl_rules_a2ui","title":"Interactive Controls","blueprint":{"schema_version":"a2ui.v1","root":{"type":"text","text":"Ready"}}}`,
+	"aura_canvas_present_mcp_app":   `{"panel_id":"pnl_rules_mcp","title":"MCP Widget","mcp_server":"demo","resource_uri":"ui://demo/widget"}`,
 	"aura_canvas_update":            `{"panel_id":"pnl_rules_1","status":"success"}`,
 	"aura_home_actuate":             `{"entity_id":"light.living_room","service":"turn_on"}`,
 	"aura_home_list":                `{}`,

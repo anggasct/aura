@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const EventKindCanvasInteraction = "canvas.interaction.v1"
+
 type Session struct {
 	ID           string
 	OwnerID      string

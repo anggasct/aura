@@ -52,6 +52,10 @@ func boolToInt(v bool) int {
 }
 
 func (s *SQLiteStore) Upsert(ctx context.Context, panel *Panel) (Panel, error) {
+	return s.UpsertWithConfig(ctx, panel, DefaultConfig())
+}
+
+func (s *SQLiteStore) UpsertWithConfig(ctx context.Context, panel *Panel, cfg Config) (Panel, error) {
 	if s == nil || s.db == nil {
 		return Panel{}, errorf(ErrorCodeUnavailable, "canvas store is unavailable")
 	}
@@ -62,12 +66,28 @@ func (s *SQLiteStore) Upsert(ctx context.Context, panel *Panel) (Panel, error) {
 		return Panel{}, err
 	}
 	copyPanel := *panel
-	rawComponents, err := ValidatePanel(&copyPanel)
+	rawComponents, err := ValidatePanelWithConfig(&copyPanel, cfg)
 	if err != nil {
 		return Panel{}, err
 	}
 	if copyPanel.AgentID == "" {
 		copyPanel.AgentID = "main"
+	}
+	blueprintJSON := "{}"
+	switch copyPanel.SchemaVersion {
+	case SchemaVersionLegacy:
+	case SchemaVersionA2UI:
+		if len(copyPanel.Blueprint) > 0 {
+			blueprintJSON = string(copyPanel.Blueprint)
+		}
+	case SchemaVersionMCPApp:
+		if copyPanel.MCPApp != nil {
+			rawDesc, mErr := json.Marshal(copyPanel.MCPApp)
+			if mErr != nil {
+				return Panel{}, wrapError(ErrorCodeInvalidSpec, "failed to encode mcp_app descriptor", mErr)
+			}
+			blueprintJSON = string(rawDesc)
+		}
 	}
 	now := copyPanel.UpdatedAt.UTC()
 	if now.IsZero() {
@@ -97,12 +117,15 @@ func (s *SQLiteStore) Upsert(ctx context.Context, panel *Panel) (Panel, error) {
 			_, execErr := conn.ExecContext(txCtx, `
 				INSERT INTO canvas_panel (
 					id, owner_id, session_id, agent_id, kind, title, subtitle,
-					status, pinned, version, components_json, created_at, updated_at, dismissed_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					status, pinned, version, components_json, created_at, updated_at, dismissed_at,
+					schema_version, blueprint_json, tainted, mcp_server, resource_uri
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				copyPanel.ID, copyPanel.OwnerID, copyPanel.SessionID, copyPanel.AgentID,
 				string(copyPanel.Kind), copyPanel.Title, copyPanel.Subtitle,
 				string(copyPanel.Status), boolToInt(copyPanel.Pinned), int64(1),
 				string(rawComponents), createdStr, nowStr, dismissedAt,
+				string(copyPanel.SchemaVersion), blueprintJSON, boolToInt(copyPanel.Tainted),
+				copyPanel.MCPServer, copyPanel.ResourceURI,
 			)
 			if execErr != nil {
 				return storageErr("insert canvas panel", execErr)
@@ -127,12 +150,16 @@ func (s *SQLiteStore) Upsert(ctx context.Context, panel *Panel) (Panel, error) {
 				UPDATE canvas_panel
 				SET session_id = ?, agent_id = ?, kind = ?, title = ?, subtitle = ?,
 				    status = ?, pinned = ?, version = ?, components_json = ?,
-				    updated_at = ?, dismissed_at = ?
+				    updated_at = ?, dismissed_at = ?,
+				    schema_version = ?, blueprint_json = ?, tainted = ?, mcp_server = ?, resource_uri = ?
 				WHERE id = ? AND owner_id = ?`,
 				copyPanel.SessionID, copyPanel.AgentID, string(copyPanel.Kind),
 				copyPanel.Title, copyPanel.Subtitle, string(copyPanel.Status),
 				boolToInt(copyPanel.Pinned), nextVersion, string(rawComponents),
-				nowStr, dismissedAt, copyPanel.ID, copyPanel.OwnerID,
+				nowStr, dismissedAt,
+				string(copyPanel.SchemaVersion), blueprintJSON, boolToInt(copyPanel.Tainted),
+				copyPanel.MCPServer, copyPanel.ResourceURI,
+				copyPanel.ID, copyPanel.OwnerID,
 			)
 			if execErr != nil {
 				return storageErr("update canvas panel on upsert", execErr)
@@ -160,25 +187,58 @@ func (s *SQLiteStore) Get(ctx context.Context, ownerID, panelID string) (Panel, 
 	return getPanelConn(ctx, sqlite.Conn(ctx, s.db), ownerID, panelID)
 }
 
+func hydratePanelPayload(panel *Panel, rawComponents, rawBlueprint string) error {
+	var components []Component
+	if err := json.Unmarshal([]byte(rawComponents), &components); err != nil {
+		return storageErr("decode canvas panel components", err)
+	}
+	if components == nil {
+		components = []Component{}
+	}
+	panel.Components = components
+	switch panel.SchemaVersion {
+	case SchemaVersionLegacy:
+	case SchemaVersionA2UI:
+		if strings.TrimSpace(rawBlueprint) != "" && strings.TrimSpace(rawBlueprint) != "{}" {
+			panel.Blueprint = json.RawMessage(rawBlueprint)
+		}
+	case SchemaVersionMCPApp:
+		panel.Blueprint = nil
+		if strings.TrimSpace(rawBlueprint) != "" && strings.TrimSpace(rawBlueprint) != "{}" {
+			var desc MCPAppDescriptor
+			if err := json.Unmarshal([]byte(rawBlueprint), &desc); err != nil {
+				return storageErr("decode canvas mcp_app descriptor", err)
+			}
+			panel.MCPApp = &desc
+		}
+	}
+	return nil
+}
+
 func getPanelConn(ctx context.Context, conn sqlite.Querier, ownerID, panelID string) (Panel, error) {
 	var (
-		panel       Panel
-		kind        string
-		status      string
-		pinnedInt   int
-		rawJSON     string
-		createdRaw  string
-		updatedRaw  string
-		dismissedAt string
+		panel         Panel
+		kind          string
+		status        string
+		pinnedInt     int
+		rawJSON       string
+		createdRaw    string
+		updatedRaw    string
+		dismissedAt   string
+		schemaVersion string
+		blueprintRaw  string
+		taintedInt    int
 	)
 	err := conn.QueryRowContext(ctx, `
 		SELECT id, owner_id, session_id, agent_id, kind, title, subtitle,
-		       status, pinned, version, components_json, created_at, updated_at, dismissed_at
+		       status, pinned, version, components_json, created_at, updated_at, dismissed_at,
+		       schema_version, blueprint_json, tainted, mcp_server, resource_uri
 		FROM canvas_panel
 		WHERE id = ?`, panelID).Scan(
 		&panel.ID, &panel.OwnerID, &panel.SessionID, &panel.AgentID,
 		&kind, &panel.Title, &panel.Subtitle,
 		&status, &pinnedInt, &panel.Version, &rawJSON, &createdRaw, &updatedRaw, &dismissedAt,
+		&schemaVersion, &blueprintRaw, &taintedInt, &panel.MCPServer, &panel.ResourceURI,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Panel{}, errorf(ErrorCodeNotFound, "canvas panel %q not found", panelID)
@@ -192,6 +252,11 @@ func getPanelConn(ctx context.Context, conn sqlite.Querier, ownerID, panelID str
 	panel.Kind = PanelKind(kind)
 	panel.Status = PanelStatus(status)
 	panel.Pinned = pinnedInt != 0
+	panel.SchemaVersion = SchemaVersion(schemaVersion)
+	if panel.SchemaVersion == "" {
+		panel.SchemaVersion = SchemaVersionLegacy
+	}
+	panel.Tainted = taintedInt != 0
 	createdAt, err := parseTime(createdRaw)
 	if err != nil {
 		return Panel{}, storageErr("parse canvas panel created_at", err)
@@ -202,14 +267,9 @@ func getPanelConn(ctx context.Context, conn sqlite.Querier, ownerID, panelID str
 	}
 	panel.CreatedAt = createdAt
 	panel.UpdatedAt = updatedAt
-	var components []Component
-	if err := json.Unmarshal([]byte(rawJSON), &components); err != nil {
-		return Panel{}, storageErr("decode canvas panel components", err)
+	if err := hydratePanelPayload(&panel, rawJSON, blueprintRaw); err != nil {
+		return Panel{}, err
 	}
-	if components == nil {
-		components = []Component{}
-	}
-	panel.Components = components
 	return panel, nil
 }
 
@@ -222,7 +282,8 @@ func (s *SQLiteStore) List(ctx context.Context, filter ListFilter) ([]Panel, err
 	}
 	query := `
 		SELECT id, owner_id, session_id, agent_id, kind, title, subtitle,
-		       status, pinned, version, components_json, created_at, updated_at
+		       status, pinned, version, components_json, created_at, updated_at,
+		       schema_version, blueprint_json, tainted, mcp_server, resource_uri
 		FROM canvas_panel
 		WHERE owner_id = ?`
 	args := []any{filter.OwnerID}
@@ -245,24 +306,33 @@ func (s *SQLiteStore) List(ctx context.Context, filter ListFilter) ([]Panel, err
 	panels := make([]Panel, 0)
 	for rows.Next() {
 		var (
-			panel      Panel
-			kind       string
-			status     string
-			pinnedInt  int
-			rawJSON    string
-			createdRaw string
-			updatedRaw string
+			panel         Panel
+			kind          string
+			status        string
+			pinnedInt     int
+			rawJSON       string
+			createdRaw    string
+			updatedRaw    string
+			schemaVersion string
+			blueprintRaw  string
+			taintedInt    int
 		)
 		if scanErr := rows.Scan(
 			&panel.ID, &panel.OwnerID, &panel.SessionID, &panel.AgentID,
 			&kind, &panel.Title, &panel.Subtitle,
 			&status, &pinnedInt, &panel.Version, &rawJSON, &createdRaw, &updatedRaw,
+			&schemaVersion, &blueprintRaw, &taintedInt, &panel.MCPServer, &panel.ResourceURI,
 		); scanErr != nil {
 			return nil, storageErr("scan canvas panel row", scanErr)
 		}
 		panel.Kind = PanelKind(kind)
 		panel.Status = PanelStatus(status)
 		panel.Pinned = pinnedInt != 0
+		panel.SchemaVersion = SchemaVersion(schemaVersion)
+		if panel.SchemaVersion == "" {
+			panel.SchemaVersion = SchemaVersionLegacy
+		}
+		panel.Tainted = taintedInt != 0
 		createdAt, parseErr := parseTime(createdRaw)
 		if parseErr != nil {
 			return nil, storageErr("parse canvas panel created_at", parseErr)
@@ -273,14 +343,9 @@ func (s *SQLiteStore) List(ctx context.Context, filter ListFilter) ([]Panel, err
 		}
 		panel.CreatedAt = createdAt
 		panel.UpdatedAt = updatedAt
-		var components []Component
-		if unmarshalErr := json.Unmarshal([]byte(rawJSON), &components); unmarshalErr != nil {
-			return nil, storageErr("decode canvas panel components", unmarshalErr)
+		if hydrateErr := hydratePanelPayload(&panel, rawJSON, blueprintRaw); hydrateErr != nil {
+			return nil, hydrateErr
 		}
-		if components == nil {
-			components = []Component{}
-		}
-		panel.Components = components
 		panels = append(panels, panel)
 	}
 	if err := rows.Err(); err != nil {
@@ -290,6 +355,10 @@ func (s *SQLiteStore) List(ctx context.Context, filter ListFilter) ([]Panel, err
 }
 
 func (s *SQLiteStore) Update(ctx context.Context, panel *Panel, expectedVersion int64) (Panel, error) {
+	return s.UpdateWithConfig(ctx, panel, expectedVersion, DefaultConfig())
+}
+
+func (s *SQLiteStore) UpdateWithConfig(ctx context.Context, panel *Panel, expectedVersion int64, cfg Config) (Panel, error) {
 	if s == nil || s.db == nil {
 		return Panel{}, errorf(ErrorCodeUnavailable, "canvas store is unavailable")
 	}
@@ -297,7 +366,7 @@ func (s *SQLiteStore) Update(ctx context.Context, panel *Panel, expectedVersion 
 		return Panel{}, errorf(ErrorCodeInvalidArgument, "panel must not be nil")
 	}
 	copyPanel := *panel
-	rawComponents, err := ValidatePanel(&copyPanel)
+	rawComponents, err := ValidatePanelWithConfig(&copyPanel, cfg)
 	if err != nil {
 		return Panel{}, err
 	}

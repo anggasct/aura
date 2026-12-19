@@ -130,6 +130,11 @@ func (s *TurnStore) DeleteOwnerSession(ctx context.Context, req *DeleteSessionRe
 			return errorf(ErrorCodeSessionNotFound, "session not found")
 		}
 		ordered = append(ordered, sessionID)
+		for _, hook := range s.snapshotSessionDeleteHooks() {
+			if hookErr := hook(txCtx, ownerID, ordered); hookErr != nil {
+				return hookErr
+			}
+		}
 		deleted = ordered
 		return nil
 	})

@@ -29,6 +29,9 @@ func UnavailableOperations() *Operations {
 func (o *Operations) Bindings() []operation.Binding {
 	return []operation.Binding{
 		{ID: operationPresent, Handle: o.present},
+		{ID: operationPresentA2UI, Handle: o.presentA2UI},
+		{ID: operationPresentMCPApp, Handle: o.presentMCPApp},
+		{ID: operationInteract, Handle: o.interact},
 		{ID: operationUpdate, Handle: o.update},
 		{ID: operationDismiss, Handle: o.dismiss},
 		{ID: operationList, Handle: o.list},
@@ -126,6 +129,174 @@ func (o *Operations) present(ctx context.Context, call *operation.Call) (operati
 		return result, moduleFailure(err)
 	}
 	o.service.BroadcastPanel(ctx, &saved)
+	return result, nil
+}
+
+func (o *Operations) presentA2UI(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		PanelID   string          `json:"panel_id"`
+		Title     string          `json:"title"`
+		Subtitle  string          `json:"subtitle"`
+		Kind      PanelKind       `json:"kind"`
+		Status    PanelStatus     `json:"status"`
+		Pinned    bool            `json:"pinned"`
+		Scope     string          `json:"scope"`
+		SessionID string          `json:"session_id"`
+		Blueprint json.RawMessage `json:"blueprint"`
+	}
+	ownerID, err := o.ready(call, &in)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	sessionID := strings.TrimSpace(in.SessionID)
+	if sessionID == "" && !strings.EqualFold(strings.TrimSpace(in.Scope), "global") {
+		sessionID = strings.TrimSpace(call.Caller.SessionID)
+	}
+	presentInput := &PresentA2UIInput{
+		PanelID:   in.PanelID,
+		OwnerID:   ownerID,
+		SessionID: sessionID,
+		Scope:     in.Scope,
+		AgentID:   cmp.Or(strings.TrimSpace(call.Caller.AgentID), "main"),
+		Kind:      in.Kind,
+		Title:     in.Title,
+		Subtitle:  in.Subtitle,
+		Status:    in.Status,
+		Pinned:    in.Pinned,
+		Tainted:   call.Caller.Tainted,
+		Blueprint: in.Blueprint,
+	}
+	var saved Panel
+	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		p, txErr := o.service.PresentA2UITx(txCtx, presentInput)
+		if txErr != nil {
+			return operation.Result{}, txErr
+		}
+		saved = p
+		return operation.JSONResult(map[string]any{
+			"id":             p.ID,
+			"session_id":     p.SessionID,
+			"schema_version": p.SchemaVersion,
+			"kind":           p.Kind,
+			"title":          p.Title,
+			"status":         p.Status,
+			"pinned":         p.Pinned,
+			"tainted":        p.Tainted,
+			"version":        p.Version,
+			"updated_at":     formatTime(p.UpdatedAt),
+		})
+	})
+	if err != nil {
+		return result, moduleFailure(err)
+	}
+	o.service.BroadcastPanel(ctx, &saved)
+	return result, nil
+}
+
+func (o *Operations) presentMCPApp(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		PanelID     string `json:"panel_id"`
+		Title       string `json:"title"`
+		Subtitle    string `json:"subtitle"`
+		Pinned      bool   `json:"pinned"`
+		Scope       string `json:"scope"`
+		SessionID   string `json:"session_id"`
+		MCPServer   string `json:"mcp_server"`
+		ResourceURI string `json:"resource_uri"`
+	}
+	ownerID, err := o.ready(call, &in)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	sessionID := strings.TrimSpace(in.SessionID)
+	if sessionID == "" && !strings.EqualFold(strings.TrimSpace(in.Scope), "global") {
+		sessionID = strings.TrimSpace(call.Caller.SessionID)
+	}
+	presentInput := &PresentMCPAppInput{
+		PanelID:     in.PanelID,
+		OwnerID:     ownerID,
+		SessionID:   sessionID,
+		Scope:       in.Scope,
+		AgentID:     cmp.Or(strings.TrimSpace(call.Caller.AgentID), "main"),
+		Title:       in.Title,
+		Subtitle:    in.Subtitle,
+		Pinned:      in.Pinned,
+		MCPServer:   in.MCPServer,
+		ResourceURI: in.ResourceURI,
+	}
+	var saved Panel
+	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		p, txErr := o.service.PresentMCPAppTx(txCtx, presentInput)
+		if txErr != nil {
+			return operation.Result{}, txErr
+		}
+		saved = p
+		return operation.JSONResult(map[string]any{
+			"id":             p.ID,
+			"session_id":     p.SessionID,
+			"schema_version": p.SchemaVersion,
+			"mcp_server":     p.MCPServer,
+			"resource_uri":   p.ResourceURI,
+			"status":         p.Status,
+			"tainted":        p.Tainted,
+			"version":        p.Version,
+			"updated_at":     formatTime(p.UpdatedAt),
+		})
+	})
+	if err != nil {
+		return result, moduleFailure(err)
+	}
+	o.service.BroadcastPanel(ctx, &saved)
+	return result, nil
+}
+
+func (o *Operations) interact(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		PanelID        string          `json:"panel_id"`
+		PanelVersion   int64           `json:"panel_version"`
+		ActionID       string          `json:"action_id"`
+		Payload        json.RawMessage `json:"payload"`
+		SessionID      string          `json:"session_id"`
+		IdempotencyKey string          `json:"idempotency_key"`
+	}
+	ownerID, err := o.ready(call, &in)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	sessionID := cmp.Or(strings.TrimSpace(in.SessionID), strings.TrimSpace(call.Caller.SessionID))
+	var saved InteractResult
+	var replayed bool
+	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		res, wasReplayed, txErr := o.service.InteractTx(txCtx, ownerID, in.PanelID, &InteractRequest{
+			PanelVersion:   in.PanelVersion,
+			ActionID:       in.ActionID,
+			Payload:        in.Payload,
+			SessionID:      sessionID,
+			IdempotencyKey: in.IdempotencyKey,
+		})
+		if txErr != nil {
+			return operation.Result{}, txErr
+		}
+		saved = res
+		replayed = wasReplayed
+		return operation.JSONResult(map[string]any{
+			"interaction_id":  res.InteractionID,
+			"panel_id":        res.Panel.ID,
+			"panel_version":   res.PanelVersion,
+			"action_id":       res.ActionID,
+			"submitted_turn":  res.SubmittedTurn,
+			"session_id":      res.SessionID,
+			"tainted":         res.Tainted,
+			"unlock_required": res.UnlockRequired,
+			"created_at":      formatTime(res.CreatedAt),
+		})
+	})
+	if err != nil {
+		return result, moduleFailure(err)
+	}
+	if !replayed {
+		o.service.BroadcastInteractionRecorded(ctx, &saved)
+	}
 	return result, nil
 }
 

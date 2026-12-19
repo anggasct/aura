@@ -1606,6 +1606,225 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_canvas_present_a2ui@v1",
+      "name": "aura_canvas_present_a2ui",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Create or replace an interactive A2UI panel\n\nUpserts a declarative a2ui.v1 interactive panel validated against the bounded component grammar and anti-spoofing rules.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/canvas.present-a2ui/v1",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "panel title"
+          },
+          "blueprint": {
+            "type": "object",
+            "description": "Declarative a2ui.v1 blueprint with root or nodes tree.",
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "enum": [
+                  "a2ui.v1"
+                ]
+              },
+              "root": {
+                "type": "object"
+              },
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "panel_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "optional stable panel id"
+          },
+          "subtitle": {
+            "type": "string",
+            "maxLength": 160,
+            "description": "optional panel subtitle"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "status",
+              "plan",
+              "progress",
+              "result",
+              "dashboard"
+            ],
+            "description": "panel kind",
+            "default": "dashboard"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "running",
+              "success",
+              "warning",
+              "error"
+            ],
+            "description": "panel status",
+            "default": "active"
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "pin panel to top of canvas"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "session",
+              "global"
+            ],
+            "description": "session or global visibility",
+            "default": "session"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional target session id"
+          }
+        },
+        "required": [
+          "title",
+          "blueprint"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "title",
+        "blueprint",
+        "panel_id",
+        "subtitle",
+        "kind",
+        "status",
+        "pinned",
+        "scope",
+        "session_id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "canvas.present-a2ui",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_canvas_present_mcp_app@v1",
+      "name": "aura_canvas_present_mcp_app",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Present a sandboxed MCP App UI panel\n\nLoads a ui:// resource from an allow_ui-enabled, trust-approved MCP server, sanitizes it with an ephemeral CSP nonce, and broadcasts the sandboxed panel.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/canvas.present-mcp-app/v1",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "panel title"
+          },
+          "mcp_server": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "approved MCP server name"
+          },
+          "resource_uri": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 512,
+            "description": "ui:// MCP resource URI"
+          },
+          "panel_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "optional stable panel id"
+          },
+          "subtitle": {
+            "type": "string",
+            "maxLength": 160,
+            "description": "optional panel subtitle"
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "pin panel to top of canvas"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "session",
+              "global"
+            ],
+            "description": "session or global visibility",
+            "default": "session"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional target session id"
+          }
+        },
+        "required": [
+          "title",
+          "mcp_server",
+          "resource_uri"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "title",
+        "mcp_server",
+        "resource_uri",
+        "panel_id",
+        "subtitle",
+        "pinned",
+        "scope",
+        "session_id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "canvas.present-mcp-app",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "aura_canvas_update@v1",
       "name": "aura_canvas_update",
       "version": "v1",
@@ -13971,6 +14190,38 @@
     },
     {
       "tool_name": "aura_canvas_present",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_canvas_present_a2ui",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_canvas_present_mcp_app",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

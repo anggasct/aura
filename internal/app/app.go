@@ -2635,17 +2635,29 @@ func (b *build) buildSchedule() error {
 		return err
 	}
 	canvasMod, err := buildCanvasModule(&canvasModuleWiring{
-		db:       db,
-		hub:      s.appHub,
-		engine:   b.engine,
-		registry: b.registry,
-		now:      b.clock.Now,
-		logger:   logger,
+		db:        db,
+		cfg:       &cfg.Canvas,
+		hub:       s.appHub,
+		engine:    b.engine,
+		registry:  b.registry,
+		turnStore: b.turns,
+		mcpMgr: func() *mcp.Manager {
+			if s.mcp == nil {
+				return nil
+			}
+			return s.mcp.Manager()
+		},
+		ops: func() *operation.Registry {
+			return s.operations
+		},
+		now:    b.clock.Now,
+		logger: logger,
 	})
 	if err != nil {
 		return err
 	}
 	s.canvasMod = canvasMod
+	RegisterCanvasSessionDeleteHook(b.turns, s.canvasMod.Store())
 	if err := b.registerModule("canvas", s.canvasMod); err != nil {
 		return err
 	}

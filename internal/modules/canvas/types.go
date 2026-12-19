@@ -88,20 +88,34 @@ const (
 	ActionDismiss         ActionType = "dismiss"
 )
 
+type SchemaVersion string
+
+const (
+	SchemaVersionLegacy SchemaVersion = "legacy"
+	SchemaVersionA2UI   SchemaVersion = "a2ui.v1"
+	SchemaVersionMCPApp SchemaVersion = "mcp_app.v1"
+)
+
 type Panel struct {
-	ID         string      `json:"id"`
-	OwnerID    string      `json:"owner_id"`
-	SessionID  string      `json:"session_id"`
-	AgentID    string      `json:"agent_id"`
-	Kind       PanelKind   `json:"kind"`
-	Title      string      `json:"title"`
-	Subtitle   string      `json:"subtitle"`
-	Status     PanelStatus `json:"status"`
-	Pinned     bool        `json:"pinned"`
-	Version    int64       `json:"version"`
-	Components []Component `json:"components"`
-	CreatedAt  time.Time   `json:"created_at"`
-	UpdatedAt  time.Time   `json:"updated_at"`
+	ID            string            `json:"id"`
+	OwnerID       string            `json:"owner_id"`
+	SessionID     string            `json:"session_id"`
+	AgentID       string            `json:"agent_id"`
+	SchemaVersion SchemaVersion     `json:"schema_version"`
+	Kind          PanelKind         `json:"kind"`
+	Title         string            `json:"title"`
+	Subtitle      string            `json:"subtitle"`
+	Status        PanelStatus       `json:"status"`
+	Pinned        bool              `json:"pinned"`
+	Tainted       bool              `json:"tainted"`
+	MCPServer     string            `json:"mcp_server,omitempty"`
+	ResourceURI   string            `json:"resource_uri,omitempty"`
+	Version       int64             `json:"version"`
+	Components    []Component       `json:"components"`
+	Blueprint     json.RawMessage   `json:"blueprint,omitempty"`
+	MCPApp        *MCPAppDescriptor `json:"mcp_app,omitempty"`
+	CreatedAt     time.Time         `json:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at"`
 }
 
 type MetricItem struct {

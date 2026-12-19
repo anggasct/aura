@@ -624,18 +624,102 @@ object CanvasComponentSerializer : JsonContentPolymorphicSerializer<CanvasCompon
 }
 
 @Serializable
+data class A2UISelectOption(
+    val value: String,
+    val label: String,
+)
+
+@Serializable
+data class A2UIChartPoint(
+    val label: String,
+    val value: Double,
+)
+
+@Serializable
+data class A2UIChartSeries(
+    val name: String = "",
+    val points: List<A2UIChartPoint> = emptyList(),
+)
+
+@Serializable
+data class A2UINode(
+    val type: String,
+    val id: String = "",
+    val title: String = "",
+    val direction: String = "vertical",
+    val text: String = "",
+    val markdown: String = "",
+    val label: String = "",
+    val tone: String = "",
+    val caption: String = "",
+    val headers: List<String> = emptyList(),
+    val rows: List<List<String>> = emptyList(),
+    val sortable: Boolean = false,
+    val filterable: Boolean = false,
+    @SerialName("sort_columns") val sortColumns: List<String> = emptyList(),
+    @SerialName("filter_columns") val filterColumns: List<String> = emptyList(),
+    @SerialName("chart_type") val chartType: String = "bar",
+    val series: List<A2UIChartSeries> = emptyList(),
+    @SerialName("action_id") val actionId: String = "",
+    @SerialName("submit_label") val submitLabel: String = "",
+    @SerialName("operation_id") val operationId: String = "",
+    val name: String = "",
+    @SerialName("input_kind") val inputKind: String = "text",
+    val placeholder: String = "",
+    @SerialName("default_value") val defaultValue: JsonElement? = null,
+    val required: Boolean = false,
+    val min: Double? = null,
+    val max: Double? = null,
+    val step: Double? = null,
+    val options: List<A2UISelectOption> = emptyList(),
+    val style: String = "",
+    val prompt: String = "",
+    val children: List<A2UINode> = emptyList(),
+)
+
+@Serializable
+data class A2UIBlueprint(
+    @SerialName("schema_version") val schemaVersion: String = "a2ui.v1",
+    val root: A2UINode? = null,
+    val nodes: List<A2UINode> = emptyList(),
+) {
+    fun effectiveRoots(): List<A2UINode> = when {
+        root != null -> listOf(root)
+        else -> nodes
+    }
+}
+
+@Serializable
+data class MCPAppDescriptor(
+    val server: String = "",
+    @SerialName("resource_uri") val resourceUri: String = "",
+    val html: String = "",
+    val sandbox: String = "allow-scripts",
+    val csp: String = "",
+    @SerialName("csp_nonce") val cspNonce: String = "",
+    @SerialName("bridge_nonce") val bridgeNonce: String = "",
+    @SerialName("allowed_actions") val allowedActions: List<String> = emptyList(),
+)
+
+@Serializable
 data class CanvasPanel(
     val id: String,
     @SerialName("owner_id") val ownerId: String = "",
     @SerialName("session_id") val sessionId: String = "",
     @SerialName("agent_id") val agentId: String = "main",
+    @SerialName("schema_version") val schemaVersion: String = "legacy",
     val kind: String = "status",
     val title: String = "",
     val subtitle: String = "",
     val status: String = "active",
     val pinned: Boolean = false,
+    val tainted: Boolean = false,
+    @SerialName("mcp_server") val mcpServer: String = "",
+    @SerialName("resource_uri") val resourceUri: String = "",
     val version: Long = 1,
     val components: List<CanvasComponent> = emptyList(),
+    val blueprint: JsonObject? = null,
+    @SerialName("mcp_app") val mcpApp: MCPAppDescriptor? = null,
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
 )
@@ -665,6 +749,47 @@ data class CanvasActionResponse(
     val panel: CanvasPanel? = null,
     @SerialName("submitted_turn") val submittedTurn: Boolean = false,
     @SerialName("session_id") val sessionId: String = "",
+)
+
+@Serializable
+data class CanvasInteractRequest(
+    @SerialName("panel_version") val panelVersion: Long,
+    @SerialName("action_id") val actionId: String,
+    val payload: JsonObject = JsonObject(emptyMap()),
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("idempotency_key") val idempotencyKey: String? = null,
+    @SerialName("bridge_nonce") val bridgeNonce: String? = null,
+)
+
+@Serializable
+data class CanvasInteractResponse(
+    @SerialName("interaction_id") val interactionId: String = "",
+    val panel: CanvasPanel? = null,
+    @SerialName("panel_version") val panelVersion: Long = 0,
+    @SerialName("action_id") val actionId: String = "",
+    @SerialName("submitted_turn") val submittedTurn: Boolean = false,
+    @SerialName("session_id") val sessionId: String = "",
+    val tainted: Boolean = false,
+    @SerialName("taint_source") val taintSource: String = "",
+    @SerialName("unlock_required") val unlockRequired: Boolean = false,
+    @SerialName("operation_id") val operationId: String = "",
+    @SerialName("operation_input") val operationInput: JsonElement? = null,
+    @SerialName("operation_result") val operationResult: JsonElement? = null,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class CanvasInteractionRecordedPayload(
+    @SerialName("interaction_id") val interactionId: String = "",
+    @SerialName("panel_id") val panelId: String = "",
+    @SerialName("panel_version") val panelVersion: Long = 0,
+    @SerialName("action_id") val actionId: String = "",
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("submitted_turn") val submittedTurn: Boolean = false,
+    val tainted: Boolean = false,
+    @SerialName("taint_source") val taintSource: String = "",
+    @SerialName("unlock_required") val unlockRequired: Boolean = false,
+    @SerialName("operation_id") val operationId: String = "",
 )
 
 @Serializable

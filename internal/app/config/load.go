@@ -204,6 +204,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		configkit.Under("proactive", cfg.Proactive.Validate()),
 		configkit.Under("smarthome", cfg.SmartHome.Validate()),
 		configkit.Under("ambient", cfg.Ambient.Validate()),
+		configkit.Under("canvas", cfg.Canvas.Validate()),
 		configkit.Under("goals", cfg.Goals.Validate()),
 		configkit.Under("nodes", cfg.Nodes.Validate()),
 		configkit.Under("memory", cfg.Memory.Validate()),

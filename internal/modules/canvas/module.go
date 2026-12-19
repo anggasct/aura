@@ -10,8 +10,12 @@ import (
 
 type ModuleDeps struct {
 	DB          *sql.DB
+	Config      *Config
 	Broadcaster Broadcaster
 	Turns       TurnSubmitter
+	MCPApps     MCPAppProvider
+	Operations  OperationInspector
+	Events      InteractionEventRecorder
 	Now         func() time.Time
 	Logger      *slog.Logger
 }
@@ -34,8 +38,12 @@ func New(deps *ModuleDeps) (*Module, error) {
 	}
 	service, err := NewService(&ServiceDeps{
 		Store:       store,
+		Config:      deps.Config,
 		Broadcaster: deps.Broadcaster,
 		Turns:       deps.Turns,
+		MCPApps:     deps.MCPApps,
+		Operations:  deps.Operations,
+		Events:      deps.Events,
 		Now:         deps.Now,
 		Logger:      deps.Logger,
 	})

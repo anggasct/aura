@@ -5993,13 +5993,17 @@ func buildAppChannel(
 	if provider, ok := configControl.(interface{ Store() *configcontrol.Store }); ok && provider.Store() != nil {
 		webAuthnSvc = provider.Store()
 	}
+	appTurns := turnstore.NewTurnStore(db)
+	if canvasSvc != nil {
+		RegisterCanvasSessionDeleteHook(appTurns, canvasSvc.Store())
+	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
 			Config:                settings,
 			DefaultDeliveryMode:   cfg.Runtime.DeliveryMode,
 			Identity:              identity,
 			Store:                 store,
-			Sessions:              &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: turnstore.NewTurnStore(db)},
+			Sessions:              &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: appTurns},
 			Turns:                 &appTurnSubmitter{engine: engine, hub: hub, logger: logger},
 			Personas:              &appPersonaLookup{registry: registry},
 			Hub:                   hub,
@@ -6443,12 +6447,25 @@ func (a *appTalkSinkAdapter) SendAudio(ctx context.Context, chunk talk.AudioChun
 }
 
 type canvasModuleWiring struct {
-	db       *sql.DB
-	hub      *turn.SessionHub
-	engine   *runtimeengine.Engine
-	registry *auraagent.Registry
-	now      func() time.Time
-	logger   *slog.Logger
+	db        *sql.DB
+	cfg       *canvas.Config
+	hub       *turn.SessionHub
+	engine    *runtimeengine.Engine
+	registry  *auraagent.Registry
+	turnStore *turnstore.TurnStore
+	mcpMgr    func() *mcp.Manager
+	ops       func() *operation.Registry
+	now       func() time.Time
+	logger    *slog.Logger
+}
+
+func RegisterCanvasSessionDeleteHook(ts *turnstore.TurnStore, store *canvas.SQLiteStore) {
+	if ts == nil || store == nil {
+		return
+	}
+	ts.RegisterSessionDeleteHook(func(ctx context.Context, ownerID string, deletedSessionIDs []string) error {
+		return store.DeleteBySessionIDsTx(ctx, ownerID, deletedSessionIDs)
+	})
 }
 
 func buildCanvasModule(w *canvasModuleWiring) (*canvas.Module, error) {
@@ -6468,12 +6485,129 @@ func buildCanvasModule(w *canvasModuleWiring) (*canvas.Module, error) {
 			clock:     w.now,
 		}
 	}
+	var mcpProvider canvas.MCPAppProvider
+	if w.mcpMgr != nil {
+		mcpProvider = &appCanvasMCPProvider{mgr: w.mcpMgr}
+	}
+	var opInspector canvas.OperationInspector
+	if w.ops != nil {
+		opInspector = &appCanvasOperationInspector{ops: w.ops}
+	}
+	var eventRecorder canvas.InteractionEventRecorder
+	if w.turnStore != nil {
+		eventRecorder = &appCanvasEventRecorder{turns: w.turnStore, clock: w.now}
+	}
 	return canvas.New(&canvas.ModuleDeps{
 		DB:          w.db,
+		Config:      w.cfg,
 		Broadcaster: broadcaster,
 		Turns:       turnSubmitter,
+		MCPApps:     mcpProvider,
+		Operations:  opInspector,
+		Events:      eventRecorder,
 		Now:         w.now,
 		Logger:      w.logger,
+	})
+}
+
+type appCanvasMCPProvider struct {
+	mgr func() *mcp.Manager
+}
+
+func (p *appCanvasMCPProvider) ReadUIResource(ctx context.Context, serverName, resourceURI string) (canvas.MCPAppResource, error) {
+	if p == nil || p.mgr == nil {
+		return canvas.MCPAppResource{}, fault.New(canvas.ErrorCodeUnavailable, "mcp manager is unavailable")
+	}
+	mgr := p.mgr()
+	if mgr == nil {
+		return canvas.MCPAppResource{}, fault.New(canvas.ErrorCodeUnavailable, "mcp manager is unavailable")
+	}
+	res, err := mgr.ReadUIResource(ctx, serverName, resourceURI)
+	if err != nil {
+		return canvas.MCPAppResource{}, err
+	}
+	return canvas.MCPAppResource{
+		ServerName: res.ServerName,
+		URI:        res.URI,
+		MIMEType:   res.MIMEType,
+		HTML:       res.HTML,
+	}, nil
+}
+
+type appCanvasOperationInspector struct {
+	ops func() *operation.Registry
+}
+
+func (i *appCanvasOperationInspector) InspectOperation(operationID string) canvas.OperationPolicy {
+	if i == nil || i.ops == nil {
+		return canvas.OperationPolicy{}
+	}
+	reg := i.ops()
+	if reg == nil {
+		return canvas.OperationPolicy{}
+	}
+	desc, ok := reg.Descriptor(operationID)
+	if !ok {
+		return canvas.OperationPolicy{}
+	}
+	return canvas.OperationPolicy{
+		Exists:         true,
+		ExposedOnChat:  desc.Projects(operation.SurfaceChat),
+		RequiresUnlock: desc.RequiresOwnerUnlock() || desc.AppliesAfterPreview(),
+	}
+}
+
+func (i *appCanvasOperationInspector) ExecuteChatOperation(ctx context.Context, ownerID, sessionID, agentID, operationID string, input json.RawMessage) (json.RawMessage, error) {
+	if i == nil || i.ops == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "operation registry is unavailable")
+	}
+	reg := i.ops()
+	if reg == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "operation registry is unavailable")
+	}
+	res, err := reg.Invoke(ctx, operationID, &operation.Call{
+		Caller: operation.Caller{
+			Surface:     operation.SurfaceChat,
+			PrincipalID: ownerID,
+			Class:       principal.ClassOwner,
+			SessionID:   sessionID,
+			AgentID:     cmp.Or(strings.TrimSpace(agentID), "main"),
+			Channel:     appchannel.CommandChannel,
+			Direct:      true,
+		},
+		Input: input,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.Data, nil
+}
+
+type appCanvasEventRecorder struct {
+	turns *turnstore.TurnStore
+	clock func() time.Time
+}
+
+func (r *appCanvasEventRecorder) RecordCanvasInteraction(ctx context.Context, ownerID, sessionID string, ev *canvas.InteractionEvent) error {
+	if r == nil || r.turns == nil || ev == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	if r.clock != nil {
+		now = r.clock().UTC()
+	}
+	return r.turns.AppendEvent(ctx, &turn.Event{
+		ID:            "evt_" + ev.InteractionID,
+		SessionID:     sessionID,
+		Author:        cmp.Or(strings.TrimSpace(ownerID), "user"),
+		Kind:          turn.EventKindCanvasInteraction,
+		SchemaVersion: 1,
+		Payload:       payload,
+		CreatedAt:     now,
 	})
 }
 
@@ -6555,14 +6689,16 @@ func (s *appCanvasTurnSubmitter) SubmitPrompt(ctx context.Context, req *canvas.P
 	}
 	reqTurnID := "canvasturn_" + hex.EncodeToString(turnRand[:])
 	if _, err := s.submitter.Submit(ctx, &turn.TurnRequest{
-		TurnID:         reqTurnID,
-		SessionID:      sess.ID,
-		PrincipalID:    req.OwnerID,
-		PrincipalClass: principal.ClassOwner,
-		Origin:         turn.OriginApp,
-		Parts:          []runtimeingress.InputPart{{Text: req.Prompt}},
-		AgentID:        cmp.Or(sess.AgentID, agentID),
-		StreamPartial:  true,
+		TurnID:           reqTurnID,
+		SessionID:        sess.ID,
+		PrincipalID:      req.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           turn.OriginApp,
+		Parts:            []runtimeingress.InputPart{{Text: req.Prompt}},
+		AgentID:          cmp.Or(sess.AgentID, agentID),
+		StreamPartial:    true,
+		InputTainted:     req.InputTainted,
+		InputTaintSource: req.InputTaintSource,
 	}); err != nil {
 		return "", err
 	}
@@ -6632,6 +6768,46 @@ func (a *appCanvasServiceAdapter) HandleAction(ctx context.Context, ownerID, pan
 	}, nil
 }
 
+func (a *appCanvasServiceAdapter) InteractPanel(ctx context.Context, ownerID, panelID string, req *appchannel.CanvasInteractInput) (appchannel.CanvasInteractResponse, error) {
+	if a == nil || a.svc == nil {
+		return appchannel.CanvasInteractResponse{}, fault.New(canvas.ErrorCodeUnavailable, "canvas service is unavailable")
+	}
+	if req == nil {
+		return appchannel.CanvasInteractResponse{}, fault.New(canvas.ErrorCodeInvalidArgument, "canvas interact input is required")
+	}
+	res, err := a.svc.Interact(ctx, ownerID, panelID, &canvas.InteractRequest{
+		PanelVersion:   req.PanelVersion,
+		ActionID:       req.ActionID,
+		Payload:        req.Payload,
+		SessionID:      req.SessionID,
+		IdempotencyKey: req.IdempotencyKey,
+		BridgeNonce:    req.BridgeNonce,
+		OperationID:    req.OperationID,
+	})
+	if err != nil {
+		return appchannel.CanvasInteractResponse{}, err
+	}
+	rawPanel, err := json.Marshal(&res.Panel)
+	if err != nil {
+		return appchannel.CanvasInteractResponse{}, err
+	}
+	return appchannel.CanvasInteractResponse{
+		InteractionID:   res.InteractionID,
+		Panel:           rawPanel,
+		PanelVersion:    res.PanelVersion,
+		ActionID:        res.ActionID,
+		SubmittedTurn:   res.SubmittedTurn,
+		SessionID:       res.SessionID,
+		Tainted:         res.Tainted,
+		TaintSource:     string(res.TaintSource),
+		UnlockRequired:  res.UnlockRequired,
+		OperationID:     res.OperationID,
+		OperationInput:  res.OperationInput,
+		OperationResult: res.OperationResult,
+		CreatedAt:       res.CreatedAt.UTC().Format(time.RFC3339Nano),
+	}, nil
+}
+
 func (a *appCanvasServiceAdapter) DismissPanel(ctx context.Context, ownerID, panelID string) (json.RawMessage, error) {
 	if a == nil || a.svc == nil {
 		return nil, fault.New(canvas.ErrorCodeUnavailable, "canvas service is unavailable")
@@ -6654,6 +6830,35 @@ func newAppCanvasFrameHandler(svc *canvas.Service) appchannel.StreamFrameHandler
 	return func(ctx context.Context, dev *appdevice.Device, frame *turn.HubFrame) error {
 		if dev == nil || frame == nil {
 			return fault.New(canvas.ErrorCodeInvalidArgument, "canvas frame and device are required")
+		}
+		if frame.Type == canvas.FrameTypeCanvasInteract {
+			var payload struct {
+				PanelID        string          `json:"panel_id"`
+				PanelVersion   int64           `json:"panel_version"`
+				ActionID       string          `json:"action_id"`
+				Payload        json.RawMessage `json:"payload"`
+				SessionID      string          `json:"session_id"`
+				IdempotencyKey string          `json:"idempotency_key"`
+				BridgeNonce    string          `json:"bridge_nonce"`
+				OperationID    string          `json:"operation_id"`
+			}
+			if err := json.Unmarshal(frame.Payload, &payload); err != nil {
+				return fault.Wrap(canvas.ErrorCodeInvalidSpec, "invalid canvas.interact payload", err)
+			}
+			panelID := strings.TrimSpace(payload.PanelID)
+			if panelID == "" {
+				return fault.New(canvas.ErrorCodeInvalidSpec, "panel_id is required")
+			}
+			_, err := svc.Interact(ctx, dev.OwnerID, panelID, &canvas.InteractRequest{
+				PanelVersion:   payload.PanelVersion,
+				ActionID:       payload.ActionID,
+				Payload:        payload.Payload,
+				SessionID:      cmp.Or(strings.TrimSpace(payload.SessionID), strings.TrimSpace(frame.SessionID)),
+				IdempotencyKey: payload.IdempotencyKey,
+				BridgeNonce:    payload.BridgeNonce,
+				OperationID:    payload.OperationID,
+			})
+			return err
 		}
 		if frame.Type != canvas.FrameTypeCanvasAction {
 			return fault.New(canvas.ErrorCodeInvalidSpec, "unsupported canvas frame type")

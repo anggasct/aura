@@ -37,6 +37,8 @@ import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.BinaryAudioFrame
 import dev.aura.mobile.protocol.BinaryVideoFrame
 import dev.aura.mobile.protocol.CanvasActionRequest
+import dev.aura.mobile.protocol.CanvasInteractRequest
+import dev.aura.mobile.protocol.CanvasInteractionRecordedPayload
 import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.CanvasPanelDismissedPayload
 import dev.aura.mobile.protocol.CanvasPanelUpsertedPayload
@@ -1343,6 +1345,86 @@ class AuraAppController(
                     st.copy(
                         canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
                         toastMessage = e.message ?: "Canvas action failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun interactCanvasPanel(
+        panelId: String,
+        panelVersion: Long,
+        actionId: String,
+        payload: JsonObject,
+        bridgeNonce: String? = null,
+        idempotencyKey: String? = null,
+    ) {
+        val existing = _state.value.canvasPanels.firstOrNull { it.id == panelId } ?: return
+        scope.launch {
+            val paired = _state.value.paired ?: return@launch
+            _state.update { it.copy(canvasBusyPanelId = panelId) }
+            try {
+                val targetSessionId = existing.sessionId.ifBlank { _state.value.activeSessionId.ifBlank { null } }
+                val effectiveKey = idempotencyKey ?: "int_${panelId}_${panelVersion}_${actionId}_${nowMs()}"
+                val resp = api.interactCanvasPanel(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    panelId = panelId,
+                    req = CanvasInteractRequest(
+                        panelVersion = panelVersion,
+                        actionId = actionId,
+                        payload = payload,
+                        sessionId = targetSessionId,
+                        idempotencyKey = effectiveKey,
+                        bridgeNonce = bridgeNonce,
+                    ),
+                    idempotencyKey = effectiveKey,
+                )
+                _state.update { st ->
+                    val nextPanels = if (resp.panel != null) {
+                        upsertPanel(st.canvasPanels, resp.panel)
+                    } else {
+                        st.canvasPanels
+                    }
+                    val updated = st.copy(
+                        canvasPanels = nextPanels,
+                        canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
+                        toastMessage = when {
+                            resp.unlockRequired -> "Biometric confirmation required"
+                            resp.submittedTurn -> "Interaction sent to Aura"
+                            else -> "Interaction recorded"
+                        },
+                    )
+                    if (resp.submittedTurn) updated.withTurnRunning(resp.sessionId, true) else updated
+                }
+                if (resp.unlockRequired && resp.operationId.isNotBlank()) {
+                    openOperationConfirm(
+                        operationId = resp.operationId,
+                        title = "Confirm ${resp.operationId}",
+                        input = resp.operationInput,
+                        sessionId = resp.sessionId.ifBlank { targetSessionId },
+                    )
+                }
+            } catch (e: Exception) {
+                val isVersionConflict = e.message?.contains("canvas_version_conflict", ignoreCase = true) == true ||
+                    e.message?.contains("409", ignoreCase = true) == true
+                if (isVersionConflict) {
+                    runCatching { api.listCanvasPanels(paired.baseUrl, paired.credential) }
+                        .onSuccess { refreshed ->
+                            _state.update { st ->
+                                st.copy(
+                                    canvasPanels = sortCanvasPanels(refreshed.panels),
+                                    canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
+                                    toastMessage = "Panel updated; please retry your action",
+                                )
+                            }
+                            return@launch
+                        }
+                }
+                _state.update { st ->
+                    st.copy(
+                        canvasBusyPanelId = if (st.canvasBusyPanelId == panelId) null else st.canvasBusyPanelId,
+                        toastMessage = e.message ?: "Canvas interaction failed",
                     )
                 }
             }
@@ -2814,6 +2896,14 @@ class AuraAppController(
                             if (payload.panel.id == "pnl_smarthome_status") {
                                 scheduleSmartHomeCanvasRefresh()
                             }
+                        }
+                    }
+                    "canvas.interaction.recorded" -> {
+                        val payload = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement<CanvasInteractionRecordedPayload>(it) }.getOrNull()
+                        }
+                        if (payload != null && payload.submittedTurn && payload.sessionId.isNotBlank()) {
+                            _state.update { st -> st.withTurnRunning(payload.sessionId, true) }
                         }
                     }
                     "canvas.panel.dismissed" -> {

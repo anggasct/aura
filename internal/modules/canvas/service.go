@@ -24,10 +24,13 @@ type Broadcaster interface {
 }
 
 type PromptTurnRequest struct {
-	OwnerID   string
-	SessionID string
-	AgentID   string
-	Prompt    string
+	OwnerID          string
+	SessionID        string
+	AgentID          string
+	Prompt           string
+	InputTainted     bool
+	InputTaintSource turn.TaintSource
+	InputTaintDetail string
 }
 
 type TurnSubmitter interface {
@@ -36,16 +39,25 @@ type TurnSubmitter interface {
 
 type ServiceDeps struct {
 	Store       *SQLiteStore
+	Config      *Config
 	Broadcaster Broadcaster
 	Turns       TurnSubmitter
+	MCPApps     MCPAppProvider
+	Operations  OperationInspector
+	Events      InteractionEventRecorder
 	Now         func() time.Time
 	Logger      *slog.Logger
 }
 
 type Service struct {
 	store       *SQLiteStore
+	cfg         Config
 	broadcaster Broadcaster
 	turns       TurnSubmitter
+	mcpApps     MCPAppProvider
+	ops         OperationInspector
+	events      InteractionEventRecorder
+	idemGate    idempotencyGate
 	now         func() time.Time
 	logger      *slog.Logger
 }
@@ -53,6 +65,10 @@ type Service struct {
 func NewService(deps *ServiceDeps) (*Service, error) {
 	if deps == nil || deps.Store == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "canvas service requires a store")
+	}
+	cfg := DefaultConfig()
+	if deps.Config != nil {
+		cfg = deps.Config.WithDefaults()
 	}
 	nowFn := deps.Now
 	if nowFn == nil {
@@ -64,8 +80,12 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 	}
 	return &Service{
 		store:       deps.Store,
+		cfg:         cfg,
 		broadcaster: deps.Broadcaster,
 		turns:       deps.Turns,
+		mcpApps:     deps.MCPApps,
+		ops:         deps.Operations,
+		events:      deps.Events,
 		now:         nowFn,
 		logger:      logger,
 	}, nil
@@ -169,7 +189,7 @@ func (s *Service) UpdateTx(ctx context.Context, in *UpdateInput) (Panel, error) 
 		}
 	}
 	existing.UpdatedAt = s.now().UTC()
-	return s.store.Update(ctx, &existing, existing.Version)
+	return s.store.UpdateWithConfig(ctx, &existing, existing.Version, s.cfg)
 }
 
 func (s *Service) Update(ctx context.Context, in *UpdateInput) (Panel, error) {
@@ -195,6 +215,13 @@ func (s *Service) Dismiss(ctx context.Context, ownerID, panelID string) (Panel, 
 	}
 	s.BroadcastDismissed(ctx, &panel)
 	return panel, nil
+}
+
+func (s *Service) Store() *SQLiteStore {
+	if s == nil {
+		return nil
+	}
+	return s.store
 }
 
 func (s *Service) List(ctx context.Context, filter ListFilter) ([]Panel, error) {

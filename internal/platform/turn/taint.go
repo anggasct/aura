@@ -53,6 +53,8 @@ const (
 	TaintSourceA2APeerResponse    TaintSource = "a2a_peer_response"
 	TaintSourceSmartHome          TaintSource = "smart_home"
 	TaintSourceAmbient            TaintSource = "ambient_node"
+	TaintSourceCanvasInteraction  TaintSource = "canvas_interaction"
+	TaintSourceMCPApp             TaintSource = "mcp_app"
 )
 
 const MaxTaintDetailBytes = 120
@@ -141,6 +143,10 @@ func (m TaintMark) label() string {
 		return "a smart home device state or event"
 	case TaintSourceAmbient:
 		return "an ambient device or spatial node event"
+	case TaintSourceCanvasInteraction:
+		return "an interactive canvas panel"
+	case TaintSourceMCPApp:
+		return "a sandboxed MCP app"
 	default:
 		return "content from outside your control"
 	}
@@ -212,7 +218,9 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceA2AInbound,
 		TaintSourceA2APeerResponse,
 		TaintSourceSmartHome,
-		TaintSourceAmbient:
+		TaintSourceAmbient,
+		TaintSourceCanvasInteraction,
+		TaintSourceMCPApp:
 		return true
 	default:
 		return false
@@ -240,7 +248,9 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceLiveVision,
 		TaintSourceA2AInbound,
 		TaintSourceSmartHome,
-		TaintSourceAmbient:
+		TaintSourceAmbient,
+		TaintSourceCanvasInteraction,
+		TaintSourceMCPApp:
 		return true
 	default:
 		return false

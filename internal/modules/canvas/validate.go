@@ -29,6 +29,9 @@ func ValidatePanelID(id string) error {
 	if !panelIDPattern.MatchString(id) {
 		return errorf(ErrorCodeInvalidSpec, "panel_id must be 1..64 characters matching [a-zA-Z0-9._:-]")
 	}
+	if isReservedActionID(id) {
+		return errorf(ErrorCodeInvalidSpec, "panel_id %q uses a reserved system identifier", id)
+	}
 	return nil
 }
 
@@ -86,7 +89,20 @@ func ValidButtonActionType(action ButtonActionType) bool {
 	}
 }
 
+func ValidSchemaVersion(v SchemaVersion) bool {
+	switch v {
+	case "", SchemaVersionLegacy, SchemaVersionA2UI, SchemaVersionMCPApp:
+		return true
+	default:
+		return false
+	}
+}
+
 func ValidatePanel(panel *Panel) ([]byte, error) {
+	return ValidatePanelWithConfig(panel, DefaultConfig())
+}
+
+func ValidatePanelWithConfig(panel *Panel, cfg Config) ([]byte, error) {
 	if panel == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "panel must not be nil")
 	}
@@ -97,6 +113,12 @@ func ValidatePanel(panel *Panel) ([]byte, error) {
 	}
 	if strings.TrimSpace(panel.OwnerID) == "" {
 		return nil, errorf(ErrorCodeInvalidSpec, "owner_id must not be empty")
+	}
+	if !ValidSchemaVersion(panel.SchemaVersion) {
+		return nil, errorf(ErrorCodeInvalidSpec, "invalid schema_version %q", panel.SchemaVersion)
+	}
+	if panel.SchemaVersion == "" {
+		panel.SchemaVersion = SchemaVersionLegacy
 	}
 	title := strings.TrimSpace(panel.Title)
 	if title == "" {
@@ -117,7 +139,44 @@ func ValidatePanel(panel *Panel) ([]byte, error) {
 	if !ValidPanelStatus(panel.Status) {
 		return nil, errorf(ErrorCodeInvalidSpec, "invalid panel status %q", panel.Status)
 	}
-	return ValidateComponents(panel.Components)
+	switch panel.SchemaVersion {
+	case SchemaVersionLegacy:
+		return ValidateComponents(panel.Components)
+	case SchemaVersionA2UI:
+		if err := ValidateAntiSpoofingTitle(panel.Title, panel.Subtitle); err != nil {
+			return nil, err
+		}
+		canonical, _, err := ValidateA2UIBlueprint(panel.Blueprint, cfg)
+		if err != nil {
+			return nil, err
+		}
+		panel.Blueprint = canonical
+		if panel.Components == nil {
+			panel.Components = []Component{}
+		}
+		return []byte(`[]`), nil
+	case SchemaVersionMCPApp:
+		if err := ValidateAntiSpoofingTitle(panel.Title, panel.Subtitle); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(panel.MCPServer) == "" || strings.TrimSpace(panel.ResourceURI) == "" {
+			return nil, errorf(ErrorCodeInvalidSpec, "mcp_app.v1 panel requires mcp_server and resource_uri")
+		}
+		panel.Tainted = true
+		if panel.MCPApp == nil {
+			return nil, errorf(ErrorCodeInvalidSpec, "mcp_app.v1 panel requires mcp_app descriptor")
+		}
+		if _, err := json.Marshal(panel.MCPApp); err != nil {
+			return nil, wrapError(ErrorCodeInvalidSpec, "failed to encode mcp_app descriptor", err)
+		}
+		panel.Blueprint = nil
+		if panel.Components == nil {
+			panel.Components = []Component{}
+		}
+		return []byte(`[]`), nil
+	default:
+		return nil, errorf(ErrorCodeInvalidSpec, "invalid schema_version %q", panel.SchemaVersion)
+	}
 }
 
 func ValidateComponents(components []Component) ([]byte, error) {
