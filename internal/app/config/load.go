@@ -197,6 +197,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		configkit.Under("webhook", cfg.Webhook.Validate()),
 		configkit.Under("channels.discord", cfg.Channels.Discord.Validate()),
 		configkit.Under("channels.telegram", cfg.Channels.Telegram.Validate()),
+		configkit.Under("channels.slack", cfg.Channels.Slack.Validate()),
 		configkit.Under("channels.email", cfg.Channels.Email.Validate()),
 		configkit.Under("channels.http", cfg.Channels.HTTP.Validate()),
 		configkit.Under("channels.app", cfg.Channels.App.Validate()),
@@ -419,6 +420,9 @@ func configuredSecretValues(cfg *Config) []string {
 	for i := range cfg.Channels.Discord.Accounts {
 		add(resolveSecretRef(cfg.Channels.Discord.Accounts[i].BotTokenRef))
 	}
+	add(resolveSecretRef(cfg.Channels.Slack.BotTokenRef))
+	add(resolveSecretRef(cfg.Channels.Slack.AppTokenRef))
+	add(resolveSecretRef(cfg.Channels.Slack.SigningSecretRef))
 	add(resolveSecretRef(cfg.Channels.App.Push.APNs.PrivateKeyRef))
 	add(resolveSecretRef(cfg.Channels.App.Push.FCM.ServiceAccountRef))
 	for _, key := range cfg.Webhook.Keys {

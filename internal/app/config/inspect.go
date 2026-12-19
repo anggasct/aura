@@ -193,10 +193,16 @@ type InspectModules struct {
 type InspectChannels struct {
 	Discord  InspectChannelAccounts `json:"discord"`
 	Telegram InspectChannelAccounts `json:"telegram"`
+	Slack    InspectChannelSlack    `json:"slack"`
 	Email    InspectChannelAccounts `json:"email"`
 	HTTP     InspectChannelHTTP     `json:"http"`
 	App      InspectChannelApp      `json:"app"`
 	Terminal InspectChannelTerminal `json:"terminal"`
+}
+
+type InspectChannelSlack struct {
+	Enabled bool   `json:"enabled"`
+	Mode    string `json:"mode"`
 }
 
 type InspectChannelApp struct {
@@ -565,6 +571,10 @@ func projectInspectChannels(cfg *Config) *InspectChannels {
 		Telegram: InspectChannelAccounts{
 			Enabled:       cfg.Channels.Telegram.Enabled,
 			AccountsCount: len(cfg.Channels.Telegram.Accounts),
+		},
+		Slack: InspectChannelSlack{
+			Enabled: cfg.Channels.Slack.Enabled,
+			Mode:    cfg.Channels.Slack.Mode,
 		},
 		Email: InspectChannelAccounts{
 			Enabled:       cfg.Channels.Email.Enabled,

@@ -3618,6 +3618,15 @@ func (b *build) addEdgeListeners() error {
 			return err
 		}
 	}
+	if cfg.Channels.Slack.Enabled && cfg.Channels.Slack.HTTPMode() {
+		slackWebhook, err := buildSlackWebhookServer(cfg, s.channels)
+		if err != nil {
+			return err
+		}
+		if err := s.listeners.Add(slackWebhook); err != nil {
+			return err
+		}
+	}
 	if s.httpChat != nil {
 		if err := s.listeners.Add(s.httpChat); err != nil {
 			return err

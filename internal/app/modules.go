@@ -44,6 +44,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
 	"github.com/anggasct/aura/internal/channels/kit/media"
+	"github.com/anggasct/aura/internal/channels/slack"
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
@@ -4733,7 +4734,7 @@ func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Rout
 		return serverChannelResult{}, err
 	}
 	result := serverChannelResult{accessRecorder: accessRecorder}
-	anyEnabled := cfg != nil && (cfg.Channels.Discord.Enabled || cfg.Channels.Telegram.Enabled || cfg.Channels.Email.Enabled)
+	anyEnabled := cfg != nil && (cfg.Channels.Discord.Enabled || cfg.Channels.Telegram.Enabled || cfg.Channels.Slack.Enabled || cfg.Channels.Email.Enabled)
 	var bc *channelBuildContext
 	if anyEnabled {
 		if sharedVision == nil {
@@ -4763,6 +4764,14 @@ func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Rout
 		result.ports = append(result.ports, telegramPorts...)
 		result.checks = append(result.checks, telegramChecks...)
 		result.approvers = append(result.approvers, telegramApprovers...)
+
+		slackPorts, slackChecks, slackApprovers, err := buildSlackAdapters(bc)
+		if err != nil {
+			return serverChannelResult{}, err
+		}
+		result.ports = append(result.ports, slackPorts...)
+		result.checks = append(result.checks, slackChecks...)
+		result.approvers = append(result.approvers, slackApprovers...)
 	}
 	if cfg != nil && (cfg.Channels.HTTP.Enabled || cfg.Channels.Email.Enabled) {
 		result.ownerRoute, err = newOwnerRoute(result.approvers, accessRecorder.ApprovalRouted)
@@ -5047,6 +5056,67 @@ func buildTelegramWebhookServer(cfg *appconfig.Config, ports []runtimechannelhos
 	return telegram.NewWebhookServer(handler, cfg.Channels.Telegram.Webhook.ListenAddress, time.Duration(cfg.Runtime.ShutdownTimeout)/telegramWebhookDrainDivisor)
 }
 
+func buildSlackAdapters(bc *channelBuildContext) ([]runtimechannelhost.ChannelPort, []health.RegisteredCheck, []approvalAdapter, error) {
+	if !bc.cfg.Channels.Slack.Enabled {
+		return nil, nil, nil, nil
+	}
+	executor, err := newChannelEffects(bc.db, bc.logger)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	sessions, err := access.NewSessionEnsurer(turnstore.NewSessionService(bc.db))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	artifactStore := storage.NewArtifactStore(bc.db, bc.artifactRoot, int64(bc.cfg.Storage.ArtifactQuota))
+	mediaStore, err := media.NewArtifactStore(artifactStore)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	vault := appconfig.BuildSecretVault(bc.cfg)
+	dedupe := turnstore.NewDedupeStore(bc.db)
+	adapter, err := slack.New(&slack.Deps{
+		Config:        &bc.cfg.Channels.Slack,
+		Effects:       executor,
+		Sessions:      sessions,
+		Dedupe:        dedupe,
+		Media:         mediaStore,
+		Artifacts:     artifactStore,
+		PersonaRouter: bc.router,
+		SecretVault:   vault,
+		Logger:        bc.logger,
+		OnAdmitted: func(ctx context.Context, class principal.Class) {
+			bc.principalRec.Admitted(ctx, string(class), slack.ChannelNamePrefix)
+		},
+		OnDropped: func(ctx context.Context, reason string) {
+			bc.ingressRec.Dropped(ctx, slack.ChannelNamePrefix, reason)
+		},
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	checks := adapter.HealthChecks()
+	for i := range checks {
+		if checks[i].Timeout == 0 {
+			checks[i].Timeout = time.Duration(bc.cfg.Health.CheckTimeout)
+		}
+	}
+	return []runtimechannelhost.ChannelPort{adapter}, checks, []approvalAdapter{adapter}, nil
+}
+
+func buildSlackWebhookServer(cfg *appconfig.Config, ports []runtimechannelhost.ChannelPort) (*slack.WebhookServer, error) {
+	for _, port := range ports {
+		if adapter, ok := port.(*slack.Adapter); ok {
+			handler, err := slack.NewWebhookHandler(adapter)
+			if err != nil {
+				return nil, err
+			}
+			return slack.NewWebhookServer(handler, cfg.Channels.Slack.WebhookListenAddress, time.Duration(cfg.Runtime.ShutdownTimeout)/telegramWebhookDrainDivisor)
+		}
+	}
+	return nil, errors.New("slack adapter is not registered for webhook server")
+}
+
 func buildEmailAdapters(bc *channelBuildContext, ownerRoute *approval.OwnerRoute, handoffs email.HandoffNotifier) ([]runtimechannelhost.ChannelPort, []health.RegisteredCheck, []*email.Adapter, error) {
 	if !bc.cfg.Channels.Email.Enabled {
 		return nil, nil, nil, nil
@@ -5201,6 +5271,9 @@ func enabledChannelEffectProviders(cfg *appconfig.Config) []string {
 	}
 	if cfg.Channels.Telegram.Enabled {
 		providers = append(providers, telegram.ProviderName)
+	}
+	if cfg.Channels.Slack.Enabled {
+		providers = append(providers, slack.ProviderName)
 	}
 	return providers
 }

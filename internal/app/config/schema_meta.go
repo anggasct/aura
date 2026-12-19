@@ -82,6 +82,8 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "workflows"}, true
 	case strings.HasPrefix(p, "channels.http"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
+	case strings.HasPrefix(p, "channels.slack"):
+		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
 	case strings.HasPrefix(p, "channels.app.enabled"),
 		strings.HasPrefix(p, "channels.app.listen_address"),
 		strings.HasPrefix(p, "channels.app.public_base_url"),
