@@ -434,6 +434,25 @@ self_improvement:
     instructions: build_and_approve
     curation: propose_only
     configuration: propose_only
+reviewer:
+  enabled: false
+  model_route: ""
+  timeout: 5s
+  advisory_on_escalated: true
+  advisory_timeout: 3s
+  max_output_tokens: 512
+  budget:
+    daily_cap_micros: 500000
+    monthly_cap_micros: 10000000
+  digest:
+    enabled: true
+    schedule_time: "09:00"
+    timezone: ""
+    send_when_empty: false
+  suggestions:
+    enabled: true
+    threshold: 3
+    window_days: 14
 resilience:
   tool_retry:
     enabled: true

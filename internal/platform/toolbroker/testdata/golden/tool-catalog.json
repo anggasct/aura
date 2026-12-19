@@ -7159,6 +7159,201 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_reviewer_rule_add@v1",
+      "name": "aura_reviewer_rule_add",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Create a bounded owner reviewer rule\n\nValidates concrete targets, argument constraints, and rate limits, then creates an owner reviewer rule after fresh owner confirmation.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/reviewer.rule.add/v1",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "short rule name"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "plain-language rule description"
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "allow",
+              "escalate",
+              "deny"
+            ],
+            "description": "rule effect"
+          },
+          "scope": {
+            "type": "object"
+          },
+          "limits": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "effect",
+          "scope",
+          "limits"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "name",
+        "description",
+        "effect",
+        "scope",
+        "limits"
+      ],
+      "has_validator": false,
+      "risk": "trust_grant",
+      "operation": "reviewer.rule.add",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_reviewer_rule_delete@v1",
+      "name": "aura_reviewer_rule_delete",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Delete an owner reviewer rule\n\nDisables and marks a reviewer rule deleted, recording an immutable delete revision after fresh owner confirmation.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/reviewer.rule.delete/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "rule ID"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id"
+      ],
+      "has_validator": false,
+      "risk": "trust_grant",
+      "operation": "reviewer.rule.delete",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_reviewer_rule_update@v1",
+      "name": "aura_reviewer_rule_update",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Update an existing owner reviewer rule\n\nUpdates a reviewer rule, increments its version, and appends an immutable revision after fresh owner confirmation.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/reviewer.rule.update/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "rule ID"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "updated rule name"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "updated rule description"
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "allow",
+              "escalate",
+              "deny"
+            ],
+            "description": "rule effect"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "whether the rule is enabled",
+            "default": true
+          },
+          "scope": {
+            "type": "object"
+          },
+          "limits": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "effect",
+          "scope",
+          "limits"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id",
+        "name",
+        "description",
+        "effect",
+        "enabled",
+        "scope",
+        "limits"
+      ],
+      "has_validator": false,
+      "risk": "trust_grant",
+      "operation": "reviewer.rule.update",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_sessions_compact@v1",
       "name": "aura_sessions_compact",
       "version": "v1",
@@ -13866,6 +14061,54 @@
       "tool_name": "aura_profile_timeline",
       "tool_version": "v1",
       "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_reviewer_rule_add",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_reviewer_rule_delete",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_reviewer_rule_update",
+      "tool_version": "v1",
+      "requires_approval": true,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",

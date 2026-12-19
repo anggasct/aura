@@ -2681,6 +2681,77 @@
       },
       "additionalProperties": false
     },
+    "reviewer": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "model_route": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "advisory_on_escalated": {
+          "type": "boolean"
+        },
+        "advisory_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "max_output_tokens": {
+          "type": "integer"
+        },
+        "budget": {
+          "type": "object",
+          "properties": {
+            "daily_cap_micros": {
+              "type": "integer"
+            },
+            "monthly_cap_micros": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        },
+        "digest": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "schedule_time": {
+              "type": "string"
+            },
+            "timezone": {
+              "type": "string"
+            },
+            "send_when_empty": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "suggestions": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "threshold": {
+              "type": "integer"
+            },
+            "window_days": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "resilience": {
       "type": "object",
       "properties": {

@@ -96,6 +96,7 @@ type HandlerOptions struct {
 	Canvas                CanvasService
 	CanvasHandler         StreamFrameHandler
 	NodeHandler           StreamFrameHandler
+	Reviewer              ReviewerControl
 	Clock                 func() time.Time
 	Logger                *slog.Logger
 }
@@ -121,6 +122,8 @@ type Handler struct {
 	canvas                CanvasService
 	canvasHandler         StreamFrameHandler
 	nodeHandler           StreamFrameHandler
+	reviewer              ReviewerControl
+	reviewerResumeNonces  *reviewerResumeNonceStore
 	clock                 func() time.Time
 	logger                *slog.Logger
 
@@ -172,6 +175,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		canvas:                opts.Canvas,
 		canvasHandler:         opts.CanvasHandler,
 		nodeHandler:           opts.NodeHandler,
+		reviewer:              opts.Reviewer,
+		reviewerResumeNonces:  newReviewerResumeNonceStore(clock),
 		clock:                 clock,
 		logger:                logger,
 		publicLimiter:         newFixedWindowLimiter(publicRatePerMin, time.Minute, clock),
@@ -316,6 +321,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeCanvasPanels(w, r, dev, strings.TrimPrefix(path, "/v1/app/canvas/panels/"))
+		return
+	case strings.HasPrefix(path, "/v1/app/reviewer/"):
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.routeReviewer(w, r, dev, strings.TrimPrefix(path, "/v1/app/reviewer/"))
 		return
 	default:
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "endpoint not found")

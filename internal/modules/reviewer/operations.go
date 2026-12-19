@@ -2,12 +2,22 @@ package reviewer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/operation"
 )
+
+func previewWithDigest(lines ...string) operation.Preview {
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return operation.Preview{
+		Lines:  lines,
+		Digest: hex.EncodeToString(sum[:]),
+	}
+}
 
 const (
 	GroupName = "reviewer"
@@ -64,7 +74,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Surfaces:    []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
 					Fields: []operation.OutputField{
@@ -85,7 +94,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Surfaces:    []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat},
 				Params: []operation.Param{
 					{Name: "effect", Kind: operation.KindEnum, Enum: enumValues("allow", "escalate", "deny"), Summary: "filter by rule effect"},
 					{Name: "enabled_only", Kind: operation.KindBoolean, Summary: "return only enabled rules"},
@@ -110,7 +118,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Surfaces:    []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat},
 				Params: []operation.Param{
 					{Name: "id", Kind: operation.KindString, Required: true, Position: 1, MaxLength: 64, Summary: "rule ID"},
 				},
@@ -140,13 +147,12 @@ func Catalog() operation.Catalog {
 				FreshApproval: true,
 				Preview:       true,
 				Confirmation:  operation.ConfirmPreviewUntilApply,
-				Surfaces:      []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat, operation.SurfaceAgent},
 				Params: []operation.Param{
 					{Name: "name", Kind: operation.KindString, Required: true, MaxLength: 120, Summary: "short rule name"},
 					{Name: "description", Kind: operation.KindString, Required: true, MaxLength: 1000, Summary: "plain-language rule description"},
 					{Name: "effect", Kind: operation.KindEnum, Required: true, Enum: enumValues("allow", "escalate", "deny"), Summary: "rule effect"},
-					{Name: "scope", Kind: operation.KindJSON, Required: true, Summary: "JSON scope with targets, argument_constraints, domain_keywords, semantic_condition"},
-					{Name: "limits", Kind: operation.KindJSON, Required: true, Summary: "JSON limits with max_approvals_per_day, max_approvals_per_session, allowed_origins"},
+					{Name: "scope", Kind: operation.KindJSON, Required: true, Schema: json.RawMessage(`{"type":"object"}`), Summary: "JSON scope with targets, argument_constraints, domain_keywords, semantic_condition"},
+					{Name: "limits", Kind: operation.KindJSON, Required: true, Schema: json.RawMessage(`{"type":"object"}`), Summary: "JSON limits with max_approvals_per_day, max_approvals_per_session, allowed_origins"},
 				},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
@@ -168,15 +174,14 @@ func Catalog() operation.Catalog {
 				FreshApproval: true,
 				Preview:       true,
 				Confirmation:  operation.ConfirmPreviewUntilApply,
-				Surfaces:      []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat, operation.SurfaceAgent},
 				Params: []operation.Param{
 					{Name: "id", Kind: operation.KindString, Required: true, Position: 1, MaxLength: 64, Summary: "rule ID"},
 					{Name: "name", Kind: operation.KindString, Required: true, MaxLength: 120, Summary: "updated rule name"},
 					{Name: "description", Kind: operation.KindString, Required: true, MaxLength: 1000, Summary: "updated rule description"},
 					{Name: "effect", Kind: operation.KindEnum, Required: true, Enum: enumValues("allow", "escalate", "deny"), Summary: "rule effect"},
 					{Name: "enabled", Kind: operation.KindBoolean, Default: json.RawMessage(`true`), Summary: "whether the rule is enabled"},
-					{Name: "scope", Kind: operation.KindJSON, Required: true, Summary: "updated JSON scope"},
-					{Name: "limits", Kind: operation.KindJSON, Required: true, Summary: "updated JSON limits"},
+					{Name: "scope", Kind: operation.KindJSON, Required: true, Schema: json.RawMessage(`{"type":"object"}`), Summary: "updated JSON scope"},
+					{Name: "limits", Kind: operation.KindJSON, Required: true, Schema: json.RawMessage(`{"type":"object"}`), Summary: "updated JSON limits"},
 				},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
@@ -199,7 +204,6 @@ func Catalog() operation.Catalog {
 				FreshApproval: true,
 				Preview:       true,
 				Confirmation:  operation.ConfirmPreviewUntilApply,
-				Surfaces:      []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat, operation.SurfaceAgent},
 				Params: []operation.Param{
 					{Name: "id", Kind: operation.KindString, Required: true, Position: 1, MaxLength: 64, Summary: "rule ID"},
 				},
@@ -220,7 +224,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitTransactional,
-				Surfaces:    []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat},
 				Params: []operation.Param{
 					{Name: "rule_id", Kind: operation.KindString, Position: 1, MaxLength: 64, Summary: "rule ID to undo"},
 					{Name: "decision_id", Kind: operation.KindString, MaxLength: 64, Summary: "decision ID whose rule should be undone"},
@@ -242,7 +245,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitTransactional,
-				Surfaces:    []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
 					Fields: []operation.OutputField{
@@ -261,7 +263,6 @@ func Catalog() operation.Catalog {
 				FreshApproval: true,
 				Preview:       true,
 				Confirmation:  operation.ConfirmPreviewUntilApply,
-				Surfaces:      []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
 					Fields: []operation.OutputField{
@@ -276,7 +277,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Surfaces:    []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat},
 				Params: []operation.Param{
 					{Name: "limit", Kind: operation.KindInteger, Minimum: ptrInt64(1), Maximum: ptrInt64(200), Default: json.RawMessage(`20`), Summary: "maximum decisions to return"},
 				},
@@ -301,7 +301,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Surfaces:    []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
 					Fields: []operation.OutputField{
@@ -318,7 +317,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitExternal,
-				Surfaces:    []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
 					Fields: []operation.OutputField{
@@ -335,7 +333,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskRead,
 				Commit:      operation.CommitNone,
-				Surfaces:    []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat},
 				Output: operation.Output{
 					Kind: operation.OutputTable,
 					Fields: []operation.OutputField{
@@ -354,7 +351,6 @@ func Catalog() operation.Catalog {
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitTransactional,
-				Surfaces:    []operation.Surface{operation.SurfaceCLI, operation.SurfaceChat},
 				Params: []operation.Param{
 					{Name: "id", Kind: operation.KindString, Required: true, Position: 1, MaxLength: 64, Summary: "suggestion ID"},
 				},
@@ -519,13 +515,11 @@ func (m *Module) previewRuleAdd(_ context.Context, call *operation.Call) (operat
 	if err := ValidateRule(rule, m.catalog); err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
-	return operation.Preview{
-		Lines: []string{
-			fmt.Sprintf("Create reviewer %s rule %q", rule.Effect, rule.Name),
-			fmt.Sprintf("Targets: %s", strings.Join(rule.Scope.Targets, ", ")),
-			fmt.Sprintf("Limits: %d/day, %d/session, origins=%s", rule.Limits.MaxApprovalsPerDay, rule.Limits.MaxApprovalsPerSession, strings.Join(rule.Limits.AllowedOrigins, ",")),
-		},
-	}, nil
+	return previewWithDigest(
+		fmt.Sprintf("Create reviewer %s rule %q", rule.Effect, rule.Name),
+		"Targets: "+strings.Join(rule.Scope.Targets, ", "),
+		fmt.Sprintf("Limits: %d/day, %d/session, origins=%s", rule.Limits.MaxApprovalsPerDay, rule.Limits.MaxApprovalsPerSession, strings.Join(rule.Limits.AllowedOrigins, ",")),
+	), nil
 }
 
 func (m *Module) opRuleAdd(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -574,12 +568,10 @@ func (m *Module) previewRuleUpdate(ctx context.Context, call *operation.Call) (o
 	if !found {
 		return operation.Preview{}, moduleFailure(errf(ErrorCodeNotFound, "reviewer: rule %q not found", rule.ID))
 	}
-	return operation.Preview{
-		Lines: []string{
-			fmt.Sprintf("Update reviewer rule %s (%q -> %q, v%d -> v%d)", existing.ID, existing.Name, rule.Name, existing.Version, existing.Version+1),
-			fmt.Sprintf("Effect: %s, enabled=%t", rule.Effect, rule.Enabled),
-		},
-	}, nil
+	return previewWithDigest(
+		fmt.Sprintf("Update reviewer rule %s (%q -> %q, v%d -> v%d)", existing.ID, existing.Name, rule.Name, existing.Version, existing.Version+1),
+		fmt.Sprintf("Effect: %s, enabled=%t", rule.Effect, rule.Enabled),
+	), nil
 }
 
 func (m *Module) opRuleUpdate(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -620,11 +612,9 @@ func (m *Module) previewRuleDelete(ctx context.Context, call *operation.Call) (o
 	if !found {
 		return operation.Preview{}, moduleFailure(errf(ErrorCodeNotFound, "reviewer: rule %q not found", in.ID))
 	}
-	return operation.Preview{
-		Lines: []string{
-			fmt.Sprintf("Delete reviewer rule %s (%q)", existing.ID, existing.Name),
-		},
-	}, nil
+	return previewWithDigest(
+		fmt.Sprintf("Delete reviewer rule %s (%q)", existing.ID, existing.Name),
+	), nil
 }
 
 func (m *Module) opRuleDelete(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -684,9 +674,7 @@ func (m *Module) opPause(ctx context.Context, call *operation.Call) (operation.R
 }
 
 func (m *Module) previewResume(_ context.Context, _ *operation.Call) (operation.Preview, error) {
-	return operation.Preview{
-		Lines: []string{"Resume action reviewer auto-approval under active owner rules"},
-	}, nil
+	return previewWithDigest("Resume action reviewer auto-approval under active owner rules"), nil
 }
 
 func (m *Module) opResume(ctx context.Context, call *operation.Call) (operation.Result, error) {

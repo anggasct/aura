@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -119,7 +120,7 @@ func sampleAllowRule(id, target string, maxDay, maxSession int) *reviewer.Rule {
 	}
 }
 
-func sampleReviewRequest(toolName, opID string, args string, tier toolbroker.TrustLevel, advisory bool) *toolbroker.ReviewRequest {
+func sampleReviewRequest(toolName, opID, args string, tier toolbroker.TrustLevel, advisory bool) *toolbroker.ReviewRequest {
 	rawArgs := json.RawMessage(args)
 	def := &tools.Definition{
 		Name:      toolName,
@@ -700,7 +701,7 @@ func TestReviewerUsesSeparateUsagePoolAndFailsClosedOnCap(t *testing.T) {
 		fn: func(ctx context.Context, _ *reviewer.ModelCallRequest) (reviewer.ModelCallResult, error) {
 			n := callNum.Add(1)
 			res, rErr := ledger.Reserve(ctx, &usage.ReserveRequest{
-				InvocationID:             "rv-inv-" + string(rune('0'+n)),
+				InvocationID:             "rv-inv-" + strconv.Itoa(int(n)),
 				Attempt:                  1,
 				ModelDefinitionID:        "fast-model",
 				BudgetPool:               usage.PoolReviewer,

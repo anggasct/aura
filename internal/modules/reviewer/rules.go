@@ -241,10 +241,8 @@ func ValidateRule(rule *Rule, catalog TargetCatalog) error {
 				return errf(ErrorCodeRuleTooBroad, "reviewer: invalid allowed_origin %q", origin)
 			}
 		}
-	} else {
-		if len(rule.Scope.Targets) == 0 && len(rule.Scope.ArgumentConstraints) == 0 && len(rule.Scope.DomainKeywords) == 0 {
-			return errf(ErrorCodeRuleTooBroad, "reviewer: global %s rule must specify argument_constraints or domain_keywords", rule.Effect)
-		}
+	} else if len(rule.Scope.Targets) == 0 && len(rule.Scope.ArgumentConstraints) == 0 && len(rule.Scope.DomainKeywords) == 0 {
+		return errf(ErrorCodeRuleTooBroad, "reviewer: global %s rule must specify argument_constraints or domain_keywords", rule.Effect)
 	}
 
 	return nil

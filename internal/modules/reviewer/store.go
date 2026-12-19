@@ -120,7 +120,7 @@ func (s *Store) GetState(ctx context.Context) (State, error) {
 		return State{}, nil
 	}
 	if err != nil {
-		return State{}, wrapErr(ErrorCodeStorage, "read reviewer state", err)
+		return State{}, wrapStorageErr("read reviewer state", err)
 	}
 	st.Paused = paused != 0
 	if ts, pErr := parseTime(updatedAt); pErr == nil {
@@ -148,7 +148,7 @@ func (s *Store) SetPaused(ctx context.Context, paused bool, actor string, now ti
 		boolToInt(paused), pausedAt, pausedBy, nowStr,
 	)
 	if err != nil {
-		return State{}, wrapErr(ErrorCodeStorage, "update reviewer paused state", err)
+		return State{}, wrapStorageErr("update reviewer paused state", err)
 	}
 	return s.GetState(ctx)
 }
@@ -164,7 +164,7 @@ func (s *Store) SetLastDigestAt(ctx context.Context, now time.Time) error {
 		nowStr, nowStr,
 	)
 	if err != nil {
-		return wrapErr(ErrorCodeStorage, "update reviewer last_digest_at", err)
+		return wrapStorageErr("update reviewer last_digest_at", err)
 	}
 	return nil
 }
@@ -259,7 +259,7 @@ func (s *Store) CreateRule(ctx context.Context, rule *Rule, actor string, now ti
 				fault.HasCode(sqlite.Classify(execErr), sqlite.ErrorCodeConstraintPrimaryKey) {
 				return errf(ErrorCodeConflict, "reviewer: rule %q already exists", rule.ID)
 			}
-			return wrapErr(ErrorCodeStorage, "insert reviewer rule", execErr)
+			return wrapStorageErr("insert reviewer rule", execErr)
 		}
 		_, revErr := q.ExecContext(ctx, `
 			INSERT INTO reviewer_rule_revision (
@@ -270,7 +270,7 @@ func (s *Store) CreateRule(ctx context.Context, rule *Rule, actor string, now ti
 			rule.RuleSHA256, actor, rule.ApprovedCardID, fmtTime(rule.CreatedAt),
 		)
 		if revErr != nil {
-			return wrapErr(ErrorCodeStorage, "insert reviewer rule revision", revErr)
+			return wrapStorageErr("insert reviewer rule revision", revErr)
 		}
 		return nil
 	})
@@ -323,7 +323,7 @@ func (s *Store) UpdateRule(ctx context.Context, rule *Rule, actor string, now ti
 			digest, rule.ApprovedCardID, expiresAt, fmtTime(nowUTC), rule.ID,
 		)
 		if err != nil {
-			return wrapErr(ErrorCodeStorage, "update reviewer rule", err)
+			return wrapStorageErr("update reviewer rule", err)
 		}
 		_, err = q.ExecContext(ctx, `
 			INSERT INTO reviewer_rule_revision (
@@ -334,7 +334,7 @@ func (s *Store) UpdateRule(ctx context.Context, rule *Rule, actor string, now ti
 			digest, actor, rule.ApprovedCardID, fmtTime(nowUTC),
 		)
 		if err != nil {
-			return wrapErr(ErrorCodeStorage, "insert reviewer rule update revision", err)
+			return wrapStorageErr("insert reviewer rule update revision", err)
 		}
 		updated = existing
 		updated.Version = nextVersion
@@ -392,7 +392,7 @@ func (s *Store) RevokeRule(ctx context.Context, ruleID, changeKind, reason, acto
 			nextVersion, nowStr, reason, nowStr, ruleID,
 		)
 		if err != nil {
-			return wrapErr(ErrorCodeStorage, "revoke reviewer rule", err)
+			return wrapStorageErr("revoke reviewer rule", err)
 		}
 		_, err = q.ExecContext(ctx, `
 			INSERT INTO reviewer_rule_revision (
@@ -403,7 +403,7 @@ func (s *Store) RevokeRule(ctx context.Context, ruleID, changeKind, reason, acto
 			existing.RuleSHA256, changeKind, actor, approvedCardID, nowStr,
 		)
 		if err != nil {
-			return wrapErr(ErrorCodeStorage, "insert reviewer revoke revision", err)
+			return wrapStorageErr("insert reviewer revoke revision", err)
 		}
 		updated = existing
 		updated.Version = nextVersion
@@ -430,7 +430,7 @@ func getRuleWithQueryer(ctx context.Context, q queryer, ruleID string) (Rule, bo
 		return Rule{}, false, nil
 	}
 	if err != nil {
-		return Rule{}, false, wrapErr(ErrorCodeStorage, "read reviewer rule", err)
+		return Rule{}, false, wrapStorageErr("read reviewer rule", err)
 	}
 	return rule, true, nil
 }
@@ -457,19 +457,19 @@ func (s *Store) ListRules(ctx context.Context, effectFilter string, enabledOnly 
 	query += ` ORDER BY created_at ASC, id ASC`
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "list reviewer rules", err)
+		return nil, wrapStorageErr("list reviewer rules", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []Rule
 	for rows.Next() {
 		r, scanErr := scanRule(rows)
 		if scanErr != nil {
-			return nil, wrapErr(ErrorCodeStorage, "scan reviewer rule", scanErr)
+			return nil, wrapStorageErr("scan reviewer rule", scanErr)
 		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "iterate reviewer rules", err)
+		return nil, wrapStorageErr("iterate reviewer rules", err)
 	}
 	return out, nil
 }
@@ -482,7 +482,7 @@ func (s *Store) ListRuleRevisions(ctx context.Context, ruleID string) ([]RuleRev
 		WHERE rule_id = ?
 		ORDER BY version ASC`, ruleID)
 	if err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "list reviewer rule revisions", err)
+		return nil, wrapStorageErr("list reviewer rule revisions", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []RuleRevision
@@ -493,7 +493,7 @@ func (s *Store) ListRuleRevisions(ctx context.Context, ruleID string) ([]RuleRev
 			&rev.RuleID, &rev.Version, &effectStr, &rev.ScopeJSON, &rev.LimitsJSON,
 			&rev.RuleSHA256, &rev.ChangeKind, &rev.Actor, &rev.ApprovedCardID, &createdAt,
 		); err != nil {
-			return nil, wrapErr(ErrorCodeStorage, "scan reviewer rule revision", err)
+			return nil, wrapStorageErr("scan reviewer rule revision", err)
 		}
 		rev.Effect = RuleEffect(effectStr)
 		if ts, pErr := parseTime(createdAt); pErr == nil {
@@ -502,7 +502,7 @@ func (s *Store) ListRuleRevisions(ctx context.Context, ruleID string) ([]RuleRev
 		out = append(out, rev)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "iterate reviewer rule revisions", err)
+		return nil, wrapStorageErr("iterate reviewer rule revisions", err)
 	}
 	return out, nil
 }
@@ -533,7 +533,7 @@ func (s *Store) InsertDecision(ctx context.Context, rec *DecisionRecord) error {
 		rec.CostMicros, rec.LatencyMS, rec.DigestSentAt, fmtTime(rec.CreatedAt),
 	)
 	if err != nil {
-		return wrapErr(ErrorCodeStorage, "insert reviewer decision", err)
+		return wrapStorageErr("insert reviewer decision", err)
 	}
 	return nil
 }
@@ -569,7 +569,7 @@ func (s *Store) RecordApprovalWithinQuota(ctx context.Context, rec *DecisionReco
 			WHERE rule_id = ? AND verdict = 'approve' AND created_at >= ? AND created_at < ?`,
 			rule.ID, dayStart, dayEnd,
 		).Scan(&dayCount); err != nil {
-			return wrapErr(ErrorCodeStorage, "count rule daily approvals", err)
+			return wrapStorageErr("count rule daily approvals", err)
 		}
 		if rule.Limits.MaxApprovalsPerDay > 0 && dayCount >= rule.Limits.MaxApprovalsPerDay {
 			return nil
@@ -580,7 +580,7 @@ func (s *Store) RecordApprovalWithinQuota(ctx context.Context, rec *DecisionReco
 			WHERE rule_id = ? AND session_id = ? AND verdict = 'approve'`,
 			rule.ID, rec.SessionID,
 		).Scan(&sessCount); err != nil {
-			return wrapErr(ErrorCodeStorage, "count rule session approvals", err)
+			return wrapStorageErr("count rule session approvals", err)
 		}
 		if rule.Limits.MaxApprovalsPerSession > 0 && sessCount >= rule.Limits.MaxApprovalsPerSession {
 			return nil
@@ -600,7 +600,7 @@ func (s *Store) RecordApprovalWithinQuota(ctx context.Context, rec *DecisionReco
 			rec.CostMicros, rec.LatencyMS, fmtTime(rec.CreatedAt),
 		)
 		if err != nil {
-			return wrapErr(ErrorCodeStorage, "insert approved reviewer decision", err)
+			return wrapStorageErr("insert approved reviewer decision", err)
 		}
 		approved = true
 		return nil
@@ -620,7 +620,7 @@ func (s *Store) LinkEffectIntent(ctx context.Context, decisionID, effectIntentID
 		effectIntentID, decisionID,
 	)
 	if err != nil {
-		return wrapErr(ErrorCodeStorage, "link effect intent to reviewer decision", err)
+		return wrapStorageErr("link effect intent to reviewer decision", err)
 	}
 	return nil
 }
@@ -638,7 +638,7 @@ func (s *Store) GetDecision(ctx context.Context, decisionID string) (DecisionRec
 		return DecisionRecord{}, false, nil
 	}
 	if err != nil {
-		return DecisionRecord{}, false, wrapErr(ErrorCodeStorage, "get reviewer decision", err)
+		return DecisionRecord{}, false, wrapStorageErr("get reviewer decision", err)
 	}
 	return rec, true, nil
 }
@@ -677,19 +677,19 @@ func (s *Store) ListDecisions(ctx context.Context, limit int) ([]DecisionRecord,
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?`, limit)
 	if err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "list reviewer decisions", err)
+		return nil, wrapStorageErr("list reviewer decisions", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []DecisionRecord
 	for rows.Next() {
 		rec, err := scanDecision(rows)
 		if err != nil {
-			return nil, wrapErr(ErrorCodeStorage, "scan reviewer decision", err)
+			return nil, wrapStorageErr("scan reviewer decision", err)
 		}
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "iterate reviewer decisions", err)
+		return nil, wrapStorageErr("iterate reviewer decisions", err)
 	}
 	return out, nil
 }
@@ -705,19 +705,19 @@ func (s *Store) ListUndigestedDecisions(ctx context.Context) ([]DecisionRecord, 
 		WHERE digest_sent_at = '' AND verdict IN ('approve', 'deny')
 		ORDER BY created_at ASC, id ASC`)
 	if err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "list undigested reviewer decisions", err)
+		return nil, wrapStorageErr("list undigested reviewer decisions", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []DecisionRecord
 	for rows.Next() {
 		rec, err := scanDecision(rows)
 		if err != nil {
-			return nil, wrapErr(ErrorCodeStorage, "scan undigested reviewer decision", err)
+			return nil, wrapStorageErr("scan undigested reviewer decision", err)
 		}
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "iterate undigested reviewer decisions", err)
+		return nil, wrapStorageErr("iterate undigested reviewer decisions", err)
 	}
 	return out, nil
 }
@@ -737,7 +737,7 @@ func (s *Store) MarkDecisionsDigested(ctx context.Context, ids []string, sentAt 
 		fmtTime(sentAt), string(rawIDs),
 	)
 	if err != nil {
-		return wrapErr(ErrorCodeStorage, "mark decisions digested", err)
+		return wrapStorageErr("mark decisions digested", err)
 	}
 	return nil
 }
@@ -750,7 +750,7 @@ func (s *Store) RuleDailyHitCounts(ctx context.Context, ownerLoc *time.Location,
 		WHERE rule_id <> '' AND verdict = 'approve' AND created_at >= ? AND created_at < ?
 		GROUP BY rule_id`, dayStart, dayEnd)
 	if err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "count daily rule hits", err)
+		return nil, wrapStorageErr("count daily rule hits", err)
 	}
 	defer func() { _ = rows.Close() }()
 	out := map[string]int{}
@@ -758,12 +758,12 @@ func (s *Store) RuleDailyHitCounts(ctx context.Context, ownerLoc *time.Location,
 		var ruleID string
 		var count int
 		if err := rows.Scan(&ruleID, &count); err != nil {
-			return nil, wrapErr(ErrorCodeStorage, "scan daily rule hit count", err)
+			return nil, wrapStorageErr("scan daily rule hit count", err)
 		}
 		out[ruleID] = count
 	}
 	if err := rows.Err(); err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "iterate daily rule hit counts", err)
+		return nil, wrapStorageErr("iterate daily rule hit counts", err)
 	}
 	return out, nil
 }
@@ -779,7 +779,8 @@ func (s *Store) RecordApprovalPattern(ctx context.Context, patternKey, toolName,
 			SELECT approval_count, rejection_count, first_seen_at
 			FROM reviewer_approval_pattern WHERE pattern_key = ?`, patternKey).
 			Scan(&approvals, &rejections, &firstSeen)
-		if errors.Is(err, sql.ErrNoRows) {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
 			if approved {
 				approvals = 1
 			} else {
@@ -793,11 +794,11 @@ func (s *Store) RecordApprovalPattern(ctx context.Context, patternKey, toolName,
 				patternKey, toolName, operationID, shapeJSON, approvals, rejections, nowStr, nowStr,
 			)
 			if insErr != nil {
-				return wrapErr(ErrorCodeStorage, "insert approval pattern", insErr)
+				return wrapStorageErr("insert approval pattern", insErr)
 			}
-		} else if err != nil {
-			return wrapErr(ErrorCodeStorage, "read approval pattern", err)
-		} else {
+		case err != nil:
+			return wrapStorageErr("read approval pattern", err)
+		default:
 			if firstSeen < windowCutoff {
 				approvals = 0
 				rejections = 0
@@ -815,7 +816,7 @@ func (s *Store) RecordApprovalPattern(ctx context.Context, patternKey, toolName,
 				approvals, rejections, firstSeen, nowStr, patternKey,
 			)
 			if updErr != nil {
-				return wrapErr(ErrorCodeStorage, "update approval pattern", updErr)
+				return wrapStorageErr("update approval pattern", updErr)
 			}
 		}
 
@@ -841,12 +842,12 @@ func (s *Store) RecordApprovalPattern(ctx context.Context, patternKey, toolName,
 				approvals, nowStr, patternKey,
 			)
 			if updErr != nil {
-				return wrapErr(ErrorCodeStorage, "reopen suggestion", updErr)
+				return wrapStorageErr("reopen suggestion", updErr)
 			}
 			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return wrapErr(ErrorCodeStorage, "check existing suggestion", err)
+			return wrapStorageErr("check existing suggestion", err)
 		}
 
 		target := toolName
@@ -883,7 +884,7 @@ func (s *Store) RecordApprovalPattern(ctx context.Context, patternKey, toolName,
 			string(draftScope), string(draftLimits), approvals, nowStr, nowStr,
 		)
 		if insErr != nil {
-			return wrapErr(ErrorCodeStorage, "insert rule suggestion", insErr)
+			return wrapStorageErr("insert rule suggestion", insErr)
 		}
 		return nil
 	})
@@ -903,7 +904,7 @@ func (s *Store) ListSuggestions(ctx context.Context, statusFilter string) ([]Sug
 	query += ` ORDER BY created_at DESC, id DESC`
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "list reviewer suggestions", err)
+		return nil, wrapStorageErr("list reviewer suggestions", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []Suggestion
@@ -915,7 +916,7 @@ func (s *Store) ListSuggestions(ctx context.Context, statusFilter string) ([]Sug
 			&sug.DraftScopeJSON, &sug.DraftLimitsJSON, &sug.EvidenceCount,
 			&sug.CooldownUntil, &sug.AcceptedRuleID, &createdAt, &updatedAt,
 		); err != nil {
-			return nil, wrapErr(ErrorCodeStorage, "scan reviewer suggestion", err)
+			return nil, wrapStorageErr("scan reviewer suggestion", err)
 		}
 		if ts, pErr := parseTime(createdAt); pErr == nil {
 			sug.CreatedAt = ts
@@ -926,7 +927,7 @@ func (s *Store) ListSuggestions(ctx context.Context, statusFilter string) ([]Sug
 		out = append(out, sug)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, wrapErr(ErrorCodeStorage, "iterate reviewer suggestions", err)
+		return nil, wrapStorageErr("iterate reviewer suggestions", err)
 	}
 	return out, nil
 }
@@ -943,7 +944,7 @@ func (s *Store) DismissSuggestion(ctx context.Context, id string, cooldownDays i
 		cooldown, fmtTime(now), id,
 	)
 	if err != nil {
-		return wrapErr(ErrorCodeStorage, "dismiss reviewer suggestion", err)
+		return wrapStorageErr("dismiss reviewer suggestion", err)
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {
@@ -956,7 +957,7 @@ func (s *Store) EraseSession(ctx context.Context, sessionID string) error {
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		DELETE FROM reviewer_decision WHERE session_id = ?`, sessionID)
 	if err != nil {
-		return wrapErr(ErrorCodeStorage, "erase session reviewer decisions", err)
+		return wrapStorageErr("erase session reviewer decisions", err)
 	}
 	return nil
 }
@@ -966,11 +967,11 @@ func (s *Store) SweepRetention(ctx context.Context, now time.Time, decisionDays,
 	patCutoff := fmtTime(now.AddDate(0, 0, -patternDays))
 	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		DELETE FROM reviewer_decision WHERE created_at < ?`, decCutoff); err != nil {
-		return wrapErr(ErrorCodeStorage, "prune old reviewer decisions", err)
+		return wrapStorageErr("prune old reviewer decisions", err)
 	}
 	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		DELETE FROM reviewer_approval_pattern WHERE last_seen_at < ?`, patCutoff); err != nil {
-		return wrapErr(ErrorCodeStorage, "prune old reviewer patterns", err)
+		return wrapStorageErr("prune old reviewer patterns", err)
 	}
 	return nil
 }

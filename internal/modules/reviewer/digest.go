@@ -153,9 +153,10 @@ func (m *Module) BuildDigest(ctx context.Context) (RenderedDigest, error) {
 			}
 			groupMap[key] = grp
 		}
-		if d.Verdict == "approve" {
+		switch d.Verdict {
+		case "approve":
 			grp.Approved++
-		} else if d.Verdict == "deny" {
+		case "deny":
 			grp.Denied++
 		}
 		grp.Decisions = append(grp.Decisions, d)

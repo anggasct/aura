@@ -424,7 +424,7 @@ func (m *Module) Review(ctx context.Context, req *toolbroker.ReviewRequest) (too
 	}
 }
 
-func (m *Module) evaluateAdvisory(ctx context.Context, req *toolbroker.ReviewRequest, rules []Rule, started time.Time, now time.Time) toolbroker.ReviewResult {
+func (m *Module) evaluateAdvisory(ctx context.Context, req *toolbroker.ReviewRequest, rules []Rule, started, now time.Time) toolbroker.ReviewResult {
 	if !m.cfg.AdvisoryOnEscalated || m.models == nil {
 		return toolbroker.ReviewResult{Verdict: toolbroker.ReviewerAdvisoryOnly}
 	}
@@ -533,7 +533,7 @@ func (m *Module) baseDecisionRecord(req *toolbroker.ReviewRequest, now time.Time
 	}
 }
 
-func (m *Module) recordFallback(ctx context.Context, req *toolbroker.ReviewRequest, fallbackReason, modelID string, costMicros int64, started time.Time, now time.Time) toolbroker.ReviewResult {
+func (m *Module) recordFallback(ctx context.Context, req *toolbroker.ReviewRequest, fallbackReason, modelID string, costMicros int64, started, now time.Time) toolbroker.ReviewResult {
 	rec := m.baseDecisionRecord(req, now)
 	rec.Verdict = string(toolbroker.ReviewerErrorFallback)
 	rec.FallbackReason = fallbackReason
@@ -548,7 +548,7 @@ func (m *Module) recordFallback(ctx context.Context, req *toolbroker.ReviewReque
 	}
 }
 
-func (m *Module) recordEscalate(ctx context.Context, req *toolbroker.ReviewRequest, fallbackReason, confidence, reason string, assessment *toolbroker.ReviewerAssessment, modelRes ModelCallResult, started time.Time, now time.Time) toolbroker.ReviewResult {
+func (m *Module) recordEscalate(ctx context.Context, req *toolbroker.ReviewRequest, fallbackReason, confidence, reason string, assessment *toolbroker.ReviewerAssessment, modelRes ModelCallResult, started, now time.Time) toolbroker.ReviewResult {
 	rec := m.baseDecisionRecord(req, now)
 	rec.Verdict = string(toolbroker.ReviewerEscalate)
 	switch confidence {
@@ -602,10 +602,16 @@ func normalizePatternShape(toolName, rawArgs string) (shapeJSON, patternKey stri
 	if err := json.Unmarshal([]byte(rawArgs), &parsed); err == nil && len(parsed) > 0 {
 		keys = slices.Sorted(maps.Keys(parsed))
 	}
-	shapeBytes, _ := json.Marshal(map[string]any{
-		"tool": toolName,
-		"keys": keys,
+	shapeBytes, err := json.Marshal(struct {
+		Tool string   `json:"tool"`
+		Keys []string `json:"keys"`
+	}{
+		Tool: toolName,
+		Keys: keys,
 	})
+	if err != nil {
+		shapeBytes = []byte(`{}`)
+	}
 	sum := sha256.Sum256(shapeBytes)
 	return string(shapeBytes), "pat_" + hex.EncodeToString(sum[:16])
 }

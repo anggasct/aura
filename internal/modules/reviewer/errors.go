@@ -26,6 +26,6 @@ func errf(code ErrorCode, format string, args ...any) error {
 	return fault.New(code, fmt.Sprintf(format, args...))
 }
 
-func wrapErr(code ErrorCode, detail string, cause error) error {
-	return fault.Wrap(code, detail, cause)
+func wrapStorageErr(detail string, cause error) error {
+	return fault.Wrap(ErrorCodeStorage, detail, cause)
 }

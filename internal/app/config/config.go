@@ -27,6 +27,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/skills"
@@ -108,6 +109,7 @@ type Config struct {
 	Knowledge       *knowledge.Config           `json:"knowledge,omitempty"`
 	Limitations     *limitation.Config          `json:"limitations,omitempty"`
 	SelfImprovement *selfimprove.Config         `json:"self_improvement,omitempty"`
+	Reviewer        reviewer.Config             `json:"reviewer"`
 	Resilience      *resilience.Config          `json:"resilience,omitempty"`
 	Interpreter     codeexec.Config             `json:"interpreter"`
 	Browser         browser.Config              `json:"browser"`
@@ -179,6 +181,7 @@ func Default() Config {
 		Access:          &defaultAccess,
 		Limitations:     limitation.Default(),
 		SelfImprovement: &defaultSelfImprovement,
+		Reviewer:        reviewer.Default(),
 		Resilience:      &defaultResilience,
 	}
 }

@@ -53,6 +53,8 @@ func NewTurnLedger(cfg Config, access *principal.Config, db *sql.DB, prices *Pri
 			ProactiveMonthlyMicros:       cfg.ProactiveMonthlyBudgetMicros,
 			SelfImprovementDailyMicros:   cfg.SelfImprovementDailyBudgetMicros,
 			SelfImprovementMonthlyMicros: cfg.SelfImprovementMonthlyBudgetMicros,
+			ReviewerDailyMicros:          500000,
+			ReviewerMonthlyMicros:        10000000,
 		},
 		ReservationTTL: time.Duration(cfg.ReservationTTL),
 		PrincipalCaps:  PrincipalTokenCaps(access),
