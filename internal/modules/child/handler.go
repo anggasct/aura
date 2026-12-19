@@ -14,6 +14,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/secret"
 )
 
 type StartPayload struct {
@@ -52,17 +53,22 @@ type Result struct {
 	Model         string    `json:"model"`
 	PromptVersion string    `json:"prompt_version"`
 	Trust         string    `json:"trust"`
+	ErrorCode     string    `json:"error_code,omitempty"`
+	ErrorMessage  string    `json:"error_message,omitempty"`
+	FailedTool    string    `json:"failed_tool,omitempty"`
 }
 
 type Handler struct {
-	runs        HandlerRuns
-	exec        Executor
-	signaler    Signaler
-	launcher    Launcher
-	taintReader TaintReader
-	logger      *slog.Logger
-	onSettle    func(childID string, generation int, state string)
-	onOutbox    func()
+	runs          HandlerRuns
+	exec          Executor
+	signaler      Signaler
+	launcher      Launcher
+	taintReader   TaintReader
+	vault         *secret.Vault
+	logger        *slog.Logger
+	onSettle      func(childID string, generation int, state string)
+	onStateChange func(childID string, state string)
+	onOutbox      func()
 }
 
 type Signaler interface {
@@ -114,14 +120,16 @@ type HandlerRun struct {
 }
 
 type HandlerDeps struct {
-	Runs        HandlerRuns
-	Exec        Executor
-	Signaler    Signaler
-	Launcher    Launcher
-	TaintReader TaintReader
-	Logger      *slog.Logger
-	OnSettle    func(childID string, generation int, state string)
-	OnOutbox    func()
+	Runs          HandlerRuns
+	Exec          Executor
+	Signaler      Signaler
+	Launcher      Launcher
+	TaintReader   TaintReader
+	Vault         *secret.Vault
+	Logger        *slog.Logger
+	OnSettle      func(childID string, generation int, state string)
+	OnStateChange func(childID string, state string)
+	OnOutbox      func()
 }
 
 func NewHandler(deps *HandlerDeps) (*Handler, error) {
@@ -139,14 +147,16 @@ func NewHandler(deps *HandlerDeps) (*Handler, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Handler{
-		runs:        deps.Runs,
-		exec:        deps.Exec,
-		signaler:    deps.Signaler,
-		launcher:    deps.Launcher,
-		taintReader: deps.TaintReader,
-		logger:      logger,
-		onSettle:    deps.OnSettle,
-		onOutbox:    deps.OnOutbox,
+		runs:          deps.Runs,
+		exec:          deps.Exec,
+		signaler:      deps.Signaler,
+		launcher:      deps.Launcher,
+		taintReader:   deps.TaintReader,
+		vault:         deps.Vault,
+		logger:        logger,
+		onSettle:      deps.OnSettle,
+		onStateChange: deps.OnStateChange,
+		onOutbox:      deps.OnOutbox,
 	}, nil
 }
 
@@ -319,7 +329,11 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 	}
 	current := now().UTC()
 	if !run.Deadline.IsZero() && !current.Before(run.Deadline.UTC()) {
-		outcome, setErr := h.settleRun(ctx, &run, start.Generation, StatusDeadline, nil, current)
+		deadlineRes := &Result{
+			ErrorCode:    FailureCodeDeadlineExceeded,
+			ErrorMessage: SanitizeErrorMessage("child deadline has passed", h.vault),
+		}
+		outcome, setErr := h.settleRun(ctx, &run, start.Generation, StatusDeadline, deadlineRes, current)
 		if setErr != nil {
 			return setErr
 		}
@@ -329,6 +343,7 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 	if err := h.setState(ctx, start.ChildID, start.Generation, StatusRunning, current); err != nil {
 		return err
 	}
+	h.notifyStateChange(start.ChildID, StatusRunning)
 	result, execErr := h.runJournaled(ctx, inv, &run, start.Generation, start.Task)
 	if durable.Preempted(ctx) {
 		return ctx.Err()
@@ -355,11 +370,17 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 		result.CompletedAt = settled
 	}
 	var res *Result
-	switch {
-	case execErr == nil && state == StatusSucceeded:
+	if execErr == nil && state == StatusSucceeded {
 		res = &result
-	case result.TokensUsed >= 0 && result.CostMicros >= 0 && (result.TokensUsed > 0 || result.CostMicros > 0):
-		res = &Result{TokensUsed: result.TokensUsed, CostMicros: result.CostMicros}
+	} else {
+		errCode, errMsg, failedTool := ClassifyFailure(state, &result, execErr, h.vault)
+		res = &Result{
+			TokensUsed:   max(result.TokensUsed, 0),
+			CostMicros:   max(result.CostMicros, 0),
+			ErrorCode:    errCode,
+			ErrorMessage: errMsg,
+			FailedTool:   failedTool,
+		}
 	}
 	outcome, setErr := h.settleRun(settleCtx, &run, start.Generation, state, res, settled)
 	if setErr != nil {
@@ -437,10 +458,20 @@ func (h *Handler) sessionTainted(ctx stdcontext.Context, sessionID string) bool 
 }
 
 func (h *Handler) notifySettled(childID string, generation int, state string) {
-	if h == nil || h.onSettle == nil {
+	if h == nil {
 		return
 	}
-	h.onSettle(childID, generation, state)
+	h.notifyStateChange(childID, state)
+	if h.onSettle != nil {
+		h.onSettle(childID, generation, state)
+	}
+}
+
+func (h *Handler) notifyStateChange(childID, state string) {
+	if h == nil || h.onStateChange == nil {
+		return
+	}
+	h.onStateChange(childID, state)
 }
 
 func (h *Handler) signalSettlement(ctx stdcontext.Context, durableKey, state string) {

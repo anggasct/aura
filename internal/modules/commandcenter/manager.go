@@ -969,10 +969,11 @@ func (m *Manager) buildSnapshot(ctx context.Context, run *RunRecord, includePane
 	workerSummaries := make([]cc.WorkerSummary, 0, len(workers))
 	for i := range workers {
 		w := &workers[i]
-		workerSummaries = append(workerSummaries, cc.WorkerSummary{
+		ws := cc.WorkerSummary{
 			Name:           w.WorkerName,
 			Role:           w.Role,
 			ChildID:        w.ChildID,
+			ChildSessionID: w.ChildSessionID,
 			AgentID:        w.AgentID,
 			State:          w.State,
 			Tainted:        w.Tainted,
@@ -981,7 +982,18 @@ func (m *Manager) buildSnapshot(ctx context.Context, run *RunRecord, includePane
 			WorkspaceRoot:  w.WorkspaceRoot,
 			WorktreeBranch: w.WorktreeBranch,
 			UpdatedAt:      w.UpdatedAt,
-		})
+		}
+		if m.launcher != nil && w.ChildID != "" && w.State != "succeeded" {
+			if view, found, getErr := m.launcher.GetWorker(ctx, w.ChildID); getErr == nil && found {
+				if ws.ChildSessionID == "" {
+					ws.ChildSessionID = view.ChildSessionID
+				}
+				ws.ErrorCode = view.ErrorCode
+				ws.ErrorMessage = view.ErrorMessage
+				ws.FailedTool = view.FailedTool
+			}
+		}
+		workerSummaries = append(workerSummaries, ws)
 	}
 	snap := &cc.CommandCenterSnapshot{
 		SchemaVersion: cc.SnapshotSchemaVersion,

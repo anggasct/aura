@@ -203,7 +203,8 @@ const (
 )
 
 type Limits struct {
-	TurnTimeout time.Duration
+	TurnTimeout         time.Duration
+	DefaultBudgetTokens int64
 }
 
 type Fingerprint struct {

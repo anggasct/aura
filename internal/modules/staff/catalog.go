@@ -22,7 +22,7 @@ const (
 	maxDelegateTasksJSON  = 32 * 1024
 )
 
-const delegateTasksParamSchema = `{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"agent_id":{"type":"string","maxLength":64},"routing_tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"task":{"type":"string","minLength":1,"maxLength":16000},"tools":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"budget_tokens":{"type":"integer","minimum":100},"timeout_seconds":{"type":"integer","minimum":10,"maximum":3600},"idempotency_key":{"type":"string","maxLength":128}},"required":["task"],"additionalProperties":false}}`
+const delegateTasksParamSchema = `{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"agent_id":{"type":"string","maxLength":64},"routing_tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"task":{"type":"string","minLength":1,"maxLength":16000},"tools":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"budget_tokens":{"type":"integer","minimum":4000},"timeout_seconds":{"type":"integer","minimum":10,"maximum":3600},"idempotency_key":{"type":"string","maxLength":128}},"required":["task"],"additionalProperties":false}}`
 
 func fieldsOutput(kind operation.OutputKind, names ...string) operation.Output {
 	fields := make([]operation.OutputField, 0, len(names))
@@ -80,8 +80,8 @@ func Catalog() operation.Catalog {
 					{Name: "agent_id", Kind: operation.KindString, Summary: "target specialist agent id", MaxLength: maxCoordinatorIDBytes},
 					{Name: "routing_tags", Kind: operation.KindStrings, Summary: "required specialist routing tags"},
 					{Name: "tools", Kind: operation.KindStrings, Summary: "optional narrowed tool subset"},
-					{Name: "budget_tokens", Kind: operation.KindInteger, Summary: "token budget cap", Minimum: int64Ptr(100)},
-					{Name: "background", Kind: operation.KindBoolean, Summary: "run asynchronously", Default: json.RawMessage("false")},
+					{Name: "budget_tokens", Kind: operation.KindInteger, Summary: "token budget cap", Minimum: int64Ptr(4000)},
+					{Name: "background", Kind: operation.KindBoolean, Summary: "run asynchronously", Default: json.RawMessage("true")},
 					{Name: "timeout_seconds", Kind: operation.KindInteger, Summary: "timeout in seconds", Minimum: int64Ptr(10), Maximum: int64Ptr(3600)},
 				},
 				Output: fieldsOutput(operation.OutputRecord,
@@ -102,8 +102,9 @@ func Catalog() operation.Catalog {
 					{Name: "session_id", Kind: operation.KindString, Summary: "filter by parent session id", MaxLength: maxSessionIDBytes},
 				},
 				Output: fieldsOutput(operation.OutputTable,
-					"child_id", "specialist_id", "specialist_name", "task_summary",
-					"state", "tokens_used", "cost_micros", "tainted", "pending_clarification",
+					"child_id", "child_session_id", "specialist_id", "specialist_name", "task_summary",
+					"state", "background", "budget_tokens", "tokens_used", "cost_micros", "tainted",
+					"pending_clarification", "error_code", "error_message", "failed_tool",
 				),
 			},
 			{

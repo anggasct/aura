@@ -90,6 +90,7 @@ type WorkerSummary struct {
 	Name           string     `json:"name"`
 	Role           WorkerRole `json:"role"`
 	ChildID        string     `json:"child_id"`
+	ChildSessionID string     `json:"child_session_id,omitempty"`
 	AgentID        string     `json:"agent_id"`
 	State          string     `json:"state"`
 	Tainted        bool       `json:"tainted"`
@@ -97,6 +98,9 @@ type WorkerSummary struct {
 	CostMicros     int64      `json:"cost_micros"`
 	WorkspaceRoot  string     `json:"workspace_root,omitempty"`
 	WorktreeBranch string     `json:"worktree_branch,omitempty"`
+	ErrorCode      string     `json:"error_code,omitempty"`
+	ErrorMessage   string     `json:"error_message,omitempty"`
+	FailedTool     string     `json:"failed_tool,omitempty"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
 

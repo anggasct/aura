@@ -975,12 +975,13 @@ func (c staffSpecialistCatalog) toInfo(def *auraagent.Definition) staff.Speciali
 		}
 	}
 	return staff.SpecialistInfo{
-		ID:          def.ID,
-		Name:        def.Name,
-		Description: def.Description,
-		RoutingTags: slices.Clone(def.RoutingTags),
-		MemoryScope: def.MemoryScope,
-		Tools:       toolNames,
+		ID:                  def.ID,
+		Name:                def.Name,
+		Description:         def.Description,
+		RoutingTags:         slices.Clone(def.RoutingTags),
+		MemoryScope:         def.MemoryScope,
+		Tools:               toolNames,
+		DefaultBudgetTokens: def.Limits.DefaultBudgetTokens,
 	}
 }
 
@@ -1088,6 +1089,13 @@ func (b *staffDelegationBackend) toDelegationRecord(ctx context.Context, run *ch
 			tainted = true
 		}
 	}
+	var budgetTokens int64
+	if strings.TrimSpace(run.BudgetJSON) != "" {
+		var budget child.Budget
+		if json.Unmarshal([]byte(run.BudgetJSON), &budget) == nil && budget.MaxTokens > 0 {
+			budgetTokens = budget.MaxTokens
+		}
+	}
 	return staff.DelegationRecord{
 		ChildID:                run.ID,
 		ChildSessionID:         run.ChildSessionID,
@@ -1103,6 +1111,11 @@ func (b *staffDelegationBackend) toDelegationRecord(ctx context.Context, run *ch
 		TokensUsed:             run.TokensUsed,
 		CostMicros:             run.CostMicros,
 		Tainted:                tainted,
+		Background:             run.Background,
+		BudgetTokens:           budgetTokens,
+		ErrorCode:              run.ErrorCode,
+		ErrorMessage:           run.ErrorMessage,
+		FailedTool:             run.FailedTool,
 		ParentOrigin:           run.ParentOrigin,
 		ParentReplyContextJSON: run.ParentReplyContextJSON,
 		ParentWakeupDepth:      run.ParentWakeupDepth,
@@ -1176,7 +1189,7 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 	}
 	budgetTokens := req.BudgetTokens
 	if budgetTokens <= 0 {
-		budgetTokens = defaultCommandCenterWorkerTokens
+		budgetTokens = staff.Default().DefaultBudgetTokens
 	}
 	budgetTools := req.BudgetTools
 	if budgetTools <= 0 {
@@ -1809,6 +1822,9 @@ func (l *childCommandCenterLauncher) GetWorker(ctx context.Context, childID stri
 		TokensUsed:     run.TokensUsed,
 		CostMicros:     run.CostMicros,
 		ResultOutput:   run.ResultOutput,
+		ErrorCode:      run.ErrorCode,
+		ErrorMessage:   run.ErrorMessage,
+		FailedTool:     run.FailedTool,
 		CompletedAt:    run.CompletedAt,
 	}, true, nil
 }
@@ -5410,6 +5426,9 @@ func buildAppChannel(
 	talkMgr *talk.Manager,
 	reviewerMod *reviewer.Module,
 	nodesSvc *nodes.Service,
+	activitySvc appchannel.ActivityService,
+	staffClarifications appchannel.StaffClarificationService,
+	activityEmitter *appchannel.ActivityEmitter,
 	onPairingOpened func(context.Context, *durable.ApprovalCard),
 	commands *appCommandWiring,
 	logger *slog.Logger,
@@ -5444,20 +5463,23 @@ func buildAppChannel(
 				STT:       stt,
 				MaxBytes:  settings.MaxUploadBytes,
 			},
-			RealtimeSpeech:  realtimeSpeech,
-			Talk:            newAppTalkServiceAdapter(talkMgr),
-			OnPairingOpened: onPairingOpened,
-			Canvas:          newAppCanvasServiceAdapter(canvasSvc),
-			CanvasHandler:   newAppCanvasFrameHandler(canvasSvc),
-			Reviewer:        newAppReviewerControlAdapter(reviewerMod),
-			Nodes:           newAppNodeServiceAdapter(nodesSvc),
-			NodeHandler:     newAppNodeFrameHandler(nodesSvc),
-			NodeLifecycle:   newAppNodeLifecycleAdapter(nodesSvc),
-			Commands:        commands.dispatcher,
-			CommandEffects:  commands.effects,
-			Skills:          commands.skills,
-			Operations:      commands.operations,
-			Logger:          logger,
+			RealtimeSpeech:      realtimeSpeech,
+			Talk:                newAppTalkServiceAdapter(talkMgr),
+			OnPairingOpened:     onPairingOpened,
+			Canvas:              newAppCanvasServiceAdapter(canvasSvc),
+			CanvasHandler:       newAppCanvasFrameHandler(canvasSvc),
+			Reviewer:            newAppReviewerControlAdapter(reviewerMod),
+			Nodes:               newAppNodeServiceAdapter(nodesSvc),
+			NodeHandler:         newAppNodeFrameHandler(nodesSvc),
+			NodeLifecycle:       newAppNodeLifecycleAdapter(nodesSvc),
+			Commands:            commands.dispatcher,
+			CommandEffects:      commands.effects,
+			Skills:              commands.skills,
+			Operations:          commands.operations,
+			Activity:            activitySvc,
+			StaffClarifications: staffClarifications,
+			ActivityEmitter:     activityEmitter,
+			Logger:              logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
 		Logger:        logger,
@@ -15476,4 +15498,806 @@ func (s *smarthomeProactiveSource) Observe(ctx context.Context, since time.Time)
 		})
 	}
 	return out, nil
+}
+
+const (
+	activityTerminalWindow   = 24 * time.Hour
+	maxActivityTraceTextByte = 1024
+)
+
+type appActivityService struct {
+	db        *sql.DB
+	sessions  turnstore.SessionService
+	childMod  *child.Module
+	staffMod  *staff.Module
+	centerMod *commandcenter.Module
+	registry  *auraagent.Registry
+	vault     *secret.Vault
+	clock     func() time.Time
+}
+
+func newAppActivityService(
+	db *sql.DB,
+	childMod *child.Module,
+	staffMod *staff.Module,
+	centerMod *commandcenter.Module,
+	registry *auraagent.Registry,
+	vault *secret.Vault,
+	clock func() time.Time,
+) *appActivityService {
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	var sessions turnstore.SessionService
+	if db != nil {
+		sessions = turnstore.NewSessionService(db)
+	}
+	return &appActivityService{
+		db:        db,
+		sessions:  sessions,
+		childMod:  childMod,
+		staffMod:  staffMod,
+		centerMod: centerMod,
+		registry:  registry,
+		vault:     vault,
+		clock:     clock,
+	}
+}
+
+func (s *appActivityService) sessionOwner(ctx context.Context, sessionID string) string {
+	if s == nil || s.sessions == nil || strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	sess, err := s.sessions.Get(ctx, strings.TrimSpace(sessionID))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sess.OwnerID)
+}
+
+func (s *appActivityService) agentDisplayName(agentID string) string {
+	id := strings.TrimSpace(agentID)
+	if id == "" {
+		return ""
+	}
+	if s != nil && s.registry != nil {
+		if def, ok := s.registry.Lookup(id); ok && strings.TrimSpace(def.Name) != "" {
+			return strings.TrimSpace(def.Name)
+		}
+	}
+	return id
+}
+
+func (s *appActivityService) redact(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	var vault *secret.Vault
+	if s != nil {
+		vault = s.vault
+	}
+	out := secret.RedactSensitive(trimmed, vault)
+	var screen secret.Screen
+	if vault != nil {
+		screen = vault
+	}
+	if _, matched := secret.MatchSensitive(out, screen); matched {
+		return "[REDACTED]"
+	}
+	return truncateActivityUTF8(out, maxActivityTraceTextByte)
+}
+
+func (s *appActivityService) worktreeSummary(ctx context.Context, run *child.Run) *appchannel.ActivityWorktreeSummary {
+	if run == nil || strings.TrimSpace(run.WorktreeBranch) == "" {
+		return nil
+	}
+	summary := &appchannel.ActivityWorktreeSummary{
+		Branch:       run.WorktreeBranch,
+		HarvestState: "cleaned",
+	}
+	if strings.TrimSpace(run.WorkspaceRoot) == "" {
+		return summary
+	}
+	inspected, err := workspace.InspectWorktree(ctx, run.WorkspaceRoot, run.WorktreeBaseCommit)
+	if err != nil {
+		return summary
+	}
+	summary.CommitsAhead = inspected.CommitsAhead
+	summary.Dirty = inspected.Dirty
+	if inspected.CommitsAhead > 0 || inspected.Dirty {
+		if run.State == child.StatusSucceeded {
+			summary.HarvestState = "ready"
+		} else {
+			summary.HarvestState = "active"
+		}
+	} else {
+		summary.HarvestState = "clean"
+	}
+	return summary
+}
+
+func parseChildBudgetTokens(budgetJSON string) int64 {
+	if strings.TrimSpace(budgetJSON) == "" {
+		return 0
+	}
+	var b child.Budget
+	if json.Unmarshal([]byte(budgetJSON), &b) == nil && b.MaxTokens > 0 {
+		return b.MaxTokens
+	}
+	return 0
+}
+
+func isTerminalChildRunState(state string) bool {
+	switch state {
+	case child.StatusSucceeded, child.StatusFailed, child.StatusCancelled, child.StatusDeadline, child.StatusInterrupted:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *appActivityService) ListRuns(ctx context.Context, filter *appchannel.ActivityRunFilter) ([]appchannel.ActivityRunItem, error) {
+	if s == nil || filter == nil {
+		return []appchannel.ActivityRunItem{}, nil
+	}
+	ownerID := strings.TrimSpace(filter.OwnerID)
+	if ownerID == "" {
+		return []appchannel.ActivityRunItem{}, nil
+	}
+	now := s.clock().UTC()
+	cutoff := now.Add(-activityTerminalWindow)
+	sessionFilter := strings.TrimSpace(filter.SessionID)
+	kindFilter := strings.ToLower(strings.TrimSpace(filter.Kind))
+	if kindFilter == "" {
+		kindFilter = "all"
+	}
+	limit := filter.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+
+	items := make([]appchannel.ActivityRunItem, 0)
+	workerChildRunIDs := map[string]string{}
+
+	if s.centerMod != nil && s.centerMod.Manager() != nil {
+		snaps, err := s.centerMod.Control().ListRuns(ctx, "", 100)
+		if err == nil {
+			for i := range snaps {
+				snap := &snaps[i]
+				if s.sessionOwner(ctx, snap.SessionID) != ownerID {
+					continue
+				}
+				for j := range snap.Workers {
+					if snap.Workers[j].ChildID != "" {
+						workerChildRunIDs[snap.Workers[j].ChildID] = snap.RunID
+					}
+				}
+				if kindFilter != "all" && kindFilter != "center" {
+					continue
+				}
+				if sessionFilter != "" && snap.SessionID != sessionFilter {
+					continue
+				}
+				if snap.State.IsTerminal() {
+					if !filter.IncludeTerminal || snap.UpdatedAt.Before(cutoff) {
+						continue
+					}
+				}
+				items = append(items, appchannel.ActivityRunItem{
+					Kind:            "center",
+					ID:              snap.RunID,
+					ParentSessionID: snap.SessionID,
+					Title:           s.redact(snap.Title),
+					State:           string(snap.State),
+					Focus:           s.redact(snap.Focus),
+					Background:      true,
+					TokensUsed:      snap.TokensUsed,
+					CostMicros:      snap.CostMicros,
+					Tainted:         snap.Tainted,
+					Steps:           snap.Steps,
+					Workers:         snap.Workers,
+					Verification:    snap.Verification,
+					PendingAction:   snap.PendingAction,
+					CreatedAt:       snap.UpdatedAt,
+					UpdatedAt:       snap.UpdatedAt,
+				})
+			}
+		}
+	}
+
+	if (kindFilter == "all" || kindFilter == "staff" || kindFilter == "child") && s.childMod != nil && s.childMod.Store() != nil {
+		var runs []child.Run
+		var err error
+		if sessionFilter != "" {
+			runs, err = s.childMod.Store().ListByParentSession(ctx, sessionFilter, "", 200)
+		} else {
+			runs, err = s.childMod.Store().List(ctx, "", 200)
+		}
+		if err == nil {
+			for i := range runs {
+				run := &runs[i]
+				if s.sessionOwner(ctx, run.ParentSessionID) != ownerID && s.sessionOwner(ctx, run.ChildSessionID) != ownerID {
+					continue
+				}
+				parentRunID := workerChildRunIDs[run.ID]
+				runKind := classifyChildRunKind(run, parentRunID, s.staffMod != nil)
+				if kindFilter == "staff" && runKind != "staff" {
+					continue
+				}
+				if kindFilter == "child" && runKind != "child" && runKind != "worker" {
+					continue
+				}
+				if isTerminalChildRunState(run.State) {
+					ts := run.UpdatedAt
+					if !run.CompletedAt.IsZero() {
+						ts = run.CompletedAt
+					}
+					if !filter.IncludeTerminal || ts.Before(cutoff) {
+						continue
+					}
+				}
+				var completedAt *time.Time
+				if !run.CompletedAt.IsZero() {
+					t := run.CompletedAt.UTC()
+					completedAt = &t
+				}
+				items = append(items, appchannel.ActivityRunItem{
+					Kind:            runKind,
+					ID:              run.ID,
+					ChildSessionID:  run.ChildSessionID,
+					ParentSessionID: run.ParentSessionID,
+					ParentTurnID:    run.ParentTurnID,
+					ParentRunID:     parentRunID,
+					AgentID:         run.AgentID,
+					Name:            s.agentDisplayName(run.AgentID),
+					TaskSummary:     s.redact(run.TaskSummary),
+					State:           run.State,
+					Background:      run.Background,
+					TokensUsed:      run.TokensUsed,
+					BudgetTokens:    parseChildBudgetTokens(run.BudgetJSON),
+					CostMicros:      run.CostMicros,
+					Tainted:         run.ParentTainted,
+					ErrorCode:       run.ErrorCode,
+					ErrorMessage:    s.redact(run.ErrorMessage),
+					FailedTool:      run.FailedTool,
+					WorktreeSummary: s.worktreeSummary(ctx, run),
+					CreatedAt:       run.CreatedAt,
+					UpdatedAt:       run.UpdatedAt,
+					CompletedAt:     completedAt,
+				})
+			}
+		}
+	}
+
+	slices.SortStableFunc(items, func(a, b appchannel.ActivityRunItem) int {
+		if a.UpdatedAt.After(b.UpdatedAt) {
+			return -1
+		}
+		if b.UpdatedAt.After(a.UpdatedAt) {
+			return 1
+		}
+		return 0
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
+}
+
+func classifyChildRunKind(run *child.Run, parentRunID string, staffEnabled bool) string {
+	if parentRunID != "" {
+		return "worker"
+	}
+	if staffEnabled && run != nil && strings.TrimSpace(run.ParentAgentID) != "" && strings.TrimSpace(run.AgentID) != "" {
+		return "staff"
+	}
+	return "child"
+}
+
+func (s *appActivityService) GetTrace(ctx context.Context, ownerID, kind, id string, limit int) (appchannel.ActivityTraceResponse, bool, error) {
+	if s == nil || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(id) == "" {
+		return appchannel.ActivityTraceResponse{}, false, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	if kind == "center" {
+		if s.centerMod == nil || s.centerMod.Manager() == nil {
+			return appchannel.ActivityTraceResponse{}, false, nil
+		}
+		snap, err := s.centerMod.Control().GetSnapshot(ctx, id, false)
+		if err != nil {
+			if fault.HasCode(err, commandcenter.ErrorCodeRunNotFound) {
+				return appchannel.ActivityTraceResponse{}, false, nil
+			}
+			return appchannel.ActivityTraceResponse{}, false, err
+		}
+		if snap == nil {
+			return appchannel.ActivityTraceResponse{}, false, nil
+		}
+		if s.sessionOwner(ctx, snap.SessionID) != ownerID {
+			return appchannel.ActivityTraceResponse{}, false, nil
+		}
+		msgs, _ := s.centerMod.Control().ListMessages(ctx, id, 0, limit)
+		redactedMsgs := make([]cc.BoardMessage, 0, len(msgs))
+		for i := range msgs {
+			m := msgs[i]
+			m.Body = s.redact(m.Body)
+			redactedMsgs = append(redactedMsgs, m)
+		}
+		return appchannel.ActivityTraceResponse{
+			Kind:            "center",
+			ID:              snap.RunID,
+			ParentSessionID: snap.SessionID,
+			State:           string(snap.State),
+			Events:          []appchannel.ActivityTraceEvent{},
+			BoardMessages:   redactedMsgs,
+		}, true, nil
+	}
+
+	if s.childMod == nil || s.childMod.Store() == nil {
+		return appchannel.ActivityTraceResponse{}, false, nil
+	}
+	run, found, err := s.childMod.Store().GetRun(ctx, id)
+	if err != nil || !found {
+		return appchannel.ActivityTraceResponse{}, false, err
+	}
+	if s.sessionOwner(ctx, run.ParentSessionID) != ownerID && s.sessionOwner(ctx, run.ChildSessionID) != ownerID {
+		return appchannel.ActivityTraceResponse{}, false, nil
+	}
+
+	traceEvents := []appchannel.ActivityTraceEvent{}
+	if s.sessions != nil && strings.TrimSpace(run.ChildSessionID) != "" {
+		rawEvents, evErr := s.sessions.ListEvents(ctx, run.ChildSessionID, 0, limit)
+		if evErr == nil {
+			traceEvents = make([]appchannel.ActivityTraceEvent, 0, len(rawEvents))
+			for i := range rawEvents {
+				traceEvents = append(traceEvents, s.summarizeTraceEvent(&rawEvents[i]))
+			}
+		}
+	}
+
+	return appchannel.ActivityTraceResponse{
+		Kind:            kind,
+		ID:              run.ID,
+		ChildSessionID:  run.ChildSessionID,
+		ParentSessionID: run.ParentSessionID,
+		State:           run.State,
+		ErrorCode:       run.ErrorCode,
+		ErrorMessage:    s.redact(run.ErrorMessage),
+		FailedTool:      run.FailedTool,
+		WorktreeSummary: s.worktreeSummary(ctx, &run),
+		Events:          traceEvents,
+	}, true, nil
+}
+
+func (s *appActivityService) summarizeTraceEvent(ev *turn.Event) appchannel.ActivityTraceEvent {
+	out := appchannel.ActivityTraceEvent{
+		Sequence:  ev.Sequence,
+		Kind:      ev.Kind,
+		Untrusted: true,
+		CreatedAt: ev.CreatedAt,
+	}
+	var decoded struct {
+		Content *struct {
+			Role  string `json:"role"`
+			Parts []struct {
+				Text         string `json:"text"`
+				Thought      bool   `json:"thought"`
+				FunctionCall *struct {
+					Name string `json:"name"`
+				} `json:"functionCall"`
+				FunctionResponse *struct {
+					Name     string         `json:"name"`
+					Response map[string]any `json:"response"`
+				} `json:"functionResponse"`
+			} `json:"parts"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(ev.Payload, &decoded) == nil && decoded.Content != nil {
+		var parts []string
+		for _, p := range decoded.Content.Parts {
+			if p.FunctionCall != nil && strings.TrimSpace(p.FunctionCall.Name) != "" {
+				out.Phase = "tool_call"
+				out.ToolName = strings.TrimSpace(p.FunctionCall.Name)
+				parts = append(parts, "call "+out.ToolName)
+			}
+			if p.FunctionResponse != nil && strings.TrimSpace(p.FunctionResponse.Name) != "" {
+				out.Phase = "tool_result"
+				out.ToolName = strings.TrimSpace(p.FunctionResponse.Name)
+				if errVal, ok := p.FunctionResponse.Response["error"]; ok && errVal != nil {
+					out.IsError = true
+					parts = append(parts, "tool error "+out.ToolName)
+				} else {
+					parts = append(parts, "result "+out.ToolName)
+				}
+			}
+			if !p.Thought && strings.TrimSpace(p.Text) != "" {
+				if out.Phase == "" {
+					out.Phase = cmp.Or(strings.TrimSpace(decoded.Content.Role), "message")
+				}
+				parts = append(parts, strings.TrimSpace(p.Text))
+			}
+		}
+		if len(parts) > 0 {
+			out.Summary = s.redact(strings.Join(parts, " | "))
+			return out
+		}
+	}
+	out.Phase = ev.Kind
+	out.Summary = s.redact(ev.Kind)
+	return out
+}
+
+func truncateActivityUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+type appStaffClarificationAdapter struct {
+	staffMod *staff.Module
+	sessions turnstore.SessionService
+	registry *auraagent.Registry
+	push     *appdevice.PushDispatcher
+}
+
+func newAppStaffClarificationAdapter(
+	db *sql.DB,
+	staffMod *staff.Module,
+	registry *auraagent.Registry,
+	push *appdevice.PushDispatcher,
+) *appStaffClarificationAdapter {
+	if staffMod == nil || staffMod.Store() == nil || staffMod.Clarifications() == nil {
+		return nil
+	}
+	var sessions turnstore.SessionService
+	if db != nil {
+		sessions = turnstore.NewSessionService(db)
+	}
+	return &appStaffClarificationAdapter{
+		staffMod: staffMod,
+		sessions: sessions,
+		registry: registry,
+		push:     push,
+	}
+}
+
+func (a *appStaffClarificationAdapter) ownerOfSession(ctx context.Context, sessionID string) string {
+	if a == nil || a.sessions == nil || strings.TrimSpace(sessionID) == "" {
+		return principal.OwnerID
+	}
+	sess, err := a.sessions.Get(ctx, strings.TrimSpace(sessionID))
+	if err != nil || strings.TrimSpace(sess.OwnerID) == "" {
+		return ""
+	}
+	return strings.TrimSpace(sess.OwnerID)
+}
+
+func (a *appStaffClarificationAdapter) toItem(ctx context.Context, rec *staff.ClarificationRecord) appchannel.StaffClarificationItem {
+	name := rec.SpecialistAgentID
+	if a.registry != nil {
+		if def, ok := a.registry.Lookup(rec.SpecialistAgentID); ok && strings.TrimSpace(def.Name) != "" {
+			name = strings.TrimSpace(def.Name)
+		}
+	}
+	return appchannel.StaffClarificationItem{
+		TokenID:         rec.TokenID,
+		ChildID:         rec.ChildID,
+		ParentSessionID: rec.ParentSessionID,
+		SpecialistID:    rec.SpecialistAgentID,
+		SpecialistName:  name,
+		OwnerID:         a.ownerOfSession(ctx, rec.ParentSessionID),
+		Question:        rec.Question,
+		ContextSummary:  rec.ContextSummary,
+		State:           rec.State,
+		CreatedAt:       rec.CreatedAt,
+		ExpiresAt:       rec.ExpiresAt,
+	}
+}
+
+func (a *appStaffClarificationAdapter) ListPendingForOwner(ctx context.Context, ownerID string, limit int) ([]appchannel.StaffClarificationItem, error) {
+	if a == nil || a.staffMod == nil || a.staffMod.Store() == nil {
+		return nil, nil
+	}
+	recs, err := a.staffMod.Store().ListPendingByParent(ctx, "", limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]appchannel.StaffClarificationItem, 0, len(recs))
+	for i := range recs {
+		item := a.toItem(ctx, &recs[i])
+		if item.OwnerID != strings.TrimSpace(ownerID) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (a *appStaffClarificationAdapter) GetByTokenForOwner(ctx context.Context, ownerID, tokenID string) (appchannel.StaffClarificationItem, bool, error) {
+	if a == nil || a.staffMod == nil || a.staffMod.Store() == nil {
+		return appchannel.StaffClarificationItem{}, false, nil
+	}
+	rec, found, err := a.staffMod.Store().GetByToken(ctx, strings.TrimSpace(tokenID))
+	if err != nil || !found {
+		return appchannel.StaffClarificationItem{}, false, err
+	}
+	item := a.toItem(ctx, &rec)
+	if item.OwnerID != strings.TrimSpace(ownerID) {
+		return appchannel.StaffClarificationItem{}, false, nil
+	}
+	return item, true, nil
+}
+
+func (a *appStaffClarificationAdapter) AnswerForOwner(ctx context.Context, ownerID, tokenID, answer string) (appchannel.StaffClarificationItem, error) {
+	rec, payload, err := a.staffMod.Clarifications().PrepareAnswer(ctx, &staff.AnswerInput{
+		TokenID:    strings.TrimSpace(tokenID),
+		Answer:     answer,
+		AnsweredBy: strings.TrimSpace(ownerID),
+	})
+	if err != nil {
+		return appchannel.StaffClarificationItem{}, err
+	}
+	if err := a.staffMod.Clarifications().DeliverAnswerSignal(ctx, &rec, payload); err != nil {
+		return appchannel.StaffClarificationItem{}, err
+	}
+	if a.push != nil {
+		_ = a.push.SupersedeByRef(ctx, appdevice.PushEventClarification, rec.TokenID)
+	}
+	return a.toItem(ctx, &rec), nil
+}
+
+type appActivityBridge struct {
+	svc     *appActivityService
+	emitter *appchannel.ActivityEmitter
+	push    *appdevice.PushDispatcher
+
+	mu     sync.Mutex
+	unsubs []func()
+	closed bool
+}
+
+func newAppActivityBridge(
+	svc *appActivityService,
+	emitter *appchannel.ActivityEmitter,
+	push *appdevice.PushDispatcher,
+) *appActivityBridge {
+	b := &appActivityBridge{
+		svc:     svc,
+		emitter: emitter,
+		push:    push,
+	}
+	if svc == nil || emitter == nil {
+		return b
+	}
+	if svc.childMod != nil && svc.childMod.ActivityBus() != nil {
+		unsub := svc.childMod.ActivityBus().Subscribe(func(ev child.ActivityEvent) {
+			if ev.Progress {
+				b.onChildProgress(ev.ChildID, ev.FocusTool, ev.TokensUsed, ev.CostMicros)
+			} else {
+				b.onChildStateChange(ev.ChildID, ev.State)
+			}
+		})
+		b.unsubs = append(b.unsubs, unsub)
+	}
+	if svc.staffMod != nil && svc.staffMod.Clarifications() != nil && svc.staffMod.Clarifications().Bus() != nil {
+		unsub := svc.staffMod.Clarifications().Bus().Subscribe(b.onStaffClarificationOpened)
+		b.unsubs = append(b.unsubs, unsub)
+	}
+	if svc.centerMod != nil && svc.centerMod.Manager() != nil {
+		unsub := svc.centerMod.Control().Subscribe("*", b)
+		b.unsubs = append(b.unsubs, unsub)
+	}
+	return b
+}
+
+func (b *appActivityBridge) Close() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.closed = true
+	unsubs := b.unsubs
+	b.unsubs = nil
+	b.mu.Unlock()
+
+	for _, fn := range unsubs {
+		if fn != nil {
+			fn()
+		}
+	}
+	if b.emitter != nil {
+		b.emitter.Close()
+	}
+}
+
+func (b *appActivityBridge) onChildStateChange(childID, _ string) {
+	b.emitChild(childID, "", -1, -1, true)
+}
+
+func (b *appActivityBridge) onChildProgress(childID, focusTool string, tokensUsed, costMicros int64) {
+	b.emitChild(childID, focusTool, tokensUsed, costMicros, false)
+}
+
+func (b *appActivityBridge) emitChild(childID, focusTool string, overrideTokens, overrideCost int64, immediate bool) {
+	if b == nil || b.svc == nil || b.svc.childMod == nil || b.svc.childMod.Store() == nil || b.emitter == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	run, found, err := b.svc.childMod.Store().GetRun(ctx, childID)
+	if err != nil || !found {
+		return
+	}
+	ownerID := b.svc.sessionOwner(ctx, run.ParentSessionID)
+	if ownerID == "" {
+		ownerID = b.svc.sessionOwner(ctx, run.ChildSessionID)
+	}
+	if ownerID == "" {
+		return
+	}
+	tokens := run.TokensUsed
+	if overrideTokens >= 0 {
+		tokens = overrideTokens
+	}
+	cost := run.CostMicros
+	if overrideCost >= 0 {
+		cost = overrideCost
+	}
+	kind := classifyChildRunKind(&run, "", b.svc.staffMod != nil)
+	wt := b.svc.worktreeSummary(ctx, &run)
+
+	b.emitter.PublishChildUpdated(ownerID, &appchannel.ActivityChildUpdatedPayload{
+		ChildID:         run.ID,
+		ChildSessionID:  run.ChildSessionID,
+		ParentSessionID: run.ParentSessionID,
+		ParentTurnID:    run.ParentTurnID,
+		Kind:            kind,
+		AgentID:         run.AgentID,
+		Name:            b.svc.agentDisplayName(run.AgentID),
+		TaskSummary:     b.svc.redact(run.TaskSummary),
+		State:           run.State,
+		Background:      run.Background,
+		FocusTool:       focusTool,
+		TokensUsed:      tokens,
+		BudgetTokens:    parseChildBudgetTokens(run.BudgetJSON),
+		CostMicros:      cost,
+		Tainted:         run.ParentTainted,
+		ErrorCode:       run.ErrorCode,
+		ErrorMessage:    b.svc.redact(run.ErrorMessage),
+		FailedTool:      run.FailedTool,
+		WorktreeSummary: wt,
+		UpdatedAt:       b.svc.clock().UTC(),
+	}, immediate)
+
+	if b.push != nil && immediate {
+		switch run.State {
+		case child.StatusFailed, child.StatusDeadline, child.StatusInterrupted:
+			if run.Background {
+				_ = b.push.EnqueueForOwner(
+					ctx,
+					ownerID,
+					appdevice.PushEventProactiveAlert,
+					"live_agents:"+kind+":"+run.ID,
+					appdevice.PushPriorityTimeSensitive,
+					"activity-failed:"+run.ID,
+				)
+			}
+		case child.StatusSucceeded:
+			if wt != nil && (wt.CommitsAhead > 0 || wt.Dirty) {
+				_ = b.push.EnqueueForOwner(
+					ctx,
+					ownerID,
+					appdevice.PushEventTurnCompleted,
+					"live_agents:"+kind+":"+run.ID,
+					appdevice.PushPriorityNormal,
+					"activity-harvest:"+run.ID,
+				)
+			}
+		}
+	}
+}
+
+func (b *appActivityBridge) onStaffClarificationOpened(childID string) {
+	if b == nil || b.svc == nil || b.svc.staffMod == nil || b.svc.staffMod.Store() == nil || b.emitter == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	recs, err := b.svc.staffMod.Store().ListPendingByChildIDs(ctx, []string{childID})
+	if err != nil || len(recs) == 0 {
+		return
+	}
+	for i := range recs {
+		rec := &recs[i]
+		ownerID := b.svc.sessionOwner(ctx, rec.ParentSessionID)
+		if ownerID == "" {
+			continue
+		}
+		b.emitter.PublishStaffClarification(ownerID, &appchannel.ActivityStaffClarificationPayload{
+			TokenID:         rec.TokenID,
+			ChildID:         rec.ChildID,
+			ParentSessionID: rec.ParentSessionID,
+			SpecialistID:    rec.SpecialistAgentID,
+			SpecialistName:  b.svc.agentDisplayName(rec.SpecialistAgentID),
+			Question:        b.svc.redact(rec.Question),
+			ContextSummary:  b.svc.redact(rec.ContextSummary),
+			ExpiresAt:       rec.ExpiresAt,
+			State:           rec.State,
+		})
+		if b.push != nil {
+			_ = b.push.EnqueueForOwner(
+				ctx,
+				ownerID,
+				appdevice.PushEventClarification,
+				rec.TokenID,
+				appdevice.PushPriorityUrgent,
+				"staff-clarification:"+rec.TokenID,
+			)
+		}
+	}
+}
+
+func (b *appActivityBridge) OnSnapshot(ctx context.Context, snap *cc.CommandCenterSnapshot) {
+	if b == nil || b.svc == nil || b.emitter == nil || snap == nil {
+		return
+	}
+	ownerID := b.svc.sessionOwner(ctx, snap.SessionID)
+	if ownerID == "" {
+		return
+	}
+	b.emitter.PublishCenterSnapshot(ownerID, &appchannel.ActivityCenterSnapshotPayload{
+		RunID:           snap.RunID,
+		ParentSessionID: snap.SessionID,
+		Title:           b.svc.redact(snap.Title),
+		State:           snap.State,
+		Focus:           b.svc.redact(snap.Focus),
+		Tainted:         snap.Tainted,
+		Steps:           snap.Steps,
+		Workers:         snap.Workers,
+		Verification:    snap.Verification,
+		PendingAction:   snap.PendingAction,
+		LastSeq:         snap.LastSeq,
+		TokensUsed:      snap.TokensUsed,
+		CostMicros:      snap.CostMicros,
+		UpdatedAt:       snap.UpdatedAt,
+	}, false)
+}
+
+func (b *appActivityBridge) OnBoardMessage(ctx context.Context, msg *cc.BoardMessage) {
+	if b == nil || b.svc == nil || b.emitter == nil || msg == nil {
+		return
+	}
+	var ownerID string
+	if b.svc.centerMod != nil && b.svc.centerMod.Manager() != nil {
+		if snap, err := b.svc.centerMod.Control().GetSnapshot(ctx, msg.RunID, false); err == nil && snap != nil {
+			ownerID = b.svc.sessionOwner(ctx, snap.SessionID)
+		}
+	}
+	if ownerID == "" {
+		return
+	}
+	b.emitter.PublishCenterMessage(ownerID, &appchannel.ActivityCenterMessagePayload{
+		RunID:      msg.RunID,
+		Seq:        msg.Seq,
+		Sender:     msg.SenderName,
+		SenderRole: msg.SenderRole,
+		Recipients: msg.Mentions,
+		Body:       b.svc.redact(msg.Body),
+		Tainted:    msg.Tainted,
+		CreatedAt:  msg.CreatedAt,
+	})
 }

@@ -397,7 +397,10 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		ReasoningEffort: override.ReasoningEffort,
 		AdaptiveRouting: cloneAdaptiveRouting(override.AdaptiveRouting),
 		MemoryScope:     cmp.Or(override.MemoryScope, MemoryScopePersona),
-		Limits:          Limits{TurnTimeout: time.Duration(override.Limits.TurnTimeout)},
+		Limits: Limits{
+			TurnTimeout:         time.Duration(override.Limits.TurnTimeout),
+			DefaultBudgetTokens: override.Limits.DefaultBudgetTokens,
+		},
 		Audience:        cmp.Or(override.Audience, AudienceOwner),
 		Pairing:         override.Pairing,
 		PrincipalTools:  slices.Clone(override.PrincipalTools),
@@ -502,6 +505,9 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	}
 	if definition.Limits.TurnTimeout < 0 {
 		return nil, codedError(ErrorCodeDefinitionInvalid, field+".limits.turn_timeout must not be negative")
+	}
+	if definition.Limits.DefaultBudgetTokens < 0 {
+		return nil, codedError(ErrorCodeDefinitionInvalid, field+".limits.default_budget_tokens must not be negative")
 	}
 	if err := validateDelegatesTo(&definition, field); err != nil {
 		return nil, err

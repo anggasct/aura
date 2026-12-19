@@ -65,7 +65,8 @@ type Config struct {
 }
 
 type PersonaLimits struct {
-	TurnTimeout configkit.Duration `json:"turn_timeout"`
+	TurnTimeout         configkit.Duration `json:"turn_timeout"`
+	DefaultBudgetTokens int64              `json:"default_budget_tokens,omitempty"`
 }
 
 type Persona struct {

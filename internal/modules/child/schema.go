@@ -45,6 +45,13 @@ const childMultiStepVersion = 41
 const childSuppressWakeupVersion = 51
 const childAttributionVersion = 65
 const childWorktreeVersion = 79
+const childDiagnosticsVersion = 94
+
+const childDiagnosticsSQL = `
+ALTER TABLE child_run ADD COLUMN error_code TEXT NOT NULL DEFAULT '';
+ALTER TABLE child_run ADD COLUMN error_message TEXT NOT NULL DEFAULT '';
+ALTER TABLE child_run ADD COLUMN failed_tool TEXT NOT NULL DEFAULT '';
+`
 
 const childWorktreeSQL = `
 ALTER TABLE child_run ADD COLUMN workspace_root TEXT NOT NULL DEFAULT '';
@@ -120,6 +127,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: childSuppressWakeupVersion, SQL: childSuppressWakeupSQL},
 			{Version: childAttributionVersion, SQL: childAttributionSQL},
 			{Version: childWorktreeVersion, SQL: childWorktreeSQL},
+			{Version: childDiagnosticsVersion, SQL: childDiagnosticsSQL},
 		},
 	}
 }

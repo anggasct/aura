@@ -237,7 +237,6 @@ func newTestRigWithOptions(t *testing.T, personas appchannel.PersonaLookup, cust
 		Store:            store,
 		Sessions:         &testSessionStore{db: db, ss: turnstore.NewSessionService(db), ts: turnstore.NewTurnStore(db)},
 		Turns:            turns,
-		Personas:         personas,
 		Hub:              hub,
 		ApprovalCards:    approvalStore,
 		ApprovalResolver: resolver,

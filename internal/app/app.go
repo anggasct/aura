@@ -3117,11 +3117,23 @@ func (b *build) buildProbe() error {
 		if effErr != nil {
 			return effErr
 		}
+		activitySvc := newAppActivityService(b.db, b.childMod, b.staffMod, b.commandCenterMod, b.registry, resolvedAllSecrets(b.cfg), nil)
+		staffClarifications := newAppStaffClarificationAdapter(b.db, b.staffMod, b.registry, s.appPush)
+		activityEmitter := appchannel.NewActivityEmitter(s.appHub, 0)
+		activityBridge := newAppActivityBridge(activitySvc, activityEmitter, s.appPush)
+		if err := b.group.Defer("app_activity", func(context.Context) error {
+			activityBridge.Close()
+			return nil
+		}); err != nil {
+			activityBridge.Close()
+			return err
+		}
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			s.canvasMod.Service(), s.talkMod.Manager(), s.reviewerMod, nodesSvc, onPairingOpened,
+			s.canvasMod.Service(), s.talkMod.Manager(), s.reviewerMod, nodesSvc,
+			activitySvc, staffClarifications, activityEmitter, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			b.logger,
 		)
