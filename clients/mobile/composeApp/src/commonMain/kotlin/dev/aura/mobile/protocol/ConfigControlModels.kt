@@ -1,5 +1,7 @@
 package dev.aura.mobile.protocol
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -19,6 +21,7 @@ data class SetupStatusResponse(
     @SerialName("listen_address") val listenAddress: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class SetupClaimRequest(
     @SerialName("setup_token") val setupToken: String,
@@ -26,6 +29,7 @@ data class SetupClaimRequest(
     val platform: String,
     @SerialName("public_key_alg") val publicKeyAlg: String,
     @SerialName("public_key_b64") val publicKeyB64: String,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     @SerialName("requested_capabilities") val requestedCapabilities: List<String> = listOf(
         "chat",
         "approvals",
@@ -214,16 +218,20 @@ data class VaultSecretsResponse(
     val secrets: List<VaultSecretMeta> = emptyList(),
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class SecretWriteRequest(
     val name: String,
     val value: String,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     @SerialName("mesh_scope") val meshScope: String = "global",
     @SerialName("unlock_proof") val unlockProof: ConfigUnlockProof? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class SecretDeleteRequest(
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val force: Boolean = false,
     @SerialName("unlock_proof") val unlockProof: ConfigUnlockProof? = null,
 )
@@ -234,6 +242,7 @@ data class SecretDeleteResponse(
     val name: String = "",
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class TestConnectionRequest(
     val kind: String,
@@ -241,6 +250,7 @@ data class TestConnectionRequest(
     @SerialName("base_url") val baseUrl: String? = null,
     @SerialName("credential_ref") val credentialRef: String? = null,
     @SerialName("transient_credential") val transientCredential: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     @SerialName("allow_private_endpoint") val allowPrivateEndpoint: Boolean = false,
     @SerialName("unlock_proof") val unlockProof: ConfigUnlockProof? = null,
 )

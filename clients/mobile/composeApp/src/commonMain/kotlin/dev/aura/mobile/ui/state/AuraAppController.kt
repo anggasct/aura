@@ -6448,9 +6448,19 @@ class AuraAppController(
                         personaName = wiz.personaName,
                         inlineSoul = wiz.inlineSoul,
                         budgetTokens = wiz.defaultBudgetTokens,
+                        existingConfig = doc.config,
                     ),
                 )
                 patches.add(ConfigPatchBuilders.buildSecurityAndReviewerPatch(approvalMode = wiz.safetyPreset))
+                val appChannelEnabled = (doc.config["channels"] as? JsonObject)
+                    ?.get("app")
+                    ?.let { it as? JsonObject }
+                    ?.get("enabled")
+                    .asStringOrNull() == "true"
+                if (!appChannelEnabled) {
+                    val baseUrl = _state.value.paired?.baseUrl.orEmpty()
+                    patches.add(ConfigPatchBuilders.buildAppChannelPersistPatch(baseUrl))
+                }
                 if (!skipChannel && wiz.optionalChannelKind.isNotBlank() && wiz.optionalChannelToken.isNotBlank()) {
                     val secretName = "${wiz.optionalChannelKind}_bot_token"
                     coord.putSecret(name = secretName, value = wiz.optionalChannelToken, baseRevision = doc.activeRevision)

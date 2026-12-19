@@ -112,7 +112,6 @@ fun SetupWizardScreen(
             Spacer(modifier = Modifier.width(48.dp))
         }
 
-        // Minimal 4-segment progress track
         Row(
             modifier = Modifier
                 .fillMaxWidth()

@@ -205,7 +205,7 @@ object AuraCrypto {
 
     fun canonicalConfigJson(element: JsonElement): String = when (element) {
         is JsonNull -> "null"
-        is JsonPrimitive -> element.toString()
+        is JsonPrimitive -> formatCanonicalPrimitive(element)
         is JsonArray -> element.joinToString(prefix = "[", postfix = "]", separator = ",") {
             canonicalConfigJson(it)
         }
@@ -214,6 +214,22 @@ object AuraCrypto {
             .joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
                 "${JsonPrimitive(k)}:${canonicalConfigJson(v)}"
             }
+    }
+
+    private fun formatCanonicalPrimitive(p: JsonPrimitive): String {
+        if (p.isString) return p.toString()
+        val raw = p.content
+        if (raw == "true" || raw == "false") return raw
+        val longVal = raw.toLongOrNull()
+        if (longVal != null) return longVal.toString()
+        val dbl = raw.toDoubleOrNull() ?: return raw
+        require(!dbl.isNaN() && !dbl.isInfinite()) { "canonical json does not support non-finite numbers" }
+        if (dbl == 0.0) return "0"
+        val asLong = dbl.toLong()
+        if (dbl == asLong.toDouble() && dbl >= Long.MIN_VALUE.toDouble() && dbl <= Long.MAX_VALUE.toDouble()) {
+            return asLong.toString()
+        }
+        return raw.removeSuffix(".0")
     }
 
     fun canonicalConfigSha256(element: JsonElement): String {

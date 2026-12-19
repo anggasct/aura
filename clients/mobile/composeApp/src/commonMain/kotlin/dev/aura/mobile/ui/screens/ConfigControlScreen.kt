@@ -1,5 +1,10 @@
 package dev.aura.mobile.ui.screens
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -62,7 +68,14 @@ import dev.aura.mobile.ui.state.ConfigSectionTab
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -97,7 +110,6 @@ fun ConfigControlScreen(
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        // Top header bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -122,7 +134,6 @@ fun ConfigControlScreen(
         }
         HorizontalDivider(color = c.hairline)
 
-        // Persistent Restart Required banner ONLY when pending_restart == true
         if (state.pendingRestart) {
             Row(
                 modifier = Modifier
@@ -160,7 +171,6 @@ fun ConfigControlScreen(
             HorizontalDivider(color = c.hairline)
         }
 
-        // Calm live-phase progress strip
         if (state.phase != ConfigControlPhase.IDLE) {
             Row(
                 modifier = Modifier
@@ -176,7 +186,6 @@ fun ConfigControlScreen(
             HorizontalDivider(color = c.hairline)
         }
 
-        // Curated section tabs + Advanced Inspector
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -220,15 +229,7 @@ fun ConfigControlScreen(
             }
 
             if (state.document == null && state.phase == ConfigControlPhase.LOADING) {
-                repeat(3) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(84.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.surface),
-                    )
-                }
+                ShimmerLoadingSkeleton()
             } else {
                 when (state.activeTab) {
                     ConfigSectionTab.MODELS_BUDGET -> ModelsBudgetSection(
@@ -237,6 +238,7 @@ fun ConfigControlScreen(
                         onTestConnection = onTestConnection,
                     )
                     ConfigSectionTab.PERSONAS_STAFF -> PersonasStaffSection(
+                        state = state,
                         onValidateAndPreview = onValidateAndPreview,
                     )
                     ConfigSectionTab.SECRETS_VAULT -> SecretsVaultSection(
@@ -250,10 +252,12 @@ fun ConfigControlScreen(
                         onTestConnection = onTestConnection,
                     )
                     ConfigSectionTab.SECURITY_APPROVALS -> SecurityApprovalsSection(
+                        state = state,
                         onValidateAndPreview = onValidateAndPreview,
                         onOpenPairedDevices = onOpenPairedDevices,
                     )
                     ConfigSectionTab.BROADCAST_QUIET_HOURS -> BroadcastQuietHoursSection(
+                        state = state,
                         onValidateAndPreview = onValidateAndPreview,
                     )
                     ConfigSectionTab.ADVANCED_INSPECTOR -> AdvancedInspectorSection(
@@ -264,13 +268,24 @@ fun ConfigControlScreen(
                             onExportYaml()
                             showYamlSheet = true
                         },
+                        onEditLeafField = { pointer, rawValue, type ->
+                            val elem: JsonElement = when (type) {
+                                "boolean" -> JsonPrimitive(rawValue.trim().equals("true", ignoreCase = true))
+                                "integer" -> JsonPrimitive(rawValue.trim().toLongOrNull() ?: 0L)
+                                "number" -> JsonPrimitive(rawValue.trim().toDoubleOrNull() ?: 0.0)
+                                else -> JsonPrimitive(rawValue)
+                            }
+                            onValidateAndPreview(
+                                ConfigPatchBuilders.buildPointerLeafPatch(pointer, elem),
+                                "update $pointer",
+                            )
+                        },
                     )
                 }
             }
         }
     }
 
-    // Dry-run diff preview & biometric confirmation sheet
     AuraModalBottomSheet(
         visible = state.pendingPlan != null,
         onDismiss = onDismissPendingPlan,
@@ -284,7 +299,6 @@ fun ConfigControlScreen(
         }
     }
 
-    // Revision history & 1-click forward rollback sheet
     AuraModalBottomSheet(
         visible = showRevisionsSheet,
         onDismiss = { showRevisionsSheet = false },
@@ -299,7 +313,6 @@ fun ConfigControlScreen(
         )
     }
 
-    // YAML export / import sheet
     AuraModalBottomSheet(
         visible = showYamlSheet,
         onDismiss = { showYamlSheet = false },
@@ -314,7 +327,6 @@ fun ConfigControlScreen(
         )
     }
 
-    // Add / rotate vault secret sheet
     AuraModalBottomSheet(
         visible = showAddSecretSheet,
         onDismiss = { showAddSecretSheet = false },
@@ -329,18 +341,87 @@ fun ConfigControlScreen(
 }
 
 @Composable
+private fun ShimmerLoadingSkeleton() {
+    val c = LocalAuraColors.current
+    val transition = rememberInfiniteTransition()
+    val pulse by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse,
+        ),
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        repeat(3) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AuraRadius.Lg))
+                    .background(c.surface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+                    .padding(16.dp)
+                    .alpha(pulse),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.45f)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(c.surface2),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.surface2),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ModelsBudgetSection(
     state: ConfigControlUiState,
     onValidateAndPreview: (JsonObject, String) -> Unit,
     onTestConnection: (TestConnectionRequest) -> Unit,
 ) {
-    var providerId by remember { mutableStateOf("anthropic") }
-    var modelId by remember { mutableStateOf("claude-sonnet-4-5") }
-    var baseUrl by remember { mutableStateOf("https://api.anthropic.com") }
-    var secretRef by remember { mutableStateOf("vault://anthropic_api_key") }
-    var fallbackCsv by remember { mutableStateOf("claude-sonnet-4-5, gpt-5") }
-    var dailyCap by remember { mutableStateOf("10.0") }
-    var monthlyCap by remember { mutableStateOf("150.0") }
+    val cfg = state.document?.config
+    val defsObj = (cfg?.get("models") as? JsonObject)?.get("definitions") as? JsonObject
+    val firstDefEntry = defsObj?.entries?.firstOrNull()
+    val firstDefObj = firstDefEntry?.value as? JsonObject
+    val usageObj = cfg?.get("usage") as? JsonObject
+    val defaultRouteCandidates = ((cfg?.get("model_routes") as? JsonObject)
+        ?.get("default") as? JsonObject)
+        ?.get("candidates") as? JsonArray
+
+    var providerId by remember(state.activeRevision) {
+        mutableStateOf(firstDefObj?.get("provider").asStr() ?: "anthropic")
+    }
+    var modelId by remember(state.activeRevision) {
+        mutableStateOf(firstDefEntry?.key ?: "claude-sonnet-4-5")
+    }
+    var baseUrl by remember(state.activeRevision) {
+        mutableStateOf(firstDefObj?.get("base_url").asStr() ?: "https://api.anthropic.com")
+    }
+    var secretRef by remember(state.activeRevision) {
+        mutableStateOf(firstDefObj?.get("api_key_ref").asStr() ?: "vault://anthropic_api_key")
+    }
+    var fallbackCsv by remember(state.activeRevision) {
+        val list = defaultRouteCandidates?.mapNotNull { it.asStr() }.orEmpty()
+        mutableStateOf(if (list.isNotEmpty()) list.joinToString(", ") else modelId)
+    }
+    var dailyCap by remember(state.activeRevision) {
+        val micros = (usageObj?.get("daily_budget_micros") as? JsonPrimitive)?.longOrNull
+        mutableStateOf(if (micros != null && micros > 0) (micros / 1_000_000.0).toString() else "10.0")
+    }
+    var monthlyCap by remember(state.activeRevision) {
+        val micros = (usageObj?.get("monthly_budget_micros") as? JsonPrimitive)?.longOrNull
+        mutableStateOf(if (micros != null && micros > 0) (micros / 1_000_000.0).toString() else "150.0")
+    }
 
     ControlCard(
         title = "Models, Routes & Spend Caps",
@@ -376,6 +457,7 @@ private fun ModelsBudgetSection(
                             provider = providerId,
                             baseUrl = baseUrl,
                             credentialRef = secretRef,
+                            allowPrivateEndpoint = providerId.equals("ollama", ignoreCase = true),
                         ),
                     )
                 },
@@ -404,14 +486,36 @@ private fun ModelsBudgetSection(
 
 @Composable
 private fun PersonasStaffSection(
+    state: ConfigControlUiState,
     onValidateAndPreview: (JsonObject, String) -> Unit,
 ) {
-    var personaId by remember { mutableStateOf("main") }
-    var personaName by remember { mutableStateOf("Aura") }
-    var inlineSoul by remember { mutableStateOf("You are Aura, a calm and precise personal AI assistant.") }
-    var budgetTokens by remember { mutableStateOf("32000") }
-    var modelRoute by remember { mutableStateOf("default") }
-    var audience by remember { mutableStateOf("owner") }
+    val cfg = state.document?.config
+    val defs = (cfg?.get("agents") as? JsonObject)?.get("definitions") as? JsonArray
+    val firstDef = defs?.firstOrNull() as? JsonObject
+
+    var personaId by remember(state.activeRevision) {
+        mutableStateOf(firstDef?.get("id").asStr() ?: "main")
+    }
+    var personaName by remember(state.activeRevision) {
+        mutableStateOf(firstDef?.get("name").asStr() ?: "Aura")
+    }
+    var inlineSoul by remember(state.activeRevision) {
+        mutableStateOf(
+            firstDef?.get("soul").asStr()
+                ?: firstDef?.get("instructions").asStr()
+                ?: "You are Aura, a calm and precise personal AI assistant.",
+        )
+    }
+    var budgetTokens by remember(state.activeRevision) {
+        val tok = ((firstDef?.get("limits") as? JsonObject)?.get("budget_tokens") as? JsonPrimitive)?.intOrNull
+        mutableStateOf((tok ?: 32000).toString())
+    }
+    var modelRoute by remember(state.activeRevision) {
+        mutableStateOf(firstDef?.get("model_route").asStr() ?: "default")
+    }
+    var audience by remember(state.activeRevision) {
+        mutableStateOf(firstDef?.get("audience").asStr() ?: "owner")
+    }
 
     ControlCard(
         title = "Personas, Inline Soul & Staff",
@@ -440,6 +544,7 @@ private fun PersonasStaffSection(
                     budgetTokens = budgetTokens.toIntOrNull() ?: 32000,
                     modelRoute = modelRoute,
                     audience = audience.ifBlank { null },
+                    existingConfig = cfg,
                 )
                 onValidateAndPreview(patch, "update persona $personaId")
             },
@@ -509,13 +614,21 @@ private fun ChannelsSection(
     onValidateAndPreview: (JsonObject, String) -> Unit,
     onTestConnection: (TestConnectionRequest) -> Unit,
 ) {
-    var channelKind by remember { mutableStateOf("telegram") }
-    var enabled by remember { mutableStateOf(true) }
-    var tokenRef by remember { mutableStateOf("vault://telegram_bot_token") }
+    val channelsObj = state.document?.config?.get("channels") as? JsonObject
+    var channelKind by remember(state.activeRevision) { mutableStateOf("telegram") }
+    val selectedChannelObj = channelsObj?.get(channelKind) as? JsonObject
+    val firstAccount = (selectedChannelObj?.get("accounts") as? JsonArray)?.firstOrNull() as? JsonObject
+
+    var enabled by remember(state.activeRevision, channelKind) {
+        mutableStateOf((selectedChannelObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: true)
+    }
+    var tokenRef by remember(state.activeRevision, channelKind) {
+        mutableStateOf(firstAccount?.get("bot_token_ref").asStr() ?: "vault://${channelKind}_bot_token")
+    }
 
     ControlCard(
         title = "Messaging Channels",
-        subtitle = "Configure Discord, Telegram, Email, and App push using vault:// credential references.",
+        subtitle = "Configure Discord, Telegram, and Email adapters using vault:// credential references.",
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("telegram", "discord", "email").forEach { kind ->
@@ -527,10 +640,7 @@ private fun ChannelsSection(
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(AuraRadius.Sm))
                         .background(if (selected) c.primaryBg else c.surface2)
-                        .clickable(role = Role.RadioButton) {
-                            channelKind = kind
-                            tokenRef = "vault://${kind}_token"
-                        }
+                        .clickable(role = Role.RadioButton) { channelKind = kind }
                         .padding(12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -550,7 +660,9 @@ private fun ChannelsSection(
             Text("Enable $channelKind adapter", style = MaterialTheme.typography.bodyMedium, color = LocalAuraColors.current.ink)
             Switch(checked = enabled, onCheckedChange = { enabled = it })
         }
-        WizardTextField("TOKEN SECRET REF", tokenRef, { tokenRef = it }, "vault://telegram_bot_token", useMono = true)
+        if (channelKind != "email") {
+            WizardTextField("BOT TOKEN REF (vault://)", tokenRef, { tokenRef = it }, "vault://telegram_bot_token", useMono = true)
+        }
         state.lastTestConnection?.let { res ->
             StatusCard(
                 text = if (res.ok) "Channel probe OK (${res.latencyMs}ms)" else (res.message ?: "Channel probe failed"),
@@ -566,7 +678,7 @@ private fun ChannelsSection(
                         TestConnectionRequest(
                             kind = channelKind,
                             provider = channelKind,
-                            credentialRef = tokenRef,
+                            credentialRef = tokenRef.takeIf { channelKind != "email" },
                         ),
                     )
                 },
@@ -579,7 +691,7 @@ private fun ChannelsSection(
                     val patch = ConfigPatchBuilders.buildChannelPatch(
                         channelKind = channelKind,
                         enabled = enabled,
-                        tokenSecretRef = tokenRef,
+                        tokenSecretRef = tokenRef.takeIf { channelKind != "email" },
                     )
                     onValidateAndPreview(patch, "update $channelKind channel")
                 },
@@ -591,20 +703,34 @@ private fun ChannelsSection(
 
 @Composable
 private fun SecurityApprovalsSection(
+    state: ConfigControlUiState,
     onValidateAndPreview: (JsonObject, String) -> Unit,
     onOpenPairedDevices: () -> Unit,
 ) {
-    var approvalMode by remember { mutableStateOf("auto_safe") }
-    var sandboxMode by remember { mutableStateOf("strict") }
-    var reviewerEnabled by remember { mutableStateOf(true) }
-    var standingGrantTtl by remember { mutableStateOf("24h") }
+    val cfg = state.document?.config
+    val secObj = cfg?.get("security") as? JsonObject
+    val revObj = cfg?.get("reviewer") as? JsonObject
+    val accessObj = cfg?.get("access") as? JsonObject
+
+    var approvalMode by remember(state.activeRevision) {
+        mutableStateOf(secObj?.get("approval_mode").asStr() ?: "auto_safe")
+    }
+    var sandboxMode by remember(state.activeRevision) {
+        mutableStateOf(secObj?.get("sandbox_mode").asStr() ?: "enforce")
+    }
+    var reviewerEnabled by remember(state.activeRevision) {
+        mutableStateOf((revObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: true)
+    }
+    var standingGrantTtl by remember(state.activeRevision) {
+        mutableStateOf(accessObj?.get("standing_grant_ttl").asStr() ?: "24h")
+    }
 
     ControlCard(
         title = "Security, Reviewer & Approvals",
         subtitle = "Tier-2 security boundaries and guardrail lowering always enforce aura-config-apply-v1 biometric verification.",
     ) {
-        WizardTextField("APPROVAL MODE (strict | auto_safe | unattended)", approvalMode, { approvalMode = it }, "auto_safe", useMono = true)
-        WizardTextField("SANDBOX MODE (TIER 2 · RESTART)", sandboxMode, { sandboxMode = it }, "strict", useMono = true)
+        WizardTextField("APPROVAL MODE (strict | auto_safe | bypass)", approvalMode, { approvalMode = it }, "auto_safe", useMono = true)
+        WizardTextField("SANDBOX MODE (enforce | none · TIER 2)", sandboxMode, { sandboxMode = it }, "enforce", useMono = true)
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -641,13 +767,30 @@ private fun SecurityApprovalsSection(
 
 @Composable
 private fun BroadcastQuietHoursSection(
+    state: ConfigControlUiState,
     onValidateAndPreview: (JsonObject, String) -> Unit,
 ) {
-    var timezone by remember { mutableStateOf("UTC") }
-    var quietEnabled by remember { mutableStateOf(true) }
-    var quietStart by remember { mutableStateOf("22:00") }
-    var quietEnd by remember { mutableStateOf("07:00") }
-    var digestInterval by remember { mutableStateOf("6h") }
+    val bcObj = state.document?.config?.get("broadcast") as? JsonObject
+    val qhObj = bcObj?.get("quiet_hours") as? JsonObject
+
+    var timezone by remember(state.activeRevision) {
+        mutableStateOf(bcObj?.get("timezone").asStr() ?: "UTC")
+    }
+    var quietEnabled by remember(state.activeRevision) {
+        mutableStateOf((qhObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: true)
+    }
+    var quietStart by remember(state.activeRevision) {
+        mutableStateOf(qhObj?.get("start").asStr() ?: "22:00")
+    }
+    var quietEnd by remember(state.activeRevision) {
+        mutableStateOf(qhObj?.get("end").asStr() ?: "07:00")
+    }
+    var maxDigestItems by remember(state.activeRevision) {
+        mutableStateOf(((bcObj?.get("max_digest_items") as? JsonPrimitive)?.intOrNull ?: 20).toString())
+    }
+    var maxDeliveryAge by remember(state.activeRevision) {
+        mutableStateOf(bcObj?.get("max_delivery_age").asStr() ?: "24h")
+    }
 
     ControlCard(
         title = "Broadcast & Quiet Hours",
@@ -670,7 +813,14 @@ private fun BroadcastQuietHoursSection(
                 WizardTextField("END (HH:MM)", quietEnd, { quietEnd = it }, "07:00", useMono = true)
             }
         }
-        WizardTextField("DIGEST INTERVAL", digestInterval, { digestInterval = it }, "6h", useMono = true)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(modifier = Modifier.weight(1f)) {
+                WizardTextField("MAX DIGEST ITEMS", maxDigestItems, { maxDigestItems = it.filter(Char::isDigit) }, "20", useMono = true)
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                WizardTextField("MAX DELIVERY AGE", maxDeliveryAge, { maxDeliveryAge = it }, "24h", useMono = true)
+            }
+        }
         WizardPrimaryButton(
             label = "Preview Broadcast Update",
             enabled = timezone.isNotBlank(),
@@ -680,7 +830,8 @@ private fun BroadcastQuietHoursSection(
                     quietHoursEnabled = quietEnabled,
                     quietHoursStart = quietStart,
                     quietHoursEnd = quietEnd,
-                    digestInterval = digestInterval,
+                    maxDigestItems = maxDigestItems.toIntOrNull(),
+                    maxDeliveryAge = maxDeliveryAge.ifBlank { null },
                 )
                 onValidateAndPreview(patch, "update broadcast quiet hours")
             },
@@ -696,10 +847,14 @@ private fun AdvancedInspectorSection(
     onUpdateQuery: (String) -> Unit,
     onOpenRevisions: () -> Unit,
     onOpenYamlTools: () -> Unit,
+    onEditLeafField: (pointer: String, rawValue: String, type: String) -> Unit,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
     val sections = state.filteredSchemaSections()
+    var expandedPointers by remember { mutableStateOf(setOf<String>()) }
+    var editingField by remember { mutableStateOf<ConfigSchemaFieldMeta?>(null) }
+    var editValue by remember { mutableStateOf("") }
 
     ControlCard(
         title = "Schema-Driven Advanced Inspector",
@@ -722,13 +877,60 @@ private fun AdvancedInspectorSection(
         }
         sections.forEach { section ->
             val prov = state.provenanceFor(section.pointer)
-            SchemaSectionRow(section = section, provenance = prov)
+            val expanded = section.pointer in expandedPointers
+            SchemaSectionRow(
+                section = section,
+                provenance = prov,
+                expanded = expanded,
+                state = state,
+                onToggleExpand = {
+                    expandedPointers = if (expanded) expandedPointers - section.pointer else expandedPointers + section.pointer
+                },
+                onSelectLeafToEdit = { leaf, currentVal ->
+                    editingField = leaf
+                    editValue = currentVal
+                },
+            )
         }
         if (sections.isEmpty()) {
             Text(
                 "No schema sections match \"${state.inspectorQuery}\".",
                 style = TextStyle(fontFamily = mono, fontSize = 12.sp, color = c.ink3),
             )
+        }
+    }
+
+    AuraModalBottomSheet(
+        visible = editingField != null,
+        onDismiss = { editingField = null },
+    ) {
+        editingField?.let { field ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Edit ${field.pointer}", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                WizardTextField(
+                    label = "${field.type.uppercase()} · TIER ${field.tier} · ${field.reload.uppercase()}",
+                    value = editValue,
+                    onValueChange = { editValue = it },
+                    placeholder = "Enter value…",
+                    useMono = true,
+                )
+                WizardPrimaryButton(
+                    label = "Preview Diff",
+                    enabled = editValue.isNotBlank(),
+                    onClick = {
+                        val target = field
+                        val v = editValue
+                        editingField = null
+                        onEditLeafField(target.pointer, v, target.type)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -738,6 +940,10 @@ private fun AdvancedInspectorSection(
 private fun SchemaSectionRow(
     section: ConfigSchemaFieldMeta,
     provenance: ConfigProvenanceEntry?,
+    expanded: Boolean,
+    state: ConfigControlUiState,
+    onToggleExpand: () -> Unit,
+    onSelectLeafToEdit: (ConfigSchemaFieldMeta, String) -> Unit,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
@@ -747,11 +953,12 @@ private fun SchemaSectionRow(
             .clip(RoundedCornerShape(AuraRadius.Sm))
             .background(c.bg)
             .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+            .clickable(role = Role.Button, onClick = onToggleExpand)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -759,10 +966,18 @@ private fun SchemaSectionRow(
                 section.pointer,
                 style = TextStyle(fontFamily = mono, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.ink),
             )
-            Text(
-                "T${section.tier} · ${section.reload}",
-                style = TextStyle(fontFamily = mono, fontSize = 11.sp, color = c.ink3),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "T${section.tier} · ${section.reload}",
+                    style = TextStyle(fontFamily = mono, fontSize = 11.sp, color = c.ink3),
+                )
+                Icon(
+                    if (expanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = c.ink3,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -781,8 +996,60 @@ private fun SchemaSectionRow(
             }
             InspectorBadge(text = section.meshScope, accent = c.ink3)
         }
+        if (expanded && section.children.isNotEmpty()) {
+            HorizontalDivider(color = c.hairline, modifier = Modifier.padding(vertical = 4.dp))
+            section.children.forEach { child ->
+                val childProv = state.provenanceFor(child.pointer)
+                val currentVal = resolvePointerValue(state.document?.config, child.pointer)
+                val isEditableLeaf = child.children.isEmpty() && child.tier < 3 && childProv?.locked != true
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = isEditableLeaf, role = Role.Button) {
+                            onSelectLeafToEdit(child, currentVal)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(child.pointer, style = TextStyle(fontFamily = mono, fontSize = 11.5.sp, color = c.ink))
+                        if (currentVal.isNotEmpty()) {
+                            Text(currentVal, style = TextStyle(fontFamily = mono, fontSize = 11.sp, color = c.ink3))
+                        }
+                    }
+                    if (childProv?.locked == true) {
+                        InspectorBadge(
+                            text = if (childProv.source == "env") "Locked by ENV" else "Locked by YAML",
+                            accent = c.warn,
+                        )
+                    } else if (isEditableLeaf) {
+                        Icon(AuraIcons.RenamePencil, contentDescription = "Edit ${child.key}", tint = c.ink3, modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+        }
     }
 }
+
+private fun resolvePointerValue(root: JsonObject?, pointer: String): String {
+    if (root == null) return ""
+    var cur: JsonElement? = root
+    for (seg in pointer.removePrefix("/").split('/')) {
+        if (seg.isEmpty()) continue
+        cur = (cur as? JsonObject)?.get(seg) ?: return ""
+    }
+    return when (cur) {
+        is JsonPrimitive -> cur.content
+        is JsonObject -> "{…}"
+        is JsonArray -> "[${cur.size}]"
+        else -> ""
+    }
+}
+
+private fun JsonElement?.asStr(): String? = (this as? JsonPrimitive)?.contentOrNull
 
 @Composable
 private fun InspectorBadge(text: String, accent: androidx.compose.ui.graphics.Color) {

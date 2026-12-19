@@ -3324,11 +3324,15 @@ func (b *build) buildProbe() error {
 			cfgCleanup()
 			return err
 		}
-		setupCtrl, setupErr := buildSetupControlService(
-			context.Background(), cfg, b.db, s.appStore, s.appIdentity, s.unclaimedSetupMode, b.clock.Now, b.logger,
-		)
-		if setupErr != nil {
-			return setupErr
+		var setupCtrl appchannel.SetupControl
+		if s.unclaimedSetupMode {
+			var setupErr error
+			setupCtrl, setupErr = buildSetupControlService(
+				context.Background(), cfg, b.db, s.appStore, s.appIdentity, b.clock.Now, b.logger,
+			)
+			if setupErr != nil {
+				return setupErr
+			}
 		}
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,

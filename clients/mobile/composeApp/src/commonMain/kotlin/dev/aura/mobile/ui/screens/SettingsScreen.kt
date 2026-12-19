@@ -56,9 +56,11 @@ import dev.aura.mobile.protocol.TalkTtsMode
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
 import dev.aura.mobile.security.QuietHoursPolicy
+import dev.aura.mobile.ui.components.AuraSegmentedControl
 import dev.aura.mobile.ui.components.DeliveryModeSelector
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
+import dev.aura.mobile.ui.state.ConfigSectionTab
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
@@ -176,10 +178,11 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .sizeIn(minHeight = 48.dp)
                         .clickable(role = Role.Button, onClick = onOpenIntegrations)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    SettingsLeadingIcon(AuraIcons.Plug)
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "Integrations & Trust",
@@ -188,7 +191,7 @@ fun SettingsScreen(
                         )
                         Text(
                             text = "Manage installed plugins and MCP trust",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.labelMedium,
                             color = c.ink3,
                         )
                     }
@@ -197,19 +200,29 @@ fun SettingsScreen(
             }
 
             SettingsSection("SERVER CONTROL PLANE") {
-                dev.aura.mobile.ui.state.ConfigSectionTab.entries.forEachIndexed { idx, tab ->
+                ConfigSectionTab.entries.forEachIndexed { idx, tab ->
                     if (idx > 0) {
                         HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                    }
+                    val tabIcon = when (tab) {
+                        ConfigSectionTab.MODELS_BUDGET -> AuraIcons.Sliders
+                        ConfigSectionTab.PERSONAS_STAFF -> AuraIcons.Sparkles
+                        ConfigSectionTab.SECRETS_VAULT -> AuraIcons.Lock
+                        ConfigSectionTab.CHANNELS -> AuraIcons.Plug
+                        ConfigSectionTab.SECURITY_APPROVALS -> AuraIcons.Shield
+                        ConfigSectionTab.BROADCAST_QUIET_HOURS -> AuraIcons.Moon
+                        ConfigSectionTab.ADVANCED_INSPECTOR -> AuraIcons.Terminal
                     }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .sizeIn(minHeight = 48.dp)
                             .clickable(role = Role.Button) { onOpenConfigControl(tab) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        SettingsLeadingIcon(tabIcon)
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = tab.label,
@@ -218,16 +231,16 @@ fun SettingsScreen(
                             )
                             Text(
                                 text = tab.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = c.ink3,
                             )
                         }
-                        if (tab == dev.aura.mobile.ui.state.ConfigSectionTab.ADVANCED_INSPECTOR && state.configControl.pendingRestart) {
+                        if (tab == ConfigSectionTab.ADVANCED_INSPECTOR && state.configControl.pendingRestart) {
                             Text(
                                 text = "Restart",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = c.warn,
-                                modifier = Modifier.padding(end = 8.dp),
+                                modifier = Modifier.padding(end = 4.dp),
                             )
                         }
                         Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(16.dp))
@@ -239,7 +252,7 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                 ) {
                     DeliveryModeSelector(
                         selected = state.defaultDeliveryMode,
@@ -252,82 +265,88 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Palette", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        listOf(
-                            AuraPalette.MONOCHROME to "Graphite",
-                            AuraPalette.STONE to "Warm Stone",
-                            AuraPalette.PINE to "Deep Pine",
-                        ).forEach { (pal, label) ->
-                            val selected = state.palette == pal
-                            val preview = auraColorsFor(pal, c.isDark)
-                            Row(
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(AuraRadius.Md))
-                                    .background(if (selected) c.primaryBg else c.surface2)
-                                    .clickable(role = Role.Button) { onSelectPalette(pal) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Palette",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = c.ink,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            listOf(
+                                AuraPalette.MONOCHROME to "Graphite",
+                                AuraPalette.STONE to "Stone",
+                                AuraPalette.PINE to "Pine",
+                            ).forEach { (pal, label) ->
+                                val selected = state.palette == pal
+                                val preview = auraColorsFor(pal, c.isDark)
+                                Column(
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                                        .clickable(role = Role.RadioButton) { onSelectPalette(pal) }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                                ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(8.dp)
+                                            .size(22.dp)
                                             .clip(CircleShape)
                                             .background(preview.bg)
-                                            .border(0.75.dp, if (selected) c.primaryFg.copy(alpha = 0.45f) else c.hairlineStrong, CircleShape),
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(preview.primaryBg)
-                                            .border(0.75.dp, if (selected) c.primaryFg.copy(alpha = 0.45f) else c.hairlineStrong, CircleShape),
+                                            .border(
+                                                width = if (selected) 2.dp else 1.dp,
+                                                color = if (selected) c.ink else c.hairlineStrong,
+                                                shape = CircleShape,
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(preview.primaryBg),
+                                        )
+                                    }
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) c.ink else c.ink3,
                                     )
                                 }
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) c.primaryFg else c.ink2,
-                                )
                             }
                         }
                     }
 
                     HorizontalDivider(color = c.hairline)
 
-                    Text("Theme", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            AuraThemeMode.SYSTEM to "System",
-                            AuraThemeMode.DARK to "Dark",
-                            AuraThemeMode.LIGHT to "Light",
-                        ).forEach { (mode, label) ->
-                            val selected = state.themeMode == mode
-                            Box(
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(AuraRadius.Md))
-                                    .background(if (selected) c.primaryBg else c.surface2)
-                                    .clickable(role = Role.Button) { onSelectThemeMode(mode) }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) c.primaryFg else c.ink2,
-                                )
-                            }
-                        }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Theme",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = c.ink,
+                        )
+                        AuraSegmentedControl(
+                            options = listOf(
+                                AuraThemeMode.SYSTEM to "System",
+                                AuraThemeMode.DARK to "Dark",
+                                AuraThemeMode.LIGHT to "Light",
+                            ),
+                            selected = state.themeMode,
+                            onSelect = onSelectThemeMode,
+                        )
                     }
                 }
             }
@@ -337,58 +356,33 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Conversation Mode", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TalkMode.entries.forEach { mode ->
-                            val selected = talkPrefs.mode == mode
-                            Box(
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(AuraRadius.Md))
-                                    .background(if (selected) c.primaryBg else c.surface2)
-                                    .clickable(role = Role.Button) {
-                                        onUpdateTalkPreferences { it.copy(mode = mode) }
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = mode.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) c.primaryFg else c.ink2,
-                                )
-                            }
-                        }
-                    }
-                    Text("Voice Output", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
+                    Text(
+                        text = "Conversation Mode",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = c.ink,
+                    )
+                    AuraSegmentedControl(
+                        options = TalkMode.entries.map { it to it.label },
+                        selected = talkPrefs.mode,
+                        onSelect = { mode -> onUpdateTalkPreferences { it.copy(mode = mode) } },
+                    )
+                    HorizontalDivider(color = c.hairline)
+                    Text(
+                        text = "Voice Output",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = c.ink,
+                    )
+                    AuraSegmentedControl(
+                        options = listOf(
                             TalkTtsMode.DEVICE to "Device voice",
                             TalkTtsMode.SERVER to "Server voice",
-                        ).forEach { (ttsMode, label) ->
-                            val selected = talkPrefs.ttsMode == ttsMode
-                            Box(
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(AuraRadius.Md))
-                                    .background(if (selected) c.primaryBg else c.surface2)
-                                    .clickable(role = Role.Button) {
-                                        onUpdateTalkPreferences { it.copy(ttsMode = ttsMode) }
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) c.primaryFg else c.ink2,
-                                )
-                            }
-                        }
-                    }
+                        ),
+                        selected = talkPrefs.ttsMode,
+                        onSelect = { ttsMode -> onUpdateTalkPreferences { it.copy(ttsMode = ttsMode) } },
+                    )
                 }
             }
 
@@ -732,5 +726,20 @@ private fun SettingsRow(
             )
         }
         trailing()
+    }
+}
+
+@Composable
+private fun SettingsLeadingIcon(icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    val c = LocalAuraColors.current
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(AuraRadius.Sm))
+            .background(c.surface2)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = c.ink2, modifier = Modifier.size(17.dp))
     }
 }

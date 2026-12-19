@@ -650,7 +650,7 @@ fun AuraAppRoot(
                                     onSelectOptionalChannel = { controller.selectSetupOptionalChannel(it) },
                                     onUpdateOptionalChannelToken = { controller.updateSetupOptionalChannelToken(it) },
                                     onFinishSetup = { skip -> controller.finishSetupWizard(skip) },
-                                    onEnterApp = { controller.navigate(AppRoute.CHAT) },
+                                    onEnterApp = { controller.completeOnboarding() },
                                 )
                             }
                         }

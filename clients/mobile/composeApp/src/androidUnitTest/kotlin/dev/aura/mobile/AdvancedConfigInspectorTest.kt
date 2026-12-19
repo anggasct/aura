@@ -156,7 +156,6 @@ class AdvancedConfigInspectorTest {
         )
         val coordinator = ConfigControlCoordinator(AuraApiClient(engine), FakeKeyStore(), FakeCredStore(paired))
 
-        // 1. Schema fetch + ETag / If-None-Match 304 caching
         val firstSchema = coordinator.fetchSchema()
         assertTrue(firstSchema is ConfigSchemaFetchResult.Updated)
         val updated = firstSchema as ConfigSchemaFetchResult.Updated
@@ -169,7 +168,6 @@ class AdvancedConfigInspectorTest {
         assertEquals(2, secSection.tier)
         assertEquals("always", secSection.biometric)
 
-        // 2. Provenance locks & pending_restart banner state
         val doc = coordinator.fetchConfig()
         val uiState = ConfigControlUiState(
             document = doc,
@@ -185,7 +183,6 @@ class AdvancedConfigInspectorTest {
         assertEquals("yaml", uiState.provenanceFor("/security")!!.source)
         assertFalse(uiState.provenanceFor("/models")!!.locked)
 
-        // 3. 1-click forward rollback appends revision #5
         val rolledBack = coordinator.rollbackToRevision(baseRevision = 4L, targetRevision = 3L, reason = "revert sandbox")
         assertEquals(3L, rollbackTargetSeen)
         assertEquals(5L, rolledBack.revision)

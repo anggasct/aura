@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18198,16 +18199,31 @@ func shouldEnableUnclaimedSetupMode(ctx context.Context, db *sql.DB, result *app
 }
 
 func resolveBootstrapListenAddress(cfg *appconfig.Config) string {
-	if envListen := strings.TrimSpace(os.Getenv("AURA_BOOTSTRAP_LISTEN")); envListen != "" {
-		return envListen
+	candidates := []string{
+		strings.TrimSpace(os.Getenv("AURA_BOOTSTRAP_LISTEN")),
 	}
-	if cfg != nil && strings.TrimSpace(cfg.BootstrapListen) != "" {
-		return strings.TrimSpace(cfg.BootstrapListen)
+	if cfg != nil {
+		candidates = append(candidates, strings.TrimSpace(cfg.BootstrapListen))
 	}
-	if cfg != nil && strings.TrimSpace(cfg.Channels.App.ListenAddress) != "" {
-		return strings.TrimSpace(cfg.Channels.App.ListenAddress)
+	for _, addr := range candidates {
+		if addr != "" && isLoopbackListenAddress(addr) {
+			return addr
+		}
 	}
 	return appchannel.DefaultListenAddress
+}
+
+func isLoopbackListenAddress(addr string) bool {
+	host := addr
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		host = h
+	}
+	host = strings.TrimSpace(strings.Trim(host, "[]"))
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func buildSetupControlService(
@@ -18216,7 +18232,6 @@ func buildSetupControlService(
 	db *sql.DB,
 	appStore *appdevice.Store,
 	identity *appdevice.ServerIdentity,
-	unclaimedSetupMode bool,
 	clock func() time.Time,
 	logger *slog.Logger,
 ) (appchannel.SetupControl, error) {
@@ -18230,11 +18245,11 @@ func buildSetupControlService(
 		listenAddr = strings.TrimSpace(cfg.Channels.App.ListenAddress)
 		publicBaseURL = strings.TrimSpace(cfg.Channels.App.PublicBaseURL)
 	}
-	if listenAddr == "" {
+	if listenAddr == "" || !isLoopbackListenAddress(listenAddr) {
 		listenAddr = appchannel.DefaultListenAddress
 	}
 	svc := appchannel.NewSetupService(store, appStore, identity, listenAddr)
-	if unclaimedSetupMode && identity != nil {
+	if identity != nil {
 		token, expiresAt, tokErr := store.IssueSetupToken(ctx)
 		if tokErr != nil && !fault.HasCode(tokErr, configcontrol.ErrorCodeSetupAlreadyClaimed) {
 			return nil, tokErr
@@ -18250,8 +18265,6 @@ func buildSetupControlService(
 				logger.InfoContext(ctx, "unclaimed setup mode active",
 					"component", "app_setup",
 					"listen_address", listenAddr,
-					"local_url", localURL,
-					"mobile_uri", deepLink,
 					"fingerprint", identity.Fingerprint(),
 					"expires_at", expiresAt.UTC().Format(time.RFC3339),
 				)

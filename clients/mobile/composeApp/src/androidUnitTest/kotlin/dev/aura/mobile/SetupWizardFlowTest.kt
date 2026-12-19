@@ -21,6 +21,7 @@ import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -70,7 +71,8 @@ class SetupWizardFlowTest {
 
         val seenEndpoints = mutableListOf<String>()
         var capturedClaimToken = ""
-        var capturedSecretName = ""
+        var capturedClaimCaps = emptyList<String>()
+        var capturedSecretBody = ""
         var capturedApplyBody = ""
 
         val engine = MockEngine { req ->
@@ -86,8 +88,9 @@ class SetupWizardFlowTest {
                 "/v1/app/setup/claim" -> {
                     val obj = Json.parseToJsonElement(bodyText).jsonObject
                     capturedClaimToken = obj["setup_token"]!!.jsonPrimitive.content
+                    capturedClaimCaps = obj["requested_capabilities"]!!.jsonArray.map { it.jsonPrimitive.content }
                     respond(
-                        content = """{"device_id":"dev_owner_1","owner_id":"owner","credential":"aura_dev_dev_owner_1_secret","capabilities":["approvals","chat","config_admin","notifications"],"server_fingerprint":"$fp","protocol_version":1}""",
+                        content = """{"device_id":"dev_owner_1","owner_id":"owner","credential":"aura_dev_dev_owner_1_secret","capabilities":["approvals","chat","config_admin","notifications","voice","vision","canvas","nodes"],"server_fingerprint":"$fp","protocol_version":1}""",
                         status = HttpStatusCode.OK,
                         headers = jsonHeaders,
                     )
@@ -103,11 +106,13 @@ class SetupWizardFlowTest {
                     headers = jsonHeaders,
                 )
                 "/v1/app/secrets" -> {
+                    capturedSecretBody = bodyText
                     val obj = Json.parseToJsonElement(bodyText).jsonObject
-                    capturedSecretName = obj["name"]!!.jsonPrimitive.content
+                    val secretName = obj["name"]!!.jsonPrimitive.content
+                    assertEquals("global", obj["mesh_scope"]!!.jsonPrimitive.content)
                     assertTrue(obj["unlock_proof"]!!.jsonObject["signature"]!!.jsonPrimitive.content.isNotBlank())
                     respond(
-                        content = """{"name":"$capturedSecretName","configured":true,"fingerprint":"sha256:11223344","key_version":1,"mesh_scope":"global","updated_at":"2026-12-19T12:00:00Z","updated_by":"device:dev_owner_1"}""",
+                        content = """{"name":"$secretName","configured":true,"fingerprint":"sha256:11223344","key_version":1,"mesh_scope":"global","updated_at":"2026-12-19T12:00:00Z","updated_by":"device:dev_owner_1"}""",
                         status = HttpStatusCode.OK,
                         headers = jsonHeaders,
                     )
@@ -118,7 +123,7 @@ class SetupWizardFlowTest {
                     headers = jsonHeaders,
                 )
                 "/v1/app/config/validate" -> respond(
-                    content = """{"valid":true,"tier_required":1,"biometric_required":true,"biometric_reasons":["models.providers.anthropic.base_url"],"restart_required":false,"canonical_patch_sha256":"${"e".repeat(64)}","diff":[{"path":"models.providers.anthropic.base_url","pointer":"/models/providers/anthropic/base_url","tier":1,"biometric":"sensitive","reload":"hot"}]}""",
+                    content = """{"valid":true,"tier_required":1,"biometric_required":true,"biometric_reasons":["models.definitions.claude-sonnet-4-5.base_url"],"restart_required":false,"canonical_patch_sha256":"${"e".repeat(64)}","diff":[{"path":"models.definitions.claude-sonnet-4-5.base_url","pointer":"/models/definitions/claude-sonnet-4-5/base_url","tier":1,"biometric":"sensitive","reload":"hot"}]}""",
                     status = HttpStatusCode.OK,
                     headers = jsonHeaders,
                 )
@@ -138,16 +143,18 @@ class SetupWizardFlowTest {
         val keyStore = FakeKeyStore()
         val coordinator = ConfigControlCoordinator(AuraApiClient(engine), keyStore, credStore)
 
-        // Step 1: Claim & Pair Owner Device with CapabilityConfigAdmin
         val paired = coordinator.claimSetupOwner(setupUri, "Owner Pixel", "android")
         assertEquals(setupToken, capturedClaimToken)
+        assertTrue("config_admin" in capturedClaimCaps)
+        assertTrue("voice" in capturedClaimCaps)
         assertEquals("dev_owner_1", paired.deviceId)
         assertTrue("config_admin" in paired.capabilities)
 
-        // Step 2: Connect First LLM Provider (vault:// + live Test Connection)
         val preset = LlmProviderPreset.ALL.first()
         val secretMeta = coordinator.putSecret(preset.secretName, "sk-ant-test-key", baseRevision = 0)
         assertEquals("anthropic_api_key", secretMeta.name)
+        assertTrue(capturedSecretBody.contains("\"mesh_scope\":\"global\""))
+
         val probe = coordinator.testConnection(
             TestConnectionRequest(
                 kind = "models",
@@ -158,7 +165,6 @@ class SetupWizardFlowTest {
         )
         assertTrue(probe.ok)
 
-        // Step 3: Persona inline DB-stored soul + budget_tokens + Safety preset
         val providerPatch = ConfigPatchBuilders.buildProviderAndModelPatch(
             providerId = preset.id,
             modelId = preset.defaultModel,
@@ -173,21 +179,25 @@ class SetupWizardFlowTest {
         )
         val safetyPatch = ConfigPatchBuilders.buildSecurityAndReviewerPatch(approvalMode = "auto_safe")
 
-        // Step 4: Optional Telegram channel via vault:// -> Commit config_revision #1
         coordinator.putSecret("telegram_bot_token", "123456:ABC-DEF", baseRevision = 0)
         val channelPatch = ConfigPatchBuilders.buildChannelPatch(
             channelKind = "telegram",
             enabled = true,
             tokenSecretRef = "vault://telegram_bot_token",
         )
-        val combined = ConfigPatchBuilders.mergePatches(providerPatch, personaPatch, safetyPatch, channelPatch)
+        val appPersistPatch = ConfigPatchBuilders.buildAppChannelPersistPatch(paired.baseUrl)
+        val combined = ConfigPatchBuilders.mergePatches(providerPatch, personaPatch, safetyPatch, channelPatch, appPersistPatch)
         val applied = coordinator.applyPatch(baseRevision = 0, patch = combined, reason = "initial onboarding")
 
         assertEquals(1L, applied.revision)
         assertTrue(applied.biometricVerified)
+        assertTrue(capturedApplyBody.contains("\"api_key_ref\":\"vault://anthropic_api_key\""))
+        assertTrue(capturedApplyBody.contains("\"candidates\":[\"primary\"]"))
+        assertTrue(capturedApplyBody.contains("\"soul\":\"You are Aura, calm and concise.\""))
+        assertTrue(capturedApplyBody.contains("\"soul_file\":\"\""))
         assertTrue(capturedApplyBody.contains("\"budget_tokens\":48000"))
-        assertTrue(capturedApplyBody.contains("\"soul_file\":null"))
-        assertTrue(capturedApplyBody.contains("\"token\":\"vault://telegram_bot_token\""))
+        assertTrue(capturedApplyBody.contains("\"bot_token_ref\":\"vault://telegram_bot_token\""))
+        assertTrue(capturedApplyBody.contains("\"public_base_url\":\"http://127.0.0.1:8285\""))
         assertTrue(seenEndpoints.contains("POST /v1/app/setup/claim"))
         assertTrue(seenEndpoints.contains("POST /v1/app/config/apply"))
     }

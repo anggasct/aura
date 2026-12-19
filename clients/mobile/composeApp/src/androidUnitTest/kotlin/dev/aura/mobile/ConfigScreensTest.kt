@@ -18,11 +18,11 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -111,7 +111,6 @@ class ConfigScreensTest {
         val keyStore = FakeKeyStore()
         val coordinator = ConfigControlCoordinator(AuraApiClient(engine), keyStore, FakeCredStore(paired))
 
-        // 1. Models & Budget screen
         val modelsPatch = ConfigPatchBuilders.buildProviderAndModelPatch(
             providerId = "openai",
             modelId = "gpt-5",
@@ -121,10 +120,17 @@ class ConfigScreensTest {
             monthlySpendCapUsd = 200.0,
             fallbackOrder = listOf("gpt-5", "claude-sonnet-4-5"),
         )
+        assertEquals(
+            15_000_000L,
+            modelsPatch["usage"]!!.jsonObject["daily_budget_micros"]!!.jsonPrimitive.long,
+        )
+        assertEquals(
+            "vault://openai_api_key",
+            modelsPatch["models"]!!.jsonObject["definitions"]!!.jsonObject["primary"]!!.jsonObject["api_key_ref"]!!.jsonPrimitive.content,
+        )
         val res1 = coordinator.applyPatch(baseRevision = 1L, patch = modelsPatch, reason = "models & budget")
         assertEquals(2L, res1.revision)
 
-        // 2. Personas & Staff (inline DB-stored soul mutually exclusive with soul_file + budget_tokens)
         val personaPatch = ConfigPatchBuilders.buildPersonaInlineSoulAndBudgetPatch(
             personaId = "main",
             personaName = "Aura Chief",
@@ -132,30 +138,31 @@ class ConfigScreensTest {
             budgetTokens = 64000,
             modelRoute = "default",
         )
-        val defObj = personaPatch["agents"]!!.jsonObject["definitions"]!!.jsonObject["main"]!!.jsonObject
-        assertEquals(JsonNull, defObj["soul_file"])
+        val defObj = personaPatch["agents"]!!.jsonObject["definitions"]!!.jsonArray.first().jsonObject
+        assertEquals("", defObj["soul_file"]!!.jsonPrimitive.content)
+        assertEquals("Always verify facts and keep responses concise.", defObj["soul"]!!.jsonPrimitive.content)
         assertEquals(64000, defObj["limits"]!!.jsonObject["budget_tokens"]!!.jsonPrimitive.int)
         val res2 = coordinator.applyPatch(baseRevision = 2L, patch = personaPatch, reason = "persona soul & budget")
         assertEquals(3L, res2.revision)
 
-        // 3. Secrets Vault (biometric-gated write-only put & list)
         val secretMeta = coordinator.putSecret("openai_api_key", "sk-live-secret", baseRevision = 3L)
         assertEquals("sha256:abcd1234", secretMeta.fingerprint)
         assertEquals(1, keyStore.signCount)
         val listedSecrets = coordinator.listSecrets()
         assertEquals(1, listedSecrets.size)
 
-        // 4. Broadcast & Quiet Hours screen
         val broadcastPatch = ConfigPatchBuilders.buildBroadcastQuietHoursPatch(
             timezone = "Asia/Jakarta",
             quietHoursEnabled = true,
             quietHoursStart = "22:30",
             quietHoursEnd = "06:30",
-            digestInterval = "6h",
+            maxDigestItems = 25,
+            maxDeliveryAge = "12h",
         )
         val res3 = coordinator.applyPatch(baseRevision = 3L, patch = broadcastPatch, reason = "quiet hours")
         assertEquals(4L, res3.revision)
         assertTrue(appliedPatches.last().contains("\"timezone\":\"Asia/Jakarta\""))
+        assertTrue(appliedPatches.last().contains("\"max_digest_items\":25"))
         assertTrue(appliedPatches.last().contains("\"start\":\"22:30\""))
     }
 }

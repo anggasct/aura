@@ -215,7 +215,7 @@ fun AndroidQrScannerView(
                             try {
                                 if (disposed.get()) return@setAnalyzer
                                 val decoded = decodeQr(imageProxy, reader) ?: return@setAnalyzer
-                                if (decoded.startsWith("aura://pair?")) {
+                                if (decoded.startsWith("aura://pair?") || decoded.startsWith("aura://setup?")) {
                                     if (delivered.compareAndSet(false, true)) {
                                         ContextCompat.getMainExecutor(ctx).execute { onScanned(decoded) }
                                     }

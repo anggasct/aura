@@ -386,7 +386,7 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
 
     private fun extractPairUri(intent: Intent?): String? {
         val data = intent?.dataString ?: return null
-        return if (data.startsWith("aura://pair?")) data else null
+        return if (data.startsWith("aura://pair?") || data.startsWith("aura://setup?")) data else null
     }
 
     private fun dispatchNotificationDeepLink(intent: Intent?) {

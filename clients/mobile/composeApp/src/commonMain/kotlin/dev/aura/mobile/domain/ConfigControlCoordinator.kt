@@ -244,11 +244,12 @@ class ConfigControlCoordinator(
         requireBiometric: Boolean = true,
     ): ConfigApplyResponse {
         val paired = requirePaired()
+        val normalizedReason = reason.trim()
         val proof = if (requireBiometric) {
             val payload = buildJsonObject {
                 put("action", "config_rollback")
                 put("target_revision", targetRevision)
-                put("reason", reason)
+                put("reason", normalizedReason)
             }
             signConfigAction(
                 actionKind = "config_rollback",
@@ -266,7 +267,7 @@ class ConfigControlCoordinator(
             request = ConfigRollbackRequest(
                 baseRevision = baseRevision,
                 targetRevision = targetRevision,
-                reason = reason.ifBlank { null },
+                reason = normalizedReason.ifEmpty { null },
                 unlockProof = proof,
             ),
         )
@@ -376,9 +377,53 @@ class ConfigControlCoordinator(
         )
     }
 
-    suspend fun testConnection(request: TestConnectionRequest): TestConnectionResponse {
+    suspend fun testConnection(
+        request: TestConnectionRequest,
+        baseRevision: Long? = null,
+    ): TestConnectionResponse {
         val paired = requirePaired()
-        return api.testConfigConnection(paired.baseUrl, paired.credential, request)
+        val needsProof = request.unlockProof == null && (
+            request.allowPrivateEndpoint ||
+                (!request.credentialRef.isNullOrBlank() && isNonCanonicalProviderUrl(request.provider, request.baseUrl))
+            )
+        val signedRequest = if (needsProof) {
+            val rev = baseRevision ?: fetchConfig().activeRevision
+            val payload = buildJsonObject {
+                put("action", "test_connection")
+                put("allow_private_endpoint", request.allowPrivateEndpoint)
+                put("base_url", request.baseUrl.orEmpty())
+                put("credential_ref", request.credentialRef.orEmpty())
+            }
+            val proof = signConfigAction(
+                actionKind = "config_apply",
+                baseRevision = rev,
+                payloadForDigest = payload,
+                promptTitle = "Verify Connection Probe",
+                promptSubtitle = "Authorize probing custom or private endpoint",
+            )
+            request.copy(unlockProof = proof)
+        } else {
+            request
+        }
+        return api.testConfigConnection(paired.baseUrl, paired.credential, signedRequest)
+    }
+
+    private fun isNonCanonicalProviderUrl(provider: String?, baseUrl: String?): Boolean {
+        val trimmedUrl = baseUrl?.trim().orEmpty()
+        if (trimmedUrl.isEmpty()) return false
+        val canonicalHost = when (provider?.trim()?.lowercase()) {
+            "openai" -> "api.openai.com"
+            "anthropic" -> "api.anthropic.com"
+            "gemini" -> "generativelanguage.googleapis.com"
+            "openrouter" -> "openrouter.ai"
+            "discord" -> "discord.com"
+            "telegram" -> "api.telegram.org"
+            else -> return true
+        }
+        val withoutScheme = trimmedUrl.substringAfter("://", trimmedUrl)
+        val hostPort = withoutScheme.substringBefore('/')
+        val host = hostPort.substringBefore(':').lowercase()
+        return host != canonicalHost
     }
 
     suspend fun requestRestart(reason: String = "apply pending tier 2 changes", baseRevision: Long? = null): SystemRestartResponse {

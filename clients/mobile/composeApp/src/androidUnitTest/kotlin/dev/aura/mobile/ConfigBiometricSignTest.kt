@@ -3,6 +3,7 @@ package dev.aura.mobile
 import dev.aura.mobile.crypto.AuraCrypto
 import dev.aura.mobile.domain.ConfigControlCoordinator
 import dev.aura.mobile.network.AuraApiClient
+import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
 import dev.aura.mobile.security.DevicePublicKey
@@ -26,6 +27,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConfigBiometricSignTest {
@@ -59,9 +61,9 @@ class ConfigBiometricSignTest {
 
     @Test
     fun signsCanonicalApplyV1Challenge() = runTest {
-        // 1. Verify RFC 8785 JCS key sorting and no HTML escaping (<, >, & preserved literally).
         val patchA = buildJsonObject {
             put("z_note", "a < b & c > d")
+            put("cap", 10.0)
             putJsonObject("models") {
                 put("provider", "anthropic")
                 put("base_url", "https://api.anthropic.com")
@@ -72,34 +74,48 @@ class ConfigBiometricSignTest {
                 put("base_url", "https://api.anthropic.com")
                 put("provider", "anthropic")
             }
+            put("cap", 10)
             put("z_note", "a < b & c > d")
         }
         val canonicalA = AuraCrypto.canonicalConfigJson(patchA)
         val canonicalB = AuraCrypto.canonicalConfigJson(patchB)
         assertEquals(
-            """{"models":{"base_url":"https://api.anthropic.com","provider":"anthropic"},"z_note":"a < b & c > d"}""",
+            """{"cap":10,"models":{"base_url":"https://api.anthropic.com","provider":"anthropic"},"z_note":"a < b & c > d"}""",
             canonicalA,
         )
         assertEquals(canonicalA, canonicalB)
         val digest = AuraCrypto.canonicalConfigSha256(patchA)
         assertEquals(64, digest.length)
 
-        // 2. Verify exact NUL-delimited aura-config-apply-v1 signing payload via ConfigControlCoordinator.
         val nonce = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         val deviceId = "dev_owner_42"
         val baseRev = 7L
         val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
         var capturedChallengeDigest = ""
+        var capturedProbeBody = ""
 
         val engine = MockEngine { req ->
-            assertEquals("/v1/app/config/challenge", req.url.encodedPath)
-            val body = Json.parseToJsonElement((req.body as TextContent).text).jsonObject
-            capturedChallengeDigest = body["payload_sha256"]!!.jsonPrimitive.content
-            respond(
-                content = """{"nonce":"$nonce","domain":"aura-config-apply-v1","device_id":"$deviceId","action_kind":"config_apply","base_revision":$baseRev,"payload_sha256":"$capturedChallengeDigest","expires_at":"2026-12-19T12:01:00Z"}""",
-                status = HttpStatusCode.OK,
-                headers = jsonHeaders,
-            )
+            val bodyText = (req.body as? TextContent)?.text.orEmpty()
+            when (req.url.encodedPath) {
+                "/v1/app/config/challenge" -> {
+                    val body = Json.parseToJsonElement(bodyText).jsonObject
+                    capturedChallengeDigest = body["payload_sha256"]!!.jsonPrimitive.content
+                    respond(
+                        content = """{"nonce":"$nonce","domain":"aura-config-apply-v1","device_id":"$deviceId","action_kind":"config_apply","base_revision":$baseRev,"payload_sha256":"$capturedChallengeDigest","expires_at":"2026-12-19T12:01:00Z"}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                "/v1/app/config/test-connection" -> {
+                    capturedProbeBody = bodyText
+                    respond(
+                        content = """{"ok":true,"status":200,"latency_ms":12,"message":"ok"}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                }
+                else -> error("Unexpected path: ${req.url.encodedPath}")
+            }
         }
 
         val paired = PairedDeviceState(
@@ -129,5 +145,18 @@ class ConfigBiometricSignTest {
 
         val expectedPayload = "aura-config-apply-v1\u0000$deviceId\u0000$nonce\u0000$baseRev\u0000$digest".encodeToByteArray()
         assertArrayEquals(expectedPayload, keyStore.lastSignedMessage)
+
+        val probeRes = coordinator.testConnection(
+            request = TestConnectionRequest(
+                kind = "models",
+                provider = "ollama",
+                baseUrl = "http://127.0.0.1:11434/v1",
+                allowPrivateEndpoint = true,
+            ),
+            baseRevision = baseRev,
+        )
+        assertTrue(probeRes.ok)
+        assertTrue(capturedProbeBody.contains("\"allow_private_endpoint\":true"))
+        assertTrue(capturedProbeBody.contains("\"signature\":\"YmFzZTY0X3NpZ25hdHVyZQ==\""))
     }
 }

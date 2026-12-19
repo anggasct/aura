@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,7 +74,6 @@ func TestUnclaimedSetupModeQRTokenSingleUseAndPermanentLockout(t *testing.T) {
 
 	h := newHandler()
 
-	// 1. Unclaimed status returns 200 with fingerprint & protocol version.
 	statusRec := httptest.NewRecorder()
 	h.ServeHTTP(statusRec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/app/setup/status", http.NoBody))
 	if statusRec.Code != http.StatusOK {
@@ -87,7 +87,6 @@ func TestUnclaimedSetupModeQRTokenSingleUseAndPermanentLockout(t *testing.T) {
 		t.Fatalf("unexpected setup status: %+v", statusBody)
 	}
 
-	// 2. Issue single-use 256-bit token (SHA-256 hashed in SQLite) and verify QR/URIs.
 	expiredToken, expiredAt, err := cfgStore.IssueSetupToken(ctx)
 	if err != nil {
 		t.Fatalf("IssueSetupToken (expired): %v", err)
@@ -104,7 +103,6 @@ func TestUnclaimedSetupModeQRTokenSingleUseAndPermanentLockout(t *testing.T) {
 		t.Fatalf("setup card missing fingerprint or deep link: %s", card)
 	}
 
-	// Verify only SHA-256 hash is stored in app_setup_token (never raw token).
 	var storedHash string
 	sum := sha256.Sum256([]byte(expiredToken))
 	wantHash := hex.EncodeToString(sum[:])
@@ -130,7 +128,6 @@ func TestUnclaimedSetupModeQRTokenSingleUseAndPermanentLockout(t *testing.T) {
 		return rec
 	}
 
-	// 3. Invalid token fails with 401 setup_token_invalid.
 	badRec := postClaim(h, appchannel.SetupClaimRequest{
 		SetupToken:   "0000000000000000000000000000000000000000000000000000000000000000",
 		DeviceName:   "Owner Phone",
@@ -142,7 +139,6 @@ func TestUnclaimedSetupModeQRTokenSingleUseAndPermanentLockout(t *testing.T) {
 		t.Fatalf("invalid token response = %d %s, want 401 %s", badRec.Code, badRec.Body.String(), configcontrol.ErrorCodeSetupTokenInvalid)
 	}
 
-	// 4. Expired token (after 15-minute TTL) fails with 401 setup_token_expired.
 	now = now.Add(configcontrol.SetupTokenTTL + time.Second)
 	expRec := postClaim(h, appchannel.SetupClaimRequest{
 		SetupToken:   expiredToken,
@@ -155,20 +151,46 @@ func TestUnclaimedSetupModeQRTokenSingleUseAndPermanentLockout(t *testing.T) {
 		t.Fatalf("expired token response = %d %s, want 401 %s", expRec.Code, expRec.Body.String(), configcontrol.ErrorCodeSetupTokenExpired)
 	}
 
-	// 5. Fresh token succeeds and grants Owner device with CapabilityConfigAdmin.
 	validToken, _, err := cfgStore.IssueSetupToken(ctx)
 	if err != nil {
 		t.Fatalf("IssueSetupToken (valid): %v", err)
 	}
-	claimRec := postClaim(h, appchannel.SetupClaimRequest{
-		SetupToken:   validToken,
-		DeviceName:   "Owner Pixel",
-		Platform:     appdevice.PlatformAndroid,
-		PublicKeyAlg: appdevice.KeyAlgEd25519,
-		PublicKeyB64: pubB64,
-	})
-	if claimRec.Code != http.StatusOK {
-		t.Fatalf("POST /v1/app/setup/claim = %d, want 200; body=%s", claimRec.Code, claimRec.Body.String())
+	results := make([]*httptest.ResponseRecorder, 2)
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx] = postClaim(h, appchannel.SetupClaimRequest{
+				SetupToken:   validToken,
+				DeviceName:   "Owner Pixel",
+				Platform:     appdevice.PlatformAndroid,
+				PublicKeyAlg: appdevice.KeyAlgEd25519,
+				PublicKeyB64: pubB64,
+			})
+		}(i)
+	}
+	wg.Wait()
+
+	var claimRec *httptest.ResponseRecorder
+	okCount := 0
+	for _, rec := range results {
+		if rec.Code == http.StatusOK {
+			okCount++
+			claimRec = rec
+		} else if rec.Code != http.StatusGone && rec.Code != http.StatusUnauthorized {
+			t.Fatalf("concurrent loser status = %d %s, want 410 or 401", rec.Code, rec.Body.String())
+		}
+	}
+	if okCount != 1 || claimRec == nil {
+		t.Fatalf("concurrent claim okCount = %d, want 1", okCount)
+	}
+	var ownerCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_device WHERE principal_class = 'owner' AND revoked_at = ''`).Scan(&ownerCount); err != nil {
+		t.Fatalf("count owner devices: %v", err)
+	}
+	if ownerCount != 1 {
+		t.Fatalf("active owner device count = %d, want 1", ownerCount)
 	}
 	var claimBody appchannel.SetupClaimResponse
 	if err := json.Unmarshal(claimRec.Body.Bytes(), &claimBody); err != nil {
@@ -181,7 +203,6 @@ func TestUnclaimedSetupModeQRTokenSingleUseAndPermanentLockout(t *testing.T) {
 		t.Fatalf("claimed owner device missing %s capability: %v", appdevice.CapabilityConfigAdmin, claimBody.Capabilities)
 	}
 
-	// Verify the newly claimed owner device authenticates to /v1/app/config.
 	cfgReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/app/config", http.NoBody)
 	cfgReq.Header.Set("Authorization", "Bearer "+claimBody.Credential)
 	cfgRec := httptest.NewRecorder()
@@ -190,7 +211,6 @@ func TestUnclaimedSetupModeQRTokenSingleUseAndPermanentLockout(t *testing.T) {
 		t.Fatalf("GET /v1/app/config with claimed owner credential = %d, want 200; body=%s", cfgRec.Code, cfgRec.Body.String())
 	}
 
-	// 6. Single-use & permanent lockout: replay and post-restart fresh handler both return 410 setup_already_claimed.
 	restartedHandler := newHandler()
 
 	replayRec := postClaim(restartedHandler, appchannel.SetupClaimRequest{

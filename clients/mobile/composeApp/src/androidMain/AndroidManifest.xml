@@ -53,6 +53,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="aura" android:host="pair" />
+                <data android:scheme="aura" android:host="setup" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
