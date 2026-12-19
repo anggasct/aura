@@ -43,6 +43,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
 	"github.com/anggasct/aura/internal/modules/memory"
+	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -636,26 +637,35 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	memoryOperations := memory.UnavailableOperations()
-	if a.memory != nil {
-		memoryOperations, err = memory.NewOperations(&memory.OperationDeps{
-			Service: a.memory,
-			Logger:  a.logger,
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
 	priceReg, err := openPriceRegistry(ctx, a.logger, cfg, a.result.Path)
 	if err != nil {
 		return nil, err
 	}
 	usageLedger, err := usage.NewTurnLedger(
-		cfg.Usage, cfg.Access, a.db, priceReg, a.logger,
+		&cfg.Usage, cfg.Access, a.db, priceReg, a.logger,
 		usage.WithReviewerPoolCaps(cfg.Reviewer.Budget.DailyCapMicros, cfg.Reviewer.Budget.MonthlyCapMicros),
 	)
 	if err != nil {
 		return nil, err
+	}
+	memoryOperations := memory.UnavailableOperations()
+	if a.memory != nil {
+		consSvc, cerr := buildMemoryConsolidation(ctx, cfg, a.db, a.models, usageLedger, nil, a.logger)
+		if cerr != nil {
+			return nil, cerr
+		}
+		consOps, oerr := memoryconsolidation.NewOperations(&memoryconsolidation.OperationDeps{Service: consSvc})
+		if oerr != nil {
+			return nil, oerr
+		}
+		memoryOperations, err = memory.NewOperations(&memory.OperationDeps{
+			Service:       a.memory,
+			Consolidation: consOps,
+			Logger:        a.logger,
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	profileOperations := profile.UnavailableOperations()
 	if a.profile != nil {

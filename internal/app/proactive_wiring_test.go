@@ -162,7 +162,7 @@ func TestProactiveWiringObservesLiveSourcesAndSubmitsBroadcasts(t *testing.T) {
 		t.Fatalf("broadcaster: %v", err)
 	}
 
-	ledger, err := usage.NewTurnLedger(cfg.Usage, nil, db, usage.NewPriceRegistry(), nil)
+	ledger, err := usage.NewTurnLedger(&cfg.Usage, nil, db, usage.NewPriceRegistry(), nil)
 	if err != nil {
 		t.Fatalf("usage ledger: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestProactiveOperationsThroughRegistrySuppressListBudgetAndRun(t *testing.T
 	if err != nil {
 		t.Fatalf("broadcaster: %v", err)
 	}
-	ledger, err := usage.NewTurnLedger(cfg.Usage, nil, db, usage.NewPriceRegistry(), nil)
+	ledger, err := usage.NewTurnLedger(&cfg.Usage, nil, db, usage.NewPriceRegistry(), nil)
 	if err != nil {
 		t.Fatalf("usage ledger: %v", err)
 	}

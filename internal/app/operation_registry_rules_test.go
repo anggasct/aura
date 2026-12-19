@@ -576,7 +576,8 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		t.Fatalf("privacy.NewOperations: %v", err)
 	}
 	usagePrices := usage.NewPriceRegistry()
-	usageLedger, err := usage.NewTurnLedger(usage.Default(), nil, db, usagePrices, nil)
+	usageDefaults := usage.Default()
+	usageLedger, err := usage.NewTurnLedger(&usageDefaults, nil, db, usagePrices, nil)
 	if err != nil {
 		t.Fatalf("usage.NewTurnLedger: %v", err)
 	}
@@ -1434,7 +1435,9 @@ var registrySampleInput = map[string]string{
 	"aura_mcp_trust_approve":      `{"server":"docs"}`,
 	"aura_mcp_trust_revoke":       `{"server":"docs"}`,
 	"aura_memory_forget":          `{"id":"mem-a1"}`,
+	"aura_memory_graph_search":    `{}`,
 	"aura_memory_inspect":         `{}`,
+	"aura_memory_playbooks_list":  `{}`,
 	"aura_memory_purge":           `{}`,
 	"aura_memory_search":          `{"query":"alpha"}`,
 	"aura_models_circuit_reset":   `{"definition_id":"primary"}`,

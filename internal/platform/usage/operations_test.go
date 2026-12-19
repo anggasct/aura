@@ -28,7 +28,7 @@ func newUsageOpsRigWithConfig(t *testing.T, cfg usage.Config) (*operationtest.Ri
 	}); err != nil {
 		t.Fatalf("prices.Put: %v", err)
 	}
-	ledger, err := usage.NewTurnLedger(cfg, nil, db, prices, nil)
+	ledger, err := usage.NewTurnLedger(&cfg, nil, db, prices, nil)
 	if err != nil {
 		t.Fatalf("usage.NewTurnLedger: %v", err)
 	}

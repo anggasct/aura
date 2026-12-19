@@ -328,7 +328,8 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		t.Fatalf("privacy.NewOperations: %v", err)
 	}
 	usagePrices := usage.NewPriceRegistry()
-	usageLedger, err := usage.NewTurnLedger(usage.Default(), nil, db, usagePrices, nil)
+	usageDefaults := usage.Default()
+	usageLedger, err := usage.NewTurnLedger(&usageDefaults, nil, db, usagePrices, nil)
 	if err != nil {
 		t.Fatalf("usage.NewTurnLedger: %v", err)
 	}

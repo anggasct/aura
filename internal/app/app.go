@@ -48,6 +48,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
+	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -1051,6 +1052,10 @@ func (b *build) buildCommandParts(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		consStore, err := memoryconsolidation.NewSQLiteStore(b.db)
+		if err != nil {
+			return err
+		}
 		service, err := memory.NewService(memStore, resolvedAllSecrets(b.cfg), &memory.ServiceOptions{
 			MaxDocuments:     b.cfg.Memory.MaxDocuments,
 			TokenBudget:      b.cfg.Memory.RecallTokenBudget,
@@ -1064,6 +1069,14 @@ func (b *build) buildCommandParts(ctx context.Context) error {
 			Embedding:        embedSettings,
 			SecretSource:     &strictSecretSource{cfg: b.cfg},
 			Vectors:          memStore,
+			OnForget: func(fctx context.Context, ownerID string, docIDs, sessionIDs []string) error {
+				now := time.Now().UTC()
+				if _, ferr := consStore.CascadeForgetDocuments(fctx, ownerID, docIDs, now); ferr != nil {
+					return ferr
+				}
+				_, ferr := consStore.CascadeForgetSessions(fctx, ownerID, sessionIDs, now)
+				return ferr
+			},
 		})
 		if err != nil {
 			return err
@@ -1476,7 +1489,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	ledger, err := usage.NewTurnLedger(
-		b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger,
+		&b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger,
 		usage.WithReviewerPoolCaps(b.cfg.Reviewer.Budget.DailyCapMicros, b.cfg.Reviewer.Budget.MonthlyCapMicros),
 	)
 	if err != nil {

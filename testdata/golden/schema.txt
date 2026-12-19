@@ -238,6 +238,12 @@ CREATE TABLE limitation_triage_event (id TEXT PRIMARY KEY CHECK (length(id) BETW
 table mcp_trust on mcp_trust
 CREATE TABLE mcp_trust (server_name TEXT PRIMARY KEY, config_digest TEXT NOT NULL DEFAULT '', config_decision TEXT NOT NULL DEFAULT '' CHECK (config_decision IN ('','approved','pending','denied')), digest TEXT NOT NULL DEFAULT '', decision TEXT NOT NULL DEFAULT '' CHECK (decision IN ('','approved','pending','denied')), capabilities_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(capabilities_json)), tools_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(tools_json)), reviewed_at TEXT, updated_at TEXT NOT NULL)
 
+table memory_consolidation_cursor on memory_consolidation_cursor
+CREATE TABLE memory_consolidation_cursor (owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(agent_id)) > 0), last_doc_created_at TEXT NOT NULL DEFAULT '', last_doc_id TEXT NOT NULL DEFAULT '', generation INTEGER NOT NULL DEFAULT 1 CHECK (generation > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0), PRIMARY KEY (owner_id, agent_id))
+
+table memory_consolidation_run on memory_consolidation_run
+CREATE TABLE memory_consolidation_run (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(agent_id)) > 0), trigger_kind TEXT NOT NULL CHECK (trigger_kind IN ('idle','manual','rebuild')), generation INTEGER NOT NULL CHECK (generation > 0), status TEXT NOT NULL CHECK (status IN ('running','succeeded','budget_paused','superseded','failed')), watermark_doc_created_at TEXT NOT NULL DEFAULT '', watermark_doc_id TEXT NOT NULL DEFAULT '', docs_scanned INTEGER NOT NULL DEFAULT 0 CHECK (docs_scanned >= 0), entities_upserted INTEGER NOT NULL DEFAULT 0 CHECK (entities_upserted >= 0), relations_upserted INTEGER NOT NULL DEFAULT 0 CHECK (relations_upserted >= 0), contradictions_resolved INTEGER NOT NULL DEFAULT 0 CHECK (contradictions_resolved >= 0), playbooks_proposed INTEGER NOT NULL DEFAULT 0 CHECK (playbooks_proposed >= 0), tokens_used INTEGER NOT NULL DEFAULT 0 CHECK (tokens_used >= 0), cost_micros INTEGER NOT NULL DEFAULT 0 CHECK (cost_micros >= 0), started_at TEXT NOT NULL CHECK (length(trim(started_at)) > 0), finished_at TEXT, error_code TEXT NOT NULL DEFAULT '')
+
 table memory_document on memory_document
 CREATE TABLE memory_document (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK (kind IN ('event_text','summary')), source_from_sequence INTEGER NOT NULL CHECK (source_from_sequence > 0), source_to_sequence INTEGER NOT NULL CHECK (source_to_sequence >= source_from_sequence), content TEXT NOT NULL, trust_label TEXT NOT NULL CHECK (trust_label IN ('owner_input','untrusted_external','derived_untrusted')), prompt_version TEXT, model_protocol TEXT, model_name TEXT, created_at TEXT NOT NULL, expires_at TEXT, agent_id TEXT NOT NULL DEFAULT 'main', tainted INTEGER CHECK (tainted IN (0,1)), UNIQUE (session_id, kind, source_from_sequence, source_to_sequence, prompt_version))
 
@@ -246,6 +252,15 @@ CREATE VIRTUAL TABLE memory_document_fts USING fts5(content, content='memory_doc
 
 table memory_embedding on memory_embedding
 CREATE TABLE memory_embedding (document_id TEXT PRIMARY KEY REFERENCES memory_document(id) ON DELETE CASCADE, fingerprint TEXT NOT NULL, content_sha256 TEXT NOT NULL, vector BLOB NOT NULL, created_at TEXT NOT NULL)
+
+table memory_playbook on memory_playbook
+CREATE TABLE memory_playbook (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(agent_id)) > 0), slug TEXT NOT NULL CHECK (length(trim(slug)) > 0), title TEXT NOT NULL CHECK (length(trim(title)) > 0), trigger_pattern TEXT NOT NULL CHECK (length(trim(trigger_pattern)) > 0), steps_json TEXT NOT NULL CHECK (json_valid(steps_json)), status TEXT NOT NULL CHECK (status IN ('quarantined','verified','active','retired')), tainted INTEGER NOT NULL CHECK (tainted IN (0,1)), source_session_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(source_session_ids_json)), benchmark_run_id TEXT NOT NULL DEFAULT '', verified_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0), UNIQUE (owner_id, agent_id, slug))
+
+table memory_relation on memory_relation
+CREATE TABLE memory_relation (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(agent_id)) > 0), subject_entity_id TEXT NOT NULL REFERENCES profile_entity(id) ON DELETE CASCADE, predicate TEXT NOT NULL CHECK (length(trim(predicate)) > 0), object_entity_id TEXT REFERENCES profile_entity(id) ON DELETE CASCADE, object_literal TEXT NOT NULL DEFAULT '', confidence REAL NOT NULL CHECK (confidence >= 0.0 AND confidence <= 1.0), tainted INTEGER NOT NULL CHECK (tainted IN (0,1)), valid_from TEXT NOT NULL CHECK (length(trim(valid_from)) > 0), valid_until TEXT, superseded_by TEXT REFERENCES memory_relation(id) ON DELETE SET NULL, source_doc_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(source_doc_ids_json)), needs_reverify INTEGER NOT NULL DEFAULT 0 CHECK (needs_reverify IN (0,1)), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), CHECK ((object_entity_id IS NOT NULL AND length(trim(object_entity_id)) > 0) OR length(trim(object_literal)) > 0), CHECK (superseded_by IS NULL OR superseded_by <> id), CHECK (valid_until IS NULL OR valid_until >= valid_from))
+
+table memory_relation_source on memory_relation_source
+CREATE TABLE memory_relation_source (relation_id TEXT NOT NULL REFERENCES memory_relation(id) ON DELETE CASCADE, source_doc_id TEXT NOT NULL CHECK (length(trim(source_doc_id)) > 0), PRIMARY KEY (relation_id, source_doc_id))
 
 table model_circuit_checkpoint on model_circuit_checkpoint
 CREATE TABLE model_circuit_checkpoint (circuit_key TEXT PRIMARY KEY, config_digest TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('closed','open','half_open')), consecutive_failures INTEGER NOT NULL CHECK (consecutive_failures >= 0), open_until TEXT, updated_at TEXT NOT NULL)
@@ -305,7 +320,7 @@ table profile_embedding on profile_embedding
 CREATE TABLE profile_embedding (fact_id TEXT PRIMARY KEY REFERENCES profile_fact(id) ON DELETE CASCADE, fingerprint TEXT NOT NULL, content_sha256 TEXT NOT NULL, vector BLOB NOT NULL, created_at TEXT NOT NULL)
 
 table profile_entity on profile_entity
-CREATE TABLE profile_entity (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(agent_id)) > 0), kind TEXT NOT NULL CHECK (kind IN ('person','place','project','thing','organization')), canonical_name TEXT NOT NULL CHECK (length(trim(canonical_name)) > 0), canonical_key TEXT NOT NULL CHECK (length(trim(canonical_key)) > 0), aliases_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(aliases_json)), summary TEXT NOT NULL DEFAULT '', taint_source TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(owner_id, agent_id, kind, canonical_key))
+CREATE TABLE profile_entity (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(agent_id)) > 0), kind TEXT NOT NULL CHECK (kind IN ('person','place','project','thing','organization','concept','commitment','preference')), canonical_name TEXT NOT NULL CHECK (length(trim(canonical_name)) > 0), canonical_key TEXT NOT NULL CHECK (length(trim(canonical_key)) > 0), aliases_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(aliases_json)), summary TEXT NOT NULL DEFAULT '', taint_source TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(owner_id, agent_id, kind, canonical_key))
 
 table profile_entity_fts on profile_entity_fts
 CREATE VIRTUAL TABLE profile_entity_fts USING fts5(canonical_name, aliases_json, summary, content='profile_entity', content_rowid='rowid', tokenize='unicode61')
@@ -413,10 +428,10 @@ table usage_entry on usage_entry
 CREATE TABLE usage_entry (id TEXT PRIMARY KEY, reservation_id TEXT NOT NULL UNIQUE REFERENCES usage_reservation(id) ON DELETE RESTRICT, provider_usage_id TEXT, input_tokens INTEGER NOT NULL CHECK (input_tokens >= 0), output_tokens INTEGER NOT NULL CHECK (output_tokens >= 0), usage_json TEXT NOT NULL, cost_micros INTEGER NOT NULL CHECK (cost_micros >= 0), accounting TEXT NOT NULL CHECK (accounting IN ('reported','estimated','reconciled')), price_version TEXT NOT NULL, recorded_at TEXT NOT NULL)
 
 table usage_pool_cap on usage_pool_cap
-CREATE TABLE usage_pool_cap (pool TEXT PRIMARY KEY CHECK (pool IN ('proactive', 'self_improvement', 'reviewer')), daily_cap_micros INTEGER NOT NULL CHECK (daily_cap_micros >= 0), monthly_cap_micros INTEGER NOT NULL CHECK (monthly_cap_micros >= 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
+CREATE TABLE usage_pool_cap (pool TEXT PRIMARY KEY CHECK (pool IN ('proactive', 'self_improvement', 'reviewer', 'consolidation')), daily_cap_micros INTEGER NOT NULL CHECK (daily_cap_micros >= 0), monthly_cap_micros INTEGER NOT NULL CHECK (monthly_cap_micros >= 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
 
 table usage_reservation on usage_reservation
-CREATE TABLE usage_reservation (id TEXT PRIMARY KEY, invocation_id TEXT NOT NULL, attempt INTEGER NOT NULL, model_definition_id TEXT NOT NULL, window_day TEXT NOT NULL, window_month TEXT NOT NULL, reserved_cost_micros INTEGER NOT NULL CHECK (reserved_cost_micros >= 0), state TEXT NOT NULL CHECK (state IN ('active','settled','expired','reconciled')), expires_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, agent_id TEXT, principal_id TEXT, principal_class TEXT, reserved_tokens INTEGER NOT NULL DEFAULT 0 CHECK (reserved_tokens >= 0), budget_pool TEXT NOT NULL DEFAULT 'chat' CHECK (budget_pool IN ('chat', 'proactive', 'self_improvement', 'reviewer')), scope_key TEXT NOT NULL DEFAULT '', UNIQUE(invocation_id, attempt))
+CREATE TABLE usage_reservation (id TEXT PRIMARY KEY, invocation_id TEXT NOT NULL, attempt INTEGER NOT NULL, model_definition_id TEXT NOT NULL, window_day TEXT NOT NULL, window_month TEXT NOT NULL, reserved_cost_micros INTEGER NOT NULL CHECK (reserved_cost_micros >= 0), state TEXT NOT NULL CHECK (state IN ('active','settled','expired','reconciled')), expires_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, agent_id TEXT, principal_id TEXT, principal_class TEXT, reserved_tokens INTEGER NOT NULL DEFAULT 0 CHECK (reserved_tokens >= 0), budget_pool TEXT NOT NULL DEFAULT 'chat' CHECK (budget_pool IN ('chat', 'proactive', 'self_improvement', 'reviewer', 'consolidation')), scope_key TEXT NOT NULL DEFAULT '', UNIQUE(invocation_id, attempt))
 
 table usage_scope_cap on usage_scope_cap
 CREATE TABLE usage_scope_cap (scope_key TEXT PRIMARY KEY CHECK (length(trim(scope_key)) > 0), cap_micros INTEGER NOT NULL CHECK (cap_micros > 0), enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
@@ -739,6 +754,9 @@ CREATE UNIQUE INDEX limitation_occurrence_self_report_key_idx ON limitation_occu
 index limitation_triage_event_entry_idx on limitation_triage_event
 CREATE INDEX limitation_triage_event_entry_idx ON limitation_triage_event(entry_id, created_at DESC)
 
+index memory_consolidation_run_scope_idx on memory_consolidation_run
+CREATE INDEX memory_consolidation_run_scope_idx ON memory_consolidation_run(owner_id, agent_id, started_at DESC, id DESC)
+
 index memory_document_owner_agent_idx on memory_document
 CREATE INDEX memory_document_owner_agent_idx ON memory_document(owner_id, agent_id, created_at)
 
@@ -747,6 +765,15 @@ CREATE INDEX memory_document_source_idx ON memory_document(session_id, source_fr
 
 index memory_embedding_fp_idx on memory_embedding
 CREATE INDEX memory_embedding_fp_idx ON memory_embedding(fingerprint)
+
+index memory_playbook_owner_status_idx on memory_playbook
+CREATE INDEX memory_playbook_owner_status_idx ON memory_playbook(owner_id, agent_id, status)
+
+index memory_relation_source_doc_idx on memory_relation_source
+CREATE INDEX memory_relation_source_doc_idx ON memory_relation_source(source_doc_id)
+
+index memory_relation_subject_idx on memory_relation
+CREATE INDEX memory_relation_subject_idx ON memory_relation(owner_id, agent_id, subject_entity_id, predicate)
 
 index operation_receipt_created_idx on operation_receipt
 CREATE INDEX operation_receipt_created_idx ON operation_receipt(created_at)

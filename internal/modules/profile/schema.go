@@ -660,6 +660,52 @@ DROP TABLE profile_fact_keep;
 
 const temporalMemoryStepVersion = 60
 
+const entityKindExpansionStepVersion = 103
+
+const entityKindExpansionStepSQL = `
+DROP TRIGGER IF EXISTS profile_entity_fts_insert;
+DROP TRIGGER IF EXISTS profile_entity_fts_delete;
+DROP TRIGGER IF EXISTS profile_entity_fts_update;
+
+CREATE TABLE profile_entity_new (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(agent_id)) > 0),
+    kind TEXT NOT NULL CHECK (kind IN ('person','place','project','thing','organization','concept','commitment','preference')),
+    canonical_name TEXT NOT NULL CHECK (length(trim(canonical_name)) > 0),
+    canonical_key TEXT NOT NULL CHECK (length(trim(canonical_key)) > 0),
+    aliases_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(aliases_json)),
+    summary TEXT NOT NULL DEFAULT '',
+    taint_source TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(owner_id, agent_id, kind, canonical_key)
+);
+
+INSERT INTO profile_entity_new (
+    id, owner_id, agent_id, kind, canonical_name, canonical_key,
+    aliases_json, summary, taint_source, created_at, updated_at
+)
+SELECT
+    id, owner_id, agent_id, kind, canonical_name, canonical_key,
+    aliases_json, summary, taint_source, created_at, updated_at
+FROM profile_entity;
+
+DROP TABLE profile_entity;
+ALTER TABLE profile_entity_new RENAME TO profile_entity;
+
+CREATE INDEX profile_entity_owner_agent_kind_idx
+    ON profile_entity(owner_id, agent_id, kind, canonical_key);
+
+CREATE TRIGGER profile_entity_fts_insert AFTER INSERT ON profile_entity BEGIN INSERT INTO profile_entity_fts(rowid, canonical_name, aliases_json, summary) VALUES (new.rowid, new.canonical_name, new.aliases_json, new.summary); END;
+
+CREATE TRIGGER profile_entity_fts_delete AFTER DELETE ON profile_entity BEGIN INSERT INTO profile_entity_fts(profile_entity_fts, rowid, canonical_name, aliases_json, summary) VALUES ('delete', old.rowid, old.canonical_name, old.aliases_json, old.summary); END;
+
+CREATE TRIGGER profile_entity_fts_update AFTER UPDATE OF canonical_name, aliases_json, summary ON profile_entity BEGIN INSERT INTO profile_entity_fts(profile_entity_fts, rowid, canonical_name, aliases_json, summary) VALUES ('delete', old.rowid, old.canonical_name, old.aliases_json, old.summary); INSERT INTO profile_entity_fts(rowid, canonical_name, aliases_json, summary) VALUES (new.rowid, new.canonical_name, new.aliases_json, new.summary); END;
+
+INSERT INTO profile_entity_fts(profile_entity_fts) VALUES ('rebuild');
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "profile",
@@ -671,6 +717,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: personCategoryStepVersion, SQL: personCategoryStepSQL},
 			{Version: taxonomyCategoriesStepVersion, SQL: taxonomyCategoriesStepSQL},
 			{Version: temporalMemoryStepVersion, SQL: temporalMemoryStepSQL},
+			{Version: entityKindExpansionStepVersion, SQL: entityKindExpansionStepSQL, DisableForeignKeys: true},
 		},
 	}
 }

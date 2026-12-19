@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -15,22 +16,23 @@ import (
 )
 
 type Deps struct {
-	Config       Config
-	DB           *sql.DB
-	Sessions     SessionReader
-	TaintMarks   TaintMarksReader
-	LiveWindow   LiveWindowLookup
-	Scopes       RecallScopes
-	Secrets      Secrets
-	SecretSource SecretSource
-	Embedder     Embedder
-	Embedding    *EmbeddingSettings
-	Models       ModelSource
-	ModelConfig  *model.Config
-	ModelRoutes  map[string]model.ModelRoute
-	Observer     Observer
-	CheckTimeout time.Duration
-	Logger       *slog.Logger
+	Config        Config
+	DB            *sql.DB
+	Sessions      SessionReader
+	TaintMarks    TaintMarksReader
+	LiveWindow    LiveWindowLookup
+	Scopes        RecallScopes
+	Secrets       Secrets
+	SecretSource  SecretSource
+	Embedder      Embedder
+	Embedding     *EmbeddingSettings
+	Models        ModelSource
+	ModelConfig   *model.Config
+	ModelRoutes   map[string]model.ModelRoute
+	Observer      Observer
+	Consolidation *consolidation.Service
+	CheckTimeout  time.Duration
+	Logger        *slog.Logger
 }
 
 var (
@@ -40,16 +42,17 @@ var (
 )
 
 type Module struct {
-	cfg          Config
-	store        *SQLiteStore
-	service      *Service
-	provider     *Provider
-	summaryModel *SummaryModel
-	summarizer   Summarizer
-	operations   *Operations
-	embedding    *EmbeddingSettings
-	checkTimeout time.Duration
-	logger       *slog.Logger
+	cfg           Config
+	store         *SQLiteStore
+	service       *Service
+	provider      *Provider
+	summaryModel  *SummaryModel
+	summarizer    Summarizer
+	operations    *Operations
+	consolidation *consolidation.Service
+	embedding     *EmbeddingSettings
+	checkTimeout  time.Duration
+	logger        *slog.Logger
 }
 
 func New(ctx context.Context, deps *Deps) (*Module, error) {
@@ -76,6 +79,14 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	if taintMarks == nil {
 		taintMarks = turnstore.NewTaintReader(deps.DB)
 	}
+	var onForget func(ctx context.Context, ownerID string, docIDs, sessionIDs []string) error
+	if deps.Consolidation != nil {
+		consSvc := deps.Consolidation
+		onForget = func(ctx context.Context, ownerID string, docIDs, sessionIDs []string) error {
+			_, err := consSvc.CascadeForget(ctx, ownerID, docIDs, sessionIDs)
+			return err
+		}
+	}
 	service, err := NewService(store, deps.Secrets, &ServiceOptions{
 		MaxDocuments:     deps.Config.MaxDocuments,
 		TokenBudget:      deps.Config.RecallTokenBudget,
@@ -90,6 +101,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		Embedding:        deps.Embedding,
 		SecretSource:     deps.SecretSource,
 		Vectors:          store,
+		OnForget:         onForget,
 		Logger:           deps.Logger,
 	})
 	if err != nil {
@@ -97,28 +109,40 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	}
 	summaryModel, summarizer := BuildSummary(ctx, deps.ModelConfig, deps.ModelRoutes, deps.Models, deps.Logger, deps.Observer)
 	provider, err := NewProvider(service, &ProviderConfig{
-		Scopes:     deps.Scopes,
-		LiveWindow: deps.LiveWindow,
-		Logger:     deps.Logger,
+		Scopes:        deps.Scopes,
+		LiveWindow:    deps.LiveWindow,
+		Consolidation: deps.Consolidation,
+		Logger:        deps.Logger,
 	})
 	if err != nil {
 		return nil, err
 	}
-	operations, err := NewOperations(&OperationDeps{Service: service, Scopes: deps.Scopes, Logger: deps.Logger})
+	var consOps *consolidation.Operations
+	if deps.Consolidation != nil {
+		consOps, err = consolidation.NewOperations(&consolidation.OperationDeps{
+			Service: deps.Consolidation,
+			Scopes:  deps.Scopes,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	operations, err := NewOperations(&OperationDeps{Service: service, Scopes: deps.Scopes, Consolidation: consOps, Logger: deps.Logger})
 	if err != nil {
 		return nil, err
 	}
 	return &Module{
-		cfg:          deps.Config,
-		store:        store,
-		service:      service,
-		provider:     provider,
-		summaryModel: summaryModel,
-		summarizer:   summarizer,
-		operations:   operations,
-		embedding:    deps.Embedding,
-		checkTimeout: deps.CheckTimeout,
-		logger:       deps.Logger,
+		cfg:           deps.Config,
+		store:         store,
+		service:       service,
+		provider:      provider,
+		summaryModel:  summaryModel,
+		summarizer:    summarizer,
+		operations:    operations,
+		consolidation: deps.Consolidation,
+		embedding:     deps.Embedding,
+		checkTimeout:  deps.CheckTimeout,
+		logger:        deps.Logger,
 	}, nil
 }
 
@@ -176,5 +200,15 @@ func (m *Module) EmbedLoop() func(context.Context) {
 	service := m.service
 	return func(ctx context.Context) {
 		service.RunEmbeddingBackfill(ctx, defaultBackfillInterval)
+	}
+}
+
+func (m *Module) ConsolidationLoop() func(context.Context) {
+	if m == nil || !m.cfg.Consolidation.Enabled || m.consolidation == nil {
+		return nil
+	}
+	cons := m.consolidation
+	return func(ctx context.Context) {
+		cons.Run(ctx)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
+	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
@@ -63,6 +64,7 @@ func Schemas() []sqlite.SchemaOwner {
 		webhook.Schema(),
 		knowledge.Schema(),
 		memory.Schema(),
+		memoryconsolidation.Schema(),
 		profile.Schema(),
 		schedule.Schema(),
 		broadcast.Schema(),

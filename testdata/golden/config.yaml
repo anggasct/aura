@@ -180,6 +180,8 @@ usage:
   proactive_monthly_budget_micros: 20000000
   self_improvement_daily_budget_micros: 1000000
   self_improvement_monthly_budget_micros: 15000000
+  consolidation_daily_budget_micros: 500000
+  consolidation_monthly_budget_micros: 10000000
   reservation_ttl: 1h0m0s
 health:
   listen: 127.0.0.1:8281
@@ -295,6 +297,14 @@ memory:
   range_live_window: 5
   purge_interval: 1h0m0s
   purge_limit: 100
+  consolidation:
+    enabled: false
+    idle_window: 30m0s
+    poll_interval: 15m0s
+    batch_size: 25
+    max_graph_context_tokens: 400
+    max_playbook_context_tokens: 400
+    extract_playbooks: true
 skills:
   enabled: true
   roots:

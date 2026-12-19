@@ -1548,6 +1548,12 @@
         "self_improvement_monthly_budget_micros": {
           "type": "integer"
         },
+        "consolidation_daily_budget_micros": {
+          "type": "integer"
+        },
+        "consolidation_monthly_budget_micros": {
+          "type": "integer"
+        },
         "reservation_ttl": {
           "type": "string",
           "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
@@ -2000,6 +2006,35 @@
         },
         "purge_limit": {
           "type": "integer"
+        },
+        "consolidation": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "idle_window": {
+              "type": "string",
+              "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+            },
+            "poll_interval": {
+              "type": "string",
+              "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+            },
+            "batch_size": {
+              "type": "integer"
+            },
+            "max_graph_context_tokens": {
+              "type": "integer"
+            },
+            "max_playbook_context_tokens": {
+              "type": "integer"
+            },
+            "extract_playbooks": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

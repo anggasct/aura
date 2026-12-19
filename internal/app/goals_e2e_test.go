@@ -85,7 +85,8 @@ func TestGoalsAppIntegrationProactiveHandoffBriefAndWorkflowCompletion(t *testin
 		t.Fatal(err)
 	}
 	prices := usage.NewPriceRegistry()
-	ledger, err := usage.NewTurnLedger(usage.Default(), nil, db, prices, nil)
+	usageDefaults := usage.Default()
+	ledger, err := usage.NewTurnLedger(&usageDefaults, nil, db, prices, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

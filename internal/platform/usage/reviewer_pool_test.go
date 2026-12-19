@@ -137,7 +137,8 @@ func TestUsageReviewerPoolMigration(t *testing.T) {
 		t.Fatalf("Reserve chat after reviewer cap exhausted: %v", err)
 	}
 
-	configuredLedger, err := usage.NewTurnLedger(usage.Default(), nil, db, prices, nil, usage.WithReviewerPoolCaps(12345, 67890))
+	usageDefaults := usage.Default()
+	configuredLedger, err := usage.NewTurnLedger(&usageDefaults, nil, db, prices, nil, usage.WithReviewerPoolCaps(12345, 67890))
 	if err != nil {
 		t.Fatalf("NewTurnLedger with reviewer caps: %v", err)
 	}

@@ -27,6 +27,9 @@ const (
 	EntityKindProject      = "project"
 	EntityKindThing        = "thing"
 	EntityKindOrganization = "organization"
+	EntityKindConcept      = "concept"
+	EntityKindCommitment   = "commitment"
+	EntityKindPreference   = "preference"
 
 	EntityRoleSubject   = "subject"
 	EntityRoleObject    = "object"
@@ -51,6 +54,9 @@ var EntityKinds = []string{
 	EntityKindProject,
 	EntityKindThing,
 	EntityKindOrganization,
+	EntityKindConcept,
+	EntityKindCommitment,
+	EntityKindPreference,
 }
 
 var EntityRoles = []string{

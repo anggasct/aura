@@ -54,7 +54,10 @@ func WithReviewerPoolCaps(dailyMicros, monthlyMicros int64) TurnLedgerOption {
 	}
 }
 
-func NewTurnLedger(cfg Config, access *principal.Config, db *sql.DB, prices *PriceRegistry, logger *slog.Logger, extra ...TurnLedgerOption) (*Ledger, error) {
+func NewTurnLedger(cfg *Config, access *principal.Config, db *sql.DB, prices *PriceRegistry, logger *slog.Logger, extra ...TurnLedgerOption) (*Ledger, error) {
+	if cfg == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "usage config must not be nil")
+	}
 	opts := &LedgerOptions{
 		Prices:           prices,
 		Currency:         cfg.Currency,
@@ -67,6 +70,8 @@ func NewTurnLedger(cfg Config, access *principal.Config, db *sql.DB, prices *Pri
 			SelfImprovementMonthlyMicros: cfg.SelfImprovementMonthlyBudgetMicros,
 			ReviewerDailyMicros:          500000,
 			ReviewerMonthlyMicros:        10000000,
+			ConsolidationDailyMicros:     cfg.ConsolidationDailyBudgetMicros,
+			ConsolidationMonthlyMicros:   cfg.ConsolidationMonthlyBudgetMicros,
 		},
 		ReservationTTL: time.Duration(cfg.ReservationTTL),
 		PrincipalCaps:  PrincipalTokenCaps(access),

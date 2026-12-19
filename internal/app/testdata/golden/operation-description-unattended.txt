@@ -31,7 +31,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - kb: Manage knowledge collections: list, show, check, rebuild (owner), add?, refresh?, remove^, embed^, unembed^, trust (host), untrust (owner), folder add (host), folder list (host), folder sync?, folder remove (host)
 - limitations: Inspect, report, and triage recorded Aura limitations: list, show, summary, report?, add (owner), triage (owner), promote-eval (owner)
 - mcp: Review configured MCP servers and their trust state: list, trust approve^, trust revoke?, serve (host)
-- memory: Inspect and forget projected session memory: inspect, search, forget^, purge^
+- memory: Inspect and forget projected session memory: inspect, search, forget^, purge^, consolidate (owner), graph-search, graph-rebuild (owner), playbooks-list, playbooks-approve (owner), playbooks-retire (owner)
 - models: Inspect model routes and circuit breaker states: routes, circuits, circuit-reset?
 - node: Run the desktop device node companion on this machine: pair (host), run (host), status (host), actions validate (host)
 - nodes: Use paired phone and desktop device capabilities: capability enable (owner), capability policy (owner), capability disable (owner), audit (owner), list, capture, sense, query, calendar write?, message send^, command?, delete^

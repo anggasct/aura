@@ -188,7 +188,7 @@ func newStepExecutorRig(t *testing.T, stubs map[string]bool, steps []agentScript
 	}); err != nil {
 		t.Fatalf("put the price: %v", err)
 	}
-	ledger, err := usage.NewTurnLedger(cfg.Usage, cfg.Access, db, prices, nil)
+	ledger, err := usage.NewTurnLedger(&cfg.Usage, cfg.Access, db, prices, nil)
 	if err != nil {
 		t.Fatalf("NewTurnLedger: %v", err)
 	}
