@@ -21,6 +21,9 @@ actual fun PlatformSystemBarEffect(isDark: Boolean) {
     // No-op on iOS (handled by hosting UIViewController).
 }
 
+@Composable
+actual fun rememberReducedMotionEnabled(): Boolean = false
+
 actual fun currentEpochMillis(): Long =
     (NSDate().timeIntervalSince1970 * 1000.0).toLong()
 

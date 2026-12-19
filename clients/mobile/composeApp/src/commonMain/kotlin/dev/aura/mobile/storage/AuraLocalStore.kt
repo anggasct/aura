@@ -1,5 +1,6 @@
 package dev.aura.mobile.storage
 
+import dev.aura.mobile.protocol.ActivityRunsResponse
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.CommandCatalogSnapshot
@@ -69,6 +70,9 @@ interface AuraLocalStore {
 
     suspend fun saveCommandCatalog(snapshot: CommandCatalogSnapshot) = Unit
     suspend fun loadCommandCatalog(): CommandCatalogSnapshot? = null
+
+    suspend fun saveActivitySnapshot(snapshot: ActivityRunsResponse, updatedAtMs: Long = 0L) = Unit
+    suspend fun loadActivitySnapshot(): ActivityRunsResponse? = null
 
     suspend fun wipeAll()
 }

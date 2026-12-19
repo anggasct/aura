@@ -2,6 +2,7 @@ package dev.aura.mobile.storage
 
 import android.content.ContentValues
 import android.content.Context
+import dev.aura.mobile.protocol.ActivityRunsResponse
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.ClarificationView
@@ -257,6 +258,7 @@ class AndroidEncryptedLocalStore(
                 put("session_id", message.sessionId)
                 put("state", message.state.name)
                 put("created_at_ms", message.createdAtMs)
+                put("effort_hint", message.effortHint.orEmpty())
                 put("payload_json", AuraWireJson.encodeToString(OutboxMessage.serializer(), message))
             }
             db().insertWithOnConflict("outbox", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -469,6 +471,32 @@ class AndroidEncryptedLocalStore(
         }
     }
 
+    override suspend fun saveActivitySnapshot(snapshot: ActivityRunsResponse, updatedAtMs: Long) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val cv = ContentValues().apply {
+                put("id", "default")
+                put("payload_json", AuraWireJson.encodeToString(ActivityRunsResponse.serializer(), snapshot))
+                put("updated_at_ms", updatedAtMs)
+            }
+            db().insertWithOnConflict("activity_runs_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            Unit
+        }
+    }
+
+    override suspend fun loadActivitySnapshot(): ActivityRunsResponse? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            db().rawQuery(
+                "SELECT payload_json FROM activity_runs_cache WHERE id = 'default'",
+                null,
+            ).use { c ->
+                if (!c.moveToFirst()) return@use null
+                runCatching {
+                    AuraWireJson.decodeFromString(ActivityRunsResponse.serializer(), c.getString(0))
+                }.getOrNull()
+            }
+        }
+    }
+
     override suspend fun wipeAll() = mutex.withLock {
         withContext(Dispatchers.IO) {
             close()
@@ -533,6 +561,26 @@ class AndroidEncryptedLocalStore(
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS node_notification_filter (package_name TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('allow','deny')), updated_at_ms INTEGER NOT NULL)",
             )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS activity_runs_cache (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)",
+            )
+            ensureOutboxEffortColumn(db)
+        }
+
+        private fun ensureOutboxEffortColumn(db: SQLiteDatabase) {
+            var hasEffort = false
+            db.rawQuery("PRAGMA table_info(outbox)", null).use { c ->
+                val nameIdx = c.getColumnIndex("name")
+                while (c.moveToNext()) {
+                    if (nameIdx >= 0 && c.getString(nameIdx) == "effort_hint") {
+                        hasEffort = true
+                        break
+                    }
+                }
+            }
+            if (!hasEffort) {
+                db.execSQL("ALTER TABLE outbox ADD COLUMN effort_hint TEXT NOT NULL DEFAULT ''")
+            }
         }
     }
 }

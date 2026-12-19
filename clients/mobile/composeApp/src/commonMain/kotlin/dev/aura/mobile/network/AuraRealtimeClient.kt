@@ -3,6 +3,7 @@ package dev.aura.mobile.network
 import dev.aura.mobile.crypto.CanonicalBaseUrl
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.BinaryAudioFrame
+import dev.aura.mobile.protocol.BinaryVideoFrame
 import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.ResumedPayload
 import dev.aura.mobile.protocol.SyncRequiredPayload
@@ -10,6 +11,7 @@ import dev.aura.mobile.protocol.TalkBargeInPayload
 import dev.aura.mobile.protocol.TalkEndPayload
 import dev.aura.mobile.protocol.TalkStartPayload
 import dev.aura.mobile.protocol.TalkUtterancePayload
+import dev.aura.mobile.protocol.TalkWorkerCancelPayload
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocketSession
@@ -358,6 +360,15 @@ class AuraRealtimeClient(
         }.getOrDefault(false)
     }
 
+    suspend fun sendVideoFrame(frame: BinaryVideoFrame): Boolean = sendMutex.withLock {
+        val session = activeSession ?: return@withLock false
+        val bytes = BinaryVideoFrame.encode(frame)
+        runCatching {
+            session.send(Frame.Binary(fin = true, data = bytes))
+            true
+        }.getOrDefault(false)
+    }
+
     suspend fun sendTalkStart(payload: TalkStartPayload): Boolean = sendJsonFrame(
         stream = "audio",
         type = "talk.start",
@@ -384,5 +395,12 @@ class AuraRealtimeClient(
         type = "talk.end",
         sessionId = sessionId?.ifBlank { null },
         payload = AuraWireJson.encodeToJsonElement(TalkEndPayload.serializer(), payload),
+    )
+
+    suspend fun sendTalkWorkerCancel(sessionId: String?, payload: TalkWorkerCancelPayload): Boolean = sendJsonFrame(
+        stream = "audio",
+        type = "talk.worker_cancel",
+        sessionId = sessionId?.ifBlank { null },
+        payload = AuraWireJson.encodeToJsonElement(TalkWorkerCancelPayload.serializer(), payload),
     )
 }

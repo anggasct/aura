@@ -64,6 +64,7 @@ data class PairedDeviceState(
     val talkPreferences: TalkPreferences = TalkPreferences(),
     val serverPublicKeyB64: String? = null,
     val capabilities: List<String> = emptyList(),
+    val defaultDeliveryMode: String = "queue",
 )
 
 interface SecureCredentialStore {
@@ -88,6 +89,14 @@ interface SecureCredentialStore {
     suspend fun updateTalkPreferences(preferences: TalkPreferences) {
         val current = load() ?: return
         save(current.copy(talkPreferences = preferences))
+    }
+    suspend fun updateDefaultDeliveryMode(mode: String) {
+        val current = load() ?: return
+        val normalized = when (mode.trim().lowercase()) {
+            "steer", "queue", "interrupt" -> mode.trim().lowercase()
+            else -> "queue"
+        }
+        save(current.copy(defaultDeliveryMode = normalized))
     }
     suspend fun wipeAll()
 }

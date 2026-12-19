@@ -30,6 +30,8 @@ import dev.aura.mobile.android.AndroidAppLock
 import dev.aura.mobile.android.AndroidCrashReporter
 import dev.aura.mobile.android.AndroidPushNotifications
 import dev.aura.mobile.android.AndroidQrScannerView
+import dev.aura.mobile.android.AndroidTalkCameraPreview
+import dev.aura.mobile.android.AuraScreenShareService
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.TalkPreferences
@@ -142,6 +144,38 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
             }
         }
 
+    private val talkCameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            container.controller.onCameraPermissionChanged(granted)
+            if (granted) {
+                container.controller.toggleTalkCamera()
+            } else {
+                container.controller.showToast("Camera permission required for live vision")
+            }
+        }
+
+    private val screenShareLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val data = result.data
+            if (result.resultCode == RESULT_OK && data != null) {
+                AuraScreenShareService.onFrameCallback = { bytes, w, h, flags ->
+                    container.controller.onTalkVideoFrameCaptured(bytes, w, h, flags)
+                }
+                AuraScreenShareService.onStoppedCallback = {
+                    container.controller.stopTalkVision()
+                }
+                val startIntent = Intent(this, AuraScreenShareService::class.java).apply {
+                    action = AuraScreenShareService.ACTION_START
+                    putExtra(AuraScreenShareService.EXTRA_RESULT_CODE, result.resultCode)
+                    putExtra(AuraScreenShareService.EXTRA_RESULT_DATA, data)
+                }
+                ContextCompat.startForegroundService(this, startIntent)
+                container.controller.startTalkScreenShare()
+            } else {
+                container.controller.showToast("Screen share cancelled")
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -217,6 +251,32 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
                 },
                 onRequestNodePermission = { capabilityId ->
                     requestNodeCapabilityPermission(capabilityId)
+                },
+                onRequestTalkCameraPermission = {
+                    val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    container.controller.onCameraPermissionChanged(granted)
+                    if (granted) {
+                        container.controller.toggleTalkCamera()
+                    } else {
+                        talkCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                },
+                onRequestTalkScreenShare = {
+                    val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                    if (mgr != null) {
+                        screenShareLauncher.launch(mgr.createScreenCaptureIntent())
+                    }
+                },
+                onStopTalkScreenShare = {
+                    stopService(Intent(this, AuraScreenShareService::class.java))
+                    AuraScreenShareService.onFrameCallback = null
+                    AuraScreenShareService.onStoppedCallback = null
+                },
+                talkCameraPreviewSlot = { useFront, onFrame ->
+                    AndroidTalkCameraPreview(
+                        useFrontCamera = useFront,
+                        onFrameEncoded = onFrame,
+                    )
                 },
                 onOpenAppSettings = { openAppSettings() },
                 initialCrashReport = previousCrash,
@@ -299,6 +359,9 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
 
     override fun onDestroy() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        stopService(Intent(this, AuraScreenShareService::class.java))
+        AuraScreenShareService.onFrameCallback = null
+        AuraScreenShareService.onStoppedCallback = null
         container.detachActivity(this)
         super.onDestroy()
     }

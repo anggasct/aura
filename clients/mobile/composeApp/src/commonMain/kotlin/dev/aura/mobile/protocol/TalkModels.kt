@@ -116,11 +116,10 @@ data class TalkPreferences(
     val wakeWordEnabled: Boolean = false,
     val wakePhrase: String = "Hey Aura",
     val bargeInEnabled: Boolean = true,
+    val visionEnabled: Boolean = false,
 ) {
     fun normalizedWakePhrase(): String = wakePhrase.trim().ifEmpty { "Hey Aura" }
 }
-
-// --- Client -> Server JSON payloads (stream = "audio") ---
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -140,6 +139,9 @@ data class TalkStartPayload(
     val language: String = "auto",
     @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val voice: String = "",
+    @SerialName("vision_enabled")
+    val visionEnabled: Boolean = false,
+    val adapter: String = "",
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -180,7 +182,16 @@ data class TalkEndPayload(
     val talkId: String,
 )
 
-// --- Server -> Client JSON payloads (stream = "audio") ---
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class TalkWorkerCancelPayload(
+    @SerialName("talk_id")
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    val talkId: String,
+    @SerialName("call_id")
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    val callId: String,
+)
 
 @Serializable
 data class TalkStartedPayload(
@@ -190,6 +201,25 @@ data class TalkStartedPayload(
     @SerialName("effective_stt") val effectiveStt: String = TalkBackend.DEVICE.wireValue,
     @SerialName("effective_tts") val effectiveTts: String = TalkBackend.DEVICE.wireValue,
     @SerialName("generation_id") val generationId: Long = 1L,
+    val adapter: String = "",
+    @SerialName("vision_active") val visionActive: Boolean = false,
+)
+
+@Serializable
+data class TalkWorkerStatusPayload(
+    @SerialName("talk_id") val talkId: String = "",
+    @SerialName("call_id") val callId: String = "",
+    @SerialName("generation_id") val generationId: Long = 0L,
+    @SerialName("tool_name") val toolName: String = "",
+    val state: String = "running",
+    val summary: String = "",
+)
+
+@Serializable
+data class TalkTerminatedPayload(
+    @SerialName("talk_id") val talkId: String = "",
+    val reason: String = "",
+    val message: String = "",
 )
 
 @Serializable
@@ -243,6 +273,21 @@ data class TalkCaptionEntry(
     val generationId: Long = 0L,
 )
 
+enum class TalkVisionSource {
+    NONE,
+    CAMERA_BACK,
+    CAMERA_FRONT,
+    SCREEN,
+}
+
+data class TalkWorkerEntry(
+    val callId: String,
+    val generationId: Long = 0L,
+    val toolName: String,
+    val state: String,
+    val summary: String = "",
+)
+
 data class TalkSessionState(
     val active: Boolean = false,
     val talkId: String = "",
@@ -269,6 +314,14 @@ data class TalkSessionState(
     val serverSpeechDone: Boolean = false,
     val pendingTtsUtterances: Int = 0,
     val micPermissionGranted: Boolean = true,
+    val cameraPermissionGranted: Boolean = false,
+    val visionCapabilityGranted: Boolean = false,
+    val visionActive: Boolean = false,
+    val visionSource: TalkVisionSource = TalkVisionSource.NONE,
+    val visionTainted: Boolean = false,
+    val activeWorkers: List<TalkWorkerEntry> = emptyList(),
+    val terminatedReason: String? = null,
+    val terminatedMessage: String? = null,
 ) {
     val isSpeaking: Boolean
         get() = phase == TalkPhase.SPEAKING || deviceTtsSpeaking

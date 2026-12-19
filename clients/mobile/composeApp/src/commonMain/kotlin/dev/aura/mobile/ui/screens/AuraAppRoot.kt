@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.PersonaSummary
@@ -86,7 +87,6 @@ import dev.aura.mobile.protocol.TalkPhase
 import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkSessionState
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
-import dev.aura.mobile.ui.components.DeliveryModeSelector
 import dev.aura.mobile.ui.components.CanvasPanelContent
 import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.ImageLightboxOverlay
@@ -94,6 +94,8 @@ import dev.aura.mobile.ui.components.OperationConfirmSheet
 import dev.aura.mobile.ui.components.OperationDetailSheet
 import dev.aura.mobile.ui.components.PlatformBackHandler
 import dev.aura.mobile.ui.components.PlatformSystemBarEffect
+import dev.aura.mobile.ui.components.RewindSheetContent
+import dev.aura.mobile.ui.components.RunDetailSheetContent
 import dev.aura.mobile.ui.components.SkillPickerSheet
 import dev.aura.mobile.ui.components.canvasStatusColor
 import dev.aura.mobile.ui.icons.AuraIcons
@@ -134,6 +136,10 @@ fun AuraAppRoot(
     onTalkStateChanged: (route: AppRoute, talk: TalkSessionState, prefs: TalkPreferences) -> Unit = { _, _, _ -> },
     onRequestMicPermission: () -> Unit = {},
     onRequestNodePermission: (String) -> Unit = {},
+    onRequestTalkCameraPermission: () -> Unit = {},
+    onRequestTalkScreenShare: () -> Unit = {},
+    onStopTalkScreenShare: () -> Unit = {},
+    talkCameraPreviewSlot: @Composable (useFrontCamera: Boolean, onFrame: (ByteArray, Int, Int, Byte) -> Unit) -> Unit = { _, _ -> },
     onOpenAppSettings: () -> Unit = {},
     initialCrashReport: String? = null,
     onDismissCrashReport: () -> Unit = {},
@@ -193,6 +199,12 @@ fun AuraAppRoot(
         onTalkStateChanged(state.route, state.talk, state.talkPreferences)
     }
 
+    LaunchedEffect(state.talk.active, state.talk.visionSource) {
+        if (!state.talk.active || state.talk.visionSource != dev.aura.mobile.protocol.TalkVisionSource.SCREEN) {
+            onStopTalkScreenShare()
+        }
+    }
+
     LaunchedEffect(state.toastMessage, state.toastIsError) {
         if (state.toastMessage != null) {
             delay(if (state.toastIsError) 4_500L else 2_400L)
@@ -214,11 +226,14 @@ fun AuraAppRoot(
             state.confirmingOperation != null ||
             state.operationDetailSheet != null ||
             state.showPairedDevicesSheet ||
+            state.activity.detail != null ||
+            state.rewindSheet != null ||
             state.inspectingApproval != null ||
             state.inspectingCanvasPanelId != null ||
             drawerState.isOpen ||
             state.route == AppRoute.SETTINGS ||
             state.route == AppRoute.INBOX ||
+            state.route == AppRoute.LIVE_AGENTS ||
             state.route == AppRoute.OPERATIONS ||
             state.route == AppRoute.INTEGRATIONS ||
             state.route == AppRoute.REVIEWER_SAFETY ||
@@ -247,11 +262,14 @@ fun AuraAppRoot(
             state.confirmingOperation != null -> controller.dismissOperationConfirm()
             state.operationDetailSheet != null -> controller.dismissOperationDetail()
             state.showPairedDevicesSheet -> controller.dismissPairedDevicesSheet()
+            state.activity.detail != null -> controller.dismissRunDetail()
+            state.rewindSheet != null -> controller.dismissRewindSheet()
             state.inspectingApproval != null -> controller.dismissApprovalSheet()
             state.inspectingCanvasPanelId != null -> controller.dismissCanvasSheet()
             drawerState.isOpen -> scope.launch { drawerState.close() }
             state.route == AppRoute.VOICE -> {
                 onStopVoicePlayback()
+                onStopTalkScreenShare()
                 controller.endTalkMode()
             }
             state.route == AppRoute.DEVICE_ACTIVITY_LOG -> {
@@ -262,6 +280,7 @@ fun AuraAppRoot(
             }
             state.route == AppRoute.SETTINGS ||
                 state.route == AppRoute.INBOX ||
+                state.route == AppRoute.LIVE_AGENTS ||
                 state.route == AppRoute.OPERATIONS ||
                 state.route == AppRoute.INTEGRATIONS ||
                 state.route == AppRoute.REVIEWER_SAFETY ||
@@ -355,6 +374,23 @@ fun AuraAppRoot(
                             )
                         }
 
+                        AppRoute.LIVE_AGENTS -> {
+                            LiveAgentsScreen(
+                                state = state,
+                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onRefresh = { controller.refreshActivityRuns() },
+                                onSelectFilterKind = { controller.setActivityFilterKind(it) },
+                                onSelectScopeFilter = { controller.setActivityScopeFilter(it) },
+                                onToggleShowTerminal = { controller.setActivityShowTerminal(it) },
+                                onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
+                                onAnswerStaffClarification = { tokenId, answer -> controller.answerStaffClarification(tokenId, answer) },
+                                onOpenSession = { sid ->
+                                    controller.openSession(sid)
+                                    controller.navigate(AppRoute.CHAT)
+                                },
+                            )
+                        }
+
                         AppRoute.VOICE -> {
                             VoiceOverlayScreen(
                                 state = state,
@@ -375,6 +411,7 @@ fun AuraAppRoot(
                                 },
                                 onEndTalk = {
                                     onStopVoicePlayback()
+                                    onStopTalkScreenShare()
                                     controller.endTalkMode()
                                 },
                                 onInspectApproval = {
@@ -393,6 +430,34 @@ fun AuraAppRoot(
                                 onUpdateTalkPreferences = { transform -> controller.updateTalkPreferences(transform) },
                                 onRequestMicPermission = onRequestMicPermission,
                                 onOpenAppSettings = onOpenAppSettings,
+                                onToggleCamera = {
+                                    onStopTalkScreenShare()
+                                    val cameraLive = state.talk.visionSource == dev.aura.mobile.protocol.TalkVisionSource.CAMERA_BACK ||
+                                        state.talk.visionSource == dev.aura.mobile.protocol.TalkVisionSource.CAMERA_FRONT
+                                    if (cameraLive) {
+                                        controller.stopTalkVision()
+                                    } else {
+                                        onRequestTalkCameraPermission()
+                                    }
+                                },
+                                onFlipCamera = { controller.flipTalkCamera() },
+                                onToggleScreenShare = {
+                                    if (state.talk.visionSource == dev.aura.mobile.protocol.TalkVisionSource.SCREEN) {
+                                        onStopTalkScreenShare()
+                                        controller.stopTalkVision()
+                                    } else {
+                                        onRequestTalkScreenShare()
+                                    }
+                                },
+                                onStopVision = {
+                                    onStopTalkScreenShare()
+                                    controller.stopTalkVision()
+                                },
+                                onCancelTalkWorker = { callId -> controller.cancelTalkWorker(callId) },
+                                cameraPreviewSlot = talkCameraPreviewSlot,
+                                onVideoFrameCaptured = { bytes, w, h, flags ->
+                                    controller.onTalkVideoFrameCaptured(bytes, w, h, flags)
+                                },
                             )
                         }
 
@@ -528,6 +593,7 @@ fun AuraAppRoot(
                                 onToggleAppLock = { controller.setAppLockEnabled(it) },
                                 onToggleQuietHours = { controller.setQuietHoursEnabled(it) },
                                 onUpdateQuietHoursSchedule = { start, end -> controller.updateQuietHoursSchedule(start, end) },
+                                onSelectDefaultDeliveryMode = { controller.setDefaultDeliveryMode(it) },
                                 onUpdateTalkPreferences = { transform -> controller.updateTalkPreferences(transform) },
                                 onReconnect = { controller.reconnectNow() },
                                 onRegisterUnifiedPush = { url -> controller.registerPushTarget("unifiedpush", url) },
@@ -585,6 +651,10 @@ fun AuraAppRoot(
                                         onOpenInbox = {
                                             scope.launch { drawerState.close() }
                                             controller.navigate(AppRoute.INBOX)
+                                        },
+                                        onOpenLiveAgents = {
+                                            scope.launch { drawerState.close() }
+                                            controller.openLiveAgents()
                                         },
                                         onOpenOperationsHub = {
                                             scope.launch { drawerState.close() }
@@ -681,6 +751,12 @@ fun AuraAppRoot(
                                     },
                                     onShareText = onShareText,
                                     onSelectTierHint = { controller.setTierHint(it) },
+                                    onSelectEffortHint = { controller.selectEffortHint(it) },
+                                    onSelectDeliveryMode = { controller.setDeliveryMode(it) },
+                                    onOpenRewind = { controller.openRewindSheet() },
+                                    onOpenLiveAgents = { controller.openLiveAgents() },
+                                    onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
+                                    onRetryFailedRun = { run, higherBudget -> controller.retryFailedRun(run, higherBudget) },
                                     onOpenSkillPicker = {
                                         showSkillSheet = true
                                         controller.loadAvailableSkills()
@@ -822,12 +898,60 @@ fun AuraAppRoot(
             }
 
             AuraModalBottomSheet(
+                visible = state.activity.detail != null,
+                onDismiss = { controller.dismissRunDetail() },
+            ) {
+                val detail = state.activity.detail
+                if (detail != null) {
+                    val pendingCl = state.activity.pendingStaffClarifications.firstOrNull {
+                        it.childId == detail.run.id && it.state.equals("pending", ignoreCase = true)
+                    }
+                    RunDetailSheetContent(
+                        detail = detail,
+                        pendingClarification = pendingCl,
+                        offline = state.connectionState == RealtimeConnectionState.DISCONNECTED,
+                        onSelectTab = { controller.selectRunDetailTab(it) },
+                        onSelectHarvestStrategy = { controller.selectHarvestStrategy(it) },
+                        onCopyDiagnostics = { bundle ->
+                            onCopyText(bundle)
+                            controller.showToast("Diagnostics copied")
+                        },
+                        onRetry = { run, higherBudget -> controller.retryFailedRun(run, higherBudget) },
+                        onCancelRun = { run -> controller.cancelActivityRun(run.kind, run.id) },
+                        onSteerCommandRun = { runId, msg, target -> controller.steerCommandRun(runId, msg, target) },
+                        onAnswerClarification = { tokenId, answer -> controller.answerStaffClarification(tokenId, answer) },
+                        onRequestMerge = { childId, strategy -> controller.requestMergeWorktree(childId, strategy) },
+                        onRequestDiscard = { childId -> controller.requestDiscardWorktree(childId) },
+                        onOpenParentSession = { sid ->
+                            controller.dismissRunDetail()
+                            controller.openSession(sid)
+                            controller.navigate(AppRoute.CHAT)
+                        },
+                        onRefreshTrace = { controller.refreshRunTrace(detail.run.kind, detail.run.id) },
+                    )
+                }
+            }
+
+            AuraModalBottomSheet(
+                visible = state.rewindSheet != null,
+                onDismiss = { controller.dismissRewindSheet() },
+            ) {
+                val rewind = state.rewindSheet
+                if (rewind != null) {
+                    RewindSheetContent(
+                        sheet = rewind,
+                        onSelectCheckpoint = { cpId -> controller.selectRewindCheckpoint(cpId) },
+                        onSelectMode = { mode -> controller.selectRewindMode(mode) },
+                        onConfirmRewind = { controller.confirmRewindWithBiometrics() },
+                    )
+                }
+            }
+
+            AuraModalBottomSheet(
                 visible = showAttachSheet,
                 onDismiss = { showAttachSheet = false },
             ) {
                 AttachSheetContent(
-                    deliveryMode = state.deliveryMode,
-                    onSetDeliveryMode = { controller.setDeliveryMode(it) },
                     onPick = { key ->
                         showAttachSheet = false
                         when (key) {
@@ -1314,8 +1438,6 @@ private data class AttachOption(
 
 @Composable
 private fun AttachSheetContent(
-    deliveryMode: String,
-    onSetDeliveryMode: (String) -> Unit,
     onPick: (String) -> Unit,
 ) {
     val c = LocalAuraColors.current
@@ -1381,11 +1503,6 @@ private fun AttachSheetContent(
                 }
             }
         }
-        DeliveryModeSelector(
-            selected = deliveryMode,
-            onSelect = onSetDeliveryMode,
-            modifier = Modifier.padding(top = 12.dp),
-        )
     }
 }
 

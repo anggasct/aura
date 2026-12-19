@@ -56,6 +56,7 @@ import dev.aura.mobile.protocol.TalkTtsMode
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
 import dev.aura.mobile.security.QuietHoursPolicy
+import dev.aura.mobile.ui.components.DeliveryModeSelector
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.theme.AuraRadius
@@ -78,6 +79,7 @@ fun SettingsScreen(
     onToggleAppLock: (Boolean) -> Unit,
     onToggleQuietHours: (Boolean) -> Unit,
     onUpdateQuietHoursSchedule: (Int, Int) -> Unit = { _, _ -> },
+    onSelectDefaultDeliveryMode: (String) -> Unit = {},
     onUpdateTalkPreferences: ((TalkPreferences) -> TalkPreferences) -> Unit = {},
     onReconnect: () -> Unit = {},
     onRegisterUnifiedPush: (String) -> Unit,
@@ -190,6 +192,19 @@ fun SettingsScreen(
                         )
                     }
                     Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            SettingsSection("CHAT BEHAVIOR") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                ) {
+                    DeliveryModeSelector(
+                        selected = state.defaultDeliveryMode,
+                        onSelect = onSelectDefaultDeliveryMode,
+                    )
                 }
             }
 
