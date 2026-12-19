@@ -81,3 +81,21 @@ fun stripMarkdownForCaptions(raw: String): String {
     out = MultiNewlineRegex.replace(out, "\n\n")
     return out.trim()
 }
+
+data class DeliveryModeOption(
+    val mode: String,
+    val title: String,
+    val subtitle: String,
+)
+
+val DeliveryModeOptions: List<DeliveryModeOption> = listOf(
+    DeliveryModeOption("steer", "Steer", "Add your message to the reply in progress"),
+    DeliveryModeOption("queue", "Queue", "Send it after the current reply finishes"),
+    DeliveryModeOption("interrupt", "Interrupt", "Stop the current reply and answer this instead"),
+)
+
+fun followUpPlaceholder(deliveryMode: String): String = when (deliveryMode.trim().lowercase()) {
+    "steer" -> "Add to this reply…"
+    "interrupt" -> "Interrupt with…"
+    else -> "Queue a follow-up…"
+}
