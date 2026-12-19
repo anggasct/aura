@@ -26,6 +26,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/devices"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
 	"github.com/anggasct/aura/internal/modules/gitsync"
@@ -171,6 +172,7 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		searchMod,
 		knowledge.NewToolProvider(nil),
 		handoff.NewToolProvider(nil),
+		federation.NewToolProvider(nil),
 		clarify.NewToolProvider(nil),
 		email.NewToolProvider(),
 		skills.NewToolProvider(noop),
@@ -355,6 +357,10 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("talk.New: %v", err)
 	}
+	federationMod, err := federation.New(&federation.ModuleDeps{DB: db})
+	if err != nil {
+		t.Fatalf("federation.New: %v", err)
+	}
 	attachmentsMod, err := attachments.New(&attachments.ModuleDeps{
 		DB:        db,
 		Artifacts: storage.NewArtifactStore(db, filepath.Join(t.TempDir(), "artifacts"), storage.DefaultArtifactQuotaBytes),
@@ -400,6 +406,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		storageOperations.Bindings(),
 		gitsync.NewOperations(nil).Bindings(),
 		talkMod.Bindings(),
+		federationMod.Bindings(),
 		usageOps.Bindings(),
 		voiceMod.Bindings(),
 		workflow.UnavailableOperations().Bindings(),
@@ -438,8 +445,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 199 {
-		t.Fatalf("registered definitions = %d, want 199", len(definitions))
+	if len(definitions) != 202 {
+		t.Fatalf("registered definitions = %d, want 202", len(definitions))
 	}
 
 	catalog := toolCatalog{}

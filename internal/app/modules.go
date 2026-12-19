@@ -4600,6 +4600,21 @@ func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime,
 		}
 		deps.MCP = transport
 	}
+	if deps.A2A == nil && cfg.Federation.A2AServerEnabled {
+		a2aTransport, err := httpchat.NewA2ATransport(&httpchat.A2ATransportOptions{
+			Personas:        registry,
+			Runtime:         backend,
+			Sessions:        deps.Sessions,
+			Budgets:         deps.Access.Budgets,
+			Evals:           deps.Access.Evals,
+			AnswerTexts:     deps.AnswerTexts,
+			MaxPayloadBytes: cfg.Federation.MaxPayloadBytes,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		deps.A2A = a2aTransport
+	}
 	srv, err := httpchat.New(deps)
 	if err != nil {
 		return nil, nil, err

@@ -22,7 +22,7 @@ func (e *stubExecutor) Execute(_ context.Context, opID string, call *operation.C
 	e.calls.Add(1)
 	return operation.JSONResult(map[string]any{
 		"op":    opID,
-		"input": json.RawMessage(call.Input),
+		"input": call.Input,
 	})
 }
 

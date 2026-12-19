@@ -405,7 +405,7 @@ func (t *MCPTransport) handleGetSSE(w http.ResponseWriter, r *http.Request, call
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set(MCPHeaderSessionID, sid)
 	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprintf(w, ": connected %s\n\n", sid)
+	_, _ = io.WriteString(w, ": connected\n\n")
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -510,9 +510,14 @@ func writeScopeDenied(w http.ResponseWriter, msg string) {
 }
 
 func writeJSONStatus(w http.ResponseWriter, status int, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		writeError(w, &errInternal)
+		return
+	}
 	w.Header().Set("Content-Type", contentTypeJSON)
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	_, _ = w.Write(raw)
 }
 
 func writeMCPRPC(w http.ResponseWriter, r *http.Request, payload any) {

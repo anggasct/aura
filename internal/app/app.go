@@ -39,6 +39,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/devices"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -853,6 +854,7 @@ type serverBuild struct {
 	devicesMod             *devices.Module
 	canvasMod              *canvas.Module
 	talkMod                *talk.Module
+	federationMod          *federation.Module
 	attachmentsMod         *attachments.Module
 	emailMailboxes         []*email.Adapter
 	ownerRoute             *approval.OwnerRoute
@@ -2357,6 +2359,20 @@ func (b *build) buildSchedule() error {
 	}); err != nil {
 		return err
 	}
+	federationMod, err := federation.New(&federation.ModuleDeps{
+		Config:  cfg.Federation,
+		DB:      db,
+		Journal: b.broker.Effects().Journal(),
+		Secrets: staticSecretSource{screen: resolvedAllSecrets(cfg)},
+		Logger:  logger,
+	})
+	if err != nil {
+		return err
+	}
+	s.federationMod = federationMod
+	if err := b.registerModule("federation", s.federationMod); err != nil {
+		return err
+	}
 	attachmentsWorkspace := ""
 	if cfg.Tools != nil {
 		attachmentsWorkspace = cfg.Tools.Workspace
@@ -2417,6 +2433,22 @@ func buildEffectReconcilers(db *sql.DB, journal *effect.Journal, clock durable.C
 		return nil, err
 	}
 	if err := reg.Register("builtin-tools", email.SendToolName, nil, emailRec); err != nil {
+		return nil, err
+	}
+	fedStore, err := federation.NewStore(db)
+	if err != nil {
+		return nil, err
+	}
+	var nowFn func() time.Time
+	if clock != nil {
+		nowFn = clock.Now
+	}
+	if _, err := federation.NewClient(&federation.ClientOptions{
+		Store:       fedStore,
+		Journal:     journal,
+		Reconcilers: reg,
+		Now:         nowFn,
+	}); err != nil {
 		return nil, err
 	}
 	return reg, nil

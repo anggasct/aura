@@ -91,11 +91,17 @@ type Persona struct {
 	Workflows       []string                `json:"workflows,omitempty"`
 	Plugins         []string                `json:"plugins,omitempty"`
 
-	Knowledge            []string `json:"knowledge,omitempty"`
-	PrincipalKnowledge   []string `json:"principal_knowledge,omitempty"`
-	PublicKnowledge      []string `json:"public_knowledge,omitempty"`
-	KnowledgeContextMode string   `json:"knowledge_context_mode,omitempty"`
-	DelegatesTo          []string `json:"delegates_to,omitempty"`
+	Knowledge            []string    `json:"knowledge,omitempty"`
+	PrincipalKnowledge   []string    `json:"principal_knowledge,omitempty"`
+	PublicKnowledge      []string    `json:"public_knowledge,omitempty"`
+	KnowledgeContextMode string      `json:"knowledge_context_mode,omitempty"`
+	DelegatesTo          []string    `json:"delegates_to,omitempty"`
+	A2A                  *PersonaA2A `json:"a2a,omitempty"`
+}
+
+type PersonaA2A struct {
+	Expose bool     `json:"expose,omitempty"`
+	Skills []string `json:"skills,omitempty"`
 }
 
 type PersonaAdaptiveRouting struct {

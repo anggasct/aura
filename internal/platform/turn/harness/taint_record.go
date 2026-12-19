@@ -707,7 +707,8 @@ func isWholeTurnRequestSource(source turn.TaintSource) bool {
 		turn.TaintSourceProactive,
 		turn.TaintSourceSelfImprove,
 		turn.TaintSourceStaffClarification,
-		turn.TaintSourceLiveVision:
+		turn.TaintSourceLiveVision,
+		turn.TaintSourceA2AInbound:
 		return true
 	default:
 		return false

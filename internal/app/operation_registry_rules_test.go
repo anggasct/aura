@@ -30,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/devices"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -862,6 +863,10 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("talk.New: %v", err)
 			}
+			federationMod, err := federation.New(&federation.ModuleDeps{DB: db})
+			if err != nil {
+				t.Fatalf("federation.New: %v", err)
+			}
 			if _, err := canvasMod.Service().Present(t.Context(), &canvas.PresentInput{
 				PanelID:   "pnl_rules_1",
 				OwnerID:   principal.OwnerID,
@@ -931,6 +936,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				storageOperations.Bindings(),
 				syncOperations.Bindings(),
 				talkMod.Bindings(),
+				federationMod.Bindings(),
 				usageOperations.Bindings(),
 				voiceMod.Bindings(),
 				workflowOperations.Bindings(),

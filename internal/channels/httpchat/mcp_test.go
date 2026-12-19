@@ -55,7 +55,7 @@ func (b *testMCPBackend) Execute(ctx context.Context, opID string, _ *httpchat.P
 		return nil, ctx.Err()
 	}
 	b.calls.Add(1)
-	return json.Marshal(map[string]any{"op": opID, "args": json.RawMessage(arguments)})
+	return json.Marshal(map[string]any{"op": opID, "args": arguments})
 }
 
 func (b *testMCPBackend) ReadResource(_ context.Context, uri string, _ *httpchat.Principal) (json.RawMessage, error) {
@@ -287,14 +287,10 @@ func TestMCPServerHTTPStreamableAuthScopesOriginAndSSE(t *testing.T) {
 			t.Fatal("expected Mcp-Session-Id header on initialize")
 		}
 
-		var openResps []*http.Response
 		var cancels []context.CancelFunc
 		defer func() {
 			for _, c := range cancels {
 				c()
-			}
-			for _, r := range openResps {
-				_ = r.Body.Close()
 			}
 		}()
 		for i := range 4 {
@@ -310,11 +306,10 @@ func TestMCPServerHTTPStreamableAuthScopesOriginAndSSE(t *testing.T) {
 			if err != nil {
 				t.Fatalf("sse do %d: %v", i, err)
 			}
+			t.Cleanup(func() { _ = resp.Body.Close() })
 			if resp.StatusCode != http.StatusOK {
-				_ = resp.Body.Close()
 				t.Fatalf("sse %d: expected 200, got %d", i, resp.StatusCode)
 			}
-			openResps = append(openResps, resp)
 		}
 
 		fifthReq, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/mcp", http.NoBody)

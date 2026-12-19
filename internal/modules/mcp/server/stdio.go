@@ -5,10 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -82,7 +82,8 @@ func (p *HTTPDaemonProxy) CallTool(ctx context.Context, opID string, arguments j
 	if p == nil || strings.TrimSpace(p.URL) == "" {
 		return nil, fault.New(ErrorCodeDaemonUnavailable, "daemon url is not configured")
 	}
-	if err := validateLoopbackHTTPURL(p.URL); err != nil {
+	parsed, err := parseLoopbackEndpoint(p.URL)
+	if err != nil {
 		return nil, fault.Wrap(ErrorCodeDaemonUnavailable, "daemon url must be loopback", err)
 	}
 	params := toolCallParams{
@@ -107,10 +108,12 @@ func (p *HTTPDaemonProxy) CallTool(ctx context.Context, opID string, arguments j
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, defaultProxyTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, p.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://127.0.0.1/v1/mcp", bytes.NewReader(body))
 	if err != nil {
 		return nil, fault.Wrap(ErrorCodeDaemonUnavailable, "build daemon proxy request", err)
 	}
+	req.URL = parsed
+	req.Host = parsed.Host
 	req.Header.Set("Content-Type", "application/json")
 	if p.BearerToken != "" {
 		req.Header.Set("Authorization", "Bearer "+p.BearerToken)
@@ -118,15 +121,11 @@ func (p *HTTPDaemonProxy) CallTool(ctx context.Context, opID string, arguments j
 	if idempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", idempotencyKey)
 	}
-	client := p.Client
-	if client == nil {
-		client = &http.Client{
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return errors.New("redirects are not allowed")
-			},
-		}
+	rt := http.DefaultTransport
+	if p.Client != nil && p.Client.Transport != nil {
+		rt = p.Client.Transport
 	}
-	resp, err := client.Do(req)
+	resp, err := rt.RoundTrip(req)
 	if err != nil {
 		return nil, fault.Wrap(ErrorCodeDaemonUnavailable, "aura server daemon is unavailable", err)
 	}
@@ -157,4 +156,11 @@ func (p *HTTPDaemonProxy) CallTool(ctx context.Context, opID string, arguments j
 		return json.RawMessage(`{}`), nil
 	}
 	return rpcResp.Result.StructuredContent, nil
+}
+
+func parseLoopbackEndpoint(raw string) (*url.URL, error) {
+	if err := validateLoopbackHTTPURL(raw); err != nil {
+		return nil, err
+	}
+	return url.Parse(raw)
 }

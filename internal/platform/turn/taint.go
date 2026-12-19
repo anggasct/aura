@@ -49,6 +49,8 @@ const (
 	TaintSourceSelfImprove        TaintSource = "self_improve"
 	TaintSourceStaffClarification TaintSource = "staff_clarification"
 	TaintSourceLiveVision         TaintSource = "live_vision"
+	TaintSourceA2AInbound         TaintSource = "a2a_inbound"
+	TaintSourceA2APeerResponse    TaintSource = "a2a_peer_response"
 )
 
 const MaxTaintDetailBytes = 120
@@ -129,6 +131,10 @@ func (m TaintMark) label() string {
 		return "a specialist clarification question"
 	case TaintSourceLiveVision:
 		return "live vision input"
+	case TaintSourceA2AInbound:
+		return "an inbound A2A federation task"
+	case TaintSourceA2APeerResponse:
+		return "an external A2A peer response"
 	default:
 		return "content from outside your control"
 	}
@@ -196,7 +202,9 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceProactive,
 		TaintSourceSelfImprove,
 		TaintSourceStaffClarification,
-		TaintSourceLiveVision:
+		TaintSourceLiveVision,
+		TaintSourceA2AInbound,
+		TaintSourceA2APeerResponse:
 		return true
 	default:
 		return false
@@ -221,7 +229,8 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceProactive,
 		TaintSourceSelfImprove,
 		TaintSourceStaffClarification,
-		TaintSourceLiveVision:
+		TaintSourceLiveVision,
+		TaintSourceA2AInbound:
 		return true
 	default:
 		return false

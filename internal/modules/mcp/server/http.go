@@ -263,9 +263,14 @@ func (h *StreamableHTTP) handlePost(w http.ResponseWriter, r *http.Request, call
 		}
 		return
 	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		writeHTTPError(w, http.StatusInternalServerError, string(ErrorCodeInternal), "failed to encode response")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(resp)
+	_, _ = w.Write(raw)
 }
 
 func (h *StreamableHTTP) handleGetSSE(w http.ResponseWriter, r *http.Request, caller *HTTPCaller) {
@@ -316,7 +321,7 @@ func (h *StreamableHTTP) handleGetSSE(w http.ResponseWriter, r *http.Request, ca
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set(HeaderSessionID, sessionID)
 	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprintf(w, ": connected %s\n\n", sessionID)
+	_, _ = io.WriteString(w, ": connected\n\n")
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -375,12 +380,22 @@ func (h *StreamableHTTP) createSession(keyID string) string {
 }
 
 func writeHTTPError(w http.ResponseWriter, status int, code, message string) {
+	raw, err := json.Marshal(struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}{
+		Error: struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}{Code: code, Message: message},
+	})
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"error": map[string]any{
-			"code":    code,
-			"message": message,
-		},
-	})
+	_, _ = w.Write(raw)
 }

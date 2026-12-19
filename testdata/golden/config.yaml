@@ -80,6 +80,11 @@ mcp_server:
     - kb.show
   allow_approval_gated: false
   max_requests_per_minute: 60
+federation:
+  a2a_server_enabled: false
+  a2a_client_enabled: false
+  max_payload_bytes: 131072
+  default_task_timeout: 5m0s
 registry:
   enabled: true
   index_url: https://raw.githubusercontent.com/anggasct/aura-registry/main/index.json

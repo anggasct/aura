@@ -32,6 +32,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/devices"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -207,6 +208,7 @@ func operationCatalogs() []operation.Catalog {
 		effectops.Catalog(),
 		capabilityeval.Catalog(),
 		shellexec.Catalog(),
+		federation.Catalog(),
 		goals.Catalog(),
 		principalops.GrantsCatalog(),
 		handoff.Catalog(),
@@ -1186,6 +1188,15 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	federationMod, err := federation.New(&federation.ModuleDeps{
+		Config:  cfg.Federation,
+		DB:      a.db,
+		Secrets: staticSecretSource{screen: secretVault},
+		Logger:  a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	attachmentsWorkspace := ""
 	if cfg.Tools != nil {
 		attachmentsWorkspace = cfg.Tools.Workspace
@@ -1214,6 +1225,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		effectOperations.Bindings(),
 		capabilityEvalOperations.Bindings(),
 		shellexec.NewOperations(a.db, nil).Bindings(),
+		federationMod.Bindings(),
 		goalsMod.Bindings(),
 		handoffOperations.Bindings(),
 		interpreterOperations.Bindings(),

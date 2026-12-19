@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/devices"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
 	personaeval "github.com/anggasct/aura/internal/modules/eval/persona"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
@@ -59,6 +60,7 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		effectops.Catalog(),
 		capabilityeval.Catalog(),
 		shellexec.Catalog(),
+		federation.Catalog(),
 		goals.Catalog(),
 		principalops.GrantsCatalog(),
 		handoff.Catalog(),

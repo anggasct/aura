@@ -14,6 +14,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/knowledge"
@@ -72,6 +73,7 @@ type Config struct {
 	Workflows       *workflow.Config            `json:"workflows,omitempty"`
 	MCP             *mcp.Config                 `json:"mcp,omitempty"`
 	MCPServer       mcpserver.Config            `json:"mcp_server"`
+	Federation      federation.Config           `json:"federation"`
 	Plugins         *plugin.Config              `json:"plugins,omitempty"`
 	Registry        *registry.Config            `json:"registry,omitempty"`
 	Server          server.Config               `json:"server"`
@@ -133,6 +135,7 @@ func Default() Config {
 		Agents:       &defaultAgents,
 		Workflows:    &defaultWorkflows,
 		MCPServer:    mcpserver.Default(),
+		Federation:   federation.Default(),
 		Tools:        DefaultTools(),
 		Registry:     registry.Default(),
 		Server:       server.Default(),

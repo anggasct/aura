@@ -2,6 +2,60 @@
   "policy_version": "builtin-tools-v1",
   "definitions": [
     {
+      "key": "a2a_delegate@v1",
+      "name": "a2a_delegate",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Delegate a structured task to an explicitly approved external A2A peer without exposing secrets.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://tools/a2a_delegate/v1",
+        "type": "object",
+        "properties": {
+          "peer": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Name of the approved external A2A peer"
+          },
+          "input": {
+            "type": "object",
+            "description": "Structured JSON task payload to delegate to the external A2A peer"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional deterministic idempotency key for crash-safe delegation"
+          }
+        },
+        "required": [
+          "peer",
+          "input"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "state_changing": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "peer"
+      ],
+      "has_validator": false,
+      "risk": "",
+      "operation": "",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "ask_coordinator@v1",
       "name": "ask_coordinator",
       "version": "v1",
@@ -2671,6 +2725,68 @@
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
+    },
+    {
+      "key": "aura_federation_peers_list@v1",
+      "name": "aura_federation_peers_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List registered A2A peers\n\nLists registered A2A peers with their card URL, pinned digest, and approval status.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/federation.peers-list/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "federation.peers-list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_federation_tasks_list@v1",
+      "name": "aura_federation_tasks_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List inbound and outbound A2A tasks\n\nLists recent inbound and outbound A2A federation tasks with their state and taint metadata.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/federation.tasks-list/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "federation.tasks-list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
     },
     {
       "key": "aura_goals_approve@v1",
@@ -11569,6 +11685,21 @@
   ],
   "rules": [
     {
+      "tool_name": "a2a_delegate",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 262144,
+        "timeout": 300000000000
+      }
+    },
+    {
       "tool_name": "ask_coordinator",
       "tool_version": "v1",
       "requires_approval": false,
@@ -12326,6 +12457,38 @@
     },
     {
       "tool_name": "aura_exec_jobs_stop",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_federation_peers_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_federation_tasks_list",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

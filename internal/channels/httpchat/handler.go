@@ -83,6 +83,7 @@ type Options struct {
 	CommandCenter          cc.ControlService
 	CommandCenterKeepalive time.Duration
 	MCP                    MCPHandler
+	A2A                    A2AHandler
 	MaxBodyBytes           int64
 	RequestsPerMinute      int
 	MaxConcurrentPerKey    int
@@ -168,6 +169,22 @@ func NewHandler(opts *Options) (*Handler, error) {
 			methods:   []string{http.MethodPost, http.MethodGet, http.MethodDelete},
 			skipSlots: true,
 			serve:     mcpHandler.ServeMCP,
+		}
+	}
+	if opts.A2A != nil {
+		a2aHandler := opts.A2A
+		h.routes[routeA2AAgentCard] = route{
+			method:     http.MethodGet,
+			authExempt: true,
+			skipSlots:  true,
+			serve: func(w http.ResponseWriter, r *http.Request, _ *Principal) {
+				a2aHandler.ServeAgentCard(w, r)
+			},
+		}
+		h.routes[routeA2ARPC] = route{
+			method:    http.MethodPost,
+			skipSlots: true,
+			serve:     a2aHandler.ServeA2A,
 		}
 	}
 	return h, nil

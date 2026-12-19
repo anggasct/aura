@@ -27,6 +27,7 @@ type Deps struct {
 	ClarificationStore    durable.ClarificationStore
 	ClarificationResolver durable.ClarificationResolver
 	MCP                   MCPHandler
+	A2A                   A2AHandler
 	Speech                *SpeechDeps
 	AnswerTexts           func(events []turn.Event) []string
 	ShutdownGrace         time.Duration
@@ -90,6 +91,7 @@ func New(deps *Deps) (*Server, error) {
 		ClarificationResolver: deps.ClarificationResolver,
 		CommandCenter:         deps.CommandCenter,
 		MCP:                   deps.MCP,
+		A2A:                   deps.A2A,
 		MaxBodyBytes:          deps.Config.MaxBodyBytes,
 		RequestsPerMinute:     deps.Config.RequestsPerMinute,
 		MaxConcurrentPerKey:   deps.Config.MaxConcurrentPerKey,
