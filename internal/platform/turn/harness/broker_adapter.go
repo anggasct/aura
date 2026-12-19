@@ -95,6 +95,7 @@ func (e *BrokerExecutor) Definitions() []BuiltinToolDefinition {
 			Orchestration:        definition.Orchestration,
 			Operation:            definition.Operation,
 			Risk:                 definition.Risk,
+			StateChanging:        definition.StateChanging || definition.Effectful || definition.Risk == auratools.RiskChange || definition.Risk == auratools.RiskDestructive,
 			OutputCanTaint:       definition.ResultMayTaint(),
 			LinkArgument:         linkArg,
 			QueryArgument:        queryArg,
@@ -152,6 +153,7 @@ func (e *BrokerExecutor) Execute(ctx context.Context, request *BuiltinToolReques
 		Delegation:          request.Delegation.Clone(),
 		ContentTaintTracked: request.ContentTaintTracked,
 		VisionSupported:     request.VisionSupported,
+		ForceApprovalReason: request.ForceApprovalReason,
 	})
 	if err != nil {
 		return BuiltinToolResult{}, err
