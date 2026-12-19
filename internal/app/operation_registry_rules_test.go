@@ -41,6 +41,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/memory/memorytest"
+	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
@@ -56,6 +57,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
+	"github.com/anggasct/aura/internal/nodeclient"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	"github.com/anggasct/aura/internal/platform/appdevice"
@@ -197,7 +199,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, appdevice.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -967,6 +969,48 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("federation.New: %v", err)
 			}
+			nodesMod, err := buildNodesModule(&nodesModuleWiring{cfg: nodes.Default(), db: db, devices: devicesStore, clock: clock.Now})
+			if err != nil {
+				t.Fatalf("buildNodesModule: %v", err)
+			}
+			nowStr := clock.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+			expStr := clock.Now().UTC().Add(24 * time.Hour).Format("2006-01-02T15:04:05.000000000Z")
+			if _, err := db.ExecContext(t.Context(), `
+				INSERT INTO app_device (
+					id, owner_id, principal_id, principal_class, name, platform,
+					public_key_alg, public_key_b64, capabilities_json, secret_sha256,
+					paired_at, last_seen_at, idle_expires_at
+				) VALUES ('devrules0001', ?, ?, 'owner', 'Rules Phone', 'android', 'ed25519', 'cHVi', '["nodes"]',
+				          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ?, ?, ?)`,
+				operationtest.OwnerID, operationtest.OwnerID, nowStr, nowStr, expStr,
+			); err != nil {
+				t.Fatalf("seed rules device: %v", err)
+			}
+			if _, err := nodesMod.Service().Store().UpsertHello(t.Context(), "devrules0001", operationtest.OwnerID, &nodes.NodeManifest{
+				ProtocolVersion: nodes.ProtocolVersionV1,
+				NodeClass:       nodes.NodeClassMobile,
+				OSPlatform:      "android",
+				AppForeground:   true,
+				Capabilities: []nodes.ManifestCapability{
+					{ID: nodes.CapCalendarWrite, OSSupported: true, OSPermission: nodes.OSPermGranted},
+					{ID: nodes.CapMessagesSend, OSSupported: true, OSPermission: nodes.OSPermGranted},
+					{ID: nodes.CapCommandsDevice, OSSupported: true, OSPermission: nodes.OSPermGranted},
+					{ID: nodes.CapLocationCurrent, OSSupported: true, OSPermission: nodes.OSPermGranted},
+					{ID: nodes.CapCameraCapture, OSSupported: true, OSPermission: nodes.OSPermGranted},
+					{ID: nodes.CapContactsSearch, OSSupported: true, OSPermission: nodes.OSPermGranted},
+				},
+			}); err != nil {
+				t.Fatalf("seed rules node hello: %v", err)
+			}
+			for _, capID := range []string{nodes.CapCalendarWrite, nodes.CapMessagesSend, nodes.CapCommandsDevice, nodes.CapLocationCurrent, nodes.CapCameraCapture, nodes.CapContactsSearch} {
+				pol := ""
+				if capID == nodes.CapCameraCapture {
+					pol = nodes.PolicyAllowed
+				}
+				if _, err := nodesMod.Service().Store().EnableCapabilitySync(t.Context(), "devrules0001", capID, pol, nil, operationtest.OwnerID); err != nil {
+					t.Fatalf("enable rules capability %s: %v", capID, err)
+				}
+			}
 			if _, err := canvasMod.Service().Present(t.Context(), &canvas.PresentInput{
 				PanelID:   "pnl_rules_1",
 				OwnerID:   principal.OwnerID,
@@ -1011,6 +1055,8 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				childOperations.Bindings(),
 				configBindings(nil, "", capability.Report{}),
 				devicesMod.Bindings(),
+				nodeclient.Bindings(),
+				nodesMod.Bindings(),
 				effectOperations.Bindings(),
 				capEvalOperations.Bindings(),
 				benchmarkOperations.Bindings(),
@@ -1243,6 +1289,14 @@ var registrySampleInput = map[string]string{
 	"aura_cron_run_now":           `{"id":"job-1"}`,
 	"aura_cron_runs":              `{"id":"job-1"}`,
 	"aura_effects_list":           `{}`,
+	"aura_nodes_calendar_write":   `{"mode":"create","title":"Dentist","start_at":"2026-12-20T10:00:00Z","end_at":"2026-12-20T11:00:00Z"}`,
+	"aura_nodes_capture":          `{"kind":"photo"}`,
+	"aura_nodes_command":          `{"action":"find_device_ring"}`,
+	"aura_nodes_delete":           `{"kind":"reminder","item_id":"rem_1"}`,
+	"aura_nodes_list":             `{}`,
+	"aura_nodes_message_send":     `{"recipient":"+15550001234","text":"On my way"}`,
+	"aura_nodes_query":            `{"kind":"contacts","query":"Alice"}`,
+	"aura_nodes_sense":            `{"kind":"location"}`,
 	"aura_evals_activate":         `{"id":"seeded-proposed-eval"}`,
 	"aura_evals_compare":          `{"baseline":"cer_rules_base","candidate":"cer_rules_cand"}`,
 	"aura_evals_list":             `{}`,

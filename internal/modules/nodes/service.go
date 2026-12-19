@@ -28,7 +28,7 @@ type Transport interface {
 }
 
 type DeviceLookup interface {
-	GetDevice(ctx context.Context, deviceID string) (appdevice.Device, bool, error)
+	GetDevice(ctx context.Context, deviceID string) (*appdevice.Device, bool, error)
 }
 
 type Signer interface {
@@ -528,7 +528,7 @@ func (s *Service) isDeviceActive(ctx context.Context, deviceID string) (bool, er
 	if err != nil {
 		return false, err
 	}
-	if !found || !dev.Active() || !dev.HasCapability(appdevice.CapabilityNodes) {
+	if !found || dev == nil || !dev.Active() || !dev.HasCapability(appdevice.CapabilityNodes) {
 		return false, nil
 	}
 	if !dev.IdleExpiresAt.IsZero() && !s.clock().Before(dev.IdleExpiresAt) {
@@ -958,9 +958,9 @@ func (s *Service) ListAuditAppAPI(ctx context.Context, dev *appdevice.Device, de
 	})
 }
 
-func (s *Service) RunRetentionLoop(ctx context.Context) error {
+func (s *Service) RunRetentionLoop(ctx context.Context) {
 	if s == nil || s.store == nil {
-		return nil
+		return
 	}
 	_ = s.store.ResetAllOnline(ctx)
 	ticker := time.NewTicker(time.Hour)
@@ -968,7 +968,7 @@ func (s *Service) RunRetentionLoop(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 		case <-ticker.C:
 			_ = s.store.PurgeExpired(ctx, time.Duration(s.cfg.AuditRetention))
 		}
@@ -980,7 +980,7 @@ func (s *Service) checkPersonaOwnerAudience(personaID string) error {
 		return nil
 	}
 	if !s.personaAudience.IsOwnerAudience(personaID) {
-		return operation.NotPerformed(ErrorCodeToolTierDenied, newErr(ErrorCodeToolTierDenied, "device node capabilities are available only to owner personas"))
+		return operation.NewError(operation.ErrorCodeDenied, "device node capabilities are available only to owner personas")
 	}
 	return nil
 }

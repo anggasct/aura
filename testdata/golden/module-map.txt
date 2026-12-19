@@ -146,6 +146,9 @@ internal/modules/
   internal/modules/voice
   internal/modules/workflow
 
+internal/nodeclient/
+  internal/nodeclient
+
 internal/channels/
   internal/channels/app (package appchannel)
   internal/channels/discord

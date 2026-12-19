@@ -25,6 +25,7 @@ var moduleMapSections = []moduleMapSection{
 	{header: "internal/cli/", root: "internal/cli"},
 	{header: "internal/platform/", root: "internal/platform"},
 	{header: "internal/modules/", root: "internal/modules"},
+	{header: "internal/nodeclient/", root: "internal/nodeclient"},
 	{header: "internal/channels/", root: "internal/channels"},
 	{header: "plugins/", root: "plugins"},
 }

@@ -5123,6 +5123,535 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_nodes_calendar_write@v1",
+      "name": "aura_nodes_calendar_write",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Create or update a calendar event on a paired device",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/nodes.calendar.write/v1",
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update"
+            ],
+            "description": "create or update"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "event title"
+          },
+          "start_at": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "RFC3339 start timestamp"
+          },
+          "end_at": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "RFC3339 end timestamp"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional target device id"
+          },
+          "event_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "event id for update"
+          },
+          "calendar_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "target calendar id"
+          },
+          "location": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "event location"
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "event notes"
+          }
+        },
+        "required": [
+          "mode",
+          "title",
+          "start_at",
+          "end_at"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "mode",
+        "title",
+        "start_at",
+        "end_at",
+        "device_id",
+        "event_id",
+        "calendar_id",
+        "location",
+        "notes"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "nodes.calendar.write",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_nodes_capture@v1",
+      "name": "aura_nodes_capture",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Capture a photo, short clip, or screen snapshot on a paired device",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/nodes.capture/v1",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "photo",
+              "clip",
+              "screen"
+            ],
+            "description": "capture kind"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional target device id"
+          },
+          "camera": {
+            "type": "string",
+            "enum": [
+              "rear",
+              "front"
+            ],
+            "description": "camera lens"
+          },
+          "duration_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 15,
+            "description": "clip duration in seconds"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "kind",
+        "device_id",
+        "camera",
+        "duration_seconds"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "nodes.capture",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_nodes_command@v1",
+      "name": "aura_nodes_command",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Run a device command or owner-defined desktop named action",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/nodes.command/v1",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "alarm_set",
+              "timer_set",
+              "reminder_create",
+              "open_url",
+              "open_app",
+              "find_device_ring",
+              "clipboard_read",
+              "clipboard_write",
+              "desktop_action"
+            ],
+            "description": "device command action"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional target device id"
+          },
+          "desktop_action_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "desktop named action id"
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "action",
+        "device_id",
+        "desktop_action_id",
+        "params"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "nodes.command",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_nodes_delete@v1",
+      "name": "aura_nodes_delete",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Delete a calendar event or reminder on a paired device",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/nodes.delete/v1",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "calendar_event",
+              "reminder"
+            ],
+            "description": "item kind to delete"
+          },
+          "item_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "item identifier"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional target device id"
+          }
+        },
+        "required": [
+          "kind",
+          "item_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "device_id",
+        "kind",
+        "item_id"
+      ],
+      "has_validator": false,
+      "risk": "destructive",
+      "operation": "nodes.delete",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_nodes_list@v1",
+      "name": "aura_nodes_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List paired device nodes and enabled capabilities",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/nodes.list/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "nodes.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_nodes_message_send@v1",
+      "name": "aura_nodes_message_send",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Send a message through a paired phone with explicit owner approval",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/nodes.message.send/v1",
+        "type": "object",
+        "properties": {
+          "recipient": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "message recipient"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "exact message text"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional target device id"
+          }
+        },
+        "required": [
+          "recipient",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "device_id",
+        "recipient",
+        "text"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "nodes.message.send",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_nodes_query@v1",
+      "name": "aura_nodes_query",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Search contacts, calendar, messages, calls, or notifications on a device",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/nodes.query/v1",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "contacts",
+              "calendar",
+              "messages",
+              "calls",
+              "notifications"
+            ],
+            "description": "query kind"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional target device id"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "search query"
+          },
+          "from": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional start RFC3339 timestamp"
+          },
+          "to": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional end RFC3339 timestamp"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 25,
+            "description": "maximum results",
+            "default": 10
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "kind",
+        "device_id",
+        "query",
+        "from",
+        "to",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "nodes.query",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_nodes_sense@v1",
+      "name": "aura_nodes_sense",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Read current location or daily health summary from a paired device",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/nodes.sense/v1",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "location",
+              "health_summary"
+            ],
+            "description": "sense kind"
+          },
+          "device_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional target device id"
+          },
+          "metrics": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "description": "health metrics allowlist"
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30,
+            "description": "number of days for health summary"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "kind",
+        "device_id",
+        "metrics",
+        "days"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "nodes.sense",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_operation_search@v1",
       "name": "aura_operation_search",
       "version": "v1",
@@ -6048,7 +6577,8 @@
               "web",
               "mcp",
               "goals",
-              "personal"
+              "personal",
+              "nodes"
             ],
             "description": "target source",
             "default": "any"
@@ -13563,6 +14093,134 @@
     },
     {
       "tool_name": "aura_models_routes",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_nodes_calendar_write",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_nodes_capture",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_nodes_command",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_nodes_delete",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_nodes_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_nodes_message_send",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_nodes_query",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_nodes_sense",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

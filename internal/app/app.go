@@ -47,6 +47,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
@@ -860,6 +861,8 @@ type serverBuild struct {
 	appPush                *appdevice.PushDispatcher
 	appServer              *appchannel.Server
 	devicesMod             *devices.Module
+	nodesMod               *nodes.Module
+	nodeTransport          *deferredAppNodeTransport
 	canvasMod              *canvas.Module
 	talkMod                *talk.Module
 	federationMod          *federation.Module
@@ -2264,6 +2267,36 @@ func (b *build) buildSchedule() error {
 	if wfStoreErr != nil {
 		return wfStoreErr
 	}
+	var nodeApprovalCards durable.ApprovalCardStore
+	if s.durableApprovals != nil {
+		nodeApprovalCards = s.durableApprovals.Store()
+	}
+	s.nodeTransport = &deferredAppNodeTransport{}
+	nodesMod, err := buildNodesModule(&nodesModuleWiring{
+		cfg:           cfg.Nodes,
+		db:            db,
+		devices:       s.appStore,
+		identity:      s.appIdentity,
+		transport:     s.nodeTransport,
+		approvalCards: nodeApprovalCards,
+		artifacts:     b.artifacts,
+		registry:      b.registry,
+		clock:         b.clock.Now,
+		logger:        logger,
+	})
+	if err != nil {
+		return err
+	}
+	s.nodesMod = nodesMod
+	if s.approvalSettlement != nil {
+		s.approvalSettlement.BindNodes(s.nodesMod.Service().Store())
+	}
+	if err := b.registerModule("nodes", s.nodesMod); err != nil {
+		return err
+	}
+	if err := b.group.Add(server.Background("nodes_retention", s.nodesMod.Service().RunRetentionLoop)); err != nil {
+		return err
+	}
 	s.proactiveMod, err = buildProactiveModule(&proactiveModuleWiring{
 		cfg:           cfg,
 		db:            db,
@@ -2274,6 +2307,7 @@ func (b *build) buildSchedule() error {
 		broker:        b.broker,
 		workflowStore: workflowStore,
 		scheduleStore: s.scheduleMod.Store(),
+		nodesMod:      s.nodesMod,
 		logger:        logger,
 	})
 	if err != nil {
@@ -2969,16 +3003,23 @@ func (b *build) buildProbe() error {
 			approvalCards = s.durableApprovals.Store()
 			approvalResolver = s.durableApprovals.Resolver()
 		}
+		var nodesSvc *nodes.Service
+		if s.nodesMod != nil {
+			nodesSvc = s.nodesMod.Service()
+		}
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			s.canvasMod.Service(), s.talkMod.Manager(), s.reviewerMod, onPairingOpened, b.logger,
+			s.canvasMod.Service(), s.talkMod.Manager(), s.reviewerMod, nodesSvc, onPairingOpened, b.logger,
 		)
 		if appErr != nil {
 			return appErr
 		}
 		s.appServer = appSrv
+		if s.nodeTransport != nil {
+			s.nodeTransport.srv.Store(appSrv)
+		}
 		s.checks = append(s.checks, appChecks...)
 	}
 	probeServer, err := buildProbeServer(cfg, b.db, mapCapabilityStatuses(b.result.CapabilityReport), b.events, b.sessions, s.checks...)
