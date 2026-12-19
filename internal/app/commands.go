@@ -271,8 +271,6 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Limitations == nil || (cfg.Limitations.Enabled && cfg.Limitations.Benchmark.Enabled)
 	case memory.GroupName:
 		return cfg.Memory.Enabled
-	case nodes.GroupName:
-		return cfg.Nodes.EffectiveEnabled(cfg.Channels.App.Enabled)
 	case plan.PlanGroupName, plan.TodoGroupName:
 		return cfg.Plan.Enabled
 	case profile.GroupName:
