@@ -241,11 +241,11 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err != nil {
 		t.Fatalf("child.NewStoreRegistry: %v", err)
 	}
-	childRepoDir := initRulesWorktreeRepo(t)
+	childRepoDir := initRulesWorktreeRepo(t.Context(), t)
 	childWTBase := t.TempDir()
 	seedRulesWorktreeChild(t, childStore, childSessions, childRepoDir, childWTBase, "ch-wt-1", clock.Now())
 	resetWorktreeChild := func(ctx context.Context) error {
-		newRepo := initRulesWorktreeRepo(t)
+		newRepo := initRulesWorktreeRepo(ctx, t)
 		newWTBase := t.TempDir()
 		wt, wtErr := workspace.CreateWorktree(ctx, &workspace.CreateWorktreeOptions{
 			RepoPath:        newRepo,
@@ -258,8 +258,8 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		if wErr := os.WriteFile(filepath.Join(wt.Path, "ch-wt-1.txt"), []byte("worker\n"), 0o600); wErr != nil {
 			return wErr
 		}
-		runRulesGit(t, wt.Path, "add", "ch-wt-1.txt")
-		runRulesGit(t, wt.Path, "commit", "-m", "worker change")
+		runRulesGit(ctx, t, wt.Path, "add", "ch-wt-1.txt")
+		runRulesGit(ctx, t, wt.Path, "commit", "-m", "worker change")
 		_, err := db.ExecContext(ctx,
 			`UPDATE child_run
 			SET workspace_root = ?, worktree_branch = ?, worktree_repo = ?, worktree_base_commit = ?,
@@ -1754,9 +1754,9 @@ func newStubRegistryClient(t *testing.T, now func() time.Time) *registry.Client 
 	return client
 }
 
-func runRulesGit(t *testing.T, dir string, args ...string) {
+func runRulesGit(ctx context.Context, t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"GIT_AUTHOR_NAME=Rules",
@@ -1772,15 +1772,15 @@ func runRulesGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
-func initRulesWorktreeRepo(t *testing.T) string {
+func initRulesWorktreeRepo(ctx context.Context, t *testing.T) string {
 	t.Helper()
 	repoDir := t.TempDir()
-	runRulesGit(t, repoDir, "init", "-b", "main")
+	runRulesGit(ctx, t, repoDir, "init", "-b", "main")
 	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("base\n"), 0o600); err != nil {
 		t.Fatalf("write README: %v", err)
 	}
-	runRulesGit(t, repoDir, "add", ".")
-	runRulesGit(t, repoDir, "commit", "-m", "init")
+	runRulesGit(ctx, t, repoDir, "add", ".")
+	runRulesGit(ctx, t, repoDir, "commit", "-m", "init")
 	return repoDir
 }
 
@@ -1818,8 +1818,8 @@ func seedRulesWorktreeChild(t *testing.T, store *child.SQLiteStore, sessions tur
 	if err := os.WriteFile(filepath.Join(wt.Path, id+".txt"), []byte("worker "+id+"\n"), 0o600); err != nil {
 		t.Fatalf("write %s.txt: %v", id, err)
 	}
-	runRulesGit(t, wt.Path, "add", id+".txt")
-	runRulesGit(t, wt.Path, "commit", "-m", "worker change "+id)
+	runRulesGit(ctx, t, wt.Path, "add", id+".txt")
+	runRulesGit(ctx, t, wt.Path, "commit", "-m", "worker change "+id)
 
 	if err := store.InsertRun(ctx, &child.Run{
 		ID:                 id,
