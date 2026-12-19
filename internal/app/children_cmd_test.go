@@ -127,7 +127,8 @@ func TestChildrenCLIListEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if strings.TrimSpace(out) != "ID\tSESSION\tSTATE\tDURABLE\tDEADLINE\tPARENT" {
+	const wantHeader = "ID\tSESSION\tSTATE\tDURABLE\tDEADLINE\tPARENT\tAGENT_ID\tTASK_SUMMARY\tBACKGROUND\tTOKENS_USED\tCOST_MICROS\tERROR_CODE\tERROR_MESSAGE\tFAILED_TOOL"
+	if strings.TrimSpace(out) != wantHeader {
 		t.Errorf("out = %q", out)
 	}
 }
@@ -146,7 +147,8 @@ func TestChildrenCLIListShowCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list --state: %v", err)
 	}
-	if strings.TrimSpace(out) != "ID\tSESSION\tSTATE\tDURABLE\tDEADLINE\tPARENT" {
+	const wantHeader = "ID\tSESSION\tSTATE\tDURABLE\tDEADLINE\tPARENT\tAGENT_ID\tTASK_SUMMARY\tBACKGROUND\tTOKENS_USED\tCOST_MICROS\tERROR_CODE\tERROR_MESSAGE\tFAILED_TOOL"
+	if strings.TrimSpace(out) != wantHeader {
 		t.Errorf("filtered list out = %q", out)
 	}
 	if _, err := runChildrenCommand(t, cfg, "list", "--state", "bogus"); err == nil {
