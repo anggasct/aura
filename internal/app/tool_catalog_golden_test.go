@@ -44,6 +44,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/lsptools"
 	"github.com/anggasct/aura/internal/modules/mcp"
+	"github.com/anggasct/aura/internal/modules/meetings"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/mesh"
 	"github.com/anggasct/aura/internal/modules/nodes"
@@ -478,6 +479,13 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("ambient.New: %v", err)
 	}
+	meetingsMod, err := meetings.New(&meetings.ModuleDeps{
+		Config: meetings.Default(),
+		DB:     db,
+	})
+	if err != nil {
+		t.Fatalf("meetings.New: %v", err)
+	}
 	bindings := slices.Concat(
 		auraBindings(nil, nil, capability.Report{}, nil),
 		agentOps.Bindings(),
@@ -509,6 +517,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		knowledge.UnavailableOperations().Bindings(),
 		limitation.UnavailableOperations().Bindings(),
 		mcpOps.Bindings(),
+		meetingsMod.Bindings(),
 		memory.UnavailableOperations().Bindings(),
 		modelOps.Bindings(),
 		privacyOps.Bindings(),

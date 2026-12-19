@@ -12,6 +12,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/speech"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/coder/websocket"
@@ -179,6 +180,8 @@ func allowedOutboundStream(dev *appdevice.Device, stream string) bool {
 		return dev.HasCapability(appdevice.CapabilityApprovals)
 	case turn.HubStreamAudio:
 		return dev.HasCapability(appdevice.CapabilityVoice)
+	case turn.HubStreamMeeting:
+		return dev.PrincipalClass == string(principal.ClassOwner) && dev.HasCapability(appdevice.CapabilityVoice)
 	case turn.HubStreamCanvas:
 		return dev.HasCapability(appdevice.CapabilityCanvas)
 	case turn.HubStreamNode:
@@ -618,6 +621,12 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 				h.writeWSError(ctx, client, turn.HubStreamNode, "node_error", err.Error())
 			}
 		}
+	case turn.HubStreamMeeting:
+		if !dev.HasCapability(appdevice.CapabilityVoice) {
+			h.writeWSError(ctx, client, turn.HubStreamMeeting, "capability_denied", "missing voice capability")
+			return
+		}
+		h.handleInboundWSMeeting(ctx, client, dev, &frame)
 	default:
 		h.writeWSError(ctx, client, turn.HubStreamSystem, string(ErrorCodeInvalidArgument), "unsupported stream")
 	}

@@ -97,6 +97,8 @@ type HandlerOptions struct {
 	Talk                  TalkService
 	Telephony             TelephonyService
 	Avatar                AvatarService
+	Meetings              MeetingService
+	MeetingHandler        StreamFrameHandler
 	EgressResolver        egress.Resolver
 	OnPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	Canvas                CanvasService
@@ -137,6 +139,8 @@ type Handler struct {
 	talk                  TalkService
 	telephony             TelephonyService
 	avatar                AvatarService
+	meetings              MeetingService
+	meetingHandler        StreamFrameHandler
 	egressResolver        egress.Resolver
 	onPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	canvas                CanvasService
@@ -205,6 +209,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		talk:                  opts.Talk,
 		telephony:             opts.Telephony,
 		avatar:                opts.Avatar,
+		meetings:              opts.Meetings,
+		meetingHandler:        opts.MeetingHandler,
 		egressResolver:        opts.EgressResolver,
 		onPairingOpened:       opts.OnPairingOpened,
 		canvas:                opts.Canvas,
@@ -433,6 +439,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeNodes(w, r, dev, strings.TrimPrefix(path, "/v1/app/node/"))
+		return
+	case path == "/v1/app/meetings":
+		h.handleMeetingsRoot(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/meetings/"):
+		h.routeMeetings(w, r, dev, strings.TrimPrefix(path, "/v1/app/meetings/"))
 		return
 	case path == "/v1/app/config":
 		if !requireOwnerConfigAdmin(w, dev) {

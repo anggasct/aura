@@ -50,6 +50,7 @@ func capabilityEnumValues() []operation.EnumValue {
 		{Value: CapHealthSummary},
 		{Value: CapCommandsDevice},
 		{Value: CapCommandsDesktopAction},
+		{Value: CapAudioMeetingCapture},
 	}
 }
 

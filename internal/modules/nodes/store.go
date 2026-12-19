@@ -591,6 +591,9 @@ func validateCapabilityEnableInput(capID, policy string, cfgRaw json.RawMessage)
 	if spec.PolicyLocked && policy != PolicyAskEachTime {
 		return "", "", errorf(ErrorCodeInvalidArgument, "capability %q policy is locked to %q", capID, PolicyAskEachTime)
 	}
+	if spec.ForbidAllowedPolicy && policy == PolicyAllowed {
+		return "", "", errorf(ErrorCodeInvalidArgument, "capability %q forbids policy %q", capID, PolicyAllowed)
+	}
 	cfgStr := "{}"
 	if len(cfgRaw) > 0 && strings.TrimSpace(string(cfgRaw)) != "" {
 		if !json.Valid(cfgRaw) {

@@ -2,7 +2,10 @@ package nodes
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const schemaStepVersion = 94
+const (
+	schemaStepVersion         = 94
+	meetingCaptureStepVersion = 115
+)
 
 const schemaStep94SQL = `
 CREATE TABLE device_node (
@@ -121,11 +124,55 @@ CREATE INDEX device_node_event_expires_idx
     ON device_node_event(expires_at);
 `
 
+const schemaStep115SQL = `
+CREATE TABLE device_node_capability_new (
+    device_id          TEXT NOT NULL REFERENCES device_node(device_id) ON DELETE CASCADE,
+    capability_id      TEXT NOT NULL CHECK (capability_id IN (
+        'camera.capture', 'screen.snapshot', 'location.current', 'location.places',
+        'notifications.relay', 'contacts.search', 'calendar.read', 'calendar.write',
+        'messages.search', 'messages.send', 'calls.search', 'health.summary',
+        'commands.device', 'commands.desktop_action', 'audio.meeting_capture'
+    )),
+    os_supported       INTEGER NOT NULL DEFAULT 0 CHECK (os_supported IN (0, 1)),
+    os_permission      TEXT NOT NULL DEFAULT 'unknown' CHECK (os_permission IN ('unknown', 'granted', 'denied', 'restricted', 'revoked')),
+    owner_enabled      INTEGER NOT NULL DEFAULT 0 CHECK (owner_enabled IN (0, 1)),
+    policy             TEXT NOT NULL CHECK (policy IN ('ask_each_time', 'while_in_use', 'allowed')),
+    hazard_class       TEXT NOT NULL CHECK (hazard_class IN ('informational', 'reversible_env', 'security_critical', 'physical_irreversible')),
+    config_json        TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(config_json)),
+    manifest_sha256    TEXT NOT NULL DEFAULT '' CHECK (manifest_sha256 = '' OR length(manifest_sha256) = 64),
+    approved_at        TEXT NOT NULL DEFAULT '',
+    approved_by        TEXT NOT NULL DEFAULT '',
+    approval_token_id  TEXT NOT NULL DEFAULT '',
+    updated_at         TEXT NOT NULL CHECK (length(trim(updated_at)) > 0),
+    PRIMARY KEY (device_id, capability_id),
+    CHECK (NOT (capability_id = 'messages.send' AND policy <> 'ask_each_time')),
+    CHECK (NOT (capability_id = 'audio.meeting_capture' AND policy = 'allowed'))
+);
+
+INSERT INTO device_node_capability_new (
+    device_id, capability_id, os_supported, os_permission, owner_enabled,
+    policy, hazard_class, config_json, manifest_sha256, approved_at,
+    approved_by, approval_token_id, updated_at
+)
+SELECT
+    device_id, capability_id, os_supported, os_permission, owner_enabled,
+    policy, hazard_class, config_json, manifest_sha256, approved_at,
+    approved_by, approval_token_id, updated_at
+FROM device_node_capability;
+
+DROP TABLE device_node_capability;
+ALTER TABLE device_node_capability_new RENAME TO device_node_capability;
+
+CREATE INDEX device_node_capability_active_idx
+    ON device_node_capability(capability_id, owner_enabled, os_permission);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "nodes",
 		Steps: []sqlite.Step{
 			{Version: schemaStepVersion, SQL: schemaStep94SQL},
+			{Version: meetingCaptureStepVersion, SQL: schemaStep115SQL, DisableForeignKeys: true},
 		},
 	}
 }
