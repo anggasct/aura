@@ -214,6 +214,7 @@ proactive:
     - email
     - goals
     - personal
+    - nodes
   source_failure_alert_threshold: 3
   log_retention: 720h0m0s
   pass_interval: 1m0s
@@ -226,6 +227,16 @@ goals:
   default_goal_budget_micros: 5000000
   max_goal_budget_micros: 50000000
   destination_alias: ""
+nodes:
+  enabled: true
+  command_timeout: 20s
+  max_events_per_minute: 120
+  max_event_batch: 100
+  event_retention: 168h0m0s
+  audit_retention: 2160h0m0s
+  max_photo_bytes: 10485760
+  max_clip_bytes: 26214400
+  max_clip_seconds: 15
 memory:
   enabled: true
   embedding_enabled: false
