@@ -67,6 +67,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/configkit"
+	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -677,7 +678,19 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	journal, err := effect.NewJournal(in.db, effect.Options{Logger: logger, Events: in.events, Turns: turnstore.NewTurnStore(in.db)}, effect.WithRetainedOwners(retainedOwners))
+	journalOpts := []effect.JournalOption{effect.WithRetainedOwners(retainedOwners)}
+	if in.result.Config.Delegation.Enabled {
+		delStore, delErr := delegation.NewStore(&delegation.StoreOptions{
+			DB:     in.db,
+			Config: in.result.Config.Delegation,
+			Logger: logger,
+		})
+		if delErr != nil {
+			return nil, nil, nil, delErr
+		}
+		journalOpts = append(journalOpts, effect.WithSettlementHook(&delegationReceiptHook{store: delStore}))
+	}
+	journal, err := effect.NewJournal(in.db, effect.Options{Logger: logger, Events: in.events, Turns: turnstore.NewTurnStore(in.db)}, journalOpts...)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -863,6 +876,7 @@ type serverBuild struct {
 	canvasMod              *canvas.Module
 	talkMod                *talk.Module
 	federationMod          *federation.Module
+	delegationStore        *delegation.Store
 	operations             *operation.Registry
 	attachmentsMod         *attachments.Module
 	emailMailboxes         []*email.Adapter
@@ -2447,6 +2461,19 @@ func (b *build) buildSchedule() error {
 	if err := b.registerModule("federation", s.federationMod); err != nil {
 		return err
 	}
+	delegationStore, err := delegation.NewStore(&delegation.StoreOptions{
+		DB:     db,
+		Config: cfg.Delegation,
+		Clock:  b.clock.Now,
+		Logger: logger,
+	})
+	if err != nil {
+		return err
+	}
+	s.delegationStore = delegationStore
+	if err := b.registerModule("delegation", s.delegationStore); err != nil {
+		return err
+	}
 	attachmentsWorkspace := ""
 	if cfg.Tools != nil {
 		attachmentsWorkspace = cfg.Tools.Workspace
@@ -2892,6 +2919,9 @@ func (b *build) buildProbe() error {
 		}
 		deps.ClarificationStore = s.clarificationStore
 		deps.ClarificationResolver = s.clarificationResolver
+		if cfg.Delegation.Enabled && s.delegationStore != nil {
+			deps.Capabilities = s.delegationStore
+		}
 		if b.commandCenterMod != nil {
 			deps.CommandCenter = b.commandCenterMod.Control()
 		}

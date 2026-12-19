@@ -36,6 +36,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/capability"
+	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/hooks"
 	"github.com/anggasct/aura/internal/platform/logging"
@@ -68,6 +69,7 @@ type Config struct {
 	Runtime         runtimeengine.Config        `json:"runtime"`
 	Replay          turnops.Config              `json:"replay"`
 	Capabilities    capability.Config           `json:"capabilities"`
+	Delegation      delegation.Config           `json:"delegation"`
 	Security        security.Config             `json:"security"`
 	Hooks           hooks.Config                `json:"hooks"`
 	Plan            plan.Config                 `json:"plan"`
@@ -134,6 +136,7 @@ func Default() Config {
 		Runtime:      runtimeengine.Default(),
 		Replay:       turnops.DefaultConfig(),
 		Capabilities: capability.Default(),
+		Delegation:   delegation.Default(),
 		Security:     security.Default(),
 		Hooks:        hooks.Default(),
 		Plan:         plan.Default(),

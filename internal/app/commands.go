@@ -62,6 +62,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -210,6 +211,7 @@ func operationCatalogs() []operation.Catalog {
 		commandcenter.Catalog(),
 		child.Catalog(),
 		configCatalog(),
+		delegation.Catalog(),
 		devices.Catalog(),
 		effectops.Catalog(),
 		capabilityeval.Catalog(),
@@ -1246,6 +1248,14 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	delegationStore, err := delegation.NewStore(&delegation.StoreOptions{
+		DB:     a.db,
+		Config: cfg.Delegation,
+		Logger: a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	attachmentsWorkspace := ""
 	if cfg.Tools != nil {
 		attachmentsWorkspace = cfg.Tools.Workspace
@@ -1284,6 +1294,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		commandCenterOperations.Bindings(),
 		childOperations.Bindings(),
 		configBindings(cfg, a.result.Path, a.result.CapabilityReport),
+		delegationStore.Bindings(),
 		devicesMod.Bindings(),
 		effectOperations.Bindings(),
 		capabilityEvalOperations.Bindings(),

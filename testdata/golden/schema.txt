@@ -4,6 +4,9 @@ CREATE TABLE a2a_peer (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NO
 table a2a_task on a2a_task
 CREATE TABLE a2a_task (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')), peer_id TEXT REFERENCES a2a_peer(id) ON DELETE SET NULL, persona_id TEXT NOT NULL, external_task_id TEXT NOT NULL DEFAULT '', idempotency_key TEXT NOT NULL DEFAULT '', state TEXT NOT NULL CHECK (state IN ('submitted', 'working', 'input_required', 'completed', 'failed', 'canceled')), effect_intent_id TEXT NOT NULL DEFAULT '', tainted INTEGER NOT NULL CHECK (tainted IN (0, 1)), taint_source TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)
 
+table action_receipt on action_receipt
+CREATE TABLE action_receipt (id TEXT PRIMARY KEY, receipt_version TEXT NOT NULL DEFAULT 'aura-receipt.v1', owner_id TEXT NOT NULL, effect_intent_id TEXT NOT NULL UNIQUE, grant_id TEXT NOT NULL DEFAULT '', actor_chain_json TEXT NOT NULL CHECK (json_valid(actor_chain_json)), request_digest TEXT NOT NULL, outcome TEXT NOT NULL, settled_at TEXT NOT NULL, sig_alg TEXT NOT NULL CHECK (sig_alg IN ('ed25519', 'ecdsa_p256', 'ml_dsa_65')), signer_key_id TEXT NOT NULL, signer_pubkey_b64 TEXT NOT NULL, signature_b64 TEXT NOT NULL, created_at TEXT NOT NULL)
+
 table api_key on api_key
 CREATE TABLE api_key (id TEXT PRIMARY KEY CHECK (length(id) = 12), key_sha256 TEXT NOT NULL UNIQUE CHECK (length(key_sha256) = 64), persona_id TEXT NOT NULL, class TEXT NOT NULL CHECK (class IN ('owner','trusted','public')), label TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT, scopes_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(scopes_json)), max_requests_per_minute INTEGER NOT NULL DEFAULT 0 CHECK (max_requests_per_minute >= 0), daily_budget_micros INTEGER NOT NULL DEFAULT 0 CHECK (daily_budget_micros >= 0))
 
@@ -99,6 +102,12 @@ CREATE TABLE command_run_worker (run_id TEXT NOT NULL REFERENCES command_run(id)
 
 table conversation_session on conversation_session
 CREATE TABLE conversation_session (conversation_key TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, updated_at TEXT NOT NULL)
+
+table delegation_grant on delegation_grant
+CREATE TABLE delegation_grant (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, parent_grant_id TEXT REFERENCES delegation_grant(id) ON DELETE CASCADE, actor_id TEXT NOT NULL, audience TEXT NOT NULL, scopes_json TEXT NOT NULL CHECK (json_valid(scopes_json)), task_id TEXT NOT NULL, depth INTEGER NOT NULL CHECK (depth >= 0 AND depth <= 3), tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0, 1)), taint_source TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL, revoked_at TEXT, created_at TEXT NOT NULL)
+
+table delegation_token_jti on delegation_token_jti
+CREATE TABLE delegation_token_jti (jti TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES delegation_grant(id) ON DELETE CASCADE, audience TEXT NOT NULL, scopes_json TEXT NOT NULL CHECK (json_valid(scopes_json)), max_uses INTEGER NOT NULL DEFAULT 1 CHECK (max_uses >= 1), use_count INTEGER NOT NULL DEFAULT 0 CHECK (use_count >= 0 AND use_count <= max_uses), expires_at TEXT NOT NULL, revoked_at TEXT, created_at TEXT NOT NULL)
 
 table durable_action on durable_action
 CREATE TABLE durable_action (id INTEGER PRIMARY KEY, run_key TEXT NOT NULL REFERENCES durable_run(key) ON DELETE CASCADE, action_key TEXT NOT NULL, outcome TEXT NOT NULL CHECK (outcome IN ('result','failed')), result BLOB NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, UNIQUE (run_key, action_key))
@@ -400,6 +409,12 @@ CREATE TABLE workflow_step_run (run_id TEXT NOT NULL REFERENCES workflow_run(id)
 table workspace_taint on workspace_taint
 CREATE TABLE workspace_taint (id TEXT PRIMARY KEY, scope TEXT NOT NULL CHECK (scope IN ('file','workspace')), path TEXT, content_sha256 TEXT, device INTEGER, inode INTEGER, source TEXT NOT NULL, session_id TEXT, recorded_at TEXT NOT NULL, CHECK ((scope = 'file' AND path IS NOT NULL AND content_sha256 IS NOT NULL AND device IS NOT NULL AND inode IS NOT NULL) OR (scope = 'workspace' AND path IS NULL AND content_sha256 IS NULL AND device IS NULL AND inode IS NULL)))
 
+index action_receipt_grant_idx on action_receipt
+CREATE INDEX action_receipt_grant_idx ON action_receipt(grant_id)
+
+index action_receipt_owner_settled_idx on action_receipt
+CREATE INDEX action_receipt_owner_settled_idx ON action_receipt(owner_id, settled_at DESC)
+
 index app_approval_challenge_expires_idx on app_approval_challenge
 CREATE INDEX app_approval_challenge_expires_idx ON app_approval_challenge(expires_at)
 
@@ -495,6 +510,18 @@ CREATE INDEX command_run_worker_session_idx ON command_run_worker(child_session_
 
 index conversation_session_session_idx on conversation_session
 CREATE INDEX conversation_session_session_idx ON conversation_session(session_id)
+
+index delegation_grant_owner_exp_idx on delegation_grant
+CREATE INDEX delegation_grant_owner_exp_idx ON delegation_grant(owner_id, expires_at)
+
+index delegation_grant_parent_idx on delegation_grant
+CREATE INDEX delegation_grant_parent_idx ON delegation_grant(parent_grant_id)
+
+index delegation_token_jti_exp_idx on delegation_token_jti
+CREATE INDEX delegation_token_jti_exp_idx ON delegation_token_jti(expires_at)
+
+index delegation_token_jti_grant_idx on delegation_token_jti
+CREATE INDEX delegation_token_jti_grant_idx ON delegation_token_jti(grant_id)
 
 index durable_approval_card_pending_idx on durable_approval_card
 CREATE INDEX durable_approval_card_pending_idx ON durable_approval_card(state, expires_at) WHERE state IN ('opening', 'pending')
