@@ -10,6 +10,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 
 data class SkillListItem(
+    val id: String = "",
     val name: String,
     val description: String = "",
     val state: String = "active",
@@ -20,6 +21,8 @@ data class SkillListItem(
 data class HandoffItem(
     val id: String,
     val sessionId: String = "",
+    val principal: String = "",
+    val persona: String = "",
     val channel: String = "",
     val summary: String = "",
     val reason: String = "",
@@ -92,8 +95,11 @@ data class ProfileFactItem(
 )
 
 data class PluginItem(
-    val name: String,
+    val id: String,
+    val name: String = id,
     val version: String = "",
+    val approvedVersion: String = "",
+    val digestPrefix: String = "",
     val status: String = "",
     val summary: String = "",
     val pendingApproval: Boolean = false,
@@ -111,64 +117,81 @@ data class McpServerItem(
 
 object OperationDataParser {
     fun parseSkills(data: JsonElement?): List<SkillListItem> =
-        extractArray(data, "skills", "items").mapNotNull { obj ->
+        extractArray(data, "rows", "skills", "items").mapNotNull { obj ->
             val name = obj.str("name", "id", "skill_id") ?: return@mapNotNull null
+            val id = obj.str("id", "skill_id") ?: name
             SkillListItem(
+                id = id,
                 name = name,
                 description = obj.str("description", "summary").orEmpty(),
                 state = obj.str("state", "status") ?: "active",
-                source = obj.str("source", "origin").orEmpty(),
+                source = obj.str("origin", "source").orEmpty(),
                 tainted = obj.bool("tainted", "quarantined") ?: false,
             )
         }
 
     fun parseHandoffs(data: JsonElement?): List<HandoffItem> =
-        extractArray(data, "handoffs", "items").mapNotNull { obj ->
-            val id = obj.str("id", "handoff_id") ?: return@mapNotNull null
+        extractArray(data, "rows", "handoffs", "items").mapNotNull { obj ->
+            val session = obj.str("session", "session_id", "conversation_key", "id", "handoff_id") ?: return@mapNotNull null
+            val reason = obj.str("reason", "kind").orEmpty()
+            val principal = obj.str("principal", "principal_id").orEmpty()
+            val persona = obj.str("persona", "agent_id").orEmpty()
+            val summary = obj.str("summary", "message", "note") ?: reason
             HandoffItem(
-                id = id,
-                sessionId = obj.str("session_id", "conversation_key").orEmpty(),
-                channel = obj.str("channel", "origin").orEmpty(),
-                summary = obj.str("summary", "message", "note", "reason").orEmpty(),
-                reason = obj.str("reason", "kind").orEmpty(),
+                id = session,
+                sessionId = session,
+                principal = principal,
+                persona = persona,
+                channel = obj.str("channel", "origin") ?: persona,
+                summary = summary,
+                reason = reason,
                 state = obj.str("state", "status") ?: "open",
-                createdAt = obj.str("created_at", "updated_at").orEmpty(),
+                createdAt = obj.str("opened", "created_at", "updated_at").orEmpty(),
                 untrusted = true,
             )
         }
 
     fun parseWorkflowRuns(data: JsonElement?): List<WorkflowRunItem> =
-        extractArray(data, "runs", "workflows", "items").mapNotNull { obj ->
+        extractArray(data, "rows", "runs", "workflows", "items").mapNotNull { obj ->
             val id = obj.str("id", "run_id") ?: return@mapNotNull null
             val status = obj.str("status", "state").orEmpty()
             WorkflowRunItem(
                 id = id,
-                workflowName = obj.str("workflow_name", "workflow", "name") ?: id,
+                workflowName = obj.str("definition", "workflow_name", "workflow", "name") ?: id,
                 status = status,
                 currentStep = obj.str("current_step", "step", "active_step").orEmpty(),
                 waitingApproval = obj.bool("waiting_approval", "needs_approval")
                     ?: status.contains("approval", ignoreCase = true) || status.equals("waiting", ignoreCase = true),
-                createdAt = obj.str("created_at", "started_at").orEmpty(),
+                createdAt = obj.str("created_at", "started_at", "created").orEmpty(),
                 updatedAt = obj.str("updated_at", "finished_at").orEmpty(),
-                summary = obj.str("summary", "detail", "error").orEmpty(),
+                summary = obj.str("goal", "summary", "detail", "error").orEmpty(),
             )
         }
 
+    fun parseWaitingWorkflowStep(data: JsonElement?): String? {
+        val steps = extractArray(data, "steps")
+        val waiting = steps.firstOrNull { step ->
+            val st = step.str("status", "state").orEmpty().lowercase()
+            st.contains("approval") || st.contains("waiting")
+        } ?: steps.firstOrNull()
+        return waiting?.str("id", "step_id", "step")
+    }
+
     fun parseWorkflowProposals(data: JsonElement?): List<WorkflowProposalItem> =
-        extractArray(data, "proposals", "items").mapNotNull { obj ->
+        extractArray(data, "rows", "proposals", "items").mapNotNull { obj ->
             val id = obj.str("id", "proposal_id") ?: return@mapNotNull null
             WorkflowProposalItem(
                 id = id,
                 name = obj.str("name", "workflow_name", "title") ?: id,
-                summary = obj.str("summary", "description", "rationale").orEmpty(),
+                summary = obj.str("goal", "summary", "description", "rationale").orEmpty(),
                 status = obj.str("status", "state") ?: "pending",
                 risk = obj.str("risk", "risk_class").orEmpty(),
-                createdAt = obj.str("created_at", "updated_at").orEmpty(),
+                createdAt = obj.str("created", "created_at", "updated_at").orEmpty(),
             )
         }
 
     fun parseCronJobs(data: JsonElement?): List<CronJobItem> =
-        extractArray(data, "jobs", "schedules", "items").mapNotNull { obj ->
+        extractArray(data, "rows", "jobs", "schedules", "items").mapNotNull { obj ->
             val id = obj.str("id", "job_id", "name") ?: return@mapNotNull null
             val state = obj.str("state", "status").orEmpty()
             val paused = obj.bool("paused") ?: state.equals("paused", ignoreCase = true)
@@ -180,20 +203,20 @@ object OperationDataParser {
                 state = state.ifBlank { if (paused) "paused" else "active" },
                 paused = paused,
                 tainted = obj.bool("tainted", "needs_confirmation") ?: state.contains("taint", ignoreCase = true),
-                nextRunAt = obj.str("next_run_at", "next_run").orEmpty(),
+                nextRunAt = obj.str("next_fire", "next_run_at", "next_run").orEmpty(),
                 lastRunAt = obj.str("last_run_at", "last_run").orEmpty(),
                 prompt = obj.str("prompt", "summary", "task").orEmpty(),
             )
         }
 
     fun parseCronRuns(data: JsonElement?): List<CronRunItem> =
-        extractArray(data, "runs", "history", "items").mapNotNull { obj ->
+        extractArray(data, "rows", "runs", "history", "items").mapNotNull { obj ->
             val id = obj.str("id", "run_id") ?: return@mapNotNull null
             CronRunItem(
                 id = id,
                 jobId = obj.str("job_id", "job").orEmpty(),
                 status = obj.str("status", "state", "outcome").orEmpty(),
-                startedAt = obj.str("started_at", "created_at").orEmpty(),
+                startedAt = obj.str("scheduled_for", "started_at", "created_at").orEmpty(),
                 finishedAt = obj.str("finished_at", "completed_at").orEmpty(),
                 summary = obj.str("summary", "output").orEmpty(),
                 error = obj.str("error", "error_code").orEmpty(),
@@ -201,20 +224,21 @@ object OperationDataParser {
         }
 
     fun parseMemoryEntries(data: JsonElement?): List<MemoryEntryItem> =
-        extractArray(data, "entries", "memories", "results", "hits", "items").mapNotNull { obj ->
+        extractArray(data, "rows", "entries", "memories", "results", "hits", "items").mapNotNull { obj ->
             val id = obj.str("id", "memory_id", "key") ?: return@mapNotNull null
+            val source = obj.str("source", "session", "session_id", "agent", "origin").orEmpty()
             MemoryEntryItem(
                 id = id,
                 kind = obj.str("kind", "type", "category").orEmpty(),
                 content = obj.str("content", "text", "summary", "value").orEmpty(),
-                source = obj.str("source", "session_id", "origin").orEmpty(),
+                source = source,
                 score = obj.str("score", "relevance").orEmpty(),
                 createdAt = obj.str("created_at", "updated_at").orEmpty(),
             )
         }
 
     fun parseProfileFacts(data: JsonElement?): List<ProfileFactItem> {
-        val raw = extractArray(data, "facts", "items", "entries", "candidates", "conflicts")
+        val raw = extractArray(data, "rows", "facts", "items", "entries", "candidates", "conflicts")
         val parsed = raw.mapNotNull { obj ->
             val id = obj.str("id", "fact_id", "key") ?: return@mapNotNull null
             val status = obj.str("status", "state").orEmpty()
@@ -223,7 +247,7 @@ object OperationDataParser {
                 id = id,
                 key = obj.str("key", "attribute", "field") ?: id,
                 value = obj.str("value", "content", "summary").orEmpty(),
-                status = status.ifBlank { if (conflict) "conflict" else "pending" },
+                status = status.ifBlank { if (conflict) "conflict" else "candidate" },
                 conflict = conflict,
                 confidence = obj.str("confidence").orEmpty(),
                 source = obj.str("source", "origin").orEmpty(),
@@ -234,32 +258,45 @@ object OperationDataParser {
     }
 
     fun parsePlugins(data: JsonElement?): List<PluginItem> =
-        extractArray(data, "plugins", "items").mapNotNull { obj ->
-            val name = obj.str("name", "id", "plugin_id") ?: return@mapNotNull null
-            val status = obj.str("status", "state").orEmpty()
+        extractArray(data, "rows", "plugins", "items").mapNotNull { obj ->
+            val id = obj.str("id", "plugin_id", "name") ?: return@mapNotNull null
+            val name = obj.str("name", "id", "plugin_id") ?: id
+            val status = obj.str("state", "status").orEmpty()
             PluginItem(
+                id = id,
                 name = name,
                 version = obj.str("version").orEmpty(),
+                approvedVersion = obj.str("approved_version").orEmpty(),
+                digestPrefix = obj.str("digest_prefix", "digest").orEmpty(),
                 status = status.ifBlank { "installed" },
                 summary = obj.str("summary", "description").orEmpty(),
                 pendingApproval = obj.bool("pending_approval", "needs_approval")
-                    ?: status.contains("pending", ignoreCase = true) || status.contains("unapproved", ignoreCase = true),
+                    ?: status.contains("pending", ignoreCase = true) ||
+                    status.contains("unapproved", ignoreCase = true) ||
+                    status.equals("staged", ignoreCase = true),
                 enabled = obj.bool("enabled") ?: !status.equals("disabled", ignoreCase = true),
             )
         }
 
     fun parseMcpServers(data: JsonElement?): List<McpServerItem> =
-        extractArray(data, "servers", "mcp_servers", "items").mapNotNull { obj ->
-            val name = obj.str("name", "id", "server") ?: return@mapNotNull null
-            val digest = obj.str("digest", "manifest_digest", "trust_digest").orEmpty()
+        extractArray(data, "rows", "servers", "mcp_servers", "items").mapNotNull { obj ->
+            val name = obj.str("server", "name", "id") ?: return@mapNotNull null
+            val rawDigest = obj.str("digest_prefix", "digest", "manifest_digest", "trust_digest").orEmpty()
+            val digestPrefix = if (rawDigest == "-") "" else if (rawDigest.length > 12) rawDigest.take(12) else rawDigest
             val toolsCount = obj.int("pinned_tool_count", "tool_count", "tools_count")
-                ?: (obj["tools"] as? JsonArray)?.size
-                ?: 0
+                ?: when (val toolsEl = obj["tools"]) {
+                    is JsonArray -> toolsEl.size
+                    is JsonPrimitive -> {
+                        val raw = toolsEl.contentOrNull?.trim().orEmpty()
+                        if (raw.isEmpty() || raw == "-") 0 else raw.split(',').count { it.isNotBlank() }
+                    }
+                    else -> 0
+                }
             McpServerItem(
                 name = name,
                 transport = obj.str("transport", "kind", "protocol").orEmpty(),
                 trustState = obj.str("trust_state", "trust", "state", "status") ?: "unknown",
-                digestPrefix = if (digest.length > 12) digest.take(12) else digest,
+                digestPrefix = digestPrefix,
                 pinnedToolCount = toolsCount,
                 status = obj.str("status", "health").orEmpty(),
             )

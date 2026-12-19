@@ -2164,6 +2164,7 @@ class AuraAppController(
                 )
             }
             refreshCommandCatalogSafe()
+            refreshOperationsBadgeSummarySafe()
         } catch (c: CancellationException) {
             throw c
         } catch (_: Exception) {
@@ -3057,7 +3058,8 @@ class AuraAppController(
         scope.launch {
             _state.update { it.copy(skillsLoading = true) }
             try {
-                when (val outcome = ops.execute("skills.list", sessionId = _state.value.activeSessionId)) {
+                val input = buildJsonObject { put("state", "active") }
+                when (val outcome = ops.execute("skills.list", input = input, sessionId = _state.value.activeSessionId)) {
                     is OperationExecuteOutcome.Completed -> {
                         val skills = OperationDataParser.parseSkills(outcome.result.data)
                         _state.update { it.copy(availableSkills = skills, skillsLoading = false) }
@@ -3070,6 +3072,39 @@ class AuraAppController(
                 _state.update { it.copy(skillsLoading = false) }
                 showToast(e.message ?: "Failed to load skills", isError = true)
             }
+        }
+    }
+
+    internal suspend fun refreshOperationsBadgeSummarySafe() {
+        val ops = operationCoordinator ?: return
+        try {
+            val (handoffs, proposals, facts) = coroutineScope {
+                val hDef = async { runCatching { ops.execute("handoff.list") }.getOrNull() }
+                val pDef = async { runCatching { ops.execute("workflow.proposals") }.getOrNull() }
+                val fDef = async {
+                    runCatching { ops.execute("profile.review") }.getOrNull()
+                }
+                val h = (hDef.await() as? OperationExecuteOutcome.Completed)?.result?.data
+                val p = (pDef.await() as? OperationExecuteOutcome.Completed)?.result?.data
+                val f = (fDef.await() as? OperationExecuteOutcome.Completed)?.result?.data
+                Triple(
+                    OperationDataParser.parseHandoffs(h),
+                    OperationDataParser.parseWorkflowProposals(p),
+                    OperationDataParser.parseProfileFacts(f),
+                )
+            }
+            _state.update { st ->
+                st.copy(
+                    operationsHub = st.operationsHub.copy(
+                        handoffs = handoffs,
+                        workflowProposals = proposals,
+                        profileFacts = facts,
+                    ),
+                )
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
         }
     }
 
@@ -3287,27 +3322,28 @@ class AuraAppController(
         }
     }
 
-    fun replyHandoff(handoffId: String, message: String) {
+    fun replyHandoff(session: String, message: String, onSuccess: () -> Unit = {}) {
         val clean = message.trim()
-        if (handoffId.isBlank() || clean.isEmpty()) return
+        if (session.isBlank() || clean.isEmpty()) return
         runSimpleHubAction(
-            busyId = "handoff:$handoffId",
+            busyId = "handoff:$session",
             operationId = "handoff.reply",
             input = buildJsonObject {
-                put("id", handoffId)
-                put("message", clean)
+                put("session", session)
+                put("text", clean)
             },
             successToast = "Reply sent to handoff",
             refreshTarget = "operations:${OperationsHubTab.HANDOFFS.name}",
+            onSuccess = onSuccess,
         )
     }
 
-    fun releaseHandoff(handoffId: String) {
-        if (handoffId.isBlank()) return
+    fun releaseHandoff(session: String) {
+        if (session.isBlank()) return
         runSimpleHubAction(
-            busyId = "handoff:$handoffId",
+            busyId = "handoff:$session",
             operationId = "handoff.release",
-            input = buildJsonObject { put("id", handoffId) },
+            input = buildJsonObject { put("session", session) },
             successToast = "Handoff released",
             refreshTarget = "operations:${OperationsHubTab.HANDOFFS.name}",
         )
@@ -3332,13 +3368,44 @@ class AuraAppController(
         )
     }
 
-    fun approveWorkflowRun(runId: String) {
-        openOperationConfirm(
-            operationId = "workflow.approve",
-            title = "Approve workflow step",
-            input = buildJsonObject { put("run_id", runId) },
-            refreshTarget = "operations:${OperationsHubTab.WORKFLOWS.name}",
-        )
+    fun approveWorkflowRun(runId: String, stepHint: String = "") {
+        val ops = operationCoordinator ?: return
+        val knownStep = stepHint.trim()
+        if (knownStep.isNotEmpty()) {
+            openOperationConfirm(
+                operationId = "workflow.approve",
+                title = "Approve workflow step",
+                input = buildJsonObject {
+                    put("run_id", runId)
+                    put("step", knownStep)
+                },
+                refreshTarget = "operations:${OperationsHubTab.WORKFLOWS.name}",
+            )
+            return
+        }
+        scope.launch {
+            try {
+                val inspected = ops.execute("workflow.inspect", input = buildJsonObject { put("run_id", runId) })
+                val stepId = (inspected as? OperationExecuteOutcome.Completed)
+                    ?.let { OperationDataParser.parseWaitingWorkflowStep(it.result.data) }
+                    ?.takeIf { it.isNotBlank() }
+                if (stepId == null) {
+                    showToast("No waiting approval step found for run $runId", isError = true)
+                    return@launch
+                }
+                openOperationConfirm(
+                    operationId = "workflow.approve",
+                    title = "Approve workflow step $stepId",
+                    input = buildJsonObject {
+                        put("run_id", runId)
+                        put("step", stepId)
+                    },
+                    refreshTarget = "operations:${OperationsHubTab.WORKFLOWS.name}",
+                )
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to inspect workflow run", isError = true)
+            }
+        }
     }
 
     fun showWorkflowProposal(proposalId: String) {
@@ -3439,7 +3506,11 @@ class AuraAppController(
         scope.launch {
             _state.update { it.copy(operationsHub = it.operationsHub.copy(memoryQuery = query, memorySearching = true)) }
             try {
-                val res = ops.execute("memory.search", input = buildJsonObject { put("query", clean) })
+                val res = if (clean.isEmpty()) {
+                    ops.execute("memory.inspect")
+                } else {
+                    ops.execute("memory.search", input = buildJsonObject { put("query", clean) })
+                }
                 if (res is OperationExecuteOutcome.Completed) {
                     val entries = OperationDataParser.parseMemoryEntries(res.result.data)
                     _state.update {
@@ -3534,57 +3605,89 @@ class AuraAppController(
         }
     }
 
-    fun reviewPlugin(name: String) {
+    fun reviewPlugin(pluginId: String) {
         loadOperationDetail(
             title = "Plugin Review",
-            subtitle = name,
+            subtitle = pluginId,
             operationId = "plugin.review",
-            input = buildJsonObject { put("name", name) },
+            input = buildJsonObject { put("id", pluginId) },
         )
     }
 
-    fun approvePlugin(name: String) {
-        openOperationConfirm(
-            operationId = "plugin.approve",
-            title = "Approve plugin $name",
-            input = buildJsonObject { put("name", name) },
-            refreshTarget = "integrations:${IntegrationsTab.PLUGINS.name}",
-        )
+    fun approvePlugin(pluginId: String, digestPrefix: String = "") {
+        val cleanDigest = digestPrefix.trim()
+        if (cleanDigest.length >= 12) {
+            openOperationConfirm(
+                operationId = "plugin.approve",
+                title = "Approve plugin $pluginId",
+                input = buildJsonObject {
+                    put("id", pluginId)
+                    put("digest", cleanDigest)
+                },
+                refreshTarget = "integrations:${IntegrationsTab.PLUGINS.name}",
+            )
+            return
+        }
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            try {
+                val reviewed = ops.execute("plugin.review", input = buildJsonObject { put("id", pluginId) })
+                val obj = (reviewed as? OperationExecuteOutcome.Completed)?.result?.data as? JsonObject
+                val resolvedDigest = (obj?.get("digest") as? JsonPrimitive)?.content
+                    ?: (obj?.get("digest_prefix") as? JsonPrimitive)?.content
+                    ?: cleanDigest
+                if (resolvedDigest.length < 12) {
+                    showToast("Plugin digest unavailable for $pluginId", isError = true)
+                    return@launch
+                }
+                openOperationConfirm(
+                    operationId = "plugin.approve",
+                    title = "Approve plugin $pluginId",
+                    input = buildJsonObject {
+                        put("id", pluginId)
+                        put("digest", resolvedDigest)
+                    },
+                    refreshTarget = "integrations:${IntegrationsTab.PLUGINS.name}",
+                )
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to load plugin digest", isError = true)
+            }
+        }
     }
 
-    fun disablePlugin(name: String) {
+    fun disablePlugin(pluginId: String) {
         runSimpleHubAction(
-            busyId = "plugin:$name",
+            busyId = "plugin:$pluginId",
             operationId = "plugin.disable",
-            input = buildJsonObject { put("name", name) },
+            input = buildJsonObject { put("id", pluginId) },
             successToast = "Plugin disabled",
             refreshTarget = "integrations:${IntegrationsTab.PLUGINS.name}",
         )
     }
 
-    fun removePlugin(name: String) {
+    fun removePlugin(pluginId: String) {
         openOperationConfirm(
             operationId = "plugin.remove",
-            title = "Remove plugin $name",
-            input = buildJsonObject { put("name", name) },
+            title = "Remove plugin $pluginId",
+            input = buildJsonObject { put("id", pluginId) },
             refreshTarget = "integrations:${IntegrationsTab.PLUGINS.name}",
         )
     }
 
-    fun approveMcpTrust(name: String) {
+    fun approveMcpTrust(server: String) {
         openOperationConfirm(
             operationId = "mcp.trust.approve",
-            title = "Approve MCP trust for $name",
-            input = buildJsonObject { put("name", name) },
+            title = "Approve MCP trust for $server",
+            input = buildJsonObject { put("server", server) },
             refreshTarget = "integrations:${IntegrationsTab.MCP.name}",
         )
     }
 
-    fun revokeMcpTrust(name: String) {
+    fun revokeMcpTrust(server: String) {
         runSimpleHubAction(
-            busyId = "mcp:$name",
+            busyId = "mcp:$server",
             operationId = "mcp.trust.revoke",
-            input = buildJsonObject { put("name", name) },
+            input = buildJsonObject { put("server", server) },
             successToast = "MCP trust revoked",
             refreshTarget = "integrations:${IntegrationsTab.MCP.name}",
         )
@@ -3647,7 +3750,11 @@ class AuraAppController(
         }
         scope.launch {
             try {
-                val outcome = ops.confirmAndExecute(preview = preview, sessionId = sheet.sessionId)
+                val outcome = ops.confirmAndExecute(
+                    preview = preview,
+                    sessionId = sheet.sessionId,
+                    forceRefreshChallenge = sheet.forceRefreshChallenge,
+                )
                 _state.update { it.copy(confirmingOperation = null) }
                 when (outcome) {
                     is OperationExecuteOutcome.Completed -> {
@@ -3665,6 +3772,7 @@ class AuraAppController(
                         confirmingOperation = cur.copy(
                             preview = stale.refreshedPreview,
                             submitting = false,
+                            forceRefreshChallenge = false,
                             staleWarning = stale.message.ifBlank { "The preview changed. Review the updated details before confirming." },
                             error = null,
                         ),
@@ -3675,9 +3783,20 @@ class AuraAppController(
                     handleRevoked()
                     return@launch
                 }
+                val expiredChallenge = e.errorCode == "unlock_proof_invalid"
                 _state.update { st ->
                     val cur = st.confirmingOperation ?: return@update st
-                    st.copy(confirmingOperation = cur.copy(submitting = false, error = e.message ?: "Operation failed"))
+                    st.copy(
+                        confirmingOperation = cur.copy(
+                            submitting = false,
+                            forceRefreshChallenge = expiredChallenge,
+                            error = if (expiredChallenge) {
+                                "Unlock challenge expired. Tap Confirm with Biometrics to issue a fresh challenge."
+                            } else {
+                                e.message ?: "Operation failed"
+                            },
+                        ),
+                    )
                 }
             } catch (e: Exception) {
                 _state.update { st ->
@@ -3746,6 +3865,7 @@ class AuraAppController(
         input: JsonElement? = null,
         successToast: String,
         refreshTarget: String? = null,
+        onSuccess: () -> Unit = {},
     ) {
         val ops = operationCoordinator ?: return
         scope.launch {
@@ -3757,6 +3877,7 @@ class AuraAppController(
             }
             try {
                 ops.execute(operationId = operationId, input = input)
+                onSuccess()
                 showToast(successToast)
                 applyRefreshTarget(refreshTarget)
             } catch (e: Exception) {

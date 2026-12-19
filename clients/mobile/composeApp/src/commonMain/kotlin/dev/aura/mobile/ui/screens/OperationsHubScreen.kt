@@ -71,10 +71,10 @@ fun OperationsHubScreen(
     onBack: () -> Unit,
     onSelectTab: (OperationsHubTab) -> Unit,
     onRefresh: () -> Unit,
-    onReplyHandoff: (String, String) -> Unit,
+    onReplyHandoff: (String, String, () -> Unit) -> Unit,
     onReleaseHandoff: (String) -> Unit,
     onInspectWorkflowRun: (String) -> Unit,
-    onApproveWorkflowRun: (String) -> Unit,
+    onApproveWorkflowRun: (String, String) -> Unit,
     onCancelWorkflowRun: (String) -> Unit,
     onShowWorkflowProposal: (String) -> Unit,
     onApproveWorkflowProposal: (String) -> Unit,
@@ -239,7 +239,7 @@ fun OperationsHubScreen(
 private fun HandoffsTabContent(
     handoffs: List<HandoffItem>,
     busyId: String?,
-    onReply: (String, String) -> Unit,
+    onReply: (String, String, () -> Unit) -> Unit,
     onRelease: (String) -> Unit,
 ) {
     if (handoffs.isEmpty()) {
@@ -258,7 +258,7 @@ private fun HandoffsTabContent(
             HandoffCard(
                 item = item,
                 busy = busyId == "handoff:${item.id}",
-                onReply = { msg -> onReply(item.id, msg) },
+                onReply = { msg, clearDraft -> onReply(item.id, msg, clearDraft) },
                 onRelease = { onRelease(item.id) },
             )
         }
@@ -269,7 +269,7 @@ private fun HandoffsTabContent(
 private fun HandoffCard(
     item: HandoffItem,
     busy: Boolean,
-    onReply: (String) -> Unit,
+    onReply: (String, () -> Unit) -> Unit,
     onRelease: () -> Unit,
 ) {
     val c = LocalAuraColors.current
@@ -366,8 +366,7 @@ private fun HandoffCard(
                 onClick = {
                     val toSend = replyDraft.trim()
                     if (toSend.isNotEmpty()) {
-                        replyDraft = ""
-                        onReply(toSend)
+                        onReply(toSend) { replyDraft = "" }
                     }
                 },
                 modifier = Modifier.weight(1f),
@@ -388,7 +387,7 @@ private fun WorkflowsTabContent(
     proposals: List<WorkflowProposalItem>,
     busyId: String?,
     onInspectRun: (String) -> Unit,
-    onApproveRun: (String) -> Unit,
+    onApproveRun: (String, String) -> Unit,
     onCancelRun: (String) -> Unit,
     onShowProposal: (String) -> Unit,
     onApproveProposal: (String) -> Unit,
@@ -429,7 +428,7 @@ private fun WorkflowsTabContent(
                     item = run,
                     busy = busyId == "wf:${run.id}",
                     onInspect = { onInspectRun(run.id) },
-                    onApprove = { onApproveRun(run.id) },
+                    onApprove = { onApproveRun(run.id, run.currentStep) },
                     onCancel = { onCancelRun(run.id) },
                 )
             }
@@ -640,7 +639,7 @@ private fun CronJobCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(AuraRadius.Sm))
                 .clickable(role = Role.Button) {
                     expanded = !expanded
@@ -780,15 +779,20 @@ private fun MemoryProfileTabContent(
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
                             color = c.ink3,
                         )
-                        Text(
-                            text = "Forget",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.danger,
+                        Box(
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(AuraRadius.Sm))
                                 .clickable(role = Role.Button) { onForgetMemory(mem.id) }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                        )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Forget",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = c.danger,
+                            )
+                        }
                     }
                     Text(text = mem.content, style = MaterialTheme.typography.bodySmall, color = c.ink)
                 }

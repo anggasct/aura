@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -261,7 +262,7 @@ private fun TierOptionPill(
     val c = LocalAuraColors.current
     Box(
         modifier = Modifier
-            .heightIn(min = 42.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(AuraRadius.Sm))
             .background(if (selected) c.primaryBg else c.surface)
             .clickable(role = Role.RadioButton, onClick = onClick)
@@ -348,10 +349,10 @@ fun CommandTimelineCard(
             if (!entry.inProgress && entry.lines.isNotEmpty()) {
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(AuraRadius.Sm))
                         .clickable(role = Role.Button) { onCopy(entry.lines.joinToString("\n")) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -373,19 +374,17 @@ fun CommandTimelineCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = c.ink2,
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.65f)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(c.surface2),
+                IndeterminateProgressBar(
+                    fillColor = c.ink2,
+                    trackColor = c.surface2,
+                    modifier = Modifier.fillMaxWidth().height(3.dp),
                 )
             } else {
                 if (entry.untrustedOutput) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(AuraRadius.Sm))
                             .background(c.warnBg)
                             .border(1.dp, c.warn.copy(alpha = 0.35f), RoundedCornerShape(AuraRadius.Sm))
@@ -493,18 +492,23 @@ fun SkillPickerSheet(
                     color = c.ink,
                 )
                 if (!selectedSkill.isNullOrBlank()) {
-                    Text(
-                        text = "Clear",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = c.ink2,
+                    Box(
                         modifier = Modifier
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(AuraRadius.Sm))
                             .clickable(role = Role.Button) {
                                 onSelect(null)
                                 onDismiss()
                             }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Clear",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = c.ink2,
+                        )
+                    }
                 }
             }
 
@@ -534,7 +538,10 @@ fun SkillPickerSheet(
                         .heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(items = skills, key = { it.name }) { skill ->
+                    itemsIndexed(
+                        items = skills,
+                        key = { idx, skill -> skill.id.ifBlank { "${skill.name}:$idx" } },
+                    ) { _, skill ->
                         val isSelected = skill.name.equals(selectedSkill, ignoreCase = true)
                         Row(
                             modifier = Modifier

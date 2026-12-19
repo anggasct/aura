@@ -43,7 +43,9 @@ data class OperationsHubState(
     val badgeCount: Int
         get() = handoffs.count { it.state.equals("open", ignoreCase = true) || it.state.isBlank() } +
             workflowProposals.count { it.status.equals("pending", ignoreCase = true) } +
-            profileFacts.count { it.conflict || it.status.equals("pending", ignoreCase = true) }
+            profileFacts.count {
+                it.conflict || it.status.lowercase() in setOf("candidate", "unverified", "conflict", "pending")
+            }
 }
 
 data class IntegrationsHubState(
@@ -61,6 +63,7 @@ data class OperationConfirmSheetState(
     val preview: OperationPreviewView? = null,
     val loadingPreview: Boolean = false,
     val submitting: Boolean = false,
+    val forceRefreshChallenge: Boolean = false,
     val staleWarning: String? = null,
     val error: String? = null,
     val input: JsonElement? = null,

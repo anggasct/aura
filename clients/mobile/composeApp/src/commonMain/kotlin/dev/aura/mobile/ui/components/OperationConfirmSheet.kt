@@ -277,7 +277,7 @@ fun OperationConfirmSheet(
                     )
                 }
 
-                val canConfirm = preview != null && !state.loadingPreview && !state.submitting
+                val canConfirm = preview != null && !preview.empty && !state.loadingPreview && !state.submitting
                 val ctaBg = when {
                     !canConfirm -> c.surface2
                     isDestructive -> c.danger
@@ -290,6 +290,7 @@ fun OperationConfirmSheet(
                 }
                 val ctaLabel = when {
                     state.submitting -> "Verifying…"
+                    preview?.empty == true -> "Nothing to apply"
                     preview?.unlockRequired == true -> "Confirm with Biometrics"
                     else -> "Confirm"
                 }

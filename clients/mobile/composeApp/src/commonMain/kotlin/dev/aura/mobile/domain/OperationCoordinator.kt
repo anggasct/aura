@@ -82,8 +82,10 @@ class OperationCoordinator(
     ): OperationExecuteOutcome {
         val paired = requireNotNull(credentialStore.load()) { "device not paired" }
         val unlockProof = if (preview.unlockRequired) {
-            val challenge = if (!forceRefreshChallenge && preview.unlockChallenge != null) {
-                preview.unlockChallenge
+            val existing = preview.unlockChallenge
+            val needsFresh = forceRefreshChallenge || existing == null || isChallengeExpired(existing.expiresAt, nowMs())
+            val challenge = if (!needsFresh && existing != null) {
+                existing
             } else {
                 api.createOperationChallenge(
                     baseUrl = paired.baseUrl,
@@ -133,5 +135,37 @@ class OperationCoordinator(
             ),
             idempotencyKey = key,
         )
+    }
+
+    internal fun isChallengeExpired(expiresAtIso: String, nowEpochMs: Long): Boolean {
+        if (nowEpochMs <= 0L || expiresAtIso.isBlank()) return false
+        val expiresMs = parseIso8601EpochMs(expiresAtIso) ?: return false
+        return nowEpochMs >= (expiresMs - 5_000L)
+    }
+
+    private fun parseIso8601EpochMs(raw: String): Long? {
+        val m = ISO_REGEX.matchEntire(raw.trim()) ?: return null
+        val year = m.groupValues[1].toIntOrNull() ?: return null
+        val month = m.groupValues[2].toIntOrNull() ?: return null
+        val day = m.groupValues[3].toIntOrNull() ?: return null
+        val hour = m.groupValues[4].toIntOrNull() ?: return null
+        val minute = m.groupValues[5].toIntOrNull() ?: return null
+        val second = m.groupValues[6].toIntOrNull() ?: return null
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+        val days = daysSinceEpoch(year, month, day)
+        return ((days * 86_400L) + (hour * 3_600L) + (minute * 60L) + second) * 1_000L
+    }
+
+    private fun daysSinceEpoch(year: Int, month: Int, day: Int): Long {
+        val y = if (month <= 2) year - 1 else year
+        val era = if (y >= 0) y / 400 else (y - 399) / 400
+        val yoe = y - era * 400
+        val doy = (153 * (month + if (month > 2) -3 else 9) + 2) / 5 + day - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097L + doe - 719_468L
+    }
+
+    companion object {
+        private val ISO_REGEX = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$""")
     }
 }

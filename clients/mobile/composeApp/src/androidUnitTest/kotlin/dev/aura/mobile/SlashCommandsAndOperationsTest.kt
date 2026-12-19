@@ -247,64 +247,134 @@ class SlashCommandsAndOperationsTest {
     }
 
     @Test
-    fun operationParsersDecodeTypedJsonWithoutScrapingLines() {
+    fun operationParsersDecodeRealGoJsonShapesWithoutScrapingLines() {
         val skills = OperationDataParser.parseSkills(
-            AuraWireJson.parseToJsonElement("""{"skills":[{"name":"code-review","description":"Reviews diffs","state":"active"}]}"""),
+            AuraWireJson.parseToJsonElement("""{"rows":[{"id":"sk_1","name":"code-review","state":"active","digest":"abc123","origin":"workspace"}]}"""),
         )
         assertEquals(1, skills.size)
+        assertEquals("sk_1", skills[0].id)
         assertEquals("code-review", skills[0].name)
 
         val handoffs = OperationDataParser.parseHandoffs(
-            AuraWireJson.parseToJsonElement("""{"handoffs":[{"id":"hf_1","channel":"telegram","summary":"Need owner input","state":"open"}]}"""),
+            AuraWireJson.parseToJsonElement("""{"rows":[{"session":"main/telegram:42","principal":"guest-1","persona":"main","opened":"2026-12-19T10:00:00Z","reason":"Need owner input"}]}"""),
         )
         assertEquals(1, handoffs.size)
-        assertEquals("hf_1", handoffs[0].id)
+        assertEquals("main/telegram:42", handoffs[0].id)
+        assertEquals("main/telegram:42", handoffs[0].sessionId)
+        assertEquals("guest-1", handoffs[0].principal)
+        assertEquals("Need owner input", handoffs[0].summary)
 
         val runs = OperationDataParser.parseWorkflowRuns(
-            AuraWireJson.parseToJsonElement("""{"runs":[{"id":"run_1","workflow_name":"deploy","status":"waiting_approval","current_step":"gate"}]}"""),
+            AuraWireJson.parseToJsonElement("""{"rows":[{"id":"run_1","definition":"deploy","goal":"Ship v2","status":"waiting_approval"}]}"""),
         )
         assertEquals(1, runs.size)
+        assertEquals("deploy", runs[0].workflowName)
+        assertEquals("Ship v2", runs[0].summary)
         assertTrue(runs[0].waitingApproval)
 
+        val stepId = OperationDataParser.parseWaitingWorkflowStep(
+            AuraWireJson.parseToJsonElement("""{"steps":[{"id":"build","status":"succeeded"},{"id":"gate-prod","status":"waiting_approval"}]}"""),
+        )
+        assertEquals("gate-prod", stepId)
+
         val proposals = OperationDataParser.parseWorkflowProposals(
-            AuraWireJson.parseToJsonElement("""{"proposals":[{"id":"prop_1","name":"nightly-audit","summary":"Run audit","status":"pending"}]}"""),
+            AuraWireJson.parseToJsonElement("""{"rows":[{"id":"prop_1","name":"nightly-audit","goal":"Run nightly audit","status":"pending","created":"2026-12-19T09:00:00Z"}]}"""),
         )
         assertEquals(1, proposals.size)
+        assertEquals("Run nightly audit", proposals[0].summary)
+        assertEquals("2026-12-19T09:00:00Z", proposals[0].createdAt)
 
         val jobs = OperationDataParser.parseCronJobs(
-            AuraWireJson.parseToJsonElement("""{"jobs":[{"id":"job_1","name":"briefing","schedule":"0 8 * * *","timezone":"UTC","state":"active","tainted":true}]}"""),
+            AuraWireJson.parseToJsonElement("""{"rows":[{"id":"job_1","name":"briefing","schedule":"0 8 * * *","timezone":"UTC","state":"active","tainted":true,"next_fire":"2026-12-20T08:00:00Z"}]}"""),
         )
         assertEquals(1, jobs.size)
         assertTrue(jobs[0].tainted)
+        assertEquals("2026-12-20T08:00:00Z", jobs[0].nextRunAt)
 
         val cronRuns = OperationDataParser.parseCronRuns(
-            AuraWireJson.parseToJsonElement("""{"runs":[{"id":"cr_1","job_id":"job_1","status":"succeeded","started_at":"2026-12-19T08:00:00Z"}]}"""),
+            AuraWireJson.parseToJsonElement("""{"rows":[{"id":"cr_1","job_id":"job_1","status":"succeeded","scheduled_for":"2026-12-19T08:00:00Z"}]}"""),
         )
         assertEquals(1, cronRuns.size)
+        assertEquals("2026-12-19T08:00:00Z", cronRuns[0].startedAt)
 
         val memories = OperationDataParser.parseMemoryEntries(
-            AuraWireJson.parseToJsonElement("""{"entries":[{"id":"mem_1","kind":"preference","content":"Prefers concise summaries"}]}"""),
+            AuraWireJson.parseToJsonElement("""{"rows":[{"id":"mem_1","kind":"preference","content":"Prefers concise summaries","session":"main/app/abc","agent":"main"}]}"""),
         )
         assertEquals(1, memories.size)
+        assertEquals("main/app/abc", memories[0].source)
 
         val facts = OperationDataParser.parseProfileFacts(
-            AuraWireJson.parseToJsonElement("""{"facts":[{"id":"f1","key":"timezone","value":"UTC","status":"pending","conflict":false},{"id":"f2","key":"editor","value":"neovim","status":"conflict","conflict":true}]}"""),
+            AuraWireJson.parseToJsonElement("""{"rows":[{"id":"f1","key":"timezone","value":"UTC","status":"candidate","conflict":false},{"id":"f2","key":"editor","value":"neovim","status":"conflict","conflict":true}]}"""),
         )
         assertEquals(2, facts.size)
         assertTrue(facts[0].conflict)
 
         val plugins = OperationDataParser.parsePlugins(
-            AuraWireJson.parseToJsonElement("""{"plugins":[{"name":"jira","version":"1.2.0","status":"pending_approval"}]}"""),
+            AuraWireJson.parseToJsonElement("""{"rows":[{"id":"jira-plugin","name":"Jira Sync","version":"1.2.0","approved_version":"1.1.0","digest_prefix":"abcdef123456","state":"pending_approval"}]}"""),
         )
         assertEquals(1, plugins.size)
+        assertEquals("jira-plugin", plugins[0].id)
+        assertEquals("Jira Sync", plugins[0].name)
+        assertEquals("abcdef123456", plugins[0].digestPrefix)
         assertTrue(plugins[0].pendingApproval)
 
         val mcp = OperationDataParser.parseMcpServers(
-            AuraWireJson.parseToJsonElement("""{"servers":[{"name":"github","transport":"stdio","trust_state":"untrusted","digest":"abcdef1234567890","pinned_tool_count":4}]}"""),
+            AuraWireJson.parseToJsonElement("""{"rows":[{"server":"github","transport":"stdio","trust":"untrusted","digest_prefix":"abcdef123456","tools":"list_issues,create_pr"}]}"""),
         )
         assertEquals(1, mcp.size)
+        assertEquals("github", mcp[0].name)
         assertEquals("abcdef123456", mcp[0].digestPrefix)
-        assertEquals(4, mcp[0].pinnedToolCount)
+        assertEquals(2, mcp[0].pinnedToolCount)
+    }
+
+    @Test
+    fun expiredOperationChallengeReissuesFreshChallengeBeforeSigning() = runTest {
+        val reqDigest = "d".repeat(64)
+        val prevDigest = "e".repeat(64)
+        val expiredNonce = "1".repeat(32)
+        val freshNonce = "9".repeat(32)
+        var challengeCalls = 0
+        var executedBody = ""
+
+        val engine = MockEngine { req ->
+            when (req.url.encodedPath) {
+                "/v1/app/operations/mcp.trust.approve/preview" -> respond(
+                    content = """{"operation_id":"mcp.trust.approve","request_digest":"$reqDigest","preview_digest":"$prevDigest","lines":["Approve github"],"unlock_required":true,"risk":"trust_grant","summary":"Approve MCP","input":{"server":"github"},"unlock_challenge":{"nonce":"$expiredNonce","operation_id":"mcp.trust.approve","device_id":"dev_test_001","request_digest":"$reqDigest","preview_digest":"$prevDigest","expires_at":"2026-12-19T12:00:00Z"}}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+                "/v1/app/operations/mcp.trust.approve/challenge" -> {
+                    challengeCalls++
+                    respond(
+                        content = """{"nonce":"$freshNonce","operation_id":"mcp.trust.approve","device_id":"dev_test_001","request_digest":"$reqDigest","preview_digest":"$prevDigest","expires_at":"2026-12-19T12:05:00Z"}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                "/v1/app/operations/mcp.trust.approve" -> {
+                    executedBody = (req.body as? TextContent)?.text.orEmpty()
+                    respond(
+                        content = """{"kind":"operation","operation_id":"mcp.trust.approve","data":{"trusted":true},"lines":["Trusted"],"untrusted_output":false,"request_digest":"$reqDigest","performed":true}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                else -> respond("not found", HttpStatusCode.NotFound)
+            }
+        }
+
+        val api = AuraApiClient(engine)
+        val hw = FakeHardwareKeyStore()
+        val creds = FakeCredStore(testPairedState())
+        val store = FakeLocalStore()
+        val afterExpiryMs = 1_797_681_660_000L
+        val ops = OperationCoordinator(api, hw, creds, store) { afterExpiryMs }
+
+        val preview = ops.preview("mcp.trust.approve", buildJsonObject { put("server", "github") })
+        val outcome = ops.confirmAndExecute(preview)
+        assertTrue(outcome is OperationExecuteOutcome.Completed)
+        assertEquals(1, challengeCalls)
+        assertTrue(executedBody.contains(freshNonce))
     }
 
     @Test

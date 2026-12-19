@@ -443,8 +443,6 @@ class AndroidEncryptedLocalStore(
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS command_catalog_cache (id TEXT PRIMARY KEY, etag TEXT NOT NULL, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)",
             )
-            runCatching { db.execSQL("ALTER TABLE outbox ADD COLUMN skill TEXT NOT NULL DEFAULT ''") }
-            runCatching { db.execSQL("ALTER TABLE outbox ADD COLUMN effort_hint TEXT NOT NULL DEFAULT ''") }
         }
     }
 }

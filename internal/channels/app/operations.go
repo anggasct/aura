@@ -263,7 +263,7 @@ func (h *Handler) handleOperationExecute(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if descriptor.LongRunning {
-		h.startAsyncOperation(w, r, dev, exec)
+		h.startAsyncOperation(w, r, dev, exec, confirmed.RequestDigest)
 		return
 	}
 	result, err := h.operations.Execute(ctx, exec)
@@ -314,7 +314,7 @@ func (h *Handler) writePreviewStale(w http.ResponseWriter, r *http.Request, dev 
 	})
 }
 
-func (h *Handler) startAsyncOperation(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, exec *operation.ChatExecution) {
+func (h *Handler) startAsyncOperation(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, exec *operation.ChatExecution, requestDigest string) {
 	id, err := commandID(r.Header.Get("Idempotency-Key"), dev.ID)
 	if err != nil {
 		writeFaultError(w, err)
@@ -322,11 +322,24 @@ func (h *Handler) startAsyncOperation(w http.ResponseWriter, r *http.Request, de
 	}
 	ownerID, sessionID := dev.OwnerID, exec.Caller.SessionID
 	execCopy := *exec
-	accepted := commandResponse{Kind: responseKindOperationAsync, CommandID: id, SessionID: sessionID, OperationID: exec.OperationID, Lines: []string{}}
+	accepted := commandResponse{
+		Kind:          responseKindOperationAsync,
+		CommandID:     id,
+		SessionID:     sessionID,
+		OperationID:   exec.OperationID,
+		RequestDigest: requestDigest,
+		Lines:         []string{},
+	}
+	progress := commandProgress{CommandID: accepted.CommandID, SessionID: accepted.SessionID, OperationID: accepted.OperationID}
 	started := h.async.spawn(r.Context(), func(ctx context.Context) {
 		final := accepted
 		final.Kind = responseKindCommand
-		result, err := h.operations.Execute(ctx, &execCopy)
+		progressCtx := operation.WithProgress(ctx, func(upd operation.ProgressUpdate) {
+			update := progress
+			update.Message = upd.Message
+			h.publishCommandFrame(ownerID, sessionID, frameCommandProgress, update)
+		})
+		result, err := h.operations.Execute(progressCtx, &execCopy)
 		if err != nil {
 			final.Diagnostic = true
 			final.Code = operationErrorCode(err)

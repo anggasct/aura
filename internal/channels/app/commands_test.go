@@ -428,3 +428,118 @@ func TestAppTypedOperationsEnforceExposureAndHardwareUnlock(t *testing.T) {
 		t.Fatalf("grant = %d %s", status, raw)
 	}
 }
+
+func TestAppAsyncCommandsStreamProgressAndEnforceSemaphore(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{}, 16)
+	longCat := operation.Catalog{
+		Group: operation.Group{Name: "slow", Summary: "Slow ops"},
+		Descriptors: []operation.Descriptor{
+			{
+				ID:          "slow.run",
+				Summary:     "Long running test op",
+				Exposure:    operation.ExposureOwner,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				LongRunning: true,
+				Output:      operation.Output{Kind: operation.OutputRecord, Fields: []operation.OutputField{{Name: "status"}}},
+			},
+		},
+	}
+	ops := operationtest.NewRig(t, &operationtest.Options{
+		Catalogs: []operation.Catalog{longCat},
+		Bindings: func(_ *operationtest.Stubs) []operation.Binding {
+			return []operation.Binding{
+				{
+					ID: "slow.run",
+					Handle: func(ctx context.Context, _ *operation.Call) (operation.Result, error) {
+						operation.ReportProgress(ctx, operation.ProgressUpdate{Message: "step 1/2"})
+						started <- struct{}{}
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return operation.Result{}, ctx.Err()
+						}
+						return operation.JSONResult(map[string]any{"status": "finished slow run"})
+					},
+				},
+			}
+		},
+	})
+	chat, err := operation.NewChat(&operation.ChatDeps{Registry: ops.Registry, Capabilities: capabilitytest.Host(t)})
+	if err != nil {
+		t.Fatalf("NewChat: %v", err)
+	}
+	groups := operation.ChatGroups([]operation.Catalog{longCat})
+	binding := appchannel.CommandBinding()
+	for i := range groups {
+		binding.Names = append(binding.Names, groups[i].Name)
+	}
+	registry, err := command.NewRegistry(append(command.Catalog(), groups...), binding)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	dispatcher, err := command.NewDispatcher(registry, &command.Ports{Sessions: fixedSessions{}, Skills: namedSkills{}, Operations: chat}, nil)
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
+		opts.Commands = dispatcher
+		opts.CommandEffects = &invokingEffects{}
+		opts.Skills = namedSkills{}
+		opts.Operations = chat
+	})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	_, credential, _ := rig.pairDevice(t, []string{appdevice.CapabilityChat})
+	sub := rig.hub.Subscribe(t.Context(), principal.OwnerID, "", 0)
+	defer sub.Close()
+
+	status, _, raw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/sessions/"+commandTestSession+"/messages", credential, map[string]any{"text": "/slow run"}, map[string]string{"Idempotency-Key": "async-cmd-1"})
+	if status != http.StatusAccepted || !strings.Contains(string(raw), `"kind":"command_async"`) {
+		t.Fatalf("async command = %d %s", status, raw)
+	}
+	prog := nextFrame(t, sub, "command.progress")
+	if !strings.Contains(string(prog.Payload), "step 1/2") {
+		t.Fatalf("progress payload = %s", prog.Payload)
+	}
+
+	status, _, raw = doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/operations/slow.run", credential, map[string]any{"session_id": commandTestSession}, map[string]string{"Idempotency-Key": "async-op-1"})
+	var asyncOp struct {
+		Kind          string `json:"kind"`
+		RequestDigest string `json:"request_digest"`
+	}
+	if status != http.StatusAccepted || json.Unmarshal(raw, &asyncOp) != nil || asyncOp.Kind != "operation_async" || len(asyncOp.RequestDigest) != 64 {
+		t.Fatalf("async op = %d %s", status, raw)
+	}
+	opProg := nextFrame(t, sub, "command.progress")
+	if !strings.Contains(string(opProg.Payload), "step 1/2") {
+		t.Fatalf("op progress payload = %s", opProg.Payload)
+	}
+
+	for i := range 6 {
+		st, _, r := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/operations/slow.run", credential, map[string]any{"session_id": commandTestSession}, map[string]string{"Idempotency-Key": "fill-" + string(rune('a'+i))})
+		if st != http.StatusAccepted {
+			t.Fatalf("fill %d = %d %s", i, st, r)
+		}
+	}
+	for range 8 {
+		<-started
+	}
+
+	status, _, raw = doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/operations/slow.run", credential, map[string]any{"session_id": commandTestSession}, map[string]string{"Idempotency-Key": "overflow-1"})
+	if status != http.StatusTooManyRequests || !strings.Contains(string(raw), "rate_limited") {
+		t.Fatalf("semaphore overflow = %d %s", status, raw)
+	}
+
+	close(release)
+	resFrame := nextFrame(t, sub, "command.result")
+	if !strings.Contains(string(resFrame.Payload), "finished slow run") {
+		t.Fatalf("result payload = %s", resFrame.Payload)
+	}
+}

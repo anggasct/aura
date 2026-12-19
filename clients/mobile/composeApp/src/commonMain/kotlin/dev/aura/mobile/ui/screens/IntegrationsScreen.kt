@@ -49,7 +49,7 @@ fun IntegrationsScreen(
     onSelectTab: (IntegrationsTab) -> Unit,
     onRefresh: () -> Unit,
     onReviewPlugin: (String) -> Unit,
-    onApprovePlugin: (String) -> Unit,
+    onApprovePlugin: (String, String) -> Unit,
     onDisablePlugin: (String) -> Unit,
     onRemovePlugin: (String) -> Unit,
     onApproveMcpTrust: (String) -> Unit,
@@ -164,7 +164,7 @@ private fun PluginsTabContent(
     plugins: List<PluginItem>,
     busyId: String?,
     onReview: (String) -> Unit,
-    onApprove: (String) -> Unit,
+    onApprove: (String, String) -> Unit,
     onDisable: (String) -> Unit,
     onRemove: (String) -> Unit,
 ) {
@@ -180,10 +180,10 @@ private fun PluginsTabContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(items = plugins, key = { it.name }) { plugin ->
+        items(items = plugins, key = { it.id }) { plugin ->
             val c = LocalAuraColors.current
             val mono = LocalAuraMonoFont.current
-            val busy = busyId == "plugin:${plugin.name}"
+            val busy = busyId == "plugin:${plugin.id}"
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -218,13 +218,13 @@ private fun PluginsTabContent(
                     Text(text = plugin.summary, style = MaterialTheme.typography.bodySmall, color = c.ink2)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HubActionButton(label = "Review", enabled = !busy, onClick = { onReview(plugin.name) }, modifier = Modifier.weight(1f))
+                    HubActionButton(label = "Review", enabled = !busy, onClick = { onReview(plugin.id) }, modifier = Modifier.weight(1f))
                     if (plugin.pendingApproval) {
-                        HubActionButton(label = "Approve", primary = true, enabled = !busy, onClick = { onApprove(plugin.name) }, modifier = Modifier.weight(1f))
+                        HubActionButton(label = "Approve", primary = true, enabled = !busy, onClick = { onApprove(plugin.id, plugin.digestPrefix) }, modifier = Modifier.weight(1f))
                     } else if (plugin.enabled) {
-                        HubActionButton(label = "Disable", enabled = !busy, onClick = { onDisable(plugin.name) }, modifier = Modifier.weight(1f))
+                        HubActionButton(label = "Disable", enabled = !busy, onClick = { onDisable(plugin.id) }, modifier = Modifier.weight(1f))
                     }
-                    HubActionButton(label = "Remove", destructive = true, enabled = !busy, onClick = { onRemove(plugin.name) }, modifier = Modifier.weight(1f))
+                    HubActionButton(label = "Remove", destructive = true, enabled = !busy, onClick = { onRemove(plugin.id) }, modifier = Modifier.weight(1f))
                 }
             }
         }
