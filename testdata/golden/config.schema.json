@@ -1330,6 +1330,30 @@
       },
       "additionalProperties": false
     },
+    "archive": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        },
+        "key_directory": {
+          "type": "string"
+        },
+        "encrypt_by_default": {
+          "type": "boolean"
+        },
+        "default_sig_alg": {
+          "type": "string"
+        },
+        "default_enc_alg": {
+          "type": "string"
+        },
+        "rebuild_batch_size": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
     "telemetry": {
       "type": "object",
       "properties": {

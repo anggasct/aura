@@ -6,6 +6,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/discord"
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/telegram"
+	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
@@ -90,6 +91,7 @@ func Schemas() []sqlite.SchemaOwner {
 		federation.Schema(),
 		benchmark.Schema(),
 		reviewer.Schema(),
+		archive.Schema(),
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/terminal"
+	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
@@ -200,6 +201,7 @@ func operationCatalogs() []operation.Catalog {
 		agentops.AgentsCatalog(),
 		principalops.APIKeyCatalog(),
 		durableops.Catalog(),
+		archive.Catalog(),
 		attachments.Catalog(),
 		auraCatalog(),
 		agentops.BindingsCatalog(),
@@ -1273,10 +1275,23 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	archiveMod, err := buildArchiveModule(&archiveModuleWiring{
+		cfg:          cfg.Archive,
+		artifactRoot: artifactRoot,
+		db:           a.db,
+		memorySvc:    a.memory,
+		knowledgeSvc: a.knowledge,
+		vault:        resolvedAllSecrets(cfg),
+		logger:       a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	approvalSettlement.BindSelfImprove(&selfImproveApprovalHook{mod: selfImproveMod})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
 		approvalOperations.Bindings(),
+		archiveMod.Bindings(),
 		attachmentsMod.Bindings(),
 		auraBindings(cfg, a.db, a.result.CapabilityReport, nil),
 		broadcastOperations.Bindings(),
