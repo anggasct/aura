@@ -989,6 +989,34 @@ func TestDelegationActionReceiptRFC8785AndOfflineVerify(t *testing.T) {
 		t.Fatalf("VerifyReceiptOffline epoch2 failed: %v", err)
 	}
 
+	var verifyBinding operation.Handler
+	for _, b := range store.Bindings() {
+		if b.ID == delegation.OperationReceiptVerify {
+			verifyBinding = b.Handle
+			break
+		}
+	}
+	if verifyBinding == nil {
+		t.Fatalf("missing %s binding", delegation.OperationReceiptVerify)
+	}
+	verifyInput, err := json.Marshal(map[string]string{"receipt_id": persistedAfterPrune.ID})
+	if err != nil {
+		t.Fatalf("marshal verify input: %v", err)
+	}
+	verifyRes, err := verifyBinding(t.Context(), &operation.Call{
+		Caller: operation.Caller{PrincipalID: principal.OwnerID, Class: principal.ClassOwner},
+		Input:  verifyInput,
+	})
+	if err != nil {
+		t.Fatalf("delegation.receipt-verify binding failed for journal-settled receipt: %v", err)
+	}
+	var verifyOut struct {
+		Valid bool `json:"valid"`
+	}
+	if err := json.Unmarshal(verifyRes.Data, &verifyOut); err != nil || !verifyOut.Valid {
+		t.Fatalf("unexpected receipt-verify binding output: %s (%v)", string(verifyRes.Data), err)
+	}
+
 	tamperCases := []struct {
 		name   string
 		mutate func(*delegation.ActionReceipt)
@@ -1007,6 +1035,152 @@ func TestDelegationActionReceiptRFC8785AndOfflineVerify(t *testing.T) {
 				t.Fatalf("expected tamper on %s to fail verification", tc.name)
 			}
 		})
+	}
+}
+
+func TestDelegationProxyDoStreamingBodyAndMidStreamCancel(t *testing.T) {
+	const exchangedSecret = "stream_exchanged_secret_do_not_leak"
+	streamChunkReady := make(chan struct{})
+	streamCanceled := make(chan struct{})
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": exchangedSecret,
+				"token_type":   "Bearer",
+				"expires_in":   120,
+			})
+		case "/api/stream-full":
+			flusher, ok := w.(http.Flusher)
+			if !ok {
+				http.Error(w, "no flusher", http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("chunk-1\n"))
+			flusher.Flush()
+			_, _ = w.Write([]byte("chunk-2\n"))
+			flusher.Flush()
+		case "/api/stream-cancel":
+			flusher, ok := w.(http.Flusher)
+			if !ok {
+				http.Error(w, "no flusher", http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("first-chunk\n"))
+			flusher.Flush()
+			close(streamChunkReady)
+			<-r.Context().Done()
+			close(streamCanceled)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	srvURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	httpClient := &http.Client{
+		Transport: &hostRewriteTransport{
+			target: srvURL,
+			base:   &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+		},
+	}
+
+	vault := secret.New()
+	vault.Set("stream_refresh", "stream_refresh_secret")
+
+	broker, err := delegation.NewTokenExchangeBroker(&delegation.BrokerOptions{
+		Config:     delegation.Default(),
+		Vault:      vault,
+		HTTPClient: httpClient,
+		Logger:     slog.New(slog.DiscardHandler),
+		Resolver: staticResolver{
+			ips: map[string][]net.IP{
+				"oauth.example.test": {net.ParseIP("93.184.216.34")},
+				"api.example.test":   {net.ParseIP("93.184.216.34")},
+			},
+		},
+		Connectors: map[string]delegation.ConnectorConfig{
+			"stream": {
+				Name:                  "stream",
+				TokenEndpoint:         "https://oauth.example.test/oauth/token",
+				ClientID:              "aura-stream-client",
+				AuthMethod:            delegation.ClientAuthPrivateKeyJWT,
+				SubjectTokenVaultName: "stream_refresh",
+				Resource:              "https://api.example.test/stream",
+				Audience:              "https://api.example.test",
+				SupportsRFC8693:       true,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTokenExchangeBroker: %v", err)
+	}
+	store, _ := newTestStore(t, func(o *delegation.StoreOptions) {
+		o.CancelHook = broker
+	})
+	grant, err := store.IssueGrant(t.Context(), &delegation.IssueGrantRequest{
+		OwnerID:  principal.OwnerID,
+		ActorID:  "agent:streamer",
+		Audience: "https://api.example.test",
+		Scopes:   []string{"stream:read"},
+		TaskID:   "task-stream",
+		TTL:      15 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("IssueGrant: %v", err)
+	}
+	exRes, err := broker.Exchange(t.Context(), &delegation.ExchangeRequest{
+		OwnerID:   principal.OwnerID,
+		GrantID:   grant.ID,
+		Connector: "stream",
+		Scopes:    []string{"stream:read"},
+	})
+	if err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+
+	fullReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example.test/api/stream-full", http.NoBody)
+	if err != nil {
+		t.Fatalf("NewRequestWithContext full: %v", err)
+	}
+	fullResp, err := broker.ProxyDo(t.Context(), grant.ID, exRes.ProxyHandleID, fullReq)
+	if err != nil {
+		t.Fatalf("ProxyDo full: %v", err)
+	}
+	bodyBytes, readErr := io.ReadAll(fullResp.Body)
+	_ = fullResp.Body.Close()
+	if readErr != nil || string(bodyBytes) != "chunk-1\nchunk-2\n" {
+		t.Fatalf("streaming body read = %q (%v), want full two chunks", string(bodyBytes), readErr)
+	}
+
+	cancelReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example.test/api/stream-cancel", http.NoBody)
+	if err != nil {
+		t.Fatalf("NewRequestWithContext cancel: %v", err)
+	}
+	cancelResp, err := broker.ProxyDo(t.Context(), grant.ID, exRes.ProxyHandleID, cancelReq)
+	if err != nil {
+		t.Fatalf("ProxyDo cancel: %v", err)
+	}
+	defer func() { _ = cancelResp.Body.Close() }()
+
+	buf := make([]byte, len("first-chunk\n"))
+	if _, err := io.ReadFull(cancelResp.Body, buf); err != nil {
+		t.Fatalf("read first chunk: %v", err)
+	}
+	<-streamChunkReady
+	if _, err := store.RevokeGrant(t.Context(), grant.ID); err != nil {
+		t.Fatalf("RevokeGrant mid-stream: %v", err)
+	}
+	<-streamCanceled
+	if _, err := io.ReadAll(cancelResp.Body); err == nil {
+		t.Fatalf("expected mid-stream body read to fail after RevokeGrant")
 	}
 }
 

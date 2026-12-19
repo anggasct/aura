@@ -821,8 +821,9 @@ WITH RECURSIVE descendants(id) AS (
     SELECT g.id FROM delegation_grant g JOIN descendants d ON g.parent_grant_id = d.id
 )
 UPDATE delegation_grant
-SET revoked_at = COALESCE(revoked_at, ?)
-WHERE id IN (SELECT id FROM descendants)`, grantID, nowStr)
+SET revoked_at = ?
+WHERE id IN (SELECT id FROM descendants)
+  AND revoked_at IS NULL`, grantID, nowStr)
 		if execErr != nil {
 			return classifyStorageError(execErr, "revoke descendant grants")
 		}
@@ -834,8 +835,9 @@ WITH RECURSIVE descendants(id) AS (
     SELECT g.id FROM delegation_grant g JOIN descendants d ON g.parent_grant_id = d.id
 )
 UPDATE delegation_token_jti
-SET revoked_at = COALESCE(revoked_at, ?)
-WHERE grant_id IN (SELECT id FROM descendants)`, grantID, nowStr)
+SET revoked_at = ?
+WHERE grant_id IN (SELECT id FROM descendants)
+  AND revoked_at IS NULL`, grantID, nowStr)
 		if tokErr != nil {
 			return classifyStorageError(tokErr, "revoke descendant tokens")
 		}

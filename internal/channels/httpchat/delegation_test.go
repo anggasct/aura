@@ -159,4 +159,30 @@ func TestHandlerDelegatedBearerAuthForMCPAndA2A(t *testing.T) {
 	if a2aHandler.lastCaller == nil || a2aHandler.lastCaller.Class != principal.ClassTrusted || !a2aHandler.lastCaller.Tainted || a2aHandler.lastCaller.TaskID != "task-http-a2a" {
 		t.Fatalf("unexpected A2A delegated caller: %+v", a2aHandler.lastCaller)
 	}
+
+	modelsGrant, err := store.IssueGrant(t.Context(), &delegation.IssueGrantRequest{
+		OwnerID:  principal.OwnerID,
+		ActorID:  "agent:escalate",
+		Audience: routeModels,
+		Scopes:   []string{"read"},
+		TaskID:   "task-http-models",
+		TTL:      10 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("IssueGrant models: %v", err)
+	}
+	modelsTok, err := store.MintToken(t.Context(), &delegation.MintTokenRequest{
+		GrantID: modelsGrant.ID,
+		MaxUses: 1,
+	})
+	if err != nil {
+		t.Fatalf("MintToken models: %v", err)
+	}
+	reqModels := httptest.NewRequestWithContext(t.Context(), http.MethodGet, routeModels, http.NoBody)
+	reqModels.Header.Set("Authorization", "Bearer "+modelsTok.Token)
+	recModels := httptest.NewRecorder()
+	h.ServeHTTP(recModels, reqModels)
+	if recModels.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /v1/models with capability token = %d, want 401", recModels.Code)
+	}
 }

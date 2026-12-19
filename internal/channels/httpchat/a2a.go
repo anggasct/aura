@@ -17,6 +17,7 @@ import (
 
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -375,9 +376,17 @@ func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, c
 		InputTainted:     true,
 		InputTaintSource: cmp.Or(turn.TaintSource(caller.TaintSource), turn.TaintSourceA2AInbound),
 	}
+	runCtx := ctx
+	if caller.Delegated {
+		runCtx = delegation.WithDelegationContext(ctx, delegation.DelegationContext{
+			OwnerID:    caller.ID,
+			GrantID:    caller.GrantID,
+			ActorChain: caller.ActorChain,
+		})
+	}
 	var events []turn.Event
 	var runErr error
-	for ev, err := range t.runtime.Run(ctx, req) {
+	for ev, err := range t.runtime.Run(runCtx, req) {
 		if err != nil {
 			runErr = err
 			break

@@ -190,6 +190,46 @@ func (s *Signer) Rotate(alg string, now time.Time) error {
 	return nil
 }
 
+func (s *Signer) RotateCustom(alg string, custom CustomAlgorithm, now time.Time) error {
+	if s == nil || custom == nil || !slices.Contains(validSigAlgs(), alg) {
+		return errorf(ErrorCodeInvalidArgument, "invalid custom signer rotation")
+	}
+	pubBytes := custom.PublicKeyBytes()
+	if len(pubBytes) == 0 {
+		return errorf(ErrorCodeInvalidArgument, "custom signer public key must not be empty")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	sum := sha256.Sum256(pubBytes)
+	keyID := "kid_" + hex.EncodeToString(sum[:8])
+	pubB64 := base64.RawURLEncoding.EncodeToString(pubBytes)
+	validFrom := now.UTC()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.keyID != "" {
+		if prev, ok := s.ring.Lookup(s.keyID); ok && prev.ValidUntil == nil {
+			until := validFrom
+			prev.ValidUntil = &until
+			s.ring.Keys[s.keyID] = prev
+		}
+	}
+	s.keyID = keyID
+	s.alg = alg
+	s.pubB64 = pubB64
+	s.priv = nil
+	s.custom = custom
+	s.verifiers[alg] = custom.Verify
+	s.ring.Keys[keyID] = KeyEpoch{
+		KeyID:     keyID,
+		SigAlg:    alg,
+		PubKeyB64: pubB64,
+		ValidFrom: &validFrom,
+	}
+	return nil
+}
+
 func (s *Signer) ActiveKey() (keyID, alg, pubB64 string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

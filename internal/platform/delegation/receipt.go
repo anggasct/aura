@@ -235,6 +235,10 @@ FROM action_receipt`
 }
 
 func VerifyReceiptOffline(receipt *ActionReceipt, ring *KeyRing) error {
+	return VerifyReceiptOfflineWithVerifier(receipt, ring, nil)
+}
+
+func VerifyReceiptOfflineWithVerifier(receipt *ActionReceipt, ring *KeyRing, customVerifier func(pubKey, payload, sig []byte) error) error {
 	if receipt == nil {
 		return errorf(ErrorCodeReceiptInvalid, "receipt must not be nil")
 	}
@@ -256,7 +260,7 @@ func VerifyReceiptOffline(receipt *ActionReceipt, ring *KeyRing) error {
 		return err
 	}
 	settled := receipt.SettledAt.UTC()
-	return VerifyWithKeyRing(ring, receipt.SignerKeyID, receipt.SigAlg, canonical, sigBytes, &settled)
+	return verifyWithRing(ring, receipt.SignerKeyID, receipt.SigAlg, canonical, sigBytes, &settled, customVerifier)
 }
 
 func scanReceipt(row rowScanner) (ActionReceipt, error) {

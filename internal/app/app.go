@@ -643,15 +643,16 @@ type toolWiring struct {
 }
 
 type toolExecutorInput struct {
-	result         *appconfig.LoadResult
-	db             *sql.DB
-	artifactRoot   string
-	logger         *slog.Logger
-	wiring         *toolWiring
-	events         *turn.EventBus
-	clock          durable.Clock
-	securityPolicy *security.Policy
-	planReadOnly   func(ctx context.Context, sessionID string) bool
+	result          *appconfig.LoadResult
+	db              *sql.DB
+	artifactRoot    string
+	logger          *slog.Logger
+	wiring          *toolWiring
+	events          *turn.EventBus
+	clock           durable.Clock
+	securityPolicy  *security.Policy
+	planReadOnly    func(ctx context.Context, sessionID string) bool
+	delegationStore *delegation.Store
 }
 
 func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerExecutor, storage.ArtifactStore, error) {
@@ -679,16 +680,8 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 		return nil, nil, nil, err
 	}
 	journalOpts := []effect.JournalOption{effect.WithRetainedOwners(retainedOwners)}
-	if in.result.Config.Delegation.Enabled {
-		delStore, delErr := delegation.NewStore(&delegation.StoreOptions{
-			DB:     in.db,
-			Config: in.result.Config.Delegation,
-			Logger: logger,
-		})
-		if delErr != nil {
-			return nil, nil, nil, delErr
-		}
-		journalOpts = append(journalOpts, effect.WithSettlementHook(&delegationReceiptHook{store: delStore}))
+	if in.result.Config.Delegation.Enabled && in.delegationStore != nil {
+		journalOpts = append(journalOpts, effect.WithSettlementHook(&delegationReceiptHook{store: in.delegationStore}))
 	}
 	journal, err := effect.NewJournal(in.db, effect.Options{Logger: logger, Events: in.events, Turns: turnstore.NewTurnStore(in.db)}, journalOpts...)
 	if err != nil {
@@ -833,6 +826,7 @@ type build struct {
 	securityPolicy   *security.Policy
 	hooksEngine      *hooks.Engine
 	planMod          *plan.Module
+	delegationStore  *delegation.Store
 	wiring           toolWiring
 	liveEvents       *turn.EventBus
 	broker           *toolbroker.Broker
@@ -1433,10 +1427,22 @@ func (b *build) buildKernel(ctx context.Context) error {
 		if b.planMod != nil {
 			planReadOnly = b.planMod.IsReadOnlyPlanning
 		}
+		if b.delegationStore == nil {
+			delStore, delErr := delegation.NewStore(&delegation.StoreOptions{
+				DB:     b.db,
+				Config: b.cfg.Delegation,
+				Clock:  b.clock.Now,
+				Logger: b.logger,
+			})
+			if delErr != nil {
+				return delErr
+			}
+			b.delegationStore = delStore
+		}
 		broker, builtin, artifacts, err := newToolBroker(&toolExecutorInput{
 			result: b.result, db: b.db, artifactRoot: b.artifactRoot, logger: b.logger, wiring: &b.wiring,
 			events: b.liveEvents, clock: b.clock, securityPolicy: b.securityPolicy,
-			planReadOnly: planReadOnly,
+			planReadOnly: planReadOnly, delegationStore: b.delegationStore,
 		})
 		if err != nil {
 			return err
@@ -2461,16 +2467,19 @@ func (b *build) buildSchedule() error {
 	if err := b.registerModule("federation", s.federationMod); err != nil {
 		return err
 	}
-	delegationStore, err := delegation.NewStore(&delegation.StoreOptions{
-		DB:     db,
-		Config: cfg.Delegation,
-		Clock:  b.clock.Now,
-		Logger: logger,
-	})
-	if err != nil {
-		return err
+	if b.delegationStore == nil {
+		delStore, delErr := delegation.NewStore(&delegation.StoreOptions{
+			DB:     db,
+			Config: cfg.Delegation,
+			Clock:  b.clock.Now,
+			Logger: logger,
+		})
+		if delErr != nil {
+			return delErr
+		}
+		b.delegationStore = delStore
 	}
-	s.delegationStore = delegationStore
+	s.delegationStore = b.delegationStore
 	if err := b.registerModule("delegation", s.delegationStore); err != nil {
 		return err
 	}

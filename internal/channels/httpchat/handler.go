@@ -294,7 +294,10 @@ func (h *Handler) authenticate(r *http.Request) (caller Principal, slotKey strin
 		if h.capabilities == nil {
 			return Principal{}, "", &errInvalidAPIKey, "delegation_unavailable"
 		}
-		expectedAud, requiredScope := expectedDelegationTarget(r.URL.Path)
+		expectedAud, requiredScope, allowed := expectedDelegationTarget(r.URL.Path)
+		if !allowed {
+			return Principal{}, "", &errInvalidAPIKey, "delegation_route_denied"
+		}
 		verified, err := h.capabilities.VerifyAndConsume(r.Context(), presented, expectedAud, requiredScope)
 		if err != nil {
 			if fault.HasCode(err, delegation.ErrorCodeHalted) {
@@ -339,14 +342,14 @@ func (h *Handler) authenticate(r *http.Request) (caller Principal, slotKey strin
 	return principalFor(&key), key.ID, nil, ""
 }
 
-func expectedDelegationTarget(path string) (audience, scope string) {
+func expectedDelegationTarget(path string) (audience, scope string, allowed bool) {
 	switch path {
 	case routeMCP:
-		return routeMCP, ""
+		return routeMCP, "", true
 	case routeA2ARPC:
-		return routeA2ARPC, A2AScopeInvoke
+		return routeA2ARPC, A2AScopeInvoke, true
 	default:
-		return path, ""
+		return "", "", false
 	}
 }
 

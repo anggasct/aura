@@ -136,7 +136,7 @@ func NewTokenExchangeBroker(opts *BrokerOptions) (*TokenExchangeBroker, error) {
 	}
 	baseClient := opts.HTTPClient
 	if baseClient == nil {
-		baseClient = &http.Client{}
+		baseClient = egress.NewAPIClient(opts.Resolver)
 	}
 	clientCopy := *baseClient
 	clientCopy.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
@@ -305,11 +305,9 @@ func (b *TokenExchangeBroker) Exchange(ctx context.Context, req *ExchangeRequest
 	}
 
 	ttl := maxUpstreamTTL
-	if parsed.ExpiresIn > 0 {
-		proposed := time.Duration(parsed.ExpiresIn) * time.Second
-		if proposed < ttl {
-			ttl = proposed
-		}
+	maxSeconds := int64(ttl / time.Second)
+	if parsed.ExpiresIn > 0 && parsed.ExpiresIn < maxSeconds {
+		ttl = time.Duration(parsed.ExpiresIn) * time.Second
 	}
 	exp := now.Add(ttl)
 
@@ -389,27 +387,64 @@ func (b *TokenExchangeBroker) buildClientAssertion(clientID, audience string, no
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
+func (b *TokenExchangeBroker) sweepExpiredLocked(now time.Time) {
+	for hid := range b.proxyTokens {
+		if !b.proxyTokens[hid].expiresAt.After(now) {
+			delete(b.proxyTokens, hid)
+		}
+	}
+	for gid, handles := range b.grantTokens {
+		kept := handles[:0]
+		for _, hid := range handles {
+			if _, ok := b.proxyTokens[hid]; ok {
+				kept = append(kept, hid)
+			}
+		}
+		if len(kept) == 0 {
+			delete(b.grantTokens, gid)
+		} else {
+			b.grantTokens[gid] = kept
+		}
+	}
+}
+
 func (b *TokenExchangeBroker) storeProxyToken(entry *proxyTokenEntry) string {
 	handleID := newRandomID("pxh")
+	now := b.clock().UTC()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.sweepExpiredLocked(now)
 	b.proxyTokens[handleID] = *entry
 	b.grantTokens[entry.grantID] = append(b.grantTokens[entry.grantID], handleID)
 	return handleID
+}
+
+type proxyCancelBody struct {
+	io.ReadCloser
+	cleanup func()
+}
+
+func (p *proxyCancelBody) Close() error {
+	err := p.ReadCloser.Close()
+	p.cleanup()
+	return err
 }
 
 func (b *TokenExchangeBroker) ProxyDo(ctx context.Context, grantID, proxyHandleID string, outboundReq *http.Request) (*http.Response, error) {
 	if b == nil || outboundReq == nil || outboundReq.URL == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "broker and outbound request must not be nil")
 	}
+	now := b.clock().UTC()
 	b.mu.Lock()
 	entry, ok := b.proxyTokens[proxyHandleID]
+	if ok && !entry.expiresAt.After(now) {
+		b.sweepExpiredLocked(now)
+		b.mu.Unlock()
+		return nil, errorf(ErrorCodeTokenExpired, "proxy token handle has expired")
+	}
 	b.mu.Unlock()
 	if !ok || entry.grantID != grantID {
 		return nil, errorf(ErrorCodeTokenRevoked, "proxy token handle is unavailable or revoked")
-	}
-	if !entry.expiresAt.After(b.clock().UTC()) {
-		return nil, errorf(ErrorCodeTokenExpired, "proxy token handle has expired")
 	}
 	pinnedOrigin, err := url.Parse(entry.resourceOrigin)
 	if err != nil || pinnedOrigin.Scheme != "https" || pinnedOrigin.Host == "" {
@@ -431,20 +466,24 @@ func (b *TokenExchangeBroker) ProxyDo(ctx context.Context, grantID, proxyHandleI
 	b.activeCancels[grantID][reqID] = cancel
 	b.mu.Unlock()
 
-	defer func() {
-		cancel()
-		b.mu.Lock()
-		if m := b.activeCancels[grantID]; m != nil {
-			delete(m, reqID)
-			if len(m) == 0 {
-				delete(b.activeCancels, grantID)
+	var once sync.Once
+	cleanup := func() {
+		once.Do(func() {
+			cancel()
+			b.mu.Lock()
+			if m := b.activeCancels[grantID]; m != nil {
+				delete(m, reqID)
+				if len(m) == 0 {
+					delete(b.activeCancels, grantID)
+				}
 			}
-		}
-		b.mu.Unlock()
-	}()
+			b.mu.Unlock()
+		})
+	}
 
 	proxyReq, err := http.NewRequestWithContext(reqCtx, outboundReq.Method, entry.resourceOrigin, outboundReq.Body)
 	if err != nil {
+		cleanup()
 		return nil, wrapError(ErrorCodeExchangeFailed, "cannot build outbound proxy request", err)
 	}
 	proxyReq.URL.Path = outboundReq.URL.Path
@@ -455,7 +494,16 @@ func (b *TokenExchangeBroker) ProxyDo(ctx context.Context, grantID, proxyHandleI
 	if rt == nil {
 		rt = http.DefaultTransport
 	}
-	return rt.RoundTrip(proxyReq)
+	resp, err := rt.RoundTrip(proxyReq)
+	if err != nil || resp == nil || resp.Body == nil {
+		cleanup()
+		return resp, err
+	}
+	resp.Body = &proxyCancelBody{
+		ReadCloser: resp.Body,
+		cleanup:    cleanup,
+	}
+	return resp, nil
 }
 
 func (b *TokenExchangeBroker) OnGrantsRevoked(ctx context.Context, grantIDs []string) error {

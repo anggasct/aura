@@ -4755,6 +4755,13 @@ func (b *appMCPBackend) Execute(ctx context.Context, opID string, caller *httpch
 }
 
 func (b *appMCPBackend) ReadResource(ctx context.Context, uri string, caller *httpchat.Principal) (json.RawMessage, error) {
+	if caller.Delegated {
+		ctx = platformdelegation.WithDelegationContext(ctx, platformdelegation.DelegationContext{
+			OwnerID:    caller.ID,
+			GrantID:    caller.GrantID,
+			ActorChain: caller.ActorChain,
+		})
+	}
 	opExec := &operationRegistryExecutor{registry: b.registry}
 	return opExec.ReadResource(ctx, uri, &operation.Caller{
 		Surface:     operation.SurfaceChat,
@@ -4763,6 +4770,11 @@ func (b *appMCPBackend) ReadResource(ctx context.Context, uri string, caller *ht
 		AgentID:     caller.PersonaID,
 		Channel:     principal.ChannelHTTP,
 		Direct:      true,
+		Tainted:     caller.Tainted,
+		TaintSource: caller.TaintSource,
+		ActorChain:  caller.ActorChain,
+		TaskID:      caller.TaskID,
+		GrantID:     caller.GrantID,
 	})
 }
 
