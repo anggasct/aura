@@ -148,10 +148,23 @@ func (s *Service) Forget(ctx context.Context, ownerID string, documents []Stored
 		return 0, nil
 	}
 	ids := make([]string, 0, len(documents))
+	sessionIDs := make([]string, 0, len(documents))
 	for i := range documents {
 		ids = append(ids, documents[i].ID)
+		if sid := strings.TrimSpace(documents[i].SessionID); sid != "" && !slices.Contains(sessionIDs, sid) {
+			sessionIDs = append(sessionIDs, sid)
+		}
 	}
-	return s.documents.DeleteDocumentsByIDsOwned(ctx, ownerID, ids)
+	deleted, err := s.documents.DeleteDocumentsByIDsOwned(ctx, ownerID, ids)
+	if err != nil {
+		return 0, err
+	}
+	if s.onForget != nil && deleted > 0 {
+		if cerr := s.onForget(ctx, ownerID, ids, sessionIDs); cerr != nil {
+			return deleted, cerr
+		}
+	}
+	return deleted, nil
 }
 
 func (s *Service) PreviewPurge(ctx context.Context, now time.Time, limit int) ([]StoredDocument, error) {

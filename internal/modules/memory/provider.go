@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/textsearch"
@@ -47,6 +48,7 @@ type ProviderConfig struct {
 	Model          *SummaryModel
 	Summarizer     Summarizer
 	LiveWindow     LiveWindowLookup
+	Consolidation  *consolidation.Service
 	Logger         *slog.Logger
 	TracerProvider trace.TracerProvider
 	Now            func() time.Time
@@ -58,6 +60,7 @@ type Provider struct {
 	model         *SummaryModel
 	summarizer    Summarizer
 	liveWindow    LiveWindowLookup
+	consolidation *consolidation.Service
 	sessionDedupe *sessionRecallTracker
 	logger        *slog.Logger
 	tracer        trace.Tracer
@@ -89,6 +92,7 @@ func NewProvider(service *Service, config *ProviderConfig) (*Provider, error) {
 		model:         config.Model,
 		summarizer:    config.Summarizer,
 		liveWindow:    config.LiveWindow,
+		consolidation: config.Consolidation,
 		sessionDedupe: newSessionRecallTracker(),
 		logger:        logger,
 		tracer:        tp.Tracer(SpanMemoryRecall),
@@ -104,23 +108,36 @@ func (p *Provider) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]tu
 	if err != nil {
 		return nil, err
 	}
-	if evidence == nil {
+	var blocks []turn.ContextBlock
+	if evidence != nil {
+		content := turn.RenderUntrustedRecallBounded(evidence, recallRenderByteBudget(p.service.tokens))
+		if content != "" {
+			block := turn.ContextBlock{
+				Order:     turn.ContextOrderRecall,
+				Placement: turn.ContextPlacementEphemeral,
+				Content:   content,
+				Caveat:    turn.RecallEvidenceCaveat,
+			}
+			if evidence.Tainted {
+				block.Taint = &turn.TaintMark{Source: turn.TaintSourceRecall}
+			}
+			blocks = append(blocks, block)
+		}
+	}
+	if p.consolidation != nil && req != nil {
+		agents, known := p.scopes.RecallScope(req.AgentID)
+		if known && len(agents) > 0 {
+			extra, cerr := p.consolidation.BuildTurnContext(ctx, req, agents)
+			if cerr != nil {
+				return nil, cerr
+			}
+			blocks = append(blocks, extra...)
+		}
+	}
+	if len(blocks) == 0 {
 		return nil, nil
 	}
-	content := turn.RenderUntrustedRecallBounded(evidence, recallRenderByteBudget(p.service.tokens))
-	if content == "" {
-		return nil, nil
-	}
-	block := turn.ContextBlock{
-		Order:     turn.ContextOrderRecall,
-		Placement: turn.ContextPlacementEphemeral,
-		Content:   content,
-		Caveat:    turn.RecallEvidenceCaveat,
-	}
-	if evidence.Tainted {
-		block.Taint = &turn.TaintMark{Source: turn.TaintSourceRecall}
-	}
-	return []turn.ContextBlock{block}, nil
+	return blocks, nil
 }
 
 func isNoiseRecallQuery(query string) bool {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -25,17 +26,19 @@ const (
 )
 
 type OperationDeps struct {
-	Service *Service
-	Scopes  RecallScopes
-	Logger  *slog.Logger
-	Now     func() time.Time
+	Service       *Service
+	Scopes        RecallScopes
+	Consolidation *consolidation.Operations
+	Logger        *slog.Logger
+	Now           func() time.Time
 }
 
 type Operations struct {
-	service *Service
-	scopes  RecallScopes
-	logger  *slog.Logger
-	now     func() time.Time
+	service       *Service
+	scopes        RecallScopes
+	consolidation *consolidation.Operations
+	logger        *slog.Logger
+	now           func() time.Time
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -50,20 +53,31 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Operations{service: deps.Service, scopes: deps.Scopes, logger: logger, now: now}, nil
+	consOps := deps.Consolidation
+	if consOps == nil {
+		consOps = consolidation.UnavailableOperations()
+	}
+	return &Operations{service: deps.Service, scopes: deps.Scopes, consolidation: consOps, logger: logger, now: now}, nil
 }
 
 func UnavailableOperations() *Operations {
-	return &Operations{logger: slog.New(slog.DiscardHandler), now: time.Now}
+	return &Operations{consolidation: consolidation.UnavailableOperations(), logger: slog.New(slog.DiscardHandler), now: time.Now}
 }
 
 func (o *Operations) Bindings() []operation.Binding {
-	return []operation.Binding{
-		{ID: operationInspect, Handle: o.inspect},
-		{ID: operationSearch, Handle: o.search},
-		{ID: operationForget, Handle: o.forget, Preview: o.previewForget},
-		{ID: operationPurge, Handle: o.purge, Preview: o.previewPurge},
+	consOps := o.consolidation
+	if consOps == nil {
+		consOps = consolidation.UnavailableOperations()
 	}
+	extra := consOps.Bindings()
+	bindings := make([]operation.Binding, 0, 4+len(extra))
+	bindings = append(bindings,
+		operation.Binding{ID: operationInspect, Handle: o.inspect},
+		operation.Binding{ID: operationSearch, Handle: o.search},
+		operation.Binding{ID: operationForget, Handle: o.forget, Preview: o.previewForget},
+		operation.Binding{ID: operationPurge, Handle: o.purge, Preview: o.previewPurge},
+	)
+	return append(bindings, extra...)
 }
 
 func moduleFailure(err error) error {

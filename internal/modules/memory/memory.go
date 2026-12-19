@@ -280,6 +280,7 @@ type ServiceOptions struct {
 	Vectors              VectorStore
 	MaxVectorScanRows    int
 	MinVectorCosine      float64
+	OnForget             func(ctx context.Context, ownerID string, docIDs, sessionIDs []string) error
 	Logger               *slog.Logger
 }
 
@@ -289,6 +290,7 @@ type Service struct {
 	secretSource       SecretSource
 	taintMarks         TaintMarksReader
 	observer           Observer
+	onForget           func(ctx context.Context, ownerID string, docIDs, sessionIDs []string) error
 	logger             *slog.Logger
 	embeddingEnabled   bool
 	embedder           Embedder
@@ -388,6 +390,7 @@ func NewService(documents DocumentStore, secrets Secrets, config *ServiceOptions
 		secretSource:      config.SecretSource,
 		taintMarks:        config.TaintMarks,
 		observer:          config.Observer,
+		onForget:          config.OnForget,
 		logger:            logger,
 		embeddingEnabled:  config.EmbeddingEnabled,
 		embedder:          config.Embedder,

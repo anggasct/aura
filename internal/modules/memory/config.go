@@ -5,22 +5,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/platform/configkit"
 )
 
 type Config struct {
-	Enabled           bool               `json:"enabled"`
-	EmbeddingEnabled  bool               `json:"embedding_enabled"`
-	MaxDocuments      int                `json:"max_documents"`
-	RecallTokenBudget int                `json:"recall_token_budget"`
-	Locale            string             `json:"locale"`
-	EnglishStemming   bool               `json:"english_stemming"`
-	SummaryTTL        configkit.Duration `json:"summary_ttl"`
-	EventTTL          configkit.Duration `json:"event_ttl"`
-	RangeThreshold    int                `json:"range_threshold"`
-	RangeLiveWindow   int                `json:"range_live_window"`
-	PurgeInterval     configkit.Duration `json:"purge_interval"`
-	PurgeLimit        int                `json:"purge_limit"`
+	Enabled           bool                 `json:"enabled"`
+	EmbeddingEnabled  bool                 `json:"embedding_enabled"`
+	MaxDocuments      int                  `json:"max_documents"`
+	RecallTokenBudget int                  `json:"recall_token_budget"`
+	Locale            string               `json:"locale"`
+	EnglishStemming   bool                 `json:"english_stemming"`
+	SummaryTTL        configkit.Duration   `json:"summary_ttl"`
+	EventTTL          configkit.Duration   `json:"event_ttl"`
+	RangeThreshold    int                  `json:"range_threshold"`
+	RangeLiveWindow   int                  `json:"range_live_window"`
+	PurgeInterval     configkit.Duration   `json:"purge_interval"`
+	PurgeLimit        int                  `json:"purge_limit"`
+	Consolidation     consolidation.Config `json:"consolidation"`
 }
 
 func Default() Config {
@@ -34,6 +36,7 @@ func Default() Config {
 		RangeLiveWindow:   5,
 		PurgeInterval:     configkit.Duration(1 * time.Hour),
 		PurgeLimit:        100,
+		Consolidation:     consolidation.Default(),
 	}
 }
 
@@ -59,6 +62,9 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.Locale) != "" {
 		problems = append(problems, configkit.Invalid("locale", "is not supported by this build"))
+	}
+	if err := c.Consolidation.Validate(); err != nil {
+		problems = append(problems, configkit.Under("consolidation", err))
 	}
 	return errors.Join(problems...)
 }
