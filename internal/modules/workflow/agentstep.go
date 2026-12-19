@@ -184,7 +184,7 @@ func (r *AgentTurnRunner) refused(ctx context.Context, call *AgentStepCall, err 
 
 const (
 	agentJournalAction  = "journal"
-	agentJournalVersion = 6
+	agentJournalVersion = 7
 )
 
 type agentJournalRecord struct {

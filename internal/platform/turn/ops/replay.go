@@ -334,6 +334,7 @@ func isKnownReplayKind(kind string) bool {
 		turnstore.EventKindSessionForked,
 		turnstore.ContextSummaryEventKind,
 		turn.EventKindSkillActivated,
+		turn.EventKindHookEvaluated,
 		"run.checkpoint.v1":
 		return true
 	}
@@ -399,6 +400,16 @@ func validateAndProjectEvent(ev *turn.Event, ownerID string) (eventProjection, e
 			return eventProjection{recognized: true}, nil
 		}
 		return eventProjection{recognized: true, tainted: true}, nil
+
+	case ev.Kind == turn.EventKindHookEvaluated:
+		var hp struct {
+			HookID string `json:"hook_id"`
+			Event  string `json:"event"`
+		}
+		if err := json.Unmarshal(ev.Payload, &hp); err != nil || hp.HookID == "" || hp.Event == "" {
+			return eventProjection{}, fault.New(turnstore.ErrorCodeReplayEventInvalid, fmt.Sprintf("event %s has invalid hook.evaluated.v1 payload", ev.ID))
+		}
+		return eventProjection{recognized: true}, nil
 
 	case strings.HasPrefix(ev.Kind, "model."):
 		if ev.Kind == "model.response" || ev.Kind == "model.completed" || ev.Kind == "model.turn" {
