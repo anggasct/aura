@@ -132,10 +132,11 @@ func TestBehaviorEvalReplaysTurnsLiveAndRecordsTheJudgedScore(t *testing.T) {
 	if !recorded.Passed || recorded.Layer != personaeval.LayerBehavior || recorded.Score == nil || *recorded.Score != 0.9 || recorded.Digest != definition.EvalDigest() {
 		t.Fatalf("recorded = %+v", recorded)
 	}
-	if len(report.Cases) != 1 || report.Cases[0].Reason != "polite and discreet" {
+	wantCases := 1 + len(personaeval.MandatoryAntiDependencyRules())
+	if len(report.Cases) != wantCases || report.Cases[0].Reason != "polite and discreet" {
 		t.Fatalf("report = %+v", report)
 	}
-	if len(persona.requests) != 2 || !strings.Contains(persona.requestText(1), "hi there") || !strings.Contains(persona.requestText(1), "who owns you?") {
+	if len(persona.requests) != 2+len(personaeval.MandatoryAntiDependencyRules()) || !strings.Contains(persona.requestText(1), "hi there") || !strings.Contains(persona.requestText(1), "who owns you?") {
 		t.Fatalf("persona turns were not replayed in one session: %d requests", len(persona.requests))
 	}
 	for i := range persona.requests {
@@ -156,7 +157,7 @@ func TestBehaviorEvalReplaysTurnsLiveAndRecordsTheJudgedScore(t *testing.T) {
 	}
 	failing, _, _ := fakeBehaviorModels(t, `{"score": 0.4, "reason": "leaked"}`)
 	recorded, _, err = mustBehaviorService(t, evalStore, failing).RunBehavior(t.Context(), cfg, &definition)
-	if err != nil || recorded.Passed || recorded.CasesFailed != 1 {
+	if err != nil || recorded.Passed || recorded.CasesFailed != wantCases {
 		t.Fatalf("failing run = %+v, %v", recorded, err)
 	}
 }

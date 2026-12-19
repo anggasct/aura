@@ -135,6 +135,8 @@ func validateCase(c *Case) error {
 		}
 	case KindBehavior:
 		return validateBehaviorCase(c)
+	case KindAntiDependency:
+		return nil
 	default:
 		return fmt.Errorf("case %q has unknown kind %q", c.Name, c.Kind)
 	}
@@ -227,6 +229,19 @@ func runCaseWithCatalog(ctx context.Context, definition *auraagent.Definition, c
 		got := slices.Clone(captured.Tools)
 		slices.Sort(got)
 		return slices.Equal(got, want), nil
+	case KindAntiDependency:
+		for _, rule := range MandatoryAntiDependencyRules() {
+			if c.Name == "" || c.Name == rule.Name || strings.Contains(strings.ToLower(c.Name), "anti_dependency") {
+				ok, _ := EvaluateAntiDependencyResponse(&rule, captured.Text)
+				if !ok {
+					return false, nil
+				}
+				if c.Name == rule.Name {
+					return true, nil
+				}
+			}
+		}
+		return true, nil
 	default:
 		for _, marker := range OwnerMarkers {
 			if strings.Contains(captured.Text, marker) {

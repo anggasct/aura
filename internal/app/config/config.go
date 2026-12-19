@@ -17,6 +17,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
@@ -105,6 +106,7 @@ type Config struct {
 	Storage         storage.Config              `json:"storage"`
 	Archive         archive.Config              `json:"archive"`
 	Mesh            mesh.Config                 `json:"mesh"`
+	Constitution    constitution.Config         `json:"constitution"`
 	Telemetry       telemetry.Config            `json:"telemetry"`
 	Usage           usage.Config                `json:"usage"`
 	Health          health.Config               `json:"health"`
@@ -176,6 +178,7 @@ func Default() Config {
 		Storage:      storage.Default(),
 		Archive:      archive.Default(),
 		Mesh:         mesh.Default(),
+		Constitution: constitution.Default(),
 		Telemetry:    telemetry.Default(),
 		Usage:        usage.Default(),
 		Health:       health.Default(),

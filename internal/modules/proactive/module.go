@@ -20,6 +20,7 @@ type ModuleDeps struct {
 	Web              WebWatcher
 	MCP              MCPWatcher
 	Sources          []Source
+	HaltGate         HaltGate
 	Now              func() time.Time
 	Logger           *slog.Logger
 	LeaderGate       durable.LeaderGate
@@ -60,6 +61,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Web:              deps.Web,
 		MCP:              deps.MCP,
 		Sources:          deps.Sources,
+		HaltGate:         deps.HaltGate,
 		Now:              deps.Now,
 		Logger:           logger,
 		LeaderGate:       deps.LeaderGate,

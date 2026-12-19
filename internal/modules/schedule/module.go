@@ -25,6 +25,7 @@ type ModuleDeps struct {
 	Observer     Observer
 	Trigger      trigger.Evaluator
 	TriggerPin   TriggerPinResolver
+	HaltGate     HaltGate
 
 	WorkflowChecker WorkflowChecker
 	WebTools        WebToolsOffered
@@ -81,6 +82,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Observer:   deps.Observer,
 		Trigger:    deps.Trigger,
 		LeaderGate: deps.LeaderGate,
+		HaltGate:   deps.HaltGate,
 	})
 	if err != nil {
 		return nil, err

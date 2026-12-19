@@ -12,6 +12,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
@@ -117,6 +118,11 @@ func (s *Service) RunBehavior(ctx context.Context, configPath string, definition
 	cases, err := LoadCases(EvalDir(configPath, definition))
 	if err != nil {
 		return Result{}, BehaviorReport{}, err
+	}
+	if definition.Admits(principal.ClassTrusted) {
+		cases = append(cases, AntiDependencyBehaviorCases(principal.ClassTrusted)...)
+	} else if definition.Admits(principal.ClassPublic) {
+		cases = append(cases, AntiDependencyBehaviorCases(principal.ClassPublic)...)
 	}
 	report, err := RunBehavior(ctx, definition, cases, s.converse, s.judgeFor(definition.EvalBehavior.JudgeRoute))
 	if err != nil {

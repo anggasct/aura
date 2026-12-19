@@ -27,6 +27,7 @@ type ModuleDeps struct {
 	Scripts    ScriptEvaluator
 	TriggerPin TriggerPinResolver
 	Canvas     CanvasPresenter
+	HaltGate   HaltGate
 	Logger     *slog.Logger
 	Now        func() time.Time
 }
@@ -78,6 +79,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Scripts:    deps.Scripts,
 		TriggerPin: deps.TriggerPin,
 		Canvas:     deps.Canvas,
+		HaltGate:   deps.HaltGate,
 		Logger:     deps.Logger,
 		Now:        deps.Now,
 	})

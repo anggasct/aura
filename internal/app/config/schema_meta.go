@@ -165,7 +165,7 @@ func sectionMeta(section string) FieldMeta {
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "security"}
 	case "access":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "security"}
-	case "capabilities", "hooks", "delegation":
+	case "capabilities", "hooks", "delegation", "constitution":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "security"}
 	case "mcp", "mcp_server", "federation", "plugins", "registry":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "extensions"}

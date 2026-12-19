@@ -31,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/modules/devices"
 	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -225,6 +226,7 @@ func operationCatalogs() []operation.Catalog {
 		commandcenter.Catalog(),
 		child.Catalog(),
 		configCatalog(),
+		constitution.Catalog(),
 		secretsCatalog(),
 		delegation.Catalog(),
 		devices.Catalog(),
@@ -1494,6 +1496,16 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	constitutionMod, err := buildConstitutionModule(&constitutionModuleWiring{
+		cfg:          cfg.Constitution,
+		artifactRoot: artifactRoot,
+		db:           a.db,
+		archiveSvc:   archiveMod.Service(),
+		logger:       a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	approvalSettlement.BindSelfImprove(&selfImproveApprovalHook{mod: selfImproveMod})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
@@ -1507,6 +1519,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		commandCenterOperations.Bindings(),
 		childOperations.Bindings(),
 		configBindings(cfg, a.result.Path, a.result.CapabilityReport),
+		constitutionMod.Bindings(),
 		secretsBindings(cfg),
 		delegationStore.Bindings(),
 		devicesMod.Bindings(),

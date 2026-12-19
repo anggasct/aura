@@ -124,7 +124,7 @@ func trustTierFor(req *ToolRequest, def *tools.Definition, preGate PreGateDecisi
 	if def.Name == "exec" || def.Name == "code_execute" {
 		return TrustLevelL0
 	}
-	if strings.HasPrefix(def.Operation, "reviewer.") {
+	if strings.HasPrefix(def.Operation, "reviewer.") || strings.HasPrefix(def.Operation, "constitution.") {
 		return TrustLevelL0
 	}
 	if requestClass(req) != principal.ClassOwner {

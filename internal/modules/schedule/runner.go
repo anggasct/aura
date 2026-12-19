@@ -96,6 +96,10 @@ const (
 	nextStarted  = "started"
 )
 
+type HaltGate interface {
+	IsHalted(ctx context.Context, ownerID string) (bool, error)
+}
+
 type RunnerDeps struct {
 	Jobs       RunStore
 	Turns      TurnRunner
@@ -106,6 +110,7 @@ type RunnerDeps struct {
 	Observer   Observer
 	Trigger    trigger.Evaluator
 	LeaderGate durable.LeaderGate
+	HaltGate   HaltGate
 }
 
 type Runner struct {
@@ -121,6 +126,7 @@ type Runner struct {
 	observer   Observer
 	trigger    trigger.Evaluator
 	leaderGate durable.LeaderGate
+	haltGate   HaltGate
 }
 
 func NewRunner(deps *RunnerDeps) (*Runner, error) {
@@ -152,6 +158,7 @@ func NewRunner(deps *RunnerDeps) (*Runner, error) {
 		overlap: overlapPollInterval, retention: retention, logger: logger,
 		principal: principal.OwnerID, observer: deps.Observer, trigger: deps.Trigger,
 		leaderGate: deps.LeaderGate,
+		haltGate:   deps.HaltGate,
 		now:        func() time.Time { return time.Now().UTC() },
 	}, nil
 }
@@ -170,6 +177,12 @@ func (r *Runner) Handle(ctx context.Context, inv durable.Invocation) error {
 	}
 	if inv == nil {
 		return Errorf(ErrorCodeInvalidArgument, "invocation must not be nil")
+	}
+	if r.haltGate != nil {
+		halted, err := r.haltGate.IsHalted(ctx, r.principal)
+		if err != nil || halted {
+			return Errorf(ErrorCodeUnavailable, "scheduled execution blocked: owner constitution is halted")
+		}
 	}
 	fire, err := decodeFire(inv.Payload())
 	if err != nil {
