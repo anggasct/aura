@@ -916,10 +916,6 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	purchaseRequiresOwner := definition.ActionCategory == tools.ActionCategoryPurchase
 	bypass := mode == security.ApprovalModeBypass && !purchaseRequiresOwner
 	strict := mode == security.ApprovalModeStrict
-	if purchaseRequiresOwner && isPurchaseUnattendedOrigin(&canonical) {
-		policyOutcome = PolicyOutcomeDeny
-		return ToolResult{}, errorf(ResultOwnerTurnRequired, "purchase tool %q requires an interactive owner turn", key)
-	}
 	var previewLines []string
 	var dynDecision DynamicPolicyDecision
 	if definition.Operation != "" {
@@ -935,6 +931,10 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	if err := b.enforceToolTier(&canonical, class, definition); err != nil {
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, err
+	}
+	if purchaseRequiresOwner && isPurchaseUnattendedOrigin(&canonical) {
+		policyOutcome = PolicyOutcomeDeny
+		return ToolResult{}, errorf(ResultOwnerTurnRequired, "purchase tool %q requires an interactive owner turn", key)
 	}
 	if b.planningReadOnly != nil && canonical.SessionID != "" && isMutatingTool(definition) && b.planningReadOnly(ctx, canonical.SessionID) {
 		policyOutcome = PolicyOutcomeDeny
