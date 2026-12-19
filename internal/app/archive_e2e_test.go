@@ -638,6 +638,23 @@ func TestArchiveRebuildIndicesThroughRegistry(t *testing.T) {
 			if !out.MemoryFTSRebuilt || !out.ProfileFTSRebuilt {
 				t.Fatalf("expected FTS rebuilt flags true on %s, got %+v", tc.name, out)
 			}
+			replayRes, err := reg.Invoke(ctx, "archive.rebuild-indices", &operation.Call{
+				Caller: operation.Caller{
+					Surface:     tc.surface,
+					Class:       principal.ClassOwner,
+					PrincipalID: principal.OwnerID,
+					Direct:      tc.surface == operation.SurfaceChat,
+				},
+				Input:          rawInput,
+				IdempotencyKey: tc.idemKey,
+				RequestDigest:  operation.Digest(rawInput),
+			})
+			if err != nil {
+				t.Fatalf("Invoke replay(%s): %v", tc.name, err)
+			}
+			if string(replayRes.Data) != string(res.Data) {
+				t.Fatalf("replay(%s) data mismatch: got %s want %s", tc.name, string(replayRes.Data), string(res.Data))
+			}
 		})
 	}
 }

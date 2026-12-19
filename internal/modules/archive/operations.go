@@ -245,14 +245,16 @@ func (o *Operations) rebuildIndices(ctx context.Context, call *operation.Call) (
 	if err != nil {
 		return operation.Result{}, err
 	}
-	if recorded, replayed, err := call.CheckReceipt(ctx); err != nil {
-		return operation.Result{}, moduleFailure(err)
-	} else if replayed {
-		return recorded, nil
-	}
-	memEmbedded, profEmbedded, err := o.service.RebuildEmbeddings(ctx, &in)
+	_, replayed, err := call.CheckReceipt(ctx)
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
+	}
+	var memEmbedded, profEmbedded int
+	if !replayed {
+		memEmbedded, profEmbedded, err = o.service.RebuildEmbeddings(ctx, &in)
+		if err != nil {
+			return operation.Result{}, moduleFailure(err)
+		}
 	}
 	res, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
 		out, txErr := o.service.RebuildLocalIndicesTx(txCtx, ownerID, memEmbedded, profEmbedded)
