@@ -63,11 +63,12 @@ type TurnSubmitter interface {
 }
 
 type PersonaSummary struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	IsDefault   bool   `json:"is_default"`
-	ModelRoute  string `json:"model_route,omitempty"`
+	ID          string         `json:"id"`
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	IsDefault   bool           `json:"is_default"`
+	ModelRoute  string         `json:"model_route,omitempty"`
+	Avatar      *AvatarSummary `json:"avatar,omitempty"`
 }
 
 type PersonaLookup interface {
@@ -95,6 +96,7 @@ type HandlerOptions struct {
 	RealtimeSpeech        speech.RealtimeSpeechPort
 	Talk                  TalkService
 	Telephony             TelephonyService
+	Avatar                AvatarService
 	EgressResolver        egress.Resolver
 	OnPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	Canvas                CanvasService
@@ -134,6 +136,7 @@ type Handler struct {
 	realtimeSpeech        speech.RealtimeSpeechPort
 	talk                  TalkService
 	telephony             TelephonyService
+	avatar                AvatarService
 	egressResolver        egress.Resolver
 	onPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	canvas                CanvasService
@@ -201,6 +204,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		realtimeSpeech:        opts.RealtimeSpeech,
 		talk:                  opts.Talk,
 		telephony:             opts.Telephony,
+		avatar:                opts.Avatar,
 		egressResolver:        opts.EgressResolver,
 		onPairingOpened:       opts.OnPairingOpened,
 		canvas:                opts.Canvas,
@@ -330,7 +334,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !requireCap(w, dev, appdevice.CapabilityChat) {
 			return
 		}
-		h.handleListPersonas(w)
+		h.handleListPersonas(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/avatars/"):
+		h.routeAvatars(w, r, dev, strings.TrimPrefix(path, "/v1/app/avatars/"))
 		return
 	case path == "/v1/app/commands" && r.Method == http.MethodGet:
 		if !requireCap(w, dev, appdevice.CapabilityChat) {
@@ -633,7 +640,7 @@ func (h *Handler) handleDeletePush(w http.ResponseWriter, r *http.Request, dev *
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *Handler) handleListPersonas(w http.ResponseWriter) {
+func (h *Handler) handleListPersonas(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
 	defaultAgentID := "main"
 	var personas []PersonaSummary
 	if h.personas == nil {
@@ -663,6 +670,23 @@ func (h *Handler) handleListPersonas(w http.ResponseWriter) {
 					strings.Compare(a.ID, b.ID),
 				)
 			})
+		}
+	}
+	if h.avatar != nil && dev != nil {
+		if summaries, err := h.avatar.SummariesByAgent(r.Context(), dev.OwnerID); err == nil {
+			for i := range personas {
+				if sum, ok := summaries[personas[i].ID]; ok {
+					s := sum
+					personas[i].Avatar = &s
+				} else {
+					personas[i].Avatar = &AvatarSummary{
+						PresetID:     "obsidian_orb",
+						DisplayScope: "talk_and_home",
+						AccentToken:  "electric_cyan",
+						Version:      1,
+					}
+				}
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, struct {

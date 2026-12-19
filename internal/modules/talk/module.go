@@ -25,6 +25,7 @@ type ModuleDeps struct {
 	ModelDefinitionID string
 	Turns             TurnSubmitter
 	Hub               HubSubscriber
+	ActivityPublisher ActivityPublisher
 	Now               func() time.Time
 	Logger            *slog.Logger
 }
@@ -59,6 +60,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		ModelDefinitionID: deps.ModelDefinitionID,
 		Turns:             deps.Turns,
 		Hub:               deps.Hub,
+		ActivityPublisher: deps.ActivityPublisher,
 		Now:               deps.Now,
 		Logger:            deps.Logger,
 	})

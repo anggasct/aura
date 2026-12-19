@@ -22,6 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/ambient"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
+	"github.com/anggasct/aura/internal/modules/avatar"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -267,6 +268,7 @@ func operationCatalogs() []operation.Catalog {
 		staff.Catalog(),
 		storageops.Catalog(),
 		gitsync.Catalog(),
+		avatar.Catalog(),
 		talk.Catalog(),
 		telephony.Catalog(),
 		plan.TodoCatalog(),
@@ -1440,6 +1442,15 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	appDeviceStore := appdevice.NewStore(&appdevice.StoreOptions{DB: a.db})
+	avatarMod, err := avatar.New(&avatar.ModuleDeps{
+		DB:         a.db,
+		DeviceKeys: &appAvatarDeviceKeyLookup{store: appDeviceStore},
+		Logger:     a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	federationMod, err := federation.New(&federation.ModuleDeps{
 		Config:  cfg.Federation,
 		DB:      a.db,
@@ -1568,6 +1579,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		staffOperations.Bindings(),
 		storageOperations.Bindings(),
 		syncOperations.Bindings(),
+		avatarMod.Bindings(),
 		talkMod.Bindings(),
 		telephonyMod.Bindings(),
 		usageOperations.Bindings(),

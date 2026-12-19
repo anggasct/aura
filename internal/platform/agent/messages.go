@@ -144,6 +144,7 @@ const (
 	MessageCommandSummaryGoals         = "command_summary_goals"
 	MessageCommandSummaryHome          = "command_summary_home"
 	MessageCommandSummaryAmbient       = "command_summary_ambient"
+	MessageCommandSummaryAvatar        = "command_summary_avatar"
 	MessageCommandSummaryTalk          = "command_summary_talk"
 	MessageCommandSummaryTelephony     = "command_summary_telephony"
 	MessageCommandSummaryFederation    = "command_summary_federation"
@@ -348,6 +349,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryGoals:         "Manage lasting owner goals, plans, approval envelopes, and execution status",
 		MessageCommandSummaryHome:          "Observe and control allowed Home Assistant devices",
 		MessageCommandSummaryAmbient:       "Manage ambient device and spatial nodes, zero-LLM rules, and safe actuation",
+		MessageCommandSummaryAvatar:        "Manage per-persona animated avatar presence and likeness consent records",
 		MessageCommandSummaryTalk:          "Manage realtime Talk Mode preferences and active voice sessions",
 		MessageCommandSummaryTelephony:     "Manage two-direction voice telephony calls, disclosure policies, and live call controls",
 		MessageCommandSummaryFederation:    "Manage A2A federation peers and delegated tasks",
@@ -495,6 +497,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryGoals:         "Kelola tujuan jangka panjang, rencana, amplop persetujuan, dan status eksekusi",
 		MessageCommandSummaryHome:          "Pantau dan kendalikan perangkat Home Assistant yang diizinkan",
 		MessageCommandSummaryAmbient:       "Kelola node perangkat dan spasial ambien, aturan tanpa LLM, dan aktuasi aman",
+		MessageCommandSummaryAvatar:        "Kelola kehadiran avatar animasi per persona dan catatan persetujuan kemiripan",
 		MessageCommandSummaryTalk:          "Kelola preferensi Talk Mode real-time dan sesi suara aktif",
 		MessageCommandSummaryTelephony:     "Kelola panggilan telepon suara dua arah, kebijakan pengungkapan AI, dan kontrol panggilan langsung",
 		MessageCommandSummaryFederation:    "Kelola peer federasi A2A dan tugas yang didelegasikan",

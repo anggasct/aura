@@ -7,6 +7,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - archive: Manage portable canonical archives: export (host), verify (host), import (host), rewrap (host), forget (owner), rebuild-indices (owner)
 - attachments: List, read, and share file attachments across owner sessions: list, read, send?
 - aura: Process lifecycle, status, diagnostics, and build metadata: server (host), chat (host), status, doctor, version
+- avatar: Manage per-persona animated avatar presence and likeness consent records: list-presets (owner), get (owner), set (owner), clear (owner), record-consent (owner), revoke-consent (owner)
 - benchmarks: Capture replay trajectory fixtures and run A/B regression benchmarks: capture (owner), activate (owner), list, show, run (owner), compare, retire (owner)
 - bindings: Inspect persona channel bindings: explain
 - broadcast: Inspect and send proactive owner notifications: notify, reconcile (owner), status

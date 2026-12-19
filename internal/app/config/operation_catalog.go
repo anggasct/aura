@@ -2,6 +2,7 @@ package config
 
 import (
 	"github.com/anggasct/aura/internal/modules/attachments"
+	"github.com/anggasct/aura/internal/modules/avatar"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/canvas"
@@ -91,6 +92,7 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		staff.Catalog(),
 		storageops.Catalog(),
 		gitsync.Catalog(),
+		avatar.Catalog(),
 		talk.Catalog(),
 		telephony.Catalog(),
 		plan.TodoCatalog(),

@@ -8,6 +8,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/modules/ambient"
 	"github.com/anggasct/aura/internal/modules/archive"
+	"github.com/anggasct/aura/internal/modules/avatar"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
@@ -110,6 +111,7 @@ func Schemas() []sqlite.SchemaOwner {
 		mesh.Schema(),
 		constitution.Schema(),
 		telephony.Schema(),
+		avatar.Schema(),
 	}
 }
 

@@ -34,6 +34,10 @@ export function PersonasScreen({ doc, onApplyPatch }: PersonasScreenProps) {
   const [budgetTokens, setBudgetTokens] = useState(String(active.limits?.budget_tokens ?? 16000));
   const [audience, setAudience] = useState(active.audience || 'owner');
   const [toolsCSV, setToolsCSV] = useState((active.tools || []).join(', '));
+  const [avatarPreset, setAvatarPreset] = useState('obsidian_orb');
+  const [avatarScope, setAvatarScope] = useState('talk_and_home');
+  const [avatarQuality, setAvatarQuality] = useState('auto');
+  const [avatarAccent, setAvatarAccent] = useState('electric_cyan');
   const [phase, setPhase] = useState<string | null>(null);
 
   const selectPersona = (p: PersonaRecord) => {
@@ -177,6 +181,77 @@ export function PersonasScreen({ doc, onApplyPatch }: PersonasScreenProps) {
             onChange={(e) => setToolsCSV(e.target.value)}
             placeholder="web_search, read_file"
           />
+        </div>
+
+        <div className="grid-2">
+          <div className="field">
+            <label className="field-label" htmlFor="persona-avatar-preset">
+              Avatar Presence Preset
+            </label>
+            <select
+              id="persona-avatar-preset"
+              className="select"
+              value={avatarPreset}
+              onChange={(e) => setAvatarPreset(e.target.value)}
+            >
+              <option value="obsidian_orb">Obsidian Orb</option>
+              <option value="cyan_prism">Cyan Prism</option>
+              <option value="tactical_halo">Tactical Halo</option>
+              <option value="geometric_glyph">Geometric Glyph</option>
+              <option value="minimal_waveform">Minimal Waveform</option>
+              <option value="none">Off</option>
+            </select>
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor="persona-avatar-scope">
+              Avatar Surface Scope
+            </label>
+            <select
+              id="persona-avatar-scope"
+              className="select"
+              value={avatarScope}
+              onChange={(e) => setAvatarScope(e.target.value)}
+            >
+              <option value="talk_and_home">Talk &amp; Home</option>
+              <option value="talk_only">Talk Only</option>
+              <option value="off">Off</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid-2">
+          <div className="field">
+            <label className="field-label" htmlFor="persona-avatar-quality">
+              Avatar Render Quality
+            </label>
+            <select
+              id="persona-avatar-quality"
+              className="select"
+              value={avatarQuality}
+              onChange={(e) => setAvatarQuality(e.target.value)}
+            >
+              <option value="auto">Auto</option>
+              <option value="standard">Standard</option>
+              <option value="minimal">Minimal</option>
+            </select>
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor="persona-avatar-accent">
+              Avatar Accent Token
+            </label>
+            <select
+              id="persona-avatar-accent"
+              className="select"
+              value={avatarAccent}
+              onChange={(e) => setAvatarAccent(e.target.value)}
+            >
+              <option value="electric_cyan">Electric Cyan</option>
+              <option value="obsidian_silver">Obsidian Silver</option>
+              <option value="emerald_pulse">Emerald Pulse</option>
+              <option value="amber_signal">Amber Signal</option>
+              <option value="violet_prism">Violet Prism</option>
+            </select>
+          </div>
         </div>
 
         <div className="row-actions" style={{ justifyContent: 'flex-end' }}>

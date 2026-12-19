@@ -101,6 +101,7 @@ internal/modules/
   internal/modules/archive
   internal/modules/artifacts
   internal/modules/attachments
+  internal/modules/avatar
   internal/modules/broadcast
   internal/modules/browser
   internal/modules/browser/cdp
