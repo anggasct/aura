@@ -664,7 +664,7 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 		} else {
 			tokens = math.MaxInt64
 		}
-		evCost := r.computeCostMicros(cmp.Or(evDefID, defaultDefID), cmp.Or(evModel, defaultModel), evUsage, at)
+		evCost := r.computeCostMicros(cmp.Or(evDefID, defaultDefID), cmp.Or(evModel, defaultModel), &evUsage, at)
 		if nextCost, ok := addChecked(cost, evCost); ok {
 			cost = nextCost
 		} else {
@@ -837,8 +837,8 @@ func partialUsageResult(sessionID, modelName string, tokens, cost int64, at time
 	return res
 }
 
-func (r *SessionRunner) computeCostMicros(definitionID, modelName string, totals aurausage.Usage, at time.Time) int64 {
-	if r == nil || r.prices == nil {
+func (r *SessionRunner) computeCostMicros(definitionID, modelName string, totals *aurausage.Usage, at time.Time) int64 {
+	if r == nil || r.prices == nil || totals == nil {
 		return 0
 	}
 	if totals.InputTokens == 0 && totals.OutputTokens == 0 && totals.CacheTokens == 0 && totals.ReasoningTokens == 0 {
@@ -859,7 +859,7 @@ func (r *SessionRunner) computeCostMicros(definitionID, modelName string, totals
 	if err != nil || price == nil {
 		return 0
 	}
-	return price.CostMicros(&totals)
+	return price.CostMicros(totals)
 }
 
 func (r *SessionRunner) CancelSession(ctx context.Context, sessionID string) error {
