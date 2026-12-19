@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,9 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +45,11 @@ import dev.aura.mobile.protocol.ActivityRunItem
 import dev.aura.mobile.protocol.CommandWorkerSummary
 import dev.aura.mobile.protocol.StaffClarificationItem
 import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraIconAction
+import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ActivityFilterKind
@@ -60,6 +61,7 @@ import dev.aura.mobile.ui.state.isFailureActivityState
 import dev.aura.mobile.ui.state.isHarvestableWorktree
 import dev.aura.mobile.ui.state.isTerminalActivityState
 import dev.aura.mobile.ui.theme.AuraRadius
+import dev.aura.mobile.ui.theme.AuraTouchTarget
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
@@ -117,37 +119,24 @@ fun LiveAgentsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink2, modifier = Modifier.size(21.dp))
-            }
-            Text(
-                text = "Live Agents",
-                style = MaterialTheme.typography.titleMedium,
-                color = c.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            ScopeTogglePill(
-                selected = activity.scopeFilter,
-                onSelect = onSelectScopeFilter,
-            )
-            IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.Retry, contentDescription = "Refresh live agents", tint = c.ink2, modifier = Modifier.size(18.dp))
-            }
-        }
-        HorizontalDivider(color = c.hairline)
+        AuraTopBar(
+            title = "Live Agents",
+            onNavigateBack = onBack,
+            actions = {
+                ScopeTogglePill(
+                    selected = activity.scopeFilter,
+                    onSelect = onSelectScopeFilter,
+                )
+                AuraIconAction(
+                    icon = AuraIcons.Retry,
+                    contentDescription = "Refresh live agents",
+                    onClick = onRefresh,
+                    tint = c.ink2,
+                )
+            },
+        )
 
         if (activity.loading) {
             IndeterminateProgressBar(
@@ -179,50 +168,23 @@ fun LiveAgentsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ActivityFilterKind.entries.forEach { kind ->
-                val selected = activity.filterKind == kind
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(if (selected) c.primaryBg else c.surface)
-                        .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                        .clickable(role = Role.RadioButton) { onSelectFilterKind(kind) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = kind.label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (selected) c.primaryFg else c.ink2,
-                        maxLines = 1,
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Md))
-                    .background(if (activity.showTerminal) c.surface2 else c.surface)
-                    .border(1.dp, if (activity.showTerminal) c.hairlineStrong else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                    .clickable(role = Role.Checkbox) { onToggleShowTerminal(!activity.showTerminal) }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (activity.showTerminal) "Showing Completed/Failed" else "Active Only",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (activity.showTerminal) c.ink else c.ink3,
-                    maxLines = 1,
+                AuraPillChip(
+                    label = kind.label,
+                    selected = activity.filterKind == kind,
+                    onClick = { onSelectFilterKind(kind) },
                 )
             }
+
+            AuraPillChip(
+                label = if (activity.showTerminal) "All Runs" else "Active Only",
+                selected = activity.showTerminal,
+                onClick = { onToggleShowTerminal(!activity.showTerminal) },
+            )
         }
 
         LazyColumn(
@@ -294,33 +256,50 @@ private fun ScopeTogglePill(
     onSelect: (ActivityScopeFilter) -> Unit,
 ) {
     val c = LocalAuraColors.current
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(AuraRadius.Md))
-            .background(c.surface)
-            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-            .padding(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
+        modifier = Modifier.heightIn(min = AuraTouchTarget),
+        contentAlignment = Alignment.Center,
     ) {
-        ActivityScopeFilter.entries.forEach { scope ->
-            val isSel = selected == scope
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                    .background(if (isSel) c.surface2 else Color.Transparent)
-                    .clickable(role = Role.RadioButton) { onSelect(scope) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = scope.label,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = if (isSel) c.ink else c.ink3,
-                    maxLines = 1,
-                )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(vertical = 9.dp)
+                .clip(RoundedCornerShape(AuraRadius.Md))
+                .background(c.surface)
+                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md)),
+        )
+        Row(
+            modifier = Modifier
+                .heightIn(min = AuraTouchTarget)
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ActivityScopeFilter.entries.forEach { scope ->
+                val isSel = selected == scope
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = AuraTouchTarget)
+                        .clickable(role = Role.RadioButton) { onSelect(scope) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Sm))
+                            .background(if (isSel) c.surface2 else Color.Transparent)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = scope.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (isSel) c.ink else c.ink3,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
     }
@@ -381,19 +360,12 @@ private fun NeedsAttentionSection(
                     taskSummary = cl.contextSummary,
                     state = "awaiting_clarification",
                 )
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .background(c.primaryBg)
-                        .clickable(role = Role.Button) {
-                            onOpenRunDetail(linkedRun, RunDetailTab.TIMELINE)
-                        }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Answer", style = MaterialTheme.typography.labelMedium, color = c.primaryFg)
-                }
+                AuraActionButton(
+                    label = "Answer",
+                    variant = AuraButtonVariant.Primary,
+                    dense = true,
+                    onClick = { onOpenRunDetail(linkedRun, RunDetailTab.TIMELINE) },
+                )
             }
         }
 
@@ -427,18 +399,12 @@ private fun NeedsAttentionSection(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .background(c.surface)
-                        .border(1.dp, c.danger.copy(alpha = 0.4f), RoundedCornerShape(AuraRadius.Sm))
-                        .clickable(role = Role.Button) { onOpenRunDetail(run, RunDetailTab.TIMELINE) }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Inspect", style = MaterialTheme.typography.labelMedium, color = c.danger)
-                }
+                AuraActionButton(
+                    label = "Inspect",
+                    variant = AuraButtonVariant.Destructive,
+                    dense = true,
+                    onClick = { onOpenRunDetail(run, RunDetailTab.TIMELINE) },
+                )
             }
         }
 
@@ -469,17 +435,12 @@ private fun NeedsAttentionSection(
                         color = c.ink3,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .background(c.primaryBg)
-                        .clickable(role = Role.Button) { onOpenRunDetail(run, RunDetailTab.OUTPUT) }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Review Diff", style = MaterialTheme.typography.labelMedium, color = c.primaryFg)
-                }
+                AuraActionButton(
+                    label = "Review Diff",
+                    variant = AuraButtonVariant.Primary,
+                    dense = true,
+                    onClick = { onOpenRunDetail(run, RunDetailTab.OUTPUT) },
+                )
             }
         }
     }
@@ -599,20 +560,12 @@ private fun ActivityRunCard(
             }
             Spacer(modifier = Modifier.weight(1f))
             if (onOpenParentSession != null) {
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .clickable(role = Role.Button, onClick = onOpenParentSession)
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Open Chat",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.ink2,
-                    )
-                }
+                AuraActionButton(
+                    label = "Open Chat",
+                    variant = AuraButtonVariant.Subtle,
+                    dense = true,
+                    onClick = onOpenParentSession,
+                )
             }
         }
 

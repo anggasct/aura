@@ -14,14 +14,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +31,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.protocol.PairedDeviceItem
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraConfirmSheet
+import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraTextField
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.PairedDevicesState
 import dev.aura.mobile.ui.theme.AuraRadius
@@ -162,8 +164,10 @@ fun PairedDevicesSheet(
                         }
                         if (dev.status == "active") {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                HubActionButton(
+                                AuraActionButton(
                                     label = "Rename",
+                                    compact = true,
+                                    fullWidth = true,
                                     enabled = !busy,
                                     onClick = {
                                         renamingDevice = dev
@@ -171,8 +175,10 @@ fun PairedDevicesSheet(
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
-                                HubActionButton(
+                                AuraActionButton(
                                     label = "Grant",
+                                    compact = true,
+                                    fullWidth = true,
                                     enabled = !busy,
                                     onClick = {
                                         grantingDevice = dev
@@ -180,9 +186,11 @@ fun PairedDevicesSheet(
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
-                                HubActionButton(
+                                AuraActionButton(
                                     label = "Revoke",
-                                    destructive = true,
+                                    variant = AuraButtonVariant.Destructive,
+                                    compact = true,
+                                    fullWidth = true,
                                     enabled = !busy,
                                     onClick = { revokingDevice = dev },
                                     modifier = Modifier.weight(1f),
@@ -196,100 +204,81 @@ fun PairedDevicesSheet(
     }
 
     renamingDevice?.let { dev ->
-        AlertDialog(
-            onDismissRequest = { renamingDevice = null },
-            title = { Text("Rename Device") },
-            text = {
-                OutlinedTextField(
-                    value = renameDraft,
-                    onValueChange = { renameDraft = it.take(80) },
-                    label = { Text("Device name") },
-                    singleLine = true,
-                )
+        AuraConfirmSheet(
+            visible = true,
+            title = "Rename Device",
+            onDismiss = { renamingDevice = null },
+            confirmLabel = "Save",
+            confirmEnabled = renameDraft.trim().isNotEmpty(),
+            onConfirm = {
+                val trimmed = renameDraft.trim()
+                if (trimmed.isNotEmpty()) {
+                    onRename(dev.id, trimmed)
+                }
+                renamingDevice = null
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val trimmed = renameDraft.trim()
-                        if (trimmed.isNotEmpty()) {
-                            onRename(dev.id, trimmed)
-                        }
-                        renamingDevice = null
-                    },
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingDevice = null }) { Text("Cancel") }
-            },
-        )
+        ) {
+            AuraTextField(
+                value = renameDraft,
+                onValueChange = { renameDraft = it.take(80) },
+                label = "DEVICE NAME",
+                placeholder = "My Phone",
+                singleLine = true,
+            )
+        }
     }
 
     revokingDevice?.let { dev ->
         val isCurrent = currentDeviceId != null && dev.id == currentDeviceId
-        AlertDialog(
-            onDismissRequest = { revokingDevice = null },
-            title = { Text(if (isCurrent) "Revoke This Device?" else "Revoke ${dev.name.ifBlank { dev.id }}?") },
-            text = {
-                Text(
-                    if (isCurrent) {
-                        "Revoking this device immediately wipes local credentials and signs you out."
-                    } else {
-                        "This terminates active sessions for ${dev.name.ifBlank { dev.id }} immediately."
-                    },
-                )
+        AuraConfirmSheet(
+            visible = true,
+            title = if (isCurrent) "Revoke This Device?" else "Revoke ${dev.name.ifBlank { dev.id }}?",
+            message = if (isCurrent) {
+                "Revoking this device immediately wipes local credentials and signs you out."
+            } else {
+                "This terminates active sessions for ${dev.name.ifBlank { dev.id }} immediately."
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onRevoke(dev.id)
-                        revokingDevice = null
-                    },
-                ) { Text("Revoke", color = c.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { revokingDevice = null }) { Text("Cancel") }
+            onDismiss = { revokingDevice = null },
+            confirmLabel = "Revoke",
+            confirmVariant = AuraButtonVariant.Destructive,
+            onConfirm = {
+                onRevoke(dev.id)
+                revokingDevice = null
             },
         )
     }
 
     grantingDevice?.let { dev ->
-        AlertDialog(
-            onDismissRequest = { grantingDevice = null },
-            title = { Text("Grant Capabilities") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Select capabilities to grant for ${dev.name.ifBlank { dev.id }}:")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (cap in ALL_DEVICE_CAPABILITIES) {
-                            val active = cap in selectedCaps
-                            FilterChipButton(
-                                label = cap,
-                                selected = active,
-                                onClick = {
-                                    selectedCaps = if (active) selectedCaps - cap else selectedCaps + cap
-                                },
-                            )
-                        }
-                    }
+        AuraConfirmSheet(
+            visible = true,
+            title = "Grant Capabilities",
+            message = "Select capabilities to grant for ${dev.name.ifBlank { dev.id }}:",
+            onDismiss = { grantingDevice = null },
+            confirmLabel = "Request Grant",
+            confirmEnabled = selectedCaps.isNotEmpty(),
+            onConfirm = {
+                val csv = selectedCaps.sorted().joinToString(",")
+                if (csv.isNotEmpty()) {
+                    onGrantCapabilities(dev.id, csv)
                 }
+                grantingDevice = null
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val csv = selectedCaps.sorted().joinToString(",")
-                        if (csv.isNotEmpty()) {
-                            onGrantCapabilities(dev.id, csv)
-                        }
-                        grantingDevice = null
-                    },
-                ) { Text("Request Grant") }
-            },
-            dismissButton = {
-                TextButton(onClick = { grantingDevice = null }) { Text("Cancel") }
-            },
-        )
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                for (cap in ALL_DEVICE_CAPABILITIES) {
+                    val active = cap in selectedCaps
+                    AuraPillChip(
+                        label = cap,
+                        selected = active,
+                        onClick = {
+                            selectedCaps = if (active) selectedCaps - cap else selectedCaps + cap
+                        },
+                    )
+                }
+            }
+        }
     }
 }

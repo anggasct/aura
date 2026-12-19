@@ -35,6 +35,24 @@ object AuraRadius {
     val Xl: Dp = 24.dp
 }
 
+object AuraSpacing {
+    val Xs: Dp = 4.dp
+    val Sm: Dp = 8.dp
+    val Md: Dp = 12.dp
+    val Lg: Dp = 16.dp
+    val Xl: Dp = 20.dp
+    val Xxl: Dp = 24.dp
+}
+
+object AuraIconSize {
+    val Xs: Dp = 14.dp
+    val Sm: Dp = 16.dp
+    val Md: Dp = 18.dp
+    val Lg: Dp = 20.dp
+}
+
+val AuraTouchTarget: Dp = 48.dp
+
 @Immutable
 data class AuraColors(
     val bg: Color,
@@ -71,8 +89,8 @@ private val MonochromeDark = AuraColors(
     ok = Color(0xFF38A169),
     warn = Color(0xFFC78D36),
     warnBg = Color(0x1AC78D36),
-    danger = Color(0xFFD65757),
-    dangerBg = Color(0x1AD65757),
+    danger = Color(0xFFE06666),
+    dangerBg = Color(0x1AE06666),
     isDark = true,
 )
 
@@ -89,8 +107,8 @@ private val MonochromeLight = AuraColors(
     primaryBg = Color(0xFF111113),
     primaryFg = Color(0xFFFFFFFF),
     ok = Color(0xFF1F7A4C),
-    warn = Color(0xFFA16207),
-    warnBg = Color(0x14A16207),
+    warn = Color(0xFF8F5504),
+    warnBg = Color(0x148F5504),
     danger = Color(0xFFB91C1C),
     dangerBg = Color(0x12B91C1C),
     isDark = false,
@@ -111,8 +129,8 @@ private val StoneDark = AuraColors(
     ok = Color(0xFF5EA37C),
     warn = Color(0xFFCF9240),
     warnBg = Color(0x1ACF9240),
-    danger = Color(0xFFCF5E59),
-    dangerBg = Color(0x1ACF5E59),
+    danger = Color(0xFFDF6E69),
+    dangerBg = Color(0x1ADF6E69),
     isDark = true,
 )
 
@@ -129,8 +147,8 @@ private val StoneLight = AuraColors(
     primaryBg = Color(0xFF1C1A17),
     primaryFg = Color(0xFFFAF8F4),
     ok = Color(0xFF256F49),
-    warn = Color(0xFF9C6111),
-    warnBg = Color(0x149C6111),
+    warn = Color(0xFF87520B),
+    warnBg = Color(0x1487520B),
     danger = Color(0xFFAD3530),
     dangerBg = Color(0x14AD3530),
     isDark = false,
@@ -151,8 +169,8 @@ private val PineDark = AuraColors(
     ok = Color(0xFF59A87A),
     warn = Color(0xFFC79340),
     warnBg = Color(0x1AC79340),
-    danger = Color(0xFFD16060),
-    dangerBg = Color(0x1AD16060),
+    danger = Color(0xFFDF6E6E),
+    dangerBg = Color(0x1ADF6E6E),
     isDark = true,
 )
 
@@ -169,8 +187,8 @@ private val PineLight = AuraColors(
     primaryBg = Color(0xFF173326),
     primaryFg = Color(0xFFFFFFFF),
     ok = Color(0xFF1F6E47),
-    warn = Color(0xFF9C6210),
-    warnBg = Color(0x149C6210),
+    warn = Color(0xFF8A5409),
+    warnBg = Color(0x148A5409),
     danger = Color(0xFFAD3434),
     dangerBg = Color(0x14AD3434),
     isDark = false,
@@ -180,6 +198,41 @@ val LocalAuraColors = staticCompositionLocalOf { MonochromeDark }
 val LocalAuraMonoFont = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
 
 fun buildAuraTypography(sansFont: FontFamily = FontFamily.SansSerif): Typography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = sansFont,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 36.sp,
+        lineHeight = 44.sp,
+        letterSpacing = (-0.6).sp,
+    ),
+    displayMedium = TextStyle(
+        fontFamily = sansFont,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 30.sp,
+        lineHeight = 38.sp,
+        letterSpacing = (-0.5).sp,
+    ),
+    displaySmall = TextStyle(
+        fontFamily = sansFont,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 26.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.4).sp,
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = sansFont,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 24.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.4).sp,
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = sansFont,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 22.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.4).sp,
+    ),
     headlineSmall = TextStyle(
         fontFamily = sansFont,
         fontWeight = FontWeight.SemiBold,
@@ -187,25 +240,51 @@ fun buildAuraTypography(sansFont: FontFamily = FontFamily.SansSerif): Typography
         lineHeight = 28.sp,
         letterSpacing = (-0.4).sp,
     ),
+    titleLarge = TextStyle(
+        fontFamily = sansFont,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.25).sp,
+    ),
     titleMedium = TextStyle(
         fontFamily = sansFont,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.5.sp,
+        fontSize = 16.sp,
         lineHeight = 22.sp,
         letterSpacing = (-0.2).sp,
+    ),
+    titleSmall = TextStyle(
+        fontFamily = sansFont,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.5.sp,
+        lineHeight = 20.sp,
+        letterSpacing = (-0.1).sp,
     ),
     bodyLarge = TextStyle(
         fontFamily = sansFont,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
-        lineHeight = 24.sp,
+        lineHeight = 23.sp,
         letterSpacing = (-0.1).sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = sansFont,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.5.sp,
+        fontSize = 14.sp,
         lineHeight = 20.sp,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = sansFont,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.5.sp,
+        lineHeight = 18.sp,
+    ),
+    labelLarge = TextStyle(
+        fontFamily = sansFont,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
     ),
     labelMedium = TextStyle(
         fontFamily = sansFont,

@@ -59,7 +59,17 @@ import dev.aura.mobile.protocol.ConfigRevisionEntry
 import dev.aura.mobile.protocol.ConfigSchemaFieldMeta
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.VaultSecretMeta
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraIconAction
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
+import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraSegmentOption
+import dev.aura.mobile.ui.components.AuraSegmentedControl
+import dev.aura.mobile.ui.components.AuraTabItem
+import dev.aura.mobile.ui.components.AuraTabStrip
+import dev.aura.mobile.ui.components.AuraTopBar
+import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ConfigControlPhase
 import dev.aura.mobile.ui.state.ConfigControlUiState
@@ -107,39 +117,28 @@ fun ConfigControlScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink2, modifier = Modifier.size(20.dp))
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Control Plane", style = MaterialTheme.typography.titleMedium, color = c.ink)
-                Text(
-                    "rev #${state.activeRevision} · ${state.configMode}",
-                    style = TextStyle(fontFamily = mono, fontSize = 11.5.sp, color = c.ink3),
+        AuraTopBar(
+            title = "Control Plane",
+            subtitle = "rev #${state.activeRevision} · ${state.configMode}",
+            onNavigateBack = onBack,
+            actions = {
+                AuraIconAction(
+                    icon = AuraIcons.Retry,
+                    contentDescription = "Refresh",
+                    onClick = onRefresh,
+                    tint = c.ink2,
                 )
-            }
-            IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.Retry, contentDescription = "Refresh", tint = c.ink2, modifier = Modifier.size(19.dp))
-            }
-        }
-        HorizontalDivider(color = c.hairline)
+            },
+        )
 
         if (state.pendingRestart) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(c.warnBg)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -156,17 +155,12 @@ fun ConfigControlScreen(
                     }
                 }
                 Spacer(modifier = Modifier.width(10.dp))
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .background(c.warn)
-                        .clickable(role = Role.Button, onClick = onRequestRestart)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Restart", style = MaterialTheme.typography.labelMedium, color = c.primaryFg)
-                }
+                AuraActionButton(
+                    label = "Restart",
+                    variant = AuraButtonVariant.Primary,
+                    dense = true,
+                    onClick = onRequestRestart,
+                )
             }
             HorizontalDivider(color = c.hairline)
         }
@@ -186,33 +180,11 @@ fun ConfigControlScreen(
             HorizontalDivider(color = c.hairline)
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ConfigSectionTab.entries.forEach { tab ->
-                val selected = state.activeTab == tab
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .background(if (selected) c.primaryBg else c.surface)
-                        .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Sm))
-                        .clickable(role = Role.Tab) { onSelectTab(tab) }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        tab.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) c.primaryFg else c.ink,
-                    )
-                }
-            }
-        }
+        AuraTabStrip(
+            tabs = ConfigSectionTab.entries.map { AuraTabItem(id = it, label = it.label) },
+            selected = state.activeTab,
+            onSelect = onSelectTab,
+        )
         HorizontalDivider(color = c.hairline)
 
         Column(
@@ -236,6 +208,7 @@ fun ConfigControlScreen(
                         state = state,
                         onValidateAndPreview = onValidateAndPreview,
                         onTestConnection = onTestConnection,
+                        onOpenAddSecret = { showAddSecretSheet = true },
                     )
                     ConfigSectionTab.PERSONAS_STAFF -> PersonasStaffSection(
                         state = state,
@@ -343,15 +316,20 @@ fun ConfigControlScreen(
 @Composable
 private fun ShimmerLoadingSkeleton() {
     val c = LocalAuraColors.current
-    val transition = rememberInfiniteTransition()
-    val pulse by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.9f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900),
-            repeatMode = RepeatMode.Reverse,
-        ),
-    )
+    val reducedMotion = rememberReducedMotionEnabled()
+    val pulse = if (reducedMotion) {
+        0.65f
+    } else {
+        val transition = rememberInfiniteTransition()
+        transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.9f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900),
+                repeatMode = RepeatMode.Reverse,
+            ),
+        ).value
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         repeat(3) {
             Column(
@@ -383,11 +361,13 @@ private fun ShimmerLoadingSkeleton() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModelsBudgetSection(
     state: ConfigControlUiState,
     onValidateAndPreview: (JsonObject, String) -> Unit,
     onTestConnection: (TestConnectionRequest) -> Unit,
+    onOpenAddSecret: () -> Unit,
 ) {
     val cfg = state.document?.config
     val defsObj = (cfg?.get("models") as? JsonObject)?.get("definitions") as? JsonObject
@@ -426,14 +406,90 @@ private fun ModelsBudgetSection(
         mutableStateOf(if (micros != null && micros > 0) (micros / 1_000_000.0).toString() else "150.0")
     }
 
+    val presetProviders = remember {
+        listOf(
+            "anthropic" to "Anthropic",
+            "openai" to "OpenAI",
+            "gemini" to "Gemini",
+            "ollama" to "Ollama",
+        )
+    }
+    var customProviderMode by remember(state.activeRevision) {
+        mutableStateOf(presetProviders.none { it.first.equals(providerId, ignoreCase = true) })
+    }
+    var manualSecretEntry by remember(state.activeRevision, state.secrets) {
+        mutableStateOf(state.secrets.isEmpty())
+    }
+    val c = LocalAuraColors.current
+
     ControlCard(
         title = "Models, Routes & Spend Caps",
         subtitle = "Hot-reloads model.Registry and usage.Ledger atomically without dropping active turns.",
     ) {
-        WizardTextField("PROVIDER ID", providerId, { providerId = it }, "anthropic", useMono = true)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("PROVIDER", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                presetProviders.forEach { (id, label) ->
+                    AuraPillChip(
+                        label = label,
+                        selected = !customProviderMode && providerId.equals(id, ignoreCase = true),
+                        onClick = {
+                            customProviderMode = false
+                            providerId = id
+                        },
+                    )
+                }
+                AuraPillChip(
+                    label = "Custom",
+                    selected = customProviderMode,
+                    onClick = { customProviderMode = true },
+                )
+            }
+            if (customProviderMode) {
+                WizardTextField("CUSTOM PROVIDER ID", providerId, { providerId = it }, "openrouter", useMono = true)
+            }
+        }
         WizardTextField("MODEL DEFINITION", modelId, { modelId = it }, "claude-sonnet-4-5", useMono = true)
         WizardTextField("BASE URL (BIOMETRIC ON CHANGE)", baseUrl, { baseUrl = it }, "https://api.anthropic.com", useMono = true)
-        WizardTextField("API KEY REF", secretRef, { secretRef = it }, "vault://anthropic_api_key", useMono = true)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("API KEY REF", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                AuraPillChip(
+                    label = if (manualSecretEntry) "Pick from Vault" else "Custom ref",
+                    compact = true,
+                    onClick = { manualSecretEntry = !manualSecretEntry },
+                )
+            }
+            if (!manualSecretEntry) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    state.secrets.forEach { item ->
+                        val ref = "vault://${item.name}"
+                        AuraPillChip(
+                            label = item.name,
+                            selected = secretRef == ref,
+                            onClick = { secretRef = ref },
+                        )
+                    }
+                    AuraPillChip(
+                        label = "Add secret…",
+                        leadingIcon = AuraIcons.Plus,
+                        onClick = onOpenAddSecret,
+                    )
+                }
+            } else {
+                WizardTextField("VAULT REFERENCE", secretRef, { secretRef = it }, "vault://anthropic_api_key", useMono = true)
+            }
+        }
         WizardTextField("FALLBACK ROUTE ORDER (CSV)", fallbackCsv, { fallbackCsv = it }, "claude-sonnet-4-5, gpt-5", useMono = true)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(modifier = Modifier.weight(1f)) {
@@ -450,9 +506,10 @@ private fun ModelsBudgetSection(
             )
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            WizardSecondaryButton(
+            AuraActionButton(
                 label = "Test Connection",
-                icon = AuraIcons.Plug,
+                leadingIcon = AuraIcons.Plug,
+                fullWidth = true,
                 onClick = {
                     onTestConnection(
                         TestConnectionRequest(
@@ -466,8 +523,10 @@ private fun ModelsBudgetSection(
                 },
                 modifier = Modifier.weight(1f),
             )
-            WizardPrimaryButton(
+            AuraActionButton(
                 label = "Preview & Apply",
+                variant = AuraButtonVariant.Primary,
+                fullWidth = true,
                 enabled = providerId.isNotBlank() && modelId.isNotBlank(),
                 onClick = {
                     val patch = ConfigPatchBuilders.buildProviderAndModelPatch(
@@ -535,9 +594,22 @@ private fun PersonasStaffSection(
                 WizardTextField("MODEL ROUTE", modelRoute, { modelRoute = it }, "default", useMono = true)
             }
         }
-        WizardTextField("AUDIENCE (BIOMETRIC BADGE)", audience, { audience = it }, "owner", useMono = true)
-        WizardPrimaryButton(
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("AUDIENCE (BIOMETRIC)", style = MaterialTheme.typography.labelSmall, color = LocalAuraColors.current.ink3)
+            AuraSegmentedControl(
+                options = listOf(
+                    AuraSegmentOption("owner", "Owner"),
+                    AuraSegmentOption("trusted", "Trusted"),
+                    AuraSegmentOption("public", "Public"),
+                ),
+                selected = audience.lowercase(),
+                onSelect = { audience = it },
+            )
+        }
+        AuraActionButton(
             label = "Preview Persona Update",
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
             enabled = personaId.isNotBlank() && (budgetTokens.toIntOrNull() ?: 0) > 0,
             onClick = {
                 val patch = ConfigPatchBuilders.buildPersonaInlineSoulAndBudgetPatch(
@@ -551,7 +623,6 @@ private fun PersonasStaffSection(
                 )
                 onValidateAndPreview(patch, "update persona $personaId")
             },
-            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -569,11 +640,11 @@ private fun SecretsVaultSection(
         title = "Secrets Vault (Write-Only)",
         subtitle = "Encrypted with AES-256-GCM envelope keys. All writes and deletes require hardware biometric proof.",
     ) {
-        WizardPrimaryButton(
+        AuraActionButton(
             label = "Add or Rotate Secret",
-            enabled = true,
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
             onClick = onOpenAddSecret,
-            modifier = Modifier.fillMaxWidth(),
         )
         if (secrets.isEmpty()) {
             Text("No vault:// secrets stored yet.", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
@@ -633,28 +704,15 @@ private fun ChannelsSection(
         title = "Messaging Channels",
         subtitle = "Configure Discord, Telegram, and Email adapters using vault:// credential references.",
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("telegram", "discord", "email").forEach { kind ->
-                val selected = channelKind == kind
-                val c = LocalAuraColors.current
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .background(if (selected) c.primaryBg else c.surface2)
-                        .clickable(role = Role.RadioButton) { channelKind = kind }
-                        .padding(12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        kind.replaceFirstChar(Char::uppercase),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) c.primaryFg else c.ink,
-                    )
-                }
-            }
-        }
+        AuraSegmentedControl(
+            options = listOf(
+                AuraSegmentOption("telegram", "Telegram"),
+                AuraSegmentOption("discord", "Discord"),
+                AuraSegmentOption("email", "Email"),
+            ),
+            selected = channelKind,
+            onSelect = { channelKind = it },
+        )
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -673,9 +731,10 @@ private fun ChannelsSection(
             )
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            WizardSecondaryButton(
+            AuraActionButton(
                 label = "Test Connection",
-                icon = AuraIcons.Plug,
+                leadingIcon = AuraIcons.Plug,
+                fullWidth = true,
                 onClick = {
                     onTestConnection(
                         TestConnectionRequest(
@@ -687,9 +746,10 @@ private fun ChannelsSection(
                 },
                 modifier = Modifier.weight(1f),
             )
-            WizardPrimaryButton(
+            AuraActionButton(
                 label = "Preview & Apply",
-                enabled = true,
+                variant = AuraButtonVariant.Primary,
+                fullWidth = true,
                 onClick = {
                     val patch = ConfigPatchBuilders.buildChannelPatch(
                         channelKind = channelKind,
@@ -732,8 +792,29 @@ private fun SecurityApprovalsSection(
         title = "Security, Reviewer & Approvals",
         subtitle = "Tier-2 security boundaries and guardrail lowering always enforce aura-config-apply-v1 biometric verification.",
     ) {
-        WizardTextField("APPROVAL MODE (strict | auto_safe | bypass)", approvalMode, { approvalMode = it }, "auto_safe", useMono = true)
-        WizardTextField("SANDBOX MODE (enforce | none · TIER 2)", sandboxMode, { sandboxMode = it }, "enforce", useMono = true)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("APPROVAL MODE", style = MaterialTheme.typography.labelSmall, color = LocalAuraColors.current.ink3)
+            AuraSegmentedControl(
+                options = listOf(
+                    AuraSegmentOption("strict", "Strict"),
+                    AuraSegmentOption("auto_safe", "Auto Safe"),
+                    AuraSegmentOption("bypass", "Bypass"),
+                ),
+                selected = approvalMode.lowercase(),
+                onSelect = { approvalMode = it },
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("SANDBOX MODE (TIER 2)", style = MaterialTheme.typography.labelSmall, color = LocalAuraColors.current.ink3)
+            AuraSegmentedControl(
+                options = listOf(
+                    AuraSegmentOption("enforce", "Enforce"),
+                    AuraSegmentOption("none", "None", leadingIcon = AuraIcons.Lock),
+                ),
+                selected = sandboxMode.lowercase(),
+                onSelect = { sandboxMode = it },
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -744,15 +825,17 @@ private fun SecurityApprovalsSection(
         }
         WizardTextField("STANDING GRANT TTL", standingGrantTtl, { standingGrantTtl = it }, "24h", useMono = true)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            WizardSecondaryButton(
+            AuraActionButton(
                 label = "Paired Devices",
-                icon = AuraIcons.Shield,
+                leadingIcon = AuraIcons.Shield,
+                fullWidth = true,
                 onClick = onOpenPairedDevices,
                 modifier = Modifier.weight(1f),
             )
-            WizardPrimaryButton(
+            AuraActionButton(
                 label = "Preview Security",
-                enabled = true,
+                variant = AuraButtonVariant.Primary,
+                fullWidth = true,
                 onClick = {
                     val patch = ConfigPatchBuilders.buildSecurityAndReviewerPatch(
                         approvalMode = approvalMode,
@@ -824,8 +907,10 @@ private fun BroadcastQuietHoursSection(
                 WizardTextField("MAX DELIVERY AGE", maxDeliveryAge, { maxDeliveryAge = it }, "24h", useMono = true)
             }
         }
-        WizardPrimaryButton(
+        AuraActionButton(
             label = "Preview Broadcast Update",
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
             enabled = timezone.isNotBlank(),
             onClick = {
                 val patch = ConfigPatchBuilders.buildBroadcastQuietHoursPatch(
@@ -838,7 +923,6 @@ private fun BroadcastQuietHoursSection(
                 )
                 onValidateAndPreview(patch, "update broadcast quiet hours")
             },
-            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -865,15 +949,19 @@ private fun AdvancedInspectorSection(
     ) {
         WizardTextField("FILTER SECTIONS OR JSON POINTERS", state.inspectorQuery, onUpdateQuery, "Search models, security, storage…", useMono = true)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            WizardSecondaryButton(
+            AuraActionButton(
                 label = "Revisions (${state.revisions.size})",
-                icon = AuraIcons.History,
+                leadingIcon = AuraIcons.History,
+                compact = true,
+                fullWidth = true,
                 onClick = onOpenRevisions,
                 modifier = Modifier.weight(1f),
             )
-            WizardSecondaryButton(
+            AuraActionButton(
                 label = "YAML Export/Import",
-                icon = AuraIcons.File,
+                leadingIcon = AuraIcons.File,
+                compact = true,
+                fullWidth = true,
                 onClick = onOpenYamlTools,
                 modifier = Modifier.weight(1f),
             )
@@ -922,8 +1010,10 @@ private fun AdvancedInspectorSection(
                     placeholder = "Enter value…",
                     useMono = true,
                 )
-                WizardPrimaryButton(
+                AuraActionButton(
                     label = "Preview Diff",
+                    variant = AuraButtonVariant.Primary,
+                    fullWidth = true,
                     enabled = editValue.isNotBlank(),
                     onClick = {
                         val target = field
@@ -931,7 +1021,6 @@ private fun AdvancedInspectorSection(
                         editingField = null
                         onEditLeafField(target.pointer, v, target.type)
                     },
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -1122,9 +1211,17 @@ private fun DryRunDiffSheetContent(
             }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            WizardSecondaryButton("Cancel", AuraIcons.Close, onCancel, Modifier.weight(1f))
-            WizardPrimaryButton(
+            AuraActionButton(
+                label = "Cancel",
+                leadingIcon = AuraIcons.Close,
+                fullWidth = true,
+                onClick = onCancel,
+                modifier = Modifier.weight(1f),
+            )
+            AuraActionButton(
                 label = if (plan.biometricRequired) "Verify & Apply" else "Apply Now",
+                variant = AuraButtonVariant.Primary,
+                fullWidth = true,
                 enabled = plan.valid,
                 onClick = onConfirm,
                 modifier = Modifier.weight(1.3f),
@@ -1170,17 +1267,12 @@ private fun RevisionHistorySheetContent(
                     )
                 }
                 if (rev.revision != activeRevision) {
-                    Box(
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Sm))
-                            .background(c.primaryBg)
-                            .clickable(role = Role.Button) { onRollback(rev.revision) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("Rollback", style = MaterialTheme.typography.labelMedium, color = c.primaryFg)
-                    }
+                    AuraActionButton(
+                        label = "Rollback",
+                        variant = AuraButtonVariant.Primary,
+                        dense = true,
+                        onClick = { onRollback(rev.revision) },
+                    )
                 }
             }
         }
@@ -1203,11 +1295,12 @@ private fun YamlToolsSheetContent(
     ) {
         Text("YAML Export & Import (rev #$exportedRevision)", style = MaterialTheme.typography.headlineSmall, color = c.ink)
         WizardTextField("CONFIG YAML (vault:// REFS ONLY)", yamlInput, { yamlInput = it }, "version: 1", useMono = true, minLines = 6)
-        WizardPrimaryButton(
+        AuraActionButton(
             label = "Validate & Import YAML",
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
             enabled = yamlInput.isNotBlank(),
             onClick = { onImport(yamlInput) },
-            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -1227,11 +1320,12 @@ private fun AddSecretSheetContent(
         Text("Store Vault Secret", style = MaterialTheme.typography.headlineSmall, color = LocalAuraColors.current.ink)
         WizardTextField("SECRET NAME", name, { name = it.trim().lowercase() }, "openai_api_key", useMono = true)
         WizardTextField("SECRET VALUE (WRITE-ONLY)", value, { value = it }, "Paste secret…", useMono = true, isSecret = true)
-        WizardPrimaryButton(
+        AuraActionButton(
             label = "Verify & Encrypt in Vault",
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
             enabled = name.isNotBlank() && value.isNotBlank(),
             onClick = { onSave(name, value) },
-            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

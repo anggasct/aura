@@ -1,10 +1,14 @@
 package dev.aura.mobile.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,19 +24,15 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,9 +42,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -58,6 +58,14 @@ import dev.aura.mobile.protocol.MemoryEntryItem
 import dev.aura.mobile.protocol.ProfileFactItem
 import dev.aura.mobile.protocol.WorkflowProposalItem
 import dev.aura.mobile.protocol.WorkflowRunItem
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraIconAction
+import dev.aura.mobile.ui.components.AuraTabItem
+import dev.aura.mobile.ui.components.AuraTabStrip
+import dev.aura.mobile.ui.components.AuraTextField
+import dev.aura.mobile.ui.components.AuraTopBar
+import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.OperationsHubState
 import dev.aura.mobile.ui.state.OperationsHubTab
@@ -97,40 +105,24 @@ fun OperationsHubScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink, modifier = Modifier.size(22.dp))
-                }
-                Text(
-                    text = "Operations Hub",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = c.ink,
+        AuraTopBar(
+            title = "Operations Hub",
+            onNavigateBack = onBack,
+            showBottomDivider = false,
+            actions = {
+                AuraIconAction(
+                    icon = AuraIcons.Retry,
+                    contentDescription = "Refresh",
+                    onClick = onRefresh,
+                    tint = c.ink2,
                 )
-            }
-            IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.Retry, contentDescription = "Refresh", tint = c.ink2, modifier = Modifier.size(18.dp))
-            }
-        }
+            },
+        )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (tab in OperationsHubTab.entries) {
-                val selected = tab == state.activeTab
+        AuraTabStrip(
+            tabs = OperationsHubTab.entries.map { tab ->
                 val count = when (tab) {
                     OperationsHubTab.HANDOFFS -> state.handoffs.size
                     OperationsHubTab.WORKFLOWS -> state.workflowProposals.size
@@ -139,34 +131,11 @@ fun OperationsHubScreen(
                         it.conflict || it.status.lowercase() in setOf("candidate", "unverified", "conflict", "pending")
                     }
                 }
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(if (selected) c.primaryBg else c.surface)
-                        .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                        .clickable(role = Role.Tab) { onSelectTab(tab) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (selected) c.primaryFg else c.ink2,
-                    )
-                    if (count > 0) {
-                        Text(
-                            text = count.toString(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (selected) c.primaryFg.copy(alpha = 0.8f) else c.warn,
-                        )
-                    }
-                }
-            }
-        }
+                AuraTabItem(id = tab, label = tab.label, badgeCount = count)
+            },
+            selected = state.activeTab,
+            onSelect = onSelectTab,
+        )
 
         HorizontalDivider(color = c.hairline)
 
@@ -333,37 +302,24 @@ private fun HandoffCard(
             )
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(AuraRadius.Md))
-                .background(c.bg)
-                .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(modifier = Modifier.weight(1f)) {
-                if (replyDraft.isEmpty()) {
-                    Text("Write a reply to handoff…", style = MaterialTheme.typography.bodySmall, color = c.ink3)
-                }
-                BasicTextField(
-                    value = replyDraft,
-                    onValueChange = { replyDraft = it },
-                    textStyle = MaterialTheme.typography.bodySmall.copy(color = c.ink),
-                    cursorBrush = SolidColor(c.ink),
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
+        AuraTextField(
+            value = replyDraft,
+            onValueChange = { replyDraft = it },
+            placeholder = "Write a reply to handoff…",
+            singleLine = false,
+            maxLines = 3,
+            containerColor = c.bg,
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            HubActionButton(
+            AuraActionButton(
                 label = if (busy) "Sending…" else "Reply",
-                primary = true,
+                variant = AuraButtonVariant.Primary,
+                compact = true,
+                fullWidth = true,
                 enabled = !busy && replyDraft.isNotBlank(),
                 onClick = {
                     val toSend = replyDraft.trim()
@@ -373,8 +329,10 @@ private fun HandoffCard(
                 },
                 modifier = Modifier.weight(1f),
             )
-            HubActionButton(
+            AuraActionButton(
                 label = "Release",
+                compact = true,
+                fullWidth = true,
                 enabled = !busy,
                 onClick = onRelease,
                 modifier = Modifier.weight(1f),
@@ -473,9 +431,9 @@ private fun WorkflowProposalCard(
             Text(text = item.summary, style = MaterialTheme.typography.bodySmall, color = c.ink2)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HubActionButton(label = "Inspect", enabled = !busy, onClick = onShow, modifier = Modifier.weight(1f))
-            HubActionButton(label = "Reject", enabled = !busy, onClick = onReject, modifier = Modifier.weight(1f))
-            HubActionButton(label = "Approve", primary = true, enabled = !busy, onClick = onApprove, modifier = Modifier.weight(1.2f))
+            AuraActionButton(label = "Inspect", compact = true, fullWidth = true, enabled = !busy, onClick = onShow, modifier = Modifier.weight(1f))
+            AuraActionButton(label = "Reject", compact = true, fullWidth = true, enabled = !busy, onClick = onReject, modifier = Modifier.weight(1f))
+            AuraActionButton(label = "Approve", variant = AuraButtonVariant.Primary, compact = true, fullWidth = true, enabled = !busy, onClick = onApprove, modifier = Modifier.weight(1.2f))
         }
     }
 }
@@ -519,12 +477,12 @@ private fun WorkflowRunCard(
             Text(text = "Step: ${item.currentStep}", style = MaterialTheme.typography.bodySmall, color = c.ink2)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HubActionButton(label = "Inspect", enabled = !busy, onClick = onInspect, modifier = Modifier.weight(1f))
+            AuraActionButton(label = "Inspect", compact = true, fullWidth = true, enabled = !busy, onClick = onInspect, modifier = Modifier.weight(1f))
             if (item.waitingApproval) {
-                HubActionButton(label = "Approve", primary = true, enabled = !busy, onClick = onApprove, modifier = Modifier.weight(1f))
+                AuraActionButton(label = "Approve", variant = AuraButtonVariant.Primary, compact = true, fullWidth = true, enabled = !busy, onClick = onApprove, modifier = Modifier.weight(1f))
             }
             if (isActive) {
-                HubActionButton(label = "Cancel", destructive = true, enabled = !busy, onClick = onCancel, modifier = Modifier.weight(1f))
+                AuraActionButton(label = "Cancel", variant = AuraButtonVariant.Destructive, compact = true, fullWidth = true, enabled = !busy, onClick = onCancel, modifier = Modifier.weight(1f))
             }
         }
     }
@@ -628,13 +586,13 @@ private fun CronJobCard(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (job.paused) {
-                HubActionButton(label = "Resume", enabled = !busy, onClick = onResume, modifier = Modifier.weight(1f))
+                AuraActionButton(label = "Resume", compact = true, fullWidth = true, enabled = !busy, onClick = onResume, modifier = Modifier.weight(1f))
             } else {
-                HubActionButton(label = "Pause", enabled = !busy, onClick = onPause, modifier = Modifier.weight(1f))
+                AuraActionButton(label = "Pause", compact = true, fullWidth = true, enabled = !busy, onClick = onPause, modifier = Modifier.weight(1f))
             }
-            HubActionButton(label = "Run Now", enabled = !busy, onClick = onRunNow, modifier = Modifier.weight(1f))
+            AuraActionButton(label = "Run Now", compact = true, fullWidth = true, enabled = !busy, onClick = onRunNow, modifier = Modifier.weight(1f))
             if (job.tainted) {
-                HubActionButton(label = "Confirm", primary = true, enabled = !busy, onClick = onConfirm, modifier = Modifier.weight(1f))
+                AuraActionButton(label = "Confirm", variant = AuraButtonVariant.Primary, compact = true, fullWidth = true, enabled = !busy, onClick = onConfirm, modifier = Modifier.weight(1f))
             }
         }
 
@@ -722,37 +680,19 @@ private fun MemoryProfileTabContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.surface)
-                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(AuraIcons.Search, contentDescription = null, tint = c.ink3, modifier = Modifier.size(16.dp))
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (query.isEmpty()) {
-                                Text("Search memories…", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
-                            }
-                            BasicTextField(
-                                value = query,
-                                onValueChange = onQueryChange,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
-                                cursorBrush = SolidColor(c.ink),
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                    HubActionButton(
+                    AuraTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        placeholder = "Search memories…",
+                        leadingIcon = AuraIcons.Search,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                        modifier = Modifier.weight(1f),
+                    )
+                    AuraActionButton(
                         label = if (searching) "…" else "Search",
-                        primary = true,
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
                         enabled = !searching,
                         onClick = onSearch,
                     )
@@ -781,20 +721,12 @@ private fun MemoryProfileTabContent(
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
                             color = c.ink3,
                         )
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(AuraRadius.Sm))
-                                .clickable(role = Role.Button) { onForgetMemory(mem.id) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "Forget",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = c.danger,
-                            )
-                        }
+                        AuraActionButton(
+                            label = "Forget",
+                            variant = AuraButtonVariant.Destructive,
+                            dense = true,
+                            onClick = { onForgetMemory(mem.id) },
+                        )
                     }
                     Text(text = mem.content, style = MaterialTheme.typography.bodySmall, color = c.ink)
                 }
@@ -849,9 +781,9 @@ private fun MemoryProfileTabContent(
                     }
                     Text(text = fact.value, style = MaterialTheme.typography.bodyMedium, color = c.ink)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HubActionButton(label = "Accept", primary = true, enabled = !busy, onClick = { onAcceptFact(fact.id) }, modifier = Modifier.weight(1f))
-                        HubActionButton(label = "Reject", enabled = !busy, onClick = { onRejectFact(fact.id) }, modifier = Modifier.weight(1f))
-                        HubActionButton(label = "Forget", destructive = true, enabled = !busy, onClick = { onForgetFact(fact.id) }, modifier = Modifier.weight(1f))
+                        AuraActionButton(label = "Accept", variant = AuraButtonVariant.Primary, compact = true, fullWidth = true, enabled = !busy, onClick = { onAcceptFact(fact.id) }, modifier = Modifier.weight(1f))
+                        AuraActionButton(label = "Reject", compact = true, fullWidth = true, enabled = !busy, onClick = { onRejectFact(fact.id) }, modifier = Modifier.weight(1f))
+                        AuraActionButton(label = "Forget", variant = AuraButtonVariant.Destructive, compact = true, fullWidth = true, enabled = !busy, onClick = { onForgetFact(fact.id) }, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -886,50 +818,23 @@ internal fun StatusChip(text: String, fg: Color, bg: Color) {
 }
 
 @Composable
-internal fun HubActionButton(
-    label: String,
-    primary: Boolean = false,
-    destructive: Boolean = false,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalAuraColors.current
-    val bg = when {
-        !enabled -> c.surface2
-        destructive -> c.dangerBg
-        primary -> c.primaryBg
-        else -> c.surface2
-    }
-    val fg = when {
-        !enabled -> c.ink3
-        destructive -> c.danger
-        primary -> c.primaryFg
-        else -> c.ink
-    }
-    Box(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(AuraRadius.Md))
-            .background(bg)
-            .border(1.dp, if (destructive) c.danger.copy(alpha = 0.35f) else c.hairline, RoundedCornerShape(AuraRadius.Md))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
 internal fun HubLoadingSkeleton() {
     val c = LocalAuraColors.current
+    val reducedMotion = rememberReducedMotionEnabled()
+    val pulseAlpha = if (reducedMotion) {
+        0.65f
+    } else {
+        val transition = rememberInfiniteTransition(label = "hub_skeleton_shimmer")
+        transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.9f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "hub_skeleton_alpha",
+        ).value
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -943,7 +848,8 @@ internal fun HubLoadingSkeleton() {
                     .clip(RoundedCornerShape(AuraRadius.Lg))
                     .background(c.surface)
                     .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
-                    .padding(14.dp),
+                    .padding(14.dp)
+                    .alpha(pulseAlpha),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Box(modifier = Modifier.fillMaxWidth(0.55f).height(14.dp).clip(RoundedCornerShape(6.dp)).background(c.surface2))

@@ -160,6 +160,7 @@ enum class AppRoute {
     SETUP_WIZARD,
     SIGNED_OUT_REVOKED,
     CHAT,
+    WORKSPACE_HUB,
     INBOX,
     LIVE_AGENTS,
     OPERATIONS,

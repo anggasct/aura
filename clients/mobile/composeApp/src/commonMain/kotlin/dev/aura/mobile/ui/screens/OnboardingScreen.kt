@@ -21,9 +21,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,11 +33,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraTextField
+import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
@@ -108,70 +107,32 @@ fun OnboardingScreen(
                         )
                     }
                 } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.primaryBg)
-                            .clickable(role = Role.Button) { showScanner = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Open Camera QR Scanner",
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.primaryFg,
-                        )
-                    }
+                    AuraActionButton(
+                        label = "Open Camera QR Scanner",
+                        onClick = { showScanner = true },
+                        variant = AuraButtonVariant.Primary,
+                        fullWidth = true,
+                    )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("OR PASTE PAIRING URI", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.surface)
-                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                            .padding(12.dp),
-                    ) {
-                        if (manualUri.isEmpty()) {
-                            Text(
-                                text = "aura://pair?code=...&fp=sha256:...&url=https://...&v=1",
-                                fontFamily = monoFont,
-                                fontSize = 12.sp,
-                                color = c.ink3,
-                            )
-                        }
-                        BasicTextField(
-                            value = manualUri,
-                            onValueChange = { manualUri = it },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = monoFont,
-                                color = c.ink,
-                            ),
-                            cursorBrush = SolidColor(c.ink),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    AuraTextField(
+                        value = manualUri,
+                        onValueChange = { manualUri = it },
+                        label = "OR PASTE PAIRING URI",
+                        placeholder = "aura://pair?code=...&fp=sha256:...&url=https://...&v=1",
+                        monospace = true,
+                        singleLine = false,
+                        maxLines = 4,
+                    )
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                            .clickable(enabled = manualUri.isNotBlank() && !state.onboardingBusy, role = Role.Button) {
-                                onSubmitUri(manualUri)
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (state.onboardingBusy) "Verifying server identity…" else "Verify & Pair",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.ink,
-                        )
-                    }
+                    AuraActionButton(
+                        label = if (state.onboardingBusy) "Verifying server identity…" else "Verify & Pair",
+                        onClick = { onSubmitUri(manualUri) },
+                        variant = AuraButtonVariant.Secondary,
+                        fullWidth = true,
+                        enabled = manualUri.isNotBlank() && !state.onboardingBusy,
+                    )
                 }
 
                 if (!state.onboardingError.isNullOrBlank()) {
@@ -192,33 +153,20 @@ fun OnboardingScreen(
                     PairingInfoRow("Server Pin", state.verifiedServer?.serverFingerprint?.take(22)?.plus("…") ?: "—")
                     PairingInfoRow("Unlock Key", state.pendingPairing?.publicKeyAlg ?: "ecdsa_p256")
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = c.ink2,
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IndeterminateProgressBar(
+                        trackColor = c.surface2,
+                        fillColor = c.primaryBg,
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
                     )
                     Text("Waiting for owner confirmation…", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                        .clickable(role = Role.Button, onClick = onCancelPairing),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Cancel",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = c.ink2,
-                    )
-                }
+                AuraActionButton(
+                    label = "Cancel",
+                    onClick = onCancelPairing,
+                    variant = AuraButtonVariant.Secondary,
+                    fullWidth = true,
+                )
             }
 
             3 -> {
@@ -229,32 +177,18 @@ fun OnboardingScreen(
                     color = c.ink2,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(c.primaryBg)
-                        .clickable(role = Role.Button, onClick = onRequestNotificationsAndFinish),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "Allow Notifications",
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.primaryFg,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                        .clickable(role = Role.Button, onClick = onSkipNotificationsAndFinish),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("Not Now", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
-                }
+                AuraActionButton(
+                    label = "Allow Notifications",
+                    onClick = onRequestNotificationsAndFinish,
+                    variant = AuraButtonVariant.Primary,
+                    fullWidth = true,
+                )
+                AuraActionButton(
+                    label = "Not Now",
+                    onClick = onSkipNotificationsAndFinish,
+                    variant = AuraButtonVariant.Secondary,
+                    fullWidth = true,
+                )
             }
         }
     }

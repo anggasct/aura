@@ -8,10 +8,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -42,7 +45,10 @@ import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.CommandTimelineEntry
 import dev.aura.mobile.ui.state.SlashSuggestion
 import dev.aura.mobile.ui.state.SlashSuggestionSection
+import dev.aura.mobile.ui.theme.AuraIconSize
 import dev.aura.mobile.ui.theme.AuraRadius
+import dev.aura.mobile.ui.theme.AuraSpacing
+import dev.aura.mobile.ui.theme.AuraTouchTarget
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
@@ -164,6 +170,17 @@ fun SlashAutocompleteSheet(
     }
 }
 
+enum class TurnOverrideKind {
+    TIER,
+    EFFORT,
+    SKILL,
+}
+
+data class ActiveOverrideChip(
+    val kind: TurnOverrideKind,
+    val label: String,
+)
+
 private val EffortHintOptions = listOf(
     null to "Auto",
     "off" to "Off",
@@ -173,155 +190,212 @@ private val EffortHintOptions = listOf(
     "max" to "Max",
 )
 
-@Composable
-fun ComposerControlsBar(
+fun hasActiveTurnOverrides(
     selectedTierHint: String?,
-    selectedEffortHint: String? = null,
+    selectedEffortHint: String?,
     selectedSkill: String?,
-    onSelectTierHint: (String?) -> Unit,
-    onSelectEffortHint: (String?) -> Unit = {},
-    onOpenSkillPicker: () -> Unit,
+): Boolean = !selectedTierHint.isNullOrBlank() ||
+    !selectedEffortHint.isNullOrBlank() ||
+    !selectedSkill.isNullOrBlank()
+
+fun buildActiveOverrideChips(
+    selectedTierHint: String?,
+    selectedEffortHint: String?,
+    selectedSkill: String?,
+): List<ActiveOverrideChip> = buildList {
+    when (selectedTierHint?.lowercase()) {
+        "fast" -> add(ActiveOverrideChip(TurnOverrideKind.TIER, "Fast"))
+        "deep" -> add(ActiveOverrideChip(TurnOverrideKind.TIER, "Deep"))
+    }
+    if (!selectedEffortHint.isNullOrBlank()) {
+        val label = EffortHintOptions.firstOrNull { it.first == selectedEffortHint }?.second
+            ?: selectedEffortHint.replaceFirstChar { it.uppercase() }
+        add(ActiveOverrideChip(TurnOverrideKind.EFFORT, "Effort: $label"))
+    }
+    if (!selectedSkill.isNullOrBlank()) {
+        add(ActiveOverrideChip(TurnOverrideKind.SKILL, selectedSkill))
+    }
+}
+
+@Composable
+fun ActiveTurnOverridesStrip(
+    selectedTierHint: String?,
+    selectedEffortHint: String?,
+    selectedSkill: String?,
+    onClearTier: () -> Unit,
+    onClearEffort: () -> Unit,
     onClearSkill: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val c = LocalAuraColors.current
-    val nextEffort = remember(selectedEffortHint) {
-        val idx = EffortHintOptions.indexOfFirst { it.first == selectedEffortHint }
-        EffortHintOptions[(idx + 1) % EffortHintOptions.size].first
-    }
-    val effortLabel = remember(selectedEffortHint) {
-        EffortHintOptions.firstOrNull { it.first == selectedEffortHint }?.second ?: "Auto"
-    }
+    val chips = buildActiveOverrideChips(selectedTierHint, selectedEffortHint, selectedSkill)
+    if (chips.isEmpty()) return
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
     ) {
-        Row(
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(AuraRadius.Md))
-                .background(c.surface)
-                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                .padding(3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            TierOptionPill(
-                label = "Fast",
-                selected = selectedTierHint == "fast",
-                onClick = { onSelectTierHint("fast") },
-            )
-            TierOptionPill(
-                label = "Auto",
-                selected = selectedTierHint == null,
-                onClick = { onSelectTierHint(null) },
-            )
-            TierOptionPill(
-                label = "Deep",
-                selected = selectedTierHint == "deep",
-                onClick = { onSelectTierHint("deep") },
-            )
-        }
-
-        val effortCustom = selectedEffortHint != null
-        Row(
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(AuraRadius.Md))
-                .background(if (effortCustom) c.primaryBg else c.surface)
-                .border(1.dp, if (effortCustom) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                .clickable(role = Role.Button) { onSelectEffortHint(nextEffort) }
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                AuraIcons.Gauge,
-                contentDescription = "Reasoning effort",
-                tint = if (effortCustom) c.primaryFg else c.ink2,
-                modifier = Modifier.size(15.dp),
-            )
-            Text(
-                text = "Effort: $effortLabel",
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = if (effortCustom) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                color = if (effortCustom) c.primaryFg else c.ink2,
-                maxLines = 1,
-            )
-        }
-
-        if (selectedSkill.isNullOrBlank()) {
-            Row(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Md))
-                    .background(c.surface)
-                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                    .clickable(role = Role.Button, onClick = onOpenSkillPicker)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(AuraIcons.Sparkles, contentDescription = null, tint = c.ink2, modifier = Modifier.size(15.dp))
-                Text(
-                    text = "Skill",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                    color = c.ink2,
-                )
+        chips.forEach { chip ->
+            val onClear = when (chip.kind) {
+                TurnOverrideKind.TIER -> onClearTier
+                TurnOverrideKind.EFFORT -> onClearEffort
+                TurnOverrideKind.SKILL -> onClearSkill
             }
-        } else {
-            Row(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(AuraRadius.Md))
-                    .background(c.primaryBg)
-                    .clickable(role = Role.Button, onClick = onClearSkill)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(AuraIcons.Sparkles, contentDescription = null, tint = c.primaryFg, modifier = Modifier.size(14.dp))
-                Text(
-                    text = selectedSkill,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.primaryFg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(AuraIcons.Close, contentDescription = "Remove skill", tint = c.primaryFg, modifier = Modifier.size(13.dp))
+            val leading = when (chip.kind) {
+                TurnOverrideKind.TIER -> AuraIcons.Flash
+                TurnOverrideKind.EFFORT -> AuraIcons.Gauge
+                TurnOverrideKind.SKILL -> AuraIcons.Sparkles
             }
+            AuraPillChip(
+                label = chip.label,
+                selected = true,
+                compact = true,
+                leadingIcon = leading,
+                trailingIcon = AuraIcons.Close,
+                contentDescription = "Clear ${chip.label}",
+                onClick = onClear,
+            )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TierOptionPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
+fun TurnControlsSheetContent(
+    selectedTierHint: String?,
+    selectedEffortHint: String?,
+    selectedSkill: String?,
+    hasTimeline: Boolean,
+    onSelectTierHint: (String?) -> Unit,
+    onSelectEffortHint: (String?) -> Unit,
+    onOpenSkillPicker: () -> Unit,
+    onClearSkill: () -> Unit,
+    onOpenRewind: () -> Unit,
+    onResetAll: () -> Unit,
 ) {
     val c = LocalAuraColors.current
-    Box(
+    val hasOverrides = hasActiveTurnOverrides(selectedTierHint, selectedEffortHint, selectedSkill)
+
+    Column(
         modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(AuraRadius.Sm))
-            .background(if (selected) c.primaryBg else c.surface)
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
+            .fillMaxWidth()
+            .padding(horizontal = AuraSpacing.Xl)
+            .padding(bottom = AuraSpacing.Xl)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(AuraSpacing.Lg),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            ),
-            color = if (selected) c.primaryFg else c.ink2,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Turn Controls",
+                style = MaterialTheme.typography.titleMedium,
+                color = c.ink,
+            )
+            if (hasOverrides) {
+                AuraPillChip(
+                    label = "Reset to Auto",
+                    compact = true,
+                    onClick = onResetAll,
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("MODEL SPEED", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            AuraSegmentedControl(
+                options = listOf(
+                    AuraSegmentOption("fast", "Fast"),
+                    AuraSegmentOption(null, "Auto"),
+                    AuraSegmentOption("deep", "Deep"),
+                ),
+                selected = selectedTierHint,
+                onSelect = onSelectTierHint,
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("REASONING EFFORT", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                EffortHintOptions.forEach { (value, label) ->
+                    AuraPillChip(
+                        label = label,
+                        selected = selectedEffortHint == value,
+                        onClick = { onSelectEffortHint(value) },
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("PINNED SKILL", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = AuraTouchTarget)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
+                    .background(c.surface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                    .clickable(role = Role.Button, onClick = onOpenSkillPicker)
+                    .padding(horizontal = AuraSpacing.Md, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+            ) {
+                Icon(AuraIcons.Sparkles, contentDescription = null, tint = c.ink2, modifier = Modifier.size(AuraIconSize.Sm))
+                Text(
+                    text = selectedSkill?.takeIf { it.isNotBlank() } ?: "None",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (selectedSkill.isNullOrBlank()) c.ink3 else c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!selectedSkill.isNullOrBlank()) {
+                    AuraPillChip(
+                        label = "Clear",
+                        compact = true,
+                        onClick = onClearSkill,
+                    )
+                }
+                Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(AuraIconSize.Sm))
+            }
+        }
+
+        if (hasTimeline) {
+            HorizontalDivider(color = c.hairline)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = AuraTouchTarget)
+                    .clip(RoundedCornerShape(AuraRadius.Md))
+                    .clickable(role = Role.Button, onClick = onOpenRewind)
+                    .padding(horizontal = AuraSpacing.Xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
+            ) {
+                Icon(AuraIcons.History, contentDescription = null, tint = c.ink2, modifier = Modifier.size(AuraIconSize.Md))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Rewind conversation…",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = c.ink,
+                    )
+                    Text(
+                        text = "Restore a previous checkpoint in this chat",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.ink3,
+                    )
+                }
+                Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(AuraIconSize.Sm))
+            }
+        }
     }
 }
 
@@ -393,18 +467,13 @@ fun CommandTimelineCard(
             }
 
             if (!entry.inProgress && entry.lines.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                        .clickable(role = Role.Button) { onCopy(entry.lines.joinToString("\n")) }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(AuraIcons.Copy, contentDescription = "Copy output", tint = c.ink2, modifier = Modifier.size(13.dp))
-                    Text("Copy", style = MaterialTheme.typography.labelSmall, color = c.ink2)
-                }
+                AuraPillChip(
+                    label = "Copy",
+                    compact = true,
+                    leadingIcon = AuraIcons.Copy,
+                    contentDescription = "Copy output",
+                    onClick = { onCopy(entry.lines.joinToString("\n")) },
+                )
             }
         }
 
@@ -427,18 +496,24 @@ fun CommandTimelineCard(
                 )
             } else {
                 if (entry.untrustedOutput) {
-                    Row(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Sm))
-                            .background(c.warnBg)
-                            .border(1.dp, c.warn.copy(alpha = 0.35f), RoundedCornerShape(AuraRadius.Sm))
-                            .clickable(role = Role.Button) { showUntrustedBody = !showUntrustedBody }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .heightIn(min = AuraTouchTarget)
+                            .clickable(role = Role.Button) { showUntrustedBody = !showUntrustedBody },
+                        contentAlignment = Alignment.Center,
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(AuraRadius.Sm))
+                                .background(c.warnBg)
+                                .border(1.dp, c.warn.copy(alpha = 0.35f), RoundedCornerShape(AuraRadius.Sm))
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -456,6 +531,7 @@ fun CommandTimelineCard(
                             tint = c.ink2,
                             modifier = Modifier.size(14.dp),
                         )
+                        }
                     }
                 }
 
@@ -478,29 +554,14 @@ fun CommandTimelineCard(
                 }
 
                 if (entry.confirmationRequired && !entry.operationId.isNullOrBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.primaryBg)
-                            .clickable(role = Role.Button) { onReviewAndConfirm(entry) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    ) {
-                        Icon(
-                            imageVector = if (entry.unlockRequired) AuraIcons.Lock else AuraIcons.Shield,
-                            contentDescription = null,
-                            tint = c.primaryFg,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Review & Confirm",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.primaryFg,
-                        )
-                    }
+                    AuraActionButton(
+                        label = "Review & Confirm",
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
+                        fullWidth = true,
+                        leadingIcon = if (entry.unlockRequired) AuraIcons.Lock else AuraIcons.Shield,
+                        onClick = { onReviewAndConfirm(entry) },
+                    )
                 }
             }
         }

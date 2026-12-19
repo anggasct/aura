@@ -74,7 +74,10 @@ import dev.aura.mobile.protocol.TalkPhase
 import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkTtsMode
 import dev.aura.mobile.protocol.TalkVisionSource
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
+import dev.aura.mobile.ui.components.AuraPillChip
 import dev.aura.mobile.ui.components.PlatformBackHandler
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
@@ -275,17 +278,12 @@ fun VoiceOverlayScreen(
                                 }
                             }
                             if (isCameraLive || isScreenLive) {
-                                Box(
-                                    modifier = Modifier
-                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                        .clip(RoundedCornerShape(AuraRadius.Sm))
-                                        .background(c.surface)
-                                        .clickable(role = Role.Button, onClick = onStopVision)
-                                        .padding(horizontal = 10.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text("Stop", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
-                                }
+                                AuraActionButton(
+                                    label = "Stop",
+                                    variant = AuraButtonVariant.Destructive,
+                                    dense = true,
+                                    onClick = onStopVision,
+                                )
                             }
                         }
                     }
@@ -774,42 +772,49 @@ private fun ContinuityBadge(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
-    Row(
+    Box(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(AuraRadius.Md))
-            .background(bg)
-            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clip(RoundedCornerShape(AuraRadius.Md))
+                .background(bg)
+                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Icon(
-                imageVector = icon,
+                imageVector = AuraIcons.ChevronRight,
                 contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(15.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                tint = c.ink3,
+                modifier = Modifier.size(13.dp),
             )
         }
-        Icon(
-            imageVector = AuraIcons.ChevronRight,
-            contentDescription = null,
-            tint = c.ink3,
-            modifier = Modifier.size(13.dp),
-        )
     }
 }
 
@@ -1144,11 +1149,11 @@ private fun TalkSettingsSheetContent(
 
         HorizontalDivider(color = c.hairline)
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Conversation Mode", style = MaterialTheme.typography.labelMedium, color = c.ink2)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 TalkMode.entries.forEach { mode ->
-                    SettingChoiceChip(
+                    AuraPillChip(
                         label = mode.label,
                         selected = prefs.mode == mode,
                         onClick = { onSelectTalkMode(mode) },
@@ -1157,16 +1162,16 @@ private fun TalkSettingsSheetContent(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Voice Output", style = MaterialTheme.typography.labelMedium, color = c.ink2)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 TalkTtsMode.entries.forEach { ttsMode ->
                     val label = when (ttsMode) {
                         TalkTtsMode.AUTO -> "Auto"
                         TalkTtsMode.DEVICE -> "Device voice"
                         TalkTtsMode.SERVER -> "Server voice"
                     }
-                    SettingChoiceChip(
+                    AuraPillChip(
                         label = label,
                         selected = prefs.ttsMode == ttsMode,
                         onClick = { onUpdateTalkPreferences { it.copy(ttsMode = ttsMode) } },
@@ -1175,11 +1180,11 @@ private fun TalkSettingsSheetContent(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Language", style = MaterialTheme.typography.labelMedium, color = c.ink2)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 listOf("auto" to "Auto", "en" to "English", "id" to "Indonesian").forEach { (code, label) ->
-                    SettingChoiceChip(
+                    AuraPillChip(
                         label = label,
                         selected = prefs.language.equals(code, ignoreCase = true),
                         onClick = { onUpdateTalkPreferences { it.copy(language = code) } },
@@ -1289,30 +1294,5 @@ private fun TalkSettingsSheetContent(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SettingChoiceChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val c = LocalAuraColors.current
-    Box(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(AuraRadius.Md))
-            .background(if (selected) c.primaryBg else c.surface)
-            .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-            color = if (selected) c.primaryFg else c.ink2,
-        )
     }
 }

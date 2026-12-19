@@ -2,7 +2,6 @@ package dev.aura.mobile.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -25,9 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -39,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,6 +42,13 @@ import dev.aura.mobile.node.DeviceCapabilitiesUiState
 import dev.aura.mobile.node.VisibleUseState
 import dev.aura.mobile.protocol.NodeCapabilityRecord
 import dev.aura.mobile.protocol.NodeUsageLogEntry
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraIconAction
+import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraSegmentOption
+import dev.aura.mobile.ui.components.AuraSegmentedControl
+import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
@@ -115,25 +117,19 @@ fun DeviceCapabilitiesScreen(
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
         VisibleUseBanner(state.visibleUse)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink, modifier = Modifier.size(22.dp))
-                }
-                Text("Device Capabilities", style = MaterialTheme.typography.titleMedium, color = c.ink)
-            }
-            HubActionButton(
-                label = "Activity Log",
-                onClick = onOpenActivityLog,
-            )
-        }
-        HorizontalDivider(color = c.hairline)
+        AuraTopBar(
+            title = "Device Capabilities",
+            onNavigateBack = onBack,
+            includeStatusBarPadding = false,
+            actions = {
+                AuraIconAction(
+                    icon = AuraIcons.History,
+                    contentDescription = "Activity Log",
+                    onClick = onOpenActivityLog,
+                    tint = c.ink2,
+                )
+            },
+        )
 
         if (!state.errorMessage.isNullOrBlank()) {
             Row(
@@ -259,60 +255,40 @@ private fun CapabilityCard(
         }
 
         if (cap.osSupported && !permGranted) {
-            HubActionButton(
+            AuraActionButton(
                 label = "Grant Permission",
-                primary = true,
+                variant = AuraButtonVariant.Primary,
+                compact = true,
+                fullWidth = true,
                 onClick = onGrantPermission,
-                modifier = Modifier.fillMaxWidth(),
             )
         }
 
-        val policies = if (policyLocked) listOf("ask_each_time") else listOf("ask_each_time", "while_in_use", "allowed")
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (pol in policies) {
-                val selected = cap.policy == pol
-                val label = when (pol) {
-                    "ask_each_time" -> "Ask each time"
-                    "while_in_use" -> "While in use"
-                    else -> "Allowed"
-                }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(if (selected) c.primaryBg else c.surface2)
-                        .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                        .clickable(enabled = !policyLocked || pol == "ask_each_time", role = Role.RadioButton) {
-                            onSelectPolicy(pol)
-                        }
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    if (policyLocked) {
-                        Icon(
-                            AuraIcons.Shield,
-                            contentDescription = "Locked policy",
-                            tint = if (selected) c.primaryFg else c.ink2,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Box(modifier = Modifier.size(4.dp))
-                    }
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (selected) c.primaryFg else c.ink2,
-                        maxLines = 1,
-                    )
-                }
-            }
+        val policies = if (policyLocked) {
+            listOf(
+                AuraSegmentOption(
+                    value = "ask_each_time",
+                    label = "Ask each time",
+                    leadingIcon = AuraIcons.Shield,
+                ),
+            )
+        } else {
+            listOf(
+                AuraSegmentOption("ask_each_time", "Ask each time"),
+                AuraSegmentOption("while_in_use", "While in use"),
+                AuraSegmentOption("allowed", "Allowed"),
+            )
         }
+        AuraSegmentedControl(
+            options = policies,
+            selected = cap.policy,
+            onSelect = { pol ->
+                if (!policyLocked || pol == "ask_each_time") {
+                    onSelectPolicy(pol)
+                }
+            },
+            enabled = !policyLocked,
+        )
     }
 }
 
@@ -333,31 +309,22 @@ fun DeviceActivityLogScreen(
         modifier = modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink, modifier = Modifier.size(22.dp))
-            }
-            Text("Device Activity Log", style = MaterialTheme.typography.titleMedium, color = c.ink)
-        }
-        HorizontalDivider(color = c.hairline)
+        AuraTopBar(
+            title = "Device Activity Log",
+            onNavigateBack = onBack,
+        )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             for (st in listOf("all", "succeeded", "denied", "failed")) {
-                FilterChipButton(
+                AuraPillChip(
                     label = st.replaceFirstChar { it.uppercase() },
                     selected = statusFilter == st,
                     onClick = { statusFilter = st },

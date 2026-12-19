@@ -872,4 +872,34 @@ object AuraIcons {
             }
         }
     }
+
+    val MoreHorizontal: ImageVector by lazy {
+        strokeIcon("MoreHorizontal") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(6f, 12f)
+                lineTo(6.01f, 12f)
+                moveTo(12f, 12f)
+                lineTo(12.01f, 12f)
+                moveTo(18f, 12f)
+                lineTo(18.01f, 12f)
+            }
+        }
+    }
+
+    val Minus: ImageVector by lazy {
+        strokeIcon("Minus") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(5f, 12f)
+                lineTo(19f, 12f)
+            }
+        }
+    }
 }

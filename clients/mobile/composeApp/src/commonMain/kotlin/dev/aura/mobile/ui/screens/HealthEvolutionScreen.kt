@@ -16,21 +16,16 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,10 +48,21 @@ import dev.aura.mobile.protocol.ImproveStatusView
 import dev.aura.mobile.protocol.LimitationDetailView
 import dev.aura.mobile.protocol.LimitationItem
 import dev.aura.mobile.protocol.LimitationSummaryView
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraConfirmSheet
+import dev.aura.mobile.ui.components.AuraIconAction
+import dev.aura.mobile.ui.components.AuraModalBottomSheet
+import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraTabItem
+import dev.aura.mobile.ui.components.AuraTabStrip
+import dev.aura.mobile.ui.components.AuraTextField
+import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.HealthEvolutionState
 import dev.aura.mobile.ui.state.HealthEvolutionTab
 import dev.aura.mobile.ui.theme.AuraRadius
+import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
@@ -87,63 +92,43 @@ fun HealthEvolutionScreen(
     onCompareEvals: (baselineId: String, candidateId: String) -> Unit,
 ) {
     val c = LocalAuraColors.current
+    var showLogLimitationSheet by remember { mutableStateOf(false) }
+    var draftLimitationSummary by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink, modifier = Modifier.size(22.dp))
-                }
-                Text("Health & Evolution", style = MaterialTheme.typography.titleMedium, color = c.ink)
-            }
-            IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.Retry, contentDescription = "Refresh", tint = c.ink2, modifier = Modifier.size(18.dp))
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (tab in HealthEvolutionTab.entries) {
-                val selected = tab == state.activeTab
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(if (selected) c.primaryBg else c.surface)
-                        .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                        .clickable(role = Role.Tab) { onSelectTab(tab) }
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (selected) c.primaryFg else c.ink2,
-                        maxLines = 1,
+        AuraTopBar(
+            title = "Health & Evolution",
+            onNavigateBack = onBack,
+            showBottomDivider = false,
+            actions = {
+                if (state.activeTab == HealthEvolutionTab.LIMITATIONS) {
+                    AuraIconAction(
+                        icon = AuraIcons.Plus,
+                        contentDescription = "Log Limitation",
+                        onClick = { showLogLimitationSheet = true },
+                        enabled = state.busyAction == null,
+                        tint = c.ink,
                     )
                 }
-            }
-        }
+                AuraIconAction(
+                    icon = AuraIcons.Retry,
+                    contentDescription = "Refresh",
+                    onClick = onRefresh,
+                    tint = c.ink2,
+                )
+            },
+        )
+
+        AuraTabStrip(
+            tabs = HealthEvolutionTab.entries.map { AuraTabItem(id = it, label = it.label) },
+            selected = state.activeTab,
+            onSelect = onSelectTab,
+        )
 
         HorizontalDivider(color = c.hairline)
 
@@ -189,10 +174,8 @@ fun HealthEvolutionScreen(
                     summary = state.limitationSummary,
                     items = state.limitations,
                     statusFilter = state.limitationStatusFilter,
-                    busy = state.busyAction != null,
                     onFilterStatus = onFilterLimitations,
                     onInspect = onInspectLimitation,
-                    onAdd = onAddLimitation,
                 )
                 HealthEvolutionTab.SELF_IMPROVEMENT -> SelfImproveTabContent(
                     status = state.improveStatus,
@@ -222,8 +205,32 @@ fun HealthEvolutionScreen(
         }
     }
 
+    AuraConfirmSheet(
+        visible = showLogLimitationSheet,
+        title = "Log Limitation",
+        onDismiss = { showLogLimitationSheet = false },
+        confirmLabel = "Log",
+        confirmEnabled = draftLimitationSummary.isNotBlank(),
+        onConfirm = {
+            if (draftLimitationSummary.isNotBlank()) {
+                onAddLimitation(draftLimitationSummary.trim(), "missing_capability", "medium")
+                draftLimitationSummary = ""
+                showLogLimitationSheet = false
+            }
+        },
+    ) {
+        AuraTextField(
+            value = draftLimitationSummary,
+            onValueChange = { draftLimitationSummary = it.take(240) },
+            label = "MISSING CAPABILITY OR BEHAVIOR",
+            placeholder = "Describe what Aura couldn't do…",
+            singleLine = false,
+            maxLines = 4,
+        )
+    }
+
     state.selectedLimitation?.let { detail ->
-        LimitationDetailDialog(
+        LimitationDetailSheet(
             detail = detail,
             onDismiss = onDismissLimitationDetail,
             onTriage = { status, note -> onTriageLimitation(detail.id, status, note) },
@@ -232,7 +239,7 @@ fun HealthEvolutionScreen(
     }
 
     state.selectedProposal?.let { detail ->
-        ProposalDetailDialog(
+        ProposalDetailSheet(
             detail = detail,
             onDismiss = onDismissProposalDetail,
             onApprove = { onDecideProposal(detail.id, "approve") },
@@ -247,15 +254,11 @@ private fun LimitationsTabContent(
     summary: LimitationSummaryView,
     items: List<LimitationItem>,
     statusFilter: String,
-    busy: Boolean,
     onFilterStatus: (String) -> Unit,
     onInspect: (String) -> Unit,
-    onAdd: (summary: String, category: String, severity: String) -> Unit,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
-    var showLogDialog by remember { mutableStateOf(false) }
-    var draftSummary by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -263,26 +266,14 @@ private fun LimitationsTabContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val openCount = summary.countsByStatus["open"] ?: 0
-                val wantedCount = summary.countsByStatus["wanted"] ?: 0
-                Text(
-                    text = "Open: $openCount · Wanted: $wantedCount · Tainted: ${summary.quarantinedTaintedCount}",
-                    fontFamily = mono,
-                    fontSize = 11.sp,
-                    color = c.ink2,
-                )
-                HubActionButton(
-                    label = "Log Limitation",
-                    primary = true,
-                    enabled = !busy,
-                    onClick = { showLogDialog = true },
-                )
-            }
+            val openCount = summary.countsByStatus["open"] ?: 0
+            val wantedCount = summary.countsByStatus["wanted"] ?: 0
+            Text(
+                text = "Open: $openCount · Wanted: $wantedCount · Tainted: ${summary.quarantinedTaintedCount}",
+                fontFamily = mono,
+                fontSize = 11.sp,
+                color = c.ink2,
+            )
         }
         item {
             Row(
@@ -290,7 +281,7 @@ private fun LimitationsTabContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (st in listOf("open", "wanted", "resolved", "by_design", "all")) {
-                    FilterChipButton(
+                    AuraPillChip(
                         label = st.replace("_", " ").replaceFirstChar { it.uppercase() },
                         selected = statusFilter == st,
                         onClick = { onFilterStatus(st) },
@@ -339,34 +330,6 @@ private fun LimitationsTabContent(
             }
         }
     }
-
-    if (showLogDialog) {
-        AlertDialog(
-            onDismissRequest = { showLogDialog = false },
-            title = { Text("Log Limitation") },
-            text = {
-                OutlinedTextField(
-                    value = draftSummary,
-                    onValueChange = { draftSummary = it.take(240) },
-                    label = { Text("What capability or behavior is missing?") },
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (draftSummary.isNotBlank()) {
-                            onAdd(draftSummary.trim(), "missing_capability", "medium")
-                            draftSummary = ""
-                            showLogDialog = false
-                        }
-                    },
-                ) { Text("Log") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLogDialog = false }) { Text("Cancel") }
-            },
-        )
-    }
 }
 
 @Composable
@@ -384,6 +347,7 @@ private fun SelfImproveTabContent(
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
+    var pickingZone by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -423,15 +387,19 @@ private fun SelfImproveTabContent(
                     color = c.ink3,
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HubActionButton(
+                    AuraActionButton(
                         label = if (status.paused) "Resume Loop" else "Pause Loop",
+                        compact = true,
+                        fullWidth = true,
                         enabled = !busy && status.enabled,
                         onClick = { onControlLoop(if (status.paused) "resume" else "pause") },
                         modifier = Modifier.weight(1f),
                     )
-                    HubActionButton(
+                    AuraActionButton(
                         label = "Run Cycle",
-                        primary = true,
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
+                        fullWidth = true,
                         enabled = !busy && status.enabled && !status.paused,
                         onClick = onRunNow,
                         modifier = Modifier.weight(1f),
@@ -454,14 +422,6 @@ private fun SelfImproveTabContent(
                     Text("Autonomy Zones", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
                     for ((zone, level) in status.zones.entries.sortedBy { it.key }) {
                         val isConfig = zone == "configuration"
-                        val nextLevel = when {
-                            isConfig && level == "off" -> "propose_only"
-                            isConfig -> "off"
-                            level == "off" -> "propose_only"
-                            level == "propose_only" -> "build_and_approve"
-                            level == "build_and_approve" -> "auto_if_proven"
-                            else -> "off"
-                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -470,16 +430,17 @@ private fun SelfImproveTabContent(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(zone.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = c.ink)
                                 Text(
-                                    text = if (isConfig) "$level (hard cap: propose_only)" else level,
+                                    text = if (isConfig) "hard cap: propose_only" else "autonomy level",
                                     fontFamily = mono,
                                     fontSize = 11.sp,
                                     color = c.ink3,
                                 )
                             }
-                            HubActionButton(
-                                label = "Set $nextLevel",
+                            AuraPillChip(
+                                label = level.replace("_", " "),
+                                trailingIcon = AuraIcons.ChevronDown,
                                 enabled = !busy,
-                                onClick = { onChangeZoneLevel(zone, nextLevel) },
+                                onClick = { pickingZone = zone to level },
                             )
                         }
                     }
@@ -514,27 +475,32 @@ private fun SelfImproveTabContent(
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (prop.status == "awaiting_approval" || prop.requiresOwnerApproval) {
-                        HubActionButton(
+                        AuraActionButton(
                             label = "Approve",
-                            primary = true,
+                            variant = AuraButtonVariant.Primary,
+                            compact = true,
+                            fullWidth = true,
                             enabled = !busy,
                             onClick = { onDecideProposal(prop.id, "approve") },
                             modifier = Modifier.weight(1f),
                         )
-                        HubActionButton(
+                        AuraActionButton(
                             label = "Reject",
-                            destructive = true,
+                            variant = AuraButtonVariant.Destructive,
+                            compact = true,
+                            fullWidth = true,
                             enabled = !busy,
                             onClick = { onDecideProposal(prop.id, "reject") },
                             modifier = Modifier.weight(1f),
                         )
                     } else if (prop.status == "promoted") {
-                        HubActionButton(
+                        AuraActionButton(
                             label = "Undo Applied Change",
-                            destructive = true,
+                            variant = AuraButtonVariant.Destructive,
+                            compact = true,
+                            fullWidth = true,
                             enabled = !busy,
                             onClick = { onUndoProposal(prop.id, "owner rollback from mobile") },
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -564,6 +530,53 @@ private fun SelfImproveTabContent(
             }
         }
     }
+
+    pickingZone?.let { (zone, currentLevel) ->
+        val isConfig = zone == "configuration"
+        val allowedLevels = if (isConfig) {
+            listOf("off", "propose_only")
+        } else {
+            listOf("off", "propose_only", "build_and_approve", "auto_if_proven")
+        }
+        AuraModalBottomSheet(
+            visible = true,
+            onDismiss = { pickingZone = null },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AuraSpacing.Xl)
+                    .padding(bottom = AuraSpacing.Xl),
+                verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+            ) {
+                Text(
+                    text = "${zone.replaceFirstChar { it.uppercase() }} Autonomy",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.ink,
+                )
+                if (isConfig) {
+                    Text(
+                        text = "Configuration zone is capped at propose_only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.ink3,
+                    )
+                }
+                for (level in allowedLevels) {
+                    AuraActionButton(
+                        label = level.replace("_", " "),
+                        variant = if (level == currentLevel) AuraButtonVariant.Primary else AuraButtonVariant.Secondary,
+                        fullWidth = true,
+                        onClick = {
+                            if (level != currentLevel) {
+                                onChangeZoneLevel(zone, level)
+                            }
+                            pickingZone = null
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -581,6 +594,7 @@ private fun EvalsTabContent(
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
+    var pickingZone by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -589,16 +603,20 @@ private fun EvalsTabContent(
     ) {
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HubActionButton(
+                AuraActionButton(
                     label = "Run Deterministic",
-                    primary = true,
+                    variant = AuraButtonVariant.Primary,
+                    compact = true,
+                    fullWidth = true,
                     enabled = !busy,
                     onClick = { onRunEvals("deterministic") },
                     modifier = Modifier.weight(1f),
                 )
                 if (runs.size >= 2) {
-                    HubActionButton(
+                    AuraActionButton(
                         label = "Compare Latest",
+                        compact = true,
+                        fullWidth = true,
                         enabled = !busy,
                         onClick = { onCompareEvals(runs[1].id, runs[0].id) },
                         modifier = Modifier.weight(1f),
@@ -633,7 +651,7 @@ private fun EvalsTabContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (st in listOf("active", "proposed", "retired", "all")) {
-                    FilterChipButton(
+                    AuraPillChip(
                         label = st.replaceFirstChar { it.uppercase() },
                         selected = statusFilter == st,
                         onClick = { onFilterStatus(st) },
@@ -662,18 +680,22 @@ private fun EvalsTabContent(
                 Text("${ev.slug} · ${ev.kind} · v${ev.version}", fontFamily = mono, fontSize = 11.sp, color = c.ink3)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (ev.status == "proposed") {
-                        HubActionButton(
+                        AuraActionButton(
                             label = "Activate (Biometric)",
-                            primary = true,
+                            variant = AuraButtonVariant.Primary,
+                            compact = true,
+                            fullWidth = true,
                             enabled = !busy,
                             onClick = { onActivateEval(ev.id) },
                             modifier = Modifier.weight(1f),
                         )
                     }
                     if (ev.status != "retired") {
-                        HubActionButton(
+                        AuraActionButton(
                             label = "Retire",
-                            destructive = true,
+                            variant = AuraButtonVariant.Destructive,
+                            compact = true,
+                            fullWidth = true,
                             enabled = !busy,
                             onClick = { onRetireEval(ev.id, "retired by owner from mobile") },
                             modifier = Modifier.weight(1f),
@@ -686,7 +708,7 @@ private fun EvalsTabContent(
 }
 
 @Composable
-private fun LimitationDetailDialog(
+private fun LimitationDetailSheet(
     detail: LimitationDetailView,
     onDismiss: () -> Unit,
     onTriage: (status: String, note: String) -> Unit,
@@ -694,35 +716,68 @@ private fun LimitationDetailDialog(
 ) {
     val c = LocalAuraColors.current
     var note by remember(detail.id) { mutableStateOf(detail.triageNote) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(detail.summary.ifBlank { detail.id }) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (detail.detail.isNotBlank()) {
-                    Text(detail.detail, style = MaterialTheme.typography.bodySmall, color = c.ink)
-                }
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it.take(256) },
-                    label = { Text("Triage note") },
-                    singleLine = true,
+    AuraModalBottomSheet(
+        visible = true,
+        onDismiss = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AuraSpacing.Xl)
+                .padding(bottom = AuraSpacing.Xl),
+            verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
+        ) {
+            Text(detail.summary.ifBlank { detail.id }, style = MaterialTheme.typography.titleMedium, color = c.ink)
+            if (detail.detail.isNotBlank()) {
+                Text(detail.detail, style = MaterialTheme.typography.bodyMedium, color = c.ink2)
+            }
+            AuraTextField(
+                value = note,
+                onValueChange = { note = it.take(256) },
+                label = "TRIAGE NOTE",
+                placeholder = "Optional note…",
+                singleLine = true,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+                AuraActionButton(
+                    label = "Wanted",
+                    compact = true,
+                    fullWidth = true,
+                    onClick = { onTriage("wanted", note) },
+                    modifier = Modifier.weight(1f),
+                )
+                AuraActionButton(
+                    label = "Resolve",
+                    variant = AuraButtonVariant.Primary,
+                    compact = true,
+                    fullWidth = true,
+                    onClick = { onTriage("resolved", note) },
+                    modifier = Modifier.weight(1f),
                 )
             }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(onClick = { onTriage("wanted", note) }) { Text("Wanted") }
-                TextButton(onClick = { onTriage("resolved", note) }) { Text("Resolve") }
-                TextButton(onClick = { onPromoteEval("lim-${detail.id.take(12)}") }) { Text("Promote Eval") }
-                TextButton(onClick = onDismiss) { Text("Close") }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+                AuraActionButton(
+                    label = "Promote Eval",
+                    compact = true,
+                    fullWidth = true,
+                    onClick = { onPromoteEval("lim-${detail.id.take(12)}") },
+                    modifier = Modifier.weight(1f),
+                )
+                AuraActionButton(
+                    label = "Close",
+                    variant = AuraButtonVariant.Subtle,
+                    compact = true,
+                    fullWidth = true,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
             }
-        },
-    )
+        }
+    }
 }
 
 @Composable
-private fun ProposalDetailDialog(
+private fun ProposalDetailSheet(
     detail: ImproveProposalDetail,
     onDismiss: () -> Unit,
     onApprove: () -> Unit,
@@ -731,33 +786,69 @@ private fun ProposalDetailDialog(
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(detail.title.ifBlank { detail.id }) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Zone: ${detail.zone} · Status: ${detail.status}", fontFamily = mono, fontSize = 11.sp, color = c.ink3)
-                if (detail.rationale.isNotBlank()) {
-                    Text(detail.rationale, style = MaterialTheme.typography.bodySmall, color = c.ink)
-                }
-                if (detail.evalCompareSummary.isNotBlank()) {
-                    Text("Eval: ${detail.evalCompareSummary}", fontFamily = mono, fontSize = 11.sp, color = c.ink2)
-                }
-                if (detail.artifactPreview.isNotBlank()) {
-                    Text(detail.artifactPreview.take(400), fontFamily = mono, fontSize = 11.sp, color = c.ink2)
-                }
+    AuraModalBottomSheet(
+        visible = true,
+        onDismiss = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AuraSpacing.Xl)
+                .padding(bottom = AuraSpacing.Xl),
+            verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+        ) {
+            Text(detail.title.ifBlank { detail.id }, style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Text("Zone: ${detail.zone} · Status: ${detail.status}", fontFamily = mono, fontSize = 11.sp, color = c.ink3)
+            if (detail.rationale.isNotBlank()) {
+                Text(detail.rationale, style = MaterialTheme.typography.bodyMedium, color = c.ink2)
             }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (detail.evalCompareSummary.isNotBlank()) {
+                Text("Eval: ${detail.evalCompareSummary}", fontFamily = mono, fontSize = 11.sp, color = c.ink2)
+            }
+            if (detail.artifactPreview.isNotBlank()) {
+                Text(detail.artifactPreview.take(400), fontFamily = mono, fontSize = 11.sp, color = c.ink2)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = AuraSpacing.Sm),
+                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+            ) {
                 if (detail.status == "awaiting_approval") {
-                    TextButton(onClick = onApprove) { Text("Approve") }
-                    TextButton(onClick = onReject) { Text("Reject", color = c.danger) }
+                    AuraActionButton(
+                        label = "Approve",
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
+                        fullWidth = true,
+                        onClick = onApprove,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AuraActionButton(
+                        label = "Reject",
+                        variant = AuraButtonVariant.Destructive,
+                        compact = true,
+                        fullWidth = true,
+                        onClick = onReject,
+                        modifier = Modifier.weight(1f),
+                    )
                 } else if (detail.status == "promoted") {
-                    TextButton(onClick = { onUndo("owner rollback") }) { Text("Undo", color = c.danger) }
+                    AuraActionButton(
+                        label = "Undo",
+                        variant = AuraButtonVariant.Destructive,
+                        compact = true,
+                        fullWidth = true,
+                        onClick = { onUndo("owner rollback") },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                TextButton(onClick = onDismiss) { Text("Close") }
+                AuraActionButton(
+                    label = "Close",
+                    compact = true,
+                    fullWidth = true,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
             }
-        },
-    )
+        }
+    }
 }

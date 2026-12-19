@@ -14,20 +14,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -136,21 +134,11 @@ fun RunDetailSheetContent(
                 if (run.agentId.isNotBlank()) MetadataTag(text = run.agentId)
                 if (run.tainted) MetadataTag(text = "External content", warn = true)
                 if (run.parentSessionId.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Sm))
-                            .background(c.surface2)
-                            .clickable(role = Role.Button) { onOpenParentSession(run.parentSessionId) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Parent session",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.ink2,
-                        )
-                    }
+                    AuraPillChip(
+                        label = "Parent session",
+                        compact = true,
+                        onClick = { onOpenParentSession(run.parentSessionId) },
+                    )
                 }
             }
         }
@@ -240,39 +228,23 @@ fun RunDetailSheetContent(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.surface)
-                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                            .clickable(role = Role.Button) { onCopyDiagnostics(diagBundle) }
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("Copy Diagnostics", style = MaterialTheme.typography.labelMedium, color = c.ink)
-                    }
+                    AuraActionButton(
+                        label = "Copy Diagnostics",
+                        compact = true,
+                        fullWidth = true,
+                        onClick = { onCopyDiagnostics(diagBundle) },
+                        modifier = Modifier.weight(1f),
+                    )
                     if (!offline) {
                         val budgetHit = run.errorCode.equals("budget_exceeded", ignoreCase = true)
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(AuraRadius.Md))
-                                .background(c.primaryBg)
-                                .clickable(role = Role.Button) { onRetry(run, budgetHit) }
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (budgetHit) "Retry (Higher Budget)" else "Retry",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = c.primaryFg,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        AuraActionButton(
+                            label = if (budgetHit) "Retry (Higher Budget)" else "Retry",
+                            variant = AuraButtonVariant.Primary,
+                            compact = true,
+                            fullWidth = true,
+                            onClick = { onRetry(run, budgetHit) },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -317,77 +289,36 @@ fun RunDetailSheetContent(
                     color = c.ink,
                 )
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                        .padding(start = 12.dp, end = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
-                        if (clarificationAnswer.isEmpty()) {
-                            Text("Answer specialist…", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
-                        }
-                        BasicTextField(
-                            value = clarificationAnswer,
-                            onValueChange = { clarificationAnswer = it },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
-                            cursorBrush = SolidColor(c.ink),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Sm))
-                            .clickable(enabled = !offline && clarificationAnswer.isNotBlank(), role = Role.Button) {
-                                onAnswerClarification(pendingClarification.tokenId, clarificationAnswer)
-                                clarificationAnswer = ""
-                            }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Send",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (!offline && clarificationAnswer.isNotBlank()) c.ink else c.ink3,
-                        )
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            visibleTabs.forEach { tab ->
-                val selected = detail.selectedTab == tab
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(if (selected) c.primaryBg else c.surface)
-                        .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                        .clickable(role = Role.Tab) { onSelectTab(tab) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (selected) c.primaryFg else c.ink2,
+                    AuraTextField(
+                        value = clarificationAnswer,
+                        onValueChange = { clarificationAnswer = it },
+                        placeholder = "Answer specialist…",
+                        modifier = Modifier.weight(1f),
+                    )
+                    AuraActionButton(
+                        label = "Send",
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
+                        enabled = !offline && clarificationAnswer.isNotBlank(),
+                        onClick = {
+                            onAnswerClarification(pendingClarification.tokenId, clarificationAnswer)
+                            clarificationAnswer = ""
+                        },
                     )
                 }
             }
         }
+
+        AuraTabStrip(
+            tabs = visibleTabs.map { AuraTabItem(id = it, label = it.label) },
+            selected = detail.selectedTab,
+            onSelect = onSelectTab,
+            contentPadding = PaddingValues(0.dp),
+        )
 
         when (detail.selectedTab) {
             RunDetailTab.TIMELINE -> {
@@ -557,45 +488,26 @@ fun RunDetailSheetContent(
 
                 if (!offline && running) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.surface)
-                            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
-                            .padding(start = 12.dp, end = 4.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
-                            if (steerText.isEmpty()) {
-                                Text("Steer command run…", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
-                            }
-                            BasicTextField(
-                                value = steerText,
-                                onValueChange = { steerText = it },
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = c.ink),
-                                cursorBrush = SolidColor(c.ink),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(AuraRadius.Sm))
-                                .clickable(enabled = !detail.busyAction && steerText.isNotBlank(), role = Role.Button) {
-                                    onSteerCommandRun(run.id, steerText, "")
-                                    steerText = ""
-                                }
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "Steer",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (steerText.isNotBlank()) c.ink else c.ink3,
-                            )
-                        }
+                        AuraTextField(
+                            value = steerText,
+                            onValueChange = { steerText = it },
+                            placeholder = "Steer command run…",
+                            modifier = Modifier.weight(1f),
+                        )
+                        AuraActionButton(
+                            label = "Steer",
+                            variant = AuraButtonVariant.Primary,
+                            compact = true,
+                            enabled = !detail.busyAction && steerText.isNotBlank(),
+                            onClick = {
+                                onSteerCommandRun(run.id, steerText, "")
+                                steerText = ""
+                            },
+                        )
                     }
                 }
             }
@@ -676,26 +588,14 @@ fun RunDetailSheetContent(
                         )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             HarvestStrategies.forEach { (value, label) ->
-                                val selected = detail.selectedHarvestStrategy == value
-                                Box(
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(AuraRadius.Md))
-                                        .background(if (selected) c.primaryBg else c.surface)
-                                        .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                                        .clickable(role = Role.RadioButton) { onSelectHarvestStrategy(value) }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) c.primaryFg else c.ink2,
-                                    )
-                                }
+                                AuraPillChip(
+                                    label = label,
+                                    selected = detail.selectedHarvestStrategy == value,
+                                    onClick = { onSelectHarvestStrategy(value) },
+                                )
                             }
                         }
                     }
@@ -710,74 +610,47 @@ fun RunDetailSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (running) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.dangerBg)
-                            .border(1.dp, c.danger.copy(alpha = 0.45f), RoundedCornerShape(AuraRadius.Md))
-                            .clickable(role = Role.Button) { showCancelConfirm = true }
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("Cancel Run", style = MaterialTheme.typography.labelLarge, color = c.danger)
-                    }
+                    AuraActionButton(
+                        label = "Cancel Run",
+                        variant = AuraButtonVariant.Destructive,
+                        fullWidth = true,
+                        onClick = { showCancelConfirm = true },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 if (harvestable) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.dangerBg)
-                            .border(1.dp, c.danger.copy(alpha = 0.45f), RoundedCornerShape(AuraRadius.Md))
-                            .clickable(role = Role.Button) { onRequestDiscard(run.id) }
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("Discard", style = MaterialTheme.typography.labelLarge, color = c.danger)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Md))
-                            .background(c.primaryBg)
-                            .clickable(role = Role.Button) { onRequestMerge(run.id, detail.selectedHarvestStrategy) }
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("Merge Worktree", style = MaterialTheme.typography.labelLarge, color = c.primaryFg)
-                    }
+                    AuraActionButton(
+                        label = "Discard",
+                        variant = AuraButtonVariant.Destructive,
+                        fullWidth = true,
+                        onClick = { onRequestDiscard(run.id) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    AuraActionButton(
+                        label = "Merge Worktree",
+                        variant = AuraButtonVariant.Primary,
+                        fullWidth = true,
+                        onClick = { onRequestMerge(run.id, detail.selectedHarvestStrategy) },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
     }
 
-    if (showCancelConfirm) {
-        AlertDialog(
-            onDismissRequest = { showCancelConfirm = false },
-            containerColor = c.surface,
-            title = { Text("Cancel active run?", color = c.ink) },
-            text = { Text("This stops ${sanitizeUntrustedDisplay(run.displayName, 128)} and cancels in-flight work.", color = c.ink2) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showCancelConfirm = false
-                        onCancelRun(run)
-                    },
-                ) {
-                    Text("Cancel Run", color = c.danger)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCancelConfirm = false }) {
-                    Text("Keep Running", color = c.ink2)
-                }
-            },
-        )
-    }
+    AuraConfirmSheet(
+        visible = showCancelConfirm,
+        title = "Cancel active run?",
+        message = "This stops ${sanitizeUntrustedDisplay(run.displayName, 128)} and cancels in-flight work.",
+        onDismiss = { showCancelConfirm = false },
+        confirmLabel = "Cancel Run",
+        cancelLabel = "Keep Running",
+        confirmVariant = AuraButtonVariant.Destructive,
+        onConfirm = {
+            showCancelConfirm = false
+            onCancelRun(run)
+        },
+    )
 }
 
 @Composable

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,20 +16,15 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,10 +41,19 @@ import dev.aura.mobile.protocol.FederationPeerItem
 import dev.aura.mobile.protocol.FederationTaskItem
 import dev.aura.mobile.protocol.McpServerItem
 import dev.aura.mobile.protocol.PluginItem
+import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraConfirmSheet
+import dev.aura.mobile.ui.components.AuraIconAction
+import dev.aura.mobile.ui.components.AuraTabItem
+import dev.aura.mobile.ui.components.AuraTabStrip
+import dev.aura.mobile.ui.components.AuraTextField
+import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.IntegrationsHubState
 import dev.aura.mobile.ui.state.IntegrationsTab
 import dev.aura.mobile.ui.theme.AuraRadius
+import dev.aura.mobile.ui.theme.AuraTouchTarget
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
@@ -81,61 +86,27 @@ fun IntegrationsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink, modifier = Modifier.size(22.dp))
-                }
-                Text(
-                    text = "Integrations & Trust",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = c.ink,
+        AuraTopBar(
+            title = "Integrations & Trust",
+            onNavigateBack = onBack,
+            showBottomDivider = false,
+            actions = {
+                AuraIconAction(
+                    icon = AuraIcons.Retry,
+                    contentDescription = "Refresh",
+                    onClick = onRefresh,
+                    tint = c.ink2,
                 )
-            }
-            IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                Icon(AuraIcons.Retry, contentDescription = "Refresh", tint = c.ink2, modifier = Modifier.size(18.dp))
-            }
-        }
+            },
+        )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (tab in visibleTabs) {
-                val selected = tab == state.activeTab
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .background(if (selected) c.primaryBg else c.surface)
-                        .border(1.dp, if (selected) c.primaryBg else c.hairline, RoundedCornerShape(AuraRadius.Md))
-                        .clickable(role = Role.Tab) { onSelectTab(tab) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (selected) c.primaryFg else c.ink2,
-                    )
-                }
-            }
-        }
+        AuraTabStrip(
+            tabs = visibleTabs.map { AuraTabItem(id = it, label = it.label) },
+            selected = state.activeTab,
+            onSelect = onSelectTab,
+        )
 
         HorizontalDivider(color = c.hairline)
 
@@ -248,13 +219,13 @@ private fun PluginsTabContent(
                     Text(text = plugin.summary, style = MaterialTheme.typography.bodySmall, color = c.ink2)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HubActionButton(label = "Review", enabled = !busy, onClick = { onReview(plugin.id) }, modifier = Modifier.weight(1f))
+                    AuraActionButton(label = "Review", compact = true, fullWidth = true, enabled = !busy, onClick = { onReview(plugin.id) }, modifier = Modifier.weight(1f))
                     if (plugin.pendingApproval) {
-                        HubActionButton(label = "Approve", primary = true, enabled = !busy, onClick = { onApprove(plugin.id, plugin.digestPrefix) }, modifier = Modifier.weight(1f))
+                        AuraActionButton(label = "Approve", variant = AuraButtonVariant.Primary, compact = true, fullWidth = true, enabled = !busy, onClick = { onApprove(plugin.id, plugin.digestPrefix) }, modifier = Modifier.weight(1f))
                     } else if (plugin.enabled) {
-                        HubActionButton(label = "Disable", enabled = !busy, onClick = { onDisable(plugin.id) }, modifier = Modifier.weight(1f))
+                        AuraActionButton(label = "Disable", compact = true, fullWidth = true, enabled = !busy, onClick = { onDisable(plugin.id) }, modifier = Modifier.weight(1f))
                     }
-                    HubActionButton(label = "Remove", destructive = true, enabled = !busy, onClick = { onRemove(plugin.id) }, modifier = Modifier.weight(1f))
+                    AuraActionButton(label = "Remove", variant = AuraButtonVariant.Destructive, compact = true, fullWidth = true, enabled = !busy, onClick = { onRemove(plugin.id) }, modifier = Modifier.weight(1f))
                 }
             }
         }
@@ -322,17 +293,21 @@ private fun McpTabContent(
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!trusted) {
-                        HubActionButton(
+                        AuraActionButton(
                             label = "Approve Trust",
-                            primary = true,
+                            variant = AuraButtonVariant.Primary,
+                            compact = true,
+                            fullWidth = true,
                             enabled = !busy,
                             onClick = { onApproveTrust(srv.name) },
                             modifier = Modifier.weight(1f),
                         )
                     } else {
-                        HubActionButton(
+                        AuraActionButton(
                             label = "Revoke Trust",
-                            destructive = true,
+                            variant = AuraButtonVariant.Destructive,
+                            compact = true,
+                            fullWidth = true,
                             enabled = !busy,
                             onClick = { onRevokeTrust(srv.name) },
                             modifier = Modifier.weight(1f),
@@ -374,9 +349,10 @@ private fun FederationTabContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("A2A Peers", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
-                HubActionButton(
+                AuraActionButton(
                     label = "Add Peer",
-                    primary = true,
+                    variant = AuraButtonVariant.Primary,
+                    compact = true,
                     enabled = busyId == null,
                     onClick = { showAddDialog = true },
                 )
@@ -423,41 +399,51 @@ private fun FederationTabContent(
                         )
                     }
                     if (peer.cardDigest.isNotBlank()) {
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(AuraRadius.Sm))
-                                .background(c.surface2)
-                                .clickable { onCopyText(peer.cardDigest) }
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .heightIn(min = AuraTouchTarget)
+                                .clickable(role = Role.Button) { onCopyText(peer.cardDigest) },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = "TOFU SHA-256: ${peer.cardDigest}",
-                                fontFamily = mono,
-                                fontSize = 11.sp,
-                                color = c.ink2,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(AuraIcons.Copy, contentDescription = "Copy digest", tint = c.ink3, modifier = Modifier.size(14.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                                    .background(c.surface2)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "TOFU SHA-256: ${peer.cardDigest}",
+                                    fontFamily = mono,
+                                    fontSize = 11.sp,
+                                    color = c.ink2,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(AuraIcons.Copy, contentDescription = "Copy digest", tint = c.ink3, modifier = Modifier.size(14.dp))
+                            }
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!approved) {
-                            HubActionButton(
+                            AuraActionButton(
                                 label = "Approve (Biometric)",
-                                primary = true,
+                                variant = AuraButtonVariant.Primary,
+                                compact = true,
+                                fullWidth = true,
                                 enabled = !busy,
                                 onClick = { onApprovePeer(peer.name, listOf("tasks:read", "tasks:send")) },
                                 modifier = Modifier.weight(1f),
                             )
                         }
                         if (peer.status != "revoked") {
-                            HubActionButton(
+                            AuraActionButton(
                                 label = "Revoke",
-                                destructive = true,
+                                variant = AuraButtonVariant.Destructive,
+                                compact = true,
+                                fullWidth = true,
                                 enabled = !busy,
                                 onClick = { revokingPeer = peer },
                                 modifier = Modifier.weight(1f),
@@ -504,12 +490,13 @@ private fun FederationTabContent(
                         color = c.ink3,
                     )
                     if (active) {
-                        HubActionButton(
+                        AuraActionButton(
                             label = "Cancel Task",
-                            destructive = true,
+                            variant = AuraButtonVariant.Destructive,
+                            compact = true,
+                            fullWidth = true,
                             enabled = !busy,
                             onClick = { onCancelTask(task.id) },
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -517,59 +504,49 @@ private fun FederationTabContent(
         }
     }
 
-    if (showAddDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            title = { Text("Add A2A Peer") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = peerName,
-                        onValueChange = { peerName = it.take(64) },
-                        label = { Text("Alias") },
-                        singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = peerUrl,
-                        onValueChange = { peerUrl = it.take(256) },
-                        label = { Text("Agent Card URL (https://…)") },
-                        singleLine = true,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (peerName.isNotBlank() && peerUrl.isNotBlank()) {
-                            onAddPeer(peerName.trim(), peerUrl.trim())
-                            peerName = ""
-                            peerUrl = ""
-                            showAddDialog = false
-                        }
-                    },
-                ) { Text("Add") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
-            },
+    AuraConfirmSheet(
+        visible = showAddDialog,
+        title = "Add A2A Peer",
+        onDismiss = { showAddDialog = false },
+        confirmLabel = "Add",
+        confirmEnabled = peerName.isNotBlank() && peerUrl.isNotBlank(),
+        onConfirm = {
+            if (peerName.isNotBlank() && peerUrl.isNotBlank()) {
+                onAddPeer(peerName.trim(), peerUrl.trim())
+                peerName = ""
+                peerUrl = ""
+                showAddDialog = false
+            }
+        },
+    ) {
+        AuraTextField(
+            value = peerName,
+            onValueChange = { peerName = it.take(64) },
+            label = "ALIAS",
+            placeholder = "research-agent",
+            singleLine = true,
+        )
+        AuraTextField(
+            value = peerUrl,
+            onValueChange = { peerUrl = it.take(256) },
+            label = "AGENT CARD URL",
+            placeholder = "https://agent.example.com/.well-known/agent.json",
+            monospace = true,
+            singleLine = true,
         )
     }
 
     revokingPeer?.let { peer ->
-        AlertDialog(
-            onDismissRequest = { revokingPeer = null },
-            title = { Text("Revoke Peer ${peer.name}?") },
-            text = { Text("Aura will immediately block outbound and inbound A2A tasks for this peer.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onRevokePeer(peer.name)
-                        revokingPeer = null
-                    },
-                ) { Text("Revoke", color = c.danger) }
-            },
-            dismissButton = {
-                TextButton(onClick = { revokingPeer = null }) { Text("Cancel") }
+        AuraConfirmSheet(
+            visible = true,
+            title = "Revoke Peer ${peer.name}?",
+            message = "Aura will immediately block outbound and inbound A2A tasks for this peer.",
+            onDismiss = { revokingPeer = null },
+            confirmLabel = "Revoke",
+            confirmVariant = AuraButtonVariant.Destructive,
+            onConfirm = {
+                onRevokePeer(peer.name)
+                revokingPeer = null
             },
         )
     }
