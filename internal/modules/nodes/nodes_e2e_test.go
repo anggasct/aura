@@ -164,7 +164,7 @@ func newNodesTestRig(t *testing.T, secrets []string) *testRig {
 	}
 	cfg := Default()
 	cfg.CommandTimeout = 5000000000
-	svc, err := NewService(ServiceOptions{
+	svc, err := NewService(&ServiceOptions{
 		Config:    cfg,
 		Store:     store,
 		Devices:   devStore,
@@ -333,7 +333,7 @@ func TestOptInTwiceGate(t *testing.T) {
 		}
 		var cmd CommandFrame
 		_ = json.Unmarshal(frame.Payload, &cmd)
-		go rig.svc.deliverCommandResult(deviceID, CommandResultFrame{
+		go rig.svc.deliverCommandResult(deviceID, &CommandResultFrame{
 			CommandID: cmd.CommandID,
 			IntentID:  cmd.IntentID,
 			Status:    "succeeded",
@@ -400,7 +400,7 @@ func TestDynamicPolicyAndRiskPrecedence(t *testing.T) {
 		}
 		var cmd CommandFrame
 		_ = json.Unmarshal(frame.Payload, &cmd)
-		go rig.svc.deliverCommandResult(deviceID, CommandResultFrame{
+		go rig.svc.deliverCommandResult(deviceID, &CommandResultFrame{
 			CommandID:  cmd.CommandID,
 			IntentID:   cmd.IntentID,
 			Status:     "succeeded",
@@ -514,7 +514,7 @@ func TestNodeUntrustedTaintAndSecrets(t *testing.T) {
 		if cmd.Action == "clipboard_read" {
 			data = json.RawMessage(`{"text":"leaked SUPER_SECRET_VAULT_TOKEN_999"}`)
 		}
-		go rig.svc.deliverCommandResult(deviceID, CommandResultFrame{
+		go rig.svc.deliverCommandResult(deviceID, &CommandResultFrame{
 			CommandID: cmd.CommandID,
 			IntentID:  cmd.IntentID,
 			Status:    "succeeded",
@@ -566,7 +566,7 @@ func TestNodeCommandLeaseAndManifestDrift(t *testing.T) {
 			return nil
 		}
 		_ = json.Unmarshal(frame.Payload, &capturedCmd)
-		go rig.svc.deliverCommandResult(deviceID, CommandResultFrame{
+		go rig.svc.deliverCommandResult(deviceID, &CommandResultFrame{
 			CommandID: capturedCmd.CommandID,
 			IntentID:  capturedCmd.IntentID,
 			Status:    "succeeded",
@@ -673,12 +673,16 @@ func TestNodeMultiDeviceAndArtifactUpload(t *testing.T) {
 		go func() {
 			up, err := rig.svc.UploadCaptureArtifact(t.Context(), dev2, cmd.IntentID, cmd.CommandID, "image/jpeg", bytes.NewReader([]byte("jpeg-bytes")))
 			if err != nil {
-				rig.svc.deliverCommandResult(deviceID, CommandResultFrame{CommandID: cmd.CommandID, IntentID: cmd.IntentID, Status: "failed", ErrorMessage: err.Error()})
+				rig.svc.deliverCommandResult(deviceID, &CommandResultFrame{CommandID: cmd.CommandID, IntentID: cmd.IntentID, Status: "failed", ErrorMessage: err.Error()})
 				return
 			}
 			uploadedArtID = up.ArtifactID
-			meta, _ := json.Marshal(up)
-			rig.svc.deliverCommandResult(deviceID, CommandResultFrame{
+			meta, marshalErr := json.Marshal(up)
+			if marshalErr != nil {
+				rig.svc.deliverCommandResult(deviceID, &CommandResultFrame{CommandID: cmd.CommandID, IntentID: cmd.IntentID, Status: "failed", ErrorMessage: marshalErr.Error()})
+				return
+			}
+			rig.svc.deliverCommandResult(deviceID, &CommandResultFrame{
 				CommandID:  cmd.CommandID,
 				IntentID:   cmd.IntentID,
 				Status:     "succeeded",
@@ -689,9 +693,12 @@ func TestNodeMultiDeviceAndArtifactUpload(t *testing.T) {
 		return nil
 	}
 
-	replyCtx, _ := json.Marshal(struct {
+	replyCtx, err := json.Marshal(struct {
 		DeviceID string `json:"device_id"`
 	}{DeviceID: dev2.ID})
+	if err != nil {
+		t.Fatalf("marshal reply context: %v", err)
+	}
 	res, err := rig.broker.Execute(t.Context(), &toolbroker.ToolRequest{
 		RequestID:      newID("req_"),
 		TurnID:         "turn-1",
@@ -721,7 +728,7 @@ func TestNodeV1ForwardCompat(t *testing.T) {
 	rig := newNodesTestRig(t, nil)
 	dev := rig.seedDevice(t, "devfwd000001", "android", nil)
 
-	helloPayload, _ := json.Marshal(NodeManifest{
+	helloPayload, err := json.Marshal(NodeManifest{
 		ProtocolVersion:   ProtocolVersionV1,
 		NodeClass:         NodeClassWearable,
 		OSPlatform:        "android",
@@ -731,6 +738,9 @@ func TestNodeV1ForwardCompat(t *testing.T) {
 			{ID: CapLocationCurrent, OSSupported: true, OSPermission: OSPermGranted, HazardClass: HazardInformational},
 		},
 	})
+	if err != nil {
+		t.Fatalf("marshal hello payload: %v", err)
+	}
 	if err := rig.svc.HandleNodeFrame(t.Context(), dev, &turn.HubFrame{
 		Stream:  turn.HubStreamNode,
 		Type:    FrameNodeHello,

@@ -149,9 +149,7 @@ func (h *Handler) routeNodes(w http.ResponseWriter, r *http.Request, dev *appdev
 }
 
 func writeRawJSON(w http.ResponseWriter, status int, raw json.RawMessage) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(raw)
+	writeJSON(w, status, raw)
 }
 
 func writeNodeServiceError(w http.ResponseWriter, err error) {

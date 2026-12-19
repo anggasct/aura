@@ -291,26 +291,10 @@ func (s *Store) syncCapabilitiesTx(ctx context.Context, deviceID string, caps []
 		}
 	}
 
-	rows, err := conn.QueryContext(ctx, `SELECT capability_id FROM device_node_capability WHERE device_id = ?`, deviceID)
+	absent, err := s.absentCapabilitiesTx(ctx, deviceID, seen)
 	if err != nil {
-		return false, classifyDBErr("list existing capabilities", err)
+		return false, err
 	}
-	var absent []string
-	for rows.Next() {
-		var capID string
-		if scanErr := rows.Scan(&capID); scanErr != nil {
-			_ = rows.Close()
-			return false, classifyDBErr("scan existing capability", scanErr)
-		}
-		if !seen[capID] {
-			absent = append(absent, capID)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return false, classifyDBErr("iterate existing capabilities", err)
-	}
-	_ = rows.Close()
 
 	for _, capID := range absent {
 		if _, execErr := conn.ExecContext(ctx, `
@@ -571,7 +555,29 @@ func (s *Store) ListCapabilities(ctx context.Context, deviceID string) ([]Capabi
 	return out, nil
 }
 
-func validateCapabilityEnableInput(capID, policy string, cfgRaw json.RawMessage) (string, string, error) {
+func (s *Store) absentCapabilitiesTx(ctx context.Context, deviceID string, seen map[string]bool) ([]string, error) {
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `SELECT capability_id FROM device_node_capability WHERE device_id = ?`, deviceID)
+	if err != nil {
+		return nil, classifyDBErr("list existing capabilities", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var absent []string
+	for rows.Next() {
+		var capID string
+		if scanErr := rows.Scan(&capID); scanErr != nil {
+			return nil, classifyDBErr("scan existing capability", scanErr)
+		}
+		if !seen[capID] {
+			absent = append(absent, capID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyDBErr("iterate existing capabilities", err)
+	}
+	return absent, nil
+}
+
+func validateCapabilityEnableInput(capID, policy string, cfgRaw json.RawMessage) (resolvedPolicy, resolvedCfg string, err error) {
 	spec, ok := LookupCapability(capID)
 	if !ok {
 		return "", "", errorf(ErrorCodeInvalidArgument, "unknown capability %q", capID)
@@ -610,7 +616,7 @@ type enableDigestPayload struct {
 	ManifestSHA256 string `json:"manifest_sha256"`
 }
 
-func EnableApprovalDigest(deviceID, capabilityID, policy, cfgJSON, manifestSHA string) (string, string, error) {
+func EnableApprovalDigest(deviceID, capabilityID, policy, cfgJSON, manifestSHA string) (digest, rawJSON string, err error) {
 	raw, err := json.Marshal(enableDigestPayload{
 		DeviceID:       deviceID,
 		CapabilityID:   capabilityID,

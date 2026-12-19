@@ -83,7 +83,7 @@ func newWSManager(maxPerDevice int) *wsManager {
 	}
 }
 
-func (m *wsManager) register(client *wsClient) (registered bool, becameOnline bool) {
+func (m *wsManager) register(client *wsClient) (registered, becameOnline bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	set := m.byDevice[client.deviceID]
@@ -274,13 +274,14 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 	if becameOnline && h.nodeLifecycle != nil && dev.HasCapability(appdevice.CapabilityNodes) {
 		h.nodeLifecycle.OnDeviceConnected(r.Context(), dev.ID)
 	}
-	defer func() {
+	disconnectCtx := context.WithoutCancel(r.Context())
+	defer func(dctx context.Context) {
 		becameOffline := h.wsMgr.unregister(client)
 		if becameOffline && h.nodeLifecycle != nil && dev.HasCapability(appdevice.CapabilityNodes) {
-			h.nodeLifecycle.OnDeviceDisconnected(context.WithoutCancel(r.Context()), dev.ID)
+			h.nodeLifecycle.OnDeviceDisconnected(dctx, dev.ID)
 		}
 		_ = conn.Close(websocket.StatusNormalClosure, "closed")
-	}()
+	}(disconnectCtx)
 
 	hubEpoch := strings.TrimSpace(r.Header.Get("X-Aura-Hub-Epoch"))
 	if hubEpoch == "" {

@@ -38,13 +38,16 @@ func NewEventOutbox() *EventOutbox {
 	return &EventOutbox{}
 }
 
-func (o *EventOutbox) Enqueue(ev BufferedEvent) {
+func (o *EventOutbox) Enqueue(ev *BufferedEvent) {
+	if ev == nil {
+		return
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if len(o.events) >= 1000 {
 		o.events = o.events[1:]
 	}
-	o.events = append(o.events, ev)
+	o.events = append(o.events, *ev)
 }
 
 func (o *EventOutbox) Drain(limit int) []BufferedEvent {
@@ -86,16 +89,16 @@ func (o *EventOutbox) FlushHTTP(ctx context.Context, client *http.Client, server
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		for _, ev := range batch {
-			o.Enqueue(ev)
+		for i := range batch {
+			o.Enqueue(&batch[i])
 		}
 		return 0, wrapErr(ErrorCodeNetworkFailed, "flush buffered events", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.ReadAll(io.LimitReader(resp.Body, maxHTTPResponseBytes))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		for _, ev := range batch {
-			o.Enqueue(ev)
+		for i := range batch {
+			o.Enqueue(&batch[i])
 		}
 		return 0, errorf(ErrorCodeNetworkFailed, "event flush returned status %d", resp.StatusCode)
 	}
@@ -216,7 +219,10 @@ func (r *Runner) HandleCommand(ctx context.Context, cmd *CommandFrame) (status, 
 	if err != nil {
 		return "failed", string(ErrorCodeExecutionFailed), err.Error(), nil
 	}
-	encoded, _ := json.Marshal(map[string]string{"stdout": out})
+	encoded, marshalErr := json.Marshal(map[string]string{"stdout": out})
+	if marshalErr != nil {
+		return "failed", string(ErrorCodeExecutionFailed), marshalErr.Error(), nil
+	}
 	return "succeeded", "", "", encoded
 }
 

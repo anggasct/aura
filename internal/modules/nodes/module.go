@@ -59,20 +59,17 @@ func marshalResult(v any) (operation.Result, error) {
 	return operation.Result{Data: raw}, nil
 }
 
-func denyDecision(err error) operation.PolicyDecision {
+func denyErr(err error) error {
 	code, _ := fault.CodeString(err)
 	if code == "" {
 		code = string(ErrorCodeCapabilityUnavailable)
 	}
-	return operation.PolicyDecision{
-		Outcome: operation.PolicyDeny,
-		DenyErr: operation.NotPerformed(ErrorCode(code), err),
-	}
+	return operation.NotPerformed(ErrorCode(code), err)
 }
 
 func (m *Module) policyOwnerAudienceOnly(_ context.Context, call *operation.Call) (operation.PolicyDecision, error) {
 	if err := m.svc.checkPersonaOwnerAudience(call.Caller.AgentID); err != nil {
-		return operation.PolicyDecision{Outcome: operation.PolicyDeny, DenyErr: err}, nil
+		return operation.PolicyDecision{}, err
 	}
 	return operation.PolicyDecision{Outcome: operation.PolicyAllow}, nil
 }
@@ -89,14 +86,14 @@ func (m *Module) evaluateNodeDynamicPolicy(
 ) (operation.PolicyDecision, error) {
 	if err := m.svc.checkPersonaOwnerAudience(call.Caller.AgentID); err != nil {
 		m.svc.metrics.recordPolicyDenial(ctx, "", capID, string(ErrorCodeToolTierDenied))
-		return operation.PolicyDecision{Outcome: operation.PolicyDeny, DenyErr: err}, nil
+		return operation.PolicyDecision{}, err
 	}
 	origDevice := originatingDeviceFromReplyContext(call.Caller.ReplyContext)
 	resolved, err := m.svc.ResolveTargetDevice(ctx, ownerIDOf(call), capID, explicitDeviceID, origDevice, desktopActionID)
 	if err != nil {
 		code, _ := fault.CodeString(err)
 		m.svc.metrics.recordPolicyDenial(ctx, "", capID, code)
-		return denyDecision(err), nil
+		return operation.PolicyDecision{}, denyErr(err)
 	}
 	if capID == CapCommandsDesktopAction && resolved.DesktopAction != nil {
 		var input struct {
@@ -104,7 +101,7 @@ func (m *Module) evaluateNodeDynamicPolicy(
 		}
 		_ = json.Unmarshal(call.Input, &input)
 		if vErr := validateDesktopActionParams(resolved.DesktopAction, input.Params); vErr != nil {
-			return denyDecision(vErr), nil
+			return operation.PolicyDecision{}, denyErr(vErr)
 		}
 		if resolved.DesktopAction.RiskClass == "destructive" ||
 			resolved.DesktopAction.HazardClass == HazardSecurityCritical ||
@@ -113,10 +110,11 @@ func (m *Module) evaluateNodeDynamicPolicy(
 		}
 	}
 	if forceAsk || resolved.Capability.Policy == PolicyAskEachTime {
-		lines := []string{
+		lines := make([]string, 0, 2+len(extraLines))
+		lines = append(lines,
 			fmt.Sprintf("Device: %s (%s/%s)", resolved.Node.DeviceID, resolved.Node.NodeClass, resolved.Node.OSPlatform),
 			fmt.Sprintf("Capability: %s (%s)", capID, actionLabel),
-		}
+		)
 		lines = append(lines, extraLines...)
 		return operation.PolicyDecision{
 			Outcome:         operation.PolicyRequireApproval,
@@ -165,9 +163,9 @@ func (m *Module) previewCapabilityEnable(ctx context.Context, call *operation.Ca
 		Digest: digest,
 		Lines: []string{
 			fmt.Sprintf("Device: %s (%s/%s)", in.DeviceID, node.NodeClass, node.OSPlatform),
-			fmt.Sprintf("Enable capability: %s", in.Capability),
-			fmt.Sprintf("Policy: %s", policy),
-			fmt.Sprintf("Manifest digest: %s", manifestSHA),
+			"Enable capability: " + in.Capability,
+			"Policy: " + policy,
+			"Manifest digest: " + manifestSHA,
 		},
 	}, nil
 }
@@ -321,7 +319,8 @@ func (m *Module) handleList(ctx context.Context, call *operation.Call) (operatio
 		}
 		capViews := make([]capView, 0, len(caps))
 		desktopEnabled := false
-		for _, c := range caps {
+		for j := range caps {
+			c := &caps[j]
 			if !includeAll && (!c.OSSupported || !c.OwnerEnabled || c.OSPermission != OSPermGranted || c.ManifestDrift) {
 				continue
 			}
@@ -378,7 +377,7 @@ func (m *Module) policyCapture(ctx context.Context, call *operation.Call) (opera
 		DeviceID string `json:"device_id"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
-		return denyDecision(newErr(ErrorCodeInvalidArgument, "invalid capture input")), nil
+		return operation.PolicyDecision{}, denyErr(newErr(ErrorCodeInvalidArgument, "invalid capture input"))
 	}
 	return m.evaluateNodeDynamicPolicy(ctx, call, captureCapabilityForKind(in.Kind), in.DeviceID, "", in.Kind, nil, false)
 }
@@ -451,7 +450,7 @@ func (m *Module) policySense(ctx context.Context, call *operation.Call) (operati
 		DeviceID string `json:"device_id"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
-		return denyDecision(newErr(ErrorCodeInvalidArgument, "invalid sense input")), nil
+		return operation.PolicyDecision{}, denyErr(newErr(ErrorCodeInvalidArgument, "invalid sense input"))
 	}
 	return m.evaluateNodeDynamicPolicy(ctx, call, senseCapabilityForKind(in.Kind), in.DeviceID, "", in.Kind, nil, false)
 }
@@ -521,7 +520,7 @@ func (m *Module) policyQuery(ctx context.Context, call *operation.Call) (operati
 		DeviceID string `json:"device_id"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
-		return denyDecision(newErr(ErrorCodeInvalidArgument, "invalid query input")), nil
+		return operation.PolicyDecision{}, denyErr(newErr(ErrorCodeInvalidArgument, "invalid query input"))
 	}
 	capID := queryCapabilityForKind(in.Kind)
 	forceAsk := in.Kind == "notifications"
@@ -579,7 +578,7 @@ func (m *Module) policyCalendarWrite(ctx context.Context, call *operation.Call) 
 		DeviceID string `json:"device_id"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
-		return denyDecision(newErr(ErrorCodeInvalidArgument, "invalid calendar write input")), nil
+		return operation.PolicyDecision{}, denyErr(newErr(ErrorCodeInvalidArgument, "invalid calendar write input"))
 	}
 	return m.evaluateNodeDynamicPolicy(ctx, call, CapCalendarWrite, in.DeviceID, "", in.Mode, nil, false)
 }
@@ -634,11 +633,11 @@ func (m *Module) policyMessageSend(ctx context.Context, call *operation.Call) (o
 		Text      string `json:"text"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
-		return denyDecision(newErr(ErrorCodeInvalidArgument, "invalid message send input")), nil
+		return operation.PolicyDecision{}, denyErr(newErr(ErrorCodeInvalidArgument, "invalid message send input"))
 	}
 	lines := []string{
-		fmt.Sprintf("Recipient: %s", in.Recipient),
-		fmt.Sprintf("Message: %s", in.Text),
+		"Recipient: " + in.Recipient,
+		"Message: " + in.Text,
 	}
 	return m.evaluateNodeDynamicPolicy(ctx, call, CapMessagesSend, in.DeviceID, "", "send", lines, true)
 }
@@ -655,8 +654,8 @@ func (m *Module) previewMessageSend(_ context.Context, call *operation.Call) (op
 	return operation.Preview{
 		Digest: sha256Hex(call.Input),
 		Lines: []string{
-			fmt.Sprintf("Recipient: %s", in.Recipient),
-			fmt.Sprintf("Text: %s", in.Text),
+			"Recipient: " + in.Recipient,
+			"Text: " + in.Text,
 		},
 	}, nil
 }
@@ -723,11 +722,11 @@ func (m *Module) policyCommand(ctx context.Context, call *operation.Call) (opera
 		Params          json.RawMessage `json:"params"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
-		return denyDecision(newErr(ErrorCodeInvalidArgument, "invalid command input")), nil
+		return operation.PolicyDecision{}, denyErr(newErr(ErrorCodeInvalidArgument, "invalid command input"))
 	}
 	if in.Action == "open_url" {
 		if err := validateOpenURL(in.Params); err != nil {
-			return denyDecision(err), nil
+			return operation.PolicyDecision{}, denyErr(err)
 		}
 	}
 	capID := CapCommandsDevice
@@ -843,7 +842,7 @@ func (m *Module) policyDelete(ctx context.Context, call *operation.Call) (operat
 		DeviceID string `json:"device_id"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
-		return denyDecision(newErr(ErrorCodeInvalidArgument, "invalid delete input")), nil
+		return operation.PolicyDecision{}, denyErr(newErr(ErrorCodeInvalidArgument, "invalid delete input"))
 	}
 	return m.evaluateNodeDynamicPolicy(ctx, call, deleteCapabilityForKind(in.Kind), in.DeviceID, "", "delete_"+in.Kind, nil, true)
 }
