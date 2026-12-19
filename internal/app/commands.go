@@ -55,6 +55,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/purchases"
 	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
@@ -264,6 +265,7 @@ func operationCatalogs() []operation.Catalog {
 		privacy.Catalog(),
 		proactive.Catalog(),
 		profile.Catalog(),
+		purchases.Catalog(),
 		reviewer.Catalog(),
 		securityops.Catalog(),
 		selfimprove.Catalog(),
@@ -293,6 +295,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.Goals.Enabled
 	case smarthome.GroupName:
 		return cfg.SmartHome.Enabled
+	case purchases.GroupName:
+		return cfg.Purchases.Enabled
 	case ambient.GroupName:
 		return cfg.Ambient.Enabled
 	case meetings.GroupName:
@@ -1497,6 +1501,21 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	purchasesMod, err := buildPurchasesModule(&purchasesModuleWiring{
+		cfg:             cfg,
+		db:              a.db,
+		broadcaster:     broadcaster,
+		delegationStore: delegationStore,
+		effects:         effects,
+		vault:           resolvedAllSecrets(cfg),
+		logger:          a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if operationGroupEnabled(cfg, purchases.GroupName) {
+		proactiveMod.RegisterSource(&purchasesProactiveSource{service: purchasesMod.Service()})
+	}
 	attachmentsWorkspace := ""
 	if cfg.Tools != nil {
 		attachmentsWorkspace = cfg.Tools.Workspace
@@ -1580,6 +1599,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		federationMod.Bindings(),
 		goalsMod.Bindings(),
 		smarthomeMod.Bindings(),
+		purchasesMod.Bindings(),
 		ambientMod.Bindings(),
 		handoffOperations.Bindings(),
 		imageGenOps.Bindings(),

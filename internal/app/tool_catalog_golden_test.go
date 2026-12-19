@@ -52,6 +52,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/purchases"
 	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/search"
@@ -473,6 +474,13 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("smarthome.New: %v", err)
 	}
+	purchasesMod, err := purchases.New(&purchases.ModuleDeps{
+		Config: purchases.Default(),
+		DB:     db,
+	})
+	if err != nil {
+		t.Fatalf("purchases.New: %v", err)
+	}
 	ambientMod, err := ambient.New(&ambient.ModuleDeps{
 		Config: ambient.Default(),
 		DB:     db,
@@ -512,6 +520,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		shellexec.UnavailableOperations().Bindings(),
 		goalsMod.Bindings(),
 		smarthomeMod.Bindings(),
+		purchasesMod.Bindings(),
 		ambientMod.Bindings(),
 		handoffOps.Bindings(),
 		codeexec.UnavailableOperations(nil).Bindings(),

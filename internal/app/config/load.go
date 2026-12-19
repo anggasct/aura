@@ -208,6 +208,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		configkit.Under("scheduler", cfg.Scheduler.Validate()),
 		configkit.Under("proactive", cfg.Proactive.Validate()),
 		configkit.Under("smarthome", cfg.SmartHome.Validate()),
+		configkit.Under("purchases", cfg.Purchases.Validate()),
 		configkit.Under("ambient", cfg.Ambient.Validate()),
 		configkit.Under("canvas", cfg.Canvas.Validate()),
 		configkit.Under("goals", cfg.Goals.Validate()),
@@ -447,6 +448,7 @@ func configuredSecretValues(cfg *Config) []string {
 	}
 	add(resolveSecretRef(cfg.Talk.Realtime.OmniWS.APIKeyRef))
 	add(resolveSecretRef(cfg.SmartHome.TokenRef))
+	add(resolveSecretRef(cfg.Purchases.Issuer.APIKeyRef))
 	if cfg.MCP != nil {
 		for i := range cfg.MCP.Servers {
 			auth := cfg.MCP.Servers[i].Auth

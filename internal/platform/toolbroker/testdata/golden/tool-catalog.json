@@ -9452,6 +9452,405 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_purchases_checkout@v1",
+      "name": "aura_purchases_checkout",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Execute a prepared purchase after biometric owner approval using a single-use virtual card",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/purchases.checkout/v1",
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "prepared order id"
+          },
+          "order_digest": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "description": "immutable 64-hex SHA-256 order digest"
+          }
+        },
+        "required": [
+          "order_id",
+          "order_digest"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "order_id",
+        "order_digest"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "purchases.checkout",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_purchases_dispute_draft@v1",
+      "name": "aura_purchases_dispute_draft",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Draft a return or dispute dossier referencing the order and signed receipt",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/purchases.dispute.draft/v1",
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "order id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "return",
+              "double_charge",
+              "overcharge",
+              "not_delivered",
+              "damaged",
+              "other"
+            ],
+            "description": "dispute category"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "concise reason for return or dispute"
+          },
+          "evidence": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "order_id",
+          "kind",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "order_id",
+        "kind",
+        "reason",
+        "evidence"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "purchases.dispute.draft",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_purchases_dispute_submit@v1",
+      "name": "aura_purchases_dispute_submit",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Submit a drafted return or dispute dossier after explicit owner approval",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/purchases.dispute.submit/v1",
+        "type": "object",
+        "properties": {
+          "dispute_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "drafted dispute id"
+          }
+        },
+        "required": [
+          "dispute_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "dispute_id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "purchases.dispute.submit",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_purchases_list@v1",
+      "name": "aura_purchases_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List owner purchase orders with optional status, delivery, or goal filters",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/purchases.list/v1",
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "filter by order status"
+          },
+          "delivery_status": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "filter by delivery status"
+          },
+          "goal_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "filter by goal id"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "maximum orders to return"
+          },
+          "offset": {
+            "type": "integer",
+            "description": "pagination offset"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "status",
+        "delivery_status",
+        "goal_id",
+        "limit",
+        "offset"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "purchases.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_purchases_prepare@v1",
+      "name": "aura_purchases_prepare",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Validate and freeze an immutable purchase order snapshot awaiting owner biometric approval",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/purchases.prepare/v1",
+        "type": "object",
+        "properties": {
+          "merchant_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "description": "merchant display name"
+          },
+          "merchant_domain": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "merchant HTTPS domain"
+          },
+          "merchant_mcc": {
+            "type": "string",
+            "maxLength": 8,
+            "description": "optional 4-digit merchant category code"
+          },
+          "checkout_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "checkout HTTPS URL when no connector exists"
+          },
+          "currency": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 3,
+            "description": "3-letter ISO-4217 currency code"
+          },
+          "subtotal_minor": {
+            "type": "integer",
+            "description": "subtotal in minor units"
+          },
+          "shipping_minor": {
+            "type": "integer",
+            "description": "shipping cost in minor units"
+          },
+          "tax_minor": {
+            "type": "integer",
+            "description": "tax amount in minor units"
+          },
+          "fees_minor": {
+            "type": "integer",
+            "description": "additional fees in minor units"
+          },
+          "total_minor": {
+            "type": "integer",
+            "description": "total amount in minor units"
+          },
+          "tolerance_bps": {
+            "type": "integer",
+            "description": "optional cap tolerance in basis points (0..500)"
+          },
+          "line_items": {
+            "type": "array"
+          },
+          "shipping_address_summary": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "human-readable delivery destination summary"
+          },
+          "estimated_delivery": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "estimated delivery window"
+          },
+          "return_policy_summary": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "merchant return policy summary"
+          },
+          "goal_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional associated goal id"
+          }
+        },
+        "required": [
+          "merchant_name",
+          "merchant_domain",
+          "currency",
+          "subtotal_minor",
+          "total_minor",
+          "line_items"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "merchant_name",
+        "merchant_domain",
+        "merchant_mcc",
+        "checkout_url",
+        "currency",
+        "subtotal_minor",
+        "shipping_minor",
+        "tax_minor",
+        "fees_minor",
+        "total_minor",
+        "tolerance_bps",
+        "line_items",
+        "shipping_address_summary",
+        "estimated_delivery",
+        "return_policy_summary",
+        "goal_id"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "purchases.prepare",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_purchases_show@v1",
+      "name": "aura_purchases_show",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show purchase order details, virtual card summary, receipt, and delivery status",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/purchases.show/v1",
+        "type": "object",
+        "properties": {
+          "order_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "order id"
+          }
+        },
+        "required": [
+          "order_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "order_id"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "purchases.show",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_reviewer_rule_add@v1",
       "name": "aura_reviewer_rule_add",
       "version": "v1",
@@ -17069,6 +17468,102 @@
     },
     {
       "tool_name": "aura_profile_timeline",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_purchases_checkout",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_purchases_dispute_draft",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_purchases_dispute_submit",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_purchases_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_purchases_prepare",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_purchases_show",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

@@ -36,6 +36,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/purchases"
 	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
@@ -123,6 +124,7 @@ type Config struct {
 	Scheduler       schedule.Config             `json:"scheduler"`
 	Proactive       proactive.Config            `json:"proactive"`
 	SmartHome       smarthome.Config            `json:"smarthome"`
+	Purchases       purchases.Config            `json:"purchases"`
 	Ambient         ambient.Config              `json:"ambient"`
 	Canvas          canvas.Config               `json:"canvas"`
 	Goals           goals.Config                `json:"goals"`
@@ -207,6 +209,7 @@ func Default() Config {
 		Scheduler:       schedule.Default(),
 		Proactive:       proactive.Default(),
 		SmartHome:       smarthome.Default(),
+		Purchases:       purchases.Default(),
 		Ambient:         ambient.Default(),
 		Canvas:          canvas.DefaultConfig(),
 		Goals:           goals.Default(),

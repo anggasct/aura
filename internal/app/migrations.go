@@ -31,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/purchases"
 	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
@@ -116,6 +117,7 @@ func Schemas() []sqlite.SchemaOwner {
 		avatar.Schema(),
 		meetings.Schema(),
 		platformimagegen.Schema(),
+		purchases.Schema(),
 	}
 }
 

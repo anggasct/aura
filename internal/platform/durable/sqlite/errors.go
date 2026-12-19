@@ -19,6 +19,7 @@ const (
 	ErrorCodeApprovalNotFound            ErrorCode = "approval_not_found"
 	ErrorCodeApprovalDenied              ErrorCode = "policy_denied"
 	ErrorCodeUnlockProofInvalid          ErrorCode = "unlock_proof_invalid"
+	ErrorCodePurchaseBiometricRequired   ErrorCode = "purchase_biometric_required"
 	ErrorCodeClarificationNotFound       ErrorCode = "clarification_not_found"
 	ErrorCodeClarificationConsumed       ErrorCode = "clarification_consumed"
 	ErrorCodeClarificationExpired        ErrorCode = "clarification_expired"

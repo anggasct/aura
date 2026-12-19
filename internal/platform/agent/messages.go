@@ -117,6 +117,7 @@ const (
 	MessageCommandSummaryMemory        = "command_summary_memory"
 	MessageCommandSummaryPlugin        = "command_summary_plugin"
 	MessageCommandSummaryProfile       = "command_summary_profile"
+	MessageCommandSummaryPurchases     = "command_summary_purchases"
 	MessageCommandSummarySkills        = "command_summary_skills"
 	MessageCommandSummaryWorkflow      = "command_summary_workflow"
 	MessageCommandSummaryAgents        = "command_summary_agents"
@@ -324,6 +325,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryMemory:        "Inspect and forget projected session memory",
 		MessageCommandSummaryPlugin:        "Install, review and approve plugins",
 		MessageCommandSummaryProfile:       "Inspect and manage the learned owner profile",
+		MessageCommandSummaryPurchases:     "Prepare, approve, and reconcile owner purchases",
 		MessageCommandSummarySkills:        "Inspect and review agent skills",
 		MessageCommandSummaryWorkflow:      "Validate and run declarative workflows",
 		MessageCommandSummaryAgents:        "Inspect registered agent definitions",
@@ -474,6 +476,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryMemory:        "Periksa dan hapus memori percakapan",
 		MessageCommandSummaryPlugin:        "Pasang, tinjau, dan setujui plugin",
 		MessageCommandSummaryProfile:       "Periksa dan kelola profil pemilik",
+		MessageCommandSummaryPurchases:     "Siapkan, setujui, dan rekonsiliasi pembelian pemilik",
 		MessageCommandSummarySkills:        "Periksa dan tinjau skill agen",
 		MessageCommandSummaryWorkflow:      "Validasi dan jalankan workflow deklaratif",
 		MessageCommandSummaryAgents:        "Periksa definisi agen yang terdaftar",

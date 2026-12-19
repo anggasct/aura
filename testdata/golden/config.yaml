@@ -285,6 +285,23 @@ smarthome:
   canvas_refresh_min_interval: 5s
   destination_alias: ""
   sync_presence_to_ha_entity: ""
+purchases:
+  enabled: false
+  require_biometric_app_approval: true
+  issuer:
+    provider: ""
+    api_key_ref: ""
+    base_url: ""
+    card_ttl: 15m0s
+    reconcile_grace: 5m0s
+    timeout: 15s
+  order_ttl: 30m0s
+  verification_timeout: 5m0s
+  allowed_psp_hosts:
+    - js.stripe.com
+    - checkout.stripe.com
+    - hooks.stripe.com
+  sweep_interval: 2m0s
 ambient:
   enabled: false
   max_payload_bytes: 65536

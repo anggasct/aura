@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -94,6 +95,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin/connector"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/purchases"
 	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/search"
@@ -6134,6 +6136,7 @@ func buildAppChannel(
 	meetingsSvc *meetings.Service,
 	reviewerMod *reviewer.Module,
 	nodesSvc *nodes.Service,
+	purchasesSvc *purchases.Service,
 	activitySvc appchannel.ActivityService,
 	staffClarifications appchannel.StaffClarificationService,
 	activityEmitter *appchannel.ActivityEmitter,
@@ -6204,6 +6207,7 @@ func buildAppChannel(
 			ConfigControl:       configControl,
 			WebAuthn:            webAuthnSvc,
 			SetupControl:        setupControl,
+			Purchases:           newAppPurchasesServiceAdapter(purchasesSvc),
 			Logger:              logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
@@ -11532,9 +11536,23 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 			assessmentJSON = string(encoded)
 		}
 	}
+	cardKind := durable.ApprovalKindTurn
+	standingAllowed := p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && p.ScopedGrantKey == "" && standingTTL > 0
+	scopedGrantKey := p.ScopedGrantKey
+	scopedGrantLabel := p.ScopedGrantLabel
+	freshApproval := p.FreshApproval
+	if p.ActionCategory == string(tools.ActionCategoryPurchase) {
+		cardKind = durable.ApprovalKindPurchase
+		standingAllowed = false
+		standingTTL = 0
+		scopedGrantKey = ""
+		scopedGrantLabel = ""
+		freshApproval = true
+	}
 	card := &durable.ApprovalCard{
 		TokenID:                tokenID,
 		ApprovalID:             req.ApprovalID,
+		Kind:                   cardKind,
 		RunKey:                 req.RunKey,
 		SignalName:             req.SignalName,
 		SessionID:              p.SessionID,
@@ -11554,14 +11572,15 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 		FullArgumentsText:      fullArgs,
 		ReasonCode:             p.ReasonCode,
 		RiskClass:              p.RiskClass,
-		FreshApproval:          p.FreshApproval,
+		FreshApproval:          freshApproval,
 		TaintSource:            p.TaintSource,
-		StandingAllowed:        p.StandingGrantAllowed && sourceOrigin != turn.OriginChild && p.ScopedGrantKey == "" && standingTTL > 0,
+		StandingAllowed:        standingAllowed,
 		StandingTTL:            standingTTL,
-		ScopedGrantKey:         p.ScopedGrantKey,
-		ScopedGrantLabel:       p.ScopedGrantLabel,
+		ScopedGrantKey:         scopedGrantKey,
+		ScopedGrantLabel:       scopedGrantLabel,
 		State:                  durable.ApprovalCardStatePending,
 		ReviewerAssessmentJSON: assessmentJSON,
+		PurchasePayloadJSON:    p.PurchasePayloadJSON,
 		CreatedAt:              req.OpenedAt.UTC(),
 		ExpiresAt:              req.ExpiresAt.UTC(),
 	}
@@ -13524,6 +13543,7 @@ func (i *brokerToolRiskInspector) InspectToolRisk(toolName string) (goals.ToolRi
 
 	info := goals.ToolRiskInfo{
 		Exists:             true,
+		ActionCategory:     def.ActionCategory,
 		ExternalSink:       def.ExternalSink || def.Effectful || recipientBearing || lower == "web_search",
 		RequiresRecipients: recipientBearing,
 	}
@@ -13531,7 +13551,7 @@ func (i *brokerToolRiskInspector) InspectToolRisk(toolName string) (goals.ToolRi
 	case tools.IsOperationEntry(def.Name):
 		info.BannedFromEnvelope = true
 		info.BanReason = "operation tools are banned from autonomous goal envelopes"
-	case strings.HasPrefix(lower, "purchase_"):
+	case def.ActionCategory == tools.ActionCategoryPurchase || strings.HasPrefix(lower, "purchase_") || strings.HasPrefix(lower, "aura_purchases_"):
 		info.BannedFromEnvelope = true
 		info.BanReason = "purchase tools are banned from autonomous goal envelopes"
 	case def.Risk == tools.RiskDestructive:
@@ -19879,4 +19899,375 @@ func isLocalSpeechProvider(cfg *speech.Config, providerID string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
+}
+
+type purchasesModuleWiring struct {
+	cfg             *appconfig.Config
+	db              *sql.DB
+	broadcaster     *broadcast.Broadcaster
+	browserMod      *browser.Module
+	delegationStore *platformdelegation.Store
+	effects         *effect.Executor
+	vault           *secret.Vault
+	clock           purchases.Clock
+	logger          *slog.Logger
+}
+
+func buildPurchasesModule(w *purchasesModuleWiring) (*purchases.Module, error) {
+	if w == nil || w.cfg == nil || w.db == nil {
+		return nil, errors.New("purchases wiring requires config and database")
+	}
+	var issuer purchases.VirtualCardIssuerPort
+	if w.cfg.Purchases.Enabled && strings.TrimSpace(w.cfg.Purchases.Issuer.Provider) != "" && strings.TrimSpace(w.cfg.Purchases.Issuer.BaseURL) != "" {
+		apiKey := ""
+		if w.vault != nil {
+			apiKey = w.vault.Raw("purchases_issuer_api_key")
+		}
+		if apiKey != "" {
+			var err error
+			issuer, err = purchases.NewHTTPVirtualCardIssuer(
+				w.cfg.Purchases.Issuer.Provider,
+				w.cfg.Purchases.Issuer.BaseURL,
+				apiKey,
+				time.Duration(w.cfg.Purchases.Issuer.Timeout),
+				nil,
+			)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	var receiptEmitter purchases.ReceiptEmitterPort
+	if w.delegationStore != nil {
+		receiptEmitter = &purchasesReceiptEmitterAdapter{store: w.delegationStore}
+	}
+	var notifier purchases.OwnerNotifierPort
+	if w.broadcaster != nil {
+		notifier = &purchasesOwnerNotifierAdapter{broadcaster: w.broadcaster}
+	}
+	var browserPort purchases.IsolatedBrowserPort
+	if w.browserMod != nil {
+		browserPort = &purchasesIsolatedBrowserAdapter{mod: w.browserMod}
+	}
+	var effectReconciler purchases.EffectReconcilerPort
+	if w.effects != nil {
+		effectReconciler = &purchasesEffectReconcilerAdapter{effects: w.effects}
+	}
+	return purchases.New(&purchases.ModuleDeps{
+		Config:           w.cfg.Purchases,
+		DB:               w.db,
+		Issuer:           issuer,
+		Browser:          browserPort,
+		ReceiptEmitter:   receiptEmitter,
+		EffectReconciler: effectReconciler,
+		Notifier:         notifier,
+		Clock:            w.clock,
+		Logger:           w.logger,
+	})
+}
+
+type purchasesEffectReconcilerAdapter struct {
+	effects *effect.Executor
+}
+
+func (a *purchasesEffectReconcilerAdapter) ResolveEffect(ctx context.Context, intentID string, succeeded bool, receipt json.RawMessage, safeErrorCode string) error {
+	if a == nil || a.effects == nil || a.effects.Journal() == nil || strings.TrimSpace(intentID) == "" {
+		return nil
+	}
+	_, err := a.effects.Journal().Resolve(ctx, intentID, effect.Resolution{
+		Succeeded:     succeeded,
+		Receipt:       receipt,
+		SafeErrorCode: safeErrorCode,
+	})
+	return err
+}
+
+type purchasesReceiptEmitterAdapter struct {
+	store *platformdelegation.Store
+}
+
+func (a *purchasesReceiptEmitterAdapter) EmitPurchaseReceipt(ctx context.Context, ownerID, intentID, requestDigest, outcome string, settledAt time.Time) (string, error) {
+	if a == nil || a.store == nil {
+		return "", nil
+	}
+	rec, err := a.store.EmitReceiptForSettlement(ctx, ownerID, intentID, requestDigest, outcome, settledAt)
+	if err != nil {
+		return "", err
+	}
+	return rec.ID, nil
+}
+
+type purchasesOwnerNotifierAdapter struct {
+	broadcaster *broadcast.Broadcaster
+}
+
+func (a *purchasesOwnerNotifierAdapter) NotifyOwner(ctx context.Context, note *purchases.OwnerNotification) error {
+	if a == nil || a.broadcaster == nil || note == nil {
+		return nil
+	}
+	priority := broadcast.PriorityInfo
+	switch note.Priority {
+	case "urgent":
+		priority = broadcast.PriorityUrgent
+	case "warning":
+		priority = broadcast.PriorityWarning
+	}
+	_, _, err := a.broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:       "purchases",
+		IdempotencyKey: note.IdempotencyKey,
+		Priority:       priority,
+		ContentJSON:    notifyContentJSON(note.Title + "\n" + note.Body),
+		CreatedAt:      time.Now().UTC(),
+	})
+	return err
+}
+
+type purchasesIsolatedBrowserAdapter struct {
+	mod *browser.Module
+}
+
+func (a *purchasesIsolatedBrowserAdapter) OpenIsolatedCheckout(ctx context.Context, allowedHosts []string) (purchases.IsolatedBrowserSession, error) {
+	if a == nil || a.mod == nil {
+		return nil, fault.New(purchases.ErrorCodeCheckoutFailed, "browser module is unavailable")
+	}
+	iso, err := a.mod.OpenIsolatedContext(ctx, &browser.IsolatedSessionSpec{
+		AllowedHosts: allowedHosts,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &purchasesCDPSession{iso: iso}, nil
+}
+
+type purchasesCDPSession struct {
+	iso        *browser.IsolatedContext
+	currentURL string
+}
+
+func (s *purchasesCDPSession) Navigate(ctx context.Context, targetURL string) error {
+	if _, err := s.iso.Client.Navigate(ctx, s.iso.SessionID, targetURL, "load"); err != nil {
+		return err
+	}
+	s.currentURL = targetURL
+	return nil
+}
+
+func (s *purchasesCDPSession) ReadCheckoutSnapshot(ctx context.Context) (*purchases.BrowserCheckoutSnapshot, error) {
+	dom, err := s.iso.Client.ExtractDOM(ctx, s.iso.SessionID, 64*1024)
+	if err != nil {
+		return nil, err
+	}
+	lower := strings.ToLower(dom.Text)
+	verify := strings.Contains(lower, "3d secure") || strings.Contains(lower, "one-time passcode") || strings.Contains(lower, "otp") || strings.Contains(lower, "captcha")
+	oos := strings.Contains(lower, "out of stock") || strings.Contains(lower, "sold out")
+	origin := cmp.Or(dom.URL, s.currentURL)
+	currency, totalMinor := extractCheckoutTotalFromText(dom.Text)
+	summary := dom.Text
+	if len(summary) > 512 {
+		summary = summary[:512]
+	}
+	return &purchases.BrowserCheckoutSnapshot{
+		Origin:             origin,
+		Currency:           currency,
+		TotalMinor:         totalMinor,
+		OutOfStock:         oos,
+		VerificationNeeded: verify,
+		SummaryText:        summary,
+	}, nil
+}
+
+var checkoutTotalPattern = regexp.MustCompile(`(?i)(?:order\s+total|grand\s+total|amount\s+due|total)\s*[:\-]?\s*(USD|EUR|GBP|CAD|AUD|JPY|\$|€|£)?\s*([0-9][0-9,]*)(?:\.([0-9]{2}))?\s*(USD|EUR|GBP|CAD|AUD|JPY)?`)
+
+func extractCheckoutTotalFromText(text string) (currency string, totalMinor int64) {
+	matches := checkoutTotalPattern.FindAllStringSubmatch(text, -1)
+	if len(matches) == 0 {
+		return "", 0
+	}
+	m := matches[len(matches)-1]
+	sym := strings.TrimSpace(cmp.Or(m[1], m[4]))
+	switch strings.ToUpper(sym) {
+	case "$", "USD":
+		currency = "USD"
+	case "€", "EUR":
+		currency = "EUR"
+	case "£", "GBP":
+		currency = "GBP"
+	case "CAD", "AUD", "JPY":
+		currency = strings.ToUpper(sym)
+	}
+	majorStr := strings.ReplaceAll(m[2], ",", "")
+	major, err := strconv.ParseInt(majorStr, 10, 64)
+	if err != nil || major < 0 || major > math.MaxInt64/100 {
+		return currency, 0
+	}
+	var frac int64
+	if m[3] != "" {
+		frac, err = strconv.ParseInt(m[3], 10, 64)
+		if err != nil || frac < 0 || frac > 99 {
+			return currency, 0
+		}
+	}
+	if currency == "JPY" {
+		return currency, major
+	}
+	return currency, major*100 + frac
+}
+
+func (s *purchasesCDPSession) InjectPaymentFields(ctx context.Context, creds *purchases.EphemeralCardCredentials) error {
+	if creds == nil {
+		return fault.New(purchases.ErrorCodeInvalidArgument, "ephemeral credentials are required")
+	}
+	expStr := fmt.Sprintf("%02d/%02d", creds.ExpMonth, creds.ExpYear%100)
+	if err := s.iso.Client.AtomicFill(ctx, s.iso.SessionID, `input[autocomplete="cc-number"]`, s.currentURL, string(creds.PAN)); err != nil {
+		return err
+	}
+	if err := s.iso.Client.AtomicFill(ctx, s.iso.SessionID, `input[autocomplete="cc-csc"]`, s.currentURL, string(creds.CVV)); err != nil {
+		return err
+	}
+	if err := s.iso.Client.AtomicFill(ctx, s.iso.SessionID, `input[autocomplete="cc-exp"]`, s.currentURL, expStr); err != nil {
+		return err
+	}
+	if creds.CardholderName != "" {
+		_ = s.iso.Client.AtomicFill(ctx, s.iso.SessionID, `input[autocomplete="cc-name"]`, s.currentURL, creds.CardholderName)
+	}
+	return nil
+}
+
+func (s *purchasesCDPSession) SubmitCheckout(ctx context.Context) (*purchases.BrowserCheckoutSnapshot, error) {
+	if err := s.iso.Client.AtomicClick(ctx, s.iso.SessionID, `button[type="submit"]`, s.currentURL); err != nil {
+		return nil, err
+	}
+	return s.ReadCheckoutSnapshot(ctx)
+}
+
+func (s *purchasesCDPSession) WaitForVerification(ctx context.Context, timeout time.Duration) (*purchases.BrowserCheckoutSnapshot, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-waitCtx.Done():
+			return nil, waitCtx.Err()
+		case <-ticker.C:
+			snap, err := s.ReadCheckoutSnapshot(waitCtx)
+			if err != nil {
+				continue
+			}
+			if !snap.VerificationNeeded {
+				return snap, nil
+			}
+		}
+	}
+}
+
+func (s *purchasesCDPSession) Close() error {
+	if s == nil || s.iso == nil || s.iso.Close == nil {
+		return nil
+	}
+	return s.iso.Close()
+}
+
+type purchasesProactiveSource struct {
+	service *purchases.Service
+}
+
+func (s *purchasesProactiveSource) Name() string {
+	return proactive.SourcePurchases
+}
+
+func (s *purchasesProactiveSource) Observe(ctx context.Context, since time.Time) ([]proactive.Observation, error) {
+	if s == nil || s.service == nil {
+		return nil, nil
+	}
+	obs, err := s.service.ObserveDeliveries(ctx, since)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]proactive.Observation, 0, len(obs))
+	for i := range obs {
+		item := obs[i]
+		out = append(out, proactive.Observation{
+			Source:     proactive.SourcePurchases,
+			ExternalID: item.OrderID,
+			Category:   "delivery",
+			StateKey:   item.DeliveryStatus + ":" + item.DisputeStatus,
+			Priority:   cmp.Or(item.Priority, proactive.PriorityInfo),
+			Title:      item.Title,
+			Summary:    item.Summary,
+			Attributes: map[string]any{
+				"order_id":        item.OrderID,
+				"merchant_name":   item.MerchantName,
+				"delivery_status": item.DeliveryStatus,
+				"dispute_status":  item.DisputeStatus,
+				"tracking_number": item.TrackingNumber,
+				"carrier":         item.Carrier,
+			},
+			OccurredAt: item.OccurredAt,
+		})
+	}
+	return out, nil
+}
+
+type appPurchasesServiceAdapter struct {
+	svc *purchases.Service
+}
+
+func newAppPurchasesServiceAdapter(svc *purchases.Service) appchannel.PurchasesService {
+	if svc == nil {
+		return nil
+	}
+	return &appPurchasesServiceAdapter{svc: svc}
+}
+
+func (a *appPurchasesServiceAdapter) ListOrdersAndBudget(ctx context.Context, req *appchannel.PurchasesListRequest) (json.RawMessage, error) {
+	orders, err := a.svc.ListOrders(ctx, req.OwnerID, purchases.ListOrdersFilter{
+		Status:         req.Status,
+		DeliveryStatus: req.DeliveryStatus,
+		GoalID:         req.GoalID,
+		Limit:          req.Limit,
+		Offset:         req.Offset,
+	})
+	if err != nil {
+		return nil, err
+	}
+	budget, err := a.svc.GetPolicyWithUsage(ctx, req.OwnerID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(struct {
+		Orders []purchases.Order         `json:"orders"`
+		Budget purchases.PolicyWithUsage `json:"budget"`
+	}{
+		Orders: orders,
+		Budget: budget,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func (a *appPurchasesServiceAdapter) GetOrderDetail(ctx context.Context, ownerID, orderID string) (json.RawMessage, error) {
+	detail, err := a.svc.GetOrderDetail(ctx, ownerID, orderID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func (a *appPurchasesServiceAdapter) ReconcileOrder(ctx context.Context, ownerID, orderID string) (json.RawMessage, error) {
+	res, err := a.svc.ReconcileOrder(ctx, ownerID, orderID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
 }

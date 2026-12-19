@@ -14,26 +14,28 @@ import (
 )
 
 type ApprovalResolverOptions struct {
-	DB             *sql.DB
-	Runtime        durable.Runtime
-	Clock          durable.Clock
-	StandingGrants durable.ApprovalStandingGrantRecorder
-	ScopedGrants   durable.ApprovalScopedGrantRecorder
-	Closer         durable.ApprovalCardCloser
-	UnlockVerifier durable.ApprovalUnlockVerifier
-	SettlementHook durable.ApprovalSettlementHook
+	DB                          *sql.DB
+	Runtime                     durable.Runtime
+	Clock                       durable.Clock
+	StandingGrants              durable.ApprovalStandingGrantRecorder
+	ScopedGrants                durable.ApprovalScopedGrantRecorder
+	Closer                      durable.ApprovalCardCloser
+	UnlockVerifier              durable.ApprovalUnlockVerifier
+	SettlementHook              durable.ApprovalSettlementHook
+	RequireBiometricForPurchase *bool
 }
 
 type ApprovalResolver struct {
-	db             *sql.DB
-	store          *ApprovalCardStore
-	rt             durable.Runtime
-	clock          durable.Clock
-	standingGrants durable.ApprovalStandingGrantRecorder
-	scopedGrants   durable.ApprovalScopedGrantRecorder
-	closer         durable.ApprovalCardCloser
-	unlockVerifier durable.ApprovalUnlockVerifier
-	settlementHook durable.ApprovalSettlementHook
+	db                          *sql.DB
+	store                       *ApprovalCardStore
+	rt                          durable.Runtime
+	clock                       durable.Clock
+	standingGrants              durable.ApprovalStandingGrantRecorder
+	scopedGrants                durable.ApprovalScopedGrantRecorder
+	closer                      durable.ApprovalCardCloser
+	unlockVerifier              durable.ApprovalUnlockVerifier
+	settlementHook              durable.ApprovalSettlementHook
+	requireBiometricForPurchase bool
 }
 
 func NewApprovalResolver(
@@ -56,22 +58,27 @@ func NewApprovalResolver(
 
 func NewApprovalResolverWithOptions(opts *ApprovalResolverOptions) *ApprovalResolver {
 	if opts == nil {
-		return &ApprovalResolver{clock: durable.RealClock()}
+		return &ApprovalResolver{clock: durable.RealClock(), requireBiometricForPurchase: true}
 	}
 	clock := opts.Clock
 	if clock == nil {
 		clock = durable.RealClock()
 	}
+	requireBiometric := true
+	if opts.RequireBiometricForPurchase != nil {
+		requireBiometric = *opts.RequireBiometricForPurchase
+	}
 	return &ApprovalResolver{
-		db:             opts.DB,
-		store:          NewApprovalCardStore(opts.DB),
-		rt:             opts.Runtime,
-		clock:          clock,
-		standingGrants: opts.StandingGrants,
-		scopedGrants:   opts.ScopedGrants,
-		closer:         opts.Closer,
-		unlockVerifier: opts.UnlockVerifier,
-		settlementHook: opts.SettlementHook,
+		db:                          opts.DB,
+		store:                       NewApprovalCardStore(opts.DB),
+		rt:                          opts.Runtime,
+		clock:                       clock,
+		standingGrants:              opts.StandingGrants,
+		scopedGrants:                opts.ScopedGrants,
+		closer:                      opts.Closer,
+		unlockVerifier:              opts.UnlockVerifier,
+		settlementHook:              opts.SettlementHook,
+		requireBiometricForPurchase: requireBiometric,
 	}
 }
 
@@ -133,7 +140,8 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 			return nil
 		}
 
-		if card.EffectiveKind() == durable.ApprovalKindTurn {
+		isTurnBound := card.EffectiveKind() == durable.ApprovalKindTurn || (card.EffectiveKind() == durable.ApprovalKindPurchase && card.RunKey != "")
+		if isTurnBound {
 			if r.rt == nil {
 				return invalidArgument("approval resolver runtime is not configured")
 			}
@@ -174,7 +182,29 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 			}
 		}
 
-		if req.Channel == durable.ApprovalChannelApp && req.Action != durable.ApprovalActionReject && card.RequiresAppUnlock() {
+		if card.EffectiveKind() == durable.ApprovalKindPurchase && req.Action != durable.ApprovalActionReject {
+			if req.Action != durable.ApprovalActionApprove {
+				return fault.New(ErrorCodeApprovalDenied, "purchase approvals cannot create standing or scoped grants")
+			}
+			if r.requireBiometricForPurchase {
+				if req.Channel != durable.ApprovalChannelApp {
+					return fault.New(ErrorCodePurchaseBiometricRequired, "biometric approval in the Aura app is required for purchases")
+				}
+				if r.unlockVerifier == nil || req.UnlockProof == nil {
+					return fault.New(ErrorCodePurchaseBiometricRequired, "hardware biometric unlock proof is required for purchase approval")
+				}
+				if err := r.unlockVerifier.VerifyAndConsume(txCtx, &durable.ApprovalUnlockVerifyRequest{
+					TokenID:         card.TokenID,
+					DeviceID:        req.DeviceID,
+					Action:          req.Action,
+					ArgumentsDigest: card.ArgumentsDigest,
+					PreviewDigest:   card.PreviewDigest,
+					Proof:           req.UnlockProof,
+				}); err != nil {
+					return err
+				}
+			}
+		} else if req.Channel == durable.ApprovalChannelApp && req.Action != durable.ApprovalActionReject && card.RequiresAppUnlock() {
 			if r.unlockVerifier == nil || req.UnlockProof == nil {
 				return fault.New(ErrorCodeUnlockProofInvalid, "hardware unlock proof is required for high-risk approval")
 			}
@@ -278,7 +308,7 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 			resolvedCard.CardEntitiesJSON = ""
 		}
 
-		if card.EffectiveKind() == durable.ApprovalKindTurn {
+		if isTurnBound {
 			decisionPayload := durable.ApprovalDecisionPayload{
 				Decision:        decision,
 				ArgumentsDigest: card.ArgumentsDigest,
