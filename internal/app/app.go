@@ -2306,6 +2306,7 @@ func (b *build) buildSchedule() error {
 		nodeApprovalCards = s.durableApprovals.Store()
 	}
 	s.nodeTransport = &deferredAppNodeTransport{}
+	nodeSecrets := slices.Concat(configuredToolSecrets(cfg.Tools), emailAccountSecrets(cfg), activePluginSecrets(context.Background(), cfg, db))
 	nodesMod, err := buildNodesModule(&nodesModuleWiring{
 		cfg:           cfg.Nodes,
 		db:            db,
@@ -2315,6 +2316,7 @@ func (b *build) buildSchedule() error {
 		approvalCards: nodeApprovalCards,
 		artifacts:     b.artifacts,
 		registry:      b.registry,
+		secrets:       func() []string { return nodeSecrets },
 		clock:         b.clock.Now,
 		logger:        logger,
 	})

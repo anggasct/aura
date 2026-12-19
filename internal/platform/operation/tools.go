@@ -180,6 +180,7 @@ func (r *Registry) dynamicPolicy(found *entry) toolbroker.DynamicPolicy {
 			Outcome:         toolbroker.DynamicPolicyOutcome(decision.Outcome),
 			ReasonCode:      decision.ReasonCode,
 			NoStandingGrant: decision.NoStandingGrant,
+			FreshApproval:   decision.FreshApproval,
 			PreviewLines:    append([]string(nil), decision.PreviewLines...),
 		}
 		if decision.DenyErr != nil {

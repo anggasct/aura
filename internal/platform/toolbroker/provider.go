@@ -19,6 +19,7 @@ type DynamicPolicyDecision struct {
 	Outcome         DynamicPolicyOutcome
 	ReasonCode      string
 	NoStandingGrant bool
+	FreshApproval   bool
 	PreviewLines    []string
 	DenyErr         error
 }
@@ -143,4 +144,22 @@ func (b *Broker) dynamicPolicyFor(definition *tools.Definition) DynamicPolicy {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.dynamicPolicies[definition.Key()]
+}
+
+func (b *Broker) evaluateDynamicPolicy(ctx context.Context, fn DynamicPolicy, canonical *ToolRequest) (DynamicPolicyDecision, error) {
+	dec, err := fn(ctx, canonical)
+	if err != nil {
+		return DynamicPolicyDecision{}, err
+	}
+	switch dec.Outcome {
+	case "", DynamicPolicyAllow, DynamicPolicyRequireApproval:
+		return dec, nil
+	case DynamicPolicyDeny:
+		if dec.DenyErr != nil {
+			return DynamicPolicyDecision{}, dec.DenyErr
+		}
+		return DynamicPolicyDecision{}, errorf(ResultPolicyDenied, "tool %q denied by dynamic policy", canonical.ToolName)
+	default:
+		return DynamicPolicyDecision{}, errorf(ResultPolicyDenied, "tool %q dynamic policy returned unknown outcome %q", canonical.ToolName, dec.Outcome)
+	}
 }

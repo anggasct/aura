@@ -721,6 +721,7 @@ type DispatchRequest struct {
 	TurnID       string
 	PersonaID    string
 	TaintedOut   bool
+	TaintCheck   func(json.RawMessage) bool
 }
 
 func (s *Service) DispatchCommand(ctx context.Context, req *DispatchRequest) (CommandResultFrame, error) {
@@ -744,7 +745,7 @@ func (s *Service) DispatchCommand(ctx context.Context, req *DispatchRequest) (Co
 			SummaryRedacted:  "device offline before dispatch",
 			CompletedAt:      formatUTCNano(s.clock()),
 		})
-		s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusDeviceOffline, time.Since(start))
+		s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusDeviceOffline, s.clock().Sub(start))
 		return CommandResultFrame{}, operation.NotPerformed(ErrorCodeNodeOffline, newErr(ErrorCodeNodeOffline, "device is offline or unreachable"))
 	}
 
@@ -827,7 +828,7 @@ func (s *Service) DispatchCommand(ctx context.Context, req *DispatchRequest) (Co
 		if logID != "" {
 			_ = s.store.CompleteUsageLog(ctx, logID, UsageStatusDeviceOffline, req.TaintedOut, "send failed before dispatch", "")
 		}
-		s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusDeviceOffline, time.Since(start))
+		s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusDeviceOffline, s.clock().Sub(start))
 		return CommandResultFrame{}, operation.NotPerformed(ErrorCodeNodeOffline, newErr(ErrorCodeNodeOffline, "device is offline or unreachable"))
 	}
 
@@ -840,40 +841,44 @@ func (s *Service) DispatchCommand(ctx context.Context, req *DispatchRequest) (Co
 			if logID != "" {
 				_ = s.store.CompleteUsageLog(ctx, logID, UsageStatusUnknown, req.TaintedOut, outcome.err.Error(), "")
 			}
-			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusUnknown, time.Since(start))
+			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusUnknown, s.clock().Sub(start))
 			return CommandResultFrame{}, outcome.err
 		}
 		res := outcome.result
 		switch res.Status {
 		case "succeeded":
-			if logID != "" {
-				_ = s.store.CompleteUsageLog(ctx, logID, UsageStatusSucceeded, req.TaintedOut, "succeeded", res.ArtifactID)
+			tainted := req.TaintedOut
+			if !tainted && req.TaintCheck != nil {
+				tainted = req.TaintCheck(res.Data)
 			}
-			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusSucceeded, time.Since(start))
+			if logID != "" {
+				_ = s.store.CompleteUsageLog(ctx, logID, UsageStatusSucceeded, tainted, "succeeded", res.ArtifactID)
+			}
+			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusSucceeded, s.clock().Sub(start))
 			return res, nil
 		case "foreground_required":
 			if logID != "" {
 				_ = s.store.CompleteUsageLog(ctx, logID, UsageStatusDenied, req.TaintedOut, "foreground required", "")
 			}
-			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusDenied, time.Since(start))
+			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusDenied, s.clock().Sub(start))
 			return CommandResultFrame{}, operation.NotPerformed(ErrorCodeNodeNotInUse, newErr(ErrorCodeNodeNotInUse, "device app is not currently in use"))
 		case "permission_revoked":
 			if logID != "" {
 				_ = s.store.CompleteUsageLog(ctx, logID, UsageStatusDenied, req.TaintedOut, "os permission revoked", "")
 			}
-			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusDenied, time.Since(start))
+			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusDenied, s.clock().Sub(start))
 			return CommandResultFrame{}, operation.NotPerformed(ErrorCodeOSPermissionRevoked, newErr(ErrorCodeOSPermissionRevoked, "OS permission was revoked on the device"))
 		case "denied":
 			if logID != "" {
 				_ = s.store.CompleteUsageLog(ctx, logID, UsageStatusDenied, req.TaintedOut, res.ErrorMessage, "")
 			}
-			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusDenied, time.Since(start))
+			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusDenied, s.clock().Sub(start))
 			return CommandResultFrame{}, operation.NotPerformed(ErrorCodeCapabilityDisabled, newErr(ErrorCodeCapabilityDisabled, "device denied the command"))
 		default:
 			if logID != "" {
 				_ = s.store.CompleteUsageLog(ctx, logID, UsageStatusFailed, req.TaintedOut, res.ErrorMessage, "")
 			}
-			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusFailed, time.Since(start))
+			s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusFailed, s.clock().Sub(start))
 			msg := strings.TrimSpace(res.ErrorMessage)
 			if msg == "" {
 				msg = "device command failed"
@@ -884,41 +889,50 @@ func (s *Service) DispatchCommand(ctx context.Context, req *DispatchRequest) (Co
 		if logID != "" {
 			_ = s.store.CompleteUsageLog(ctx, logID, UsageStatusUnknown, req.TaintedOut, "command timed out after dispatch", "")
 		}
-		s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusUnknown, time.Since(start))
+		s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusUnknown, s.clock().Sub(start))
 		return CommandResultFrame{}, newErr(ErrorCodeOutcomeUnknown, "node command timed out after dispatch; outcome is unknown")
 	case <-ctx.Done():
 		if logID != "" {
 			_ = s.store.CompleteUsageLog(ctx, logID, UsageStatusUnknown, req.TaintedOut, "context cancelled after dispatch", "")
 		}
-		s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusUnknown, time.Since(start))
+		s.metrics.recordCommand(ctx, req.NodeClass, req.CapabilityID, UsageStatusUnknown, s.clock().Sub(start))
 		return CommandResultFrame{}, newErr(ErrorCodeOutcomeUnknown, "node command cancelled after dispatch; outcome is unknown")
 	}
 }
 
-func (s *Service) EnableCapabilityAppAPI(ctx context.Context, dev *appdevice.Device, targetDeviceID, capabilityID, policy string, cfgRaw json.RawMessage) (*EnableRequestRecord, *durable.ApprovalCard, error) {
+func (s *Service) resolveOwnedTargetDeviceID(ctx context.Context, dev *appdevice.Device, targetDeviceID, errMsg string) (string, error) {
 	if dev == nil {
-		return nil, nil, newErr(ErrorCodeInvalidArgument, "device is required")
+		return "", newErr(ErrorCodeInvalidArgument, "device is required")
 	}
-	deviceID := dev.ID
-	if t := strings.TrimSpace(targetDeviceID); t != "" && t != dev.ID {
-		if !dev.HasCapability(appdevice.CapabilityApprovals) {
-			return nil, nil, newErr(ErrorCodeToolTierDenied, "managing another device requires approvals capability")
-		}
-		deviceID = t
+	t := strings.TrimSpace(targetDeviceID)
+	if t == "" || t == dev.ID {
+		return dev.ID, nil
+	}
+	if !dev.HasCapability(appdevice.CapabilityApprovals) {
+		return "", newErr(ErrorCodeToolTierDenied, errMsg)
+	}
+	node, found, err := s.store.GetNode(ctx, t)
+	if err != nil {
+		return "", err
+	}
+	if !found || node.OwnerID != dev.OwnerID {
+		return "", newErr(ErrorCodeNotFound, "device node not found")
+	}
+	return t, nil
+}
+
+func (s *Service) EnableCapabilityAppAPI(ctx context.Context, dev *appdevice.Device, targetDeviceID, capabilityID, policy string, cfgRaw json.RawMessage) (*EnableRequestRecord, *durable.ApprovalCard, error) {
+	deviceID, err := s.resolveOwnedTargetDeviceID(ctx, dev, targetDeviceID, "managing another device requires approvals capability")
+	if err != nil {
+		return nil, nil, err
 	}
 	return s.store.CreateEnableRequest(ctx, deviceID, capabilityID, policy, cfgRaw, dev.OwnerID)
 }
 
 func (s *Service) DisableCapabilityAppAPI(ctx context.Context, dev *appdevice.Device, targetDeviceID, capabilityID string) (string, error) {
-	if dev == nil {
-		return "", newErr(ErrorCodeInvalidArgument, "device is required")
-	}
-	deviceID := dev.ID
-	if t := strings.TrimSpace(targetDeviceID); t != "" && t != dev.ID {
-		if !dev.HasCapability(appdevice.CapabilityApprovals) {
-			return "", newErr(ErrorCodeToolTierDenied, "managing another device requires approvals capability")
-		}
-		deviceID = t
+	deviceID, err := s.resolveOwnedTargetDeviceID(ctx, dev, targetDeviceID, "managing another device requires approvals capability")
+	if err != nil {
+		return "", err
 	}
 	if err := s.store.DisableCapability(ctx, deviceID, capabilityID); err != nil {
 		return "", err
@@ -927,15 +941,9 @@ func (s *Service) DisableCapabilityAppAPI(ctx context.Context, dev *appdevice.De
 }
 
 func (s *Service) ListCapabilitiesAppAPI(ctx context.Context, dev *appdevice.Device, targetDeviceID string) (string, []CapabilityRecord, error) {
-	if dev == nil {
-		return "", nil, newErr(ErrorCodeInvalidArgument, "device is required")
-	}
-	deviceID := dev.ID
-	if t := strings.TrimSpace(targetDeviceID); t != "" && t != dev.ID {
-		if !dev.HasCapability(appdevice.CapabilityApprovals) {
-			return "", nil, newErr(ErrorCodeToolTierDenied, "reading another device requires approvals capability")
-		}
-		deviceID = t
+	deviceID, err := s.resolveOwnedTargetDeviceID(ctx, dev, targetDeviceID, "reading another device requires approvals capability")
+	if err != nil {
+		return "", nil, err
 	}
 	caps, err := s.store.ListCapabilities(ctx, deviceID)
 	if err != nil {

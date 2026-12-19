@@ -29,6 +29,7 @@ type authorization struct {
 	previewLines []string
 
 	exactDisplay       bool
+	freshApproval      bool
 	standingAllowed    bool
 	scopedGrantKey     string
 	scopedGrantLabel   string

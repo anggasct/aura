@@ -902,17 +902,10 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		}
 		if dynPolicy := b.dynamicPolicyFor(definition); dynPolicy != nil {
 			var dynErr error
-			dynDecision, dynErr = dynPolicy(ctx, &canonical)
+			dynDecision, dynErr = b.evaluateDynamicPolicy(ctx, dynPolicy, &canonical)
 			if dynErr != nil {
 				policyOutcome = PolicyOutcomeDeny
 				return ToolResult{}, dynErr
-			}
-			if dynDecision.Outcome == DynamicPolicyDeny {
-				policyOutcome = PolicyOutcomeDeny
-				if dynDecision.DenyErr != nil {
-					return ToolResult{}, dynDecision.DenyErr
-				}
-				return ToolResult{}, errorf(ResultPolicyDenied, "tool %q denied by dynamic policy", canonical.ToolName)
 			}
 		}
 		admitted, err := b.admitOperation(ctx, slot, &operationCall{canonical: &canonical, definition: definition})
@@ -929,17 +922,10 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		}
 	} else if dynPolicy := b.dynamicPolicyFor(definition); dynPolicy != nil {
 		var dynErr error
-		dynDecision, dynErr = dynPolicy(ctx, &canonical)
+		dynDecision, dynErr = b.evaluateDynamicPolicy(ctx, dynPolicy, &canonical)
 		if dynErr != nil {
 			policyOutcome = PolicyOutcomeDeny
 			return ToolResult{}, dynErr
-		}
-		if dynDecision.Outcome == DynamicPolicyDeny {
-			policyOutcome = PolicyOutcomeDeny
-			if dynDecision.DenyErr != nil {
-				return ToolResult{}, dynDecision.DenyErr
-			}
-			return ToolResult{}, errorf(ResultPolicyDenied, "tool %q denied by dynamic policy", canonical.ToolName)
 		}
 		if len(dynDecision.PreviewLines) > 0 {
 			previewLines = append(previewLines, dynDecision.PreviewLines...)
@@ -1038,6 +1024,10 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	case settled:
 		approvalState = ApprovalReplayed
 	case canonical.Approval != nil:
+		if dynDecision.FreshApproval {
+			policyOutcome = PolicyOutcomeDeny
+			return ToolResult{}, errorf(ResultFreshApprovalRequired, "tool %q needs a new answer from the owner for each call", key)
+		}
 		approvalState = ApprovalAttached
 		if err := b.validateDurable(ctx, slot, &canonical); err != nil {
 			return ToolResult{}, mapApprovalError(err)
@@ -1061,6 +1051,9 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 					return b.finalize(ctx, &canonical, definition, &pendingResult{result: admitted.result, limit: b.outputLimit(decision.Constraints)})
 				}
 				previewLines = admitted.lines
+				if len(dynDecision.PreviewLines) > 0 {
+					previewLines = append(previewLines, dynDecision.PreviewLines...)
+				}
 			}
 		}
 		if err := b.rejectConfiguredSecretArguments(definition, canonical.Arguments); err != nil {
@@ -1069,14 +1062,16 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return ToolResult{}, err
 		}
 		call := &authorization{
-			canonical:    &canonical,
-			definition:   definition,
-			decision:     decision,
-			previewLines: previewLines,
-			bypass:       true,
-			preGate:      preGate,
-			strict:       strict,
-			expiry:       b.absoluteApprovalExpiry(canonical.Deadline),
+			canonical:     &canonical,
+			definition:    definition,
+			decision:      decision,
+			previewLines:  previewLines,
+			exactDisplay:  definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval,
+			freshApproval: dynDecision.FreshApproval,
+			bypass:        true,
+			preGate:       preGate,
+			strict:        strict,
+			expiry:        b.absoluteApprovalExpiry(canonical.Deadline),
 		}
 		authOutcome, err = b.authorize(ctx, slot, call)
 		approvalState = authOutcome.State
@@ -1114,6 +1109,9 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 					return b.finalize(ctx, &canonical, definition, &pendingResult{result: admitted.result, limit: b.outputLimit(decision.Constraints)})
 				}
 				previewLines = admitted.lines
+				if len(dynDecision.PreviewLines) > 0 {
+					previewLines = append(previewLines, dynDecision.PreviewLines...)
+				}
 			}
 		}
 		call := &authorization{
@@ -1122,6 +1120,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			decision:        decision,
 			previewLines:    previewLines,
 			exactDisplay:    definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval,
+			freshApproval:   dynDecision.FreshApproval,
 			standingAllowed: definition.StandingGrantAllowed() && !dynDecision.NoStandingGrant && !guarded && !hookApproval && !strict && !preGatePinsOwner && canonical.Origin != turn.OriginChild,
 			preGate:         preGate,
 			strict:          strict,
@@ -1140,7 +1139,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				}
 			}
 		}
-		if !strict && !preGatePinsOwner && decision.Outcome == approval.OutcomeRequireApproval &&
+		if !strict && !dynDecision.NoStandingGrant && !preGatePinsOwner && decision.Outcome == approval.OutcomeRequireApproval &&
 			class == principal.ClassOwner &&
 			definition.Operation == "" &&
 			!guarded &&
@@ -2199,7 +2198,7 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 		PolicyVersion:    decision.PolicyVersion,
 		ReasonCode:       decision.ReasonCode,
 		RiskClass:        string(call.definition.Risk),
-		FreshApproval:    call.definition.FreshApproval,
+		FreshApproval:    call.definition.FreshApproval || call.freshApproval,
 		TaintSource:      taintSourceOf(request),
 		ExpiresAt:        call.expiry,
 

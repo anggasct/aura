@@ -120,6 +120,7 @@ func (m *Module) evaluateNodeDynamicPolicy(
 			Outcome:         operation.PolicyRequireApproval,
 			ReasonCode:      "node_policy_ask_each_time",
 			NoStandingGrant: true,
+			FreshApproval:   true,
 			PreviewLines:    lines,
 		}, nil
 	}
@@ -395,7 +396,7 @@ func (m *Module) handleCapture(ctx context.Context, call *operation.Call) (opera
 	capID := captureCapabilityForKind(in.Kind)
 	resolved, err := m.svc.ResolveTargetDevice(ctx, ownerIDOf(call), capID, in.DeviceID, originatingDeviceFromReplyContext(call.Caller.ReplyContext), "")
 	if err != nil {
-		return operation.Result{}, operation.NotPerformed(ErrorCodeNodeOffline, err)
+		return operation.Result{}, denyErr(err)
 	}
 	res, err := m.svc.DispatchCommand(ctx, &DispatchRequest{
 		OwnerID:      ownerIDOf(call),
@@ -468,7 +469,7 @@ func (m *Module) handleSense(ctx context.Context, call *operation.Call) (operati
 	capID := senseCapabilityForKind(in.Kind)
 	resolved, err := m.svc.ResolveTargetDevice(ctx, ownerIDOf(call), capID, in.DeviceID, originatingDeviceFromReplyContext(call.Caller.ReplyContext), "")
 	if err != nil {
-		return operation.Result{}, operation.NotPerformed(ErrorCodeNodeOffline, err)
+		return operation.Result{}, denyErr(err)
 	}
 	res, err := m.svc.DispatchCommand(ctx, &DispatchRequest{
 		OwnerID:      ownerIDOf(call),
@@ -482,9 +483,23 @@ func (m *Module) handleSense(ctx context.Context, call *operation.Call) (operati
 		SessionID:    call.Caller.SessionID,
 		TurnID:       call.Caller.TurnID,
 		PersonaID:    call.Caller.AgentID,
+		TaintCheck: func(data json.RawMessage) bool {
+			if in.Kind == "health_summary" {
+				return !isStrictNumericHealthData(data)
+			}
+			return !isCleanLocationData(data)
+		},
 	})
 	if err != nil {
 		return operation.Result{}, err
+	}
+	outData := res.Data
+	if in.Kind == "health_summary" {
+		filtered, fErr := filterAndValidateHealthSummary(res.Data, resolved.Capability.ConfigJSON)
+		if fErr != nil {
+			return operation.Result{}, fErr
+		}
+		outData = filtered
 	}
 	return marshalResult(struct {
 		DeviceID string          `json:"device_id"`
@@ -493,7 +508,7 @@ func (m *Module) handleSense(ctx context.Context, call *operation.Call) (operati
 	}{
 		DeviceID: resolved.Node.DeviceID,
 		Kind:     in.Kind,
-		Data:     res.Data,
+		Data:     outData,
 	})
 }
 
@@ -538,7 +553,7 @@ func (m *Module) handleQuery(ctx context.Context, call *operation.Call) (operati
 	capID := queryCapabilityForKind(in.Kind)
 	resolved, err := m.svc.ResolveTargetDevice(ctx, ownerIDOf(call), capID, in.DeviceID, originatingDeviceFromReplyContext(call.Caller.ReplyContext), "")
 	if err != nil {
-		return operation.Result{}, operation.NotPerformed(ErrorCodeNodeOffline, err)
+		return operation.Result{}, denyErr(err)
 	}
 	res, err := m.svc.DispatchCommand(ctx, &DispatchRequest{
 		OwnerID:      ownerIDOf(call),
@@ -593,7 +608,7 @@ func (m *Module) handleCalendarWrite(ctx context.Context, call *operation.Call) 
 	}
 	resolved, err := m.svc.ResolveTargetDevice(ctx, ownerIDOf(call), CapCalendarWrite, in.DeviceID, originatingDeviceFromReplyContext(call.Caller.ReplyContext), "")
 	if err != nil {
-		return operation.Result{}, operation.NotPerformed(ErrorCodeNodeOffline, err)
+		return operation.Result{}, denyErr(err)
 	}
 	res, err := m.svc.DispatchCommand(ctx, &DispatchRequest{
 		OwnerID:      ownerIDOf(call),
@@ -671,7 +686,7 @@ func (m *Module) handleMessageSend(ctx context.Context, call *operation.Call) (o
 	}
 	resolved, err := m.svc.ResolveTargetDevice(ctx, ownerIDOf(call), CapMessagesSend, in.DeviceID, originatingDeviceFromReplyContext(call.Caller.ReplyContext), "")
 	if err != nil {
-		return operation.Result{}, operation.NotPerformed(ErrorCodeNodeOffline, err)
+		return operation.Result{}, denyErr(err)
 	}
 	res, err := m.svc.DispatchCommand(ctx, &DispatchRequest{
 		OwnerID:      ownerIDOf(call),
@@ -783,7 +798,7 @@ func (m *Module) handleCommand(ctx context.Context, call *operation.Call) (opera
 	}
 	resolved, err := m.svc.ResolveTargetDevice(ctx, ownerIDOf(call), capID, in.DeviceID, originatingDeviceFromReplyContext(call.Caller.ReplyContext), in.DesktopActionID)
 	if err != nil {
-		return operation.Result{}, operation.NotPerformed(ErrorCodeNodeOffline, err)
+		return operation.Result{}, denyErr(err)
 	}
 	if capID == CapCommandsDesktopAction && resolved.DesktopAction != nil {
 		if vErr := validateDesktopActionParams(resolved.DesktopAction, in.Params); vErr != nil {
@@ -810,6 +825,17 @@ func (m *Module) handleCommand(ctx context.Context, call *operation.Call) (opera
 	}
 	if tainted {
 		if err := m.screenSensitiveOutput(res.Data); err != nil {
+			if in.Action == "desktop_action" {
+				return marshalResult(struct {
+					DeviceID string          `json:"device_id"`
+					Action   string          `json:"action"`
+					Data     json.RawMessage `json:"data"`
+				}{
+					DeviceID: resolved.Node.DeviceID,
+					Action:   in.Action,
+					Data:     json.RawMessage(`{"redacted":true,"code":"node_secret_redacted"}`),
+				})
+			}
 			return operation.Result{}, operation.NotPerformed(ErrorCodeSecretRedacted, err)
 		}
 	}
@@ -876,7 +902,7 @@ func (m *Module) handleDelete(ctx context.Context, call *operation.Call) (operat
 	capID := deleteCapabilityForKind(in.Kind)
 	resolved, err := m.svc.ResolveTargetDevice(ctx, ownerIDOf(call), capID, in.DeviceID, originatingDeviceFromReplyContext(call.Caller.ReplyContext), "")
 	if err != nil {
-		return operation.Result{}, operation.NotPerformed(ErrorCodeNodeOffline, err)
+		return operation.Result{}, denyErr(err)
 	}
 	_, err = m.svc.DispatchCommand(ctx, &DispatchRequest{
 		OwnerID:      ownerIDOf(call),
@@ -920,4 +946,83 @@ func (m *Module) ConsumeProactiveEvents(ctx context.Context, ownerID string, lim
 		return nil, err
 	}
 	return slices.Clone(events), nil
+}
+
+func filterAndValidateHealthSummary(raw, capConfigJSON json.RawMessage) (json.RawMessage, error) {
+	if !isStrictNumericHealthData(raw) {
+		return nil, newErr(ErrorCodeInvalidArgument, "health_summary payload must contain only numeric daily aggregates")
+	}
+	var cfg struct {
+		Metrics []string `json:"metrics"`
+	}
+	if len(capConfigJSON) > 0 {
+		_ = json.Unmarshal(capConfigJSON, &cfg)
+	}
+	if len(cfg.Metrics) == 0 {
+		return raw, nil
+	}
+	allowed := make(map[string]bool, len(cfg.Metrics))
+	for _, m := range cfg.Metrics {
+		allowed[strings.TrimSpace(m)] = true
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, newErr(ErrorCodeInvalidArgument, "invalid health_summary JSON")
+	}
+	filterMap := func(src map[string]any) map[string]any {
+		dst := make(map[string]any, len(src))
+		for k, v := range src {
+			if allowed[k] {
+				dst[k] = v
+			}
+		}
+		return dst
+	}
+	out := make(map[string]any, len(obj))
+	for k, v := range obj {
+		switch k {
+		case "date", "period":
+			out[k] = v
+		case "metrics":
+			if m, ok := v.(map[string]any); ok {
+				out[k] = filterMap(m)
+			}
+		case "days":
+			if arr, ok := v.([]any); ok {
+				filteredDays := make([]any, 0, len(arr))
+				for _, elem := range arr {
+					dayObj, ok := elem.(map[string]any)
+					if !ok {
+						continue
+					}
+					dayOut := make(map[string]any, len(dayObj))
+					for dk, dv := range dayObj {
+						switch dk {
+						case "date":
+							dayOut[dk] = dv
+						case "metrics":
+							if dm, ok := dv.(map[string]any); ok {
+								dayOut[dk] = filterMap(dm)
+							}
+						default:
+							if allowed[dk] {
+								dayOut[dk] = dv
+							}
+						}
+					}
+					filteredDays = append(filteredDays, dayOut)
+				}
+				out[k] = filteredDays
+			}
+		default:
+			if allowed[k] {
+				out[k] = v
+			}
+		}
+	}
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		return nil, fmt.Errorf("encode filtered health summary: %w", err)
+	}
+	return encoded, nil
 }

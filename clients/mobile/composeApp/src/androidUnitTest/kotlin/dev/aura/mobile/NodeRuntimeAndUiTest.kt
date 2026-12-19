@@ -147,7 +147,7 @@ class NodeRuntimeAndUiTest {
         val (_, pub) = generateEd25519Pair()
         val api = FakeNodeApiPort()
         val store = FakeNodeLocalStore()
-        val controller = NodeRuntimeController(api, store, pub, clockEpochMs = { 1_000_000L })
+        val controller = NodeRuntimeController(api, store, "devmob000001", pub, clockEpochMs = { 1_000_000L })
 
         controller.refreshCapabilities()
         assertEquals(2, controller.state.value.capabilities.size)
@@ -176,7 +176,7 @@ class NodeRuntimeAndUiTest {
         val api = FakeNodeApiPort()
         val store = FakeNodeLocalStore()
         var nowMs = 1_700_000_005_000L
-        val controller = NodeRuntimeController(api, store, pub, clockEpochMs = { nowMs })
+        val controller = NodeRuntimeController(api, store, "devmob000001", pub, clockEpochMs = { nowMs })
 
         val issuedMs = 1_700_000_000_000L
         val expiresMs = 1_700_000_020_000L
@@ -225,6 +225,20 @@ class NodeRuntimeAndUiTest {
         assertEquals("denied", replayRes.status)
         assertEquals("lease_replayed", replayRes.errorCode)
 
+        val wrongDevice = baseCmd.copy(intentId = "int_wrong_dev", deviceId = "otherdev0001")
+        val wrongDevSigned = wrongDevice.copy(
+            serverSignatureB64 = signEd25519(priv, NodeCommandLeaseVerifier.canonicalPayload(wrongDevice, "{}")),
+        )
+        val wrongDevRes = controller.handleIncomingCommand(
+            cmd = wrongDevSigned,
+            canonicalParamsJson = "{}",
+            issuedAtEpochMs = issuedMs,
+            expiresAtEpochMs = expiresMs,
+            appForeground = true,
+        ) { cmd -> NodeCommandResultFrame(cmd.commandId, cmd.intentId, "succeeded") }
+        assertEquals("denied", wrongDevRes.status)
+        assertEquals("invalid_command_lease", wrongDevRes.errorCode)
+
         val badAlg = signedCmd.copy(intentId = "int_bad_alg", sigAlg = "ml_dsa_65")
         val algRes = controller.handleIncomingCommand(
             cmd = badAlg,
@@ -257,7 +271,7 @@ class NodeRuntimeAndUiTest {
         val (_, pub) = generateEd25519Pair()
         val api = FakeNodeApiPort()
         val store = FakeNodeLocalStore()
-        val controller = NodeRuntimeController(api, store, pub)
+        val controller = NodeRuntimeController(api, store, "devmob000001", pub, clockEpochMs = { System.currentTimeMillis() })
 
         controller.enqueueOfflineEvent(
             NodeEventFrame(

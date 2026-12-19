@@ -41,17 +41,16 @@ data class DeviceCapabilitiesUiState(
     val auditEntries: List<NodeUsageLogEntry> = emptyList(),
     val visibleUse: VisibleUseState = VisibleUseState(),
     val pendingBiometricTokenId: String? = null,
-    val selectedHealthMetrics: Set<String> = setOf("steps", "sleep"),
-    val namedPlaces: List<String> = emptyList(),
     val errorMessage: String? = null,
 )
 
 class NodeRuntimeController(
     private val api: NodeApiPort,
     private val localStore: AuraLocalStore,
+    private val deviceId: String,
     private val serverPubKey32: ByteArray,
+    private val clockEpochMs: () -> Long,
     private val replayCache: NodeReplayCache = NodeReplayCache(),
-    private val clockEpochMs: () -> Long = { 0L },
 ) {
     private val _state = MutableStateFlow(DeviceCapabilitiesUiState())
     val state: StateFlow<DeviceCapabilitiesUiState> = _state.asStateFlow()
@@ -135,6 +134,7 @@ class NodeRuntimeController(
     ): NodeCommandResultFrame {
         val verify = NodeCommandLeaseVerifier.verify(
             cmd = cmd,
+            expectedDeviceId = deviceId,
             canonicalParamsJson = canonicalParamsJson,
             serverPubKey32 = serverPubKey32,
             issuedAtEpochMs = issuedAtEpochMs,

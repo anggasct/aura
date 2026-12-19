@@ -535,6 +535,69 @@ func TestNodeUntrustedTaintAndSecrets(t *testing.T) {
 	if !hasNodeCode(err, ErrorCodeSecretRedacted) {
 		t.Fatalf("expected node_secret_redacted for clipboard containing vault secret, got %v", err)
 	}
+
+	devSense := rig.seedDevice(t, "devsns000001", "android", &NodeManifest{
+		ProtocolVersion: ProtocolVersionV1,
+		NodeClass:       NodeClassMobile,
+		OSPlatform:      "android",
+		AppForeground:   true,
+		Capabilities: []ManifestCapability{
+			{ID: CapLocationCurrent, OSSupported: true, OSPermission: OSPermGranted},
+			{ID: CapHealthSummary, OSSupported: true, OSPermission: OSPermGranted},
+		},
+	})
+	_, _ = rig.store.EnableCapabilitySync(t.Context(), devSense.ID, CapLocationCurrent, PolicyAllowed, nil, "owner-1")
+	_, _ = rig.store.EnableCapabilitySync(t.Context(), devSense.ID, CapHealthSummary, PolicyAllowed, json.RawMessage(`{"metrics":["steps","sleep_hours"]}`), "owner-1")
+
+	var sensePayload json.RawMessage
+	rig.transport.onSend = func(deviceID string, frame *turn.HubFrame) error {
+		if frame.Type != FrameNodeCmdV1 {
+			return nil
+		}
+		var cmd CommandFrame
+		_ = json.Unmarshal(frame.Payload, &cmd)
+		go rig.svc.deliverCommandResult(deviceID, &CommandResultFrame{
+			CommandID: cmd.CommandID,
+			IntentID:  cmd.IntentID,
+			Status:    "succeeded",
+			Data:      sensePayload,
+		})
+		return nil
+	}
+
+	sensePayload = json.RawMessage(`{"lat":37.7,"lng":-122.4,"poi_text":"External Cafe"}`)
+	poiRes, err := rig.execTool(t, "aura_nodes_sense", `{"kind":"location","device_id":"devsns000001"}`, 3)
+	if err != nil {
+		t.Fatalf("location with POI: %v", err)
+	}
+	if !poiRes.Untrusted {
+		t.Fatalf("expected POI-bearing location to be marked Untrusted")
+	}
+	logs, err := rig.store.ListUsageLogs(t.Context(), UsageLogFilter{OwnerID: "owner-1", DeviceID: devSense.ID, Limit: 5})
+	if err != nil || len(logs) == 0 || !logs[0].TaintedOutput {
+		t.Fatalf("expected tainted_output=true in usage log for POI location, got %+v err=%v", logs, err)
+	}
+
+	sensePayload = json.RawMessage(`{"lat":37.7,"lng":-122.4,"owner_place":"Home"}`)
+	cleanLocRes, err := rig.execTool(t, "aura_nodes_sense", `{"kind":"location","device_id":"devsns000001"}`, 4)
+	if err != nil {
+		t.Fatalf("clean location: %v", err)
+	}
+	if cleanLocRes.Untrusted {
+		t.Fatalf("expected clean coords/owner_place location not to be tainted")
+	}
+
+	sensePayload = json.RawMessage(`{"metrics":{"steps":8500,"sleep_hours":7.5,"heart_rate":72}}`)
+	healthRes, err := rig.execTool(t, "aura_nodes_sense", `{"kind":"health_summary","device_id":"devsns000001"}`, 5)
+	if err != nil {
+		t.Fatalf("health_summary: %v", err)
+	}
+	if healthRes.Untrusted {
+		t.Fatalf("expected numeric health_summary not to be tainted")
+	}
+	if strings.Contains(string(healthRes.Output), "heart_rate") || !strings.Contains(string(healthRes.Output), "steps") {
+		t.Fatalf("expected health_summary filtered to configured metrics, got %s", string(healthRes.Output))
+	}
 }
 
 func TestNodeCommandLeaseAndManifestDrift(t *testing.T) {

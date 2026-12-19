@@ -118,24 +118,26 @@ func handleNodePair(ctx context.Context, call *operation.Call) (operation.Result
 	if err != nil {
 		return operation.Result{}, err
 	}
+	creds, err := CompletePairing(ctx, nil, parsed, pubB64)
+	if err != nil {
+		return operation.Result{}, err
+	}
 	credPath, err := resolveCredsPath(in.Credentials)
 	if err != nil {
 		return operation.Result{}, err
 	}
-	if err := SaveCredentials(credPath, &Credentials{
-		ServerURL:       parsed.BaseURL,
-		ServerPubKeyB64: pubB64,
-		Fingerprint:     parsed.Fingerprint,
-	}); err != nil {
+	if err := SaveCredentials(credPath, creds); err != nil {
 		return operation.Result{}, err
 	}
 	raw, err := json.Marshal(struct {
 		ServerURL   string `json:"server_url"`
 		Fingerprint string `json:"fingerprint"`
+		DeviceID    string `json:"device_id"`
 		Verified    bool   `json:"verified"`
 	}{
-		ServerURL:   parsed.BaseURL,
-		Fingerprint: parsed.Fingerprint,
+		ServerURL:   creds.ServerURL,
+		Fingerprint: creds.Fingerprint,
+		DeviceID:    creds.DeviceID,
 		Verified:    true,
 	})
 	if err != nil {

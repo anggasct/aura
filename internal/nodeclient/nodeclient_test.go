@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
@@ -141,8 +142,13 @@ func TestNodeClientCommandLeaseVerificationAndReplay(t *testing.T) {
 }
 
 func TestNodeClientEventOutboxFlushAndPairVerify(t *testing.T) {
+	id, err := appdevice.LoadOrCreateIdentity(t.TempDir())
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
 	received := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/app/node/events":
 			var body struct {
@@ -153,8 +159,14 @@ func TestNodeClientEventOutboxFlushAndPairVerify(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"results":[]}`))
 		case "/v1/app/identity":
+			proof, pErr := id.SignIdentityChallenge(r.URL.Query().Get("nonce"), srv.URL)
+			if pErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			raw, _ := json.Marshal(proof)
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"public_key_b64":"cHVi","fingerprint":"fp-123"}`))
+			_, _ = w.Write(raw)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -174,12 +186,12 @@ func TestNodeClientEventOutboxFlushAndPairVerify(t *testing.T) {
 		t.Fatalf("FlushHTTP: n=%d received=%d err=%v", n, received, err)
 	}
 
-	parsed, err := ParsePairURI("aura://pair?url=" + srv.URL + "&code=ABCD-1234&fp=fp-123")
+	parsed, err := ParsePairURI("aura://pair?url=" + srv.URL + "&code=ABCD-1234&fp=" + id.Fingerprint())
 	if err != nil {
 		t.Fatalf("ParsePairURI: %v", err)
 	}
 	pub, err := VerifyServerIdentity(t.Context(), srv.Client(), parsed.BaseURL, parsed.Fingerprint)
-	if err != nil || pub != "cHVi" {
+	if err != nil || pub != id.PublicKeyBase64() {
 		t.Fatalf("VerifyServerIdentity: pub=%q err=%v", pub, err)
 	}
 	if _, err := VerifyServerIdentity(t.Context(), srv.Client(), parsed.BaseURL, "wrong-fp"); !fault.HasCode(err, ErrorCodeInvalidSignature) {

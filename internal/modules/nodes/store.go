@@ -315,7 +315,7 @@ func (s *Store) syncCapabilitiesTx(ctx context.Context, deviceID string, caps []
 		WHERE device_id = ? AND capability_id = ?`,
 		deviceID, CapCommandsDesktopAction,
 	).Scan(&ownerEnabled, &pinnedDigest)
-	if err == nil && ownerEnabled == 1 && pinnedDigest != "" && pinnedDigest != actionsDigest {
+	if err == nil && ownerEnabled == 1 && pinnedDigest != actionsDigest {
 		if _, execErr := conn.ExecContext(ctx, `
 			UPDATE device_node_capability
 			SET owner_enabled = 0, updated_at = ?
@@ -657,8 +657,10 @@ func (s *Store) CreateEnableRequest(ctx context.Context, deviceID, capabilityID,
 	if !capFound || !capRec.OSSupported {
 		return nil, nil, errorf(ErrorCodeCapabilityUnsupported, "capability %q is not supported by device %q", capabilityID, deviceID)
 	}
-
 	manifestSHA := manifestDigestForCapability(&node, capabilityID)
+	if capabilityID == CapCommandsDesktopAction && manifestSHA == "" {
+		return nil, nil, errorf(ErrorCodeCapabilityUnsupported, "device %q has no declared desktop_actions", deviceID)
+	}
 	argsDigest, fullArgs, err := EnableApprovalDigest(deviceID, capabilityID, policy, cfgStr, manifestSHA)
 	if err != nil {
 		return nil, nil, err
@@ -765,6 +767,9 @@ func (s *Store) EnableCapabilitySync(ctx context.Context, deviceID, capabilityID
 		return CapabilityRecord{}, errorf(ErrorCodeCapabilityUnsupported, "capability %q is not supported by device %q", capabilityID, deviceID)
 	}
 	manifestSHA := manifestDigestForCapability(&node, capabilityID)
+	if capabilityID == CapCommandsDesktopAction && manifestSHA == "" {
+		return CapabilityRecord{}, errorf(ErrorCodeCapabilityUnsupported, "device %q has no declared desktop_actions", deviceID)
+	}
 	nowStr := formatUTCNano(s.nowUTC())
 	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 		conn := dbsqlite.Conn(txCtx, s.db)
@@ -1042,7 +1047,10 @@ func (s *Store) ListUsageLogs(ctx context.Context, filter UsageLogFilter) ([]Usa
 	if s == nil || s.db == nil {
 		return nil, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
 	}
-	if filter.Limit <= 0 {
+	if filter.Limit < 0 {
+		return nil, newErr(ErrorCodeInvalidArgument, "limit must not be negative")
+	}
+	if filter.Limit == 0 {
 		filter.Limit = 50
 	}
 	if filter.Limit > 200 {
@@ -1146,7 +1154,10 @@ func (s *Store) ListUnconsumedEvents(ctx context.Context, ownerID string, limit 
 	if s == nil || s.db == nil {
 		return nil, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
 	}
-	if limit <= 0 {
+	if limit < 0 {
+		return nil, newErr(ErrorCodeInvalidArgument, "limit must not be negative")
+	}
+	if limit == 0 {
 		limit = 100
 	}
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
