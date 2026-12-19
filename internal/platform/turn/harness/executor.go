@@ -17,6 +17,7 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/durable"
+	"github.com/anggasct/aura/internal/platform/hooks"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/telemetry"
@@ -83,6 +84,7 @@ type Executor struct {
 	deferredDiscovery       DeferredDiscoveryConfig
 	deferredDiscoverySet    bool
 	clock                   func() time.Time
+	hooks                   hooks.Evaluator
 }
 
 type AgentResolver interface {
@@ -171,6 +173,13 @@ func WithBudgetLedger(ledger *usage.Ledger, modelDefinitionID string) ExecutorOp
 func WithBuiltinToolExecutor(executor BuiltinToolExecutor) ExecutorOption {
 	return func(e *Executor) error {
 		return e.loadBuiltins(executor)
+	}
+}
+
+func WithHooks(eval hooks.Evaluator) ExecutorOption {
+	return func(e *Executor) error {
+		e.hooks = eval
+		return nil
 	}
 }
 
@@ -360,6 +369,8 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		runCtx = withTurnTaintTracker(runCtx, taintTracker)
 		toolImages := newToolImageRegistry()
 		runCtx = withToolImageRegistry(runCtx, toolImages)
+		hookState := newTurnHookState(req, x.now)
+		runCtx = withTurnHookState(runCtx, hookState)
 		sessionService, err := NewSessionService(x.sessions)
 		if err != nil {
 			yield(turn.Event{}, err)
@@ -560,7 +571,19 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			x.observeTaintMark(runCtx, req.TurnID, mark.Source)
 			return yield(markEv, nil)
 		}
+		flushPendingHooks := func() bool {
+			pending := hookState.drainEvents()
+			for i := range pending {
+				if !yield(pending[i], nil) {
+					return false
+				}
+			}
+			return true
+		}
 		for ev, err := range loop.run(runCtx, req.PrincipalID, req.SessionID, content) {
+			if !flushPendingHooks() {
+				return
+			}
 			if err != nil {
 				if !flushPendingMark() {
 					return
@@ -618,6 +641,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 				return
 			}
 		}
+		flushPendingHooks()
 	}
 }
 
@@ -763,6 +787,11 @@ func (x *Executor) buildLoopWithModel(ctx context.Context, sessionService *Sessi
 	loop.sessions = sessionService
 	loop.callRunner = callRunner
 	loop.stream = stream
+	if x.hooks != nil {
+		loop.afterTool = x.afterTool
+		loop.stopVerifier = x.verifyStop
+		loop.maxStopRetries = x.hooks.MaxStopRetries()
+	}
 	if steerSrc := turn.SteerSourceFrom(ctx); steerSrc != nil {
 		tracker := turnTaintTrackerFromContext(ctx)
 		loop.steerSource = steerSrc
@@ -838,6 +867,10 @@ func (x *Executor) toolGate(callCtx context.Context, meta *CallMeta, toolName st
 }
 
 func (x *Executor) executeBuiltinTool(callCtx context.Context, meta *CallMeta, toolName string, args map[string]any, callDeadline time.Time) (map[string]any, error) {
+	return x.executeBuiltinToolWithApproval(callCtx, meta, toolName, args, callDeadline, "")
+}
+
+func (x *Executor) executeBuiltinToolWithApproval(callCtx context.Context, meta *CallMeta, toolName string, args map[string]any, callDeadline time.Time, forceApprovalReason string) (map[string]any, error) {
 	if meta == nil {
 		meta = &CallMeta{}
 	}
@@ -919,6 +952,7 @@ func (x *Executor) executeBuiltinTool(callCtx context.Context, meta *CallMeta, t
 		EventAuthor:         meta.AgentName,
 		ContentTaintTracked: access.contentTaintTracked,
 		VisionSupported:     access.visionSupported,
+		ForceApprovalReason: forceApprovalReason,
 	}
 	taintTracker := turnTaintTrackerFromContext(callCtx)
 	taintTracker.prepareCall(callCtx, slot, request, definition)
@@ -1368,6 +1402,7 @@ func (x *Executor) beforeTool(ctx context.Context, meta *CallMeta, t Tool, args 
 	}
 	callCtx := ctx
 	var callDeadline time.Time
+	callKey := hookCallKey(callCtx, meta)
 	if budget := turnToolBudgetFromContext(ctx); budget != nil {
 		slot, _ := toolcall.From(ctx)
 		decision, err := budget.check(ctx, slot, t.Name(), meta.FunctionCallID, args)
@@ -1375,6 +1410,9 @@ func (x *Executor) beforeTool(ctx context.Context, meta *CallMeta, t Tool, args 
 			return nil, err
 		}
 		if !decision.allowed {
+			if state := turnHookStateFromContext(callCtx); state != nil {
+				state.markToolSkipped(callKey)
+			}
 			return decision.refusal, nil
 		}
 		if !decision.softDeadline.IsZero() {
@@ -1386,13 +1424,54 @@ func (x *Executor) beforeTool(ctx context.Context, meta *CallMeta, t Tool, args 
 			}
 		}
 	}
+	var forceApprovalReason string
+	if x.hooks != nil {
+		access := turnAccessFromContext(callCtx)
+		callID := cmp.Or(meta.FunctionCallID, meta.InvocationID)
+		in := &hooks.PreToolInput{
+			SessionID:     meta.SessionID,
+			TurnID:        cmp.Or(turnIDFromContext(callCtx), meta.InvocationID),
+			AgentID:       access.agentID,
+			Origin:        string(access.origin),
+			ToolName:      t.Name(),
+			CallID:        callID,
+			Arguments:     args,
+			IsMutating:    x.isMutatingTool(t.Name()),
+			WorkspaceRoot: effectiveHookWorkspaceRoot(callCtx),
+		}
+		dec, recs, hookErr := runPreToolHook(callCtx, x.hooks, in, callKey)
+		if state := turnHookStateFromContext(callCtx); state != nil {
+			state.appendRecords(callCtx, "pre:"+callKey, recs)
+		}
+		if hookErr != nil {
+			return nil, hookErr
+		}
+		switch dec.Decision {
+		case hooks.DecisionDeny:
+			if state := turnHookStateFromContext(callCtx); state != nil {
+				state.markToolSkipped(callKey)
+			}
+			return map[string]any{
+				"error":           cmp.Or(dec.Reason, "tool call blocked by hook"),
+				"blocked_by_hook": dec.HookID,
+			}, nil
+		case hooks.DecisionRequireApproval:
+			forceApprovalReason = cmp.Or(dec.Reason, dec.HookID)
+		}
+	}
 	if t.Name() == auratools.ToolSearchToolName {
+		if forceApprovalReason != "" {
+			return nil, codedError(turn.ErrorCodePolicyDenied, "tool call requires approval by hook: "+forceApprovalReason, nil)
+		}
 		if rt, ok := t.(RunnableTool); ok {
 			return rt.Run(callCtx, meta, args)
 		}
 	}
 	if x.builtinsFor(t.Name()) != nil {
-		return x.executeBuiltinTool(callCtx, meta, t.Name(), args, callDeadline)
+		return x.executeBuiltinToolWithApproval(callCtx, meta, t.Name(), args, callDeadline, forceApprovalReason)
+	}
+	if forceApprovalReason != "" {
+		return nil, codedError(turn.ErrorCodePolicyDenied, "tool call requires approval by hook: "+forceApprovalReason, nil)
 	}
 	if err := x.toolGate(callCtx, meta, t.Name(), args); err != nil {
 		return nil, err
@@ -1401,4 +1480,119 @@ func (x *Executor) beforeTool(ctx context.Context, meta *CallMeta, t Tool, args 
 		return rt.Run(callCtx, meta, args)
 	}
 	return args, nil
+}
+
+func (x *Executor) afterTool(ctx context.Context, meta *CallMeta, t Tool, args, out map[string]any) (map[string]any, error) {
+	if meta == nil {
+		meta = &CallMeta{}
+	}
+	callKey := hookCallKey(ctx, meta)
+	state := turnHookStateFromContext(ctx)
+	if state != nil && state.consumeToolSkipped(callKey) {
+		return out, nil
+	}
+	wsRoot := effectiveHookWorkspaceRoot(ctx)
+	isMutating := x.isMutatingTool(t.Name())
+	if isMutating && state != nil {
+		state.recordMutation(t.Name(), args, wsRoot)
+	}
+	if x.hooks == nil {
+		return out, nil
+	}
+	access := turnAccessFromContext(ctx)
+	callID := cmp.Or(meta.FunctionCallID, meta.InvocationID)
+	in := &hooks.PostToolInput{
+		SessionID:     meta.SessionID,
+		TurnID:        cmp.Or(turnIDFromContext(ctx), meta.InvocationID),
+		AgentID:       access.agentID,
+		Origin:        string(access.origin),
+		ToolName:      t.Name(),
+		CallID:        callID,
+		Arguments:     args,
+		Result:        out,
+		IsMutating:    isMutating,
+		WorkspaceRoot: wsRoot,
+	}
+	dec, recs, err := runPostToolHook(ctx, x.hooks, in, callKey)
+	if state != nil {
+		state.appendRecords(ctx, "post:"+callKey, recs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(dec.Bundles) > 0 {
+		out["hook_diagnostics"] = dec.Bundles
+	}
+	return out, nil
+}
+
+func (x *Executor) verifyStop(ctx context.Context, meta *CallMeta, step, attempt, maxRetries int, finalText string) (StopVerifierOutcome, error) {
+	if x.hooks == nil {
+		return StopVerifierOutcome{}, nil
+	}
+	if meta == nil {
+		meta = &CallMeta{}
+	}
+	state := turnHookStateFromContext(ctx)
+	mutated, mutatedTools, changedPaths := state.mutationSnapshot()
+	access := turnAccessFromContext(ctx)
+	in := &hooks.StopInput{
+		SessionID:     meta.SessionID,
+		TurnID:        cmp.Or(turnIDFromContext(ctx), meta.InvocationID),
+		AgentID:       access.agentID,
+		Origin:        string(access.origin),
+		Attempt:       attempt,
+		MaxRetries:    maxRetries,
+		Mutated:       mutated,
+		MutatedTools:  mutatedTools,
+		ChangedPaths:  changedPaths,
+		FinalText:     finalText,
+		WorkspaceRoot: effectiveHookWorkspaceRoot(ctx),
+	}
+	dec, recs, matched, err := runStopHook(ctx, x.hooks, in, step)
+	if err != nil {
+		if state != nil {
+			state.appendRecords(ctx, fmt.Sprintf("stop:%06d", step), recs)
+		}
+		return StopVerifierOutcome{}, err
+	}
+	if !matched {
+		return StopVerifierOutcome{}, nil
+	}
+	if dec.Decision == hooks.DecisionBlock && attempt > maxRetries {
+		if len(recs) > 0 {
+			recs[len(recs)-1].Exhausted = true
+		} else {
+			recs = append(recs, hooks.EvaluationRecord{
+				HookID:    dec.HookID,
+				Event:     string(hooks.EventStop),
+				Decision:  hooks.DecisionBlock,
+				Reason:    dec.Reason,
+				Exhausted: true,
+			})
+		}
+	}
+	if state != nil {
+		state.appendRecords(ctx, fmt.Sprintf("stop:%06d", step), recs)
+	}
+	if dec.Decision == hooks.DecisionBlock {
+		return StopVerifierOutcome{
+			Matched:  true,
+			Block:    true,
+			Feedback: formatStopVerifierFeedback(&dec, attempt, maxRetries),
+		}, nil
+	}
+	return StopVerifierOutcome{Matched: true, Block: false}, nil
+}
+
+func (x *Executor) isMutatingTool(toolName string) bool {
+	if builtins := x.builtinsFor(toolName); builtins != nil {
+		defs := builtins.Definitions()
+		for i := range defs {
+			if defs[i].Name == toolName {
+				return defs[i].StateChanging || defs[i].Risk == auratools.RiskChange || defs[i].Risk == auratools.RiskDestructive
+			}
+		}
+	}
+	return isKnownMutatingToolName(toolName)
 }

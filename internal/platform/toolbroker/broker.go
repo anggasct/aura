@@ -77,6 +77,7 @@ type ToolRequest struct {
 	VisionSupported     bool
 
 	AllocateEventSequence bool
+	ForceApprovalReason   string
 }
 
 type ToolResult struct {
@@ -900,7 +901,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	interactiveOwnerChild := isInteractiveOwnerChild(&canonical, class)
 	nonAttendedStateChange := definition.Effectful && definition.StateChanging && (unattendedRequest(&canonical, definition) || (canonical.Origin == turn.OriginChild && (!interactiveOwnerChild || canonical.Tainted)) || canonical.Origin == turn.OriginWorkflow)
 	strictRequiresApproval := strict && (definition.RequiresApproval || definition.Effectful || definition.ExternalSink)
-	if (guarded || tainted || nonAttendedStateChange || strictRequiresApproval || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
+	hookApproval := strings.TrimSpace(canonical.ForceApprovalReason) != ""
+	if (guarded || tainted || nonAttendedStateChange || strictRequiresApproval || hookApproval || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
 		decision.Outcome = approval.OutcomeRequireApproval
 		policyOutcome = decision.Outcome
 	}
@@ -923,6 +925,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		} else {
 			decision.ReasonCode = approval.ReasonUntrustedInput
 		}
+	} else if hookApproval && decision.Outcome == approval.OutcomeRequireApproval {
+		decision.ReasonCode = "hook:" + strings.TrimSpace(canonical.ForceApprovalReason)
 	}
 	if definition.Effectful {
 		if b.effects == nil {
@@ -1018,8 +1022,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				previewLines = admitted.lines
 			}
 		}
-		call := &authorization{canonical: &canonical, definition: definition, decision: decision, previewLines: previewLines, standingAllowed: definition.StandingGrantAllowed() && !guarded && !strict && canonical.Origin != turn.OriginChild}
-		if !strict && decision.Outcome == approval.OutcomeRequireApproval && standingCovers(class, definition, guarded, canonical.Tainted) {
+		call := &authorization{canonical: &canonical, definition: definition, decision: decision, previewLines: previewLines, standingAllowed: definition.StandingGrantAllowed() && !guarded && !hookApproval && !strict && canonical.Origin != turn.OriginChild}
+		if !strict && !hookApproval && decision.Outcome == approval.OutcomeRequireApproval && standingCovers(class, definition, guarded, canonical.Tainted) {
 			call.standing, err = b.standingGrant(ctx, slot, call)
 			if err != nil {
 				approvalState = ApprovalRejected
@@ -1036,6 +1040,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			class == principal.ClassOwner &&
 			definition.Operation == "" &&
 			!guarded &&
+			!hookApproval &&
 			canonical.Origin != "" &&
 			(canonical.Origin != turn.OriginChild || interactiveOwnerChild) &&
 			canonical.Origin != turn.OriginWorkflow &&

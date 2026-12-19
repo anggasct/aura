@@ -64,6 +64,7 @@ import (
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
+	hooksops "github.com/anggasct/aura/internal/platform/hooks/ops"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
@@ -751,6 +752,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				t.Fatalf("security.NewPolicy: %v", err)
 			}
 			securityOperations := securityops.NewOperations(secPolicy)
+			hooksOperations := hooksops.NewOperations(nil)
 			planMod, err := plan.New(&plan.ServiceOptions{Config: plan.Default(), Store: turnstore.NewTurnStore(db), Now: clock.Now})
 			if err != nil {
 				t.Fatalf("plan.New: %v", err)
@@ -930,6 +932,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				proactiveMod.Bindings(),
 				profileOperations.Bindings(),
 				securityOperations.Bindings(),
+				hooksOperations.Bindings(),
 				selfImproveMod.Bindings(),
 				turnOperations.Bindings(),
 				skillsOperations.Bindings(),

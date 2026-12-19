@@ -22,6 +22,10 @@ capabilities:
 security:
   approval_mode: auto_safe
   sandbox_mode: enforce
+hooks:
+  enabled: false
+  max_stop_retries: 2
+  default_timeout: 10s
 plan:
   enabled: true
   max_steps: 32

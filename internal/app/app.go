@@ -73,6 +73,8 @@ import (
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/hooks"
+	hooksops "github.com/anggasct/aura/internal/platform/hooks/ops"
 	"github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -811,6 +813,7 @@ type build struct {
 	doomLoopRecorder *telemetry.DoomLoopRecorder
 	workspaceTracker *workspace.Tracker
 	securityPolicy   *security.Policy
+	hooksEngine      *hooks.Engine
 	planMod          *plan.Module
 	wiring           toolWiring
 	liveEvents       *turn.EventBus
@@ -1963,9 +1966,23 @@ func (b *build) buildTurnRuntime() error {
 			channels = b.presenceBridge.WrapChannels(channels)
 		}
 	}
+	hooksWorkspace := ""
+	if b.cfg.Tools != nil {
+		hooksWorkspace = b.cfg.Tools.Workspace
+	}
+	hooksEngine, err := hooks.NewEngine(&hooks.EngineConfig{
+		Config:        b.cfg.Hooks,
+		Scripts:       &skillsScriptSource{engine: b.skillsEngine},
+		WorkspaceRoot: hooksWorkspace,
+		Vault:         resolvedAllSecrets(b.cfg),
+	})
+	if err != nil {
+		return err
+	}
+	b.hooksEngine = hooksEngine
 	var broker turn.ToolBroker = terminal.DenyPolicy{}
 	b.operationPort = harness.NewOperationPort()
-	execOpts := append([]harness.ExecutorOption{harness.WithToolBudget(toolBudgetFromRuntime(&b.cfg.Runtime)), harness.WithOperations(b.operationPort)}, b.execOpts...)
+	execOpts := append([]harness.ExecutorOption{harness.WithToolBudget(toolBudgetFromRuntime(&b.cfg.Runtime)), harness.WithOperations(b.operationPort), harness.WithHooks(b.hooksEngine)}, b.execOpts...)
 	if dd := deferredDiscoveryFromTools(b.cfg.Tools); dd != nil {
 		execOpts = append(execOpts, harness.WithDeferredDiscovery(*dd))
 	}
@@ -1980,7 +1997,7 @@ func (b *build) buildTurnRuntime() error {
 		return err
 	}
 	b.executor = executor
-	hooks := slices.Clone(b.turnHooks)
+	turnHooks := slices.Clone(b.turnHooks)
 	if b.onServer() && b.db != nil {
 		titler, tErr := buildSessionTitler(b.cfg, b.db, b.models, b.server.appHub, b.logger)
 		if tErr != nil {
@@ -1989,7 +2006,7 @@ func (b *build) buildTurnRuntime() error {
 		if err := b.group.Add(server.Background("session_titler", titler.Run)); err != nil {
 			return err
 		}
-		hooks = append(hooks, titler)
+		turnHooks = append(turnHooks, titler)
 	}
 	outcomeHooks := slices.Clone(b.outcomeHooks)
 	var onTurnCancel func(context.Context, *turn.TurnRequest)
@@ -2042,7 +2059,7 @@ func (b *build) buildTurnRuntime() error {
 		RepliesToRequester:     b.repliesToRequester,
 		Skills:                 b.modules.skillRenderer,
 		Durable:                durableConfig,
-		PostTurnHook:           composeTurnHooks(hooks),
+		PostTurnHook:           composeTurnHooks(turnHooks),
 		PostTurnOutcomeHook:    composeOutcomeHooks(outcomeHooks),
 		OnTurnCancel:           onTurnCancel,
 		CountTurn:              countTurn,
@@ -2628,6 +2645,7 @@ func (b *build) buildOperations() error {
 		modelOperations.Bindings(),
 		principalOperations.Bindings(),
 		securityops.NewOperations(b.securityPolicy).Bindings(),
+		hooksops.NewOperations(b.hooksEngine).Bindings(),
 		turnOperations.Bindings(),
 		storageOperations.Bindings(),
 		syncOperations.Bindings(),

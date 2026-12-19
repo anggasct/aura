@@ -782,7 +782,7 @@ type turnStartRecord struct {
 	Journal   int       `json:"journal"`
 }
 
-const turnJournalVersion = 6
+const turnJournalVersion = 7
 
 func decodeTurnStart(raw []byte) (turnStartRecord, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))

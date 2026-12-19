@@ -30,6 +30,7 @@ type BuiltinToolDefinition struct {
 	Orchestration        bool
 	Operation            string
 	Risk                 auratools.Risk
+	StateChanging        bool
 	OutputCanTaint       bool
 	LinkArgument         string
 	QueryArgument        string
@@ -75,6 +76,7 @@ type BuiltinToolRequest struct {
 
 	ContentTaintTracked bool
 	VisionSupported     bool
+	ForceApprovalReason string
 }
 
 type BuiltinToolResult struct {

@@ -200,6 +200,7 @@ const (
 	EventKindTurnCancelled    = "turn.cancelled"
 	EventKindSkillActivated   = "skill.activated.v1"
 	EventKindSessionTainted   = "session.tainted.v1"
+	EventKindHookEvaluated    = "hook.evaluated.v1"
 )
 
 const AuthorSystem = "system"

@@ -12,7 +12,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 
 	wantTop := []string{
 		"agents", "apikey", "approvals", "attachments", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "devices", "doctor",
-		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
+		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "hooks", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
 		"models", "owner", "pairing", "persona", "plan", "plugin", "principal", "proactive", "profile",
 		"security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "todo", "usage", "version", "voice", "workflow", "workspace",
 	}
@@ -52,6 +52,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"goals":       {"approve", "cancel", "check", "create", "edit", "list", "pause", "plan", "resume", "show"},
 		"grants":      {"list", "revoke"},
 		"handoff":     {"list", "release", "reply"},
+		"hooks":       {"list", "test"},
 		"improve":     {"control", "decide", "list", "run", "runs", "show", "status", "undo", "zone"},
 		"interpreter": {"install", "list", "remove"},
 		"kb":          {"add", "check", "embed", "folder", "list", "rebuild", "refresh", "remove", "show", "trust", "unembed", "untrust"},

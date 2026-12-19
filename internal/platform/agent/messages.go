@@ -130,6 +130,7 @@ const (
 	MessageCommandSummaryStorage       = "command_summary_storage"
 	MessageCommandSummaryExec          = "command_summary_exec"
 	MessageCommandSummarySecurity      = "command_summary_security"
+	MessageCommandSummaryHooks         = "command_summary_hooks"
 	MessageCommandSummaryPlan          = "command_summary_plan"
 	MessageCommandSummaryTodo          = "command_summary_todo"
 	MessageCommandSummaryProactive     = "command_summary_proactive"
@@ -320,6 +321,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryStorage:       "Inspect and reconcile local storage",
 		MessageCommandSummaryExec:          "Manage auto-approved exec command prefixes",
 		MessageCommandSummarySecurity:      "Manage owner approval and sandbox modes",
+		MessageCommandSummaryHooks:         "Inspect and test declarative lifecycle hooks",
 		MessageCommandSummaryPlan:          "Plan-then-approve-then-execute mode",
 		MessageCommandSummaryTodo:          "Inspect or clear the session todo checklist",
 		MessageCommandSummaryProactive:     "Manage proactive checks, briefs, triggers, and budget",
@@ -453,6 +455,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryStorage:       "Periksa dan rekonsiliasi penyimpanan lokal",
 		MessageCommandSummaryExec:          "Kelola awalan perintah exec yang disetujui otomatis",
 		MessageCommandSummarySecurity:      "Kelola mode persetujuan dan sandbox pemilik",
+		MessageCommandSummaryHooks:         "Periksa dan uji hook siklus hidup deklaratif",
 		MessageCommandSummaryPlan:          "Mode rencana, persetujuan, lalu eksekusi bertahap",
 		MessageCommandSummaryTodo:          "Lihat atau bersihkan daftar todo sesi aktif",
 		MessageCommandSummaryProactive:     "Kelola pemeriksaan proaktif, ringkasan, pemicu, dan anggaran",

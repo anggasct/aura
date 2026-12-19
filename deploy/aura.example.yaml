@@ -10,6 +10,22 @@ version: 1
 #   delivery_mode: queue          # queue | steer | interrupt (default: queue; override per session via /sessions mode)
 #   max_pending_steers: 8         # 1..64 pending steer messages per active turn
 
+# hooks:
+#   enabled: false
+#   max_stop_retries: 2           # 0..5 bounded Stop verifier retries per turn
+#   default_timeout: 10s          # 500ms..60s per hook evaluation
+#   rules:
+#     - id: deny-prod-manifests
+#       event: pre_tool_use       # pre_tool_use | post_tool_use | stop
+#       mode: builtin_guard       # builtin_guard | script (script requires 64-hex sha256 pin)
+#       match:
+#         tools: ["write_file", "edit_file"]
+#         path_globs: ["deploy/prod/**"]
+#       guard:
+#         action: deny            # deny | require_approval
+#         deny_path_globs: ["deploy/prod/**"]
+#         reason: "production manifests are protected"
+
 models:
   definitions:
     primary:

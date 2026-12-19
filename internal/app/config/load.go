@@ -149,6 +149,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 	return errors.Join(
 		configkit.Under("capabilities", cfg.Capabilities.Validate()),
 		configkit.Under("security", cfg.Security.Validate()),
+		configkit.Under("hooks", cfg.Hooks.Validate()),
 		configkit.Under("plan", cfg.Plan.Validate()),
 		configkit.Under("lsp", cfg.LSP.Validate()),
 		configkit.Under("models", cfg.Models.Validate()),

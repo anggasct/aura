@@ -74,7 +74,7 @@ func NewSandboxRunner(cfg *SandboxRunnerConfig) *SandboxRunner {
 	return &SandboxRunner{
 		scripts:     cfg.Scripts,
 		stagingRoot: stagingRoot,
-		path:        sanitizePath(cfg.Path),
+		path:        SanitizeRunnerPath(cfg.Path),
 		vault:       cfg.Vault,
 		now:         now,
 		runCmd:      runCmd,
@@ -136,7 +136,7 @@ func (r *SandboxRunner) Evaluate(ctx context.Context, spec *Spec, input *Input) 
 		return fail("digest_mismatch")
 	}
 
-	interpreter := classifyInterpreter(spec.Script, content)
+	interpreter := ClassifyInterpreter(spec.Script, content)
 	if interpreter == "unsupported" {
 		return fail("unsupported_interpreter")
 	}
@@ -185,7 +185,7 @@ func (r *SandboxRunner) Evaluate(ctx context.Context, spec *Spec, input *Input) 
 		return fail("staging_failed")
 	}
 
-	cmd, argv := buildInterpreterCommand(interpreter, stagedPath)
+	cmd, argv := BuildInterpreterCommand(interpreter, stagedPath)
 	timeout := clampTimeout(spec.Timeout)
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
@@ -201,7 +201,7 @@ func (r *SandboxRunner) Evaluate(ctx context.Context, spec *Spec, input *Input) 
 
 	readOnly := make([]string, 0, 6)
 	readOnly = append(readOnly, roDir)
-	readOnly = append(readOnly, existingRuntimeRoots()...)
+	readOnly = append(readOnly, ExistingRuntimeRoots()...)
 
 	sbSpec := &sandbox.Spec{
 		Profile:        sandbox.ProfileInterpreter,
@@ -240,7 +240,7 @@ func (r *SandboxRunner) Evaluate(ctx context.Context, spec *Spec, input *Input) 
 		return fail("sandbox_failed")
 	}
 
-	if code := classifySandboxFailure(&sbResult); code != "" {
+	if code := ClassifySandboxFailure(&sbResult); code != "" {
 		return fail(code)
 	}
 	if sbResult.StdoutTruncated || len(sbResult.Stdout) > MaxStdoutBytes {
@@ -324,7 +324,7 @@ func (r *SandboxRunner) decodeOutcome(stdout []byte, mode string, durationMS int
 	}
 }
 
-func classifySandboxFailure(r *sandbox.Result) string {
+func ClassifySandboxFailure(r *sandbox.Result) string {
 	switch {
 	case r.TimedOut:
 		return "timeout"
@@ -355,7 +355,7 @@ func clampTimeout(d time.Duration) time.Duration {
 	return d
 }
 
-func sanitizePath(raw string) string {
+func SanitizeRunnerPath(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n\x00") {
 		return defaultRunnerPath
@@ -363,7 +363,7 @@ func sanitizePath(raw string) string {
 	return trimmed
 }
 
-func existingRuntimeRoots() []string {
+func ExistingRuntimeRoots() []string {
 	candidates := []string{"/usr", "/bin", "/lib", "/lib64", "/sbin"}
 	out := make([]string, 0, len(candidates))
 	for _, root := range candidates {
@@ -374,7 +374,7 @@ func existingRuntimeRoots() []string {
 	return out
 }
 
-func classifyInterpreter(relPath string, content []byte) string {
+func ClassifyInterpreter(relPath string, content []byte) string {
 	if !utf8.Valid(content) {
 		return "unsupported"
 	}
@@ -419,7 +419,7 @@ func classifyInterpreter(relPath string, content []byte) string {
 	}
 }
 
-func buildInterpreterCommand(interpreter, stagedPath string) (cmd string, argv []string) {
+func BuildInterpreterCommand(interpreter, stagedPath string) (cmd string, argv []string) {
 	switch interpreter {
 	case "sh":
 		return "/bin/sh", []string{stagedPath}

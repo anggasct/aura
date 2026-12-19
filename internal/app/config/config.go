@@ -36,6 +36,7 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/hooks"
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -67,6 +68,7 @@ type Config struct {
 	Replay          turnops.Config              `json:"replay"`
 	Capabilities    capability.Config           `json:"capabilities"`
 	Security        security.Config             `json:"security"`
+	Hooks           hooks.Config                `json:"hooks"`
 	Plan            plan.Config                 `json:"plan"`
 	Tools           *Tools                      `json:"tools,omitempty"`
 	Agents          *auraagent.Config           `json:"agents,omitempty"`
@@ -131,6 +133,7 @@ func Default() Config {
 		Replay:       turnops.DefaultConfig(),
 		Capabilities: capability.Default(),
 		Security:     security.Default(),
+		Hooks:        hooks.Default(),
 		Plan:         plan.Default(),
 		Agents:       &defaultAgents,
 		Workflows:    &defaultWorkflows,

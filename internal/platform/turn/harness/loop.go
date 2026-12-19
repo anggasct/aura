@@ -29,6 +29,16 @@ type BeforeModelCallback func(ctx context.Context, meta *CallMeta, req *llm.LLMR
 
 type BeforeToolCallback func(ctx context.Context, meta *CallMeta, t Tool, args map[string]any) (map[string]any, error)
 
+type AfterToolCallback func(ctx context.Context, meta *CallMeta, t Tool, args map[string]any, out map[string]any) (map[string]any, error)
+
+type StopVerifierOutcome struct {
+	Matched  bool
+	Block    bool
+	Feedback string
+}
+
+type StopVerifierFunc func(ctx context.Context, meta *CallMeta, step, attempt, maxRetries int, finalText string) (StopVerifierOutcome, error)
+
 type turnLoop struct {
 	agentName            string
 	description          string
@@ -38,6 +48,9 @@ type turnLoop struct {
 	toolsets             []Toolset
 	beforeModel          []BeforeModelCallback
 	beforeTool           BeforeToolCallback
+	afterTool            AfterToolCallback
+	stopVerifier         StopVerifierFunc
+	maxStopRetries       int
 	isAuthorizedDeferred func(name string) bool
 	sessions             *SessionService
 	callRunner           *toolCallRunner
@@ -98,6 +111,8 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 		modelStep := 0
 		steerCheckStep := 0
 		steerRounds := 0
+		stopCheckStep := 0
+		stopRetries := 0
 		for {
 			if ctx.Err() != nil {
 				yield(nil, ctx.Err())
@@ -229,6 +244,32 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 						steerRounds++
 						thoughtOnlyCount = 0
 						continue
+					}
+				}
+				if l.stopVerifier != nil {
+					stopCheckStep++
+					outcome, stopErr := l.stopVerifier(ctx, meta, stopCheckStep, stopRetries+1, l.maxStopRetries, extractTextContent(lastModelEv.Content))
+					if stopErr != nil {
+						yield(nil, stopErr)
+						return
+					}
+					if outcome.Matched && outcome.Block {
+						stopRetries++
+						if stopRetries <= l.maxStopRetries {
+							ev := llm.NewEvent(invocationID)
+							ev.ID = fmt.Sprintf("hook:stop:%d", stopCheckStep)
+							ev.Author = userAuthor
+							ev.Content = llm.NewContentFromText(outcome.Feedback, llm.RoleUser)
+							if appErr := l.sessions.AppendEvent(ctx, sess, ev); appErr != nil {
+								yield(nil, appErr)
+								return
+							}
+							if !yield(ev, nil) {
+								return
+							}
+							thoughtOnlyCount = 0
+							continue
+						}
 					}
 				}
 				return
@@ -462,6 +503,22 @@ func (l *turnLoop) executeToolCalls(
 			}
 			if out == nil {
 				out = map[string]any{}
+			}
+			if l.afterTool != nil {
+				if _, blocked := out["blocked_by_hook"]; !blocked {
+					updated, afterErr := l.afterTool(taskCtx, meta, t, call.Args, out)
+					if afterErr != nil {
+						results[idx] = &llm.FunctionResponse{
+							ID:       call.ID,
+							Name:     call.Name,
+							Response: map[string]any{"error": afterErr.Error()},
+						}
+						return
+					}
+					if updated != nil {
+						out = updated
+					}
+				}
 			}
 			results[idx] = &llm.FunctionResponse{
 				ID:       call.ID,
