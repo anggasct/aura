@@ -2,7 +2,7 @@ package benchmark
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const schemaStepVersion = 86
+const schemaStepVersion = 88
 
 const schemaDDL = `
 CREATE TABLE benchmark_fixture (
