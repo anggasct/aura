@@ -53,6 +53,7 @@ import dev.aura.mobile.protocol.TalkUtterancePayload
 import dev.aura.mobile.protocol.TranscriptPayload
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.asStringOrNull
+import dev.aura.mobile.security.AppLockPolicy
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
 import dev.aura.mobile.security.PairedDeviceState
@@ -63,7 +64,10 @@ import dev.aura.mobile.talk.DeviceSpeechSynthesizer
 import dev.aura.mobile.talk.NoOpDeviceSpeechSynthesizer
 import dev.aura.mobile.talk.TalkGenerationGate
 import dev.aura.mobile.talk.WakeWordMatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -185,35 +189,64 @@ class AuraAppController(
     private val sendAudioBinaryFrame: suspend (BinaryAudioFrame) -> Boolean = { frame ->
         realtime.sendAudioFrame(frame)
     },
+    private val nowMs: () -> Long = { 0L },
+    private val appLockGraceMs: Long = AppLockPolicy.DEFAULT_BACKGROUND_GRACE_MS,
 ) {
+    private data class PendingDeepLink(
+        val eventType: String,
+        val refId: String,
+    )
+
+    companion object {
+        private const val EVENT_PAGE_LIMIT: Int = 100
+        private const val MAX_RETAINED_EVENTS: Int = 2_000
+        private const val MAX_EVENT_PAGES: Int = 50
+    }
+
     private val _state = MutableStateFlow(AuraUiState())
     val state: StateFlow<AuraUiState> = _state.asStateFlow()
     private var hasServerPersonas: Boolean = false
     private val talkGenerationGate = TalkGenerationGate()
     private var captionSeq: Long = 0L
+    private var assistantTranscriptGenerationId: Long = -1L
+    private var talkStartInFlight: Boolean = false
+    private var hasStarted: Boolean = false
+    private var lastBackgroundedAtMs: Long? = null
+    private var pendingDeepLink: PendingDeepLink? = null
 
     init {
         scope.launch {
             realtime.state.collect { conn ->
                 val prev = _state.value.connectionState
                 _state.update { it.copy(connectionState = conn) }
+                if (conn == RealtimeConnectionState.DISCONNECTED) {
+                    talkStartInFlight = false
+                }
                 if (conn == RealtimeConnectionState.CONNECTED && prev != RealtimeConnectionState.CONNECTED) {
-                    val cur = _state.value
-                    if (cur.route == AppRoute.VOICE && cur.talk.active && cur.talk.talkId.isBlank()) {
-                        val sid = cur.talk.sessionId.ifBlank { cur.activeSessionId }
-                        if (sid.isNotBlank()) {
-                            sendTalkStartFrame(sid, cur.activePersona, cur.talkPreferences)
-                        }
-                    }
+                    recoverTalkSessionAfterReconnect()
                 }
             }
         }
         scope.launch {
-            realtime.events.collect { ev -> handleRealtimeEvent(ev) }
+            realtime.controlEvents.collect { ev -> handleRealtimeEvent(ev) }
+        }
+        scope.launch {
+            realtime.audioEvents.collect { ev -> handleAudioReceived(ev.frame) }
         }
     }
 
+    fun ensureStarted(deepLinkPairUri: String? = null) {
+        if (hasStarted && _state.value.route != AppRoute.LOADING) {
+            if (!deepLinkPairUri.isNullOrBlank() && _state.value.paired == null) {
+                verifyPairingUri(deepLinkPairUri)
+            }
+            return
+        }
+        start(deepLinkPairUri)
+    }
+
     fun start(deepLinkPairUri: String? = null) {
+        hasStarted = true
         scope.launch {
             val paired = credentialStore.load()
             if (paired == null) {
@@ -263,11 +296,35 @@ class AuraAppController(
             }
 
             connectAndSync(paired)
+            if (!paired.appLockEnabled) {
+                flushPendingDeepLink()
+            }
         }
+    }
+
+    fun onAppBackgrounded() {
+        lastBackgroundedAtMs = nowMs()
+        realtime.flushCursorAsync(scope)
+    }
+
+    fun onAppForegrounded() {
+        val paired = _state.value.paired
+        if (paired != null && AppLockPolicy.shouldRelockOnForeground(
+                appLockEnabled = paired.appLockEnabled,
+                lastBackgroundedAtMs = lastBackgroundedAtMs,
+                nowMs = nowMs(),
+                graceMs = appLockGraceMs,
+            )
+        ) {
+            _state.update { it.copy(appLocked = true) }
+        }
+        lastBackgroundedAtMs = null
+        realtime.reconnectIfNeeded()
     }
 
     fun unlockAppLock() {
         _state.update { it.copy(appLocked = false) }
+        flushPendingDeepLink()
     }
 
     fun navigate(route: AppRoute) {
@@ -476,7 +533,7 @@ class AuraAppController(
                     activeToolSteps = if (isOnline) emptyList() else it.activeToolSteps,
                 )
             }
-            flushOutboxSafe()
+            flushOutboxSafe(originatingSessionId = sessionId)
         }
     }
 
@@ -922,21 +979,41 @@ class AuraAppController(
     }
 
     fun handleDeepLink(eventType: String, refId: String) {
+        val current = _state.value
+        if (current.appLocked || current.route == AppRoute.LOADING) {
+            pendingDeepLink = PendingDeepLink(eventType = eventType, refId = refId)
+            return
+        }
+        dispatchDeepLinkNow(PendingDeepLink(eventType = eventType, refId = refId))
+    }
+
+    private fun flushPendingDeepLink() {
+        val queued = pendingDeepLink ?: return
+        if (_state.value.appLocked || _state.value.route == AppRoute.LOADING) return
+        pendingDeepLink = null
+        dispatchDeepLinkNow(queued)
+    }
+
+    private fun dispatchDeepLinkNow(deepLink: PendingDeepLink) {
         scope.launch {
             val paired = _state.value.paired ?: credentialStore.load() ?: return@launch
             refreshSessionsAndApprovals(paired)
-            when (eventType) {
+            if (_state.value.appLocked) {
+                pendingDeepLink = deepLink
+                return@launch
+            }
+            when (deepLink.eventType) {
                 "approval" -> {
                     _state.update { it.copy(route = AppRoute.INBOX) }
-                    if (refId.isNotBlank()) {
-                        inspectApproval(refId)
+                    if (deepLink.refId.isNotBlank()) {
+                        inspectApproval(deepLink.refId)
                     }
                 }
                 "incoming_call" -> {
                     enterTalkMode()
                 }
                 "clarification", "turn_completed", "proactive_alert" -> {
-                    val target = _state.value.sessions.firstOrNull { it.id == refId }
+                    val target = _state.value.sessions.firstOrNull { it.id == deepLink.refId }
                     if (target != null) {
                         openSession(target)
                     } else {
@@ -974,6 +1051,8 @@ class AuraAppController(
         val initialTts = if (prefs.ttsMode == TalkTtsMode.SERVER) TalkBackend.SERVER else TalkBackend.DEVICE
 
         talkGenerationGate.reset(0L)
+        assistantTranscriptGenerationId = -1L
+        talkStartInFlight = false
         _state.update { st ->
             st.copy(
                 route = AppRoute.VOICE,
@@ -994,6 +1073,9 @@ class AuraAppController(
                     standby = startInStandby,
                     muted = false,
                     deviceSpeechAvailable = st.talk.deviceSpeechAvailable,
+                    deviceTtsSpeaking = false,
+                    serverSpeechDone = false,
+                    pendingTtsUtterances = 0,
                     micPermissionGranted = st.talk.micPermissionGranted,
                 ),
             )
@@ -1009,6 +1091,8 @@ class AuraAppController(
         val talkId = currentTalk.talkId
         val sessionId = currentTalk.sessionId.ifBlank { _state.value.activeSessionId }
         talkGenerationGate.reset(0L)
+        assistantTranscriptGenerationId = -1L
+        talkStartInFlight = false
         _state.update { st ->
             st.copy(
                 route = returnTo,
@@ -1017,6 +1101,9 @@ class AuraAppController(
                     active = false,
                     phase = TalkPhase.ENDED,
                     deviceSpeechAvailable = st.talk.deviceSpeechAvailable,
+                    deviceTtsSpeaking = false,
+                    serverSpeechDone = false,
+                    pendingTtsUtterances = 0,
                     micPermissionGranted = st.talk.micPermissionGranted,
                 ),
             )
@@ -1073,6 +1160,8 @@ class AuraAppController(
                     muted = if (nextStandby) false else st.talk.muted,
                     phase = if (st.talk.active) nextPhase else st.talk.phase,
                     deviceTtsSpeaking = if (nextStandby) false else st.talk.deviceTtsSpeaking,
+                    serverSpeechDone = if (nextStandby) false else st.talk.serverSpeechDone,
+                    pendingTtsUtterances = if (nextStandby) 0 else st.talk.pendingTtsUtterances,
                     playbackRms = if (nextStandby) 0f else st.talk.playbackRms,
                     partialUserText = "",
                 ),
@@ -1276,6 +1365,8 @@ class AuraAppController(
                     workRunning = nextWorkRunning,
                     activeTool = nextActiveTool,
                     deviceTtsSpeaking = false,
+                    serverSpeechDone = false,
+                    pendingTtsUtterances = 0,
                     playbackRms = 0f,
                     partialAssistantText = "",
                 ),
@@ -1332,7 +1423,7 @@ class AuraAppController(
         sessionId: String,
         agentId: String,
         prefs: TalkPreferences,
-    ) {
+    ): Boolean {
         val payload = AuraWireJson.encodeToJsonElement(
             TalkStartPayload.serializer(),
             TalkStartPayload(
@@ -1344,7 +1435,39 @@ class AuraAppController(
                 voice = prefs.voice,
             ),
         )
-        sendAudioJsonFrame("talk.start", sessionId.ifBlank { null }, payload)
+        talkStartInFlight = true
+        val sent = sendAudioJsonFrame("talk.start", sessionId.ifBlank { null }, payload)
+        if (!sent) {
+            talkStartInFlight = false
+        }
+        return sent
+    }
+
+    private suspend fun recoverTalkSessionAfterReconnect() {
+        val cur = _state.value
+        if (!cur.talk.active) return
+        if (cur.talk.talkId.isBlank() && talkStartInFlight) return
+        val sid = cur.talk.sessionId.ifBlank { cur.activeSessionId }
+        if (sid.isBlank()) return
+        stopLocalSpeechPlayback()
+        talkGenerationGate.reset(0L)
+        assistantTranscriptGenerationId = -1L
+        _state.update { st ->
+            if (!st.talk.active) {
+                st
+            } else {
+                st.copy(
+                    talk = st.talk.copy(
+                        talkId = "",
+                        deviceTtsSpeaking = false,
+                        serverSpeechDone = false,
+                        pendingTtsUtterances = 0,
+                        playbackRms = 0f,
+                    ),
+                )
+            }
+        }
+        sendTalkStartFrame(sid, cur.activePersona.ifBlank { "main" }, cur.talkPreferences)
     }
 
     private fun resolveIdleOrActivePhase(talk: TalkSessionState): TalkPhase = when {
@@ -1438,6 +1561,10 @@ class AuraAppController(
         scope.launch {
             stopLocalSpeechPlayback()
             talkGenerationGate.reset(0L)
+            assistantTranscriptGenerationId = -1L
+            talkStartInFlight = false
+            pendingDeepLink = null
+            lastBackgroundedAtMs = null
             revocationCoordinator.wipeOnRevocation()
             hasServerPersonas = false
             _state.update {
@@ -1464,52 +1591,84 @@ class AuraAppController(
             if (active.isNotBlank()) {
                 refreshSessionEvents(active)
             }
-            flushOutboxSafe()
+            flushOutboxSafe(originatingSessionId = active)
         }
     }
 
-    private suspend fun flushOutboxSafe() {
+    private suspend fun flushOutboxSafe(originatingSessionId: String? = null) {
+        val targetSid = originatingSessionId?.takeIf { it.isNotBlank() } ?: _state.value.activeSessionId
         try {
             outboxCoordinator.flushAll()
-            val sid = _state.value.activeSessionId
-            if (sid.isNotBlank()) {
-                val remaining = localStore.listOutboxForSession(sid)
+            if (targetSid.isNotBlank()) {
+                val remaining = localStore.listOutboxForSession(targetSid)
                 val hasError = remaining.any { !it.lastError.isNullOrBlank() }
-                _state.update {
-                    it.copy(
-                        outbox = remaining,
-                        turnRunning = if (hasError) false else it.turnRunning,
-                    )
+                if (_state.value.activeSessionId == targetSid) {
+                    _state.update {
+                        if (it.activeSessionId != targetSid) {
+                            it
+                        } else {
+                            it.copy(
+                                outbox = remaining,
+                                turnRunning = if (hasError) false else it.turnRunning,
+                            )
+                        }
+                    }
                 }
                 if (remaining.isEmpty()) {
-                    refreshSessionEvents(sid)
+                    refreshSessionEvents(targetSid)
                 }
             }
+        } catch (c: CancellationException) {
+            throw c
         } catch (_: Exception) {
-            _state.update { it.copy(turnRunning = false) }
+            if (targetSid.isBlank() || _state.value.activeSessionId == targetSid) {
+                _state.update { it.copy(turnRunning = false) }
+            }
         }
     }
 
     private suspend fun refreshSessionsAndApprovals(paired: PairedDeviceState) {
-        runCatching {
-            val sessions = api.listSessions(paired.baseUrl, paired.credential, limit = 50).sessions
-            localStore.upsertSessions(sessions)
-            val approvals = api.listApprovals(paired.baseUrl, paired.credential).approvals
-            localStore.replaceOpenApprovals(approvals)
-            val clarifications = api.listClarifications(paired.baseUrl, paired.credential).clarifications
-            localStore.replaceOpenClarifications(clarifications)
+        try {
+            val snapshot = coroutineScope {
+                val sessionsDeferred = async { api.listSessions(paired.baseUrl, paired.credential, limit = 50).sessions }
+                val approvalsDeferred = async { api.listApprovals(paired.baseUrl, paired.credential).approvals }
+                val clarificationsDeferred = async { api.listClarifications(paired.baseUrl, paired.credential).clarifications }
+                val personasDeferred = async {
+                    try {
+                        api.listPersonas(paired.baseUrl, paired.credential)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                val canvasDeferred = async {
+                    try {
+                        api.listCanvasPanels(paired.baseUrl, paired.credential)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                val sessions = sessionsDeferred.await()
+                val approvals = approvalsDeferred.await()
+                val clarifications = clarificationsDeferred.await()
+                val personasResp = personasDeferred.await()
+                val canvasResp = canvasDeferred.await()
+                SyncSnapshot(sessions, approvals, clarifications, personasResp, canvasResp)
+            }
+            localStore.upsertSessions(snapshot.sessions)
+            localStore.replaceOpenApprovals(snapshot.approvals)
+            localStore.replaceOpenClarifications(snapshot.clarifications)
             val storedSessions = localStore.listSessions()
-            val personasResp = runCatching {
-                api.listPersonas(paired.baseUrl, paired.credential)
-            }.getOrNull()
-            val canvasResp = runCatching {
-                api.listCanvasPanels(paired.baseUrl, paired.credential)
-            }.getOrNull()
-            val resolvedPersonas = if (personasResp != null && personasResp.personas.isNotEmpty()) {
+            val storedApprovals = localStore.listApprovals()
+            val storedClarifications = localStore.listClarifications()
+            val resolvedPersonas = if (snapshot.personasResp != null && snapshot.personasResp.personas.isNotEmpty()) {
                 hasServerPersonas = true
                 normalizeServerPersonas(
-                    personas = personasResp.personas,
-                    defaultAgentId = personasResp.defaultAgentId,
+                    personas = snapshot.personasResp.personas,
+                    defaultAgentId = snapshot.personasResp.defaultAgentId,
                     sessions = storedSessions,
                     activePersona = _state.value.activePersona,
                 )
@@ -1519,9 +1678,9 @@ class AuraAppController(
                 synthesizeFallbackPersonas(storedSessions, _state.value.activePersona)
             }
             _state.update { st ->
-                val resolvedCanvas = if (canvasResp != null) {
+                val resolvedCanvas = if (snapshot.canvasResp != null) {
                     sortCanvasPanels(
-                        canvasResp.panels.filterNot { p -> p.status.equals("dismissed", ignoreCase = true) },
+                        snapshot.canvasResp.panels.filterNot { p -> p.status.equals("dismissed", ignoreCase = true) },
                     )
                 } else {
                     st.canvasPanels
@@ -1532,43 +1691,92 @@ class AuraAppController(
                 st.copy(
                     sessions = storedSessions,
                     personas = resolvedPersonas,
-                    approvals = localStore.listApprovals(),
-                    clarifications = localStore.listClarifications(),
+                    approvals = storedApprovals,
+                    clarifications = storedClarifications,
                     canvasPanels = resolvedCanvas,
                     inspectingCanvasPanelId = resolvedInspectingCanvas,
                 )
             }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
         }
     }
 
-    private suspend fun refreshSessionEvents(sessionId: String) {
+    private data class SyncSnapshot(
+        val sessions: List<SessionSummary>,
+        val approvals: List<ApprovalCardView>,
+        val clarifications: List<ClarificationView>,
+        val personasResp: dev.aura.mobile.protocol.PersonasResponse?,
+        val canvasResp: dev.aura.mobile.protocol.CanvasPanelsResponse?,
+    )
+
+    internal suspend fun refreshSessionEvents(sessionId: String) {
         val paired = _state.value.paired ?: return
-        runCatching {
-            val after = localStore.latestEventSequence(sessionId)
-            val resp = api.listSessionEvents(paired.baseUrl, paired.credential, sessionId, afterSeq = after)
-            if (resp.events.isNotEmpty()) {
-                localStore.upsertEvents(sessionId, resp.events)
+        try {
+            var cursor = localStore.latestEventSequence(sessionId)
+            val fetched = mutableListOf<TurnEvent>()
+            var pages = 0
+            while (pages < MAX_EVENT_PAGES) {
+                pages++
+                val resp = api.listSessionEvents(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    sessionId = sessionId,
+                    afterSeq = cursor,
+                    limit = EVENT_PAGE_LIMIT,
+                )
+                val page = resp.events
+                if (page.isEmpty()) break
+                fetched.addAll(page)
+                if (fetched.size > MAX_RETAINED_EVENTS) {
+                    fetched.subList(0, fetched.size - MAX_RETAINED_EVENTS).clear()
+                }
+                val maxSeq = page.maxOf { it.sequence }
+                if (page.size < EVENT_PAGE_LIMIT || maxSeq <= cursor) break
+                cursor = maxSeq
+            }
+            if (fetched.isNotEmpty()) {
+                localStore.upsertEvents(sessionId, fetched)
+                val allStored = localStore.listEvents(sessionId)
+                val bounded = if (allStored.size > MAX_RETAINED_EVENTS) {
+                    allStored.takeLast(MAX_RETAINED_EVENTS)
+                } else {
+                    allStored
+                }
                 if (_state.value.activeSessionId == sessionId) {
-                    _state.update { it.copy(events = localStore.listEvents(sessionId)) }
+                    _state.update {
+                        if (it.activeSessionId == sessionId) it.copy(events = bounded) else it
+                    }
                 }
             }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
         }
     }
 
-    private suspend fun handleRealtimeEvent(event: RealtimeEvent) {
+    internal suspend fun handleRealtimeEvent(event: RealtimeEvent) {
         val paired = _state.value.paired
         when (event) {
             is RealtimeEvent.DeviceRevoked -> handleRevoked()
             is RealtimeEvent.Resumed -> {
-                if (paired != null) {
-                    flushOutboxSafe()
+                scope.launch {
+                    if (paired != null) {
+                        flushOutboxSafe()
+                    }
+                    recoverTalkSessionAfterReconnect()
                 }
             }
             is RealtimeEvent.SyncRequired -> {
-                if (paired != null) {
-                    refreshSessionsAndApprovals(paired)
-                    val sid = _state.value.activeSessionId
-                    if (sid.isNotBlank()) refreshSessionEvents(sid)
+                scope.launch {
+                    if (paired != null) {
+                        refreshSessionsAndApprovals(paired)
+                        val sid = _state.value.activeSessionId
+                        if (sid.isNotBlank()) refreshSessionEvents(sid)
+                        flushOutboxSafe(originatingSessionId = sid)
+                    }
+                    recoverTalkSessionAfterReconnect()
                 }
             }
             is RealtimeEvent.FrameReceived -> handleHubFrame(event.frame)
@@ -1654,7 +1862,8 @@ class AuraAppController(
                         }
                     }
                     "file.shared" -> if (isCurrent) {
-                        refreshSessionEvents(_state.value.activeSessionId)
+                        val sid = _state.value.activeSessionId
+                        scope.launch { refreshSessionEvents(sid) }
                     }
                     "session.tainted.v1" -> if (isCurrent) {
                         _state.update { it.copy(activeSessionTainted = true) }
@@ -1664,11 +1873,16 @@ class AuraAppController(
                             runCatching { AuraWireJson.decodeFromJsonElement<SessionUpdatedPayload>(it) }.getOrNull()
                         }
                         if (upd != null && upd.sessionId.isNotBlank() && upd.title.isNotBlank()) {
-                            applySessionTitleUpdate(upd.sessionId, upd.title, upd.titleLocked)
+                            scope.launch { applySessionTitleUpdate(upd.sessionId, upd.title, upd.titleLocked) }
                         }
                     }
                     "message.completed", "turn.completed", "turn.failed", "turn.cancelled" -> {
+                        realtime.flushCursorAsync(scope)
+                        val completedSessionId = frame.sessionId?.takeIf { it.isNotBlank() } ?: _state.value.activeSessionId
+                        val sessionMissingFromDrawer = completedSessionId.isNotBlank() &&
+                            _state.value.sessions.none { it.id == completedSessionId }
                         if (isCurrent) {
+                            val activeSid = _state.value.activeSessionId
                             _state.update {
                                 it.copy(
                                     turnRunning = false,
@@ -1676,7 +1890,14 @@ class AuraAppController(
                                     activeToolSteps = emptyList(),
                                 )
                             }
-                            refreshSessionEvents(_state.value.activeSessionId)
+                            scope.launch {
+                                refreshSessionEvents(activeSid)
+                                if (sessionMissingFromDrawer) {
+                                    refreshSessionsAndApprovals(paired)
+                                }
+                            }
+                        } else if (sessionMissingFromDrawer) {
+                            scope.launch { refreshSessionsAndApprovals(paired) }
                         }
                     }
                 }
@@ -1684,7 +1905,7 @@ class AuraAppController(
             "approval" -> {
                 when (frame.type) {
                     "approval.opened", "clarification.opened", "clarification.updated" -> {
-                        refreshSessionsAndApprovals(paired)
+                        scope.launch { refreshSessionsAndApprovals(paired) }
                     }
                     "approval.settled" -> {
                         val settled = frame.payload?.let {
@@ -1713,7 +1934,7 @@ class AuraAppController(
                                     )
                                 }
                             } else {
-                                refreshSessionsAndApprovals(paired)
+                                scope.launch { refreshSessionsAndApprovals(paired) }
                             }
                         }
                     }
@@ -1722,7 +1943,7 @@ class AuraAppController(
                             runCatching { AuraWireJson.decodeFromJsonElement<ClarificationSettledPayload>(it) }.getOrNull()
                         }
                         if (settled != null) {
-                            refreshSessionsAndApprovals(paired)
+                            scope.launch { refreshSessionsAndApprovals(paired) }
                         }
                     }
                 }
@@ -1785,6 +2006,8 @@ class AuraAppController(
                 val payload = frame.payload?.let {
                     runCatching { AuraWireJson.decodeFromJsonElement<TalkStartedPayload>(it) }.getOrNull()
                 } ?: return
+                talkStartInFlight = false
+                assistantTranscriptGenerationId = -1L
                 talkGenerationGate.onSessionStarted(payload.generationId)
                 val negotiatedMode = when (payload.mode.trim().lowercase()) {
                     "two_way" -> TalkMode.TWO_WAY
@@ -1816,6 +2039,9 @@ class AuraAppController(
                             effectiveTts = effTts,
                             generationId = payload.generationId.coerceAtLeast(1L),
                             phase = nextPhase,
+                            deviceTtsSpeaking = false,
+                            serverSpeechDone = false,
+                            pendingTtsUtterances = 0,
                             lastError = null,
                             fallbackNotice = notice,
                         ),
@@ -1838,6 +2064,8 @@ class AuraAppController(
                 if (serverPhase == TalkPhase.ENDED) {
                     stopLocalSpeechPlayback()
                     talkGenerationGate.reset(0L)
+                    talkStartInFlight = false
+                    assistantTranscriptGenerationId = -1L
                     _state.update { st ->
                         st.copy(
                             talk = st.talk.copy(
@@ -1846,6 +2074,8 @@ class AuraAppController(
                                 workRunning = false,
                                 activeTool = "",
                                 deviceTtsSpeaking = false,
+                                serverSpeechDone = false,
+                                pendingTtsUtterances = 0,
                                 playbackRms = 0f,
                             ),
                         )
@@ -1854,10 +2084,14 @@ class AuraAppController(
                 }
 
                 _state.update { st ->
+                    val isNewGeneration = payload.generationId > st.talk.generationId
+                    val resetTtsTracking = isNewGeneration && st.talk.pendingTtsUtterances == 0
+                    val nextServerSpeechDone = if (resetTtsTracking) false else st.talk.serverSpeechDone
+                    val nextDeviceTtsSpeaking = if (resetTtsTracking) false else st.talk.deviceTtsSpeaking
                     val effectivePhase = when {
                         st.talk.muted && serverPhase != TalkPhase.SPEAKING -> TalkPhase.MUTED
                         st.talk.standby && serverPhase == TalkPhase.LISTENING -> TalkPhase.STANDBY
-                        serverPhase == TalkPhase.LISTENING && st.talk.deviceTtsSpeaking -> TalkPhase.SPEAKING
+                        serverPhase == TalkPhase.LISTENING && nextDeviceTtsSpeaking -> TalkPhase.SPEAKING
                         else -> serverPhase
                     }
                     st.copy(
@@ -1866,6 +2100,8 @@ class AuraAppController(
                             phase = effectivePhase,
                             activeTool = payload.activeTool,
                             workRunning = payload.workRunning,
+                            deviceTtsSpeaking = nextDeviceTtsSpeaking,
+                            serverSpeechDone = nextServerSpeechDone,
                             playbackRms = if (effectivePhase != TalkPhase.SPEAKING) 0f else st.talk.playbackRms,
                         ),
                     )
@@ -1886,6 +2122,10 @@ class AuraAppController(
                 }
                 val cleanText = payload.text.trim()
                 if (cleanText.isEmpty()) return
+
+                if (role == "assistant" && payload.generationId > 0L) {
+                    assistantTranscriptGenerationId = payload.generationId
+                }
 
                 _state.update { st ->
                     if (role == "assistant") {
@@ -1950,20 +2190,31 @@ class AuraAppController(
                 }
                 val chunkText = payload.text.trim()
                 val genId = payload.generationId
+                val hasCanonicalTranscript = assistantTranscriptGenerationId == genId && genId > 0L
                 if (chunkText.isNotEmpty()) {
                     _state.update { st ->
-                        val combinedPartial = if (st.talk.partialAssistantText.isBlank()) {
+                        val isNewGen = genId > st.talk.generationId
+                        val basePending = if (isNewGen) 0 else st.talk.pendingTtsUtterances
+                        val baseServerDone = if (isNewGen) false else st.talk.serverSpeechDone
+                        val nextPending = basePending + 1
+                        val nextServerDone = baseServerDone || payload.final
+                        val nextPartial = if (hasCanonicalTranscript) {
+                            st.talk.partialAssistantText
+                        } else if (st.talk.partialAssistantText.isBlank() || isNewGen) {
                             chunkText
                         } else {
                             "${st.talk.partialAssistantText} $chunkText"
                         }
+                        val nextVoiceTranscript = if (hasCanonicalTranscript) st.voiceTranscriptAura else nextPartial
                         st.copy(
-                            voiceTranscriptAura = combinedPartial,
+                            voiceTranscriptAura = nextVoiceTranscript,
                             talk = st.talk.copy(
                                 generationId = maxOf(st.talk.generationId, genId),
                                 phase = TalkPhase.SPEAKING,
                                 deviceTtsSpeaking = true,
-                                partialAssistantText = combinedPartial,
+                                serverSpeechDone = nextServerDone,
+                                pendingTtsUtterances = nextPending,
+                                partialAssistantText = nextPartial,
                             ),
                         )
                     }
@@ -1976,25 +2227,38 @@ class AuraAppController(
                         onStart = {
                             if (talkGenerationGate.currentGenerationId == genId && talkGenerationGate.isBinaryPlaybackAllowed()) {
                                 _state.update { st ->
-                                    if (!st.talk.active) st else st.copy(
-                                        talk = st.talk.copy(
-                                            phase = TalkPhase.SPEAKING,
-                                            deviceTtsSpeaking = true,
-                                        ),
-                                    )
+                                    if (!st.talk.active || st.talk.generationId != genId) {
+                                        st
+                                    } else {
+                                        st.copy(
+                                            talk = st.talk.copy(
+                                                phase = TalkPhase.SPEAKING,
+                                                deviceTtsSpeaking = true,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         },
-                        onDone = { finalChunk ->
-                            if (finalChunk && talkGenerationGate.currentGenerationId == genId) {
+                        onDone = { _ ->
+                            if (talkGenerationGate.currentGenerationId == genId) {
                                 _state.update { st ->
-                                    if (!st.talk.active) st else {
+                                    if (!st.talk.active || st.talk.generationId != genId) {
+                                        st
+                                    } else {
+                                        val remaining = (st.talk.pendingTtsUtterances - 1).coerceAtLeast(0)
+                                        val finished = st.talk.serverSpeechDone && remaining == 0
                                         val nextTalk = st.talk.copy(
-                                            deviceTtsSpeaking = false,
-                                            playbackRms = 0f,
+                                            pendingTtsUtterances = remaining,
+                                            deviceTtsSpeaking = !finished,
+                                            playbackRms = if (finished) 0f else st.talk.playbackRms,
                                         )
                                         st.copy(
-                                            talk = nextTalk.copy(phase = resolveIdleOrActivePhase(nextTalk)),
+                                            talk = if (finished) {
+                                                nextTalk.copy(phase = resolveIdleOrActivePhase(nextTalk))
+                                            } else {
+                                                nextTalk
+                                            },
                                         )
                                     }
                                 }
@@ -2003,12 +2267,24 @@ class AuraAppController(
                     )
                 } else if (payload.final) {
                     _state.update { st ->
-                        if (!st.talk.deviceTtsSpeaking) {
-                            val nextTalk = st.talk.copy(playbackRms = 0f)
-                            st.copy(talk = nextTalk.copy(phase = resolveIdleOrActivePhase(nextTalk)))
-                        } else {
-                            st
-                        }
+                        if (!st.talk.active) return@update st
+                        val isNewGen = genId > st.talk.generationId
+                        val currentPending = if (isNewGen) 0 else st.talk.pendingTtsUtterances
+                        val finished = currentPending == 0
+                        val nextTalk = st.talk.copy(
+                            generationId = maxOf(st.talk.generationId, genId),
+                            serverSpeechDone = true,
+                            pendingTtsUtterances = currentPending,
+                            deviceTtsSpeaking = !finished,
+                            playbackRms = if (finished) 0f else st.talk.playbackRms,
+                        )
+                        st.copy(
+                            talk = if (finished) {
+                                nextTalk.copy(phase = resolveIdleOrActivePhase(nextTalk))
+                            } else {
+                                nextTalk
+                            },
+                        )
                     }
                 }
             }
@@ -2026,12 +2302,19 @@ class AuraAppController(
                 }
                 _state.update { st ->
                     if (!st.talk.active) return@update st
-                    if (st.talk.deviceTtsSpeaking) {
-                        st.copy(talk = st.talk.copy(playbackRms = 0f))
-                    } else {
-                        val nextTalk = st.talk.copy(playbackRms = 0f)
-                        st.copy(talk = nextTalk.copy(phase = resolveIdleOrActivePhase(nextTalk)))
-                    }
+                    val finished = st.talk.pendingTtsUtterances == 0
+                    val nextTalk = st.talk.copy(
+                        serverSpeechDone = true,
+                        deviceTtsSpeaking = !finished,
+                        playbackRms = 0f,
+                    )
+                    st.copy(
+                        talk = if (finished) {
+                            nextTalk.copy(phase = resolveIdleOrActivePhase(nextTalk))
+                        } else {
+                            nextTalk
+                        },
+                    )
                 }
             }
 

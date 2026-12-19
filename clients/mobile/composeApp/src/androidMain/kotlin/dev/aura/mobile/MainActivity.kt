@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,43 +24,25 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import dev.aura.mobile.android.AndroidAppLock
 import dev.aura.mobile.android.AndroidCrashReporter
-import dev.aura.mobile.android.AndroidDeviceSpeechSynthesizer
-import dev.aura.mobile.android.AndroidOnDeviceSpeechRecognizer
 import dev.aura.mobile.android.AndroidPushNotifications
 import dev.aura.mobile.android.AndroidQrScannerView
-import dev.aura.mobile.android.AndroidTalkAudioCoordinator
-import dev.aura.mobile.android.AndroidVoicePlayer
-import dev.aura.mobile.android.AndroidVoiceRecorder
-import dev.aura.mobile.domain.ApprovalCoordinator
-import dev.aura.mobile.domain.OutboxCoordinator
-import dev.aura.mobile.domain.PairingCoordinator
-import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.network.AuraApiClient
-import dev.aura.mobile.network.AuraRealtimeClient
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkSessionState
-import dev.aura.mobile.security.AndroidHardwareKeyStore
-import dev.aura.mobile.security.AndroidSecureCredentialStore
-import dev.aura.mobile.storage.AndroidEncryptedLocalStore
 import dev.aura.mobile.ui.screens.AuraAppRoot
 import dev.aura.mobile.ui.state.AppRoute
-import dev.aura.mobile.ui.state.AuraAppController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 
-class MainActivity : FragmentActivity() {
-    private lateinit var controller: AuraAppController
-    private lateinit var apiClient: AuraApiClient
-    private lateinit var realtimeClient: AuraRealtimeClient
-    private lateinit var voiceRecorder: AndroidVoiceRecorder
-    private lateinit var voicePlayer: AndroidVoicePlayer
-    private lateinit var onDeviceSpeechRecognizer: AndroidOnDeviceSpeechRecognizer
-    private lateinit var deviceSpeechSynthesizer: AndroidDeviceSpeechSynthesizer
-    private lateinit var talkAudioCoordinator: AndroidTalkAudioCoordinator
+class MainActivity : FragmentActivity(), ActivityHostHandle {
+    override val fragmentActivity: FragmentActivity
+        get() = this
+
+    private lateinit var container: AuraAppContainer
     private var requestedMicPermissionThisVisit: Boolean = false
 
     private val pickAttachmentLauncher =
@@ -72,110 +55,62 @@ class MainActivity : FragmentActivity() {
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (!granted) {
-                controller.showToast("Notifications disabled — Aura cannot alert proactively")
+                container.controller.showToast("Notifications disabled — Aura cannot alert proactively")
             }
         }
 
     private val audioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            controller.onMicPermissionChanged(granted)
+            container.controller.onMicPermissionChanged(granted)
             if (granted) {
-                val st = controller.state.value
-                talkAudioCoordinator.sync(st.route, st.talk, st.talkPreferences, hasMicPermission = true)
+                val st = container.controller.state.value
+                container.talkAudioCoordinator?.sync(st.route, st.talk, st.talkPreferences, hasMicPermission = true)
             } else {
-                controller.showToast("Microphone permission required for Talk Mode")
+                container.controller.showToast("Microphone permission required for Talk Mode")
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        AndroidPushNotifications.ensureChannels(applicationContext)
 
-        val credentialStore = AndroidSecureCredentialStore(applicationContext)
-        val localStore = AndroidEncryptedLocalStore(applicationContext, credentialStore)
-        val hardwareKeyStore = AndroidHardwareKeyStore { this }
+        container = (application as AuraApplication).container
+        container.attachActivity(this)
 
-        lateinit var appController: AuraAppController
-        voicePlayer = AndroidVoicePlayer(
-            onPlaybackRms = { rms -> appController.onPlaybackRmsUpdated(rms) },
-        )
-        onDeviceSpeechRecognizer = AndroidOnDeviceSpeechRecognizer(applicationContext)
-        deviceSpeechSynthesizer = AndroidDeviceSpeechSynthesizer(applicationContext)
-
-        apiClient = AuraApiClient(
-            onDeviceRevoked = { appController.handleRevoked() },
-        )
-        realtimeClient = AuraRealtimeClient(
-            httpClient = apiClient.httpClient,
-            onCursorAdvance = { epoch, seq -> credentialStore.updateCursor(epoch, seq) },
-            onDeviceRevoked = { appController.handleRevoked() },
-        )
-
-        val pairing = PairingCoordinator(apiClient, hardwareKeyStore, credentialStore)
-        val outbox = OutboxCoordinator(apiClient, localStore, credentialStore) { System.currentTimeMillis() }
-        val approvals = ApprovalCoordinator(apiClient, hardwareKeyStore, credentialStore, localStore)
-        val revocation = RevocationCoordinator(realtimeClient, localStore, credentialStore, hardwareKeyStore)
-
-        appController = AuraAppController(
-            scope = lifecycleScope,
-            api = apiClient,
-            realtime = realtimeClient,
-            localStore = localStore,
-            credentialStore = credentialStore,
-            pairingCoordinator = pairing,
-            outboxCoordinator = outbox,
-            approvalCoordinator = approvals,
-            revocationCoordinator = revocation,
-            deviceNameProvider = { "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80) },
-            platformName = "android",
-            onOutboundAudioFrame = { frame -> voicePlayer.playFrame(frame) },
-            onStopAudioPlayback = { voicePlayer.stopAndFlush() },
-            deviceSpeechSynthesizer = deviceSpeechSynthesizer,
-        )
-        controller = appController
-        voiceRecorder = AndroidVoiceRecorder(
-            context = applicationContext,
-            scope = lifecycleScope,
-            onPcmChunk = { seq, bytes, eou -> controller.sendPcmAudioChunk(seq, bytes, eou) },
-            onMicRms = { rms -> controller.onMicRmsUpdated(rms) },
-            onBargeInDetected = { talkAudioCoordinator.onVadBargeInDetected() },
-            isPlaybackActive = { controller.state.value.talk.isSpeaking },
-            isBargeInEnabled = { controller.state.value.talkPreferences.bargeInEnabled },
-        )
-        talkAudioCoordinator = AndroidTalkAudioCoordinator(
-            controller = controller,
-            recorder = voiceRecorder,
-            player = voicePlayer,
-            speechRecognizer = onDeviceSpeechRecognizer,
-            speechSynthesizer = deviceSpeechSynthesizer,
-        )
-
-        val pairUri = extractPairUri(intent)
-        controller.start(deepLinkPairUri = pairUri)
-        dispatchNotificationDeepLink(intent)
+        val pairUri = if (savedInstanceState == null) extractPairUri(intent) else null
+        container.controller.ensureStarted(deepLinkPairUri = pairUri)
+        if (savedInstanceState == null) {
+            dispatchNotificationDeepLink(intent)
+        }
         val previousCrash = AndroidCrashReporter.readLastCrash(applicationContext)
 
         setContent {
             AuraAppRoot(
-                controller = controller,
-                qrScannerSlot = { onScanned -> AndroidQrScannerView(onScanned = onScanned) },
+                controller = container.controller,
+                qrScannerSlot = { onScanned ->
+                    AndroidQrScannerView(
+                        onScanned = onScanned,
+                        onNonAuraQr = {
+                            container.controller.showToast("Not an Aura pairing QR code")
+                        },
+                    )
+                },
                 onPickPhoto = { pickAttachmentLauncher.launch("image/*") },
                 onPickFile = { pickAttachmentLauncher.launch("*/*") },
                 onCopyText = { text -> copyToClipboard(text) },
                 onShareText = { text -> sharePlainText(text) },
                 onSaveAttachment = { file ->
-                    controller.downloadAttachmentForAction(file) { ref, bytes ->
+                    container.controller.downloadAttachmentForAction(file) { ref, bytes ->
                         saveAttachmentToDownloads(ref, bytes)
                     }
                 },
                 onOpenAttachment = { file ->
-                    controller.downloadAttachmentForAction(file) { ref, bytes ->
+                    container.controller.downloadAttachmentForAction(file) { ref, bytes ->
                         openOrShareAttachment(ref, bytes, shareOnly = false)
                     }
                 },
                 onShareAttachment = { file ->
-                    controller.downloadAttachmentForAction(file) { ref, bytes ->
+                    container.controller.downloadAttachmentForAction(file) { ref, bytes ->
                         openOrShareAttachment(ref, bytes, shareOnly = true)
                     }
                 },
@@ -183,12 +118,13 @@ class MainActivity : FragmentActivity() {
                 onUnlockAppBiometric = {
                     AndroidAppLock.authenticate(
                         activity = this,
-                        onUnlocked = { controller.unlockAppLock() },
-                        onError = { msg -> controller.showToast(msg) },
+                        onUnlocked = { container.controller.unlockAppLock() },
+                        onError = { msg -> container.controller.showToast(msg) },
                     )
                 },
-                onStopVoicePlayback = { talkAudioCoordinator.stopPlaybackImmediately() },
+                onStopVoicePlayback = { container.talkAudioCoordinator?.stopPlaybackImmediately() },
                 onTalkStateChanged = { route, talk, prefs ->
+                    updateKeepScreenOn(route == AppRoute.VOICE)
                     syncTalkAudio(route, talk, prefs)
                 },
                 onRequestMicPermission = {
@@ -202,41 +138,46 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         val pairUri = extractPairUri(intent)
         if (!pairUri.isNullOrBlank()) {
-            controller.verifyPairingUri(pairUri)
+            container.controller.verifyPairingUri(pairUri)
         }
         dispatchNotificationDeepLink(intent)
     }
 
     override fun onStart() {
         super.onStart()
-        if (::talkAudioCoordinator.isInitialized) {
-            val st = controller.state.value
-            if (st.route == AppRoute.VOICE && st.talk.active) {
-                syncTalkAudio(st.route, st.talk, st.talkPreferences)
-            }
+        container.attachActivity(this)
+        container.onAppForegrounded()
+        val st = container.controller.state.value
+        updateKeepScreenOn(st.route == AppRoute.VOICE)
+        if (st.route == AppRoute.VOICE && st.talk.active) {
+            syncTalkAudio(st.route, st.talk, st.talkPreferences)
         }
     }
 
     override fun onStop() {
-        if (::talkAudioCoordinator.isInitialized) {
-            // Foreground-only capture guarantee: never keep microphone open while app is backgrounded.
-            talkAudioCoordinator.stopAllAudio(stopPlayback = false)
+        if (isChangingConfigurations) {
+            container.flushCursorOnConfigurationChange()
+        } else {
+            container.onAppBackgrounded()
         }
         super.onStop()
     }
 
     override fun onDestroy() {
-        if (::talkAudioCoordinator.isInitialized) {
-            talkAudioCoordinator.release()
-        } else {
-            voiceRecorder.stop()
-            voicePlayer.release()
-        }
-        realtimeClient.disconnect()
-        apiClient.close()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        container.detachActivity(this)
         super.onDestroy()
+    }
+
+    private fun updateKeepScreenOn(keepOn: Boolean) {
+        if (keepOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     private fun extractPairUri(intent: Intent?): String? {
@@ -247,7 +188,7 @@ class MainActivity : FragmentActivity() {
     private fun dispatchNotificationDeepLink(intent: Intent?) {
         val eventType = intent?.getStringExtra(AndroidPushNotifications.EXTRA_EVENT_TYPE) ?: return
         val refId = intent.getStringExtra(AndroidPushNotifications.EXTRA_REF_ID).orEmpty()
-        controller.handleDeepLink(eventType, refId)
+        container.controller.handleDeepLink(eventType, refId)
     }
 
     private fun copyToClipboard(text: String) {
@@ -274,14 +215,15 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun syncTalkAudio(route: AppRoute, talk: TalkSessionState, prefs: TalkPreferences) {
+        val coordinator = container.talkAudioCoordinator ?: return
         if (route != AppRoute.VOICE || !talk.active) {
             requestedMicPermissionThisVisit = false
-            talkAudioCoordinator.sync(route, talk, prefs, hasMicPermission = false)
+            coordinator.sync(route, talk, prefs, hasMicPermission = false)
             return
         }
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        talkAudioCoordinator.sync(route, talk, prefs, hasMicPermission = granted)
+        coordinator.sync(route, talk, prefs, hasMicPermission = granted)
         if (!granted && !requestedMicPermissionThisVisit) {
             requestedMicPermissionThisVisit = true
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -313,9 +255,9 @@ class MainActivity : FragmentActivity() {
                 }
             }
             result.onSuccess { (name, mime, bytes) ->
-                controller.uploadAttachment(name, mime, bytes)
+                container.controller.uploadAttachment(name, mime, bytes)
             }.onFailure { err ->
-                controller.showToast(err.message ?: "Failed to read attachment")
+                container.controller.showToast(err.message ?: "Failed to read attachment")
             }
         }
     }
@@ -366,9 +308,9 @@ class MainActivity : FragmentActivity() {
                 }
             }
             result.onSuccess { message ->
-                controller.showToast(message)
+                container.controller.showToast(message)
             }.onFailure { err ->
-                controller.showToast(err.message ?: "Failed to save $displayName")
+                container.controller.showToast(err.message ?: "Failed to save $displayName")
             }
         }
     }
@@ -401,7 +343,7 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             }.onFailure { err ->
-                controller.showToast(err.message ?: "Failed to open $safeName")
+                container.controller.showToast(err.message ?: "Failed to open $safeName")
             }
         }
     }

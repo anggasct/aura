@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import dev.aura.mobile.protocol.BinaryAudioFrame
+import dev.aura.mobile.talk.TalkPlayerPort
 import dev.aura.mobile.talk.computePcm16Rms
 import dev.aura.mobile.talk.normalizeRmsForVisual
 import java.util.concurrent.LinkedBlockingQueue
@@ -15,10 +16,12 @@ import kotlin.concurrent.withLock
 
 class AndroidVoicePlayer(
     private val onPlaybackRms: (Float) -> Unit = {},
-) {
+) : TalkPlayerPort {
     companion object {
         private const val SAMPLE_RATE_HZ = 16_000
-        private const val WRITE_SLICE_BYTES = 1_600 // 50 ms slices for fast barge-in preemption
+        private const val WRITE_SLICE_BYTES = 1_600
+        private const val IDLE_POLL_MS = 250L
+        private const val IDLE_PAUSE_NS = 500_000_000L
     }
 
     private data class QueuedPcm(
@@ -51,10 +54,7 @@ class AndroidVoicePlayer(
         }
     }
 
-    /**
-     * Immediately halts and flushes AudioTrack in <20 ms without waiting on a blocked write.
-     */
-    fun stopAndFlush() {
+    override fun stopAndFlush() {
         playbackEpoch.incrementAndGet()
         queue.clear()
         onPlaybackRms(0f)
@@ -67,7 +67,7 @@ class AndroidVoicePlayer(
         }
     }
 
-    fun release() {
+    override fun release() {
         if (!released.compareAndSet(false, true)) return
         playbackEpoch.incrementAndGet()
         queue.clear()
@@ -104,9 +104,10 @@ class AndroidVoicePlayer(
     }
 
     private fun runPlaybackLoop() {
+        var lastWriteNs = 0L
         while (!released.get()) {
             val item = try {
-                queue.poll(250, TimeUnit.MILLISECONDS)
+                queue.poll(IDLE_POLL_MS, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 if (released.get()) break
                 continue
@@ -114,6 +115,10 @@ class AndroidVoicePlayer(
 
             if (item == null) {
                 onPlaybackRms(0f)
+                if (lastWriteNs != 0L && (System.nanoTime() - lastWriteNs) >= IDLE_PAUSE_NS) {
+                    pauseTrackIfDrained()
+                    lastWriteNs = 0L
+                }
                 continue
             }
 
@@ -122,8 +127,21 @@ class AndroidVoicePlayer(
             }
 
             writePcmChunk(item)
+            lastWriteNs = System.nanoTime()
         }
         onPlaybackRms(0f)
+    }
+
+    private fun pauseTrackIfDrained() {
+        trackLock.withLock {
+            if (released.get() || queue.isNotEmpty()) return
+            val active = track ?: return
+            runCatching {
+                if (active.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    active.pause()
+                }
+            }
+        }
     }
 
     private fun writePcmChunk(item: QueuedPcm) {

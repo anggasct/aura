@@ -266,6 +266,8 @@ data class TalkSessionState(
     val fallbackNotice: String? = null,
     val deviceSpeechAvailable: Boolean = true,
     val deviceTtsSpeaking: Boolean = false,
+    val serverSpeechDone: Boolean = false,
+    val pendingTtsUtterances: Int = 0,
     val micPermissionGranted: Boolean = true,
 ) {
     val isSpeaking: Boolean

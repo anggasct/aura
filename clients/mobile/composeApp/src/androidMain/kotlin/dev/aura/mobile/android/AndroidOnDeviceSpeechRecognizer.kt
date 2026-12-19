@@ -2,21 +2,32 @@ package dev.aura.mobile.android
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import dev.aura.mobile.talk.OnDeviceSpeechRecognizer
+import dev.aura.mobile.talk.SpeechRecognizerBackoffPolicy
+import dev.aura.mobile.talk.SttBackoffDecision
+import dev.aura.mobile.talk.SttErrorKind
+import dev.aura.mobile.talk.resolveSpeechLanguageConfig
+import kotlinx.coroutines.CompletableDeferred
 import java.util.Locale
 
 class AndroidOnDeviceSpeechRecognizer(
     context: Context,
 ) : OnDeviceSpeechRecognizer {
+    companion object {
+        private const val LOG_TAG = "AuraTalkAudio"
+    }
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val backoffPolicy = SpeechRecognizerBackoffPolicy()
 
     private var recognizer: SpeechRecognizer? = null
     private var active: Boolean = false
@@ -30,7 +41,11 @@ class AndroidOnDeviceSpeechRecognizer(
     private var restartRunnable: Runnable? = null
 
     override val isAvailable: Boolean
-        get() = runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false)
+        get() = runCatching {
+            val onDeviceAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
+            onDeviceAvailable || SpeechRecognizer.isRecognitionAvailable(appContext)
+        }.getOrDefault(false)
 
     override fun startListening(
         language: String,
@@ -56,6 +71,7 @@ class AndroidOnDeviceSpeechRecognizer(
                 return@runOnMain
             }
 
+            backoffPolicy.reset()
             active = true
             cancelPendingRestart()
             startSessionOnMain()
@@ -64,13 +80,24 @@ class AndroidOnDeviceSpeechRecognizer(
 
     override fun stopListening() {
         runOnMain {
-            active = false
-            cancelPendingRestart()
-            onRmsCallback?.invoke(0f)
-            runCatching { recognizer?.cancel() }
-            runCatching { recognizer?.destroy() }
-            recognizer = null
+            stopListeningOnMain()
         }
+    }
+
+    suspend fun stopListeningAndAwait() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            stopListeningOnMain()
+            return
+        }
+        val done = CompletableDeferred<Unit>()
+        mainHandler.post {
+            try {
+                stopListeningOnMain()
+            } finally {
+                done.complete(Unit)
+            }
+        }
+        done.await()
     }
 
     override fun release() {
@@ -83,10 +110,34 @@ class AndroidOnDeviceSpeechRecognizer(
         }
     }
 
+    private fun stopListeningOnMain() {
+        active = false
+        cancelPendingRestart()
+        backoffPolicy.reset()
+        onRmsCallback?.invoke(0f)
+        runCatching { recognizer?.cancel() }
+        runCatching { recognizer?.destroy() }
+        recognizer = null
+    }
+
+    private fun createPlatformRecognizer(): SpeechRecognizer {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) }.getOrDefault(false)
+        ) {
+            val onDevice = runCatching {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+            }.getOrNull()
+            if (onDevice != null) {
+                return onDevice
+            }
+        }
+        return SpeechRecognizer.createSpeechRecognizer(appContext)
+    }
+
     private fun startSessionOnMain() {
         if (!active) return
         runCatching {
-            val sr = recognizer ?: SpeechRecognizer.createSpeechRecognizer(appContext).also { created ->
+            val sr = recognizer ?: createPlatformRecognizer().also { created ->
                 created.setRecognitionListener(listener)
                 recognizer = created
             }
@@ -120,6 +171,10 @@ class AndroidOnDeviceSpeechRecognizer(
     }
 
     private fun buildRecognizerIntent(language: String): Intent {
+        val cfg = resolveSpeechLanguageConfig(
+            requestedLanguage = language,
+            deviceLocaleTag = Locale.getDefault().toLanguageTag(),
+        )
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
@@ -128,19 +183,28 @@ class AndroidOnDeviceSpeechRecognizer(
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
         }
-        val tag = resolveLanguageTag(language)
-        if (tag != null) {
+        cfg.explicitLanguageTag?.let { tag ->
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, tag)
+        }
+        cfg.preferredLanguageTag?.let { pref ->
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, pref)
+        }
+        if (cfg.enableLanguageDetection && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+            intent.putStringArrayListExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                ArrayList(cfg.allowedDetectionLanguages),
+            )
         }
         return intent
     }
 
-    private fun resolveLanguageTag(language: String): String? = when (language.trim().lowercase()) {
-        "id", "id-id" -> "id-ID"
-        "en", "en-us" -> "en-US"
-        "auto", "" -> Locale.getDefault().toLanguageTag().takeIf { it.isNotBlank() }
-        else -> language.trim()
+    private fun classifyError(error: Int): SttErrorKind = when (error) {
+        SpeechRecognizer.ERROR_NO_MATCH,
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+        -> SttErrorKind.NO_SPEECH
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> SttErrorKind.PERMISSION_DENIED
+        else -> SttErrorKind.FATAL
     }
 
     private fun runOnMain(block: () -> Unit) {
@@ -158,7 +222,6 @@ class AndroidOnDeviceSpeechRecognizer(
 
         override fun onRmsChanged(rmsdB: Float) {
             if (!active) return
-            // Android SpeechRecognizer typically reports RMS in [-2f, 10f] dB.
             val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
             onRmsCallback?.invoke(normalized)
         }
@@ -172,28 +235,16 @@ class AndroidOnDeviceSpeechRecognizer(
         override fun onError(error: Int) {
             onRmsCallback?.invoke(0f)
             if (!active) return
-            when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                -> {
-                    scheduleRestart(220L)
+            val kind = classifyError(error)
+            when (val decision = backoffPolicy.onError(kind, "Speech recognition paused after repeated errors")) {
+                is SttBackoffDecision.RetryAfter -> {
+                    scheduleRestart(decision.delayMs)
                 }
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
-                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
-                SpeechRecognizer.ERROR_NETWORK,
-                SpeechRecognizer.ERROR_SERVER,
-                -> {
-                    scheduleRestart(750L)
-                }
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                is SttBackoffDecision.StopWithError -> {
+                    Log.w(LOG_TAG, "Speech recognizer stopped after error code=$error")
                     active = false
-                    onErrorCallback?.invoke(error, "Microphone permission required")
-                }
-                SpeechRecognizer.ERROR_AUDIO -> {
-                    scheduleRestart(900L)
-                }
-                else -> {
-                    scheduleRestart(600L)
+                    cancelPendingRestart()
+                    onErrorCallback?.invoke(error, decision.message)
                 }
             }
         }
@@ -206,6 +257,7 @@ class AndroidOnDeviceSpeechRecognizer(
                 ?.trim()
                 .orEmpty()
             if (best.isNotEmpty()) {
+                backoffPolicy.onSpeechResult()
                 onFinalCallback?.invoke(best)
             }
             if (active) {
@@ -221,6 +273,7 @@ class AndroidOnDeviceSpeechRecognizer(
                 ?.trim()
                 .orEmpty()
             if (partial.isNotEmpty()) {
+                backoffPolicy.onSpeechResult()
                 onPartialCallback?.invoke(partial)
             }
         }

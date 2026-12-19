@@ -9,15 +9,20 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import dev.aura.mobile.AuraApplication
 import dev.aura.mobile.MainActivity
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.PushWakeupPayload
 import dev.aura.mobile.security.AndroidSecureCredentialStore
+import dev.aura.mobile.security.PairedDeviceState
+import dev.aura.mobile.security.SecureCredentialStore
+import dev.aura.mobile.security.UnifiedPushValidator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +35,7 @@ object AndroidPushNotifications {
 
     const val EXTRA_EVENT_TYPE = "dev.aura.mobile.extra.EVENT_TYPE"
     const val EXTRA_REF_ID = "dev.aura.mobile.extra.REF_ID"
+    const val ACTION_UNIFIEDPUSH_REGISTER = "org.unifiedpush.android.distributor.REGISTER"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -58,6 +64,26 @@ object AndroidPushNotifications {
             description = "Scheduled briefs and proactive updates"
         }
         mgr.createNotificationChannels(listOf(approvals, tasks, proactive))
+    }
+
+    fun registerUnifiedPushDistributor(
+        context: Context,
+        distributorPackage: String,
+        token: String,
+    ) {
+        val registerIntent = Intent(ACTION_UNIFIEDPUSH_REGISTER).apply {
+            setPackage(distributorPackage)
+            putExtra("token", token)
+            putExtra("application", context.packageName)
+            val messenger = PendingIntent.getBroadcast(
+                context,
+                0,
+                Intent(context, AndroidUnifiedPushReceiver::class.java),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            putExtra("app", messenger)
+        }
+        context.sendBroadcast(registerIntent)
     }
 
     fun showContentFreeNotification(context: Context, payload: PushWakeupPayload) {
@@ -146,77 +172,107 @@ object AndroidPushNotifications {
 
 class AndroidUnifiedPushReceiver : BroadcastReceiver() {
     companion object {
+        private const val LOG_TAG = "AuraSecureStore"
         const val ACTION_NEW_ENDPOINT = "org.unifiedpush.android.connector.NEW_ENDPOINT"
         const val ACTION_MESSAGE = "org.unifiedpush.android.connector.MESSAGE"
         const val ACTION_UNREGISTERED = "org.unifiedpush.android.connector.UNREGISTERED"
+
+        internal fun shouldAcceptBroadcast(
+            paired: PairedDeviceState?,
+            senderPackage: String?,
+            intentToken: String?,
+        ): Boolean {
+            if (paired == null) return false
+            return UnifiedPushValidator.isAuthorizedBroadcast(
+                registeredDistributor = paired.unifiedPushDistributor,
+                registeredToken = paired.unifiedPushToken,
+                senderPackage = senderPackage,
+                intentToken = intentToken,
+            )
+        }
     }
 
-    private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     override fun onReceive(context: Context, intent: Intent) {
-        when (intent.action) {
-            ACTION_MESSAGE -> {
-                val raw = intent.getByteArrayExtra("bytesMessage")?.decodeToString()
-                    ?: intent.getStringExtra("message")
-                    ?: return
-                val payload = runCatching {
-                    AuraWireJson.decodeFromString(PushWakeupPayload.serializer(), raw)
-                }.getOrNull() ?: return
-                if (payload.v == 1) {
-                    AndroidPushNotifications.showContentFreeNotification(context, payload)
+        val action = intent.action ?: return
+        if (action != ACTION_MESSAGE && action != ACTION_NEW_ENDPOINT && action != ACTION_UNREGISTERED) {
+            return
+        }
+        val senderPackage = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            sentFromPackage
+        } else {
+            null
+        }
+        val intentToken = intent.getStringExtra("token")
+        val pending = goAsync()
+        val executionScope = (context.applicationContext as? AuraApplication)?.container?.appScope
+            ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        executionScope.launch(Dispatchers.IO) {
+            try {
+                val credStore = resolveCredentialStore(context)
+                val paired = credStore.load()
+                if (!shouldAcceptBroadcast(paired, senderPackage, intentToken)) {
+                    Log.w(LOG_TAG, "Rejected unauthorized UnifiedPush broadcast action=$action")
+                    return@launch
                 }
-            }
+                val authorized = paired ?: return@launch
+                when (action) {
+                    ACTION_MESSAGE -> {
+                        val raw = intent.getByteArrayExtra("bytesMessage")?.decodeToString()
+                            ?: intent.getStringExtra("message")
+                            ?: return@launch
+                        val payload = runCatching {
+                            AuraWireJson.decodeFromString(PushWakeupPayload.serializer(), raw)
+                        }.getOrNull() ?: return@launch
+                        if (payload.v == 1) {
+                            AndroidPushNotifications.showContentFreeNotification(context, payload)
+                        }
+                    }
 
-            ACTION_NEW_ENDPOINT -> {
-                val endpoint = intent.getStringExtra("endpoint")?.trim().orEmpty()
-                if (endpoint.isEmpty()) return
-                val pending = goAsync()
-                receiverScope.launch {
-                    try {
-                        val credStore = AndroidSecureCredentialStore(context)
-                        val paired = credStore.load() ?: return@launch
+                    ACTION_NEW_ENDPOINT -> {
+                        val endpoint = intent.getStringExtra("endpoint")?.trim().orEmpty()
+                        if (endpoint.isEmpty()) return@launch
                         val api = AuraApiClient()
                         try {
                             api.registerPush(
-                                baseUrl = paired.baseUrl,
-                                credential = paired.credential,
+                                baseUrl = authorized.baseUrl,
+                                credential = authorized.credential,
                                 request = PushRegistrationRequest(
                                     pushProvider = "unifiedpush",
                                     pushTarget = endpoint,
                                 ),
                             )
-                            credStore.save(paired.copy(pushProvider = "unifiedpush", pushTarget = endpoint))
+                            credStore.save(authorized.copy(pushProvider = "unifiedpush", pushTarget = endpoint))
                         } finally {
                             api.close()
                         }
-                    } catch (_: Exception) {
-                        // Registration retries on next distributor refresh or manual Settings save.
-                    } finally {
-                        pending.finish()
                     }
-                }
-            }
 
-            ACTION_UNREGISTERED -> {
-                val pending = goAsync()
-                receiverScope.launch {
-                    try {
-                        val credStore = AndroidSecureCredentialStore(context)
-                        val paired = credStore.load() ?: return@launch
+                    ACTION_UNREGISTERED -> {
                         val api = AuraApiClient()
                         try {
-                            api.unregisterPush(paired.baseUrl, paired.credential)
-                            credStore.save(paired.copy(pushProvider = null, pushTarget = null))
+                            api.unregisterPush(authorized.baseUrl, authorized.credential)
+                            credStore.save(
+                                authorized.copy(
+                                    pushProvider = null,
+                                    pushTarget = null,
+                                    unifiedPushDistributor = null,
+                                    unifiedPushToken = null,
+                                ),
+                            )
                         } finally {
                             api.close()
                         }
-                    } catch (_: Exception) {
-                        // Ignore best-effort cleanup failure.
-                    } finally {
-                        pending.finish()
                     }
                 }
+            } catch (_: Exception) {
+            } finally {
+                pending.finish()
             }
         }
+    }
+
+    private fun resolveCredentialStore(context: Context): SecureCredentialStore {
+        val app = context.applicationContext as? AuraApplication
+        return app?.container?.credentialStore ?: AndroidSecureCredentialStore(context)
     }
 }

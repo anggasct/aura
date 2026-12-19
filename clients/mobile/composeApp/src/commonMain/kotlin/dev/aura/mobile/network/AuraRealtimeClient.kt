@@ -22,21 +22,26 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readBytes
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlin.concurrent.Volatile
 
 enum class RealtimeConnectionState {
     DISCONNECTED,
@@ -57,10 +62,15 @@ class AuraRealtimeClient(
     private val httpClient: HttpClient,
     private val onCursorAdvance: suspend (hubEpoch: String, wsSeq: Long) -> Unit = { _, _ -> },
     private val onDeviceRevoked: suspend () -> Unit = {},
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val cursorDebounceMs: Long = CursorPersistenceDebouncer.DEFAULT_DEBOUNCE_MS,
 ) {
     companion object {
         const val CLOSE_DEVICE_REVOKED: Short = 4001
         const val CLOSE_TOO_MANY_SOCKETS: Short = 4008
+        const val CONTROL_CHANNEL_CAPACITY: Int = 512
+        const val AUDIO_CHANNEL_CAPACITY: Int = 256
+        private const val DISCONNECT_CLOSE_TIMEOUT_MS: Long = 1_500L
 
         fun toWebSocketUrl(baseUrl: String): String {
             val normalized = CanonicalBaseUrl.normalize(baseUrl)
@@ -73,15 +83,45 @@ class AuraRealtimeClient(
         }
     }
 
+    private data class ConnectionParams(
+        val scope: CoroutineScope,
+        val baseUrl: String,
+        val credential: String,
+    )
+
     private val _state = MutableStateFlow(RealtimeConnectionState.DISCONNECTED)
     val state: StateFlow<RealtimeConnectionState> = _state.asStateFlow()
 
-    private val _events = MutableSharedFlow<RealtimeEvent>(extraBufferCapacity = 128)
-    val events: SharedFlow<RealtimeEvent> = _events.asSharedFlow()
+    private val controlChannel = Channel<RealtimeEvent>(capacity = CONTROL_CHANNEL_CAPACITY)
+    val controlEvents: Flow<RealtimeEvent> = controlChannel.receiveAsFlow()
+
+    private val audioChannel = Channel<RealtimeEvent.AudioReceived>(
+        capacity = AUDIO_CHANNEL_CAPACITY,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val audioEvents: Flow<RealtimeEvent.AudioReceived> = audioChannel.receiveAsFlow()
+
+    private val reconnectSignal = Channel<Unit>(capacity = Channel.CONFLATED)
+    private val cursorDebouncer = CursorPersistenceDebouncer(
+        persist = onCursorAdvance,
+        debounceMs = cursorDebounceMs,
+    )
 
     private val sendMutex = Mutex()
+    private val lifecycleMutex = Mutex()
+
+    @Volatile
     private var activeSession: DefaultClientWebSocketSession? = null
+
+    @Volatile
     private var loopJob: Job? = null
+
+    @Volatile
+    private var lastParams: ConnectionParams? = null
+
+    @Volatile
+    var disconnectCount: Int = 0
+        private set
 
     fun connect(
         scope: CoroutineScope,
@@ -90,25 +130,34 @@ class AuraRealtimeClient(
         initialHubEpoch: String = "",
         initialLastWsSeq: Long = 0L,
     ) {
-        disconnect()
         val wsUrl = toWebSocketUrl(baseUrl)
+        val params = ConnectionParams(scope, baseUrl, credential)
+        lastParams = params
+        val previousJob = loopJob
+        val previousSession = activeSession
+        activeSession = null
+        previousJob?.cancel()
+
         loopJob = scope.launch {
-            var currentEpoch = initialHubEpoch
-            var currentSeq = initialLastWsSeq
+            if (previousSession != null) {
+                closeSessionBounded(previousSession)
+            }
+            cursorDebouncer.seed(initialHubEpoch, initialLastWsSeq)
             var backoffMs = 1_000L
 
             while (isActive) {
                 _state.value = RealtimeConnectionState.CONNECTING
                 var revoked = false
                 try {
+                    val cursor = cursorDebouncer.current()
                     val session = httpClient.webSocketSession {
                         url(wsUrl)
                         header(HttpHeaders.Authorization, "Bearer $credential")
-                        if (currentEpoch.isNotBlank()) {
-                            header("X-Aura-Hub-Epoch", currentEpoch)
+                        if (cursor.hubEpoch.isNotBlank()) {
+                            header("X-Aura-Hub-Epoch", cursor.hubEpoch)
                         }
-                        if (currentSeq > 0L) {
-                            header("X-Aura-Last-WS-Seq", currentSeq.toString())
+                        if (cursor.wsSeq > 0L) {
+                            header("X-Aura-Last-WS-Seq", cursor.wsSeq.toString())
                         }
                     }
                     activeSession = session
@@ -117,47 +166,8 @@ class AuraRealtimeClient(
 
                     for (frame in session.incoming) {
                         when (frame) {
-                            is Frame.Text -> {
-                                val decoded = runCatching {
-                                    AuraWireJson.decodeFromString<HubFrame>(frame.readText())
-                                }.getOrNull() ?: continue
-
-                                if (decoded.hubEpoch.isNotBlank() && decoded.wsSeq > 0) {
-                                    currentEpoch = decoded.hubEpoch
-                                    currentSeq = decoded.wsSeq
-                                    onCursorAdvance(currentEpoch, currentSeq)
-                                }
-
-                                if (decoded.stream == "system" && decoded.type == "sync.required") {
-                                    val payload = decoded.payload?.let {
-                                        runCatching { AuraWireJson.decodeFromJsonElement<SyncRequiredPayload>(it) }.getOrNull()
-                                    }
-                                    if (payload != null) {
-                                        currentEpoch = payload.hubEpoch
-                                        currentSeq = payload.latestWsSeq
-                                        onCursorAdvance(currentEpoch, currentSeq)
-                                        _events.tryEmit(RealtimeEvent.SyncRequired(payload.reason, payload.hubEpoch, payload.latestWsSeq))
-                                    }
-                                } else if (decoded.stream == "system" && decoded.type == "resumed") {
-                                    val payload = decoded.payload?.let {
-                                        runCatching { AuraWireJson.decodeFromJsonElement<ResumedPayload>(it) }.getOrNull()
-                                    }
-                                    if (payload != null) {
-                                        currentEpoch = payload.hubEpoch
-                                        currentSeq = payload.latestWsSeq
-                                        onCursorAdvance(currentEpoch, currentSeq)
-                                        _events.tryEmit(RealtimeEvent.Resumed(payload.hubEpoch, payload.latestWsSeq))
-                                    }
-                                } else {
-                                    _events.tryEmit(RealtimeEvent.FrameReceived(decoded))
-                                }
-                            }
-                            is Frame.Binary -> {
-                                val audio = runCatching { BinaryAudioFrame.decode(frame.readBytes()) }.getOrNull()
-                                if (audio != null) {
-                                    _events.tryEmit(RealtimeEvent.AudioReceived(audio))
-                                }
-                            }
+                            is Frame.Text -> processInboundTextFrame(this, frame.readText())
+                            is Frame.Binary -> processInboundBinaryFrame(frame.readBytes())
                             else -> Unit
                         }
                     }
@@ -169,38 +179,141 @@ class AuraRealtimeClient(
                 } catch (c: CancellationException) {
                     throw c
                 } catch (_: Exception) {
-                    // Reconnect with bounded backoff below.
                 } finally {
                     activeSession = null
                 }
 
                 if (revoked) {
                     _state.value = RealtimeConnectionState.REVOKED
-                    _events.tryEmit(RealtimeEvent.DeviceRevoked)
+                    controlChannel.send(RealtimeEvent.DeviceRevoked)
                     onDeviceRevoked()
                     break
                 }
 
                 _state.value = RealtimeConnectionState.DISCONNECTED
-                delay(backoffMs)
-                backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+                val woken = withTimeoutOrNull(backoffMs) {
+                    reconnectSignal.receive()
+                    true
+                } ?: false
+                backoffMs = if (woken) {
+                    1_000L
+                } else {
+                    (backoffMs * 2).coerceAtMost(30_000L)
+                }
             }
         }
     }
 
-    fun disconnect() {
-        loopJob?.cancel()
-        loopJob = null
-        val session = activeSession
-        activeSession = null
-        if (session != null) {
-            runCatching {
-                kotlinx.coroutines.runBlocking {
+    fun reconnectIfNeeded() {
+        val currentState = _state.value
+        if (currentState == RealtimeConnectionState.CONNECTED ||
+            currentState == RealtimeConnectionState.CONNECTING ||
+            currentState == RealtimeConnectionState.REVOKED
+        ) {
+            return
+        }
+        val activeLoop = loopJob
+        if (activeLoop != null && activeLoop.isActive) {
+            reconnectSignal.trySend(Unit)
+            return
+        }
+        val params = lastParams ?: return
+        val cursor = cursorDebouncer.current()
+        connect(
+            scope = params.scope,
+            baseUrl = params.baseUrl,
+            credential = params.credential,
+            initialHubEpoch = cursor.hubEpoch,
+            initialLastWsSeq = cursor.wsSeq,
+        )
+    }
+
+    suspend fun flushCursor() {
+        cursorDebouncer.flush()
+    }
+
+    fun flushCursorAsync(scope: CoroutineScope) {
+        scope.launch(ioDispatcher) {
+            cursorDebouncer.flush()
+        }
+    }
+
+    fun currentCursor(): CursorSnapshot = cursorDebouncer.current()
+
+    suspend fun disconnect() {
+        lifecycleMutex.withLock {
+            disconnectCount++
+            val job = loopJob
+            loopJob = null
+            job?.cancel()
+            val session = activeSession
+            activeSession = null
+            if (session != null) {
+                closeSessionBounded(session)
+            }
+            cursorDebouncer.cancelScheduled()
+            cursorDebouncer.flush()
+            _state.value = RealtimeConnectionState.DISCONNECTED
+        }
+    }
+
+    fun disconnectAsync(scope: CoroutineScope): Job = scope.launch(ioDispatcher) {
+        disconnect()
+    }
+
+    internal suspend fun processInboundTextFrame(scope: CoroutineScope, rawText: String) {
+        val decoded = runCatching {
+            AuraWireJson.decodeFromString<HubFrame>(rawText)
+        }.getOrNull() ?: return
+
+        if (decoded.hubEpoch.isNotBlank() && decoded.wsSeq > 0L) {
+            cursorDebouncer.record(scope, decoded.hubEpoch, decoded.wsSeq)
+        }
+
+        if (decoded.stream == "system" && decoded.type == "sync.required") {
+            val payload = decoded.payload?.let {
+                runCatching { AuraWireJson.decodeFromJsonElement<SyncRequiredPayload>(it) }.getOrNull()
+            }
+            if (payload != null) {
+                cursorDebouncer.record(scope, payload.hubEpoch, payload.latestWsSeq)
+                cursorDebouncer.flush()
+                controlChannel.send(RealtimeEvent.SyncRequired(payload.reason, payload.hubEpoch, payload.latestWsSeq))
+            }
+        } else if (decoded.stream == "system" && decoded.type == "resumed") {
+            val payload = decoded.payload?.let {
+                runCatching { AuraWireJson.decodeFromJsonElement<ResumedPayload>(it) }.getOrNull()
+            }
+            if (payload != null) {
+                cursorDebouncer.record(scope, payload.hubEpoch, payload.latestWsSeq)
+                cursorDebouncer.flush()
+                controlChannel.send(RealtimeEvent.Resumed(payload.hubEpoch, payload.latestWsSeq))
+            }
+        } else {
+            controlChannel.send(RealtimeEvent.FrameReceived(decoded))
+        }
+    }
+
+    internal fun processInboundBinaryFrame(bytes: ByteArray) {
+        val audio = runCatching { BinaryAudioFrame.decode(bytes) }.getOrNull() ?: return
+        audioChannel.trySend(RealtimeEvent.AudioReceived(audio))
+    }
+
+    internal suspend fun emitControlEventForTest(event: RealtimeEvent) {
+        controlChannel.send(event)
+    }
+
+    internal fun setStateForTest(state: RealtimeConnectionState) {
+        _state.value = state
+    }
+
+    private suspend fun closeSessionBounded(session: DefaultClientWebSocketSession) {
+        withContext(ioDispatcher) {
+            withTimeoutOrNull(DISCONNECT_CLOSE_TIMEOUT_MS) {
+                runCatching {
                     session.close(CloseReason(CloseReason.Codes.NORMAL, "closed"))
                 }
             }
         }
-        _state.value = RealtimeConnectionState.DISCONNECTED
     }
 
     suspend fun sendJsonFrame(

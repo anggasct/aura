@@ -102,6 +102,7 @@ class TalkControllerStateMachineTest {
         val creds = MemCredStore()
         val local = MemLocalStore()
         val keys = MemKeyStore()
+        val realtime: AuraRealtimeClient
         val controller: AuraAppController
 
         init {
@@ -122,6 +123,7 @@ class TalkControllerStateMachineTest {
             )
             val api = AuraApiClient(engine)
             val rt = AuraRealtimeClient(api.httpClient)
+            realtime = rt
             controller = AuraAppController(
                 scope = scope.backgroundScope,
                 api = api,
@@ -369,6 +371,124 @@ class TalkControllerStateMachineTest {
         assertEquals("talk.end", h.sentJson.last().type)
         assertEquals("tk_5", h.sentJson.last().payload["talk_id"]?.jsonPrimitive?.content)
     }
+
+    @Test
+    fun deviceTtsThreeConsecutiveTurnsWithEmptyFinalSentinelReturnToListeningWithoutCaptionDuplication() =
+        runTest(UnconfinedTestDispatcher()) {
+            val h = Harness(this)
+            h.bootPaired()
+            runCurrent()
+
+            h.controller.enterTalkMode()
+            runCurrent()
+            h.deliverAudioFrame(
+                "talk.started",
+                """{"talk_id":"tk_multi","session_id":"s1","mode":"on_device","effective_stt":"device","effective_tts":"device","generation_id":1}""",
+            )
+
+            for (turn in 1..3) {
+                val genId = turn + 1L
+                val replyText = "Jawaban untuk giliran $turn."
+                h.deliverAudioFrame(
+                    "talk.state",
+                    """{"talk_id":"tk_multi","state":"speaking","generation_id":$genId,"work_running":false}""",
+                )
+                h.deliverAudioFrame(
+                    "talk.transcript",
+                    """{"talk_id":"tk_multi","role":"assistant","text":"$replyText","final":false,"generation_id":$genId}""",
+                )
+                h.deliverAudioFrame(
+                    "talk.speak_text",
+                    """{"talk_id":"tk_multi","generation_id":$genId,"seq":1,"text":"$replyText","final":false}""",
+                )
+
+                assertEquals(replyText, h.controller.state.value.talk.partialAssistantText)
+                assertEquals(TalkPhase.SPEAKING, h.controller.state.value.talk.phase)
+                assertTrue(h.controller.state.value.talk.deviceTtsSpeaking)
+                assertEquals(1, h.controller.state.value.talk.pendingTtsUtterances)
+
+                val chunk = h.fakeTts.chunks.last()
+                if (turn % 2 == 1) {
+                    h.deliverAudioFrame(
+                        "talk.speak_text",
+                        """{"talk_id":"tk_multi","generation_id":$genId,"seq":2,"text":"","final":true}""",
+                    )
+                    h.deliverAudioFrame(
+                        "talk.audio_end",
+                        """{"talk_id":"tk_multi","generation_id":$genId}""",
+                    )
+                    assertEquals(TalkPhase.SPEAKING, h.controller.state.value.talk.phase)
+                    chunk.onDone(false)
+                } else {
+                    chunk.onDone(false)
+                    h.deliverAudioFrame(
+                        "talk.speak_text",
+                        """{"talk_id":"tk_multi","generation_id":$genId,"seq":2,"text":"","final":true}""",
+                    )
+                    h.deliverAudioFrame(
+                        "talk.audio_end",
+                        """{"talk_id":"tk_multi","generation_id":$genId}""",
+                    )
+                }
+
+                h.deliverAudioFrame(
+                    "talk.transcript",
+                    """{"talk_id":"tk_multi","role":"assistant","text":"$replyText","final":true,"generation_id":$genId}""",
+                )
+
+                val afterTurn = h.controller.state.value.talk
+                assertEquals(TalkPhase.LISTENING, afterTurn.phase)
+                assertFalse(afterTurn.deviceTtsSpeaking)
+                assertEquals(0, afterTurn.pendingTtsUtterances)
+                assertEquals("", afterTurn.partialAssistantText)
+                assertEquals(turn, afterTurn.captions.count { it.role == "assistant" })
+                assertEquals(replyText, afterTurn.captions.last().text)
+            }
+        }
+
+    @Test
+    fun websocketReconnectClearsStaleTalkIdAndResendsTalkStartWithoutDuplication() =
+        runTest(UnconfinedTestDispatcher()) {
+            val h = Harness(this)
+            h.bootPaired()
+            runCurrent()
+
+            h.controller.enterTalkMode()
+            runCurrent()
+            h.deliverAudioFrame(
+                "talk.started",
+                """{"talk_id":"tk_stale","session_id":"s_recon","mode":"on_device","effective_stt":"device","effective_tts":"device","generation_id":1}""",
+            )
+            assertEquals("tk_stale", h.controller.state.value.talk.talkId)
+            val initialStarts = h.sentJson.count { it.type == "talk.start" }
+            assertEquals(1, initialStarts)
+
+            h.realtime.setStateForTest(dev.aura.mobile.network.RealtimeConnectionState.DISCONNECTED)
+            runCurrent()
+            h.realtime.setStateForTest(dev.aura.mobile.network.RealtimeConnectionState.CONNECTED)
+            runCurrent()
+
+            assertEquals("", h.controller.state.value.talk.talkId)
+            assertEquals(2, h.sentJson.count { it.type == "talk.start" })
+            assertEquals("s_recon", h.sentJson.last().payload["session_id"]?.jsonPrimitive?.content)
+
+            h.controller.handleRealtimeEvent(dev.aura.mobile.network.RealtimeEvent.Resumed("ep1", 5L))
+            runCurrent()
+            assertEquals(2, h.sentJson.count { it.type == "talk.start" })
+
+            h.deliverAudioFrame(
+                "talk.started",
+                """{"talk_id":"tk_fresh","session_id":"s_recon","mode":"on_device","effective_stt":"device","effective_tts":"device","generation_id":1}""",
+            )
+            assertEquals("tk_fresh", h.controller.state.value.talk.talkId)
+
+            h.controller.handleRealtimeEvent(
+                dev.aura.mobile.network.RealtimeEvent.SyncRequired("gap", "ep2", 10L),
+            )
+            runCurrent()
+            assertEquals("", h.controller.state.value.talk.talkId)
+            assertEquals(3, h.sentJson.count { it.type == "talk.start" })
+        }
 
     private class MemKeyStore : HardwareKeyStore {
         override suspend fun ensureUnlockKeyPair() = DevicePublicKey("ecdsa_p256", "BA==")

@@ -2,6 +2,7 @@ package dev.aura.mobile.android
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,10 +41,12 @@ import dev.aura.mobile.ui.theme.LocalAuraColors
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 fun AndroidQrScannerView(
     onScanned: (String) -> Unit,
+    onNonAuraQr: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -73,9 +76,17 @@ fun AndroidQrScannerView(
 
     val executor = remember { Executors.newSingleThreadExecutor() }
     val delivered = remember { AtomicBoolean(false) }
+    val disposed = remember { AtomicBoolean(false) }
+    val lastNonAuraToastAtMs = remember { AtomicLong(0L) }
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
     DisposableEffect(Unit) {
-        onDispose { executor.shutdown() }
+        onDispose {
+            disposed.set(true)
+            runCatching { boundProvider?.unbindAll() }
+            boundProvider = null
+            executor.shutdownNow()
+        }
     }
 
     AndroidView(
@@ -85,7 +96,13 @@ fun AndroidQrScannerView(
             val future = ProcessCameraProvider.getInstance(ctx)
             future.addListener(
                 {
-                    val provider = future.get()
+                    if (disposed.get() || executor.isShutdown) return@addListener
+                    val provider = runCatching { future.get() }.getOrNull() ?: return@addListener
+                    if (disposed.get() || executor.isShutdown) {
+                        runCatching { provider.unbindAll() }
+                        return@addListener
+                    }
+                    boundProvider = provider
                     val preview = Preview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
                     }
@@ -112,16 +129,27 @@ fun AndroidQrScannerView(
                         .build()
                     analysis.setAnalyzer(executor) { imageProxy ->
                         try {
-                            val decoded = decodeQr(imageProxy, reader)
-                            if (decoded != null && decoded.startsWith("aura://pair?") && delivered.compareAndSet(false, true)) {
-                                ContextCompat.getMainExecutor(ctx).execute { onScanned(decoded) }
+                            if (disposed.get()) return@setAnalyzer
+                            val decoded = decodeQr(imageProxy, reader) ?: return@setAnalyzer
+                            if (decoded.startsWith("aura://pair?")) {
+                                if (delivered.compareAndSet(false, true)) {
+                                    ContextCompat.getMainExecutor(ctx).execute { onScanned(decoded) }
+                                }
+                            } else {
+                                val now = SystemClock.elapsedRealtime()
+                                val prev = lastNonAuraToastAtMs.get()
+                                if (now - prev >= 2_500L && lastNonAuraToastAtMs.compareAndSet(prev, now)) {
+                                    ContextCompat.getMainExecutor(ctx).execute { onNonAuraQr(decoded) }
+                                }
                             }
                         } finally {
                             imageProxy.close()
                         }
                     }
-                    provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                    runCatching {
+                        provider.unbindAll()
+                        provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                    }
                 },
                 ContextCompat.getMainExecutor(ctx),
             )

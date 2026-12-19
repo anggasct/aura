@@ -15,6 +15,8 @@ data class UnlockSignature(
 
 class BiometricCancelledException(message: String) : Exception(message)
 
+class SecureStorageUnavailableException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
 interface HardwareKeyStore {
     suspend fun ensureUnlockKeyPair(): DevicePublicKey
     suspend fun signApprovalUnlock(
@@ -52,6 +54,8 @@ data class PairedDeviceState(
     val appLockEnabled: Boolean = false,
     val pushProvider: String? = null,
     val pushTarget: String? = null,
+    val unifiedPushDistributor: String? = null,
+    val unifiedPushToken: String? = null,
     val palette: AuraPalette = AuraPalette.MONOCHROME,
     val themeMode: AuraThemeMode = AuraThemeMode.SYSTEM,
     val quietHoursEnabled: Boolean = true,

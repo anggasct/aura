@@ -19,7 +19,7 @@ import java.io.File
 class AndroidEncryptedLocalStore(
     context: Context,
     private val credentialStore: AndroidSecureCredentialStore,
-) : AuraLocalStore {
+) : AuraLocalStore, AutoCloseable {
     companion object {
         private const val DB_NAME = "aura_mobile_encrypted.db"
         private const val DB_VERSION = 1
@@ -27,16 +27,35 @@ class AndroidEncryptedLocalStore(
 
     private val appContext = context.applicationContext
     private val mutex = Mutex()
+    private val helperLock = Any()
     private var helper: DbHelper? = null
 
-    private fun db(): SQLiteDatabase {
-        val existing = helper
-        if (existing != null) return existing.writableDatabase
+    private suspend fun db(): SQLiteDatabase {
+        synchronized(helperLock) {
+            val existing = helper
+            if (existing != null) return existing.writableDatabase
+        }
         System.loadLibrary("sqlcipher")
         val passphrase = credentialStore.loadOrCreateDatabasePassphrase()
-        val created = DbHelper(appContext, passphrase)
-        helper = created
-        return created.writableDatabase
+        return synchronized(helperLock) {
+            val existing = helper
+            if (existing != null) {
+                existing.writableDatabase
+            } else {
+                val created = DbHelper(appContext, passphrase)
+                helper = created
+                created.writableDatabase
+            }
+        }
+    }
+
+    override fun close() {
+        val current = synchronized(helperLock) {
+            val h = helper
+            helper = null
+            h
+        }
+        runCatching { current?.close() }
     }
 
     override suspend fun upsertSessions(sessions: List<SessionSummary>) = mutex.withLock {
@@ -288,8 +307,7 @@ class AndroidEncryptedLocalStore(
 
     override suspend fun wipeAll() = mutex.withLock {
         withContext(Dispatchers.IO) {
-            helper?.close()
-            helper = null
+            close()
             val dbFile = appContext.getDatabasePath(DB_NAME)
             dbFile.delete()
             File("${dbFile.path}-wal").delete()
@@ -319,8 +337,20 @@ class AndroidEncryptedLocalStore(
             db.execSQL(
                 "CREATE TABLE outbox (idempotency_key TEXT PRIMARY KEY, session_id TEXT NOT NULL, state TEXT NOT NULL, created_at_ms INTEGER NOT NULL, payload_json TEXT NOT NULL)",
             )
+            ensureIndexes(db)
+        }
+
+        override fun onOpen(db: SQLiteDatabase) {
+            super.onOpen(db)
+            db.rawQuery("PRAGMA journal_mode=WAL", null).use { c -> c.moveToFirst() }
+            ensureIndexes(db)
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+        private fun ensureIndexes(db: SQLiteDatabase) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_outbox_session_state ON outbox(session_id, state)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_approvals_state ON approvals(state)")
+        }
     }
 }
