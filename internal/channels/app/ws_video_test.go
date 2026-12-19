@@ -78,6 +78,10 @@ func (c *videoRecordingTalkConn) HandleAudio(_ context.Context, _ []byte, _ uint
 	return nil
 }
 
+type testVideoErrorCode string
+
+const testCodeVisionNotEnabled testVideoErrorCode = "vision_not_enabled"
+
 func (c *videoRecordingTalkConn) HandleVideo(_ context.Context, jpegBytes []byte, _, _ uint16, seq uint32, _, _ bool) error {
 	c.mu.Lock()
 	visionOn := c.visionOn
@@ -87,7 +91,7 @@ func (c *videoRecordingTalkConn) HandleVideo(_ context.Context, jpegBytes []byte
 	}
 	c.mu.Unlock()
 	if !visionOn {
-		return fault.New(appchannel.ErrorCodeInvalidArgument, "vision_not_enabled")
+		return fault.New(testCodeVisionNotEnabled, "vision is not enabled for this talk session")
 	}
 	select {
 	case c.videoCh <- seq:
@@ -214,6 +218,22 @@ func TestAppWSVideoFrameDispatchAndReadLimit(t *testing.T) {
 		t.Fatalf("invalid codec error code = %q, want unsupported_video_codec", code)
 	}
 
+	oversizedVideo := appchannel.EncodeBinaryVideoFrame(appchannel.VideoTagIn, 0, 9, appchannel.VideoCodecJPEG, 640, 480, bytes.Repeat([]byte{0xCD}, 128*1024+1))
+	if err := conn.Write(ctx, websocket.MessageBinary, oversizedVideo); err != nil {
+		t.Fatalf("write oversized video frame: %v", err)
+	}
+	if code := readNextWSErrorCode(ctx, t, conn); code != "invalid_video_frame" {
+		t.Fatalf("oversized video error code = %q, want invalid_video_frame", code)
+	}
+
+	oversizedText := []byte(`{"stream":"system","type":"ping","payload":"` + strings.Repeat("a", 128*1024) + `"}`)
+	if err := conn.Write(ctx, websocket.MessageText, oversizedText); err != nil {
+		t.Fatalf("write oversized text frame: %v", err)
+	}
+	if code := readNextWSErrorCode(ctx, t, conn); code != string(appchannel.ErrorCodeInvalidArgument) {
+		t.Fatalf("oversized text error code = %q, want %q", code, appchannel.ErrorCodeInvalidArgument)
+	}
+
 	pingRaw, err := json.Marshal(turn.HubFrame{Stream: turn.HubStreamSystem, Type: "ping"})
 	if err != nil {
 		t.Fatalf("marshal ping: %v", err)
@@ -291,6 +311,61 @@ func TestAppWSVideoFrameCapabilityAndConsentGate(t *testing.T) {
 		}
 		if code := readNextWSErrorCode(ctx, t, conn); code != "vision_not_enabled" {
 			t.Fatalf("no active talk error code = %q, want vision_not_enabled", code)
+		}
+	})
+
+	t.Run("rejects VideoTagIn when active talk session has vision_enabled false", func(t *testing.T) {
+		_, tok, _ := rig.pairDevice(t, []string{
+			appdevice.CapabilityChat,
+			appdevice.CapabilityVoice,
+			appdevice.CapabilityVision,
+		})
+		wsURL := "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/v1/app/realtime"
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+
+		conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+		})
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if err != nil {
+			t.Fatalf("websocket.Dial: %v", err)
+		}
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "done") }()
+
+		startRaw, err := json.Marshal(turn.HubFrame{
+			Stream:  turn.HubStreamAudio,
+			Type:    "talk.start",
+			Payload: json.RawMessage(`{"session_id":"app/main/v-off","vision_enabled":false}`),
+		})
+		if err != nil {
+			t.Fatalf("marshal talk.start: %v", err)
+		}
+		if err := conn.Write(ctx, websocket.MessageText, startRaw); err != nil {
+			t.Fatalf("write talk.start: %v", err)
+		}
+		for {
+			msgType, data, rErr := conn.Read(ctx)
+			if rErr != nil {
+				t.Fatalf("read talk.started: %v", rErr)
+			}
+			if msgType != websocket.MessageText {
+				continue
+			}
+			var fr turn.HubFrame
+			if json.Unmarshal(data, &fr) == nil && fr.Type == "talk.started" {
+				break
+			}
+		}
+
+		frame := appchannel.EncodeBinaryVideoFrame(appchannel.VideoTagIn, 0, 2, appchannel.VideoCodecJPEG, 64, 64, []byte{0xFF, 0xD8, 0xFF})
+		if err := conn.Write(ctx, websocket.MessageBinary, frame); err != nil {
+			t.Fatalf("write video frame: %v", err)
+		}
+		if code := readNextWSErrorCode(ctx, t, conn); code != "vision_not_enabled" {
+			t.Fatalf("vision_enabled=false error code = %q, want vision_not_enabled", code)
 		}
 	})
 }

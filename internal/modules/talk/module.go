@@ -18,6 +18,7 @@ type ModuleDeps struct {
 	STT               speech.SpeechToTextPort
 	TTS               speech.TextToSpeechPort
 	RealtimePort      multimodal.RealtimeMultimodalPort
+	RealtimePorts     map[string]multimodal.RealtimeMultimodalPort
 	ToolExecutor      ToolExecutor
 	TaintRecorder     SessionTaintRecorder
 	UsageLedger       *usage.Ledger
@@ -51,6 +52,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		STT:               deps.STT,
 		TTS:               deps.TTS,
 		RealtimePort:      deps.RealtimePort,
+		RealtimePorts:     deps.RealtimePorts,
 		ToolExecutor:      deps.ToolExecutor,
 		TaintRecorder:     deps.TaintRecorder,
 		UsageLedger:       deps.UsageLedger,

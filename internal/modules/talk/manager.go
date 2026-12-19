@@ -27,6 +27,7 @@ type ManagerDeps struct {
 	STT               speech.SpeechToTextPort
 	TTS               speech.TextToSpeechPort
 	RealtimePort      multimodal.RealtimeMultimodalPort
+	RealtimePorts     map[string]multimodal.RealtimeMultimodalPort
 	ToolExecutor      ToolExecutor
 	TaintRecorder     SessionTaintRecorder
 	UsageLedger       *usage.Ledger
@@ -44,6 +45,7 @@ type Manager struct {
 	stt           speech.SpeechToTextPort
 	tts           speech.TextToSpeechPort
 	realtimePort  multimodal.RealtimeMultimodalPort
+	realtimePorts map[string]multimodal.RealtimeMultimodalPort
 	toolExecutor  ToolExecutor
 	taintRecorder SessionTaintRecorder
 	usageLedger   *usage.Ledger
@@ -78,6 +80,19 @@ func NewManager(deps *ManagerDeps) (*Manager, error) {
 	if strings.TrimSpace(rtCfg.Adapter) == "" {
 		rtCfg = DefaultRealtimeConfig()
 	}
+	ports := make(map[string]multimodal.RealtimeMultimodalPort, len(deps.RealtimePorts)+1)
+	for k, p := range deps.RealtimePorts {
+		if p != nil && strings.TrimSpace(k) != "" {
+			ports[strings.TrimSpace(k)] = p
+		}
+	}
+	if deps.RealtimePort != nil {
+		if name := strings.TrimSpace(deps.RealtimePort.Name()); name != "" {
+			if _, exists := ports[name]; !exists {
+				ports[name] = deps.RealtimePort
+			}
+		}
+	}
 	return &Manager{
 		store:         deps.Store,
 		realtimeCfg:   rtCfg,
@@ -85,6 +100,7 @@ func NewManager(deps *ManagerDeps) (*Manager, error) {
 		stt:           deps.STT,
 		tts:           deps.TTS,
 		realtimePort:  deps.RealtimePort,
+		realtimePorts: ports,
 		toolExecutor:  deps.ToolExecutor,
 		taintRecorder: deps.TaintRecorder,
 		usageLedger:   deps.UsageLedger,
@@ -367,6 +383,23 @@ func (m *Manager) StartSession(ctx context.Context, ownerID, deviceID string, re
 	adapterChoice := cmp.Or(reqAdapter, pref.RealtimeAdapter, m.realtimeCfg.Adapter, multimodal.AdapterCascade)
 	visionActive := startReq.VisionEnabled && m.realtimeCfg.VisionEnabled
 
+	var selectedPort multimodal.RealtimeMultimodalPort
+	if len(m.realtimePorts) > 0 {
+		p, ok := m.realtimePorts[adapterChoice]
+		switch {
+		case ok:
+			selectedPort = p
+		case reqAdapter != "" || pref.RealtimeAdapter != "":
+			return nil, errorf(ErrorCodeUnavailable, "realtime adapter "+adapterChoice+" is not configured")
+		case m.realtimePort != nil:
+			selectedPort = m.realtimePort
+		default:
+			return nil, errorf(ErrorCodeUnavailable, "realtime adapter "+adapterChoice+" is not configured")
+		}
+	} else {
+		selectedPort = m.realtimePort
+	}
+
 	m.mu.Lock()
 	if len(m.sessions) >= MaxActiveSessions {
 		m.mu.Unlock()
@@ -394,7 +427,7 @@ func (m *Manager) StartSession(ctx context.Context, ownerID, deviceID string, re
 		stt:            m.stt,
 		tts:            m.tts,
 		speechCfg:      m.speechCfg,
-		realtimePort:   m.realtimePort,
+		realtimePort:   selectedPort,
 		toolExecutor:   m.toolExecutor,
 		taintRecorder:  m.taintRecorder,
 		usageLedger:    m.usageLedger,

@@ -58,6 +58,7 @@ type BoundedJPEGFrame struct {
 	Seq         uint32
 	Snapshot    bool
 	ScreenShare bool
+	Sanitized   bool
 }
 
 type ToolResponse struct {

@@ -144,16 +144,8 @@ func (s *TalkSession) PushVideoFrame(ctx context.Context, rawJPEG []byte, width,
 		s.mu.Unlock()
 		return notFoundErr("talk session is closed")
 	}
-	if len(s.visionRing) >= defaultVisionRingCapacity {
-		copy(s.visionRing, s.visionRing[1:])
-		s.visionRing[len(s.visionRing)-1] = sanitized
-	} else {
-		s.visionRing = append(s.visionRing, sanitized)
-	}
 	needPersistTaint := !s.visionTainted
-	s.visionTainted = true
 	sessionID := s.sessionID
-	live := s.liveSession
 	s.mu.Unlock()
 
 	if needPersistTaint && s.taintRecorder != nil {
@@ -162,9 +154,24 @@ func (s *TalkSession) PushVideoFrame(ctx context.Context, rawJPEG []byte, width,
 			Detail:    "live_vision_frame",
 			Principal: s.ownerID,
 		}); recErr != nil {
-			s.logger.WarnContext(ctx, "failed to record live vision session taint", "talk_id", s.id, "error", recErr.Error())
+			return wrapError(ErrorCodeStorageFailed, "failed to persist live vision session taint", recErr)
 		}
 	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return notFoundErr("talk session is closed")
+	}
+	if len(s.visionRing) >= defaultVisionRingCapacity {
+		copy(s.visionRing, s.visionRing[1:])
+		s.visionRing[len(s.visionRing)-1] = sanitized
+	} else {
+		s.visionRing = append(s.visionRing, sanitized)
+	}
+	s.visionTainted = true
+	live := s.liveSession
+	s.mu.Unlock()
 
 	if live != nil {
 		if sendErr := live.SendVideoFrame(ctx, multimodal.BoundedJPEGFrame{
@@ -174,6 +181,7 @@ func (s *TalkSession) PushVideoFrame(ctx context.Context, rawJPEG []byte, width,
 			Seq:         seq,
 			Snapshot:    snapshot,
 			ScreenShare: screenShare,
+			Sanitized:   true,
 		}); sendErr != nil {
 			return sendErr
 		}
@@ -276,23 +284,30 @@ func (s *TalkSession) runMultimodalLoop(runCtx context.Context, live multimodal.
 	}
 }
 
+func (s *TalkSession) currentLiveGeneration() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.liveGenerationID
+}
+
 func (s *TalkSession) handleLiveEvent(ctx context.Context, ev *multimodal.LiveEvent) {
 	if ev == nil {
 		return
 	}
+	liveGen := s.currentLiveGeneration()
 	switch ev.Kind {
 	case multimodal.LiveEventTranscriptDelta:
-		if ev.GenerationID > 0 && ev.GenerationID != s.currentGeneration() {
+		if ev.GenerationID > 0 && ev.GenerationID != liveGen {
 			return
 		}
 		role := cmp.Or(strings.TrimSpace(ev.Role), "assistant")
-		s.emitTranscript(ctx, role, ev.Text, ev.Final, s.currentGeneration())
+		s.emitTranscript(ctx, role, ev.Text, ev.Final, liveGen)
 
 	case multimodal.LiveEventAudioOut:
 		if ev.Audio == nil || len(ev.Audio.PCM16) == 0 {
 			return
 		}
-		if ev.GenerationID > 0 && ev.GenerationID != s.currentGeneration() {
+		if ev.GenerationID > 0 && ev.GenerationID != liveGen {
 			return
 		}
 		if s.sink != nil {
@@ -318,16 +333,15 @@ func (s *TalkSession) handleLiveEvent(ctx context.Context, ev *multimodal.LiveEv
 		}
 
 	case multimodal.LiveEventTurnComplete:
-		if ev.GenerationID > 0 && ev.GenerationID != s.currentGeneration() {
+		if ev.GenerationID > 0 && ev.GenerationID != liveGen {
 			return
 		}
-		s.emitAudioEnd(ctx, s.currentGeneration())
+		s.emitAudioEnd(ctx, liveGen)
 		s.mu.Lock()
 		workRunning := len(s.workers) > 0 || s.workRunning
 		s.state = StateListening
-		gen := s.generationID
 		s.mu.Unlock()
-		s.emitState(ctx, StateListening, gen, "", workRunning)
+		s.emitState(ctx, StateListening, liveGen, "", workRunning)
 
 	case multimodal.LiveEventError:
 		s.emitError(ctx, cmp.Or(ev.ErrCode, string(ErrorCodeUnavailable)), ev.ErrMessage, FallbackTextOnly)
@@ -341,7 +355,7 @@ func (s *TalkSession) dispatchBackgroundWorker(runCtx context.Context, dispatch 
 	callID := cmp.Or(strings.TrimSpace(dispatch.CallID), "call_"+randomHexID(6))
 	toolName := strings.TrimSpace(dispatch.ToolName)
 
-	workerCtx, workerCancel := context.WithCancel(runCtx)
+	workerCtx, workerCancel := context.WithCancel(context.WithoutCancel(runCtx))
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -350,7 +364,7 @@ func (s *TalkSession) dispatchBackgroundWorker(runCtx context.Context, dispatch 
 	}
 	gen := dispatch.GenerationID
 	if gen == 0 {
-		gen = s.generationID
+		gen = s.liveGenerationID
 	}
 	if s.workers == nil {
 		s.workers = map[string]*activeWorker{}
@@ -370,9 +384,7 @@ func (s *TalkSession) dispatchBackgroundWorker(runCtx context.Context, dispatch 
 
 	s.emitWorkerStatus(runCtx, callID, gen, toolName, WorkerStateRunning, "")
 
-	s.wg.Add(1)
 	go func() {
-		defer s.wg.Done()
 		defer workerCancel()
 
 		var reqTaintSource turn.TaintSource
@@ -436,7 +448,7 @@ func (s *TalkSession) dispatchBackgroundWorker(runCtx context.Context, dispatch 
 			s.activeTool = ""
 		}
 		closed := s.closed
-		currentGen := s.generationID
+		currentGen := s.liveGenerationID
 		live := s.liveSession
 		s.mu.Unlock()
 
@@ -513,8 +525,11 @@ func (s *TalkSession) accountUsageDelta(ctx context.Context, delta *multimodal.U
 		EstimatedVisionFrames:    max(delta.VisionFrames, 0),
 	})
 	if err != nil {
-		if fault.HasCode(err, usage.ErrorCodeBudgetExceeded) {
-			s.terminateSession(ctx, TerminateReasonBudgetExceeded, "session usage budget exceeded")
+		if fault.HasCode(err, usage.ErrorCodeBudgetExceeded) ||
+			fault.HasCode(err, usage.ErrorCodePoolBudgetExceeded) ||
+			fault.HasCode(err, usage.ErrorCodeScopeBudgetExceeded) ||
+			maxMicros > 0 {
+			s.terminateSession(ctx, TerminateReasonBudgetExceeded, "session usage budget exceeded or unbillable")
 			return errorf(ErrorCodeBudgetExceeded, "session usage budget exceeded")
 		}
 		return err

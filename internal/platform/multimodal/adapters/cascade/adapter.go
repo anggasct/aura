@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"io"
 	"log/slog"
-	"math"
 	"strings"
 	"sync"
 
@@ -24,6 +22,7 @@ const (
 	defaultEventQueueSize    = 128
 	defaultTurnQueueSize     = 8
 	defaultTTSBytesLimit     = 4 * 1024 * 1024
+	maxCascadeHistoryEntries = 32
 )
 
 type Config struct {
@@ -116,20 +115,21 @@ type cascadeSession struct {
 	runCancel context.CancelFunc
 	done      chan struct{}
 
-	events    chan multimodal.LiveEvent
-	turnQueue chan turnJob
+	eventsMu     sync.RWMutex
+	eventsClosed bool
+	events       chan multimodal.LiveEvent
+	turnQueue    chan turnJob
 
-	mu            sync.Mutex
-	closed        bool
-	generationID  uint64
-	audioSeq      uint32
-	pcmBuf        bytes.Buffer
-	visionRing    []vision.EphemeralJPEG
-	history       []*llm.Content
-	turnCancel    context.CancelFunc
-	closeOnce     sync.Once
-	wg            sync.WaitGroup
-	visionTainted bool
+	mu           sync.Mutex
+	closed       bool
+	generationID uint64
+	audioSeq     uint32
+	pcmBuf       bytes.Buffer
+	visionRing   []vision.EphemeralJPEG
+	history      []*llm.Content
+	turnCancel   context.CancelFunc
+	closeOnce    sync.Once
+	wg           sync.WaitGroup
 }
 
 func (s *cascadeSession) SendAudio(ctx context.Context, frame multimodal.PCM16Frame) error {
@@ -193,9 +193,19 @@ func (s *cascadeSession) SendVideoFrame(ctx context.Context, frame multimodal.Bo
 	}
 	s.mu.Unlock()
 
-	sanitized, err := vision.ValidateEphemeralJPEG(ctx, frame.JPEG, s.adapter.maxVisionBytes, s.adapter.maxVisionDim)
-	if err != nil {
-		return multimodal.Wrap(multimodal.ErrorCodeFrameInvalid, "invalid live vision frame", err)
+	var sanitized vision.EphemeralJPEG
+	if frame.Sanitized && len(frame.JPEG) > 0 && int64(len(frame.JPEG)) <= s.adapter.maxVisionBytes && frame.Width > 0 && frame.Height > 0 {
+		sanitized = vision.EphemeralJPEG{
+			JPEG:   append([]byte(nil), frame.JPEG...),
+			Width:  frame.Width,
+			Height: frame.Height,
+		}
+	} else {
+		validated, err := vision.ValidateEphemeralJPEG(ctx, frame.JPEG, s.adapter.maxVisionBytes, s.adapter.maxVisionDim)
+		if err != nil {
+			return multimodal.Wrap(multimodal.ErrorCodeFrameInvalid, "invalid live vision frame", err)
+		}
+		sanitized = validated
 	}
 
 	s.mu.Lock()
@@ -209,7 +219,6 @@ func (s *cascadeSession) SendVideoFrame(ctx context.Context, frame multimodal.Bo
 	} else {
 		s.visionRing = append(s.visionRing, sanitized)
 	}
-	s.visionTainted = true
 	gen := s.generationID
 	s.mu.Unlock()
 
@@ -270,8 +279,9 @@ func (s *cascadeSession) Interrupt(ctx context.Context) (uint64, error) {
 		s.turnCancel()
 		s.turnCancel = nil
 	}
-	s.drainEventsLocked()
 	s.mu.Unlock()
+
+	s.drainInterruptibleEvents()
 	return gen, nil
 }
 
@@ -291,16 +301,38 @@ func (s *cascadeSession) Close() error {
 		close(s.done)
 		s.runCancel()
 		s.wg.Wait()
+		s.eventsMu.Lock()
+		s.eventsClosed = true
 		close(s.events)
+		s.eventsMu.Unlock()
 	})
 	return nil
 }
 
-func (s *cascadeSession) drainEventsLocked() {
+func (s *cascadeSession) drainInterruptibleEvents() {
+	s.eventsMu.RLock()
+	defer s.eventsMu.RUnlock()
+	if s.eventsClosed {
+		return
+	}
+	var kept []multimodal.LiveEvent
 	for {
 		select {
-		case <-s.events:
+		case ev := <-s.events:
+			switch ev.Kind {
+			case multimodal.LiveEventAudioOut, multimodal.LiveEventTranscriptDelta, multimodal.LiveEventTurnComplete:
+			default:
+				kept = append(kept, ev)
+			}
 		default:
+			for i := range kept {
+				select {
+				case s.events <- kept[i]:
+				case <-s.done:
+					return
+				default:
+				}
+			}
 			return
 		}
 	}
@@ -316,9 +348,21 @@ func (s *cascadeSession) emitEvent(ev *multimodal.LiveEvent) {
 	if ev == nil {
 		return
 	}
+	s.eventsMu.RLock()
+	defer s.eventsMu.RUnlock()
+	if s.eventsClosed {
+		return
+	}
 	select {
 	case s.events <- *ev:
 	case <-s.done:
+	}
+}
+
+func (s *cascadeSession) appendHistoryLocked(entry *llm.Content) {
+	s.history = append(s.history, entry)
+	if len(s.history) > maxCascadeHistoryEntries {
+		s.history = s.history[len(s.history)-maxCascadeHistoryEntries:]
 	}
 }
 
@@ -368,7 +412,7 @@ func (s *cascadeSession) handleAudioTurn(ctx context.Context, gen uint64, pcm []
 	userText := ""
 	var audioSeconds int64
 	if s.adapter.stt != nil {
-		wav := encodeWAVPCM16(pcm, multimodal.DefaultSampleRate, multimodal.DefaultChannels)
+		wav := speech.EncodeWAVPCM16(pcm, multimodal.DefaultSampleRate, multimodal.DefaultChannels)
 		durationMS := int64(len(pcm)) * 1000 / (multimodal.DefaultSampleRate * multimodal.DefaultChannels * 2)
 		tr, err := s.adapter.stt.Transcribe(ctx, &speech.AudioSource{
 			Reader:     bytes.NewReader(wav),
@@ -423,19 +467,25 @@ func (s *cascadeSession) handleAudioTurn(ctx context.Context, gen uint64, pcm []
 		Final:        true,
 	})
 
-	parts := []*llm.Part{llm.NewPartFromText(userText)}
 	s.mu.Lock()
-	if len(s.visionRing) > 0 {
-		latest := s.visionRing[len(s.visionRing)-1]
-		parts = append(parts, &llm.Part{
-			InlineData: &llm.Blob{
-				MIMEType: vision.MIMEJPEG,
-				Data:     append([]byte(nil), latest.JPEG...),
-			},
-		})
+	s.appendHistoryLocked(llm.NewContentFromText(userText, llm.RoleUser))
+	reqContents := make([]*llm.Content, 0, len(s.history))
+	for i := range s.history {
+		if i == len(s.history)-1 && len(s.visionRing) > 0 {
+			latest := s.visionRing[len(s.visionRing)-1]
+			parts := make([]*llm.Part, 0, len(s.history[i].Parts)+1)
+			parts = append(parts, s.history[i].Parts...)
+			parts = append(parts, &llm.Part{
+				InlineData: &llm.Blob{
+					MIMEType: vision.MIMEJPEG,
+					Data:     append([]byte(nil), latest.JPEG...),
+				},
+			})
+			reqContents = append(reqContents, &llm.Content{Role: s.history[i].Role, Parts: parts})
+			continue
+		}
+		reqContents = append(reqContents, s.history[i])
 	}
-	s.history = append(s.history, &llm.Content{Role: llm.RoleUser, Parts: parts})
-	reqContents := append([]*llm.Content(nil), s.history...)
 	s.mu.Unlock()
 
 	s.runModelAndSpeak(ctx, gen, reqContents)
@@ -459,7 +509,7 @@ func (s *cascadeSession) handleToolResultTurn(ctx context.Context, gen uint64, r
 		}
 	}
 	s.mu.Lock()
-	s.history = append(s.history, &llm.Content{
+	s.appendHistoryLocked(&llm.Content{
 		Role: llm.RoleUser,
 		Parts: []*llm.Part{
 			{
@@ -524,7 +574,13 @@ func (s *cascadeSession) runModelAndSpeak(ctx context.Context, gen uint64, conte
 			if part.FunctionCall != nil {
 				argsJSON, mErr := json.Marshal(part.FunctionCall.Args)
 				if mErr != nil {
-					argsJSON = []byte(`{}`)
+					s.emitEvent(&multimodal.LiveEvent{
+						Kind:         multimodal.LiveEventError,
+						GenerationID: gen,
+						ErrCode:      string(multimodal.ErrorCodeProtocolError),
+						ErrMessage:   "failed to serialize tool call arguments",
+					})
+					return
 				}
 				callID := cmp.Or(strings.TrimSpace(part.FunctionCall.ID), "call_"+part.FunctionCall.Name)
 				s.emitEvent(&multimodal.LiveEvent{
@@ -558,7 +614,7 @@ func (s *cascadeSession) runModelAndSpeak(ctx context.Context, gen uint64, conte
 	fullText := strings.TrimSpace(assistantText.String())
 	if fullText != "" {
 		s.mu.Lock()
-		s.history = append(s.history, llm.NewContentFromText(fullText, llm.RoleModel))
+		s.appendHistoryLocked(llm.NewContentFromText(fullText, llm.RoleModel))
 		s.mu.Unlock()
 		s.synthesizeAudio(ctx, gen, fullText)
 	}
@@ -600,7 +656,18 @@ func (s *cascadeSession) synthesizeAudio(ctx context.Context, gen uint64, text s
 			ScopeKey:       "talk_session:" + s.cfg.SessionID,
 		},
 	})
-	if err != nil || stream == nil || stream.Body == nil {
+	if err != nil {
+		if ctx.Err() == nil && s.currentGeneration() == gen {
+			s.emitEvent(&multimodal.LiveEvent{
+				Kind:         multimodal.LiveEventError,
+				GenerationID: gen,
+				ErrCode:      string(multimodal.ErrorCodeAdapterUnavailable),
+				ErrMessage:   err.Error(),
+			})
+		}
+		return
+	}
+	if stream == nil || stream.Body == nil {
 		return
 	}
 	defer func() { _ = stream.Body.Close() }()
@@ -644,56 +711,4 @@ func (s *cascadeSession) synthesizeAudio(ctx context.Context, gen uint64, text s
 			return
 		}
 	}
-}
-
-func encodeWAVPCM16(pcm []byte, sampleRate, channels int) []byte {
-	if sampleRate <= 0 {
-		sampleRate = multimodal.DefaultSampleRate
-	}
-	if channels <= 0 {
-		channels = multimodal.DefaultChannels
-	}
-	const bitsPerSample uint16 = 16
-	ch16 := clampUint16(channels)
-	sr32 := clampUint32(sampleRate)
-	blockAlign := ch16 * (bitsPerSample / 8)
-	byteRate := sr32 * uint32(blockAlign)
-	dataLen := min(len(pcm), defaultMaxUtteranceBytes)
-	dataLen32 := clampUint32(dataLen)
-	buf := make([]byte, 44+dataLen)
-	copy(buf[0:4], "RIFF")
-	binary.LittleEndian.PutUint32(buf[4:8], 36+dataLen32)
-	copy(buf[8:12], "WAVE")
-	copy(buf[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(buf[16:20], 16)
-	binary.LittleEndian.PutUint16(buf[20:22], 1)
-	binary.LittleEndian.PutUint16(buf[22:24], ch16)
-	binary.LittleEndian.PutUint32(buf[24:28], sr32)
-	binary.LittleEndian.PutUint32(buf[28:32], byteRate)
-	binary.LittleEndian.PutUint16(buf[32:34], blockAlign)
-	binary.LittleEndian.PutUint16(buf[34:36], bitsPerSample)
-	copy(buf[36:40], "data")
-	binary.LittleEndian.PutUint32(buf[40:44], dataLen32)
-	copy(buf[44:], pcm[:dataLen])
-	return buf
-}
-
-func clampUint16(v int) uint16 {
-	if v <= 0 {
-		return 0
-	}
-	if v > math.MaxUint16 {
-		return math.MaxUint16
-	}
-	return uint16(v)
-}
-
-func clampUint32(v int) uint32 {
-	if v <= 0 {
-		return 0
-	}
-	if v > math.MaxUint32 {
-		return math.MaxUint32
-	}
-	return uint32(v)
 }

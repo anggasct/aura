@@ -123,6 +123,14 @@ func (cb *circuitBreaker) RecordFailure() {
 	}
 }
 
+func (cb *circuitBreaker) ReleaseProbe() {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if cb.state == "half_open" {
+		cb.halfOpenUsed = false
+	}
+}
+
 func (cb *circuitBreaker) State() string {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
@@ -236,6 +244,7 @@ func (a *Adapter) OpenSession(ctx context.Context, cfg *multimodal.SessionConfig
 
 	apiKey, err := a.resolveAPIKey()
 	if err != nil {
+		a.breaker.ReleaseProbe()
 		return nil, err
 	}
 
@@ -250,11 +259,16 @@ func (a *Adapter) OpenSession(ctx context.Context, cfg *multimodal.SessionConfig
 	s := &omniWSSession{
 		adapter:      a,
 		cfg:          *cfg,
-		apiKey:       apiKey,
 		conn:         conn,
 		runCancel:    cancel,
+		done:         make(chan struct{}),
 		events:       make(chan multimodal.LiveEvent, eventQueueSize),
 		generationID: 1,
+	}
+	if initErr := s.sendSessionInit(ctx); initErr != nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "init_failed")
+		cancel()
+		return nil, initErr
 	}
 	s.wg.Add(1)
 	go s.readLoop(runCtx)
@@ -332,15 +346,69 @@ func (a *Adapter) resolveAPIKey() (string, error) {
 	return val, nil
 }
 
-func (a *Adapter) buildHTTPClient() *http.Client {
-	var baseTransport http.RoundTripper
-	if a.httpClient != nil && a.httpClient.Transport != nil {
-		baseTransport = a.httpClient.Transport
+func (a *Adapter) dialLoopbackPinned(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, multimodal.Wrap(multimodal.ErrorCodeEgressDenied, "invalid loopback address", err)
+	}
+	if !isLoopbackHost(host) {
+		return nil, multimodal.Errorf(multimodal.ErrorCodeEgressDenied, "loopback dialer rejected non-loopback host")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !ip.IsLoopback() {
+			return nil, multimodal.Errorf(multimodal.ErrorCodeEgressDenied, "loopback dialer rejected non-loopback IP")
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+	}
+	var ips []net.IP
+	if a.resolver != nil {
+		ips, err = a.resolver.LookupIP(ctx, host)
 	} else {
-		baseTransport = http.DefaultTransport
+		ips, err = net.DefaultResolver.LookupIP(ctx, "ip", host)
+	}
+	if err != nil || len(ips) == 0 {
+		return nil, multimodal.Errorf(multimodal.ErrorCodeEgressDenied, "loopback host did not resolve")
+	}
+	for _, ip := range ips {
+		if !ip.IsLoopback() {
+			return nil, multimodal.Errorf(multimodal.ErrorCodeEgressDenied, "loopback host resolved to non-loopback IP")
+		}
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+}
+
+func (a *Adapter) buildHTTPClient() *http.Client {
+	var tr *http.Transport
+	if a.httpClient != nil {
+		if existing, ok := a.httpClient.Transport.(*http.Transport); ok && existing != nil {
+			tr = existing.Clone()
+		}
+	}
+	if tr == nil {
+		if def, ok := http.DefaultTransport.(*http.Transport); ok && def != nil {
+			tr = def.Clone()
+		} else {
+			tr = &http.Transport{}
+		}
+	}
+	tr.Proxy = nil
+	normalized, normErr := normalizeEndpointForEgress(a.endpointURL, a.allowLoopback)
+	if normErr == nil && normalized.isLoopback && a.allowLoopback {
+		tr.DialContext = a.dialLoopbackPinned
+	} else {
+		pinned := egress.PinnedDialer{Resolver: a.resolver}
+		tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := pinned.DialContext(ctx, network, address)
+			if err != nil && fault.HasCode(err, egress.ErrorCodeEgressDenied) {
+				return nil, multimodal.Wrap(multimodal.ErrorCodeEgressDenied, "omni_ws dial rejected by egress policy", err)
+			}
+			return conn, err
+		}
 	}
 	return &http.Client{
-		Transport: baseTransport,
+		Transport: tr,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return multimodal.Errorf(multimodal.ErrorCodeEgressDenied, "redirects are not allowed for omni_ws endpoints")
 		},
@@ -368,8 +436,8 @@ func (a *Adapter) dialOnce(ctx context.Context, apiKey string) (*websocket.Conn,
 		_ = resp.Body.Close()
 	}
 	if err != nil {
-		if fault.HasCode(err, multimodal.ErrorCodeEgressDenied) {
-			return nil, err
+		if fault.HasCode(err, multimodal.ErrorCodeEgressDenied) || fault.HasCode(err, egress.ErrorCodeEgressDenied) {
+			return nil, multimodal.Wrap(multimodal.ErrorCodeEgressDenied, "omni_ws egress denied", err)
 		}
 		if resp != nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
 			return nil, multimodal.Errorf(multimodal.ErrorCodeEgressDenied, "redirects are not allowed for omni_ws endpoints")
@@ -411,16 +479,18 @@ func (a *Adapter) dialWithRetries(ctx context.Context, apiKey string) (*websocke
 }
 
 func isNonRetryableDialError(err error) bool {
-	return fault.HasCode(err, multimodal.ErrorCodeEgressDenied)
+	return fault.HasCode(err, multimodal.ErrorCodeEgressDenied) || fault.HasCode(err, egress.ErrorCodeEgressDenied)
 }
 
 type omniWSSession struct {
 	adapter   *Adapter
 	cfg       multimodal.SessionConfig
-	apiKey    string
 	runCancel context.CancelFunc
+	done      chan struct{}
 
-	events chan multimodal.LiveEvent
+	eventsMu     sync.RWMutex
+	eventsClosed bool
+	events       chan multimodal.LiveEvent
 
 	mu           sync.Mutex
 	conn         *websocket.Conn
@@ -455,6 +525,10 @@ type wireEnvelope struct {
 	Usage         *wireUsage      `json:"usage,omitempty"`
 	Code          string          `json:"code,omitempty"`
 	Message       string          `json:"message,omitempty"`
+	Model         string          `json:"model,omitempty"`
+	Voice         string          `json:"voice,omitempty"`
+	Language      string          `json:"language,omitempty"`
+	SystemPrompt  string          `json:"system_prompt,omitempty"`
 }
 
 type wireUsage struct {
@@ -465,8 +539,8 @@ type wireUsage struct {
 	VisionFrames  int64 `json:"vision_frames,omitempty"`
 }
 
-func (s *omniWSSession) writeEnvelope(ctx context.Context, env *wireEnvelope) error {
-	raw, err := json.Marshal(env)
+func (s *omniWSSession) writeRawJSON(ctx context.Context, payload any) error {
+	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -483,6 +557,66 @@ func (s *omniWSSession) writeEnvelope(ctx context.Context, env *wireEnvelope) er
 	return conn.Write(ctx, websocket.MessageText, raw)
 }
 
+func (s *omniWSSession) sendSessionInit(ctx context.Context) error {
+	model := cmp.Or(strings.TrimSpace(s.cfg.Model), s.adapter.model)
+	switch s.adapter.profile {
+	case multimodal.AdapterOpenAIWS:
+		sessionCfg := map[string]any{
+			"modalities":          []string{"audio", "text"},
+			"input_audio_format":  "pcm16",
+			"output_audio_format": "pcm16",
+		}
+		if model != "" {
+			sessionCfg["model"] = model
+		}
+		if s.cfg.Voice != "" {
+			sessionCfg["voice"] = s.cfg.Voice
+		}
+		if s.cfg.SystemPrompt != "" {
+			sessionCfg["instructions"] = s.cfg.SystemPrompt
+		}
+		return s.writeRawJSON(ctx, map[string]any{
+			"type":    "session.update",
+			"session": sessionCfg,
+		})
+
+	case multimodal.AdapterGeminiLive:
+		setup := map[string]any{
+			"model": cmp.Or(model, "models/gemini-2.0-flash-live"),
+			"generationConfig": map[string]any{
+				"responseModalities": []string{"AUDIO"},
+			},
+		}
+		if s.cfg.Voice != "" {
+			setup["generationConfig"] = map[string]any{
+				"responseModalities": []string{"AUDIO"},
+				"speechConfig": map[string]any{
+					"voiceConfig": map[string]any{
+						"prebuiltVoiceConfig": map[string]any{
+							"voiceName": s.cfg.Voice,
+						},
+					},
+				},
+			}
+		}
+		if s.cfg.SystemPrompt != "" {
+			setup["systemInstruction"] = map[string]any{
+				"parts": []map[string]any{{"text": s.cfg.SystemPrompt}},
+			}
+		}
+		return s.writeRawJSON(ctx, map[string]any{"setup": setup})
+
+	default:
+		return s.writeRawJSON(ctx, &wireEnvelope{
+			Type:         "session.init",
+			Model:        model,
+			Voice:        s.cfg.Voice,
+			Language:     s.cfg.Language,
+			SystemPrompt: s.cfg.SystemPrompt,
+		})
+	}
+}
+
 func (s *omniWSSession) SendAudio(ctx context.Context, frame multimodal.PCM16Frame) error {
 	if ctx == nil {
 		return multimodal.Errorf(multimodal.ErrorCodeInvalidArgument, "context must not be nil")
@@ -490,14 +624,46 @@ func (s *omniWSSession) SendAudio(ctx context.Context, frame multimodal.PCM16Fra
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.writeEnvelope(ctx, &wireEnvelope{
-		Type:        "audio_in",
-		AudioB64:    base64.StdEncoding.EncodeToString(frame.PCM16),
-		SampleRate:  cmp.Or(frame.SampleRate, multimodal.DefaultSampleRate),
-		Channels:    cmp.Or(frame.Channels, multimodal.DefaultChannels),
-		Seq:         frame.Seq,
-		EndOfSpeech: frame.EndOfUtterance,
-	})
+	b64 := base64.StdEncoding.EncodeToString(frame.PCM16)
+	switch s.adapter.profile {
+	case multimodal.AdapterOpenAIWS:
+		if err := s.writeRawJSON(ctx, map[string]any{
+			"type":  "input_audio_buffer.append",
+			"audio": b64,
+		}); err != nil {
+			return err
+		}
+		if frame.EndOfUtterance {
+			if err := s.writeRawJSON(ctx, map[string]any{"type": "input_audio_buffer.commit"}); err != nil {
+				return err
+			}
+			return s.writeRawJSON(ctx, map[string]any{"type": "response.create"})
+		}
+		return nil
+
+	case multimodal.AdapterGeminiLive:
+		return s.writeRawJSON(ctx, map[string]any{
+			"realtimeInput": map[string]any{
+				"mediaChunks": []map[string]any{
+					{
+						"mimeType": "audio/pcm;rate=16000",
+						"data":     b64,
+					},
+				},
+				"endOfTurn": frame.EndOfUtterance,
+			},
+		})
+
+	default:
+		return s.writeRawJSON(ctx, &wireEnvelope{
+			Type:        "audio_in",
+			AudioB64:    b64,
+			SampleRate:  cmp.Or(frame.SampleRate, multimodal.DefaultSampleRate),
+			Channels:    cmp.Or(frame.Channels, multimodal.DefaultChannels),
+			Seq:         frame.Seq,
+			EndOfSpeech: frame.EndOfUtterance,
+		})
+	}
 }
 
 func (s *omniWSSession) SendVideoFrame(ctx context.Context, frame multimodal.BoundedJPEGFrame) error {
@@ -510,17 +676,72 @@ func (s *omniWSSession) SendVideoFrame(ctx context.Context, frame multimodal.Bou
 	if !s.cfg.VisionEnabled {
 		return multimodal.Errorf(multimodal.ErrorCodeFrameInvalid, "vision is not enabled for this session")
 	}
-	sanitized, err := vision.ValidateEphemeralJPEG(ctx, frame.JPEG, s.adapter.maxVisionBytes, s.adapter.maxVisionDim)
-	if err != nil {
-		return multimodal.Wrap(multimodal.ErrorCodeFrameInvalid, "invalid live vision frame", err)
+
+	var sanitized vision.EphemeralJPEG
+	if frame.Sanitized && len(frame.JPEG) > 0 && int64(len(frame.JPEG)) <= s.adapter.maxVisionBytes && frame.Width > 0 && frame.Height > 0 {
+		sanitized = vision.EphemeralJPEG{
+			JPEG:   append([]byte(nil), frame.JPEG...),
+			Width:  frame.Width,
+			Height: frame.Height,
+		}
+	} else {
+		validated, err := vision.ValidateEphemeralJPEG(ctx, frame.JPEG, s.adapter.maxVisionBytes, s.adapter.maxVisionDim)
+		if err != nil {
+			return multimodal.Wrap(multimodal.ErrorCodeFrameInvalid, "invalid live vision frame", err)
+		}
+		sanitized = validated
 	}
-	return s.writeEnvelope(ctx, &wireEnvelope{
-		Type:     "video_in",
-		ImageB64: base64.StdEncoding.EncodeToString(sanitized.JPEG),
-		Width:    sanitized.Width,
-		Height:   sanitized.Height,
-		Seq:      frame.Seq,
+
+	b64 := base64.StdEncoding.EncodeToString(sanitized.JPEG)
+	var sendErr error
+	switch s.adapter.profile {
+	case multimodal.AdapterOpenAIWS:
+		sendErr = s.writeRawJSON(ctx, map[string]any{
+			"type": "conversation.item.create",
+			"item": map[string]any{
+				"type": "message",
+				"role": "user",
+				"content": []map[string]any{
+					{
+						"type":      "input_image",
+						"image_url": "data:image/jpeg;base64," + b64,
+					},
+				},
+			},
+		})
+	case multimodal.AdapterGeminiLive:
+		sendErr = s.writeRawJSON(ctx, map[string]any{
+			"realtimeInput": map[string]any{
+				"mediaChunks": []map[string]any{
+					{
+						"mimeType": "image/jpeg",
+						"data":     b64,
+					},
+				},
+			},
+		})
+	default:
+		sendErr = s.writeRawJSON(ctx, &wireEnvelope{
+			Type:     "video_in",
+			ImageB64: b64,
+			Width:    sanitized.Width,
+			Height:   sanitized.Height,
+			Seq:      frame.Seq,
+		})
+	}
+	if sendErr != nil {
+		return sendErr
+	}
+
+	s.mu.Lock()
+	gen := s.generationID
+	s.mu.Unlock()
+	s.emitEvent(&multimodal.LiveEvent{
+		Kind:         multimodal.LiveEventUsageDelta,
+		GenerationID: gen,
+		Usage:        &multimodal.UsageDeltaEvent{VisionFrames: 1},
 	})
+	return nil
 }
 
 func (s *omniWSSession) SendToolResult(ctx context.Context, resp *multimodal.ToolResponse) error {
@@ -533,15 +754,47 @@ func (s *omniWSSession) SendToolResult(ctx context.Context, resp *multimodal.Too
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.writeEnvelope(ctx, &wireEnvelope{
-		Type:         "tool_result",
-		CallID:       resp.CallID,
-		GenerationID: resp.GenerationID,
-		ToolName:     resp.ToolName,
-		OutputJSON:   resp.OutputJSON,
-		Error:        resp.Error,
-		Stale:        resp.Stale,
-	})
+	switch s.adapter.profile {
+	case multimodal.AdapterOpenAIWS:
+		output := string(resp.OutputJSON)
+		if resp.Error != "" {
+			output = resp.Error
+		}
+		return s.writeRawJSON(ctx, map[string]any{
+			"type": "conversation.item.create",
+			"item": map[string]any{
+				"type":    "function_call_output",
+				"call_id": resp.CallID,
+				"output":  output,
+			},
+		})
+	case multimodal.AdapterGeminiLive:
+		return s.writeRawJSON(ctx, map[string]any{
+			"toolResponse": map[string]any{
+				"functionResponses": []map[string]any{
+					{
+						"id":   resp.CallID,
+						"name": resp.ToolName,
+						"response": map[string]any{
+							"output": string(resp.OutputJSON),
+							"error":  resp.Error,
+							"stale":  resp.Stale,
+						},
+					},
+				},
+			},
+		})
+	default:
+		return s.writeRawJSON(ctx, &wireEnvelope{
+			Type:         "tool_result",
+			CallID:       resp.CallID,
+			GenerationID: resp.GenerationID,
+			ToolName:     resp.ToolName,
+			OutputJSON:   resp.OutputJSON,
+			Error:        resp.Error,
+			Stale:        resp.Stale,
+		})
+	}
 }
 
 func (s *omniWSSession) Interrupt(ctx context.Context) (uint64, error) {
@@ -558,13 +811,21 @@ func (s *omniWSSession) Interrupt(ctx context.Context) (uint64, error) {
 	}
 	s.generationID++
 	gen := s.generationID
-	s.drainEventsLocked()
 	s.mu.Unlock()
 
-	_ = s.writeEnvelope(ctx, &wireEnvelope{
-		Type:         "interrupt",
-		GenerationID: gen,
-	})
+	s.drainInterruptibleEvents()
+
+	switch s.adapter.profile {
+	case multimodal.AdapterOpenAIWS:
+		_ = s.writeRawJSON(ctx, map[string]any{"type": "response.cancel"})
+	case multimodal.AdapterGeminiLive:
+		_ = s.writeRawJSON(ctx, map[string]any{"clientContent": map[string]any{"interrupted": true}})
+	default:
+		_ = s.writeRawJSON(ctx, &wireEnvelope{
+			Type:         "interrupt",
+			GenerationID: gen,
+		})
+	}
 	return gen, nil
 }
 
@@ -579,21 +840,59 @@ func (s *omniWSSession) Close() error {
 		conn := s.conn
 		s.conn = nil
 		s.mu.Unlock()
+		close(s.done)
 		s.runCancel()
 		if conn != nil {
 			_ = conn.Close(websocket.StatusNormalClosure, "session_closed")
 		}
 		s.wg.Wait()
+		s.eventsMu.Lock()
+		s.eventsClosed = true
 		close(s.events)
+		s.eventsMu.Unlock()
 	})
 	return nil
 }
 
-func (s *omniWSSession) drainEventsLocked() {
+func (s *omniWSSession) emitEvent(ev *multimodal.LiveEvent) {
+	if ev == nil {
+		return
+	}
+	s.eventsMu.RLock()
+	defer s.eventsMu.RUnlock()
+	if s.eventsClosed {
+		return
+	}
+	select {
+	case s.events <- *ev:
+	case <-s.done:
+	}
+}
+
+func (s *omniWSSession) drainInterruptibleEvents() {
+	s.eventsMu.RLock()
+	defer s.eventsMu.RUnlock()
+	if s.eventsClosed {
+		return
+	}
+	var kept []multimodal.LiveEvent
 	for {
 		select {
-		case <-s.events:
+		case ev := <-s.events:
+			switch ev.Kind {
+			case multimodal.LiveEventAudioOut, multimodal.LiveEventTranscriptDelta, multimodal.LiveEventTurnComplete:
+			default:
+				kept = append(kept, ev)
+			}
 		default:
+			for i := range kept {
+				select {
+				case s.events <- kept[i]:
+				case <-s.done:
+					return
+				default:
+				}
+			}
 			return
 		}
 	}
@@ -611,26 +910,298 @@ func (s *omniWSSession) readLoop(runCtx context.Context) {
 		}
 		_, data, err := conn.Read(runCtx)
 		if err != nil {
-			return
-		}
-		var env wireEnvelope
-		if uErr := json.Unmarshal(data, &env); uErr != nil {
+			if runCtx.Err() != nil {
+				return
+			}
+			s.mu.Lock()
+			isClosed := s.closed
+			s.mu.Unlock()
+			if isClosed {
+				return
+			}
+			if reconnErr := s.reconnect(runCtx); reconnErr != nil {
+				s.mu.Lock()
+				gen := s.generationID
+				s.mu.Unlock()
+				s.emitEvent(&multimodal.LiveEvent{
+					Kind:         multimodal.LiveEventError,
+					GenerationID: gen,
+					ErrCode:      string(multimodal.ErrorCodeAdapterUnavailable),
+					ErrMessage:   reconnErr.Error(),
+				})
+				return
+			}
 			continue
 		}
 		s.mu.Lock()
 		gen := s.generationID
 		s.mu.Unlock()
-		if env.GenerationID > 0 && env.GenerationID < gen {
-			continue
+		for _, ev := range s.decodeProfileEvents(data, gen) {
+			if ev.GenerationID > 0 && ev.GenerationID < gen && (ev.Kind == multimodal.LiveEventAudioOut || ev.Kind == multimodal.LiveEventTranscriptDelta) {
+				continue
+			}
+			s.emitEvent(&ev)
+		}
+	}
+}
+
+func (s *omniWSSession) reconnect(runCtx context.Context) error {
+	if s.adapter.reconnectMaxAttempts <= 0 {
+		return multimodal.Errorf(multimodal.ErrorCodeAdapterUnavailable, "omni_ws connection dropped")
+	}
+	apiKey, err := s.adapter.resolveAPIKey()
+	if err != nil {
+		return err
+	}
+	newConn, dialErr := s.adapter.dialWithRetries(runCtx, apiKey)
+	if dialErr != nil {
+		s.adapter.breaker.RecordFailure()
+		return dialErr
+	}
+	s.adapter.breaker.RecordSuccess()
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = newConn.Close(websocket.StatusNormalClosure, "session_closed")
+		return multimodal.Errorf(multimodal.ErrorCodeSessionClosed, "session closed during reconnect")
+	}
+	oldConn := s.conn
+	s.conn = newConn
+	s.mu.Unlock()
+	if oldConn != nil {
+		_ = oldConn.Close(websocket.StatusGoingAway, "reconnected")
+	}
+	return s.sendSessionInit(runCtx)
+}
+
+func (s *omniWSSession) decodeProfileEvents(data []byte, gen uint64) []multimodal.LiveEvent {
+	switch s.adapter.profile {
+	case multimodal.AdapterOpenAIWS:
+		return s.decodeOpenAIEvent(data, gen)
+	case multimodal.AdapterGeminiLive:
+		return s.decodeGeminiEvent(data, gen)
+	default:
+		var env wireEnvelope
+		if json.Unmarshal(data, &env) != nil {
+			return nil
 		}
 		if ev, ok := s.decodeWireEvent(&env, gen); ok {
-			select {
-			case s.events <- ev:
-			case <-runCtx.Done():
-				return
+			return []multimodal.LiveEvent{ev}
+		}
+		return nil
+	}
+}
+
+func (s *omniWSSession) decodeOpenAIEvent(data []byte, gen uint64) []multimodal.LiveEvent {
+	var raw struct {
+		Type       string `json:"type"`
+		Delta      string `json:"delta"`
+		Transcript string `json:"transcript"`
+		CallID     string `json:"call_id"`
+		Name       string `json:"name"`
+		Arguments  string `json:"arguments"`
+		Error      *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Response *struct {
+			Usage *struct {
+				InputTokens  int64 `json:"input_tokens"`
+				OutputTokens int64 `json:"output_tokens"`
+			} `json:"usage"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(data, &raw) != nil {
+		return nil
+	}
+	switch raw.Type {
+	case "response.audio.delta":
+		pcm, err := base64.StdEncoding.DecodeString(raw.Delta)
+		if err != nil || len(pcm) == 0 {
+			return nil
+		}
+		s.mu.Lock()
+		s.audioSeq++
+		seq := s.audioSeq
+		s.mu.Unlock()
+		return []multimodal.LiveEvent{{
+			Kind:         multimodal.LiveEventAudioOut,
+			GenerationID: gen,
+			Audio: &multimodal.PCM16Frame{
+				PCM16:      pcm,
+				SampleRate: multimodal.DefaultSampleRate,
+				Channels:   multimodal.DefaultChannels,
+				Seq:        seq,
+			},
+		}}
+	case "response.audio_transcript.delta":
+		if raw.Delta == "" {
+			return nil
+		}
+		return []multimodal.LiveEvent{{
+			Kind:         multimodal.LiveEventTranscriptDelta,
+			GenerationID: gen,
+			Role:         "assistant",
+			Text:         raw.Delta,
+		}}
+	case "conversation.item.input_audio_transcription.completed":
+		if raw.Transcript == "" {
+			return nil
+		}
+		return []multimodal.LiveEvent{{
+			Kind:         multimodal.LiveEventTranscriptDelta,
+			GenerationID: gen,
+			Role:         "user",
+			Text:         raw.Transcript,
+			Final:        true,
+		}}
+	case "response.function_call_arguments.done":
+		args := json.RawMessage(raw.Arguments)
+		if !json.Valid(args) {
+			args = json.RawMessage(`{}`)
+		}
+		return []multimodal.LiveEvent{{
+			Kind:         multimodal.LiveEventToolDispatch,
+			GenerationID: gen,
+			ToolDispatch: &multimodal.ToolDispatchEvent{
+				CallID:        raw.CallID,
+				GenerationID:  gen,
+				ToolName:      raw.Name,
+				ArgumentsJSON: args,
+			},
+		}}
+	case "response.done":
+		var out []multimodal.LiveEvent
+		if raw.Response != nil && raw.Response.Usage != nil {
+			out = append(out, multimodal.LiveEvent{
+				Kind:         multimodal.LiveEventUsageDelta,
+				GenerationID: gen,
+				Usage: &multimodal.UsageDeltaEvent{
+					InputTokens:  raw.Response.Usage.InputTokens,
+					OutputTokens: raw.Response.Usage.OutputTokens,
+				},
+			})
+		}
+		out = append(out, multimodal.LiveEvent{
+			Kind:         multimodal.LiveEventTurnComplete,
+			GenerationID: gen,
+		})
+		return out
+	case "error":
+		code := string(multimodal.ErrorCodeProtocolError)
+		msg := "openai realtime error"
+		if raw.Error != nil {
+			code = cmp.Or(raw.Error.Code, code)
+			msg = cmp.Or(raw.Error.Message, msg)
+		}
+		return []multimodal.LiveEvent{{
+			Kind:         multimodal.LiveEventError,
+			GenerationID: gen,
+			ErrCode:      code,
+			ErrMessage:   msg,
+		}}
+	default:
+		return nil
+	}
+}
+
+func (s *omniWSSession) decodeGeminiEvent(data []byte, gen uint64) []multimodal.LiveEvent {
+	var raw struct {
+		ServerContent *struct {
+			ModelTurn *struct {
+				Parts []struct {
+					Text       string `json:"text"`
+					InlineData *struct {
+						MIMEType string `json:"mimeType"`
+						Data     string `json:"data"`
+					} `json:"inlineData"`
+				} `json:"parts"`
+			} `json:"modelTurn"`
+			TurnComplete bool `json:"turnComplete"`
+		} `json:"serverContent"`
+		ToolCall *struct {
+			FunctionCalls []struct {
+				ID   string         `json:"id"`
+				Name string         `json:"name"`
+				Args map[string]any `json:"args"`
+			} `json:"functionCalls"`
+		} `json:"toolCall"`
+		UsageMetadata *struct {
+			PromptTokenCount     int64 `json:"promptTokenCount"`
+			CandidatesTokenCount int64 `json:"candidatesTokenCount"`
+		} `json:"usageMetadata"`
+	}
+	if json.Unmarshal(data, &raw) != nil {
+		return nil
+	}
+	var out []multimodal.LiveEvent
+	if raw.ServerContent != nil && raw.ServerContent.ModelTurn != nil {
+		for _, part := range raw.ServerContent.ModelTurn.Parts {
+			if part.Text != "" {
+				out = append(out, multimodal.LiveEvent{
+					Kind:         multimodal.LiveEventTranscriptDelta,
+					GenerationID: gen,
+					Role:         "assistant",
+					Text:         part.Text,
+					Final:        raw.ServerContent.TurnComplete,
+				})
+			}
+			if part.InlineData != nil && strings.HasPrefix(part.InlineData.MIMEType, "audio/") {
+				if pcm, err := base64.StdEncoding.DecodeString(part.InlineData.Data); err == nil && len(pcm) > 0 {
+					s.mu.Lock()
+					s.audioSeq++
+					seq := s.audioSeq
+					s.mu.Unlock()
+					out = append(out, multimodal.LiveEvent{
+						Kind:         multimodal.LiveEventAudioOut,
+						GenerationID: gen,
+						Audio: &multimodal.PCM16Frame{
+							PCM16:      pcm,
+							SampleRate: multimodal.DefaultSampleRate,
+							Channels:   multimodal.DefaultChannels,
+							Seq:        seq,
+						},
+					})
+				}
 			}
 		}
 	}
+	if raw.ToolCall != nil {
+		for _, fc := range raw.ToolCall.FunctionCalls {
+			argsJSON, err := json.Marshal(fc.Args)
+			if err != nil {
+				argsJSON = json.RawMessage(`{}`)
+			}
+			out = append(out, multimodal.LiveEvent{
+				Kind:         multimodal.LiveEventToolDispatch,
+				GenerationID: gen,
+				ToolDispatch: &multimodal.ToolDispatchEvent{
+					CallID:        fc.ID,
+					GenerationID:  gen,
+					ToolName:      fc.Name,
+					ArgumentsJSON: argsJSON,
+				},
+			})
+		}
+	}
+	if raw.UsageMetadata != nil {
+		out = append(out, multimodal.LiveEvent{
+			Kind:         multimodal.LiveEventUsageDelta,
+			GenerationID: gen,
+			Usage: &multimodal.UsageDeltaEvent{
+				InputTokens:  raw.UsageMetadata.PromptTokenCount,
+				OutputTokens: raw.UsageMetadata.CandidatesTokenCount,
+			},
+		})
+	}
+	if raw.ServerContent != nil && raw.ServerContent.TurnComplete {
+		out = append(out, multimodal.LiveEvent{
+			Kind:         multimodal.LiveEventTurnComplete,
+			GenerationID: gen,
+		})
+	}
+	return out
 }
 
 func (s *omniWSSession) decodeWireEvent(env *wireEnvelope, gen uint64) (multimodal.LiveEvent, bool) {

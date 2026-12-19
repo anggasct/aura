@@ -2,6 +2,7 @@ package omniws
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -182,6 +183,100 @@ func TestOmniWSEgressAndSecretRefGuards(t *testing.T) {
 		_ = sess.Close()
 		if adapter.CircuitState() != "closed" {
 			t.Fatalf("circuit state after recovery = %q, want closed", adapter.CircuitState())
+		}
+	})
+
+	t.Run("profile wire protocols openai_realtime and gemini_live", func(t *testing.T) {
+		for _, profile := range []string{multimodal.AdapterOpenAIWS, multimodal.AdapterGeminiLive} {
+			t.Run(profile, func(t *testing.T) {
+				var gotInit map[string]any
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					conn, aErr := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+					if aErr != nil {
+						return
+					}
+					defer func() { _ = conn.Close(websocket.StatusNormalClosure, "ok") }()
+					_, initRaw, rErr := conn.Read(r.Context())
+					if rErr != nil {
+						return
+					}
+					_ = json.Unmarshal(initRaw, &gotInit)
+					for {
+						_, data, err := conn.Read(r.Context())
+						if err != nil {
+							return
+						}
+						if profile == multimodal.AdapterOpenAIWS && strings.Contains(string(data), "response.create") {
+							_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"response.audio_transcript.delta","delta":"hello"}`))
+							_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"type":"response.done","response":{"usage":{"input_tokens":4,"output_tokens":2}}}`))
+						}
+						if profile == multimodal.AdapterGeminiLive && strings.Contains(string(data), "realtimeInput") {
+							_ = conn.Write(r.Context(), websocket.MessageText, []byte(`{"serverContent":{"modelTurn":{"parts":[{"text":"hello"}]},"turnComplete":true},"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2}}`))
+						}
+					}
+				}))
+				defer srv.Close()
+
+				adapter, err := New(&Config{
+					Profile:       profile,
+					EndpointURL:   "ws" + strings.TrimPrefix(srv.URL, "http"),
+					Model:         "test-model",
+					AllowLoopback: true,
+				})
+				if err != nil {
+					t.Fatalf("New(%s): %v", profile, err)
+				}
+				sess, err := adapter.OpenSession(t.Context(), &multimodal.SessionConfig{
+					SessionID:    "s-" + profile,
+					Voice:        "alloy",
+					SystemPrompt: "be helpful",
+				})
+				if err != nil {
+					t.Fatalf("OpenSession(%s): %v", profile, err)
+				}
+				defer func() { _ = sess.Close() }()
+
+				if err := sess.SendAudio(t.Context(), multimodal.PCM16Frame{
+					PCM16:          []byte{1, 2, 3, 4},
+					EndOfUtterance: true,
+				}); err != nil {
+					t.Fatalf("SendAudio(%s): %v", profile, err)
+				}
+
+				gotText := false
+				gotUsage := false
+				deadline := time.After(2 * time.Second)
+			loop:
+				for {
+					select {
+					case ev := <-sess.Events():
+						switch ev.Kind {
+						case multimodal.LiveEventTranscriptDelta:
+							if ev.Text == "hello" {
+								gotText = true
+							}
+						case multimodal.LiveEventUsageDelta:
+							if ev.Usage != nil && ev.Usage.InputTokens == 4 {
+								gotUsage = true
+							}
+						case multimodal.LiveEventTurnComplete:
+							break loop
+						default:
+						}
+					case <-deadline:
+						t.Fatalf("timed out waiting for %s profile events", profile)
+					}
+				}
+				if !gotText || !gotUsage {
+					t.Fatalf("profile %s gotText=%v gotUsage=%v", profile, gotText, gotUsage)
+				}
+				if profile == multimodal.AdapterOpenAIWS && gotInit["type"] != "session.update" {
+					t.Fatalf("openai_realtime init = %v, want session.update", gotInit)
+				}
+				if profile == multimodal.AdapterGeminiLive && gotInit["setup"] == nil {
+					t.Fatalf("gemini_live init = %v, want setup", gotInit)
+				}
+			})
 		}
 	})
 }

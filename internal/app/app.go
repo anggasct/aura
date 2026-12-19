@@ -72,6 +72,7 @@ import (
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -2320,12 +2321,22 @@ func (b *build) buildSchedule() error {
 	if err := b.registerModule("canvas", s.canvasMod); err != nil {
 		return err
 	}
+	var talkModel llm.LLM
+	talkModelID := b.primaryModel()
+	if b.models != nil && talkModelID != "" {
+		if resolved, mErr := b.models.LLM(context.Background(), talkModelID); mErr == nil {
+			talkModel = resolved
+		}
+	}
 	talkMod, err := buildTalkModule(&talkModuleWiring{
 		db:          db,
 		talkCfg:     cfg.Talk,
 		speechCfg:   cfg.Speech,
 		stt:         b.speechService,
 		tts:         b.speechService,
+		model:       talkModel,
+		modelDefID:  talkModelID,
+		broker:      b.broker,
 		usageLedger: b.ledger,
 		hub:         s.appHub,
 		engine:      b.engine,

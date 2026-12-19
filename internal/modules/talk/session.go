@@ -100,34 +100,35 @@ type TalkSession struct {
 	ttsQueue chan ttsJob
 	sttQueue chan []byte
 
-	mu             sync.Mutex
-	sessionID      string
-	state          State
-	generationID   uint64
-	activeTurnID   string
-	activeTurnGen  uint64
-	activeTool     string
-	runningTools   int
-	workRunning    bool
-	sawDelta       bool
-	speakSeq       uint32
-	audioSeq       uint32
-	assistantAccum strings.Builder
-	vad            *VAD
-	chunker        *SentenceChunker
-	speakCancel    context.CancelFunc
-	runCancel      context.CancelFunc
-	hubSub         HubEventSubscription
-	liveSession    multimodal.LiveSession
-	visionActive   bool
-	visionTainted  bool
-	visionRing     []vision.EphemeralJPEG
-	visionBucket   *visionTokenBucket
-	workers        map[string]*activeWorker
-	usageSeq       uint64
-	spentMicros    int64
-	terminated     bool
-	closed         bool
+	mu               sync.Mutex
+	sessionID        string
+	state            State
+	generationID     uint64
+	liveGenerationID uint64
+	activeTurnID     string
+	activeTurnGen    uint64
+	activeTool       string
+	runningTools     int
+	workRunning      bool
+	sawDelta         bool
+	speakSeq         uint32
+	audioSeq         uint32
+	assistantAccum   strings.Builder
+	vad              *VAD
+	chunker          *SentenceChunker
+	speakCancel      context.CancelFunc
+	runCancel        context.CancelFunc
+	hubSub           HubEventSubscription
+	liveSession      multimodal.LiveSession
+	visionActive     bool
+	visionTainted    bool
+	visionRing       []vision.EphemeralJPEG
+	visionBucket     *visionTokenBucket
+	workers          map[string]*activeWorker
+	usageSeq         uint64
+	spentMicros      int64
+	terminated       bool
+	closed           bool
 
 	wg        sync.WaitGroup
 	closeOnce sync.Once
@@ -143,44 +144,45 @@ func newTalkSession(cfg *sessionConfig) *TalkSession {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &TalkSession{
-		id:             cfg.id,
-		ownerID:        cfg.ownerID,
-		deviceID:       cfg.deviceID,
-		sessionID:      cfg.sessionID,
-		agentID:        cmp.Or(strings.TrimSpace(cfg.agentID), "main"),
-		mode:           cfg.mode,
-		effectiveSTT:   cfg.effectiveSTT,
-		effectiveTTS:   cfg.effectiveTTS,
-		adapter:        cfg.adapter,
-		realtimeCfg:    cfg.realtimeCfg,
-		language:       cfg.language,
-		voice:          cfg.voice,
-		speed:          cfg.speed,
-		bargeInEnabled: cfg.bargeInEnabled,
-		startedAt:      cfg.startedAt.UTC(),
-		sink:           cfg.sink,
-		hub:            cfg.hub,
-		stt:            cfg.stt,
-		tts:            cfg.tts,
-		speechCfg:      cfg.speechCfg,
-		realtimePort:   cfg.realtimePort,
-		toolExecutor:   cfg.toolExecutor,
-		taintRecorder:  cfg.taintRecorder,
-		usageLedger:    cfg.usageLedger,
-		modelDefID:     cfg.modelDefID,
-		turns:          cfg.turns,
-		clock:          clock,
-		logger:         logger,
-		onClosed:       cfg.onClosed,
-		ttsQueue:       make(chan ttsJob, ttsQueueCapacity),
-		sttQueue:       make(chan []byte, sttQueueCapacity),
-		state:          StateListening,
-		generationID:   1,
-		vad:            NewVAD(DefaultVADConfig()),
-		chunker:        NewSentenceChunker(DefaultChunkRunes),
-		visionActive:   cfg.visionActive,
-		visionRing:     make([]vision.EphemeralJPEG, 0, defaultVisionRingCapacity),
-		workers:        map[string]*activeWorker{},
+		id:               cfg.id,
+		ownerID:          cfg.ownerID,
+		deviceID:         cfg.deviceID,
+		sessionID:        cfg.sessionID,
+		agentID:          cmp.Or(strings.TrimSpace(cfg.agentID), "main"),
+		mode:             cfg.mode,
+		effectiveSTT:     cfg.effectiveSTT,
+		effectiveTTS:     cfg.effectiveTTS,
+		adapter:          cfg.adapter,
+		realtimeCfg:      cfg.realtimeCfg,
+		language:         cfg.language,
+		voice:            cfg.voice,
+		speed:            cfg.speed,
+		bargeInEnabled:   cfg.bargeInEnabled,
+		startedAt:        cfg.startedAt.UTC(),
+		sink:             cfg.sink,
+		hub:              cfg.hub,
+		stt:              cfg.stt,
+		tts:              cfg.tts,
+		speechCfg:        cfg.speechCfg,
+		realtimePort:     cfg.realtimePort,
+		toolExecutor:     cfg.toolExecutor,
+		taintRecorder:    cfg.taintRecorder,
+		usageLedger:      cfg.usageLedger,
+		modelDefID:       cfg.modelDefID,
+		turns:            cfg.turns,
+		clock:            clock,
+		logger:           logger,
+		onClosed:         cfg.onClosed,
+		ttsQueue:         make(chan ttsJob, ttsQueueCapacity),
+		sttQueue:         make(chan []byte, sttQueueCapacity),
+		state:            StateListening,
+		generationID:     1,
+		liveGenerationID: 1,
+		vad:              NewVAD(DefaultVADConfig()),
+		chunker:          NewSentenceChunker(DefaultChunkRunes),
+		visionActive:     cfg.visionActive,
+		visionRing:       make([]vision.EphemeralJPEG, 0, defaultVisionRingCapacity),
+		workers:          map[string]*activeWorker{},
 	}
 }
 
@@ -406,12 +408,11 @@ func (s *TalkSession) HandleBargeIn(ctx context.Context, payload *BargeInPayload
 	s.mu.Unlock()
 
 	if live != nil {
-		if liveGen, intErr := live.Interrupt(ctx); intErr == nil && liveGen > newGen {
+		if liveGen, intErr := live.Interrupt(ctx); intErr == nil && liveGen > 0 {
 			s.mu.Lock()
-			if liveGen > s.generationID {
-				s.generationID = liveGen
-				newGen = liveGen
-			}
+			s.liveGenerationID = liveGen
+			s.generationID = liveGen
+			newGen = liveGen
 			s.mu.Unlock()
 		}
 	}
@@ -786,9 +787,12 @@ func (s *TalkSession) handleTurnMessage(ctx context.Context, payload json.RawMes
 
 func (s *TalkSession) handleTurnCompleted(ctx context.Context) {
 	s.mu.Lock()
-	s.workRunning = false
+	hasWorkers := len(s.workers) > 0
+	s.workRunning = hasWorkers
 	s.runningTools = 0
-	s.activeTool = ""
+	if !hasWorkers {
+		s.activeTool = ""
+	}
 	s.activeTurnID = ""
 	gen := s.generationID
 	activeGen := s.activeTurnGen

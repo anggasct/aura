@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -15,25 +17,53 @@ import (
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/multimodal"
+	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
-type recordingTaintRecorder struct {
-	mu    sync.Mutex
-	marks []turn.TaintMark
+type sqliteTaintRecorder struct {
+	sessions turnstore.SessionService
+	events   turnstore.EventStore
 }
 
-func (r *recordingTaintRecorder) RecordSessionTaint(_ context.Context, _ string, mark turn.TaintMark) error {
-	r.mu.Lock()
-	r.marks = append(r.marks, mark)
-	r.mu.Unlock()
-	return nil
+func (r *sqliteTaintRecorder) RecordSessionTaint(ctx context.Context, sessionID string, mark turn.TaintMark) error {
+	now := time.Now().UTC()
+	if _, err := r.sessions.Get(ctx, sessionID); err != nil {
+		created := turn.Session{
+			ID:        sessionID,
+			OwnerID:   "owner-1",
+			AgentID:   "main",
+			Origin:    string(turn.OriginApp),
+			Metadata:  json.RawMessage(`{}`),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if cErr := r.sessions.Create(ctx, &created); cErr != nil {
+			return cErr
+		}
+	}
+	payload, err := turn.EncodeTaintMark(mark)
+	if err != nil {
+		return err
+	}
+	_, err = r.events.AppendSequenced(ctx, sessionID, &turn.Event{
+		ID:            "taint-live-vision-1",
+		SessionID:     sessionID,
+		Kind:          turn.EventKindSessionTainted,
+		Author:        "system",
+		SchemaVersion: 1,
+		Payload:       payload,
+		CreatedAt:     now,
+	})
+	return err
 }
 
-func (r *recordingTaintRecorder) count() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.marks)
+type failingTaintRecorder struct{}
+
+func (failingTaintRecorder) RecordSessionTaint(_ context.Context, _ string, _ turn.TaintMark) error {
+	return errors.New("taint store unavailable")
 }
 
 func makeValidJPEG(t *testing.T, w, h int) []byte {
@@ -51,10 +81,40 @@ func makeValidJPEG(t *testing.T, w, h int) []byte {
 	return buf.Bytes()
 }
 
+func makeJPEGWithEXIF(t *testing.T, w, h int) []byte {
+	t.Helper()
+	base := makeValidJPEG(t, w, h)
+	exifPayload := []byte("Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00SECRET_GPS_TAG")
+	segLen := len(exifPayload) + 2
+	var out bytes.Buffer
+	out.Write(base[:2])
+	out.Write([]byte{0xFF, 0xE1, byte(segLen >> 8), byte(segLen & 0xFF)})
+	out.Write(exifPayload)
+	out.Write(base[2:])
+	return out.Bytes()
+}
+
 func TestTalkLiveVisionBoundsEphemeralityAndMonotonicTaint(t *testing.T) {
-	store := openTalkTestStore(t)
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "talk_vision.db")
+	sqlitetest.Seed(t, dbPath, talk.Schema(), turnstore.Schema())
+	db, err := sqlite.Open(ctx, dbPath, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	store, err := talk.NewSQLiteStore(db, nil)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	events := turnstore.NewEventStore(db)
+	taintRec := &sqliteTaintRecorder{
+		sessions: turnstore.NewSessionService(db),
+		events:   events,
+	}
+
 	live := newScriptableLiveSession()
-	taintRec := &recordingTaintRecorder{}
 	exec := &blockingToolExecutor{
 		started:  make(chan *talk.ToolCallRequest, 4),
 		release:  make(chan struct{}),
@@ -80,6 +140,31 @@ func TestTalkLiveVisionBoundsEphemeralityAndMonotonicTaint(t *testing.T) {
 	cfg.Realtime.VisionMaxFPS = 1
 	cfg.Realtime.VisionMaxFrameBytes = 131072
 
+	failMgr, err := talk.NewManager(&talk.ManagerDeps{
+		Store:         store,
+		Config:        cfg,
+		TaintRecorder: failingTaintRecorder{},
+		Now:           clock,
+	})
+	if err != nil {
+		t.Fatalf("NewManager fail-closed: %v", err)
+	}
+	defer failMgr.CloseAll()
+	failSess, err := failMgr.StartSession(ctx, "owner-1", "dev-1", &talk.StartPayload{
+		SessionID:     "app/main/vision-fail",
+		VisionEnabled: true,
+	}, newRealtimeSink())
+	if err != nil {
+		t.Fatalf("StartSession fail-closed: %v", err)
+	}
+	defer failSess.Stop()
+	if err := failSess.PushVideoFrame(ctx, makeValidJPEG(t, 16, 16), 16, 16, 1, false, false); !fault.HasCode(err, talk.ErrorCodeStorageFailed) {
+		t.Fatalf("expected fail-closed storage_failed when taint persistence fails, got %v", err)
+	}
+	if failSess.VisionRingLen() != 0 || failSess.VisionTainted() {
+		t.Fatalf("expected frame not admitted on taint persistence failure: ring=%d tainted=%v", failSess.VisionRingLen(), failSess.VisionTainted())
+	}
+
 	mgr, err := talk.NewManager(&talk.ManagerDeps{
 		Store:         store,
 		Config:        cfg,
@@ -94,7 +179,7 @@ func TestTalkLiveVisionBoundsEphemeralityAndMonotonicTaint(t *testing.T) {
 	defer mgr.CloseAll()
 
 	sink := newRealtimeSink()
-	sess, err := mgr.StartSession(t.Context(), "owner-1", "dev-1", &talk.StartPayload{
+	sess, err := mgr.StartSession(ctx, "owner-1", "dev-1", &talk.StartPayload{
 		SessionID:     "app/main/vision1",
 		VisionEnabled: true,
 	}, sink)
@@ -106,35 +191,45 @@ func TestTalkLiveVisionBoundsEphemeralityAndMonotonicTaint(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Chdir(tmpDir)
 
-	validFrame := makeValidJPEG(t, 32, 32)
-	if err := sess.PushVideoFrame(t.Context(), validFrame, 32, 32, 1, false, false); err != nil {
-		t.Fatalf("PushVideoFrame #1: %v", err)
+	exifFrame := makeJPEGWithEXIF(t, 32, 32)
+	if err := sess.PushVideoFrame(ctx, exifFrame, 32, 32, 1, false, false); err != nil {
+		t.Fatalf("PushVideoFrame #1 (EXIF JPEG): %v", err)
 	}
 	if !sess.VisionTainted() {
 		t.Fatal("expected session to be tainted after first admitted live vision frame")
 	}
-	if taintRec.count() != 1 || taintRec.marks[0].Source != turn.TaintSourceLiveVision {
-		t.Fatalf("recorded taint marks = %+v, want 1 live_vision mark", taintRec.marks)
+
+	var persistedKind, persistedPayload string
+	if err := db.QueryRowContext(ctx, `SELECT kind, payload_json FROM runtime_event WHERE session_id = ?`, "app/main/vision1").Scan(&persistedKind, &persistedPayload); err != nil {
+		t.Fatalf("query persisted runtime_event: %v", err)
+	}
+	if persistedKind != turn.EventKindSessionTainted {
+		t.Fatalf("persisted kind = %q, want %q", persistedKind, turn.EventKindSessionTainted)
+	}
+	mark, ok := turn.DecodeTaintMark(json.RawMessage(persistedPayload))
+	if !ok || mark.Source != turn.TaintSourceLiveVision {
+		t.Fatalf("decoded persisted taint = (%+v, %v), want live_vision", mark, ok)
 	}
 
-	if err := sess.PushVideoFrame(t.Context(), validFrame, 32, 32, 2, false, false); !fault.HasCode(err, talk.ErrorCodeVisionRateLimited) {
+	if err := sess.PushVideoFrame(ctx, exifFrame, 32, 32, 2, false, false); !fault.HasCode(err, talk.ErrorCodeVisionRateLimited) {
 		t.Fatalf("over-rate PushVideoFrame error = %v, want vision_rate_limited", err)
 	}
 
 	advance(1100 * time.Millisecond)
-	polyglot := []byte("<html>not a jpeg</html>")
-	if err := sess.PushVideoFrame(t.Context(), polyglot, 32, 32, 3, false, false); !fault.HasCode(err, talk.ErrorCodeVideoInvalid) {
+	jpegPolyglot := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, []byte("<html><script>alert(1)</script></html>")...)
+	if err := sess.PushVideoFrame(ctx, jpegPolyglot, 32, 32, 3, false, false); !fault.HasCode(err, talk.ErrorCodeVideoInvalid) {
 		t.Fatalf("polyglot PushVideoFrame error = %v, want invalid_video_frame", err)
 	}
 
 	oversized := bytes.Repeat([]byte{0xFF}, 131073)
-	if err := sess.PushVideoFrame(t.Context(), oversized, 32, 32, 4, false, false); !fault.HasCode(err, talk.ErrorCodeVideoInvalid) {
+	if err := sess.PushVideoFrame(ctx, oversized, 32, 32, 4, false, false); !fault.HasCode(err, talk.ErrorCodeVideoInvalid) {
 		t.Fatalf("oversized PushVideoFrame error = %v, want invalid_video_frame", err)
 	}
 
+	validFrame := makeValidJPEG(t, 32, 32)
 	for seq := uint32(5); seq <= 8; seq++ {
 		advance(1100 * time.Millisecond)
-		if err := sess.PushVideoFrame(t.Context(), validFrame, 32, 32, seq, false, false); err != nil {
+		if err := sess.PushVideoFrame(ctx, validFrame, 32, 32, seq, false, false); err != nil {
 			t.Fatalf("PushVideoFrame seq %d: %v", seq, err)
 		}
 	}

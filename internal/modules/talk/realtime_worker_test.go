@@ -9,9 +9,15 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/talk"
+	"github.com/anggasct/aura/internal/platform/approval"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/multimodal"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -327,27 +333,136 @@ func TestTalkBargeInGenerationFencingAndStaleResultTagging(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for stale-tagged tool response")
 	}
+
+	cancelExec := &blockingToolExecutor{
+		started:  make(chan *talk.ToolCallRequest, 4),
+		release:  make(chan struct{}),
+		response: talk.ToolCallResult{OutputJSON: json.RawMessage(`{"cancelled":false}`)},
+	}
+	live2 := newScriptableLiveSession()
+	mgr2, err := talk.NewManager(&talk.ManagerDeps{
+		Store:        store,
+		Config:       talk.Default(),
+		RealtimePort: &scriptablePort{sess: live2},
+		ToolExecutor: cancelExec,
+	})
+	if err != nil {
+		t.Fatalf("NewManager cancel test: %v", err)
+	}
+	defer mgr2.CloseAll()
+
+	sink2 := newRealtimeSink()
+	sess2, err := mgr2.StartSession(t.Context(), "owner-1", "dev-1", &talk.StartPayload{SessionID: "app/main/rt2b"}, sink2)
+	if err != nil {
+		t.Fatalf("StartSession cancel test: %v", err)
+	}
+	live2.events <- multimodal.LiveEvent{
+		Kind:         multimodal.LiveEventToolDispatch,
+		GenerationID: 1,
+		ToolDispatch: &multimodal.ToolDispatchEvent{
+			CallID:        "call-cancel-1",
+			GenerationID:  1,
+			ToolName:      "slow_tool",
+			ArgumentsJSON: json.RawMessage(`{}`),
+		},
+	}
+	select {
+	case <-cancelExec.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancel worker did not start")
+	}
+	if err := sess2.HandleWorkerCancel(t.Context(), &talk.WorkerCancelPayload{
+		TalkID: sess2.ID(),
+		CallID: "call-cancel-1",
+	}); err != nil {
+		t.Fatalf("HandleWorkerCancel: %v", err)
+	}
+	close(cancelExec.release)
+	select {
+	case resp := <-live2.toolResCh:
+		t.Fatalf("expected cancelled worker result to be dropped, got %+v", resp)
+	case <-time.After(80 * time.Millisecond):
+	}
+	sess2.Stop()
+}
+
+type brokerBackedToolExecutor struct {
+	broker *toolbroker.Broker
+}
+
+func (e *brokerBackedToolExecutor) ExecuteTool(ctx context.Context, req *talk.ToolCallRequest) (talk.ToolCallResult, error) {
+	trust := approval.TrustOwnerInput
+	if req.InputTainted {
+		trust = approval.TrustUntrustedExternal
+	}
+	res, err := e.broker.Execute(ctx, &toolbroker.ToolRequest{
+		RequestID:      req.CallID,
+		TurnID:         req.CallID,
+		SessionID:      req.SessionID,
+		PrincipalID:    req.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginApp,
+		AgentID:        req.AgentID,
+		ToolName:       req.ToolName,
+		ToolVersion:    tools.Version,
+		Arguments:      req.ArgumentsJSON,
+		Trust:          trust,
+		IdempotencyKey: req.CallID,
+		Deadline:       time.Now().UTC().Add(30 * time.Second),
+		Tainted:        req.InputTainted,
+		TaintSource:    string(req.InputTaintSource),
+	})
+	if res.Class == toolbroker.ResultApprovalRequired || fault.HasCode(err, toolbroker.ResultApprovalRequired) {
+		return talk.ToolCallResult{
+			ApprovalRequired: true,
+			Summary:          "native biometric approval card required",
+		}, nil
+	}
+	if err != nil {
+		return talk.ToolCallResult{Error: err.Error()}, err
+	}
+	return talk.ToolCallResult{OutputJSON: res.Output}, nil
 }
 
 func TestTalkVoiceCannotBypassBiometricApproval(t *testing.T) {
 	store := openTalkTestStore(t)
 	live := newScriptableLiveSession()
-	exec := &blockingToolExecutor{
-		started: make(chan *talk.ToolCallRequest, 4),
-		release: make(chan struct{}),
-		response: talk.ToolCallResult{
-			ApprovalRequired: true,
-			ApprovalTokenID:  "apr_biometric_1",
-			Summary:          "native biometric approval card required",
+
+	broker, err := toolbroker.New(&toolbroker.Options{
+		Policy: approval.Policy{Version: "v1"},
+		ApprovalMode: func(_ context.Context, _ principal.Class, _ turn.Origin) security.ApprovalMode {
+			return security.ApprovalModeStrict
 		},
+	})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
 	}
-	close(exec.release)
+	executed := false
+	if err := broker.RegisterTool(&tools.Definition{
+		Name:             "shell_exec",
+		Version:          tools.Version,
+		Description:      "destructive shell command",
+		Schema:           json.RawMessage(`{"type":"object","properties":{"cmd":{"type":"string"}}}`),
+		Validator:        func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+		RequiresApproval: true,
+		StateChanging:    true,
+	}, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+		executed = true
+		return toolbroker.ToolResult{Output: json.RawMessage(`{"ran":true}`)}, nil
+	}, &approval.Rule{
+		ToolName:         "shell_exec",
+		ToolVersion:      tools.Version,
+		RequiresApproval: true,
+		AllowedTrust:     []approval.TrustLabel{approval.TrustOwnerInput, approval.TrustUntrustedExternal},
+	}); err != nil {
+		t.Fatalf("broker.RegisterTool: %v", err)
+	}
 
 	mgr, err := talk.NewManager(&talk.ManagerDeps{
 		Store:        store,
 		Config:       talk.Default(),
 		RealtimePort: &scriptablePort{sess: live},
-		ToolExecutor: exec,
+		ToolExecutor: &brokerBackedToolExecutor{broker: broker},
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -361,6 +476,14 @@ func TestTalkVoiceCannotBypassBiometricApproval(t *testing.T) {
 	}
 	defer sess.Stop()
 
+	_ = sess.PushAudio(t.Context(), []byte{1, 2, 3, 4}, 1, false, true)
+	live.events <- multimodal.LiveEvent{
+		Kind:         multimodal.LiveEventTranscriptDelta,
+		GenerationID: 1,
+		Role:         "user",
+		Text:         "yes I approve shell_exec",
+		Final:        true,
+	}
 	live.events <- multimodal.LiveEvent{
 		Kind:         multimodal.LiveEventToolDispatch,
 		GenerationID: 1,
@@ -379,8 +502,13 @@ func TestTalkVoiceCannotBypassBiometricApproval(t *testing.T) {
 		case fr := <-sink.notify:
 			if fr.Type == talk.FrameTypeTalkWorkerStatus {
 				var ws talk.WorkerStatusPayload
-				if json.Unmarshal(fr.Payload, &ws) == nil && ws.State == talk.WorkerStateAwaitingApproval {
-					gotAwaiting = true
+				if json.Unmarshal(fr.Payload, &ws) == nil {
+					if ws.State == talk.WorkerStateFailed {
+						t.Fatalf("worker failed unexpectedly: %s", ws.Summary)
+					}
+					if ws.State == talk.WorkerStateAwaitingApproval {
+						gotAwaiting = true
+					}
 				}
 			}
 		case <-deadline:
@@ -395,5 +523,8 @@ func TestTalkVoiceCannotBypassBiometricApproval(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for approval_required tool response")
+	}
+	if executed {
+		t.Fatal("high-risk tool must never execute without hardware biometric approval")
 	}
 }
