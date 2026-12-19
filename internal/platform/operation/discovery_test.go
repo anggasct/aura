@@ -214,7 +214,7 @@ func TestOperationDescriptionFitsBound(t *testing.T) {
 	}
 	t.Run("a registry too large for the bound fails at build", func(t *testing.T) {
 		catalog := operationtest.Catalog()
-		for i := range 400 {
+		for i := range 800 {
 			descriptor := catalog.Descriptors[9]
 			descriptor.ID = fmt.Sprintf("%s.verb-number-%d", operationtest.Group, i)
 			descriptor.Params = nil
@@ -580,8 +580,8 @@ func TestOperationSearchGivesTheChatFormOnlyWhenChatCommandsExist(t *testing.T) 
 
 func TestDescriptionBoundCoversTheWithheldList(t *testing.T) {
 	rig := discoveryRig(t, stubBehaviors)
-	withholdable := make([]string, 0, 400)
-	for i := range 400 {
+	withholdable := make([]string, 0, 800)
+	for i := range 800 {
 		withholdable = append(withholdable, fmt.Sprintf("legacy_tool_number_%03d", i))
 	}
 	_, err := operation.NewDiscovery(&operation.DiscoveryDeps{Registry: rig.Registry, Behaviors: stubBehaviors, Withholdable: withholdable})
