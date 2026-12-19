@@ -68,6 +68,46 @@ func TestMobileCuratedPatchesValidateAgainstSchema(t *testing.T) {
 			wantBiometric: true,
 		},
 		{
+			name: "ollama_local_model",
+			patch: map[string]any{
+				"models": map[string]any{
+					"definitions": map[string]any{
+						"primary": map[string]any{
+							"protocol": "openai_chat_compat",
+							"model":    "llama3.3",
+							"base_url": "http://127.0.0.1:11434/v1",
+							"capabilities": map[string]any{
+								"egress_zone":    "local",
+								"context_tokens": 32768,
+								"tokenizer":      "heuristic",
+							},
+						},
+						"auxiliary": map[string]any{
+							"protocol": "openai_chat_compat",
+							"model":    "llama3.3",
+							"base_url": "http://127.0.0.1:11434/v1",
+							"capabilities": map[string]any{
+								"egress_zone":    "local",
+								"context_tokens": 32768,
+								"tokenizer":      "heuristic",
+							},
+						},
+					},
+				},
+				"model_routes": map[string]any{
+					"default": map[string]any{
+						"candidates": []any{"primary"},
+					},
+				},
+				"limitations": map[string]any{
+					"eval": map[string]any{
+						"judge_route": "default",
+					},
+				},
+			},
+			wantBiometric: true,
+		},
+		{
 			name: "personas_inline_soul_and_budget",
 			patch: map[string]any{
 				"agents": map[string]any{

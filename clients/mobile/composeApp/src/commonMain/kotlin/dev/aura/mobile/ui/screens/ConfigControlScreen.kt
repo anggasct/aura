@@ -399,10 +399,13 @@ private fun ModelsBudgetSection(
         ?.get("candidates") as? JsonArray
 
     var providerId by remember(state.activeRevision) {
-        mutableStateOf(firstDefObj?.get("provider").asStr() ?: "anthropic")
+        mutableStateOf(
+            firstDefObj?.get("provider").asStr()
+                ?: if (firstDefObj?.get("protocol").asStr() == "openai_chat_compat") "ollama" else "anthropic",
+        )
     }
     var modelId by remember(state.activeRevision) {
-        mutableStateOf(firstDefEntry?.key ?: "claude-sonnet-4-5")
+        mutableStateOf(firstDefObj?.get("model").asStr() ?: "claude-sonnet-4-5")
     }
     var baseUrl by remember(state.activeRevision) {
         mutableStateOf(firstDefObj?.get("base_url").asStr() ?: "https://api.anthropic.com")
@@ -412,7 +415,7 @@ private fun ModelsBudgetSection(
     }
     var fallbackCsv by remember(state.activeRevision) {
         val list = defaultRouteCandidates?.mapNotNull { it.asStr() }.orEmpty()
-        mutableStateOf(if (list.isNotEmpty()) list.joinToString(", ") else modelId)
+        mutableStateOf(if (list.isNotEmpty()) list.joinToString(", ") else "primary")
     }
     var dailyCap by remember(state.activeRevision) {
         val micros = (usageObj?.get("daily_budget_micros") as? JsonPrimitive)?.longOrNull

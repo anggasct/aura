@@ -126,39 +126,34 @@ object ConfigPatchBuilders {
         val mid = modelId.trim()
         return buildJsonObject {
             putJsonObject("models") {
-                if (pid == "ollama") {
-                    putJsonObject("providers") {
-                        putJsonObject(pid) {
-                            put("protocol", "openai_chat_compat")
-                            if (baseUrl.isNotBlank()) put("base_url", baseUrl.trim())
-                            putJsonObject("capabilities") {
-                                put("egress_zone", "local")
-                            }
-                        }
-                    }
-                }
                 val modelDef = buildJsonObject {
-                    put("provider", pid)
-                    put("model", mid)
                     if (pid == "ollama") {
                         put("protocol", "openai_chat_compat")
+                    } else {
+                        put("provider", pid)
                     }
+                    put("model", mid)
                     if (baseUrl.isNotBlank()) put("base_url", baseUrl.trim())
                     if (!secretRef.isNullOrBlank()) put("api_key_ref", secretRef.trim())
                     putJsonObject("capabilities") {
-                        val defaultCtx = when (pid) {
-                            "gemini" -> 1_000_000
-                            "ollama" -> 32_768
-                            else -> 200_000
+                        if (pid == "ollama") {
+                            put("egress_zone", "local")
+                            put("context_tokens", 32_768)
+                            put("tokenizer", "heuristic")
+                        } else {
+                            val defaultCtx = when (pid) {
+                                "gemini" -> 1_000_000
+                                else -> 200_000
+                            }
+                            val defaultTok = when (pid) {
+                                "anthropic" -> "claude"
+                                "gemini" -> "gemini"
+                                "openai" -> "o200k_base"
+                                else -> "cl100k_base"
+                            }
+                            put("context_tokens", defaultCtx)
+                            put("tokenizer", defaultTok)
                         }
-                        val defaultTok = when (pid) {
-                            "anthropic" -> "claude"
-                            "gemini" -> "gemini"
-                            "openai" -> "o200k_base"
-                            else -> "cl100k_base"
-                        }
-                        put("context_tokens", defaultCtx)
-                        put("tokenizer", defaultTok)
                     }
                 }
                 putJsonObject("definitions") {

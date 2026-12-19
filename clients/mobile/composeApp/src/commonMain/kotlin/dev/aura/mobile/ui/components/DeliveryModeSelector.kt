@@ -45,43 +45,67 @@ fun <T> AuraSegmentedControl(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
-                .clip(RoundedCornerShape(AuraRadius.Sm))
-                .background(c.surface2)
-                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                .heightIn(min = 48.dp),
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            options.forEach { (value, label) ->
+            options.forEachIndexed { idx, (value, label) ->
                 val isSelected = value == selected
+                val trackShape = when {
+                    options.size == 1 -> RoundedCornerShape(AuraRadius.Sm)
+                    idx == 0 -> RoundedCornerShape(topStart = AuraRadius.Sm, bottomStart = AuraRadius.Sm)
+                    idx == options.lastIndex -> RoundedCornerShape(topEnd = AuraRadius.Sm, bottomEnd = AuraRadius.Sm)
+                    else -> RoundedCornerShape(0.dp)
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (isSelected) c.surface else c.surface2)
-                        .then(
-                            if (isSelected) {
-                                Modifier.border(1.dp, c.hairlineStrong, RoundedCornerShape(6.dp))
-                            } else {
-                                Modifier
-                            },
-                        )
+                        .heightIn(min = 48.dp)
                         .semantics { this.selected = isSelected }
-                        .clickable(role = Role.RadioButton) { onSelect(value) }
-                        .padding(horizontal = 6.dp),
+                        .clickable(role = Role.RadioButton) { onSelect(value) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (isSelected) c.ink else c.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(36.dp)
+                            .clip(trackShape)
+                            .background(c.surface2)
+                            .padding(
+                                start = if (idx == 0) 3.dp else 1.5.dp,
+                                end = if (idx == options.lastIndex) 3.dp else 1.5.dp,
+                                top = 3.dp,
+                                bottom = 3.dp,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isSelected) c.surface else c.surface2)
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.border(1.dp, c.hairlineStrong, RoundedCornerShape(6.dp))
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (isSelected) c.ink else c.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
