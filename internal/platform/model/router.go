@@ -349,7 +349,11 @@ func newAdapter(logger *slog.Logger, name string, spec *Definition, providers ma
 	if resolved.Protocol == "" || spec.Model == "" {
 		return nil, false, nil
 	}
-	if err := egress.ValidateBaseURL(resolved.BaseURL); err != nil {
+	if spec.Capabilities.EffectiveEgressZone() == EgressZoneLocal {
+		if err := egress.ValidateLocalBaseURL(resolved.BaseURL, spec.Capabilities.AllowLANLocalHTTP); err != nil {
+			return nil, false, newError(ErrorCodeProtocolInvalid, name, "", fmt.Sprintf("invalid local base_url: %v", err))
+		}
+	} else if err := egress.ValidateBaseURL(resolved.BaseURL); err != nil {
 		return nil, false, newError(ErrorCodeProtocolInvalid, name, "", fmt.Sprintf("invalid base_url: %v", err))
 	}
 	switch resolved.Protocol {
@@ -419,7 +423,9 @@ func resolveSecret(name string, spec *Definition) (string, error) {
 		}
 		return value, nil
 	}
-	if !egress.IsLoopbackBaseURL(spec.BaseURL) {
+	if !egress.IsLoopbackBaseURL(spec.BaseURL) &&
+		!egress.IsUnixBaseURL(spec.BaseURL) &&
+		spec.Capabilities.EffectiveEgressZone() != EgressZoneLocal {
 		return "", newError(ErrorCodeSecretInvalid, name, "", "api_key_ref is required for a non-loopback endpoint")
 	}
 	return "", nil

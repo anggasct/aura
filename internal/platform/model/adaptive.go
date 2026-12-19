@@ -14,9 +14,56 @@ type TierHint = runtimeingress.TierHint
 
 const (
 	TierHintAuto = runtimeingress.TierHintAuto
+	TierHintEdge = runtimeingress.TierHintEdge
 	TierHintFast = runtimeingress.TierHintFast
 	TierHintDeep = runtimeingress.TierHintDeep
 )
+
+const (
+	PrivacyModeHybrid     = "hybrid"
+	PrivacyModeScrubCloud = "scrub_cloud"
+	PrivacyModeLocalOnly  = "local_only"
+)
+
+func ValidPrivacyMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", PrivacyModeHybrid, PrivacyModeScrubCloud, PrivacyModeLocalOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+func privacyModeRank(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case PrivacyModeLocalOnly:
+		return 3
+	case PrivacyModeScrubCloud:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func ResolvePrivacyMode(globalEgressScrub bool, modes ...string) string {
+	bestRank := 1
+	for _, m := range modes {
+		if r := privacyModeRank(m); r > bestRank {
+			bestRank = r
+		}
+	}
+	if globalEgressScrub && bestRank < 2 {
+		bestRank = 2
+	}
+	switch bestRank {
+	case 3:
+		return PrivacyModeLocalOnly
+	case 2:
+		return PrivacyModeScrubCloud
+	default:
+		return PrivacyModeHybrid
+	}
+}
 
 func ParseTierHint(raw string) (TierHint, bool) {
 	return runtimeingress.ParseTierHint(raw)
@@ -49,6 +96,10 @@ const (
 	AdaptiveReasonPromptComplexity      = "prompt_complexity"
 	AdaptiveReasonFastFailureEscalated  = "fast_failure_escalated"
 	AdaptiveReasonEffortOverride        = "effort_override"
+	AdaptiveReasonEdgeLocalOnly         = "edge_local_only"
+	AdaptiveReasonEdgeOfflineFailover   = "edge_offline_failover"
+	AdaptiveReasonOwnerOverrideEdge     = "owner_override_edge"
+	AdaptiveReasonEdgeSimpleTurn        = "edge_simple_turn"
 )
 
 var defaultForceDeepTools = []string{
@@ -68,8 +119,10 @@ var defaultForceDeepOrigins = []string{
 
 type AdaptiveConfig struct {
 	Enabled                 bool                `json:"enabled"`
+	EdgeRoute               string              `json:"edge_route,omitempty"`
 	FastRoute               string              `json:"fast_route,omitempty"`
 	DeepRoute               string              `json:"deep_route,omitempty"`
+	OfflineFallbackToEdge   bool                `json:"offline_fallback_to_edge,omitempty"`
 	ShortPromptRunes        int                 `json:"short_prompt_runes,omitempty"`
 	MaxFastHistoryMessages  int                 `json:"max_fast_history_messages,omitempty"`
 	EscalateOnToolIteration int                 `json:"escalate_on_tool_iteration,omitempty"`
@@ -88,6 +141,9 @@ func (c *AdaptiveConfig) Validate() error {
 		if err := c.Effort.Validate(); err != nil {
 			problems = append(problems, err)
 		}
+	}
+	if edge := strings.TrimSpace(c.EdgeRoute); edge != "" && !namePattern.MatchString(edge) {
+		problems = append(problems, configkit.Invalid("edge_route", "must be a valid route or model definition name"))
 	}
 	if !c.Enabled {
 		return errors.Join(problems...)
@@ -187,6 +243,7 @@ type AdaptiveHints struct {
 	Origin        string
 	HasSkillPin   bool
 	StepSignals   *EffortStepSignals
+	PrivacyMode   string
 }
 
 type adaptiveHintsContextKey struct{}

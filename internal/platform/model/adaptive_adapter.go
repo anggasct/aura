@@ -16,55 +16,70 @@ import (
 )
 
 type AdaptiveRouteOptions struct {
-	Name           string
-	FastRouteName  string
-	FastRoute      ModelRoute
-	FastAdapter    llm.LLM
-	DeepRouteName  string
-	DeepRoute      ModelRoute
-	DeepAdapter    llm.LLM
-	Definitions    map[string]Definition
-	Providers      map[string]ProviderPreset
-	Circuits       *CircuitManager
-	Policy         AdaptiveConfig
-	Logger         *slog.Logger
-	Observer       func(ctx context.Context, decision AdaptiveDecision)
-	EffortObserver func(ctx context.Context, decision EffortDecision)
+	Name              string
+	EdgeRouteName     string
+	EdgeRoute         ModelRoute
+	EdgeAdapter       llm.LLM
+	FastRouteName     string
+	FastRoute         ModelRoute
+	FastAdapter       llm.LLM
+	DeepRouteName     string
+	DeepRoute         ModelRoute
+	DeepAdapter       llm.LLM
+	Definitions       map[string]Definition
+	Providers         map[string]ProviderPreset
+	Circuits          *CircuitManager
+	Policy            AdaptiveConfig
+	PrivacyMode       string
+	GlobalEgressScrub bool
+	Logger            *slog.Logger
+	Observer          func(ctx context.Context, decision AdaptiveDecision)
+	EffortObserver    func(ctx context.Context, decision EffortDecision)
 }
 
 type AdaptiveRouteAdapter struct {
-	name             string
-	fastRouteName    string
-	fastRoute        ModelRoute
-	fastAdapter      llm.LLM
-	deepRouteName    string
-	deepRoute        ModelRoute
-	deepAdapter      llm.LLM
-	definitions      map[string]Definition
-	providers        map[string]ProviderPreset
-	circuits         *CircuitManager
-	shortPromptRunes int
-	maxHistoryMsgs   int
-	escalateToolIter int
-	escalateOnFail   bool
-	forceDeepTools   map[string]bool
-	forceDeepOrigins map[string]bool
-	effortPolicy     *EffortPolicyConfig
-	logger           *slog.Logger
-	observer         func(ctx context.Context, decision AdaptiveDecision)
-	effortObserver   func(ctx context.Context, decision EffortDecision)
+	name                  string
+	edgeRouteName         string
+	edgeRoute             ModelRoute
+	edgeAdapter           llm.LLM
+	fastRouteName         string
+	fastRoute             ModelRoute
+	fastAdapter           llm.LLM
+	deepRouteName         string
+	deepRoute             ModelRoute
+	deepAdapter           llm.LLM
+	definitions           map[string]Definition
+	providers             map[string]ProviderPreset
+	circuits              *CircuitManager
+	shortPromptRunes      int
+	maxHistoryMsgs        int
+	escalateToolIter      int
+	escalateOnFail        bool
+	offlineFallbackToEdge bool
+	privacyMode           string
+	globalEgressScrub     bool
+	forceDeepTools        map[string]bool
+	forceDeepOrigins      map[string]bool
+	effortPolicy          *EffortPolicyConfig
+	logger                *slog.Logger
+	observer              func(ctx context.Context, decision AdaptiveDecision)
+	effortObserver        func(ctx context.Context, decision EffortDecision)
 }
 
 func NewAdaptiveRouteAdapter(opts *AdaptiveRouteOptions) (*AdaptiveRouteAdapter, error) {
 	if opts == nil {
 		return nil, newError(ErrorCodeInvalidArgument, "", "", "adaptive route options must not be nil")
 	}
-	if opts.FastAdapter == nil || opts.DeepAdapter == nil {
+	effectivePrivacy := ResolvePrivacyMode(opts.GlobalEgressScrub, opts.PrivacyMode)
+	if effectivePrivacy != PrivacyModeLocalOnly && (opts.FastAdapter == nil || opts.DeepAdapter == nil) {
 		return nil, newError(ErrorCodeInvalidArgument, "", "", "adaptive route requires both fast and deep adapters")
 	}
 	name := opts.Name
 	if name == "" {
 		name = opts.DeepRouteName
+		if name == "" {
+			name = opts.EdgeRouteName
+		}
 	}
 	forceTools := make(map[string]bool)
 	for _, t := range opts.Policy.EffectiveForceDeepTools() {
@@ -75,26 +90,32 @@ func NewAdaptiveRouteAdapter(opts *AdaptiveRouteOptions) (*AdaptiveRouteAdapter,
 		forceOrigins[o] = true
 	}
 	return &AdaptiveRouteAdapter{
-		name:             name,
-		fastRouteName:    opts.FastRouteName,
-		fastRoute:        opts.FastRoute,
-		fastAdapter:      opts.FastAdapter,
-		deepRouteName:    opts.DeepRouteName,
-		deepRoute:        opts.DeepRoute,
-		deepAdapter:      opts.DeepAdapter,
-		definitions:      opts.Definitions,
-		providers:        opts.Providers,
-		circuits:         opts.Circuits,
-		shortPromptRunes: opts.Policy.EffectiveShortPromptRunes(),
-		maxHistoryMsgs:   opts.Policy.EffectiveMaxFastHistoryMessages(),
-		escalateToolIter: opts.Policy.EffectiveEscalateOnToolIteration(),
-		escalateOnFail:   opts.Policy.EffectiveEscalateOnFastFailure(),
-		forceDeepTools:   forceTools,
-		forceDeepOrigins: forceOrigins,
-		effortPolicy:     opts.Policy.Effort,
-		logger:           opts.Logger,
-		observer:         opts.Observer,
-		effortObserver:   opts.EffortObserver,
+		name:                  name,
+		edgeRouteName:         opts.EdgeRouteName,
+		edgeRoute:             opts.EdgeRoute,
+		edgeAdapter:           opts.EdgeAdapter,
+		fastRouteName:         opts.FastRouteName,
+		fastRoute:             opts.FastRoute,
+		fastAdapter:           opts.FastAdapter,
+		deepRouteName:         opts.DeepRouteName,
+		deepRoute:             opts.DeepRoute,
+		deepAdapter:           opts.DeepAdapter,
+		definitions:           opts.Definitions,
+		providers:             opts.Providers,
+		circuits:              opts.Circuits,
+		shortPromptRunes:      opts.Policy.EffectiveShortPromptRunes(),
+		maxHistoryMsgs:        opts.Policy.EffectiveMaxFastHistoryMessages(),
+		escalateToolIter:      opts.Policy.EffectiveEscalateOnToolIteration(),
+		escalateOnFail:        opts.Policy.EffectiveEscalateOnFastFailure(),
+		offlineFallbackToEdge: opts.Policy.OfflineFallbackToEdge,
+		privacyMode:           opts.PrivacyMode,
+		globalEgressScrub:     opts.GlobalEgressScrub,
+		forceDeepTools:        forceTools,
+		forceDeepOrigins:      forceOrigins,
+		effortPolicy:          opts.Policy.Effort,
+		logger:                opts.Logger,
+		observer:              opts.Observer,
+		effortObserver:        opts.EffortObserver,
 	}, nil
 }
 
@@ -139,11 +160,29 @@ func adapterSupportsVision(adapter llm.LLM, route ModelRoute, definitions map[st
 	return routeSupportsVision(route, definitions)
 }
 
+func (a *AdaptiveRouteAdapter) effectivePrivacyMode(ctx context.Context) string {
+	hints := AdaptiveHintsFromContext(ctx)
+	return ResolvePrivacyMode(a.globalEgressScrub, a.privacyMode, hints.PrivacyMode)
+}
+
 func (a *AdaptiveRouteAdapter) Decide(ctx context.Context, req *llm.LLMRequest) AdaptiveDecision {
+	hints := AdaptiveHintsFromContext(ctx)
+	if a.effectivePrivacyMode(ctx) == PrivacyModeLocalOnly {
+		_, routeName, _, _ := a.selectLocalOnlyAdapter()
+		if routeName == "" {
+			routeName = a.edgeRouteName
+		}
+		return AdaptiveDecision{Tier: TierHintEdge, Route: routeName, Reason: AdaptiveReasonEdgeLocalOnly}
+	}
+	if hints.TierHint == TierHintEdge && a.edgeAdapter != nil && !a.edgeCircuitsAllOpen() {
+		return AdaptiveDecision{Tier: TierHintEdge, Route: a.edgeRouteName, Reason: AdaptiveReasonOwnerOverrideEdge}
+	}
+	if a.offlineFallbackToEdge && a.edgeAdapter != nil && !a.edgeCircuitsAllOpen() && a.deepCircuitsAllOpen() && (a.fastAdapter == nil || a.fastCircuitsAllOpen()) {
+		return AdaptiveDecision{Tier: TierHintEdge, Route: a.edgeRouteName, Reason: AdaptiveReasonEdgeOfflineFailover, Escalated: true}
+	}
 	if !a.fastSatisfiesCapabilities(req) {
 		return AdaptiveDecision{Tier: TierHintDeep, Route: a.deepRouteName, Reason: AdaptiveReasonCapabilityGate}
 	}
-	hints := AdaptiveHintsFromContext(ctx)
 	if (hints.EffortHint == EffortHigh || hints.EffortHint == EffortMax) && !a.fastSupportsReasoning() {
 		return AdaptiveDecision{Tier: TierHintDeep, Route: a.deepRouteName, Reason: AdaptiveReasonEffortOverride}
 	}
@@ -187,14 +226,25 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *llm.LLM
 			yield(nil, err)
 			return
 		}
+		if a.effectivePrivacyMode(reqCtx) == PrivacyModeLocalOnly {
+			a.generateLocalOnly(reqCtx, req, stream, yield)
+			return
+		}
 		decision := a.Decide(reqCtx, req)
+		if decision.Tier == TierHintEdge && a.edgeAdapter != nil {
+			edgeEffort := a.resolveEffort(reqCtx, req, decision, adapterSupportsReasoning(a.edgeAdapter, a.edgeRoute, a.definitions), true)
+			edgeReq := a.prepareEffortRequest(req, edgeEffort)
+			edgeCtx := WithEffortDecision(reqCtx, edgeEffort)
+			a.emitDecision(reqCtx, decision)
+			a.emitEffortDecision(reqCtx, edgeEffort)
+			a.streamFrom(edgeCtx, a.edgeAdapter, edgeReq, stream, decision, edgeEffort, a.edgeRoute, yield)
+			return
+		}
 		if decision.Tier == TierHintDeep {
 			effortDecision := a.resolveEffort(reqCtx, req, decision, a.deepSupportsReasoning(), false)
 			deepReq := a.prepareEffortRequest(req, effortDecision)
 			deepCtx := WithEffortDecision(reqCtx, effortDecision)
-			a.emitDecision(reqCtx, decision)
-			a.emitEffortDecision(reqCtx, effortDecision)
-			a.streamFrom(deepCtx, a.deepAdapter, deepReq, stream, decision, effortDecision, a.deepRoute, yield)
+			a.streamDeepWithOfflineEdgeFallback(reqCtx, deepCtx, deepReq, stream, decision, effortDecision, yield)
 			return
 		}
 
@@ -238,9 +288,12 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *llm.LLM
 			deepEffort := a.resolveEffort(reqCtx, req, escalated, a.deepSupportsReasoning(), false)
 			deepReq := a.prepareEffortRequest(req, deepEffort)
 			deepCtx := WithEffortDecision(reqCtx, deepEffort)
-			a.emitDecision(reqCtx, escalated)
-			a.emitEffortDecision(reqCtx, deepEffort)
-			a.streamFrom(deepCtx, a.deepAdapter, deepReq, stream, escalated, deepEffort, a.deepRoute, yield)
+			a.streamDeepWithOfflineEdgeFallback(reqCtx, deepCtx, deepReq, stream, escalated, deepEffort, yield)
+			return
+		}
+
+		if !emittedPartial && fastErr != nil && a.canFallbackToEdge(fastErr) {
+			a.failoverToEdge(reqCtx, req, stream, yield)
 			return
 		}
 
@@ -263,6 +316,193 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *llm.LLM
 			yield(stampAdaptiveResponse(finalResp, decision, fastEffort, a.fastRoute), nil)
 		}
 	}
+}
+
+func (a *AdaptiveRouteAdapter) generateLocalOnly(ctx context.Context, req *llm.LLMRequest, stream bool, yield func(*llm.LLMResponse, error) bool) {
+	adapter, routeName, route, ok := a.selectLocalOnlyAdapter()
+	if !ok || adapter == nil {
+		yield(nil, newError(ErrorCodeLocalModelUnavailable, a.name, "", "no healthy local model is available for local_only privacy_mode"))
+		return
+	}
+	decision := AdaptiveDecision{Tier: TierHintEdge, Route: routeName, Reason: AdaptiveReasonEdgeLocalOnly}
+	effortDecision := a.resolveEffort(ctx, req, decision, adapterSupportsReasoning(adapter, route, a.definitions), true)
+	localReq := a.prepareEffortRequest(req, effortDecision)
+	localCtx := WithEffortDecision(ctx, effortDecision)
+	a.emitDecision(ctx, decision)
+	a.emitEffortDecision(ctx, effortDecision)
+
+	emittedPartial := false
+	for resp, err := range adapter.GenerateContent(localCtx, localReq, stream) {
+		if err != nil {
+			if !emittedPartial && !fault.HasCode(err, ErrorCodeLocalModelUnavailable) && !fault.HasCode(err, ErrorCodePrivacyLocalRedirectBlock) {
+				err = codedError(ErrorCodeLocalModelUnavailable, err, "local_only model unavailable")
+			}
+			yield(resp, err)
+			return
+		}
+		if resp != nil && resp.Partial {
+			emittedPartial = true
+		}
+		if resp != nil && !resp.Partial {
+			resp = stampAdaptiveResponse(resp, decision, effortDecision, route)
+		}
+		if !yield(resp, nil) {
+			return
+		}
+	}
+}
+
+func (a *AdaptiveRouteAdapter) streamDeepWithOfflineEdgeFallback(
+	reqCtx context.Context,
+	deepCtx context.Context,
+	deepReq *llm.LLMRequest,
+	stream bool,
+	decision AdaptiveDecision,
+	effortDecision EffortDecision,
+	yield func(*llm.LLMResponse, error) bool,
+) {
+	if !a.offlineFallbackToEdge || a.edgeAdapter == nil || a.edgeCircuitsAllOpen() {
+		a.emitDecision(reqCtx, decision)
+		a.emitEffortDecision(reqCtx, effortDecision)
+		a.streamFrom(deepCtx, a.deepAdapter, deepReq, stream, decision, effortDecision, a.deepRoute, yield)
+		return
+	}
+
+	emittedPartial := false
+	var finalResp *llm.LLMResponse
+	var deepErr error
+	for resp, err := range a.deepAdapter.GenerateContent(deepCtx, deepReq, stream) {
+		if err != nil {
+			deepErr = err
+			break
+		}
+		if resp == nil {
+			continue
+		}
+		if resp.Partial {
+			emittedPartial = true
+			if !yield(resp, nil) {
+				return
+			}
+			continue
+		}
+		finalResp = resp
+	}
+	if !emittedPartial && deepErr != nil && a.canFallbackToEdge(deepErr) {
+		a.failoverToEdge(reqCtx, deepReq, stream, yield)
+		return
+	}
+	a.emitDecision(reqCtx, decision)
+	a.emitEffortDecision(reqCtx, effortDecision)
+	if deepErr != nil {
+		var errResp *llm.LLMResponse
+		if finalResp != nil {
+			errResp = stampAdaptiveResponse(finalResp, decision, effortDecision, a.deepRoute)
+		}
+		yield(errResp, deepErr)
+		return
+	}
+	if finalResp != nil {
+		yield(stampAdaptiveResponse(finalResp, decision, effortDecision, a.deepRoute), nil)
+	}
+}
+
+func (a *AdaptiveRouteAdapter) failoverToEdge(ctx context.Context, req *llm.LLMRequest, stream bool, yield func(*llm.LLMResponse, error) bool) {
+	edgeDecision := AdaptiveDecision{
+		Tier:      TierHintEdge,
+		Route:     a.edgeRouteName,
+		Reason:    AdaptiveReasonEdgeOfflineFailover,
+		Escalated: true,
+	}
+	edgeEffort := a.resolveEffort(ctx, req, edgeDecision, adapterSupportsReasoning(a.edgeAdapter, a.edgeRoute, a.definitions), true)
+	edgeReq := a.prepareEffortRequest(req, edgeEffort)
+	edgeCtx := WithEffortDecision(ctx, edgeEffort)
+	a.emitDecision(ctx, edgeDecision)
+	a.emitEffortDecision(ctx, edgeEffort)
+	a.streamFrom(edgeCtx, a.edgeAdapter, edgeReq, stream, edgeDecision, edgeEffort, a.edgeRoute, yield)
+}
+
+func (a *AdaptiveRouteAdapter) canFallbackToEdge(err error) bool {
+	if !a.offlineFallbackToEdge || a.edgeAdapter == nil || a.edgeCircuitsAllOpen() {
+		return false
+	}
+	return isOfflineFailoverError(err)
+}
+
+func isOfflineFailoverError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if fault.HasCode(err, ErrorCodeConnectionFailed) ||
+		fault.HasCode(err, ErrorCodeFallbackExhausted) ||
+		fault.HasCode(err, ErrorCodeOverloaded) ||
+		fault.HasCode(err, ErrorCodeDeadlineExceeded) ||
+		errors.Is(err, ErrConnectionFailed) ||
+		errors.Is(err, ErrOverloaded) {
+		return true
+	}
+	class := ClassifyError(err)
+	return class == ErrorClassTransient || class == ErrorClassOverloaded
+}
+
+func (a *AdaptiveRouteAdapter) selectLocalOnlyAdapter() (llm.LLM, string, ModelRoute, bool) {
+	if a.edgeAdapter != nil && a.isLocalAdapter(a.edgeAdapter, a.edgeRoute) && !a.edgeCircuitsAllOpen() {
+		return a.edgeAdapter, a.edgeRouteName, a.edgeRoute, true
+	}
+	if a.fastAdapter != nil && a.isLocalAdapter(a.fastAdapter, a.fastRoute) && !a.fastCircuitsAllOpen() {
+		return a.fastAdapter, a.fastRouteName, a.fastRoute, true
+	}
+	if a.deepAdapter != nil && a.isLocalAdapter(a.deepAdapter, a.deepRoute) && !a.deepCircuitsAllOpen() {
+		return a.deepAdapter, a.deepRouteName, a.deepRoute, true
+	}
+	return nil, "", ModelRoute{}, false
+}
+
+func (a *AdaptiveRouteAdapter) isLocalAdapter(adapter llm.LLM, route ModelRoute) bool {
+	if len(route.Candidates) > 0 {
+		for _, candidate := range route.Candidates {
+			def, ok := a.definitions[candidate]
+			if !ok || def.Capabilities.EffectiveEgressZone() != EgressZoneLocal {
+				return false
+			}
+		}
+		return true
+	}
+	if provider, ok := adapter.(interface{ Capabilities() (Capabilities, bool) }); ok {
+		if caps, found := provider.Capabilities(); found {
+			return caps.EffectiveEgressZone() == EgressZoneLocal
+		}
+	}
+	return false
+}
+
+func (a *AdaptiveRouteAdapter) edgeCircuitsAllOpen() bool {
+	return a.routeCircuitsAllOpen(a.edgeRoute)
+}
+
+func (a *AdaptiveRouteAdapter) deepCircuitsAllOpen() bool {
+	return a.routeCircuitsAllOpen(a.deepRoute)
+}
+
+func (a *AdaptiveRouteAdapter) routeCircuitsAllOpen(route ModelRoute) bool {
+	if a.circuits == nil || len(route.Candidates) == 0 {
+		return false
+	}
+	checked := 0
+	for _, candidate := range route.Candidates {
+		def, ok := a.definitions[candidate]
+		if !ok {
+			continue
+		}
+		checked++
+		if a.circuits.canAllow(a.circuitKeyFor(candidate, &def)) {
+			return false
+		}
+	}
+	return checked > 0
 }
 
 func (a *AdaptiveRouteAdapter) ensureSharedBudget(ctx context.Context) (context.Context, *InvocationBudget, error) {

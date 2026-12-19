@@ -124,6 +124,7 @@ const (
 	MessageCommandSummaryPairing       = "command_summary_pairing"
 	MessageCommandSummaryPersona       = "command_summary_persona"
 	MessageCommandSummaryPrincipal     = "command_summary_principal"
+	MessageCommandSummaryPrivacy       = "command_summary_privacy"
 	MessageCommandSummarySync          = "command_summary_sync"
 	MessageCommandSummaryUsage         = "command_summary_usage"
 	MessageCommandSummaryAura          = "command_summary_aura"
@@ -321,6 +322,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryPairing:       "Approve and manage DM pairing requests",
 		MessageCommandSummaryPersona:       "Inspect personas and run persona evaluations",
 		MessageCommandSummaryPrincipal:     "Inspect and erase people who talk to your personas",
+		MessageCommandSummaryPrivacy:       "Inspect privacy egress zones and test PII scrubbing",
 		MessageCommandSummarySync:          "Synchronize reviewed text assets with a Git remote",
 		MessageCommandSummaryUsage:         "Inspect model spend, entries, prices, and reconcile reservations",
 		MessageCommandSummaryAura:          "Inspect Aura status, diagnostics, and version",
@@ -461,6 +463,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryPairing:       "Setujui dan kelola permintaan pairing DM",
 		MessageCommandSummaryPersona:       "Periksa persona dan jalankan evaluasi persona",
 		MessageCommandSummaryPrincipal:     "Periksa dan hapus data pengguna yang berbicara dengan persona",
+		MessageCommandSummaryPrivacy:       "Periksa zona egress privasi dan uji penyaringan PII",
 		MessageCommandSummarySync:          "Sinkronkan aset teks yang ditinjau dengan Git remote",
 		MessageCommandSummaryUsage:         "Periksa penggunaan model, biaya, harga, dan rekonsiliasi reservasi",
 		MessageCommandSummaryAura:          "Periksa status, diagnostik, dan versi Aura",

@@ -80,6 +80,7 @@ type Persona struct {
 	RoutingTags     []string                `json:"routing_tags"`
 	ModelRoute      string                  `json:"model_route"`
 	ReasoningEffort string                  `json:"reasoning_effort,omitempty"`
+	PrivacyMode     string                  `json:"privacy_mode,omitempty"`
 	AdaptiveRouting *PersonaAdaptiveRouting `json:"adaptive_routing,omitempty"`
 	MemoryScope     string                  `json:"memory_scope,omitempty"`
 	Limits          PersonaLimits           `json:"limits"`
@@ -257,8 +258,20 @@ func (c Config) validateAccess() error {
 				return configkit.Field(field+".reasoning_effort", fault.New(ErrorCodePersonaInvalid, "must be \"auto\", \"off\", \"low\", \"medium\", \"high\" or \"max\""))
 			}
 		}
+		if definition.PrivacyMode != "" && !validPrivacyMode(definition.PrivacyMode) {
+			return configkit.Field(field+".privacy_mode", fault.New(ErrorCodePersonaInvalid, "must be \"hybrid\", \"scrub_cloud\" or \"local_only\""))
+		}
 	}
 	return nil
+}
+
+func validPrivacyMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "hybrid", "scrub_cloud", "local_only":
+		return true
+	default:
+		return false
+	}
 }
 
 type toolLists struct {

@@ -395,6 +395,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		Description:     override.Description,
 		ModelRoute:      override.ModelRoute,
 		ReasoningEffort: override.ReasoningEffort,
+		PrivacyMode:     override.PrivacyMode,
 		AdaptiveRouting: cloneAdaptiveRouting(override.AdaptiveRouting),
 		MemoryScope:     cmp.Or(override.MemoryScope, MemoryScopePersona),
 		Limits:          Limits{TurnTimeout: time.Duration(override.Limits.TurnTimeout)},
@@ -435,6 +436,9 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		if _, ok := runtimeingress.ParseEffortLevel(definition.ReasoningEffort); !ok {
 			return nil, codedError(ErrorCodePersonaInvalid, field+`.reasoning_effort must be "auto", "off", "low", "medium", "high" or "max"`)
 		}
+	}
+	if definition.PrivacyMode != "" && !validPrivacyMode(definition.PrivacyMode) {
+		return nil, codedError(ErrorCodePersonaInvalid, field+`.privacy_mode must be "hybrid", "scrub_cloud" or "local_only"`)
 	}
 	builtin, isBuiltin := builtinByID(override.ID)
 	if isBuiltin {

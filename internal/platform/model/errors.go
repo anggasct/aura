@@ -32,6 +32,8 @@ const (
 	ErrorCodeVisionArtifactUnavailable ErrorCode = "vision_artifact_unavailable"
 	ErrorCodeProviderInvalid           ErrorCode = "model_provider_invalid"
 	ErrorCodeInvalidArgument           ErrorCode = "invalid_argument"
+	ErrorCodeLocalModelUnavailable     ErrorCode = "local_model_unavailable"
+	ErrorCodePrivacyLocalRedirectBlock ErrorCode = "privacy_local_redirect_blocked"
 )
 
 type ErrorClass string
@@ -78,7 +80,7 @@ func ClassifyError(err error) ErrorClass {
 			return ErrorClassDeadline
 		case ErrorCodeSecretInvalid, ErrorCodeAuthFailed:
 			return ErrorClassAuth
-		case ErrorCodeContentFiltered:
+		case ErrorCodeContentFiltered, ErrorCodePrivacyLocalRedirectBlock:
 			return ErrorClassPolicyRejected
 		case ErrorCodeCapabilityUnsupported:
 			return ErrorClassUnsupported
@@ -92,7 +94,7 @@ func ClassifyError(err error) ErrorClass {
 			return ErrorClassInvalidRequest
 		case ErrorCodeBudgetExceeded:
 			return ErrorClassDeadline
-		case ErrorCodeFallbackExhausted:
+		case ErrorCodeFallbackExhausted, ErrorCodeLocalModelUnavailable:
 			return ErrorClassOverloaded
 		case ErrorCodeVisionBudgetExceeded, ErrorCodeVisionArtifactUnavailable:
 			return ErrorClassInvalidRequest

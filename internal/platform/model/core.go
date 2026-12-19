@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/llm"
 	"io"
 	"iter"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -168,6 +170,35 @@ func (c *coreClient) withCapabilities(caps *Capabilities) {
 	}
 	c.capabilities = *caps
 	c.capabilitiesSet = true
+	if caps.EffectiveEgressZone() == EgressZoneLocal {
+		c.configureLocalTransport(caps.AllowLANLocalHTTP, nil)
+	}
+}
+
+func (c *coreClient) configureLocalTransport(allowLAN bool, resolver egress.Resolver) {
+	var dialContext func(ctx context.Context, network, address string) (net.Conn, error)
+	if sockPath, isUnix := egress.UnixSocketPath(c.baseURL); isUnix {
+		dialContext = egress.NewUnixDialContext(sockPath)
+		c.baseURL = "http://localhost"
+	} else {
+		dialContext = egress.NewLocalDialContext(allowLAN, resolver)
+	}
+	blockRedirects := func(_ *http.Request, _ []*http.Request) error {
+		return newError(ErrorCodePrivacyLocalRedirectBlock, c.name, "", "HTTP redirects are blocked for local egress_zone models")
+	}
+	baseTransport := newStreamTransport(c.timeout)
+	baseTransport.DialContext = dialContext
+	streamTransport := newStreamTransport(max(c.timeout, c.idleTimeout))
+	streamTransport.DialContext = dialContext
+	c.httpClient = &http.Client{Timeout: c.timeout, Transport: baseTransport, CheckRedirect: blockRedirects}
+	c.streamClient = &http.Client{Transport: streamTransport, CheckRedirect: blockRedirects}
+}
+
+func (c *coreClient) withLocalResolver(resolver egress.Resolver) {
+	if c == nil || c.capabilities.EffectiveEgressZone() != EgressZoneLocal {
+		return
+	}
+	c.configureLocalTransport(c.capabilities.AllowLANLocalHTTP, resolver)
 }
 
 func (c *coreClient) withProvider(resolved ResolvedDefinition) {

@@ -150,9 +150,11 @@ type InspectModelRoute struct {
 }
 
 type InspectModelsAdaptive struct {
-	Enabled   bool   `json:"enabled"`
-	FastRoute string `json:"fast_route"`
-	DeepRoute string `json:"deep_route"`
+	Enabled               bool   `json:"enabled"`
+	EdgeRoute             string `json:"edge_route,omitempty"`
+	FastRoute             string `json:"fast_route"`
+	DeepRoute             string `json:"deep_route"`
+	OfflineFallbackToEdge bool   `json:"offline_fallback_to_edge,omitempty"`
 }
 
 type InspectPromptCaching struct {
@@ -432,9 +434,11 @@ func projectInspectModels(cfg *Config) *InspectModels {
 	adaptive := InspectModelsAdaptive{}
 	if cfg.Models.Adaptive != nil {
 		adaptive = InspectModelsAdaptive{
-			Enabled:   cfg.Models.Adaptive.Enabled,
-			FastRoute: cfg.Models.Adaptive.FastRoute,
-			DeepRoute: cfg.Models.Adaptive.DeepRoute,
+			Enabled:               cfg.Models.Adaptive.Enabled,
+			EdgeRoute:             cfg.Models.Adaptive.EdgeRoute,
+			FastRoute:             cfg.Models.Adaptive.FastRoute,
+			DeepRoute:             cfg.Models.Adaptive.DeepRoute,
+			OfflineFallbackToEdge: cfg.Models.Adaptive.OfflineFallbackToEdge,
 		}
 	}
 

@@ -80,6 +80,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/security"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
@@ -240,6 +241,7 @@ func operationCatalogs() []operation.Catalog {
 		plan.PlanCatalog(),
 		plugin.Catalog(),
 		principalops.PrincipalCatalog(),
+		privacy.Catalog(),
 		proactive.Catalog(),
 		profile.Catalog(),
 		reviewer.Catalog(),
@@ -1013,6 +1015,15 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	privacyOperations, err := privacy.NewOperations(&privacy.OperationDeps{
+		Config:       cfg.Privacy,
+		Models:       cfg.Models,
+		Personas:     privacyPersonaModes(cfg.Agents),
+		SecretSource: &strictSecretSource{cfg: cfg},
+	})
+	if err != nil {
+		return nil, err
+	}
 	usageOperations, err := usage.NewOperations(&usage.OperationDeps{
 		Logger: a.logger,
 		Ledger: usageLedger,
@@ -1354,6 +1365,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		mcpOperations.Bindings(),
 		memoryOperations.Bindings(),
 		modelOperations.Bindings(),
+		privacyOperations.Bindings(),
 		nodeclient.Bindings(),
 		nodesMod.Bindings(),
 		personaOperations.Bindings(),
