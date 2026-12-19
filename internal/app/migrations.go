@@ -37,6 +37,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/delegation"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
@@ -100,6 +101,7 @@ func Schemas() []sqlite.SchemaOwner {
 		nodes.Schema(),
 		smarthome.Schema(),
 		archive.Schema(),
+		configcontrol.Schema(),
 	}
 }
 

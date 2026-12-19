@@ -29,12 +29,23 @@ func loadPersonaSouls(cfg *Config, configPath string) error {
 	var vault *secret.Vault
 	for i := range cfg.Agents.Definitions {
 		definition := &cfg.Agents.Definitions[i]
+		field := fmt.Sprintf("agents.definitions[%d]", i)
 		if definition.SoulFile == "" {
+			if strings.TrimSpace(definition.Soul) != "" {
+				if vault == nil {
+					vault = configuredSecretVault(cfg)
+				}
+				if vault.Contains(definition.Soul) {
+					return configkit.Field(field, fault.New(auraagent.ErrorCodePersonaSecret, fmt.Sprintf("persona %q soul must not repeat a configured secret value", definition.ID)))
+				}
+			}
 			continue
 		}
-		field := fmt.Sprintf("agents.definitions[%d]", i)
 		if strings.TrimSpace(definition.Instructions) != "" {
 			return configkit.Field(field, fault.New(auraagent.ErrorCodePersonaInvalid, "soul_file and instructions are mutually exclusive"))
+		}
+		if strings.TrimSpace(definition.Soul) != "" {
+			return configkit.Field(field, fault.New(auraagent.ErrorCodePersonaInvalid, "soul_file and soul are mutually exclusive"))
 		}
 		soul, err := readSoul(soulPath(definition.SoulFile, configPath))
 		if err != nil {

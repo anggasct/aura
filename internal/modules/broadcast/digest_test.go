@@ -160,8 +160,9 @@ func TestCreateDigest_RejectsOversizeGroup(t *testing.T) {
 	store := newFakeItemStore()
 	broadcaster.items = store
 	base := time.Date(2026, 9, 12, 23, 30, 0, 0, time.UTC)
-	group := make([]Item, 0, broadcaster.maxDigestItems+1)
-	for i := range broadcaster.maxDigestItems + 1 {
+	maxItems := broadcaster.PolicySnapshot().MaxDigestItems
+	group := make([]Item, 0, maxItems+1)
+	for i := range maxItems + 1 {
 		item := digestItem("over-"+strconv.Itoa(i), "default", PriorityInfo, base, 1)
 		item.IdempotencyKey = "key-" + item.ID
 		group = append(group, item)

@@ -7,14 +7,22 @@ import (
 )
 
 const (
-	envScheme  = "env://"
-	fileScheme = "file://"
+	envScheme   = "env://"
+	fileScheme  = "file://"
+	vaultScheme = "vault://"
 )
 
-var envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var (
+	envNamePattern   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	vaultNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,63}$`)
+)
 
 func ValidEnvName(name string) bool {
 	return envNamePattern.MatchString(name)
+}
+
+func ValidVaultName(name string) bool {
+	return vaultNamePattern.MatchString(name)
 }
 
 type Ref struct {
@@ -34,8 +42,12 @@ func ParseRef(text string) (Ref, error) {
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 			return Ref{}, Errorf(ErrorCodeScopeViolation, "file:// secret reference must be an absolute, clean path")
 		}
+	case strings.HasPrefix(text, vaultScheme):
+		if !vaultNamePattern.MatchString(strings.TrimPrefix(text, vaultScheme)) {
+			return Ref{}, Errorf(ErrorCodeScopeViolation, "vault:// secret reference must be a valid vault secret name")
+		}
 	default:
-		return Ref{}, Errorf(ErrorCodeScopeViolation, "secret reference must be empty or use the env:// or file:// scheme")
+		return Ref{}, Errorf(ErrorCodeScopeViolation, "secret reference must be empty or use the env://, file://, or vault:// scheme")
 	}
 	return Ref{text: text}, nil
 }
@@ -48,12 +60,19 @@ func (r Ref) IsZero() bool {
 	return r.text == ""
 }
 
+func (r Ref) VaultName() (string, bool) {
+	return strings.CutPrefix(r.text, vaultScheme)
+}
+
 func (r Ref) Reference() Reference {
 	if name, isEnv := strings.CutPrefix(r.text, envScheme); isEnv {
 		return Reference{Env: name}
 	}
 	if path, isFile := strings.CutPrefix(r.text, fileScheme); isFile {
 		return Reference{File: path}
+	}
+	if name, isVault := strings.CutPrefix(r.text, vaultScheme); isVault {
+		return Reference{Vault: name}
 	}
 	return Reference{}
 }

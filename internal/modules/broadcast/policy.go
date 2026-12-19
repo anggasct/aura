@@ -58,10 +58,11 @@ func quietRelease(now time.Time, quiet QuietConfig) time.Time {
 }
 
 func (b *Broadcaster) releaseFor(priority string, now time.Time) (state string, notBefore time.Time) {
-	if priority == PriorityUrgent || !b.quiet.Enabled || b.quiet.Location == nil {
+	quiet := b.PolicySnapshot().Quiet
+	if priority == PriorityUrgent || !quiet.Enabled || quiet.Location == nil {
 		return StateScheduled, now
 	}
-	release := quietRelease(now, b.quiet)
+	release := quietRelease(now, quiet)
 	if release.Equal(now) {
 		return StateScheduled, now
 	}

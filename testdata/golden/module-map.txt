@@ -27,6 +27,7 @@ internal/platform/
   internal/platform/clikit
   internal/platform/command
   internal/platform/commandcenter
+  internal/platform/configcontrol
   internal/platform/configkit
   internal/platform/delegation
   internal/platform/document

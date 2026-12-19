@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -100,6 +101,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/command"
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	platformdelegation "github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -109,6 +111,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/embedding"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/health"
+	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/multimodal"
 	"github.com/anggasct/aura/internal/platform/multimodal/adapters/cascade"
@@ -5970,6 +5973,7 @@ func buildAppChannel(
 	activitySvc appchannel.ActivityService,
 	staffClarifications appchannel.StaffClarificationService,
 	activityEmitter *appchannel.ActivityEmitter,
+	configControl appchannel.ConfigControl,
 	onPairingOpened func(context.Context, *durable.ApprovalCard),
 	commands *appCommandWiring,
 	logger *slog.Logger,
@@ -6020,6 +6024,7 @@ func buildAppChannel(
 			Activity:            activitySvc,
 			StaffClarifications: staffClarifications,
 			ActivityEmitter:     activityEmitter,
+			ConfigControl:       configControl,
 			Logger:              logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
@@ -17663,4 +17668,329 @@ func (b *appActivityBridge) OnBoardMessage(ctx context.Context, msg *cc.BoardMes
 		Tainted:    msg.Tainted,
 		CreatedAt:  msg.CreatedAt,
 	})
+}
+
+type loggingReloadHook struct {
+	ctrl *logging.Controller
+}
+
+func (h loggingReloadHook) Name() string { return "logging" }
+
+func (h loggingReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
+	if h.ctrl == nil || cfg == nil {
+		return nil
+	}
+	return h.ctrl.Update(cfg.Logging.Level, cfg.Logging.Format)
+}
+
+type usageReloadHook struct {
+	ledger *usage.Ledger
+}
+
+func (h usageReloadHook) Name() string { return "usage" }
+
+func (h usageReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
+	if h.ledger == nil || cfg == nil {
+		return nil
+	}
+	return h.ledger.ApplyCaps(&usage.LedgerOptions{
+		Currency:         cfg.Usage.Currency,
+		DailyCapMicros:   cfg.Usage.DailyBudgetMicros,
+		MonthlyCapMicros: cfg.Usage.MonthlyBudgetMicros,
+		Pools: &usage.PoolCaps{
+			ProactiveDailyMicros:         cfg.Usage.ProactiveDailyBudgetMicros,
+			ProactiveMonthlyMicros:       cfg.Usage.ProactiveMonthlyBudgetMicros,
+			SelfImprovementDailyMicros:   cfg.Usage.SelfImprovementDailyBudgetMicros,
+			SelfImprovementMonthlyMicros: cfg.Usage.SelfImprovementMonthlyBudgetMicros,
+			ReviewerDailyMicros:          cfg.Reviewer.Budget.DailyCapMicros,
+			ReviewerMonthlyMicros:        cfg.Reviewer.Budget.MonthlyCapMicros,
+			ConsolidationDailyMicros:     cfg.Usage.ConsolidationDailyBudgetMicros,
+			ConsolidationMonthlyMicros:   cfg.Usage.ConsolidationMonthlyBudgetMicros,
+		},
+		ReservationTTL: time.Duration(cfg.Usage.ReservationTTL),
+		PrincipalCaps:  usage.PrincipalTokenCaps(cfg.Access),
+	})
+}
+
+type broadcastReloadHook struct {
+	broadcaster *broadcast.Broadcaster
+}
+
+func (h broadcastReloadHook) Name() string { return "broadcast" }
+
+func (h broadcastReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
+	if h.broadcaster == nil || cfg == nil {
+		return nil
+	}
+	bc := &cfg.Broadcast
+	locName := bc.Timezone
+	if locName == "" {
+		locName = "UTC"
+	}
+	location, err := time.LoadLocation(locName)
+	if err != nil {
+		return err
+	}
+	startMin, err := broadcast.ParseHourMinute(bc.QuietHours.Start)
+	if err != nil {
+		return err
+	}
+	endMin, err := broadcast.ParseHourMinute(bc.QuietHours.End)
+	if err != nil {
+		return err
+	}
+	return h.broadcaster.ApplyPolicy(broadcast.Policy{
+		Destinations: bc.Destinations,
+		Quiet: broadcast.QuietConfig{
+			Enabled:  bc.QuietHours.Enabled,
+			Location: location,
+			StartMin: startMin,
+			EndMin:   endMin,
+		},
+		MaxDigestItems: bc.MaxDigestItems,
+		MaxDigestBytes: bc.MaxDigestBytes,
+	})
+}
+
+type agentReloadHook struct {
+	registry *auraagent.Registry
+}
+
+func (h agentReloadHook) Name() string { return "agents" }
+
+func (h agentReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
+	if h.registry == nil || cfg == nil {
+		return nil
+	}
+	rebuilt, err := buildAgentRegistry(cfg)
+	if err != nil {
+		return err
+	}
+	h.registry.ReloadDefinitions(rebuilt.Definitions())
+	return nil
+}
+
+type modelReloadHook struct {
+	registry     *model.Registry
+	db           *sql.DB
+	artifactRoot string
+	prices       *usage.PriceRegistry
+	logger       *slog.Logger
+}
+
+func (h modelReloadHook) Name() string { return "models" }
+
+func (h modelReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
+	if h.registry == nil || cfg == nil {
+		return nil
+	}
+	var checkpoint model.CircuitCheckpointStore
+	if h.db != nil {
+		checkpoint = model.NewSQLiteCircuitCheckpointStore(h.db)
+	}
+	return h.registry.Reload(ctx, &model.RegistryOptions{
+		Logger:     h.logger,
+		Models:     cfg.Models,
+		Routes:     cfg.ModelRoutes,
+		Checkpoint: checkpoint,
+		Prices:     h.prices,
+		Vision:     visionWiringForConfig(cfg, h.db, h.artifactRoot),
+	})
+}
+
+func buildConfigControlService(
+	ctx context.Context,
+	cfg *appconfig.Config,
+	configPath string,
+	safeMode bool,
+	db *sql.DB,
+	identity *appdevice.ServerIdentity,
+	logCtrl *logging.Controller,
+	ledger *usage.Ledger,
+	broadcastMod *broadcast.Module,
+	agentReg *auraagent.Registry,
+	modelReg *model.Registry,
+	prices *usage.PriceRegistry,
+	artifactRoot string,
+	securityPolicy *security.Policy,
+	logger *slog.Logger,
+) (*appconfig.ControlService, func(), error) {
+	if db == nil {
+		return nil, func() {}, nil
+	}
+	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+	if err != nil {
+		return nil, nil, err
+	}
+	if !safeMode {
+		_ = store.ClearPendingRestart(ctx)
+	}
+
+	memVault := secret.New()
+	var secretStore *configcontrol.SecretStore
+	cleanup := func() {}
+	if identity != nil {
+		kek, kekErr := secret.ResolveMasterKEKWithDefault(cfg.MasterKeyRef, identity.DeriveSecretVaultKEK)
+		if kekErr != nil {
+			return nil, nil, fmt.Errorf("resolve secret vault KEK: %w", kekErr)
+		}
+		ss, ssErr := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{
+			KEK:   kek,
+			Vault: memVault,
+		})
+		if ssErr != nil {
+			return nil, nil, fmt.Errorf("init secret vault store: %w", ssErr)
+		}
+		if syncErr := ss.SyncVault(ctx, memVault); syncErr != nil {
+			return nil, nil, fmt.Errorf("sync secret vault: %w", syncErr)
+		}
+		secretStore = ss
+		baseCtx := context.WithoutCancel(ctx)
+		cleanup = secret.RegisterVaultResolver(func(name string) (string, error) {
+			return ss.Get(baseCtx, name)
+		})
+	}
+
+	var bcaster *broadcast.Broadcaster
+	if broadcastMod != nil {
+		bcaster = broadcastMod.Broadcaster()
+	}
+	coordinator := appconfig.NewReloadCoordinator(
+		loggingReloadHook{ctrl: logCtrl},
+		usageReloadHook{ledger: ledger},
+		broadcastReloadHook{broadcaster: bcaster},
+		agentReloadHook{registry: agentReg},
+		modelReloadHook{registry: modelReg, db: db, artifactRoot: artifactRoot, prices: prices, logger: logger},
+	)
+
+	var domainOverrides appconfig.DomainOverridesProvider
+	if securityPolicy != nil {
+		domainOverrides = func(dCtx context.Context) map[string]any {
+			st, stErr := securityPolicy.Status(dCtx)
+			if stErr != nil {
+				return nil
+			}
+			secMap := map[string]any{}
+			if st.ApprovalSource == security.SourceOverride {
+				secMap["approval_mode"] = string(st.ApprovalMode)
+			}
+			if st.SandboxSource == security.SourceOverride {
+				secMap["sandbox_mode"] = string(st.SandboxMode)
+			}
+			if len(secMap) == 0 {
+				return nil
+			}
+			return map[string]any{"security": secMap}
+		}
+	}
+
+	restartFn := func(context.Context) error {
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		}()
+		return nil
+	}
+
+	svc, err := appconfig.NewControlService(&appconfig.ControlServiceOptions{
+		BaseYAMLPath:    configPath,
+		SafeMode:        safeMode,
+		Store:           store,
+		Secrets:         secretStore,
+		Vault:           memVault,
+		Reload:          coordinator,
+		DomainOverrides: domainOverrides,
+		RestartFunc:     restartFn,
+	})
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	return svc, cleanup, nil
+}
+
+func applyStartupConfigOverlay(ctx context.Context, loaded *appconfig.LoadResult, safeMode bool) (func(), error) {
+	noop := func() {}
+	if loaded == nil || loaded.Config == nil {
+		return noop, nil
+	}
+	if safeMode {
+		loaded.Config.Plugins = nil
+	}
+	dbPath, _, _, err := storage.ResolvePaths(&loaded.Config.Storage)
+	if err != nil || strings.TrimSpace(dbPath) == "" || dbPath == ":memory:" {
+		return noop, nil
+	}
+	if _, statErr := os.Stat(dbPath); os.IsNotExist(statErr) {
+		return noop, nil
+	}
+	db, err := sqlite.Open(ctx, dbPath, sqlite.Options{
+		BusyTimeout:        time.Duration(loaded.Config.Storage.BusyTimeout),
+		MaxOpenConnections: 1,
+	})
+	if err != nil {
+		return noop, err
+	}
+	defer func() { _ = db.Close() }()
+	if err := sqlite.Migrate(ctx, db, Migrations()); err != nil {
+		return noop, err
+	}
+
+	cleanup := noop
+	identityDir := filepath.Dir(dbPath)
+	if identity, idErr := appdevice.LoadOrCreateIdentity(identityDir); idErr == nil {
+		if kek, kekErr := secret.ResolveMasterKEKWithDefault(loaded.Config.MasterKeyRef, identity.DeriveSecretVaultKEK); kekErr == nil {
+			if ss, ssErr := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{KEK: kek}); ssErr == nil {
+				// Load all vault secrets into a snapshot map so the early resolver
+				// does not retain a reference to this short-lived startup DB handle.
+				resolved := map[string]string{}
+				if metas, listErr := ss.List(ctx); listErr == nil {
+					for _, m := range metas {
+						if val, getErr := ss.Get(ctx, m.Name); getErr == nil {
+							resolved[m.Name] = val
+						}
+					}
+				}
+				cleanup = secret.RegisterVaultResolver(func(name string) (string, error) {
+					if val, ok := resolved[name]; ok {
+						return val, nil
+					}
+					return "", secret.Errorf(secret.ErrorCodeScopeViolation, "vault secret %q not found", name)
+				})
+			}
+		}
+	}
+
+	if safeMode {
+		return cleanup, nil
+	}
+	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+	if err != nil {
+		cleanup()
+		return noop, err
+	}
+	active, rev, err := store.Active(ctx)
+	if err != nil {
+		cleanup()
+		return noop, err
+	}
+	if active.ActiveRevision == 0 || rev == nil || strings.TrimSpace(rev.SnapshotJSON) == "" {
+		return cleanup, nil
+	}
+	var overlayMap map[string]any
+	if err := json.Unmarshal([]byte(rev.SnapshotJSON), &overlayMap); err != nil {
+		cleanup()
+		return noop, fmt.Errorf("decode startup config overlay revision %d: %w", rev.Revision, err)
+	}
+	eff, err := appconfig.LoadEffective(&appconfig.EffectiveOptions{
+		BaseYAMLPath: loaded.Path,
+		OverlayMap:   overlayMap,
+		SafeMode:     false,
+	})
+	if err != nil {
+		cleanup()
+		return noop, fmt.Errorf("apply startup config overlay revision %d: %w", rev.Revision, err)
+	}
+	loaded.Config = eff.Config
+	return cleanup, nil
 }

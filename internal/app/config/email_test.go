@@ -180,11 +180,11 @@ func TestLoad_EmailInvalid(t *testing.T) {
 		},
 		"inline password": {
 			yaml: replace("env://AURA_EMAIL_PASSWORD", "hunter2"),
-			want: "password_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env:// or file:// scheme",
+			want: "password_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env://, file://, or vault:// scheme",
 		},
 		"plaintext url password": {
 			yaml: replace("env://AURA_EMAIL_PASSWORD", "https://user:hunter2@example.com"),
-			want: "password_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env:// or file:// scheme",
+			want: "password_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env://, file://, or vault:// scheme",
 		},
 		"empty reference target": {
 			yaml: replace("env://AURA_EMAIL_PASSWORD", "env://"),
@@ -292,11 +292,11 @@ func TestLoad_EmailInvalid(t *testing.T) {
 		},
 		"smtp inline password": {
 			yaml: replace("env://AURA_EMAIL_SMTP_PASSWORD", "hunter2"),
-			want: "smtp.password_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env:// or file:// scheme",
+			want: "smtp.password_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env://, file://, or vault:// scheme",
 		},
 		"smtp plaintext url password": {
 			yaml: replace("env://AURA_EMAIL_SMTP_PASSWORD", "https://user:hunter2@example.com"),
-			want: "smtp.password_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env:// or file:// scheme",
+			want: "smtp.password_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env://, file://, or vault:// scheme",
 		},
 		"smtp missing password": {
 			yaml: replace("          password_ref: env://AURA_EMAIL_SMTP_PASSWORD\n", ""),

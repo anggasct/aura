@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -31,12 +32,38 @@ type registryEntry struct {
 	visionSupported bool
 }
 
-type Registry struct {
+type registrySnapshot struct {
 	entries  map[string]registryEntry
 	circuits *CircuitManager
 }
 
+type Registry struct {
+	snap atomic.Pointer[registrySnapshot]
+}
+
 func NewRegistry(ctx context.Context, opts *RegistryOptions) (*Registry, error) {
+	snap, err := buildRegistrySnapshot(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	reg := &Registry{}
+	reg.snap.Store(snap)
+	return reg, nil
+}
+
+func (r *Registry) Reload(ctx context.Context, opts *RegistryOptions) error {
+	if r == nil {
+		return newError(ErrorCodeInvalidArgument, "", "", "registry must not be nil")
+	}
+	snap, err := buildRegistrySnapshot(ctx, opts)
+	if err != nil {
+		return err
+	}
+	r.snap.Store(snap)
+	return nil
+}
+
+func buildRegistrySnapshot(ctx context.Context, opts *RegistryOptions) (*registrySnapshot, error) {
 	if opts == nil {
 		return nil, newError(ErrorCodeInvalidArgument, "", "", "registry options must not be nil")
 	}
@@ -48,9 +75,7 @@ func NewRegistry(ctx context.Context, opts *RegistryOptions) (*Registry, error) 
 	for name := range models.Definitions {
 		def := models.Definitions[name]
 		if price, ok := PriceFromCapabilities(name, &def.Capabilities); ok {
-			if existing, _ := prices.At(name, "USD", time.Now()); existing == nil {
-				_ = prices.Put(price)
-			}
+			_ = prices.Put(price)
 		}
 	}
 
@@ -116,21 +141,30 @@ func NewRegistry(ctx context.Context, opts *RegistryOptions) (*Registry, error) 
 			visionSupported: routeSupportsVision(routes[name], models.Definitions),
 		}
 	}
-	return &Registry{entries: entries, circuits: circuits}, nil
+	return &registrySnapshot{entries: entries, circuits: circuits}, nil
 }
 
-func (r *Registry) Circuits() *CircuitManager {
+func (r *Registry) snapshot() *registrySnapshot {
 	if r == nil {
 		return nil
 	}
-	return r.circuits
+	return r.snap.Load()
+}
+
+func (r *Registry) Circuits() *CircuitManager {
+	snap := r.snapshot()
+	if snap == nil {
+		return nil
+	}
+	return snap.circuits
 }
 
 func (r *Registry) LLM(_ context.Context, name string) (aurallm.LLM, error) {
-	if r == nil {
+	snap := r.snapshot()
+	if snap == nil {
 		return nil, newError(ErrorCodeNotFound, name, "", fmt.Sprintf("model %q is not registered", name))
 	}
-	entry, ok := r.entries[name]
+	entry, ok := snap.entries[name]
 	if !ok {
 		return nil, newError(ErrorCodeNotFound, name, "", fmt.Sprintf("model %q is not registered", name))
 	}
@@ -141,10 +175,11 @@ func (r *Registry) LLM(_ context.Context, name string) (aurallm.LLM, error) {
 }
 
 func (r *Registry) Capabilities(name string) (Capabilities, bool) {
-	if r == nil {
+	snap := r.snapshot()
+	if snap == nil {
 		return Capabilities{}, false
 	}
-	entry, ok := r.entries[name]
+	entry, ok := snap.entries[name]
 	if !ok || !entry.hasCapabilities {
 		return Capabilities{}, false
 	}
@@ -152,10 +187,11 @@ func (r *Registry) Capabilities(name string) (Capabilities, bool) {
 }
 
 func (r *Registry) SupportsVision(name string) bool {
-	if r == nil {
+	snap := r.snapshot()
+	if snap == nil {
 		return false
 	}
-	entry, ok := r.entries[name]
+	entry, ok := snap.entries[name]
 	if !ok {
 		return false
 	}

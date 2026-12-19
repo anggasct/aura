@@ -17,7 +17,7 @@ const (
 	schemaDialect   = "https://json-schema.org/draft/2020-12/schema"
 	durationPattern = `^[-+]?(0|(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$`
 	byteSizePattern = `^\s*\+?[0-9]+\s*(KiB|MiB|GiB|TiB|KB|MB|GB|TB)?\s*$`
-	refPattern      = `^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*)$`
+	refPattern      = `^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*|vault://[a-z][a-z0-9_.-]{0,63})$`
 	nullType        = "null"
 )
 
@@ -28,6 +28,7 @@ func Schema() ([]byte, error) {
 	}
 	schema.Schema = schemaDialect
 	relax(schema)
+	annotateSchema(schema)
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -42,7 +43,7 @@ func schemaTypeSchemas() map[reflect.Type]*jsonschema.Schema {
 	return map[reflect.Type]*jsonschema.Schema{
 		reflect.TypeFor[configkit.Duration](): {Type: "string", Pattern: durationPattern},
 		reflect.TypeFor[configkit.ByteSize](): {Type: "string", Pattern: byteSizePattern},
-		reflect.TypeFor[secret.Ref]():         {Type: "string", Pattern: refPattern},
+		reflect.TypeFor[secret.Ref]():         {Type: "string", Pattern: refPattern, Extra: map[string]any{"x-aura-secret-ref": true}},
 	}
 }
 

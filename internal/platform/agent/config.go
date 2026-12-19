@@ -67,6 +67,7 @@ type Config struct {
 type PersonaLimits struct {
 	TurnTimeout         configkit.Duration `json:"turn_timeout"`
 	DefaultBudgetTokens int64              `json:"default_budget_tokens,omitempty"`
+	BudgetTokens        int                `json:"budget_tokens,omitempty"`
 }
 
 type Persona struct {
@@ -75,7 +76,7 @@ type Persona struct {
 	Description     string                  `json:"description"`
 	Instructions    string                  `json:"instructions"`
 	SoulFile        string                  `json:"soul_file"`
-	Soul            string                  `json:"-"`
+	Soul            string                  `json:"soul,omitempty"`
 	Tools           []string                `json:"tools"`
 	CoreTools       []string                `json:"core_tools,omitempty"`
 	RoutingTags     []string                `json:"routing_tags"`
@@ -252,6 +253,23 @@ func (c Config) validateAccess() error {
 					return configkit.Field(field+".a2a.skills", fault.New(ErrorCodePersonaInvalid, "must not list a skill twice"))
 				}
 				seenSkills[sk] = struct{}{}
+			}
+		}
+		if definition.Limits.BudgetTokens < 0 {
+			return configkit.Field(field+".limits.budget_tokens", fault.New(ErrorCodePersonaInvalid, "must not be negative"))
+		}
+		if strings.TrimSpace(definition.Soul) != "" {
+			if strings.TrimSpace(definition.SoulFile) != "" {
+				return configkit.Field(field+".soul", fault.New(ErrorCodePersonaInvalid, "soul and soul_file are mutually exclusive"))
+			}
+			if strings.TrimSpace(definition.Instructions) != "" {
+				return configkit.Field(field+".soul", fault.New(ErrorCodePersonaInvalid, "soul and instructions are mutually exclusive"))
+			}
+			if len(definition.Soul) > MaxSoulBytes {
+				return configkit.Field(field+".soul", fault.New(ErrorCodePersonaInvalid, fmt.Sprintf("soul exceeds %d bytes", MaxSoulBytes)))
+			}
+			if !utf8.ValidString(definition.Soul) {
+				return configkit.Field(field+".soul", fault.New(ErrorCodePersonaInvalid, "soul is not valid UTF-8"))
 			}
 		}
 		if definition.ReasoningEffort != "" {

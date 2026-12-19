@@ -44,11 +44,12 @@ func (s *Status) MonthRemainingMicros() *int64 {
 func (l *Ledger) Status(ctx context.Context) (*Status, error) {
 	now := l.now()
 	day, month := windowKeys(now)
+	caps := l.capSnapshot()
 	st := &Status{
 		Day:              day,
 		Month:            month,
-		DailyCapMicros:   l.dailyCap,
-		MonthlyCapMicros: l.monthlyCap,
+		DailyCapMicros:   caps.dailyCap,
+		MonthlyCapMicros: caps.monthlyCap,
 	}
 
 	if err := l.windowBreakdown(ctx, `r.window_day = ? AND r.window_month = ?`,

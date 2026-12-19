@@ -6,8 +6,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
@@ -30,15 +32,61 @@ func Errorf(code ErrorCode, format string, args ...any) error {
 	return fault.New(code, fmt.Sprintf(format, args...))
 }
 
+type VaultLookup func(name string) (string, error)
+
+type vaultResolverHolder struct {
+	lookup VaultLookup
+}
+
+var defaultVaultResolver atomic.Pointer[vaultResolverHolder]
+
+func RegisterVaultResolver(lookup VaultLookup) func() {
+	var next *vaultResolverHolder
+	if lookup != nil {
+		next = &vaultResolverHolder{lookup: lookup}
+	}
+	prev := defaultVaultResolver.Swap(next)
+	return func() {
+		defaultVaultResolver.Store(prev)
+	}
+}
+
 type Reference struct {
-	Env  string
-	File string
+	Env   string
+	File  string
+	Vault string
+}
+
+func (r Reference) IsSet() bool {
+	return r.Env != "" || r.File != "" || r.Vault != ""
 }
 
 func (r Reference) Resolve() (string, error) {
+	var lookup VaultLookup
+	if holder := defaultVaultResolver.Load(); holder != nil {
+		lookup = holder.lookup
+	}
+	return r.ResolveWith(lookup)
+}
+
+func (r Reference) ResolveWith(lookup VaultLookup) (string, error) {
+	sources := 0
+	if r.Env != "" {
+		sources++
+	}
+	if r.File != "" {
+		sources++
+	}
+	if r.Vault != "" {
+		sources++
+	}
+	if sources == 0 {
+		return "", Errorf(ErrorCodeScopeViolation, "secret reference has no source")
+	}
+	if sources > 1 {
+		return "", Errorf(ErrorCodeScopeViolation, "secret reference has multiple sources")
+	}
 	switch {
-	case r.Env != "" && r.File != "":
-		return "", Errorf(ErrorCodeScopeViolation, "secret reference has both env and file sources")
 	case r.Env != "":
 		value, ok := os.LookupEnv(r.Env)
 		if !ok {
@@ -55,6 +103,18 @@ func (r Reference) Resolve() (string, error) {
 			return "", Errorf(ErrorCodeScopeViolation, "secret file is empty")
 		}
 		return secret, nil
+	case r.Vault != "":
+		if lookup == nil {
+			return "", Errorf(ErrorCodeScopeViolation, "vault secret %q is unavailable", r.Vault)
+		}
+		value, err := lookup(r.Vault)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(value) == "" {
+			return "", Errorf(ErrorCodeScopeViolation, "vault secret %q is empty", r.Vault)
+		}
+		return value, nil
 	default:
 		return "", Errorf(ErrorCodeScopeViolation, "secret reference has no source")
 	}
@@ -82,6 +142,18 @@ func (v *Vault) Set(name, value string) {
 		v.ordered = append(v.ordered, name)
 	}
 	v.values[name] = value
+}
+
+func (v *Vault) Delete(name string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, ok := v.values[name]; !ok {
+		return
+	}
+	delete(v.values, name)
+	v.ordered = slices.DeleteFunc(v.ordered, func(existing string) bool {
+		return existing == name
+	})
 }
 
 func (v *Vault) Raw(name string) string {

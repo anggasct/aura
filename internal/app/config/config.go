@@ -48,6 +48,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/speech"
@@ -68,8 +69,16 @@ type Channels struct {
 	App      appchannel.Config `json:"app"`
 }
 
+const (
+	ConfigModeUI           = "ui"
+	ConfigModeGitOpsLocked = "gitops_locked"
+)
+
 type Config struct {
 	Version         int                         `json:"version"`
+	ConfigMode      string                      `json:"config_mode,omitempty"`
+	MasterKeyRef    secret.Ref                  `json:"master_key_ref,omitzero"`
+	BootstrapListen string                      `json:"bootstrap_listen,omitempty"`
 	Runtime         runtimeengine.Config        `json:"runtime"`
 	Replay          turnops.Config              `json:"replay"`
 	Capabilities    capability.Config           `json:"capabilities"`

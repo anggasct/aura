@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -33,9 +35,7 @@ const (
 	accountingReconciled = "reconciled"
 )
 
-type Ledger struct {
-	db                      *sql.DB
-	prices                  *PriceRegistry
+type capSnapshot struct {
 	currency                string
 	dailyCap                int64
 	monthlyCap              int64
@@ -49,8 +49,14 @@ type Ledger struct {
 	consolidationMonthCap   int64
 	reservationTTL          time.Duration
 	principalCaps           map[string]int64
-	now                     func() time.Time
-	logger                  *slog.Logger
+}
+
+type Ledger struct {
+	db     *sql.DB
+	prices *PriceRegistry
+	caps   atomic.Pointer[capSnapshot]
+	now    func() time.Time
+	logger *slog.Logger
 }
 
 type PoolCaps struct {
@@ -76,10 +82,7 @@ type LedgerOptions struct {
 	Logger           *slog.Logger
 }
 
-func NewLedger(db *sql.DB, opts *LedgerOptions) (*Ledger, error) {
-	if db == nil {
-		return nil, codedError(ErrorCodeInvalidArgument, "usage: database handle must not be nil", nil)
-	}
+func buildCapSnapshot(opts *LedgerOptions) (*capSnapshot, error) {
 	if opts == nil {
 		opts = &LedgerOptions{}
 	}
@@ -106,25 +109,20 @@ func NewLedger(db *sql.DB, opts *LedgerOptions) (*Ledger, error) {
 		consolidationDaily = opts.Pools.ConsolidationDailyMicros
 		consolidationMonth = opts.Pools.ConsolidationMonthlyMicros
 	}
-	if opts.Prices == nil {
-		opts.Prices = NewPriceRegistry()
+	currency := opts.Currency
+	if currency == "" {
+		currency = "USD"
 	}
-	if opts.Currency == "" {
-		opts.Currency = "USD"
+	ttl := opts.ReservationTTL
+	if ttl <= 0 {
+		ttl = time.Hour
 	}
-	if opts.ReservationTTL <= 0 {
-		opts.ReservationTTL = time.Hour
+	var principalCaps map[string]int64
+	if len(opts.PrincipalCaps) > 0 {
+		principalCaps = maps.Clone(opts.PrincipalCaps)
 	}
-	if opts.Now == nil {
-		opts.Now = func() time.Time { return time.Now().UTC() }
-	}
-	if opts.Logger == nil {
-		opts.Logger = slog.Default()
-	}
-	return &Ledger{
-		db:                      db,
-		prices:                  opts.Prices,
-		currency:                opts.Currency,
+	return &capSnapshot{
+		currency:                currency,
 		dailyCap:                opts.DailyCapMicros,
 		monthlyCap:              opts.MonthlyCapMicros,
 		proactiveDailyCap:       proactiveDaily,
@@ -135,11 +133,58 @@ func NewLedger(db *sql.DB, opts *LedgerOptions) (*Ledger, error) {
 		reviewerMonthCap:        reviewerMonth,
 		consolidationDailyCap:   consolidationDaily,
 		consolidationMonthCap:   consolidationMonth,
-		reservationTTL:          opts.ReservationTTL,
-		principalCaps:           opts.PrincipalCaps,
-		now:                     opts.Now,
-		logger:                  opts.Logger,
+		reservationTTL:          ttl,
+		principalCaps:           principalCaps,
 	}, nil
+}
+
+func NewLedger(db *sql.DB, opts *LedgerOptions) (*Ledger, error) {
+	if db == nil {
+		return nil, codedError(ErrorCodeInvalidArgument, "usage: database handle must not be nil", nil)
+	}
+	if opts == nil {
+		opts = &LedgerOptions{}
+	}
+	snap, err := buildCapSnapshot(opts)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Prices == nil {
+		opts.Prices = NewPriceRegistry()
+	}
+	if opts.Now == nil {
+		opts.Now = func() time.Time { return time.Now().UTC() }
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	l := &Ledger{
+		db:     db,
+		prices: opts.Prices,
+		now:    opts.Now,
+		logger: opts.Logger,
+	}
+	l.caps.Store(snap)
+	return l, nil
+}
+
+func (l *Ledger) ApplyCaps(opts *LedgerOptions) error {
+	if l == nil {
+		return codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	snap, err := buildCapSnapshot(opts)
+	if err != nil {
+		return err
+	}
+	l.caps.Store(snap)
+	return nil
+}
+
+func (l *Ledger) capSnapshot() *capSnapshot {
+	if snap := l.caps.Load(); snap != nil {
+		return snap
+	}
+	return &capSnapshot{currency: "USD", reservationTTL: time.Hour}
 }
 
 type ReserveRequest struct {
@@ -207,22 +252,23 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 	}
 	scopeCapsActive := scopeCapFound && scopeEnabled && scopeCapMicros > 0
 
+	caps := l.capSnapshot()
 	now := l.now()
 	poolDailyCap, poolMonthlyCap, err := l.poolCaps(ctx, tx, pool)
 	if err != nil {
 		return nil, err
 	}
 	poolCapsActive := poolDailyCap > 0 || poolMonthlyCap > 0
-	price, err := l.prices.At(req.ModelDefinitionID, l.currency, now)
+	price, err := l.prices.At(req.ModelDefinitionID, caps.currency, now)
 	if err != nil {
 		return nil, err
 	}
 	if price == nil {
-		if l.capsEnabled() || poolCapsActive || scopeCapsActive {
+		if (caps.dailyCap > 0 || caps.monthlyCap > 0) || poolCapsActive || scopeCapsActive {
 			return nil, codedError(ErrorCodePriceNotFound,
-				fmt.Sprintf("usage: no price for model definition %q in currency %q", req.ModelDefinitionID, l.currency), nil)
+				fmt.Sprintf("usage: no price for model definition %q in currency %q", req.ModelDefinitionID, caps.currency), nil)
 		}
-		price = &Price{Currency: l.currency, MaxReservationRate: 100}
+		price = &Price{Currency: caps.currency, MaxReservationRate: 100}
 	}
 
 	reserved := price.ReserveRequestCostMicros(req)
@@ -231,9 +277,9 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		reservedTokens += req.EstimatedAudioSeconds*100 + (req.EstimatedTTSChars+3)/4
 	}
 	day, month := windowKeys(now)
-	expiresAt := now.Add(l.reservationTTL)
+	expiresAt := now.Add(caps.reservationTTL)
 
-	if limit := l.principalCaps[req.PrincipalClass]; limit > 0 && req.PrincipalID != "" {
+	if limit := caps.principalCaps[req.PrincipalClass]; limit > 0 && req.PrincipalID != "" {
 		used, err := l.principalTokens(ctx, tx, req.PrincipalID, day)
 		if err != nil {
 			return nil, err
@@ -274,18 +320,18 @@ func (l *Ledger) Reserve(ctx context.Context, req *ReserveRequest) (*Reservation
 		}
 	}
 
-	if l.capsEnabled() {
+	if caps.dailyCap > 0 || caps.monthlyCap > 0 {
 		dayUsed, monthUsed, err := l.windowUsed(ctx, tx, day, month, reserved)
 		if err != nil {
 			return nil, err
 		}
-		if l.dailyCap > 0 && dayUsed > l.dailyCap {
+		if caps.dailyCap > 0 && dayUsed > caps.dailyCap {
 			return nil, codedError(ErrorCodeBudgetExceeded,
-				fmt.Sprintf("usage: daily budget %d exceeds cap %d", dayUsed, l.dailyCap), nil)
+				fmt.Sprintf("usage: daily budget %d exceeds cap %d", dayUsed, caps.dailyCap), nil)
 		}
-		if l.monthlyCap > 0 && monthUsed > l.monthlyCap {
+		if caps.monthlyCap > 0 && monthUsed > caps.monthlyCap {
 			return nil, codedError(ErrorCodeBudgetExceeded,
-				fmt.Sprintf("usage: monthly budget %d exceeds cap %d", monthUsed, l.monthlyCap), nil)
+				fmt.Sprintf("usage: monthly budget %d exceeds cap %d", monthUsed, caps.monthlyCap), nil)
 		}
 	}
 
@@ -507,7 +553,7 @@ func (l *Ledger) Settle(ctx context.Context, req *SettleRequest) (*Settlement, e
 	if actual := strings.TrimSpace(req.ActualModelDefinitionID); actual != "" {
 		pricingModelID = actual
 	}
-	price, err := l.prices.At(pricingModelID, l.currency, now)
+	price, err := l.prices.At(pricingModelID, l.capSnapshot().currency, now)
 	if err != nil {
 		return nil, err
 	}
@@ -726,22 +772,24 @@ func isCappedPool(pool string) bool {
 }
 
 func (l *Ledger) defaultPoolCaps(pool string) (dailyCap, monthlyCap int64) {
+	caps := l.capSnapshot()
 	switch pool {
 	case PoolProactive:
-		return l.proactiveDailyCap, l.proactiveMonthCap
+		return caps.proactiveDailyCap, caps.proactiveMonthCap
 	case PoolSelfImprovement:
-		return l.selfImprovementDailyCap, l.selfImprovementMonthCap
+		return caps.selfImprovementDailyCap, caps.selfImprovementMonthCap
 	case PoolReviewer:
-		return l.reviewerDailyCap, l.reviewerMonthCap
+		return caps.reviewerDailyCap, caps.reviewerMonthCap
 	case PoolConsolidation:
-		return l.consolidationDailyCap, l.consolidationMonthCap
+		return caps.consolidationDailyCap, caps.consolidationMonthCap
 	default:
 		return 0, 0
 	}
 }
 
 func (l *Ledger) capsEnabled() bool {
-	return l.dailyCap > 0 || l.monthlyCap > 0
+	caps := l.capSnapshot()
+	return caps.dailyCap > 0 || caps.monthlyCap > 0
 }
 
 func (l *Ledger) capsEnabledForPool(ctx context.Context, pool string) bool {

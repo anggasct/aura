@@ -50,8 +50,10 @@ children.list exposure=agent risk=read commit=none fresh=false notice=false sink
 children.merge exposure=agent risk=destructive commit=transactional fresh=false notice=false sink=false untrusted=false preview=true confirm=preview_until_apply network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_children_merge
 children.show exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_children_show
 config.check exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_config_check
+config.export exposure=host risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 config.init exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 config.inspect exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_config_inspect
+config.rollback exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 config.schema exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_config_schema
 cron.add exposure=agent risk=trust_grant commit=transactional fresh=false notice=false sink=true untrusted=false preview=true confirm=run_directly network=false grant=labels surfaces=cli,chat,agent secret=- caps=- tool=aura_cron_add
 cron.confirm exposure=owner risk=trust_grant commit=transactional fresh=false notice=false sink=false untrusted=false preview=true confirm=preview_with_code network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
@@ -258,6 +260,7 @@ reviewer.rule.update exposure=agent risk=trust_grant commit=transactional fresh=
 reviewer.status exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 reviewer.suggestion.dismiss exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 reviewer.suggestions exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+secrets.rotate-kek exposure=host risk=trust_grant commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 security.approval exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 security.reset exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 security.sandbox exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-

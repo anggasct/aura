@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -100,23 +101,14 @@ type Policy struct {
 }
 
 type Broadcaster struct {
-	destinations   map[string]string
-	quiet          QuietConfig
-	maxDigestItems int
-	maxDigestBytes int64
-	channels       ChannelRegistry
-	items          ItemStore
-	starter        Starter
-	observer       Observer
+	policy   atomic.Pointer[Policy]
+	channels ChannelRegistry
+	items    ItemStore
+	starter  Starter
+	observer Observer
 }
 
-func NewBroadcaster(policy Policy, channels ChannelRegistry, items ItemStore, starter Starter, observer Observer) (*Broadcaster, error) {
-	if channels == nil {
-		return nil, Errorf(ErrorCodeInvalidArgument, "channel registry must not be nil")
-	}
-	if items == nil {
-		return nil, Errorf(ErrorCodeInvalidArgument, "item store must not be nil")
-	}
+func normalizePolicy(policy Policy) (*Policy, error) {
 	if policy.MaxDigestItems <= 0 {
 		return nil, Errorf(ErrorCodeInvalidArgument, "digest item bound must be positive")
 	}
@@ -139,16 +131,56 @@ func NewBroadcaster(policy Policy, channels ChannelRegistry, items ItemStore, st
 		}
 		routes[alias] = route
 	}
-	return &Broadcaster{
-		destinations:   routes,
-		quiet:          policy.Quiet,
-		maxDigestItems: policy.MaxDigestItems,
-		maxDigestBytes: policy.MaxDigestBytes,
-		channels:       channels,
-		items:          items,
-		starter:        starter,
-		observer:       observer,
+	return &Policy{
+		Destinations:   routes,
+		Quiet:          policy.Quiet,
+		MaxDigestItems: policy.MaxDigestItems,
+		MaxDigestBytes: policy.MaxDigestBytes,
 	}, nil
+}
+
+func NewBroadcaster(policy Policy, channels ChannelRegistry, items ItemStore, starter Starter, observer Observer) (*Broadcaster, error) {
+	if channels == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "channel registry must not be nil")
+	}
+	if items == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "item store must not be nil")
+	}
+	normalized, err := normalizePolicy(policy)
+	if err != nil {
+		return nil, err
+	}
+	b := &Broadcaster{
+		channels: channels,
+		items:    items,
+		starter:  starter,
+		observer: observer,
+	}
+	b.policy.Store(normalized)
+	return b, nil
+}
+
+func (b *Broadcaster) ApplyPolicy(policy Policy) error {
+	if b == nil {
+		return Errorf(ErrorCodeInvalidArgument, "broadcaster must not be nil")
+	}
+	normalized, err := normalizePolicy(policy)
+	if err != nil {
+		return err
+	}
+	b.policy.Store(normalized)
+	return nil
+}
+
+func (b *Broadcaster) PolicySnapshot() Policy {
+	if b == nil {
+		return Policy{}
+	}
+	snap := b.policy.Load()
+	if snap == nil {
+		return Policy{}
+	}
+	return *snap
 }
 
 func ValidAlias(alias string) bool {
@@ -208,7 +240,7 @@ func digestContent(content string) string {
 }
 
 func (b *Broadcaster) Resolve(alias string) (Route, error) {
-	route, ok := b.destinations[alias]
+	route, ok := b.PolicySnapshot().Destinations[alias]
 	if !ok {
 		return Route{}, Errorf(ErrorCodeUnknownAlias, "destination alias is not configured")
 	}

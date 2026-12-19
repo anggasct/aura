@@ -14,7 +14,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"agents", "apikey", "approvals", "archive", "attachments", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "delegation", "devices", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
 		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "reviewer",
-		"security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "todo", "usage", "version", "voice", "workflow", "workspace",
+		"secrets", "security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "todo", "usage", "version", "voice", "workflow", "workspace",
 	}
 
 	gotByName := map[string]*cobra.Command{}
@@ -44,7 +44,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"canvas":      {"dismiss", "list", "present", "update"},
 		"center":      {"cancel", "log", "status", "steer"},
 		"children":    {"cancel", "diff", "discard", "list", "merge", "show"},
-		"config":      {"check", "init", "inspect", "schema"},
+		"config":      {"check", "export", "init", "inspect", "rollback", "schema"},
 		"cron":        {"add", "confirm", "delete", "list", "pause", "resume", "run-now", "runs"},
 		"delegation":  {"grant-issue", "grants-list", "receipt-verify", "receipts-list", "revoke"},
 		"devices":     {"grant", "list", "pair", "rename", "revoke", "status"},
@@ -74,6 +74,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"proactive":   {"budget", "configure", "run", "runs", "status", "suppress", "trigger-add", "trigger-list", "trigger-update"},
 		"profile":     {"accept", "consolidate", "date", "entities", "forget", "list", "query", "reject", "review", "set", "show", "timeline"},
 		"reviewer":    {"decisions", "digest", "pause", "resume", "rule", "status", "suggestion", "suggestions"},
+		"secrets":     {"rotate-kek"},
 		"security":    {"approval", "reset", "sandbox", "status"},
 		"sessions":    {"compact", "export", "fork", "mode", "replay", "rewind", "transcript"},
 		"skills":      {"accept", "create", "disable", "doctor", "install", "list", "reject", "review", "search", "show", "validate"},

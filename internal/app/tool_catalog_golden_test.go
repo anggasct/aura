@@ -455,6 +455,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		commandcenter.UnavailableOperations().Bindings(),
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, "", capability.Report{}),
+		secretsBindings(nil),
 		devicesMod.Bindings(),
 		nodeclient.Bindings(),
 		nodesMod.Bindings(),

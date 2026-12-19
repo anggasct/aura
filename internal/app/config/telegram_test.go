@@ -136,7 +136,7 @@ func TestLoad_TelegramInvalid(t *testing.T) {
 		},
 		"inline token": {
 			yaml: "version: 1\nchannels:\n  telegram:\n    accounts:\n      - name: pocket\n        bot_token_ref: \"123456:ABC\"\n",
-			want: "bot_token_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env:// or file:// scheme",
+			want: "bot_token_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env://, file://, or vault:// scheme",
 		},
 		"missing token ref": {
 			yaml: "version: 1\nchannels:\n  telegram:\n    accounts:\n      - name: pocket\n",
@@ -513,7 +513,7 @@ func TestLoad_TelegramWebhookInvalid(t *testing.T) {
 		"empty mode":                       {yaml: hook("        mode: \"\"\n", ""), want: "mode: config_invalid: \"\" must be polling or webhook"},
 		"non string mode":                  {yaml: hook("        mode: 3\n", ""), want: "channels.telegram.accounts[0].mode (line 10, column 15): config_invalid: expected type 'string', got unconvertible type 'int'", shape: true},
 		"webhook without secret ref":       {yaml: hook("        mode: webhook\n", publicURL), want: "webhook_secret_ref: config_invalid: must not be empty in webhook mode"},
-		"inline secret":                    {yaml: hook("        mode: webhook\n        webhook_secret_ref: plain\n", publicURL), want: "webhook_secret_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env:// or file:// scheme"},
+		"inline secret":                    {yaml: hook("        mode: webhook\n        webhook_secret_ref: plain\n", publicURL), want: "webhook_secret_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env://, file://, or vault:// scheme"},
 		"secret ref equals own token":      {yaml: hook("        mode: webhook\n        webhook_secret_ref: env://AURA_TELEGRAM_BOT_TOKEN\n", publicURL), want: "must differ from every bot token reference"},
 		"secret ref equals other token":    {yaml: hook(webhookAccount+"      - name: spare\n        bot_token_ref: env://AURA_TELEGRAM_WEBHOOK_SECRET\n", publicURL), want: "must differ from every bot token reference"},
 		"secret ref equals discord token":  {yaml: "version: 1\nchannels:\n  discord:\n    accounts:\n      - name: home\n        bot_token_ref: env://AURA_TELEGRAM_WEBHOOK_SECRET\n  telegram:\n    accounts:\n      - name: pocket\n        bot_token_ref: env://AURA_TELEGRAM_BOT_TOKEN\n" + webhookAccount + "    webhook:\n" + publicURL, want: "must differ from every bot token reference"},

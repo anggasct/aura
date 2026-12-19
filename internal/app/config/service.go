@@ -1,0 +1,742 @@
+package config
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"reflect"
+	"strings"
+	"sync"
+	"time"
+
+	appchannel "github.com/anggasct/aura/internal/channels/app"
+	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
+	"github.com/anggasct/aura/internal/platform/egress"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/secret"
+)
+
+const testConnectionTimeout = 10 * time.Second
+
+type DomainOverridesProvider func(ctx context.Context) map[string]any
+
+type ControlServiceOptions struct {
+	BaseYAMLPath    string
+	BaseYAMLBytes   []byte
+	SafeMode        bool
+	Store           *configcontrol.Store
+	Secrets         *configcontrol.SecretStore
+	Vault           *secret.Vault
+	Reload          *ReloadCoordinator
+	DomainOverrides DomainOverridesProvider
+	EgressResolver  egress.Resolver
+	RestartFunc     func(ctx context.Context) error
+	Clock           func() time.Time
+}
+
+type ControlService struct {
+	mu              sync.Mutex
+	baseYAMLPath    string
+	baseYAMLBytes   []byte
+	safeMode        bool
+	store           *configcontrol.Store
+	secrets         *configcontrol.SecretStore
+	vault           *secret.Vault
+	reload          *ReloadCoordinator
+	domainOverrides DomainOverridesProvider
+	egressResolver  egress.Resolver
+	restartFunc     func(ctx context.Context) error
+	clock           func() time.Time
+}
+
+func NewControlService(opts *ControlServiceOptions) (*ControlService, error) {
+	if opts == nil || opts.Store == nil {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "config control store is required")
+	}
+	clock := opts.Clock
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	return &ControlService{
+		baseYAMLPath:    opts.BaseYAMLPath,
+		baseYAMLBytes:   opts.BaseYAMLBytes,
+		safeMode:        opts.SafeMode,
+		store:           opts.Store,
+		secrets:         opts.Secrets,
+		vault:           opts.Vault,
+		reload:          opts.Reload,
+		domainOverrides: opts.DomainOverrides,
+		egressResolver:  opts.EgressResolver,
+		restartFunc:     opts.RestartFunc,
+		clock:           clock,
+	}, nil
+}
+
+func (s *ControlService) currentEffectiveLocked(ctx context.Context) (*EffectiveConfig, configcontrol.ActiveState, error) {
+	active, rev, err := s.store.Active(ctx)
+	if err != nil {
+		return nil, configcontrol.ActiveState{}, err
+	}
+	overlayMap := map[string]any{}
+	if rev != nil && strings.TrimSpace(rev.SnapshotJSON) != "" {
+		decoded, err := unmarshalJSONMapPreserveInts([]byte(rev.SnapshotJSON))
+		if err != nil {
+			return nil, configcontrol.ActiveState{}, fmt.Errorf("decode active overlay snapshot: %w", err)
+		}
+		overlayMap = decoded
+	}
+	var domainOverrides map[string]any
+	if s.domainOverrides != nil {
+		domainOverrides = s.domainOverrides(ctx)
+	}
+	eff, err := LoadEffective(&EffectiveOptions{
+		BaseYAMLPath:         s.baseYAMLPath,
+		BaseYAMLBytes:        s.baseYAMLBytes,
+		OverlayMap:           overlayMap,
+		DomainTableOverrides: domainOverrides,
+		SafeMode:             s.safeMode,
+		PendingRestartFields: active.PendingRestartFields,
+	})
+	if err != nil {
+		return nil, configcontrol.ActiveState{}, err
+	}
+	return eff, active, nil
+}
+
+func (s *ControlService) Schema(_ context.Context) ([]byte, error) {
+	return Schema()
+}
+
+func (s *ControlService) GetConfig(ctx context.Context, section string) (*appchannel.ConfigDocumentResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var configPayload any = eff.EffectiveMap
+	provPayload := make(map[string]any, len(eff.Provenance))
+	trimmed := strings.TrimSpace(section)
+	if trimmed != "" {
+		val, ok := eff.EffectiveMap[trimmed]
+		if !ok {
+			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("unknown config section %q", trimmed))
+		}
+		configPayload = map[string]any{trimmed: val}
+		prefix := "/" + trimmed
+		for ptr, meta := range eff.Provenance {
+			if ptr == prefix || strings.HasPrefix(ptr, prefix+"/") {
+				provPayload[ptr] = meta
+			}
+		}
+	} else {
+		for ptr, meta := range eff.Provenance {
+			provPayload[ptr] = meta
+		}
+	}
+
+	canonical, err := configcontrol.CanonicalJSON(map[string]any{
+		"rev":    active.ActiveRevision,
+		"config": configPayload,
+	})
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(canonical)
+	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
+
+	return &appchannel.ConfigDocumentResponse{
+		ActiveRevision:       active.ActiveRevision,
+		GlobalRevision:       active.GlobalRevision,
+		NodeLocalRevision:    active.NodeLocalRevision,
+		ConfigMode:           eff.ConfigMode,
+		SafeMode:             eff.SafeMode,
+		PendingRestart:       active.PendingRestart,
+		PendingRestartFields: active.PendingRestartFields,
+		ETag:                 etag,
+		Config:               configPayload,
+		Provenance:           provPayload,
+	}, nil
+}
+
+func (s *ControlService) Validate(ctx context.Context, req appchannel.ConfigValidateRequest) (any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req.BaseRevision != active.ActiveRevision {
+		return nil, fault.New(configcontrol.ErrorCodeRevisionConflict, fmt.Sprintf("base_revision %d does not match active revision %d", req.BaseRevision, active.ActiveRevision))
+	}
+	var domainOverrides map[string]any
+	if s.domainOverrides != nil {
+		domainOverrides = s.domainOverrides(ctx)
+	}
+	return ValidateAndClassifyPatch(eff, req.Patch, domainOverrides)
+}
+
+func (s *ControlService) IssueChallenge(ctx context.Context, dev *appdevice.Device, req appchannel.ConfigChallengeRequest) (*configcontrol.Challenge, error) {
+	if dev == nil {
+		return nil, fault.New(configcontrol.ErrorCodeUnlockInvalid, "authenticated device is required")
+	}
+	return s.store.IssueChallenge(ctx, dev.ID, dev.OwnerID, req.ActionKind, req.BaseRevision, req.PayloadSHA256)
+}
+
+func (s *ControlService) Apply(ctx context.Context, dev *appdevice.Device, req appchannel.ConfigApplyRequest) (*appchannel.ConfigApplyResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.applyPatchLocked(ctx, dev, req.BaseRevision, req.Patch, req.MeshScope, req.Reason, configcontrol.ActionConfigApply, 0, "", req.UnlockProof)
+}
+
+func (s *ControlService) applyPatchLocked(
+	ctx context.Context,
+	dev *appdevice.Device,
+	baseRevision int64,
+	patch map[string]any,
+	meshScope string,
+	reason string,
+	actionKind string,
+	rollbackFrom int64,
+	challengePayloadSHA string,
+	unlockProof *configcontrol.UnlockProof,
+) (*appchannel.ConfigApplyResponse, error) {
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if baseRevision != active.ActiveRevision {
+		return nil, fault.New(configcontrol.ErrorCodeRevisionConflict, fmt.Sprintf("base_revision %d does not match active revision %d", baseRevision, active.ActiveRevision))
+	}
+
+	var domainOverrides map[string]any
+	if s.domainOverrides != nil {
+		domainOverrides = s.domainOverrides(ctx)
+	}
+	plan, err := ValidateAndClassifyPatch(eff, patch, domainOverrides)
+	if err != nil {
+		return nil, err
+	}
+	if len(plan.Tier3Fields) > 0 {
+		return nil, fault.New(configcontrol.ErrorCodeTier3Bootstrap, "cannot modify Tier 3 bootstrap fields: "+strings.Join(plan.Tier3Fields, ", "))
+	}
+	if len(plan.LockedFields) > 0 {
+		return nil, fault.New(configcontrol.ErrorCodeFieldLocked, "cannot modify locked fields: "+strings.Join(plan.LockedFields, ", "))
+	}
+	if !plan.Valid {
+		msgs := make([]string, 0, len(plan.Errors))
+		for _, fe := range plan.Errors {
+			msgs = append(msgs, fe.Path+": "+fe.Message)
+		}
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, strings.Join(msgs, "; "))
+	}
+
+	if plan.BiometricRequired && unlockProof == nil {
+		return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required: "+strings.Join(plan.BiometricReasons, ", "))
+	}
+
+	if meshScope == "" {
+		meshScope = configcontrol.MeshScopeGlobal
+		for _, d := range plan.Diff {
+			if FieldMetaForPath(d.Path).MeshScope == MeshScopeNodeLocal {
+				meshScope = configcontrol.MeshScopeNodeLocal
+				break
+			}
+		}
+	}
+
+	patchBytes, err := configcontrol.CanonicalJSON(patch)
+	if err != nil {
+		return nil, err
+	}
+	snapBytes, err := configcontrol.CanonicalJSON(plan.MergedOverlayMap)
+	if err != nil {
+		return nil, err
+	}
+
+	actorPrincipal := "owner"
+	actorDevice := ""
+	if dev != nil {
+		if dev.PrincipalID != "" {
+			actorPrincipal = dev.PrincipalID
+		} else if dev.OwnerID != "" {
+			actorPrincipal = dev.OwnerID
+		}
+		actorDevice = dev.ID
+	}
+
+	commitReq := configcontrol.CommitRequest{
+		BaseRevision:         baseRevision,
+		MeshScope:            meshScope,
+		PatchJSON:            string(patchBytes),
+		SnapshotJSON:         string(snapBytes),
+		TierApplied:          plan.TierRequired,
+		RestartRequired:      plan.RestartRequired,
+		RestartFields:        plan.RestartFields,
+		Reason:               reason,
+		ActorPrincipalID:     actorPrincipal,
+		ActorDeviceID:        actorDevice,
+		RollbackFromRevision: rollbackFrom,
+	}
+	if plan.BiometricRequired || unlockProof != nil {
+		payloadSHA := challengePayloadSHA
+		if payloadSHA == "" {
+			payloadSHA = plan.CanonicalPatchSHA256
+		}
+		commitReq.UnlockDevice = dev
+		commitReq.UnlockActionKind = actionKind
+		commitReq.UnlockPayloadSHA256 = payloadSHA
+		commitReq.UnlockProof = unlockProof
+	}
+
+	committed, nextActive, err := s.store.CommitRevision(ctx, &commitReq)
+	if err != nil {
+		return nil, err
+	}
+
+	var reloaded []string
+	if s.reload != nil && plan.ResultEffective != nil && !s.safeMode {
+		reloaded, err = s.reload.Apply(ctx, eff.Config, plan.ResultEffective.Config)
+		if err != nil {
+			_ = s.store.RevertActive(ctx, &active)
+			return nil, fmt.Errorf("hot reload after revision %d (reverted active revision): %w", committed.Revision, err)
+		}
+	}
+
+	return &appchannel.ConfigApplyResponse{
+		Revision:             committed.Revision,
+		ActiveRevision:       nextActive.ActiveRevision,
+		GlobalRevision:       nextActive.GlobalRevision,
+		NodeLocalRevision:    nextActive.NodeLocalRevision,
+		TierApplied:          committed.TierApplied,
+		RestartRequired:      committed.RestartRequired,
+		PendingRestart:       nextActive.PendingRestart,
+		PendingRestartFields: nextActive.PendingRestartFields,
+		BiometricVerified:    committed.BiometricVerified,
+		ReloadedSubsystems:   reloaded,
+	}, nil
+}
+
+func (s *ControlService) ListRevisions(ctx context.Context, limit int, beforeRevision int64) ([]configcontrol.Revision, error) {
+	revs, err := s.store.ListRevisions(ctx, limit, beforeRevision)
+	if err != nil {
+		return nil, err
+	}
+	if s.vault != nil {
+		for i := range revs {
+			revs[i].PatchJSON = s.vault.Redact(revs[i].PatchJSON)
+			revs[i].SnapshotJSON = s.vault.Redact(revs[i].SnapshotJSON)
+		}
+	}
+	return revs, nil
+}
+
+func (s *ControlService) Rollback(ctx context.Context, dev *appdevice.Device, req appchannel.ConfigRollbackRequest) (*appchannel.ConfigApplyResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if req.TargetRevision < 0 {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "target_revision must be non-negative")
+	}
+
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req.BaseRevision != active.ActiveRevision {
+		return nil, fault.New(configcontrol.ErrorCodeRevisionConflict, fmt.Sprintf("base_revision %d does not match active revision %d", req.BaseRevision, active.ActiveRevision))
+	}
+
+	targetOverlay := map[string]any{}
+	if req.TargetRevision > 0 {
+		targetRev, getErr := s.store.GetRevision(ctx, req.TargetRevision)
+		if getErr != nil {
+			return nil, getErr
+		}
+		decoded, decErr := unmarshalJSONMapPreserveInts([]byte(targetRev.SnapshotJSON))
+		if decErr != nil {
+			return nil, fmt.Errorf("decode target revision snapshot: %w", decErr)
+		}
+		targetOverlay = decoded
+	}
+
+	patch := buildMergePatchDiff(eff.OverlayMap, targetOverlay)
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = fmt.Sprintf("rollback to revision %d", req.TargetRevision)
+	}
+	challengeSHA, err := configcontrol.CanonicalSHA256(map[string]any{
+		"action":          configcontrol.ActionConfigRollback,
+		"target_revision": req.TargetRevision,
+		"reason":          req.Reason,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, "", reason, configcontrol.ActionConfigRollback, req.TargetRevision, challengeSHA, req.UnlockProof)
+}
+
+func (s *ControlService) ExportYAML(ctx context.Context) (yamlBytes []byte, revision int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	raw, err := ExportDeterministicYAML(eff.Config)
+	if err != nil {
+		return nil, 0, err
+	}
+	return raw, active.ActiveRevision, nil
+}
+
+func (s *ControlService) ImportYAML(ctx context.Context, dev *appdevice.Device, req appchannel.ConfigImportRequest) (*appchannel.ConfigApplyResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	importedMap, err := ParseYAMLToMap([]byte(req.YAML))
+	if err != nil {
+		return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "invalid YAML import", err)
+	}
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req.BaseRevision != active.ActiveRevision {
+		return nil, fault.New(configcontrol.ErrorCodeRevisionConflict, fmt.Sprintf("base_revision %d does not match active revision %d", req.BaseRevision, active.ActiveRevision))
+	}
+
+	patch := buildImportDelta(eff.EffectiveMap, importedMap)
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "yaml import"
+	}
+	challengeSHA, err := configcontrol.CanonicalSHA256(map[string]any{
+		"action": configcontrol.ActionConfigImport,
+		"yaml":   req.YAML,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, "", reason, configcontrol.ActionConfigImport, 0, challengeSHA, req.UnlockProof)
+}
+
+func (s *ControlService) ListSecrets(ctx context.Context) ([]configcontrol.SecretMeta, error) {
+	if s.secrets == nil {
+		return nil, fault.New(configcontrol.ErrorCodeUnavailable, "secret vault is unavailable")
+	}
+	return s.secrets.List(ctx)
+}
+
+func (s *ControlService) PutSecret(ctx context.Context, dev *appdevice.Device, req appchannel.SecretWriteRequest) (configcontrol.SecretMeta, error) {
+	if s.secrets == nil {
+		return configcontrol.SecretMeta{}, fault.New(configcontrol.ErrorCodeUnavailable, "secret vault is unavailable")
+	}
+	if !secret.ValidVaultName(req.Name) {
+		return configcontrol.SecretMeta{}, fault.New(configcontrol.ErrorCodeInvalidArgument, "invalid vault secret name")
+	}
+	if strings.TrimSpace(req.Value) == "" {
+		return configcontrol.SecretMeta{}, fault.New(configcontrol.ErrorCodeInvalidArgument, "secret value must not be empty")
+	}
+	if req.UnlockProof == nil {
+		return configcontrol.SecretMeta{}, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required to write vault secrets")
+	}
+	payloadSHA, err := configcontrol.CanonicalSHA256(map[string]any{
+		"name":       req.Name,
+		"mesh_scope": req.MeshScope,
+	})
+	if err != nil {
+		return configcontrol.SecretMeta{}, err
+	}
+	active, _, err := s.store.Active(ctx)
+	if err != nil {
+		return configcontrol.SecretMeta{}, err
+	}
+	if err := s.store.VerifyAndConsumeChallenge(ctx, dev, configcontrol.ActionSecretWrite, active.ActiveRevision, payloadSHA, req.UnlockProof); err != nil {
+		return configcontrol.SecretMeta{}, err
+	}
+	actor := "owner"
+	if dev != nil && dev.ID != "" {
+		actor = "device:" + dev.ID
+	}
+	return s.secrets.Put(ctx, req.Name, req.Value, req.MeshScope, actor)
+}
+
+func (s *ControlService) DeleteSecret(ctx context.Context, dev *appdevice.Device, name string, req appchannel.SecretDeleteRequest) error {
+	if s.secrets == nil {
+		return fault.New(configcontrol.ErrorCodeUnavailable, "secret vault is unavailable")
+	}
+	if !secret.ValidVaultName(name) {
+		return fault.New(configcontrol.ErrorCodeInvalidArgument, "invalid vault secret name")
+	}
+	if req.UnlockProof == nil {
+		return fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required to delete vault secrets")
+	}
+
+	s.mu.Lock()
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if !req.Force && ConfigReferencesVaultSecret(eff.Config, name) {
+		return fault.New(configcontrol.ErrorCodeSecretInUse, fmt.Sprintf("vault secret %q is referenced by active configuration", name))
+	}
+
+	payloadSHA, err := configcontrol.CanonicalSHA256(map[string]any{
+		"name":  name,
+		"force": req.Force,
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.store.VerifyAndConsumeChallenge(ctx, dev, configcontrol.ActionSecretDelete, active.ActiveRevision, payloadSHA, req.UnlockProof); err != nil {
+		return err
+	}
+	return s.secrets.Delete(ctx, name)
+}
+
+func canonicalProviderHost(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "openai":
+		return "api.openai.com"
+	case "anthropic":
+		return "api.anthropic.com"
+	case "gemini":
+		return "generativelanguage.googleapis.com"
+	case "openrouter":
+		return "openrouter.ai"
+	case "discord":
+		return "discord.com"
+	case "telegram":
+		return "api.telegram.org"
+	default:
+		return ""
+	}
+}
+
+func (s *ControlService) TestConnection(ctx context.Context, dev *appdevice.Device, req *appchannel.TestConnectionRequest) (*appchannel.TestConnectionResponse, error) {
+	if req == nil {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "test connection request is required")
+	}
+	probeURL := strings.TrimSpace(req.BaseURL)
+	if probeURL == "" {
+		switch strings.ToLower(strings.TrimSpace(req.Provider)) {
+		case "openai":
+			probeURL = "https://api.openai.com/v1/models"
+		case "anthropic":
+			probeURL = "https://api.anthropic.com/v1/models"
+		case "gemini":
+			probeURL = "https://generativelanguage.googleapis.com/v1beta/models"
+		case "openrouter":
+			probeURL = "https://openrouter.ai/api/v1/models"
+		case "discord":
+			probeURL = "https://discord.com/api/v10/users/@me"
+		case "telegram":
+			probeURL = "https://api.telegram.org"
+		default:
+			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "base_url or known provider is required")
+		}
+	}
+
+	parsedTarget, parseErr := url.Parse(probeURL)
+	if parseErr != nil || parsedTarget.Hostname() == "" {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "invalid target URL")
+	}
+	targetHost := strings.ToLower(parsedTarget.Hostname())
+	canonicalHost := canonicalProviderHost(req.Provider)
+	isCanonical := canonicalHost != "" && targetHost == canonicalHost
+
+	credRefStr := strings.TrimSpace(req.CredentialRef)
+	requiresBiometric := req.AllowPrivateEndpoint || (credRefStr != "" && !isCanonical)
+	if requiresBiometric {
+		if req.UnlockProof == nil {
+			return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required for private or custom-host credential probe")
+		}
+		active, _, actErr := s.store.Active(ctx)
+		if actErr != nil {
+			return nil, actErr
+		}
+		payloadSHA, shaErr := configcontrol.CanonicalSHA256(map[string]any{
+			"action":                 "test_connection",
+			"base_url":               probeURL,
+			"credential_ref":         credRefStr,
+			"allow_private_endpoint": req.AllowPrivateEndpoint,
+		})
+		if shaErr != nil {
+			return nil, shaErr
+		}
+		if err := s.store.VerifyAndConsumeChallenge(ctx, dev, configcontrol.ActionConfigApply, active.ActiveRevision, payloadSHA, req.UnlockProof); err != nil {
+			return nil, err
+		}
+	}
+
+	credential := req.TransientCredential
+	if credential == "" && credRefStr != "" {
+		parsed, err := secret.ParseRef(credRefStr)
+		if err != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "invalid credential_ref", err)
+		}
+		if _, isVault := parsed.VaultName(); !isVault {
+			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "test-connection credential_ref must use vault:// scheme")
+		}
+		resolved, err := parsed.Reference().Resolve()
+		if err != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "cannot resolve credential_ref", err)
+		}
+		credential = resolved
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, testConnectionTimeout)
+	defer cancel()
+
+	var client *http.Client
+	if req.AllowPrivateEndpoint {
+		ep, err := egress.ParsePrivateServiceEndpoint(probeURL)
+		if err != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "invalid private service endpoint", err)
+		}
+		client, err = egress.NewPrivateServiceClient(ep, s.egressResolver)
+		if err != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "cannot build private service client", err)
+		}
+	} else {
+		if _, err := egress.Validate(probeCtx, probeURL, s.egressResolver); err != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "egress policy rejected target URL", err)
+		}
+		client = egress.NewAPIClient(s.egressResolver)
+	}
+	client.Timeout = testConnectionTimeout
+
+	httpReq, err := http.NewRequestWithContext(probeCtx, http.MethodGet, probeURL, http.NoBody)
+	if err != nil {
+		return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "build probe request", err)
+	}
+	if credential != "" {
+		switch strings.ToLower(strings.TrimSpace(req.Provider)) {
+		case "anthropic":
+			httpReq.Header.Set("x-api-key", credential)
+			httpReq.Header.Set("anthropic-version", "2023-06-01")
+		case "discord":
+			httpReq.Header.Set("Authorization", "Bot "+credential)
+		default:
+			httpReq.Header.Set("Authorization", "Bearer "+credential)
+		}
+	}
+
+	start := time.Now()
+	resp, err := client.Do(httpReq)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		return &appchannel.TestConnectionResponse{
+			OK:        false,
+			LatencyMS: latency,
+			Message:   "connection probe failed",
+		}, nil
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+
+	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
+	msg := http.StatusText(resp.StatusCode)
+	return &appchannel.TestConnectionResponse{
+		OK:        ok,
+		Status:    resp.StatusCode,
+		LatencyMS: latency,
+		Message:   msg,
+	}, nil
+}
+
+func (s *ControlService) Restart(ctx context.Context, dev *appdevice.Device, req appchannel.SystemRestartRequest) (*appchannel.SystemRestartResponse, error) {
+	if req.UnlockProof == nil {
+		return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required for system restart")
+	}
+	active, _, err := s.store.Active(ctx)
+	if err != nil {
+		return nil, err
+	}
+	payloadSHA, err := configcontrol.CanonicalSHA256(map[string]any{
+		"action": configcontrol.ActionSystemRestart,
+		"reason": req.Reason,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.VerifyAndConsumeChallenge(ctx, dev, configcontrol.ActionSystemRestart, active.ActiveRevision, payloadSHA, req.UnlockProof); err != nil {
+		return nil, err
+	}
+	if s.restartFunc != nil {
+		if err := s.restartFunc(ctx); err != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, "restart failed", err)
+		}
+	}
+	return &appchannel.SystemRestartResponse{
+		Restarting:  true,
+		ScheduledAt: s.clock().UTC(),
+	}, nil
+}
+
+func buildMergePatchDiff(current, target map[string]any) map[string]any {
+	patch := map[string]any{}
+	for k := range current {
+		if _, exists := target[k]; !exists {
+			patch[k] = nil
+		}
+	}
+	for k, tv := range target {
+		cv, existed := current[k]
+		if !existed {
+			patch[k] = cloneAnyValue(tv)
+			continue
+		}
+		cMap, cIsMap := cv.(map[string]any)
+		tMap, tIsMap := tv.(map[string]any)
+		if cIsMap && tIsMap {
+			sub := buildMergePatchDiff(cMap, tMap)
+			if len(sub) > 0 {
+				patch[k] = sub
+			}
+			continue
+		}
+		if !reflect.DeepEqual(cv, tv) {
+			patch[k] = cloneAnyValue(tv)
+		}
+	}
+	return patch
+}
+
+func buildImportDelta(current, imported map[string]any) map[string]any {
+	patch := map[string]any{}
+	for k, iv := range imported {
+		cv, existed := current[k]
+		if !existed {
+			patch[k] = cloneAnyValue(iv)
+			continue
+		}
+		cMap, cIsMap := cv.(map[string]any)
+		iMap, iIsMap := iv.(map[string]any)
+		if cIsMap && iIsMap {
+			sub := buildImportDelta(cMap, iMap)
+			if len(sub) > 0 {
+				patch[k] = sub
+			}
+			continue
+		}
+		if !reflect.DeepEqual(cv, iv) {
+			patch[k] = cloneAnyValue(iv)
+		}
+	}
+	return patch
+}
