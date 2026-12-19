@@ -1,9 +1,12 @@
 package harness
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
+	"strings"
 	"testing"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -286,5 +289,192 @@ func TestNewFunctionToolAndNilSessionServiceFailClosed(t *testing.T) {
 	}
 	if err := nilSvc.AppendEvent(t.Context(), nil, nil); !fault.HasCode(err, turn.ErrorCodeInvalidArgument) {
 		t.Fatalf("nil SessionService.AppendEvent err = %v, want invalid_argument", err)
+	}
+}
+
+type recordingLoopModel struct {
+	reqs      []*llm.LLMRequest
+	responses []*llm.LLMResponse
+}
+
+func (m *recordingLoopModel) Name() string { return "recording-model" }
+
+func (m *recordingLoopModel) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		idx := len(m.reqs)
+		m.reqs = append(m.reqs, req)
+		if idx < len(m.responses) {
+			yield(m.responses[idx], nil)
+		}
+	}
+}
+
+func TestTurnLoopPromptCacheKeyAndThinkingToolRoundTrip(t *testing.T) {
+	sig := []byte("sig-tool-loop")
+	mdl := &recordingLoopModel{
+		responses: []*llm.LLMResponse{
+			{
+				Content: &llm.Content{
+					Role: llm.RoleModel,
+					Parts: []*llm.Part{
+						{
+							Text:             "need to call echo",
+							Thought:          true,
+							ThoughtSignature: sig,
+							PartMetadata: map[string]any{
+								"provider_protocol":   "anthropic_messages",
+								"provider_block_type": "thinking",
+							},
+						},
+						{FunctionCall: &llm.FunctionCall{ID: "call_1", Name: "echo", Args: map[string]any{"msg": "hi"}}},
+					},
+				},
+				TurnComplete: true,
+			},
+			{
+				Content:      llm.NewContentFromText("done", llm.RoleModel),
+				TurnComplete: true,
+			},
+		},
+	}
+
+	echoTool, err := NewFunctionTool("echo", "Echo message", &llm.Schema{Type: llm.TypeObject}, func(_ context.Context, _ *CallMeta, args map[string]any) (map[string]any, error) {
+		return map[string]any{"echoed": args["msg"]}, nil
+	})
+	if err != nil {
+		t.Fatalf("NewFunctionTool: %v", err)
+	}
+
+	_, storeSessions, _ := newSessionTestDB(t)
+	sessions, err := NewSessionService(storeSessions)
+	if err != nil {
+		t.Fatalf("NewSessionService: %v", err)
+	}
+	if _, err := sessions.Create(t.Context(), &CreateSessionRequest{SessionID: "sess-cache-1", UserID: "u1"}); err != nil {
+		t.Fatalf("sessions.Create: %v", err)
+	}
+
+	loop := &turnLoop{
+		agentName:   "aura",
+		instruction: "Be concise.",
+		model:       mdl,
+		tools:       []Tool{echoTool},
+		sessions:    sessions,
+	}
+
+	for _, runErr := range loop.run(t.Context(), "u1", "sess-cache-1", llm.NewContentFromText("ping", llm.RoleUser)) {
+		if runErr != nil {
+			t.Fatalf("loop.run: %v", runErr)
+		}
+	}
+	if len(mdl.reqs) != 2 {
+		t.Fatalf("model calls = %d, want 2", len(mdl.reqs))
+	}
+
+	key1 := mdl.reqs[0].Config.PromptCacheKey
+	key2 := mdl.reqs[1].Config.PromptCacheKey
+	if !strings.HasPrefix(key1, "aura-v1-") || len(key1) != len("aura-v1-")+32 {
+		t.Fatalf("PromptCacheKey = %q, want aura-v1-<32 hex chars>", key1)
+	}
+	if key1 != key2 {
+		t.Fatalf("PromptCacheKey drifted across steps: %q != %q", key1, key2)
+	}
+	if other := buildPromptCacheKey("sess-cache-2", "aura"); other == key1 {
+		t.Fatalf("distinct session collided on PromptCacheKey %q", key1)
+	}
+	if otherAgent := buildPromptCacheKey("sess-cache-1", "other"); otherAgent == key1 {
+		t.Fatalf("distinct agent collided on PromptCacheKey %q", key1)
+	}
+
+	sys0, err := json.Marshal(mdl.reqs[0].Config.SystemInstruction)
+	if err != nil {
+		t.Fatalf("marshal sys0: %v", err)
+	}
+	sys1, err := json.Marshal(mdl.reqs[1].Config.SystemInstruction)
+	if err != nil {
+		t.Fatalf("marshal sys1: %v", err)
+	}
+	if !bytes.Equal(sys0, sys1) {
+		t.Fatalf("SystemInstruction drifted across tool-loop steps")
+	}
+	tools0, err := json.Marshal(mdl.reqs[0].Config.Tools)
+	if err != nil {
+		t.Fatalf("marshal tools0: %v", err)
+	}
+	tools1, err := json.Marshal(mdl.reqs[1].Config.Tools)
+	if err != nil {
+		t.Fatalf("marshal tools1: %v", err)
+	}
+	if !bytes.Equal(tools0, tools1) {
+		t.Fatalf("Tools drifted across tool-loop steps")
+	}
+
+	if len(mdl.reqs[1].Contents) < 3 {
+		t.Fatalf("step 2 contents = %d, want >= 3", len(mdl.reqs[1].Contents))
+	}
+	modelTurn := mdl.reqs[1].Contents[1]
+	if len(modelTurn.Parts) != 2 {
+		t.Fatalf("step 2 model parts = %d, want 2", len(modelTurn.Parts))
+	}
+	if !modelTurn.Parts[0].Thought || !bytes.Equal(modelTurn.Parts[0].ThoughtSignature, sig) || modelTurn.Parts[0].PartMetadata["provider_protocol"] != "anthropic_messages" {
+		t.Fatalf("thinking part lost across tool loop: %+v", modelTurn.Parts[0])
+	}
+}
+
+func TestEventsToContentsOrphanThoughtPruning(t *testing.T) {
+	events := []*llm.Event{
+		{
+			ID:     "u1",
+			Author: userAuthor,
+			LLMResponse: llm.LLMResponse{
+				Content: llm.NewContentFromText("start", llm.RoleUser),
+			},
+		},
+		{
+			ID:     "m-orphan-thought-call",
+			Author: "aura",
+			LLMResponse: llm.LLMResponse{
+				Content: &llm.Content{
+					Role: llm.RoleModel,
+					Parts: []*llm.Part{
+						{Text: "orphan thinking", Thought: true, ThoughtSignature: []byte("sig-o")},
+						{FunctionCall: &llm.FunctionCall{ID: "call_orphan", Name: "missing"}},
+					},
+				},
+			},
+		},
+		{
+			ID:     "m-valid-thought-call",
+			Author: "aura",
+			LLMResponse: llm.LLMResponse{
+				Content: &llm.Content{
+					Role: llm.RoleModel,
+					Parts: []*llm.Part{
+						{Text: "valid thinking", Thought: true, ThoughtSignature: []byte("sig-v")},
+						{FunctionCall: &llm.FunctionCall{ID: "call_ok", Name: "ok"}},
+					},
+				},
+			},
+		},
+		{
+			ID:     "t-valid-resp",
+			Author: "aura",
+			LLMResponse: llm.LLMResponse{
+				Content: &llm.Content{
+					Role: llm.RoleUser,
+					Parts: []*llm.Part{
+						{FunctionResponse: &llm.FunctionResponse{ID: "call_ok", Name: "ok", Response: map[string]any{"done": true}}},
+					},
+				},
+			},
+		},
+	}
+
+	contents := eventsToContents(events)
+	if len(contents) != 3 {
+		t.Fatalf("contents = %d, want 3 (user + valid thought/call + tool response)", len(contents))
+	}
+	if len(contents[1].Parts) != 2 || !contents[1].Parts[0].Thought || contents[1].Parts[0].Text != "valid thinking" {
+		t.Fatalf("contents[1].Parts = %+v, want valid thinking + functionCall", contents[1].Parts)
 	}
 }

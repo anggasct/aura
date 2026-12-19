@@ -156,8 +156,11 @@ type InspectModelsAdaptive struct {
 }
 
 type InspectPromptCaching struct {
-	EphemeralLayersEnabled bool `json:"ephemeral_layers_enabled"`
-	CachedPrefixPreserved  bool `json:"cached_prefix_preserved"`
+	EphemeralLayersEnabled   bool `json:"ephemeral_layers_enabled"`
+	CachedPrefixPreserved    bool `json:"cached_prefix_preserved"`
+	ProviderCachingEnabled   bool `json:"provider_caching_enabled"`
+	CacheAccountingEnabled   bool `json:"cache_accounting_enabled"`
+	ThinkingRoundTripEnabled bool `json:"thinking_round_trip_enabled"`
 }
 
 type InspectModules struct {
@@ -435,14 +438,39 @@ func projectInspectModels(cfg *Config) *InspectModels {
 		}
 	}
 
+	providerCachingEnabled := false
+	cacheAccountingEnabled := false
+	thinkingRoundTripEnabled := false
+	for name := range cfg.Models.Definitions {
+		def := cfg.Models.Definitions[name]
+		provider, protocol, resolvedURL := resolveModelMetadata(&cfg.Models, &def)
+		if model.PromptCachingEnabled(protocol, provider, resolvedURL, def.Capabilities.PromptCaching) {
+			providerCachingEnabled = true
+		}
+		if def.Capabilities.UsageReporting ||
+			def.Capabilities.MicrosPerInputToken > 0 ||
+			def.Capabilities.MicrosPerOutputToken > 0 ||
+			def.Capabilities.MicrosPerCacheToken > 0 ||
+			def.Capabilities.MicrosPerCacheWriteToken > 0 ||
+			def.Capabilities.MicrosPerReasoningToken > 0 {
+			cacheAccountingEnabled = true
+		}
+		if def.Capabilities.Reasoning {
+			thinkingRoundTripEnabled = true
+		}
+	}
+
 	return &InspectModels{
 		Definitions: defs,
 		Routing:     routing,
 		Routes:      routes,
 		Adaptive:    adaptive,
 		PromptCaching: InspectPromptCaching{
-			EphemeralLayersEnabled: true,
-			CachedPrefixPreserved:  true,
+			EphemeralLayersEnabled:   true,
+			CachedPrefixPreserved:    true,
+			ProviderCachingEnabled:   providerCachingEnabled,
+			CacheAccountingEnabled:   cacheAccountingEnabled,
+			ThinkingRoundTripEnabled: thinkingRoundTripEnabled,
 		},
 		RequestTimeout:       cfg.Models.RequestTimeout,
 		StreamingIdleTimeout: cfg.Models.StreamingIdleTimeout,
