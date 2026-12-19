@@ -16,12 +16,26 @@ const (
 	DefaultWorkspaceTaintScanEntries = 50000
 	MinWorkspaceTaintScanEntries     = 1000
 	MaxWorkspaceTaintScanEntries     = 1000000
+
+	DefaultDeferredDiscovery  = true
+	DefaultDeferredThreshold  = 24
+	MinDeferredThreshold      = 1
+	MaxDeferredThreshold      = 1000
+	DefaultMaxHydratedPerTurn = 32
+	MinMaxHydratedPerTurn     = 1
+	MaxMaxHydratedPerTurn     = 256
+	DefaultAutoHydrateLimit   = 5
+	MaxAutoHydrateLimit       = 20
 )
 
 type Tools struct {
 	Workspace                 string                      `json:"workspace"`
 	MaxInlineResultBytes      int64                       `json:"max_inline_result_bytes"`
 	WorkspaceTaintScanEntries int                         `json:"workspace_taint_scan_entries"`
+	DeferredDiscovery         bool                        `json:"deferred_discovery"`
+	DeferredThreshold         int                         `json:"deferred_threshold"`
+	MaxHydratedPerTurn        int                         `json:"max_hydrated_per_turn"`
+	AutoHydrateLimit          int                         `json:"auto_hydrate_limit"`
 	Exec                      shellexec.Config            `json:"exec"`
 	Fetch                     fetch.Config                `json:"fetch"`
 	WebSearch                 search.Config               `json:"web_search"`
@@ -34,6 +48,10 @@ func DefaultTools() *Tools {
 		Workspace:                 "/srv/aura/workspace",
 		MaxInlineResultBytes:      65536,
 		WorkspaceTaintScanEntries: DefaultWorkspaceTaintScanEntries,
+		DeferredDiscovery:         DefaultDeferredDiscovery,
+		DeferredThreshold:         DefaultDeferredThreshold,
+		MaxHydratedPerTurn:        DefaultMaxHydratedPerTurn,
+		AutoHydrateLimit:          DefaultAutoHydrateLimit,
 		Exec:                      shellexec.Default(),
 		Fetch:                     fetch.Default(),
 		WebSearch:                 search.Default(),
@@ -55,6 +73,18 @@ func (t *Tools) Validate() error {
 	}
 	if t.WorkspaceTaintScanEntries < MinWorkspaceTaintScanEntries || t.WorkspaceTaintScanEntries > MaxWorkspaceTaintScanEntries {
 		return configkit.Invalid("workspace_taint_scan_entries", "must be between 1000 and 1000000")
+	}
+	if t.DeferredThreshold < MinDeferredThreshold || t.DeferredThreshold > MaxDeferredThreshold {
+		return configkit.Invalid("deferred_threshold", "must be between 1 and 1000")
+	}
+	if t.MaxHydratedPerTurn < MinMaxHydratedPerTurn || t.MaxHydratedPerTurn > MaxMaxHydratedPerTurn {
+		return configkit.Invalid("max_hydrated_per_turn", "must be between 1 and 256")
+	}
+	if t.AutoHydrateLimit < 0 || t.AutoHydrateLimit > MaxAutoHydrateLimit {
+		return configkit.Invalid("auto_hydrate_limit", "must be between 0 and 20")
+	}
+	if t.AutoHydrateLimit > t.MaxHydratedPerTurn {
+		return configkit.Invalid("auto_hydrate_limit", "must not exceed max_hydrated_per_turn")
 	}
 	if err := configkit.Under("exec", t.Exec.Validate()); err != nil {
 		return err

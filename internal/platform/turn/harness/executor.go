@@ -49,6 +49,7 @@ type toolCatalogSnapshot struct {
 	externalServers map[string]string
 	pluginTools     map[string]string
 	risks           map[string]auratools.Risk
+	deferredMeta    map[string]deferredToolMeta
 }
 
 type Executor struct {
@@ -79,6 +80,8 @@ type Executor struct {
 	contextHighWaterRatio   float64
 	contextCompactAvailable bool
 	contextBudgetPolicySet  bool
+	deferredDiscovery       DeferredDiscoveryConfig
+	deferredDiscoverySet    bool
 	clock                   func() time.Time
 }
 
@@ -213,8 +216,10 @@ func buildToolCatalogSnapshot(executor BuiltinToolExecutor) (*toolCatalogSnapsho
 		externalServers: make(map[string]string),
 		pluginTools:     make(map[string]string),
 		risks:           make(map[string]auratools.Risk),
+		deferredMeta:    make(map[string]deferredToolMeta, len(definitions)),
 	}
 	for i := range definitions {
+		snap.deferredMeta[definitions[i].Name] = deferredToolMetaFromDefinition(&definitions[i])
 		if definitions[i].Risk != "" {
 			snap.risks[definitions[i].Name] = definitions[i].Risk
 		}
@@ -1336,15 +1341,24 @@ func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, to
 		withToolImageAttachments(extra.toolImages),
 		withLoopReflectionNudge(extra.toolBudget),
 	)
+	var isAuthorizedDeferred func(name string) bool
+	if extra.plan != nil && extra.plan.searchToolName == auratools.ToolSearchToolName && len(extra.plan.authorizedDeferred) > 0 {
+		deferred := extra.plan.authorizedDeferred
+		isAuthorizedDeferred = func(name string) bool {
+			_, ok := deferred[name]
+			return ok
+		}
+	}
 	return &turnLoop{
-		agentName:   name,
-		description: definition.Description,
-		instruction: instruction,
-		model:       model,
-		tools:       tools,
-		toolsets:    toolsets,
-		beforeModel: beforeModel,
-		beforeTool:  gate,
+		agentName:            name,
+		description:          definition.Description,
+		instruction:          instruction,
+		model:                model,
+		tools:                tools,
+		toolsets:             toolsets,
+		beforeModel:          beforeModel,
+		beforeTool:           gate,
+		isAuthorizedDeferred: isAuthorizedDeferred,
 	}, nil
 }
 
@@ -1370,6 +1384,11 @@ func (x *Executor) beforeTool(ctx context.Context, meta *CallMeta, t Tool, args 
 				callCtx, cancel = context.WithDeadline(ctx, decision.softDeadline)
 				defer cancel()
 			}
+		}
+	}
+	if t.Name() == auratools.ToolSearchToolName {
+		if rt, ok := t.(RunnableTool); ok {
+			return rt.Run(callCtx, meta, args)
 		}
 	}
 	if x.builtinsFor(t.Name()) != nil {

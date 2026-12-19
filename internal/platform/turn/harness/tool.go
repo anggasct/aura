@@ -31,9 +31,14 @@ type Toolset interface {
 	Tools(ctx context.Context, sessionID string) ([]Tool, error)
 }
 
+type deferredTool interface {
+	IsDeferred() bool
+}
+
 type FunctionTool struct {
-	decl *llm.FunctionDeclaration
-	run  func(context.Context, *CallMeta, map[string]any) (map[string]any, error)
+	decl     *llm.FunctionDeclaration
+	run      func(context.Context, *CallMeta, map[string]any) (map[string]any, error)
+	deferred bool
 }
 
 func NewFunctionTool(name, description string, inputSchema any, fn func(context.Context, *CallMeta, map[string]any) (map[string]any, error)) (*FunctionTool, error) {
@@ -65,6 +70,10 @@ func (f *FunctionTool) Description() string {
 		return ""
 	}
 	return f.decl.Description
+}
+
+func (f *FunctionTool) IsDeferred() bool {
+	return f != nil && f.deferred
 }
 
 func (f *FunctionTool) Declaration() *llm.FunctionDeclaration {

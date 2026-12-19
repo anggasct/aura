@@ -14,6 +14,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/llm"
+	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
@@ -29,21 +30,22 @@ type BeforeModelCallback func(ctx context.Context, meta *CallMeta, req *llm.LLMR
 type BeforeToolCallback func(ctx context.Context, meta *CallMeta, t Tool, args map[string]any) (map[string]any, error)
 
 type turnLoop struct {
-	agentName         string
-	description       string
-	instruction       string
-	model             llm.LLM
-	tools             []Tool
-	toolsets          []Toolset
-	beforeModel       []BeforeModelCallback
-	beforeTool        BeforeToolCallback
-	sessions          *SessionService
-	callRunner        *toolCallRunner
-	stream            bool
-	steerSource       turn.SteerSource
-	steerLimit        int
-	buildSteerContent func(*turn.SteerInput) (*llm.Content, error)
-	onSteer           func(*turn.SteerInput)
+	agentName            string
+	description          string
+	instruction          string
+	model                llm.LLM
+	tools                []Tool
+	toolsets             []Toolset
+	beforeModel          []BeforeModelCallback
+	beforeTool           BeforeToolCallback
+	isAuthorizedDeferred func(name string) bool
+	sessions             *SessionService
+	callRunner           *toolCallRunner
+	stream               bool
+	steerSource          turn.SteerSource
+	steerLimit           int
+	buildSteerContent    func(*turn.SteerInput) (*llm.Content, error)
+	onSteer              func(*turn.SteerInput)
 }
 
 func resolveLoopInvocationID(ctx context.Context) string {
@@ -379,13 +381,22 @@ func (l *turnLoop) buildRequest(sessionID string, events []*llm.Event, activeToo
 		PromptCacheKey:    buildPromptCacheKey(sessionID, l.agentName),
 	}
 
+	coreSet := make(map[string]bool, len(l.tools))
+	for _, t := range l.tools {
+		if t != nil {
+			coreSet[t.Name()] = true
+		}
+	}
+
 	var decls []*llm.FunctionDeclaration
 	toolsAny := make(map[string]any, len(toolMap))
 	for _, t := range activeTools {
 		toolsAny[t.Name()] = t
 		if provider, ok := t.(declarationProvider); ok {
 			if decl := provider.Declaration(); decl != nil {
-				decls = append(decls, decl)
+				copied := *decl
+				copied.Core = coreSet[t.Name()]
+				decls = append(decls, &copied)
 			}
 		}
 	}
@@ -421,10 +432,14 @@ func (l *turnLoop) executeToolCalls(
 			}
 			t, found := toolMap[call.Name]
 			if !found {
+				msg := fmt.Sprintf("tool %q not found", call.Name)
+				if l.isAuthorizedDeferred != nil && l.isAuthorizedDeferred(call.Name) {
+					msg = fmt.Sprintf("tool_not_hydrated: call %s to load %s", auratools.ToolSearchToolName, call.Name)
+				}
 				results[idx] = &llm.FunctionResponse{
 					ID:       call.ID,
 					Name:     call.Name,
-					Response: map[string]any{"error": fmt.Sprintf("tool %q not found", call.Name)},
+					Response: map[string]any{"error": msg},
 				}
 				return
 			}

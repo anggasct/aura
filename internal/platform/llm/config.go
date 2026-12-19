@@ -38,6 +38,7 @@ type FunctionDeclaration struct {
 	Description          string  `json:"description,omitempty"`
 	Parameters           *Schema `json:"parameters,omitempty"`
 	ParametersJsonSchema any     `json:"parametersJsonSchema,omitempty"`
+	Core                 bool    `json:"-"`
 }
 
 type ThinkingConfig struct {

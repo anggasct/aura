@@ -34,6 +34,8 @@ type BuiltinToolDefinition struct {
 	LinkArgument         string
 	QueryArgument        string
 	QueryMaxBytes        int
+	Deferred             bool
+	SearchTags           []string
 }
 
 type BuiltinToolRequest struct {
@@ -193,6 +195,7 @@ func buildBuiltinTools(definitions []BuiltinToolDefinition) ([]Tool, error) {
 		if err != nil {
 			return nil, fmt.Errorf("build builtin tool %q: %w", name, err)
 		}
+		builtin.deferred = definition.Deferred
 		tools = append(tools, builtin)
 	}
 	return tools, nil
@@ -204,6 +207,7 @@ func cloneBuiltinDefinitions(definitions []BuiltinToolDefinition) []BuiltinToolD
 		cloned[i] = definitions[i]
 		cloned[i].Schema = slices.Clone(definitions[i].Schema)
 		cloned[i].RequiredCapabilities = slices.Clone(definitions[i].RequiredCapabilities)
+		cloned[i].SearchTags = slices.Clone(definitions[i].SearchTags)
 	}
 	return cloned
 }

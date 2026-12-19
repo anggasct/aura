@@ -13,6 +13,7 @@ const (
 	OperationToolPrefix = "aura_"
 
 	OperationSearchToolName = "aura_operation_search"
+	ToolSearchToolName      = "tool_search"
 )
 
 func IsOperationEntry(name string) bool {

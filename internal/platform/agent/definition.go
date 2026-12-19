@@ -20,6 +20,7 @@ type Definition struct {
 	Instructions    string
 	SoulFile        string
 	Tools           []string
+	CoreTools       []string
 	RoutingTags     []string
 	ModelRoute      string
 	AdaptiveRouting *PersonaAdaptiveRouting
@@ -295,6 +296,7 @@ func (d *Definition) clone() Definition {
 		Instructions:    d.Instructions,
 		SoulFile:        d.SoulFile,
 		Tools:           append([]string(nil), d.Tools...),
+		CoreTools:       slices.Clone(d.CoreTools),
 		RoutingTags:     append([]string(nil), d.RoutingTags...),
 		ModelRoute:      d.ModelRoute,
 		AdaptiveRouting: cloneAdaptiveRouting(d.AdaptiveRouting),

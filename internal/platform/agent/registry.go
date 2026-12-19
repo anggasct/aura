@@ -382,6 +382,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		Pairing:         override.Pairing,
 		PrincipalTools:  slices.Clone(override.PrincipalTools),
 		PublicTools:     slices.Clone(override.PublicTools),
+		CoreTools:       slices.Clone(override.CoreTools),
 		ApprovalTimeout: time.Duration(override.ApprovalTimeout),
 		Messages:        maps.Clone(override.Messages),
 		GroupContext:    cmp.Or(override.GroupContext, GroupContextPerPrincipal),

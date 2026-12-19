@@ -124,6 +124,18 @@
         "workspace_taint_scan_entries": {
           "type": "integer"
         },
+        "deferred_discovery": {
+          "type": "boolean"
+        },
+        "deferred_threshold": {
+          "type": "integer"
+        },
+        "max_hydrated_per_turn": {
+          "type": "integer"
+        },
+        "auto_hydrate_limit": {
+          "type": "integer"
+        },
         "exec": {
           "type": "object",
           "properties": {
@@ -389,6 +401,12 @@
                 "type": "string"
               },
               "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "core_tools": {
                 "type": "array",
                 "items": {
                   "type": "string"

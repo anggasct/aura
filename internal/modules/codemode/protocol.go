@@ -43,6 +43,12 @@ type toolBatchParams struct {
 	Calls []toolCallParams `json:"calls"`
 }
 
+type toolSearchParams struct {
+	Query     string `json:"query"`
+	Namespace string `json:"namespace,omitempty"`
+	Limit     *int   `json:"limit,omitempty"`
+}
+
 type budgetResult struct {
 	CallsMade      int   `json:"calls_made"`
 	MaxCalls       int   `json:"max_calls"`
@@ -68,6 +74,7 @@ type innerCallOutcome struct {
 
 type toolSummary struct {
 	Name        string          `json:"name"`
+	Namespace   string          `json:"namespace,omitempty"`
 	Description string          `json:"description"`
 	Schema      json.RawMessage `json:"schema,omitempty"`
 }

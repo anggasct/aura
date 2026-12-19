@@ -6,6 +6,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 
@@ -26,12 +27,18 @@ type historyReader interface {
 }
 
 type operationPlan struct {
-	core        []Tool
-	kind        operation.TurnKind
-	description string
-	toolset     Toolset
-	history     historyReader
-	visible     func(name string) bool
+	core               []Tool
+	coreNames          map[string]bool
+	authorizedDeferred map[string]Tool
+	deferredMeta       map[string]deferredToolMeta
+	searchToolName     string
+	maxHydrated        int
+	autoHydrateLimit   int
+	kind               operation.TurnKind
+	description        string
+	toolset            Toolset
+	history            historyReader
+	visible            func(name string) bool
 }
 
 type operationPlanKey struct{}
@@ -138,7 +145,12 @@ type planInput struct {
 
 func (x *Executor) planOperations(ctx context.Context, in *planInput) *operationPlan {
 	definition, req, extra := in.definition, in.req, in.extra
-	plan := &operationPlan{kind: x.turnKind(req.Origin), core: x.toolsFor(definition, req.PrincipalClass, req.Origin, extra)}
+	authorized := x.toolsFor(definition, req.PrincipalClass, req.Origin, extra)
+	cfg := x.effectiveDeferredDiscovery()
+	if cfg.Enabled && len(authorized) > cfg.Threshold {
+		return x.planUnifiedDeferred(ctx, in, authorized, cfg)
+	}
+	plan := &operationPlan{kind: x.turnKind(req.Origin), core: authorized}
 	binding := x.binding()
 	if binding == nil || extra.restriction != nil || !x.ownerTurn(definition, req.PrincipalClass, req.Origin) {
 		return plan
@@ -162,9 +174,132 @@ func (x *Executor) planOperations(ctx context.Context, in *planInput) *operation
 	}
 	plan.description = description
 	if searchOffered && extra.history != nil {
+		plan.searchToolName = auratools.OperationSearchToolName
+		plan.maxHydrated = operation.MaxLoaded
 		plan.history = extra.history
 		plan.visible = binding.generates
 		plan.toolset = &operationToolset{plan: plan, core: plan.core, binding: binding, logger: x.logger, turnID: req.TurnID}
+	}
+	return plan
+}
+
+func (x *Executor) planUnifiedDeferred(ctx context.Context, in *planInput, authorized []Tool, cfg DeferredDiscoveryConfig) *operationPlan {
+	definition, req, extra := in.definition, in.req, in.extra
+	snap := x.snapshotOrCurrent(extra)
+	binding := x.binding()
+
+	personaCore := make(map[string]bool, len(definition.CoreTools))
+	for _, name := range definition.CoreTools {
+		personaCore[name] = true
+	}
+
+	opSearchAuthorized := false
+	core := make([]Tool, 0, len(authorized))
+	coreNames := make(map[string]bool)
+	deferred := make(map[string]Tool)
+	deferredMeta := make(map[string]deferredToolMeta)
+
+	for _, t := range authorized {
+		if t == nil {
+			continue
+		}
+		name := t.Name()
+		if name == auratools.OperationSearchToolName {
+			opSearchAuthorized = true
+			continue
+		}
+		if name == auratools.ToolSearchToolName {
+			continue
+		}
+		if personaCore[name] || (isDefaultCoreTool(name) && !isToolDeferred(t)) {
+			if !coreNames[name] {
+				core = append(core, t)
+				coreNames[name] = true
+			}
+			continue
+		}
+		if _, exists := deferred[name]; !exists {
+			deferred[name] = t
+			if m, ok := snap.deferredMeta[name]; ok {
+				deferredMeta[name] = m
+			} else if binding != nil {
+				if m, ok := binding.meta[name]; ok {
+					deferredMeta[name] = m
+				}
+			}
+		}
+	}
+
+	plan := &operationPlan{
+		kind:               x.turnKind(req.Origin),
+		core:               core,
+		coreNames:          coreNames,
+		authorizedDeferred: deferred,
+		deferredMeta:       deferredMeta,
+		maxHydrated:        cfg.MaxHydratedPerTurn,
+		autoHydrateLimit:   cfg.AutoHydrateLimit,
+	}
+
+	if binding != nil && extra.restriction == nil && x.ownerTurn(definition, req.PrincipalClass, req.Origin) {
+		allowed, ok := definition.ListedTools(req.PrincipalClass)
+		if ok && slices.ContainsFunc(allowed, auratools.IsOperationEntry) {
+			if opSearchAuthorized {
+				for _, name := range binding.order {
+					if !binding.generates(name) || coreNames[name] {
+						continue
+					}
+					if _, exists := deferred[name]; !exists {
+						deferred[name] = binding.tools[name]
+						if m, ok := binding.meta[name]; ok {
+							deferredMeta[name] = m
+						}
+					}
+				}
+			}
+			tracked := turnAccessFromContext(ctx).contentTaintTracked
+			description, err := binding.surface.Describe(&operation.DescriptionInput{
+				Turn:     operation.Turn{Origin: req.Origin, Kind: plan.kind, ContentTaintTracked: tracked},
+				Search:   opSearchAuthorized,
+				Listed:   namesOf(plan.core),
+				Withheld: x.withheldTools(plan.core),
+			})
+			if err != nil {
+				x.logger.WarnContext(ctx, "operation description unavailable", "component", "turn", "turn_id", req.TurnID, "error", err)
+				plan.core = slices.DeleteFunc(plan.core, func(t Tool) bool { return x.isOperationTool(t.Name()) })
+				for name := range deferred {
+					if x.isOperationTool(name) {
+						delete(deferred, name)
+						delete(deferredMeta, name)
+					}
+				}
+			} else {
+				plan.description = description
+			}
+		}
+	}
+
+	sortToolsByName(plan.core)
+
+	if len(plan.authorizedDeferred) == 0 {
+		return plan
+	}
+
+	searchTool, err := newToolSearchTool(plan)
+	if err != nil {
+		x.logger.WarnContext(ctx, "tool_search initialization unavailable", "component", "turn", "turn_id", req.TurnID, "error", err)
+		return plan
+	}
+	plan.core = append(plan.core, searchTool)
+	sortToolsByName(plan.core)
+	plan.coreNames[auratools.ToolSearchToolName] = true
+	plan.searchToolName = auratools.ToolSearchToolName
+	plan.history = extra.history
+	plan.visible = func(name string) bool {
+		_, ok := plan.authorizedDeferred[name]
+		return ok
+	}
+	if extra.history != nil {
+		plan.toolset = &unifiedDeferredToolset{plan: plan, logger: x.logger, turnID: req.TurnID}
 	}
 	return plan
 }
@@ -182,6 +317,20 @@ func namesOf(tools []Tool) []string {
 	return names
 }
 
+func (p *operationPlan) effectiveSearchToolName() string {
+	if p != nil && p.searchToolName != "" {
+		return p.searchToolName
+	}
+	return auratools.OperationSearchToolName
+}
+
+func (p *operationPlan) effectiveMaxHydrated() int {
+	if p != nil && p.maxHydrated > 0 {
+		return p.maxHydrated
+	}
+	return operation.MaxLoaded
+}
+
 func (p *operationPlan) loadedNow(sessionID string) ([]string, error) {
 	if p == nil || p.history == nil || p.visible == nil {
 		return nil, nil
@@ -190,7 +339,7 @@ func (p *operationPlan) loadedNow(sessionID string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return recordedLoads(events, p.visible), nil
+	return recordedLoadsByCallFor(events, p.effectiveSearchToolName(), p.effectiveMaxHydrated(), p.visible, nil).ordered, nil
 }
 
 func (p *operationPlan) offeredNames() []string {
@@ -210,6 +359,16 @@ func recordedLoads(events []*llm.Event, visible func(name string) bool) []string
 }
 
 func recordedLoadsByCall(events []*llm.Event, visible, excludeCore func(name string) bool) loadedHistory {
+	return recordedLoadsByCallFor(events, auratools.OperationSearchToolName, operation.MaxLoaded, visible, excludeCore)
+}
+
+func recordedLoadsByCallFor(events []*llm.Event, searchToolName string, maxLoaded int, visible, excludeCore func(name string) bool) loadedHistory {
+	if searchToolName == "" {
+		searchToolName = auratools.OperationSearchToolName
+	}
+	if maxLoaded <= 0 {
+		maxLoaded = operation.MaxLoaded
+	}
 	searchCallIDs := map[string]struct{}{}
 	loadedByCallID := map[string][]string{}
 	var ordered []string
@@ -220,17 +379,23 @@ func recordedLoadsByCall(events []*llm.Event, visible, excludeCore func(name str
 		for _, part := range ev.Content.Parts {
 			switch {
 			case part == nil:
-			case part.FunctionCall != nil && ev.Author != userAuthor && part.FunctionCall.Name == auratools.OperationSearchToolName && strings.HasPrefix(part.FunctionCall.ID, callIDPrefix):
+			case part.FunctionCall != nil && ev.Author != userAuthor && part.FunctionCall.Name == searchToolName && strings.HasPrefix(part.FunctionCall.ID, callIDPrefix):
 				searchCallIDs[part.FunctionCall.ID] = struct{}{}
-			case part.FunctionResponse != nil && part.FunctionResponse.Name == auratools.OperationSearchToolName:
+			case part.FunctionResponse != nil && part.FunctionResponse.Name == searchToolName:
 				if _, recorded := searchCallIDs[part.FunctionResponse.ID]; !recorded {
 					continue
 				}
-				if len(ordered) >= operation.MaxLoaded {
+				if len(ordered) >= maxLoaded {
 					continue
 				}
-				for _, name := range operation.RecordedLoads(part.FunctionResponse.Response) {
-					if len(ordered) >= operation.MaxLoaded {
+				var names []string
+				if searchToolName == auratools.OperationSearchToolName {
+					names = operation.RecordedLoads(part.FunctionResponse.Response)
+				} else {
+					names = recordedToolSearchLoads(part.FunctionResponse.Response, maxLoaded)
+				}
+				for _, name := range names {
+					if len(ordered) >= maxLoaded {
 						break
 					}
 					if visible(name) && (excludeCore == nil || !excludeCore(name)) && !slices.Contains(ordered, name) {
@@ -249,43 +414,66 @@ func recordedLoadsByCall(events []*llm.Event, visible, excludeCore func(name str
 }
 
 type deferredOperationModel struct {
-	inner     llm.LLM
-	plan      *operationPlan
-	coreNames map[string]bool
-	catalog   []*llm.FunctionDeclaration
-	sessionID string
+	inner          llm.LLM
+	plan           *operationPlan
+	coreNames      map[string]bool
+	catalog        []*llm.FunctionDeclaration
+	sessionID      string
+	searchToolName string
+	maxHydrated    int
 }
 
 func withDeferredOperations(inner llm.LLM, plan *operationPlan, binding *operationBinding, sessionID string) llm.LLM {
-	if inner == nil || plan == nil || plan.history == nil || plan.visible == nil || binding == nil || sessionID == "" {
+	if inner == nil || plan == nil || plan.history == nil || plan.visible == nil || sessionID == "" {
 		return inner
 	}
 	coreNames := make(map[string]bool, len(plan.core))
 	for _, t := range plan.core {
 		coreNames[t.Name()] = true
 	}
+	searchToolName := plan.effectiveSearchToolName()
 	var catalog []*llm.FunctionDeclaration
-	for _, name := range binding.order {
-		if !binding.generates(name) || coreNames[name] {
-			continue
+	if searchToolName == auratools.ToolSearchToolName {
+		for _, name := range slices.Sorted(maps.Keys(plan.authorizedDeferred)) {
+			if coreNames[name] {
+				continue
+			}
+			provider, ok := plan.authorizedDeferred[name].(declarationProvider)
+			if !ok {
+				continue
+			}
+			if decl := provider.Declaration(); decl != nil {
+				catalog = append(catalog, decl)
+			}
 		}
-		provider, ok := binding.tools[name].(declarationProvider)
-		if !ok {
-			continue
+	} else {
+		if binding == nil {
+			return inner
 		}
-		if decl := provider.Declaration(); decl != nil {
-			catalog = append(catalog, decl)
+		for _, name := range binding.order {
+			if !binding.generates(name) || coreNames[name] {
+				continue
+			}
+			provider, ok := binding.tools[name].(declarationProvider)
+			if !ok {
+				continue
+			}
+			if decl := provider.Declaration(); decl != nil {
+				catalog = append(catalog, decl)
+			}
 		}
 	}
 	if len(catalog) == 0 {
 		return inner
 	}
 	return &deferredOperationModel{
-		inner:     inner,
-		plan:      plan,
-		coreNames: coreNames,
-		catalog:   catalog,
-		sessionID: sessionID,
+		inner:          inner,
+		plan:           plan,
+		coreNames:      coreNames,
+		catalog:        catalog,
+		sessionID:      sessionID,
+		searchToolName: searchToolName,
+		maxHydrated:    plan.effectiveMaxHydrated(),
 	}
 }
 
@@ -293,9 +481,9 @@ func (d *deferredOperationModel) Name() string { return d.inner.Name() }
 
 func (d *deferredOperationModel) GenerateContent(ctx context.Context, req *llm.LLMRequest, stream bool) iter.Seq2[*llm.LLMResponse, error] {
 	if events, err := d.plan.history.CurrentEvents(d.sessionID); err == nil {
-		hist := recordedLoadsByCall(events, d.plan.visible, func(name string) bool { return d.coreNames[name] })
+		hist := recordedLoadsByCallFor(events, d.searchToolName, d.maxHydrated, d.plan.visible, func(name string) bool { return d.coreNames[name] })
 		ctx = auramodel.WithDeferredTools(ctx, &auramodel.DeferredTools{
-			SearchToolName: auratools.OperationSearchToolName,
+			SearchToolName: d.searchToolName,
 			Catalog:        d.catalog,
 			SearchCallIDs:  hist.searchCallIDs,
 			LoadedByCallID: hist.loadedByCallID,

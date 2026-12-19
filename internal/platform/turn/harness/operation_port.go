@@ -16,6 +16,7 @@ type operationBinding struct {
 	tools     map[string]Tool
 	order     []string
 	generated map[string]bool
+	meta      map[string]deferredToolMeta
 }
 
 func NewOperationPort() *OperationPort {
@@ -58,12 +59,14 @@ func (p *OperationPort) Bind(surface OperationSurface, executor BuiltinToolExecu
 		executor:  executor,
 		tools:     make(map[string]Tool, len(built)),
 		generated: map[string]bool{},
+		meta:      make(map[string]deferredToolMeta, len(definitions)),
 	}
 	for i := range definitions {
 		name := definitions[i].Name
 		binding.tools[name] = built[i]
 		binding.order = append(binding.order, name)
 		binding.generated[name] = definitions[i].Operation != ""
+		binding.meta[name] = deferredToolMetaFromDefinition(&definitions[i])
 	}
 	if !p.bound.CompareAndSwap(nil, binding) {
 		return invalidArgument("the operation port is already bound")
