@@ -14,6 +14,7 @@ import dev.aura.mobile.android.AndroidTalkAudioCoordinator
 import dev.aura.mobile.android.AndroidVoicePlayer
 import dev.aura.mobile.android.AndroidVoiceRecorder
 import dev.aura.mobile.domain.ApprovalCoordinator
+import dev.aura.mobile.domain.ConfigControlCoordinator
 import dev.aura.mobile.domain.OperationCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairingCoordinator
@@ -89,6 +90,7 @@ class AuraAppContainer(
             val approvals = ApprovalCoordinator(apiClient, hardwareKeyStore, credentialStore, localStore)
             val operations = OperationCoordinator(apiClient, hardwareKeyStore, credentialStore, localStore) { System.currentTimeMillis() }
             val reviewer = ReviewerCoordinator(apiClient, hardwareKeyStore, credentialStore)
+            val configControl = ConfigControlCoordinator(apiClient, hardwareKeyStore, credentialStore)
             val revocation = RevocationCoordinator(realtimeClient, localStore, credentialStore, hardwareKeyStore)
             val platformNodeExecutor = AndroidPlatformNodeExecutor(
                 context = appContext,
@@ -110,6 +112,7 @@ class AuraAppContainer(
                 revocationCoordinator = revocation,
                 operationCoordinator = operations,
                 reviewerCoordinator = reviewer,
+                configControlCoordinator = configControl,
                 platformNodeExecutor = platformNodeExecutor,
                 deviceNameProvider = { "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80) },
                 platformName = "android",

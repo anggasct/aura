@@ -150,7 +150,8 @@ fun DrawerContent(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(c.surface)
+                .background(c.surface2)
+                .border(0.75.dp, c.hairlineStrong, RoundedCornerShape(10.dp))
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -193,120 +194,55 @@ fun DrawerContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp)
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onOpenInbox)
-                .padding(horizontal = 10.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(AuraIcons.Shield, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
-                Text("Approvals & Inbox", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+            val approvalsOpen = state.openApprovalsCount
+            DrawerQuickTile(
+                icon = AuraIcons.Shield,
+                label = "Approvals",
+                badgeText = if (approvalsOpen > 0) "$approvalsOpen open" else "Inbox",
+                badgeColor = if (approvalsOpen > 0) c.warn else c.ink3,
+                highlightBg = approvalsOpen > 0,
+                onClick = onOpenInbox,
+                modifier = Modifier.weight(1f),
+            )
+            val agentStatus = state.activity.drawerStatusLabel
+            val agentColor = when {
+                state.activity.failedRunCount > 0 -> c.danger
+                state.activity.waitingCount > 0 -> c.warn
+                agentStatus != null -> c.ok
+                else -> c.ink3
             }
-            if (state.openApprovalsCount > 0) {
-                Text(
-                    text = "${state.openApprovalsCount} open",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.warn,
-                )
-            }
+            DrawerQuickTile(
+                icon = AuraIcons.Activity,
+                label = "Live Agents",
+                badgeText = agentStatus ?: "Idle",
+                badgeColor = agentColor,
+                highlightBg = state.activity.failedRunCount > 0 || state.activity.waitingCount > 0,
+                onClick = onOpenLiveAgents,
+                modifier = Modifier.weight(1f),
+            )
         }
 
-        Row(
+        Spacer(modifier = Modifier.height(8.dp))
+
+        var workspaceExpanded by remember { mutableStateOf(false) }
+        val workspaceBadgeCount = state.operationsBadgeCount + state.canvasPanels.size
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp)
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onOpenLiveAgents)
-                .padding(horizontal = 10.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(c.surface2)
+                .border(0.75.dp, c.hairline, RoundedCornerShape(12.dp)),
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(AuraIcons.Activity, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
-                Text("Live Agents", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-            }
-            val statusLabel = state.activity.drawerStatusLabel
-            if (statusLabel != null) {
-                val statusColor = when {
-                    state.activity.failedRunCount > 0 -> c.danger
-                    state.activity.waitingCount > 0 -> c.warn
-                    else -> c.ok
-                }
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = statusColor,
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp)
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onOpenOperationsHub)
-                .padding(horizontal = 10.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(AuraIcons.Sliders, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
-                Text("Operations Hub", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-            }
-            if (state.operationsBadgeCount > 0) {
-                Text(
-                    text = "${state.operationsBadgeCount}",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.warn,
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp)
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onOpenIntegrations)
-                .padding(horizontal = 10.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(AuraIcons.Plug, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
-                Text("Integrations & Trust", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-            }
-            Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
-        }
-
-        if (state.reviewerAvailable || state.hasOperation("security.status")) {
-            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp)
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenReviewerSafety)
-                    .padding(horizontal = 10.dp, vertical = 11.dp),
+                    .clickable(role = Role.Button) { workspaceExpanded = !workspaceExpanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -314,93 +250,102 @@ fun DrawerContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(AuraIcons.Shield, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
-                    Text("Reviewer & Safety", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-                }
-                Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
-            }
-        }
-
-        if (state.healthEvolutionAvailable) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenHealthEvolution)
-                    .padding(horizontal = 10.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(AuraIcons.Layers, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
-                    Text("Health & Evolution", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-                }
-                Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
-            }
-        }
-
-        if (state.smartHomeAvailable) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenSmartHome)
-                    .padding(horizontal = 10.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(AuraIcons.Sliders, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
-                    Text("Smart Home", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
-                }
-                Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
-            }
-        }
-
-        if (state.canvasPanels.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenCanvas)
-                    .padding(horizontal = 10.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = AuraIcons.Layers,
-                        contentDescription = null,
-                        tint = c.ink2,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(c.surface)
+                            .border(0.75.dp, c.hairline, RoundedCornerShape(6.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(AuraIcons.Layers, contentDescription = null, tint = c.ink2, modifier = Modifier.size(14.dp))
+                    }
                     Text(
-                        text = "Live Canvas",
+                        text = "Workspace",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = c.ink,
                     )
                 }
-                Text(
-                    text = "${state.canvasPanels.size} active",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.ok,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (workspaceBadgeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(c.warnBg)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "$workspaceBadgeCount",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = c.warn,
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = if (workspaceExpanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
+                        contentDescription = if (workspaceExpanded) "Collapse workspace" else "Expand workspace",
+                        tint = c.ink3,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            if (workspaceExpanded) {
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 12.dp))
+                DrawerWorkspaceMenuRow(
+                    icon = AuraIcons.Sliders,
+                    label = "Operations Hub",
+                    badgeText = if (state.operationsBadgeCount > 0) "${state.operationsBadgeCount}" else null,
+                    badgeColor = c.warn,
+                    onClick = onOpenOperationsHub,
                 )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 12.dp))
+                DrawerWorkspaceMenuRow(
+                    icon = AuraIcons.Plug,
+                    label = "Integrations & Trust",
+                    onClick = onOpenIntegrations,
+                )
+                if (state.reviewerAvailable || state.hasOperation("security.status")) {
+                    HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 12.dp))
+                    DrawerWorkspaceMenuRow(
+                        icon = AuraIcons.Shield,
+                        label = "Reviewer & Safety",
+                        onClick = onOpenReviewerSafety,
+                    )
+                }
+                if (state.healthEvolutionAvailable) {
+                    HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 12.dp))
+                    DrawerWorkspaceMenuRow(
+                        icon = AuraIcons.Layers,
+                        label = "Health & Evolution",
+                        onClick = onOpenHealthEvolution,
+                    )
+                }
+                if (state.smartHomeAvailable) {
+                    HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 12.dp))
+                    DrawerWorkspaceMenuRow(
+                        icon = AuraIcons.Sliders,
+                        label = "Smart Home",
+                        onClick = onOpenSmartHome,
+                    )
+                }
+                if (state.canvasPanels.isNotEmpty()) {
+                    HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 12.dp))
+                    DrawerWorkspaceMenuRow(
+                        icon = AuraIcons.Layers,
+                        label = "Live Canvas",
+                        badgeText = "${state.canvasPanels.size} active",
+                        badgeColor = c.ok,
+                        onClick = onOpenCanvas,
+                    )
+                }
             }
         }
+
+        Spacer(modifier = Modifier.height(6.dp))
 
         val personaDisplay = state.activePersonaDisplayName
         val personaInitial = remember(personaDisplay) {
@@ -660,4 +605,119 @@ private fun sessionDisplayTitle(session: SessionSummary): String {
     if (session.title.isNotBlank()) return session.title
     val tail = session.id.substringAfterLast('/')
     return "${session.agentId} · ${tail.take(16)}"
+}
+
+@Composable
+private fun DrawerQuickTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    badgeText: String,
+    badgeColor: androidx.compose.ui.graphics.Color,
+    highlightBg: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalAuraColors.current
+    Column(
+        modifier = modifier
+            .heightIn(min = 68.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (highlightBg) c.warnBg else c.surface2)
+            .border(
+                width = 0.75.dp,
+                color = if (highlightBg) c.warn.copy(alpha = 0.4f) else c.hairline,
+                shape = RoundedCornerShape(12.dp),
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(c.surface)
+                    .border(0.75.dp, c.hairline, RoundedCornerShape(7.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = if (highlightBg) c.warn else c.ink, modifier = Modifier.size(15.dp))
+            }
+            Text(
+                text = badgeText,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = badgeColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = c.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DrawerWorkspaceMenuRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    badgeText: String? = null,
+    badgeColor: androidx.compose.ui.graphics.Color = LocalAuraColors.current.ink3,
+    onClick: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(c.surface)
+                    .border(0.75.dp, c.hairline, RoundedCornerShape(6.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = c.ink2, modifier = Modifier.size(13.dp))
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (!badgeText.isNullOrBlank()) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = badgeColor,
+                )
+            }
+            Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
+        }
+    }
 }

@@ -23,6 +23,17 @@ import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.CommandCatalog
 import dev.aura.mobile.protocol.CommandCatalogFetchResult
 import dev.aura.mobile.protocol.CommandResponsePayload
+import dev.aura.mobile.protocol.ConfigApplyRequest
+import dev.aura.mobile.protocol.ConfigApplyResponse
+import dev.aura.mobile.protocol.ConfigChallengeRequest
+import dev.aura.mobile.protocol.ConfigChallengeResponse
+import dev.aura.mobile.protocol.ConfigDocumentResponse
+import dev.aura.mobile.protocol.ConfigImportRequest
+import dev.aura.mobile.protocol.ConfigPatchPlan
+import dev.aura.mobile.protocol.ConfigRevisionsResponse
+import dev.aura.mobile.protocol.ConfigRollbackRequest
+import dev.aura.mobile.protocol.ConfigSchemaFetchResult
+import dev.aura.mobile.protocol.ConfigValidateRequest
 import dev.aura.mobile.protocol.ContinueSessionResponse
 import dev.aura.mobile.protocol.DeleteSessionResponse
 import dev.aura.mobile.protocol.IdentityProof
@@ -62,6 +73,9 @@ import dev.aura.mobile.protocol.ReviewerResumeRequest
 import dev.aura.mobile.protocol.ReviewerRuleUndoRequest
 import dev.aura.mobile.protocol.ReviewerRuleUndoResult
 import dev.aura.mobile.protocol.RotateResponse
+import dev.aura.mobile.protocol.SecretDeleteRequest
+import dev.aura.mobile.protocol.SecretDeleteResponse
+import dev.aura.mobile.protocol.SecretWriteRequest
 import dev.aura.mobile.protocol.SendMessageOutcome
 import dev.aura.mobile.protocol.SendMessageRequest
 import dev.aura.mobile.protocol.SendMessageResponse
@@ -70,6 +84,15 @@ import dev.aura.mobile.protocol.SetDeliveryModeRequest
 import dev.aura.mobile.protocol.SetDeliveryModeResponse
 import dev.aura.mobile.protocol.SetSessionTitleRequest
 import dev.aura.mobile.protocol.SetSessionTitleResponse
+import dev.aura.mobile.protocol.SetupClaimRequest
+import dev.aura.mobile.protocol.SetupClaimResponse
+import dev.aura.mobile.protocol.SetupStatusResponse
+import dev.aura.mobile.protocol.SystemRestartRequest
+import dev.aura.mobile.protocol.SystemRestartResponse
+import dev.aura.mobile.protocol.TestConnectionRequest
+import dev.aura.mobile.protocol.TestConnectionResponse
+import dev.aura.mobile.protocol.VaultSecretMeta
+import dev.aura.mobile.protocol.VaultSecretsResponse
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -802,6 +825,231 @@ class AuraApiClient(
         val response = httpClient.get(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
             parameter("limit", limit.coerceIn(1, 200))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getSetupStatus(baseUrl: String): SetupStatusResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/setup/status"
+        val response = httpClient.get(url)
+        return decodeOrThrow(response)
+    }
+
+    suspend fun claimSetup(baseUrl: String, request: SetupClaimRequest): SetupClaimResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/setup/claim"
+        val response = httpClient.post(url) {
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SetupClaimRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getConfigSchema(
+        baseUrl: String,
+        credential: String,
+        ifNoneMatch: String? = null,
+    ): ConfigSchemaFetchResult {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/config/schema"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!ifNoneMatch.isNullOrBlank()) {
+                header(HttpHeaders.IfNoneMatch, ifNoneMatch)
+            }
+        }
+        if (response.status.value == 304) {
+            return ConfigSchemaFetchResult.NotModified
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+        val etag = response.headers[HttpHeaders.ETag].orEmpty()
+        val body = response.bodyAsText()
+        val obj = AuraWireJson.decodeFromString(JsonObject.serializer(), body)
+        return ConfigSchemaFetchResult.Updated(etag = etag, schema = obj)
+    }
+
+    suspend fun getConfig(
+        baseUrl: String,
+        credential: String,
+        section: String? = null,
+    ): ConfigDocumentResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/config"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!section.isNullOrBlank()) {
+                parameter("section", section)
+            }
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun validateConfig(
+        baseUrl: String,
+        credential: String,
+        request: ConfigValidateRequest,
+    ): ConfigPatchPlan {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/config/validate"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ConfigValidateRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun createConfigChallenge(
+        baseUrl: String,
+        credential: String,
+        request: ConfigChallengeRequest,
+    ): ConfigChallengeResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/config/challenge"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ConfigChallengeRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun applyConfig(
+        baseUrl: String,
+        credential: String,
+        request: ConfigApplyRequest,
+    ): ConfigApplyResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/config/apply"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ConfigApplyRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun listConfigRevisions(
+        baseUrl: String,
+        credential: String,
+        limit: Int = 50,
+        before: Long = 0,
+    ): ConfigRevisionsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/config/revisions"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            parameter("limit", limit.coerceIn(1, 200))
+            if (before > 0) {
+                parameter("before", before)
+            }
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun rollbackConfig(
+        baseUrl: String,
+        credential: String,
+        request: ConfigRollbackRequest,
+    ): ConfigApplyResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/config/rollback"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ConfigRollbackRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun exportConfigYaml(
+        baseUrl: String,
+        credential: String,
+    ): Pair<String, Long> {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/config/export"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+        val rev = response.headers["X-Aura-Config-Revision"]?.toLongOrNull() ?: 0L
+        return response.bodyAsText() to rev
+    }
+
+    suspend fun importConfigYaml(
+        baseUrl: String,
+        credential: String,
+        request: ConfigImportRequest,
+    ): ConfigApplyResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/config/import"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ConfigImportRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun listVaultSecrets(
+        baseUrl: String,
+        credential: String,
+    ): VaultSecretsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/secrets"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun putVaultSecret(
+        baseUrl: String,
+        credential: String,
+        request: SecretWriteRequest,
+    ): VaultSecretMeta {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/secrets"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SecretWriteRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun deleteVaultSecret(
+        baseUrl: String,
+        credential: String,
+        name: String,
+        request: SecretDeleteRequest,
+    ): SecretDeleteResponse {
+        require(name.isNotBlank() && '/' !in name) { "invalid secret name" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/secrets/$name"
+        val response = httpClient.delete(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SecretDeleteRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun testConfigConnection(
+        baseUrl: String,
+        credential: String,
+        request: TestConnectionRequest,
+    ): TestConnectionResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/config/test-connection"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(TestConnectionRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun requestSystemRestart(
+        baseUrl: String,
+        credential: String,
+        request: SystemRestartRequest,
+    ): SystemRestartResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/system/restart"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SystemRestartRequest.serializer(), request))
         }
         return decodeOrThrow(response)
     }

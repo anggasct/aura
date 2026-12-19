@@ -941,6 +941,7 @@ type serverBuild struct {
 	appStore               *appdevice.Store
 	appPush                *appdevice.PushDispatcher
 	appServer              *appchannel.Server
+	unclaimedSetupMode     bool
 	devicesMod             *devices.Module
 	nodesMod               *nodes.Module
 	nodeTransport          *deferredAppNodeTransport
@@ -1897,6 +1898,13 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		b.logger,
 	)
 	s.durableApprovals.httpEnabled = cfg.Channels.HTTP.Enabled
+	if shouldEnableUnclaimedSetupMode(ctx, db, b.result, cfg) {
+		cfg.Channels.App.Enabled = true
+		if listen := resolveBootstrapListenAddress(cfg); listen != "" {
+			cfg.Channels.App.ListenAddress = listen
+		}
+		s.unclaimedSetupMode = true
+	}
 	s.durableApprovals.appEnabled = cfg.Channels.App.Enabled
 	s.durableApprovals.vault = resolvedAllSecrets(cfg)
 	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
@@ -3389,12 +3397,22 @@ func (b *build) buildProbe() error {
 			cfgCleanup()
 			return err
 		}
+		var setupCtrl appchannel.SetupControl
+		if s.unclaimedSetupMode {
+			var setupErr error
+			setupCtrl, setupErr = buildSetupControlService(
+				context.Background(), cfg, b.db, s.appStore, s.appIdentity, b.clock.Now, b.logger,
+			)
+			if setupErr != nil {
+				return setupErr
+			}
+		}
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
 			s.canvasMod.Service(), s.talkMod.Manager(), s.reviewerMod, nodesSvc,
-			activitySvc, staffClarifications, activityEmitter, configCtrl, onPairingOpened,
+			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			b.logger,
 		)
