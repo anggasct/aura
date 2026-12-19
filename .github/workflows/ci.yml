@@ -41,7 +41,7 @@ jobs:
       - name: Static checks
         run: make ${{ matrix.target }}
 
-  build:
+  build-all:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -57,9 +57,6 @@ jobs:
       - name: Build every release platform
         run: make build-all
 
-      - name: Build and test every capability profile
-        run: make build-profiles
-
       - name: Upload artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -68,13 +65,81 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  test:
+  build-profiles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build and test every capability profile
+        run: make build-profiles
+
+  test-linux:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        shard: [app-1, app-2, app-3, packages]
-    runs-on: ${{ matrix.os }}
+        shard:
+          - app-1of8
+          - app-2of8
+          - app-3of8
+          - app-4of8
+          - app-5of8
+          - app-6of8
+          - app-7of8
+          - app-8of8
+          - packages-1of2
+          - packages-2of2
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Race tests (${{ matrix.shard }})
+        run: make test-shard SHARD=${{ matrix.shard }}
+
+  test-macos-pr:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Race tests (macOS OS-sensitive)
+        run: make test-shard SHARD=macos-os
+
+  test-macos-main:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - app-1of4
+          - app-2of4
+          - app-3of4
+          - app-4of4
+          - packages
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
