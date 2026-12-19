@@ -121,6 +121,18 @@ class AndroidSecureCredentialStore(
         }
     }
 
+    override suspend fun updateQuietHoursSchedule(startMinutes: Int, endMinutes: Int) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val current = loadUnlocked() ?: return@withContext
+            val updated = current.copy(
+                quietHoursStartMinutes = QuietHoursPolicy.normalizeMinutes(startMinutes),
+                quietHoursEndMinutes = QuietHoursPolicy.normalizeMinutes(endMinutes),
+            )
+            val raw = AuraWireJson.encodeToString(PairedDeviceState.serializer(), updated).encodeToByteArray()
+            writeAtomic(File(appContext.filesDir, CRED_FILE), encryptBytes(raw))
+        }
+    }
+
     override suspend fun wipeAll() = mutex.withLock {
         withContext(Dispatchers.IO) {
             File(appContext.filesDir, CRED_FILE).delete()

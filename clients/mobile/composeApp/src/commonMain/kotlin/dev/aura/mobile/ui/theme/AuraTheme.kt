@@ -1,6 +1,7 @@
 package dev.aura.mobile.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -8,14 +9,31 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.aura.mobile.resources.Res
+import dev.aura.mobile.resources.jetbrains_mono_medium
+import dev.aura.mobile.resources.jetbrains_mono_regular
+import dev.aura.mobile.resources.plus_jakarta_sans_medium
+import dev.aura.mobile.resources.plus_jakarta_sans_regular
+import dev.aura.mobile.resources.plus_jakarta_sans_semibold
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
+import org.jetbrains.compose.resources.Font
+
+object AuraRadius {
+    val Sm: Dp = 8.dp
+    val Md: Dp = 12.dp
+    val Lg: Dp = 16.dp
+    val Xl: Dp = 24.dp
+}
 
 @Immutable
 data class AuraColors(
@@ -46,8 +64,8 @@ private val MonochromeDark = AuraColors(
     hairline = Color(0x14FFFFFF),
     hairlineStrong = Color(0x29FFFFFF),
     ink = Color(0xFFF5F5F7),
-    ink2 = Color(0xFF9C9CA4),
-    ink3 = Color(0xFF63636A),
+    ink2 = Color(0xFFAEAEB6),
+    ink3 = Color(0xFF85858E),
     primaryBg = Color(0xFFF5F5F7),
     primaryFg = Color(0xFF0A0A0B),
     ok = Color(0xFF38A169),
@@ -66,8 +84,8 @@ private val MonochromeLight = AuraColors(
     hairline = Color(0x140A0A0C),
     hairlineStrong = Color(0x290A0A0C),
     ink = Color(0xFF111113),
-    ink2 = Color(0xFF585860),
-    ink3 = Color(0xFF8C8C96),
+    ink2 = Color(0xFF4D4D55),
+    ink3 = Color(0xFF676771),
     primaryBg = Color(0xFF111113),
     primaryFg = Color(0xFFFFFFFF),
     ok = Color(0xFF1F7A4C),
@@ -86,8 +104,8 @@ private val StoneDark = AuraColors(
     hairline = Color(0x14F0EAE0),
     hairlineStrong = Color(0x26F0EAE0),
     ink = Color(0xFFF2EEE7),
-    ink2 = Color(0xFFA8A095),
-    ink3 = Color(0xFF706960),
+    ink2 = Color(0xFFB5ADA2),
+    ink3 = Color(0xFF8F877C),
     primaryBg = Color(0xFFEBE5DC),
     primaryFg = Color(0xFF141210),
     ok = Color(0xFF5EA37C),
@@ -106,8 +124,8 @@ private val StoneLight = AuraColors(
     hairline = Color(0x141C1A17),
     hairlineStrong = Color(0x261C1A17),
     ink = Color(0xFF1A1815),
-    ink2 = Color(0xFF5E584F),
-    ink3 = Color(0xFF8F887D),
+    ink2 = Color(0xFF504A42),
+    ink3 = Color(0xFF6B645A),
     primaryBg = Color(0xFF1C1A17),
     primaryFg = Color(0xFFFAF8F4),
     ok = Color(0xFF256F49),
@@ -126,8 +144,8 @@ private val PineDark = AuraColors(
     hairline = Color(0x14EBF2ED),
     hairlineStrong = Color(0x26EBF2ED),
     ink = Color(0xFFF1F4F2),
-    ink2 = Color(0xFF9CA6A0),
-    ink3 = Color(0xFF66706A),
+    ink2 = Color(0xFFA7B3AC),
+    ink3 = Color(0xFF818D86),
     primaryBg = Color(0xFFE7EDE9),
     primaryFg = Color(0xFF0B0D0C),
     ok = Color(0xFF59A87A),
@@ -146,8 +164,8 @@ private val PineLight = AuraColors(
     hairline = Color(0x14131815),
     hairlineStrong = Color(0x26131815),
     ink = Color(0xFF111613),
-    ink2 = Color(0xFF4E5952),
-    ink3 = Color(0xFF7F8C84),
+    ink2 = Color(0xFF424E47),
+    ink3 = Color(0xFF5B6961),
     primaryBg = Color(0xFF173326),
     primaryFg = Color(0xFFFFFFFF),
     ok = Color(0xFF1F6E47),
@@ -159,43 +177,44 @@ private val PineLight = AuraColors(
 )
 
 val LocalAuraColors = staticCompositionLocalOf { MonochromeDark }
+val LocalAuraMonoFont = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
 
-val AuraTypography = Typography(
+fun buildAuraTypography(sansFont: FontFamily = FontFamily.SansSerif): Typography = Typography(
     headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 21.sp,
         lineHeight = 28.sp,
         letterSpacing = (-0.4).sp,
     ),
     titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 15.5.sp,
         lineHeight = 22.sp,
         letterSpacing = (-0.2).sp,
     ),
     bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFont,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 24.sp,
         letterSpacing = (-0.1).sp,
     ),
     bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFont,
         fontWeight = FontWeight.Normal,
         fontSize = 13.5.sp,
         lineHeight = 20.sp,
     ),
     labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFont,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
     ),
     labelSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = sansFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 11.sp,
         lineHeight = 14.sp,
@@ -203,10 +222,80 @@ val AuraTypography = Typography(
     ),
 )
 
+val AuraTypography: Typography = buildAuraTypography()
+
 fun auraColorsFor(palette: AuraPalette, isDark: Boolean): AuraColors = when (palette) {
     AuraPalette.MONOCHROME -> if (isDark) MonochromeDark else MonochromeLight
     AuraPalette.STONE -> if (isDark) StoneDark else StoneLight
     AuraPalette.PINE -> if (isDark) PineDark else PineLight
+}
+
+fun AuraColors.toMaterialColorScheme(): ColorScheme = if (isDark) {
+    darkColorScheme(
+        primary = primaryBg,
+        onPrimary = primaryFg,
+        primaryContainer = surface2,
+        onPrimaryContainer = ink,
+        secondary = ink2,
+        onSecondary = bg,
+        secondaryContainer = surface2,
+        onSecondaryContainer = ink,
+        tertiary = ok,
+        onTertiary = bg,
+        tertiaryContainer = surface2,
+        onTertiaryContainer = ink,
+        background = bg,
+        onBackground = ink,
+        surface = surface,
+        onSurface = ink,
+        surfaceVariant = surface2,
+        onSurfaceVariant = ink2,
+        surfaceTint = Color.Transparent,
+        surfaceContainerLowest = bg,
+        surfaceContainerLow = surface,
+        surfaceContainer = surface,
+        surfaceContainerHigh = surface2,
+        surfaceContainerHighest = bubbleUser,
+        outline = hairlineStrong,
+        outlineVariant = hairline,
+        error = danger,
+        onError = primaryFg,
+        errorContainer = dangerBg,
+        onErrorContainer = danger,
+    )
+} else {
+    lightColorScheme(
+        primary = primaryBg,
+        onPrimary = primaryFg,
+        primaryContainer = surface2,
+        onPrimaryContainer = ink,
+        secondary = ink2,
+        onSecondary = bg,
+        secondaryContainer = surface2,
+        onSecondaryContainer = ink,
+        tertiary = ok,
+        onTertiary = bg,
+        tertiaryContainer = surface2,
+        onTertiaryContainer = ink,
+        background = bg,
+        onBackground = ink,
+        surface = surface,
+        onSurface = ink,
+        surfaceVariant = surface2,
+        onSurfaceVariant = ink2,
+        surfaceTint = Color.Transparent,
+        surfaceContainerLowest = bg,
+        surfaceContainerLow = surface,
+        surfaceContainer = surface,
+        surfaceContainerHigh = surface2,
+        surfaceContainerHighest = bubbleUser,
+        outline = hairlineStrong,
+        outlineVariant = hairline,
+        error = danger,
+        onError = primaryFg,
+        errorContainer = dangerBg,
+        onErrorContainer = danger,
+    )
 }
 
 @Composable
@@ -222,39 +311,30 @@ fun AuraTheme(
     }
 
     val colors = auraColorsFor(palette, isDark)
+    val materialScheme = remember(colors) { colors.toMaterialColorScheme() }
 
-    val materialScheme = if (isDark) {
-        darkColorScheme(
-            primary = colors.primaryBg,
-            onPrimary = colors.primaryFg,
-            background = colors.bg,
-            onBackground = colors.ink,
-            surface = colors.surface,
-            onSurface = colors.ink,
-            surfaceVariant = colors.surface2,
-            onSurfaceVariant = colors.ink2,
-            outline = colors.hairlineStrong,
-            error = colors.danger,
-        )
-    } else {
-        lightColorScheme(
-            primary = colors.primaryBg,
-            onPrimary = colors.primaryFg,
-            background = colors.bg,
-            onBackground = colors.ink,
-            surface = colors.surface,
-            onSurface = colors.ink,
-            surfaceVariant = colors.surface2,
-            onSurfaceVariant = colors.ink2,
-            outline = colors.hairlineStrong,
-            error = colors.danger,
-        )
+    val sansRegular = Font(Res.font.plus_jakarta_sans_regular, weight = FontWeight.Normal)
+    val sansMedium = Font(Res.font.plus_jakarta_sans_medium, weight = FontWeight.Medium)
+    val sansSemiBold = Font(Res.font.plus_jakarta_sans_semibold, weight = FontWeight.SemiBold)
+    val sansFont = remember(sansRegular, sansMedium, sansSemiBold) {
+        FontFamily(sansRegular, sansMedium, sansSemiBold)
     }
 
-    CompositionLocalProvider(LocalAuraColors provides colors) {
+    val monoRegular = Font(Res.font.jetbrains_mono_regular, weight = FontWeight.Normal)
+    val monoMedium = Font(Res.font.jetbrains_mono_medium, weight = FontWeight.Medium)
+    val monoFont = remember(monoRegular, monoMedium) {
+        FontFamily(monoRegular, monoMedium)
+    }
+
+    val typography = remember(sansFont) { buildAuraTypography(sansFont) }
+
+    CompositionLocalProvider(
+        LocalAuraColors provides colors,
+        LocalAuraMonoFont provides monoFont,
+    ) {
         MaterialTheme(
             colorScheme = materialScheme,
-            typography = AuraTypography,
+            typography = typography,
             content = content,
         )
     }

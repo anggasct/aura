@@ -76,8 +76,8 @@ class ChatTimelineTest {
         assertEquals(3, tools.totalCalls)
         assertEquals(
             listOf(
-                CompletedToolCall("proactive_status", 1),
-                CompletedToolCall("memory_search", 2),
+                CompletedToolCall("Proactive Status", 1),
+                CompletedToolCall("Searching memory", 2),
             ),
             tools.tools,
         )
@@ -250,7 +250,7 @@ class ChatTimelineTest {
 
         val tools = assertIs<AssistantSegment.ToolsSummary>(turn.segments[0])
         assertEquals(1, tools.totalCalls)
-        assertEquals(listOf(CompletedToolCall("send_file", 1)), tools.tools)
+        assertEquals(listOf(CompletedToolCall("Send File", 1)), tools.tools)
 
         val caption = assertIs<AssistantSegment.Text>(turn.segments[1])
         assertEquals("Here is the PDF you uploaded earlier.", caption.markdown)

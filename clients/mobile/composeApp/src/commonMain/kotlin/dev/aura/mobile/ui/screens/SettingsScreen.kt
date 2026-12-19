@@ -15,10 +15,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -43,34 +45,64 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.aura.mobile.network.RealtimeConnectionState
+import dev.aura.mobile.protocol.TalkMode
+import dev.aura.mobile.protocol.TalkPreferences
+import dev.aura.mobile.protocol.TalkTtsMode
 import dev.aura.mobile.security.AuraPalette
 import dev.aura.mobile.security.AuraThemeMode
+import dev.aura.mobile.security.QuietHoursPolicy
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
+import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
+import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 import dev.aura.mobile.ui.theme.auraColorsFor
+
+private val QuietHoursStartChoices = listOf(21 * 60, 22 * 60, 23 * 60, 0)
+private val QuietHoursEndChoices = listOf(6 * 60, 7 * 60, 8 * 60, 9 * 60)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: AuraUiState,
+    appVersion: String = "0.1.0",
     onBack: () -> Unit,
     onSelectPalette: (AuraPalette) -> Unit,
     onSelectThemeMode: (AuraThemeMode) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
     onToggleQuietHours: (Boolean) -> Unit,
+    onUpdateQuietHoursSchedule: (Int, Int) -> Unit = { _, _ -> },
+    onUpdateTalkPreferences: ((TalkPreferences) -> TalkPreferences) -> Unit = {},
+    onReconnect: () -> Unit = {},
     onRegisterUnifiedPush: (String) -> Unit,
     onUnregisterPush: () -> Unit,
     onRotateCredential: () -> Unit,
     onRequestSignOut: () -> Unit,
 ) {
     val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
     val paired = state.paired
     var pushUrl by remember(paired?.pushTarget) { mutableStateOf(paired?.pushTarget.orEmpty()) }
+    var showSecurityDetails by remember { mutableStateOf(false) }
+
+    val connectionLabel = when (state.connectionState) {
+        RealtimeConnectionState.CONNECTED -> "Connected"
+        RealtimeConnectionState.CONNECTING -> "Reconnecting…"
+        RealtimeConnectionState.DISCONNECTED -> "Offline"
+        RealtimeConnectionState.REVOKED -> "Signed out"
+    }
+    val connectionColor = when (state.connectionState) {
+        RealtimeConnectionState.CONNECTED -> c.ok
+        RealtimeConnectionState.CONNECTING -> c.warn
+        RealtimeConnectionState.DISCONNECTED,
+        RealtimeConnectionState.REVOKED,
+        -> c.danger
+    }
 
     Column(
         modifier = Modifier
@@ -82,16 +114,16 @@ fun SettingsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(54.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                 Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink2, modifier = Modifier.size(21.dp))
             }
-            Text("Devices & Security", style = MaterialTheme.typography.titleMedium, color = c.ink)
-            Spacer(modifier = Modifier.width(44.dp))
+            Text("Settings", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Spacer(modifier = Modifier.width(48.dp))
         }
         HorizontalDivider(color = c.hairline)
 
@@ -102,18 +134,34 @@ fun SettingsScreen(
                 .padding(horizontal = 18.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            SettingsSection("THIS DEVICE") {
+            SettingsSection("CONNECTION") {
                 SettingsRow(
                     title = paired?.deviceName ?: "Unpaired",
-                    subtitle = "Hardware ${paired?.publicKeyAlg ?: "ecdsa_p256"} · ID ${paired?.deviceId ?: "—"}",
-                    trailing = { Text("Active", style = MaterialTheme.typography.labelMedium, color = c.ok) },
+                    subtitle = paired?.baseUrl ?: "Not connected",
+                    trailing = {
+                        Text(connectionLabel, style = MaterialTheme.typography.labelMedium, color = connectionColor)
+                    },
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsRow(
-                    title = "Server Identity Pin",
-                    subtitle = paired?.serverFingerprint?.take(26)?.plus("…") ?: "—",
-                    monoSubtitle = true,
-                    trailing = { Text("Ed25519", style = MaterialTheme.typography.labelSmall, color = c.ink3) },
+                    title = "Live Sync",
+                    subtitle = "Reconnect websocket and refresh sessions",
+                    trailing = {
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(AuraRadius.Sm))
+                                .clickable(role = Role.Button, onClick = onReconnect)
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Reconnect",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = c.ink,
+                            )
+                        }
+                    },
                 )
             }
 
@@ -138,10 +186,11 @@ fun SettingsScreen(
                             val preview = auraColorsFor(pal, c.isDark)
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(AuraRadius.Md))
                                     .background(if (selected) c.primaryBg else c.surface2)
-                                    .clickable { onSelectPalette(pal) }
-                                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                                    .clickable(role = Role.Button) { onSelectPalette(pal) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -182,10 +231,72 @@ fun SettingsScreen(
                             val selected = state.themeMode == mode
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(AuraRadius.Md))
                                     .background(if (selected) c.primaryBg else c.surface2)
-                                    .clickable { onSelectThemeMode(mode) }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    .clickable(role = Role.Button) { onSelectThemeMode(mode) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) c.primaryFg else c.ink2,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            SettingsSection("TALK PREFERENCES") {
+                val talkPrefs = state.talkPreferences
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Conversation Mode", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TalkMode.entries.forEach { mode ->
+                            val selected = talkPrefs.mode == mode
+                            Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(AuraRadius.Md))
+                                    .background(if (selected) c.primaryBg else c.surface2)
+                                    .clickable(role = Role.Button) {
+                                        onUpdateTalkPreferences { it.copy(mode = mode) }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) c.primaryFg else c.ink2,
+                                )
+                            }
+                        }
+                    }
+                    Text("Voice Output", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            TalkTtsMode.DEVICE to "Device voice",
+                            TalkTtsMode.SERVER to "Server voice",
+                        ).forEach { (ttsMode, label) ->
+                            val selected = talkPrefs.ttsMode == ttsMode
+                            Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(AuraRadius.Md))
+                                    .background(if (selected) c.primaryBg else c.surface2)
+                                    .clickable(role = Role.Button) {
+                                        onUpdateTalkPreferences { it.copy(ttsMode = ttsMode) }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = label,
@@ -210,16 +321,72 @@ fun SettingsScreen(
                     },
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                val quietEnabled = paired?.quietHoursEnabled ?: true
+                val startMin = paired?.quietHoursStartMinutes ?: QuietHoursPolicy.DEFAULT_START_MINUTES
+                val endMin = paired?.quietHoursEndMinutes ?: QuietHoursPolicy.DEFAULT_END_MINUTES
                 SettingsRow(
                     title = "Quiet Hours",
-                    subtitle = "Urgent approvals bypass quiet hours",
+                    subtitle = if (quietEnabled) {
+                        "Silence alerts from ${QuietHoursPolicy.formatMinutes(startMin)} to ${QuietHoursPolicy.formatMinutes(endMin)}"
+                    } else {
+                        "Alerts play sound and heads-up normally"
+                    },
                     trailing = {
                         Switch(
-                            checked = paired?.quietHoursEnabled ?: true,
+                            checked = quietEnabled,
                             onCheckedChange = onToggleQuietHours,
                         )
                     },
                 )
+                if (quietEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(AuraRadius.Md))
+                                .background(c.surface2)
+                                .clickable(role = Role.Button) {
+                                    val idx = QuietHoursStartChoices.indexOf(startMin)
+                                    val next = QuietHoursStartChoices[(idx + 1) % QuietHoursStartChoices.size]
+                                    onUpdateQuietHoursSchedule(next, endMin)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = "Start · ${QuietHoursPolicy.formatMinutes(startMin)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.ink,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(AuraRadius.Md))
+                                .background(c.surface2)
+                                .clickable(role = Role.Button) {
+                                    val idx = QuietHoursEndChoices.indexOf(endMin)
+                                    val next = QuietHoursEndChoices[(idx + 1) % QuietHoursEndChoices.size]
+                                    onUpdateQuietHoursSchedule(startMin, next)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = "End · ${QuietHoursPolicy.formatMinutes(endMin)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.ink,
+                            )
+                        }
+                    }
+                }
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 Column(
                     modifier = Modifier
@@ -233,84 +400,136 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Content-Free Push (UnifiedPush)", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                            Text("Private Push Notifications", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
                             Text(
                                 text = if (!paired?.pushTarget.isNullOrBlank()) {
                                     "Registered · ${paired?.pushProvider ?: "unifiedpush"}"
                                 } else {
-                                    "Zero message text leaves Aura; paste your ntfy / UnifiedPush HTTPS URL"
+                                    "No message content leaves Aura; paste your UnifiedPush HTTPS URL"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (!paired?.pushTarget.isNullOrBlank()) c.ok else c.ink3,
                             )
                         }
                         if (!paired?.pushTarget.isNullOrBlank()) {
-                            Text(
-                                text = "Disable",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = c.danger,
-                                modifier = Modifier.clickable(onClick = onUnregisterPush).padding(4.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                                    .clickable(role = Role.Button, onClick = onUnregisterPush)
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Disable",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = c.danger,
+                                )
+                            }
                         }
                     }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(AuraRadius.Md))
                             .background(c.surface2)
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
                             if (pushUrl.isEmpty()) {
-                                Text("https://ntfy.example.com/aura-wakeup", fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = c.ink3)
+                                Text("https://ntfy.example.com/aura-wakeup", fontFamily = monoFont, fontSize = 11.5.sp, color = c.ink3)
                             }
                             BasicTextField(
                                 value = pushUrl,
                                 onValueChange = { pushUrl = it },
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = c.ink),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = monoFont, fontSize = 11.5.sp, color = c.ink),
                                 cursorBrush = SolidColor(c.ink),
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        Text(
-                            text = "Save",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (pushUrl.startsWith("https://")) c.ink else c.ink3,
-                            modifier = Modifier.clickable(enabled = pushUrl.startsWith("https://")) {
-                                onRegisterUnifiedPush(pushUrl.trim())
-                            },
-                        )
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(AuraRadius.Sm))
+                                .clickable(enabled = pushUrl.startsWith("https://"), role = Role.Button) {
+                                    onRegisterUnifiedPush(pushUrl.trim())
+                                }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Save",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (pushUrl.startsWith("https://")) c.ink else c.ink3,
+                            )
+                        }
                     }
                 }
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsRow(
-                    title = "Rotate Device Credential",
-                    subtitle = "Issues a fresh bearer token with grace window",
+                    title = "Refresh Access Key",
+                    subtitle = "Issues a new device access key without signing out",
                     trailing = {
-                        Text(
-                            text = "Rotate",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.ink,
-                            modifier = Modifier.clickable(onClick = onRotateCredential).padding(4.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(AuraRadius.Sm))
+                                .clickable(enabled = !state.rotatingCredential, role = Role.Button, onClick = onRotateCredential)
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (state.rotatingCredential) "Rotating…" else "Rotate",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (state.rotatingCredential) c.ink3 else c.ink,
+                            )
+                        }
                     },
                 )
             }
 
-            SettingsSection("DEVICE CAPABILITIES") {
-                SettingsRow(
-                    title = "Camera & Photos",
-                    subtitle = "Asked just in time on first use",
-                    trailing = { Text("Just-in-time", style = MaterialTheme.typography.labelSmall, color = c.ink3) },
-                )
+            SettingsSection("ABOUT & SECURITY") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button) { showSecurityDetails = !showSecurityDetails }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Security details", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                    Icon(
+                        imageVector = if (showSecurityDetails) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
+                        contentDescription = if (showSecurityDetails) "Collapse security details" else "Expand security details",
+                        tint = c.ink3,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                if (showSecurityDetails) {
+                    HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                    SettingsRow(
+                        title = "Device Key",
+                        subtitle = "${paired?.publicKeyAlg ?: "ecdsa_p256"} · ID ${paired?.deviceId ?: "—"}",
+                        monoSubtitle = true,
+                        trailing = { Text("Active", style = MaterialTheme.typography.labelMedium, color = c.ok) },
+                    )
+                    HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                    SettingsRow(
+                        title = "Server Fingerprint",
+                        subtitle = paired?.serverFingerprint?.take(26)?.plus("…") ?: "—",
+                        monoSubtitle = true,
+                        trailing = { Text("Pinned", style = MaterialTheme.typography.labelSmall, color = c.ink3) },
+                    )
+                }
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 SettingsRow(
-                    title = "Microphone (Voice)",
-                    subtitle = "Used only while Voice Mode is open",
-                    trailing = { Text("Just-in-time", style = MaterialTheme.typography.labelSmall, color = c.ink3) },
+                    title = "App Version",
+                    subtitle = "Aura Mobile",
+                    trailing = { Text(appVersion, style = MaterialTheme.typography.labelMedium, color = c.ink3) },
                 )
             }
 
@@ -318,9 +537,9 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(AuraRadius.Md))
                     .background(c.dangerBg)
-                    .clickable(onClick = onRequestSignOut),
+                    .clickable(role = Role.Button, onClick = onRequestSignOut),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -352,7 +571,7 @@ private fun SettingsSection(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(AuraRadius.Lg))
                 .background(c.surface),
             content = content,
         )
@@ -367,10 +586,12 @@ private fun SettingsRow(
     trailing: @Composable () -> Unit,
 ) {
     val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 13.dp),
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -379,7 +600,7 @@ private fun SettingsRow(
             Text(
                 text = subtitle,
                 style = if (monoSubtitle) {
-                    MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    MaterialTheme.typography.labelSmall.copy(fontFamily = monoFont, fontSize = 11.sp)
                 } else {
                     MaterialTheme.typography.labelMedium
                 },

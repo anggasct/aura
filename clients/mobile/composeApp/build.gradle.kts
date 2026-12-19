@@ -32,6 +32,7 @@ kotlin {
             implementation(compose.foundation)
             implementation(compose.material3)
             implementation(compose.ui)
+            implementation(compose.components.resources)
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.serialization.kotlinx.json)
@@ -132,4 +133,8 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+}
+
+compose.resources {
+    packageOfResClass = "dev.aura.mobile.resources"
 }

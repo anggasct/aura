@@ -120,16 +120,19 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
             dispatchIncomingShareIntent(intent)
         }
         val previousCrash = AndroidCrashReporter.readLastCrash(applicationContext)
+        val appVersion = resolveAppVersion()
 
         setContent {
             AuraAppRoot(
                 controller = container.controller,
-                qrScannerSlot = { onScanned ->
+                appVersion = appVersion,
+                qrScannerSlot = { onScanned, onClose ->
                     AndroidQrScannerView(
                         onScanned = onScanned,
                         onNonAuraQr = {
-                            container.controller.showToast("Not an Aura pairing QR code")
+                            container.controller.showToast("Not an Aura pairing QR code", isError = true)
                         },
+                        onClose = onClose,
                     )
                 },
                 onTakePhoto = { requestCameraAndCapture() },
@@ -223,6 +226,16 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
+
+    private fun resolveAppVersion(): String = runCatching {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0)
+        }
+        info.versionName?.takeIf { it.isNotBlank() } ?: "0.1.0"
+    }.getOrDefault("0.1.0")
 
     private fun extractPairUri(intent: Intent?): String? {
         val data = intent?.dataString ?: return null

@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -29,19 +31,27 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.ui.icons.AuraIcons
+import dev.aura.mobile.ui.state.formatRiskClassLabel
+import dev.aura.mobile.ui.state.formatToolDisplayName
+import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
+import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
 @Composable
 fun ApprovalsInboxScreen(
@@ -63,16 +73,16 @@ fun ApprovalsInboxScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(54.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                 Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink2, modifier = Modifier.size(21.dp))
             }
             Text("Approvals", style = MaterialTheme.typography.titleMedium, color = c.ink)
-            Spacer(modifier = Modifier.width(44.dp))
+            Spacer(modifier = Modifier.width(48.dp))
         }
         HorizontalDivider(color = c.hairline)
 
@@ -107,15 +117,22 @@ fun ApprovalsInboxScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onInspect(card.tokenId) },
+                            .clickable(role = Role.Button) { onInspect(card.tokenId) },
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .padding(vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(card.toolName.ifBlank { card.kind }, style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                                Text(
+                                    text = formatToolDisplayName(card.toolName.ifBlank { card.kind }),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = c.ink,
+                                )
                                 Text(
                                     text = "${card.decision ?: card.state} · ${card.resolvedSurface ?: "host"}",
                                     style = MaterialTheme.typography.labelSmall,
@@ -143,32 +160,36 @@ fun ApprovalDetailSheet(
     onDismiss: () -> Unit,
     onApprove: (String) -> Unit,
     onReject: () -> Unit,
+    onCopyText: (String) -> Unit = {},
 ) {
     val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
     val haptics = LocalHapticFeedback.current
     val isPending = card.state == "opening" || card.state == "pending"
+    val fullArgs = card.fullArguments?.ifBlank { card.cardText } ?: card.cardText
+    var showSecurityDetails by remember(card.tokenId) { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 6.dp),
+                .padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = card.toolName.ifBlank { "Approval Required" },
+                    text = formatToolDisplayName(card.toolName.ifBlank { "Approval Required" }),
                     style = MaterialTheme.typography.titleMedium,
                     color = c.ink,
                 )
                 Text(
-                    text = "${card.riskClass.replaceFirstChar { it.uppercase() }} · ${card.kind}",
+                    text = formatRiskClassLabel(card.riskClass),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (card.riskClass == "destructive" || card.riskClass == "trust_grant") c.danger else c.ink3,
                 )
             }
-            IconButton(onClick = onDismiss) {
+            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                 Icon(AuraIcons.Close, contentDescription = "Close", tint = c.ink2, modifier = Modifier.size(19.dp))
             }
         }
@@ -187,14 +208,18 @@ fun ApprovalDetailSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
+                        .clip(RoundedCornerShape(topEnd = AuraRadius.Sm, bottomEnd = AuraRadius.Sm))
                         .background(c.warnBg),
                 ) {
                     Box(modifier = Modifier.width(3.dp).heightIn(min = 48.dp).background(c.warn))
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                        Text("Tainted session", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = c.warn)
                         Text(
-                            text = "Untrusted content provenance: ${card.taintSource}. Inspect every argument carefully.",
+                            text = "External content in chat",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = c.warn,
+                        )
+                        Text(
+                            text = "This conversation includes external data (${card.taintSource}). Review every argument carefully before approving.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.ink,
                         )
@@ -202,35 +227,90 @@ fun ApprovalDetailSheet(
                 }
             }
 
-            Column(modifier = Modifier.fillMaxWidth()) {
-                HorizontalDivider(color = c.hairline)
-                MetaRow("Operation", "${card.toolName}@${card.toolVersion.ifBlank { "v1" }}")
-                MetaRow("Session", card.sessionId.ifBlank { "host" })
-                MetaRow("Digest", if (card.argumentsDigest.length >= 16) "sha256:${card.argumentsDigest.take(8)}…${card.argumentsDigest.takeLast(6)}" else card.argumentsDigest)
-                if (!card.resolvedSurface.isNullOrBlank()) {
-                    MetaRow("Settled on", card.resolvedSurface)
-                }
-            }
-
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("EXACT ARGUMENTS (FULL · SCROLLABLE)", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Action details", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                    Row(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Sm))
+                            .clickable(role = Role.Button) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onCopyText(fullArgs)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(AuraIcons.Copy, contentDescription = "Copy details", tint = c.ink2, modifier = Modifier.size(14.dp))
+                        Text("Copy", style = MaterialTheme.typography.labelMedium, color = c.ink2)
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 80.dp, max = 220.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(AuraRadius.Md))
                         .background(c.surface)
-                        .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
-                        .verticalScroll(rememberScrollState())
+                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
                         .padding(12.dp),
                 ) {
-                    Text(
-                        text = card.fullArguments?.ifBlank { card.cardText } ?: card.cardText,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        color = c.ink,
+                    SelectionContainer {
+                        Text(
+                            text = fullArgs,
+                            fontFamily = monoFont,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            color = c.ink,
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AuraRadius.Md))
+                    .background(c.surface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button) { showSecurityDetails = !showSecurityDetails }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Security details", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
+                    Icon(
+                        imageVector = if (showSecurityDetails) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
+                        contentDescription = if (showSecurityDetails) "Collapse security details" else "Expand security details",
+                        tint = c.ink3,
+                        modifier = Modifier.size(16.dp),
                     )
+                }
+                if (showSecurityDetails) {
+                    HorizontalDivider(color = c.hairline)
+                    Column(modifier = Modifier.padding(horizontal = 14.dp)) {
+                        MetaRow("Tool", "${card.toolName}@${card.toolVersion.ifBlank { "v1" }}")
+                        MetaRow("Session", card.sessionId.ifBlank { "host" })
+                        MetaRow(
+                            "Verification hash",
+                            if (card.argumentsDigest.length >= 16) {
+                                "sha256:${card.argumentsDigest.take(8)}…${card.argumentsDigest.takeLast(6)}"
+                            } else {
+                                card.argumentsDigest
+                            },
+                        )
+                        if (!card.resolvedSurface.isNullOrBlank()) {
+                            MetaRow("Settled on", card.resolvedSurface)
+                        }
+                    }
                 }
             }
         }
@@ -247,9 +327,9 @@ fun ApprovalDetailSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .clip(RoundedCornerShape(AuraRadius.Md))
                         .background(c.primaryBg)
-                        .clickable(enabled = !busy) {
+                        .clickable(enabled = !busy, role = Role.Button) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onApprove("approve")
                         },
@@ -269,11 +349,11 @@ fun ApprovalDetailSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Md))
                         .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(13.dp))
-                        .clickable(enabled = !busy) {
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+                        .clickable(enabled = !busy, role = Role.Button) {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onReject()
                         },
@@ -288,9 +368,9 @@ fun ApprovalDetailSheet(
 
                 Text(
                     text = if (card.unlockRequired) {
-                        "Hardware ECDSA P-256 unlock proof · closes peer cards"
+                        "Protected by device biometrics · syncs across your devices"
                     } else {
-                        "Digest-bound · closes Discord and Telegram cards"
+                        "Verified before execution · syncs across your devices"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = c.ink3,
@@ -305,6 +385,7 @@ fun ApprovalDetailSheet(
 @Composable
 private fun MetaRow(label: String, value: String) {
     val c = LocalAuraColors.current
+    val monoFont = LocalAuraMonoFont.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -312,7 +393,7 @@ private fun MetaRow(label: String, value: String) {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = c.ink3)
-        Text(value, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = c.ink)
+        Text(value, fontFamily = monoFont, fontSize = 12.sp, color = c.ink)
     }
     HorizontalDivider(color = c.hairline)
 }
