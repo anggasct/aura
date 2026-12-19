@@ -33,6 +33,15 @@
         "max_tool_errors_per_turn": {
           "type": "integer"
         },
+        "max_repeated_tool_calls": {
+          "type": "integer"
+        },
+        "loop_oscillation_cycles": {
+          "type": "integer"
+        },
+        "max_loop_nudges": {
+          "type": "integer"
+        },
         "shutdown_timeout": {
           "type": "string",
           "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"

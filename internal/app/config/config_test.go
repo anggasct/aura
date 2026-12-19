@@ -1499,6 +1499,9 @@ func TestLoad_RuntimeToolBudgetEnvOverrides(t *testing.T) {
 		t.Setenv("AURA_RUNTIME_ANSWER_RESERVE", "15s")
 		t.Setenv("AURA_RUNTIME_MAX_CONSECUTIVE_TOOL_ERRORS", "2")
 		t.Setenv("AURA_RUNTIME_MAX_TOOL_ERRORS_PER_TURN", "6")
+		t.Setenv("AURA_RUNTIME_MAX_REPEATED_TOOL_CALLS", "4")
+		t.Setenv("AURA_RUNTIME_LOOP_OSCILLATION_CYCLES", "3")
+		t.Setenv("AURA_RUNTIME_MAX_LOOP_NUDGES", "2")
 
 		res, err := Load(fixture(t, "valid.yaml"))
 		if err != nil {
@@ -1513,6 +1516,15 @@ func TestLoad_RuntimeToolBudgetEnvOverrides(t *testing.T) {
 		if got := res.Config.Runtime.MaxToolErrorsPerTurn; got != 6 {
 			t.Errorf("MaxToolErrorsPerTurn = %d, want 6", got)
 		}
+		if got := res.Config.Runtime.MaxRepeatedToolCalls; got != 4 {
+			t.Errorf("MaxRepeatedToolCalls = %d, want 4", got)
+		}
+		if got := res.Config.Runtime.LoopOscillationCycles; got != 3 {
+			t.Errorf("LoopOscillationCycles = %d, want 3", got)
+		}
+		if got := res.Config.Runtime.MaxLoopNudges; got != 2 {
+			t.Errorf("MaxLoopNudges = %d, want 2", got)
+		}
 	})
 	t.Run("answer reserve at or above turn timeout is refused", func(t *testing.T) {
 		t.Setenv("AURA_RUNTIME_TURN_TIMEOUT", "20s")
@@ -1525,5 +1537,20 @@ func TestLoad_RuntimeToolBudgetEnvOverrides(t *testing.T) {
 		t.Setenv("AURA_RUNTIME_MAX_TOOL_ERRORS_PER_TURN", "4")
 		_, err := Load(fixture(t, "valid.yaml"))
 		requireProblemText(t, err, invalidText("runtime.max_tool_errors_per_turn", "env AURA_RUNTIME_MAX_TOOL_ERRORS_PER_TURN", "must be at least runtime.max_consecutive_tool_errors"))
+	})
+	t.Run("repeated tool calls of 1 is refused", func(t *testing.T) {
+		t.Setenv("AURA_RUNTIME_MAX_REPEATED_TOOL_CALLS", "1")
+		_, err := Load(fixture(t, "valid.yaml"))
+		requireProblemText(t, err, invalidText("runtime.max_repeated_tool_calls", "env AURA_RUNTIME_MAX_REPEATED_TOOL_CALLS", "must be 0 or at least 2"))
+	})
+	t.Run("loop oscillation cycles of 1 is refused", func(t *testing.T) {
+		t.Setenv("AURA_RUNTIME_LOOP_OSCILLATION_CYCLES", "1")
+		_, err := Load(fixture(t, "valid.yaml"))
+		requireProblemText(t, err, invalidText("runtime.loop_oscillation_cycles", "env AURA_RUNTIME_LOOP_OSCILLATION_CYCLES", "must be 0 or at least 2"))
+	})
+	t.Run("max loop nudges above 3 is refused", func(t *testing.T) {
+		t.Setenv("AURA_RUNTIME_MAX_LOOP_NUDGES", "4")
+		_, err := Load(fixture(t, "valid.yaml"))
+		requireProblemText(t, err, invalidText("runtime.max_loop_nudges", "env AURA_RUNTIME_MAX_LOOP_NUDGES", "must be between 0 and 3"))
 	})
 }

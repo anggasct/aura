@@ -72,6 +72,7 @@ type Executor struct {
 	providers               []turn.ContextProvider
 	toolBudget              ToolBudget
 	taintObserver           func(context.Context, turn.TaintSource)
+	doomLoopObserver        func(context.Context, string, string)
 	compactor               HistoryCompactor
 	capabilities            CapabilityLookup
 	budgetReader            BudgetSnapshotReader
@@ -304,6 +305,13 @@ func WithTaintObserver(observer func(context.Context, turn.TaintSource)) Executo
 	}
 }
 
+func WithDoomLoopObserver(observer func(ctx context.Context, stage, kind string)) ExecutorOption {
+	return func(e *Executor) error {
+		e.doomLoopObserver = observer
+		return nil
+	}
+}
+
 func (x *Executor) ToolBudget() ToolBudget {
 	return x.toolBudget
 }
@@ -341,6 +349,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			effectiveBudget.MaxTools = req.Budget.MaxTools
 		}
 		toolBudget := newTurnToolBudget(runCtx, effectiveBudget, req.TurnID, x.now, x.logger)
+		toolBudget.doomLoopObserver = x.doomLoopObserver
 		runCtx = withTurnToolBudget(runCtx, toolBudget)
 		taintTracker := x.newTurnTaintTracker(runCtx, req)
 		runCtx = withTurnTaintTracker(runCtx, taintTracker)
@@ -391,6 +400,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			turnID:            req.TurnID,
 			sessionID:         req.SessionID,
 			toolImages:        toolImages,
+			toolBudget:        toolBudget,
 		}
 		if req.Origin == turn.OriginProactive || req.Origin == turn.OriginSelfImprove {
 			extra.knowledgeScope = nil
@@ -565,7 +575,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 				yield(errorTurnEvent(ev), codedError(turn.ErrorCodeBudgetExhausted, "turn budget exhausted", nil))
 				return
 			}
-			if budgetErr := toolBudget.observeEvent(ev, req.Origin); budgetErr != nil {
+			if budgetErr := toolBudget.observeEvent(runCtx, ev, req.Origin); budgetErr != nil {
 				if !flushPendingMark() {
 					return
 				}
@@ -655,6 +665,7 @@ type turnContext struct {
 	sessionID         string
 	budgetProvider    func(ctx context.Context, metrics contextLayerMetrics) string
 	toolImages        *toolImageRegistry
+	toolBudget        *turnToolBudget
 }
 
 func (x *Executor) collectContextBlocks(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
@@ -1323,6 +1334,7 @@ func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, to
 		beforeModel,
 		withUntrustedContextAndBudget(extra.blocks, extra.logger, extra.turnID, extra.sessionID, extra.budgetProvider),
 		withToolImageAttachments(extra.toolImages),
+		withLoopReflectionNudge(extra.toolBudget),
 	)
 	return &turnLoop{
 		agentName:   name,
@@ -1344,7 +1356,7 @@ func (x *Executor) beforeTool(ctx context.Context, meta *CallMeta, t Tool, args 
 	var callDeadline time.Time
 	if budget := turnToolBudgetFromContext(ctx); budget != nil {
 		slot, _ := toolcall.From(ctx)
-		decision, err := budget.check(ctx, slot, t.Name(), meta.FunctionCallID)
+		decision, err := budget.check(ctx, slot, t.Name(), meta.FunctionCallID, args)
 		if err != nil {
 			return nil, err
 		}

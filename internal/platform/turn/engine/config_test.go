@@ -29,6 +29,12 @@ func TestRuntimeConfigValidate(t *testing.T) {
 		{"consecutive errors zero", func(c *Config) { c.MaxConsecutiveToolErrors = 0 }, "max_consecutive_tool_errors", "must be at least 1"},
 		{"consecutive errors negative", func(c *Config) { c.MaxConsecutiveToolErrors = -1 }, "max_consecutive_tool_errors", "must be at least 1"},
 		{"total errors below consecutive", func(c *Config) { c.MaxConsecutiveToolErrors, c.MaxToolErrorsPerTurn = 4, 3 }, "max_tool_errors_per_turn", "must be at least runtime.max_consecutive_tool_errors"},
+		{"repeated tool calls negative", func(c *Config) { c.MaxRepeatedToolCalls = -1 }, "max_repeated_tool_calls", "must be 0 or at least 2"},
+		{"repeated tool calls one", func(c *Config) { c.MaxRepeatedToolCalls = 1 }, "max_repeated_tool_calls", "must be 0 or at least 2"},
+		{"oscillation cycles negative", func(c *Config) { c.LoopOscillationCycles = -1 }, "loop_oscillation_cycles", "must be 0 or at least 2"},
+		{"oscillation cycles one", func(c *Config) { c.LoopOscillationCycles = 1 }, "loop_oscillation_cycles", "must be 0 or at least 2"},
+		{"loop nudges negative", func(c *Config) { c.MaxLoopNudges = -1 }, "max_loop_nudges", "must be between 0 and 3"},
+		{"loop nudges above max", func(c *Config) { c.MaxLoopNudges = 4 }, "max_loop_nudges", "must be between 0 and 3"},
 		{"shutdown timeout zero", func(c *Config) { c.ShutdownTimeout = 0 }, "shutdown_timeout", "must be positive"},
 		{"retention one second below the floor", func(c *Config) { c.RunRetention = configkit.Duration(MinRunRetention - time.Second) }, "run_retention", "must be at least 24h"},
 		{"first problem wins", func(c *Config) { c.MaxActiveTurns, c.RunRetention = 0, 0 }, "max_active_turns", "must be positive"},
@@ -54,8 +60,13 @@ func TestRuntimeConfigValidate(t *testing.T) {
 
 func TestRuntimeConfigValidateAcceptsTheBoundaries(t *testing.T) {
 	defaults := Default()
-	if time.Duration(defaults.AnswerReserve) != 30*time.Second || defaults.MaxConsecutiveToolErrors != 3 || defaults.MaxToolErrorsPerTurn != 8 {
-		t.Fatalf("defaults = %+v, want answer_reserve=30s max_consecutive_tool_errors=3 max_tool_errors_per_turn=8", defaults)
+	if time.Duration(defaults.AnswerReserve) != 30*time.Second ||
+		defaults.MaxConsecutiveToolErrors != 3 ||
+		defaults.MaxToolErrorsPerTurn != 8 ||
+		defaults.MaxRepeatedToolCalls != 3 ||
+		defaults.LoopOscillationCycles != 2 ||
+		defaults.MaxLoopNudges != 1 {
+		t.Fatalf("defaults = %+v, want answer_reserve=30s max_consecutive_tool_errors=3 max_tool_errors_per_turn=8 max_repeated_tool_calls=3 loop_oscillation_cycles=2 max_loop_nudges=1", defaults)
 	}
 	cases := map[string]func(*Config){
 		"defaults":                          func(*Config) {},
@@ -63,6 +74,8 @@ func TestRuntimeConfigValidateAcceptsTheBoundaries(t *testing.T) {
 		"answer reserve just below timeout": func(c *Config) { c.AnswerReserve = c.TurnTimeout - 1 },
 		"consecutive errors at floor":       func(c *Config) { c.MaxConsecutiveToolErrors, c.MaxToolErrorsPerTurn = 1, 1 },
 		"total errors equals consecutive":   func(c *Config) { c.MaxConsecutiveToolErrors, c.MaxToolErrorsPerTurn = 5, 5 },
+		"doom loop detectors disabled":      func(c *Config) { c.MaxRepeatedToolCalls, c.LoopOscillationCycles, c.MaxLoopNudges = 0, 0, 0 },
+		"doom loop bounds at floor":         func(c *Config) { c.MaxRepeatedToolCalls, c.LoopOscillationCycles, c.MaxLoopNudges = 2, 2, 3 },
 		"retention exactly the floor":       func(c *Config) { c.RunRetention = configkit.Duration(MinRunRetention) },
 	}
 	for name, mutate := range cases {

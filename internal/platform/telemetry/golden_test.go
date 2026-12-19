@@ -82,6 +82,7 @@ func TestMetricNamesPinned(t *testing.T) {
 
 		"MetricToolCacheEventsTotal":        MetricToolCacheEventsTotal,
 		"MetricModelAdaptiveDecisionsTotal": MetricModelAdaptiveDecisionsTotal,
+		"MetricTurnDoomLoopEventsTotal":     MetricTurnDoomLoopEventsTotal,
 
 		"MetricPluginReloadEventsTotal":   MetricPluginReloadEventsTotal,
 		"MetricPluginReloadDrainDuration": MetricPluginReloadDrainDuration,
@@ -138,6 +139,7 @@ func TestMetricNamesPinned(t *testing.T) {
 
 		"MetricToolCacheEventsTotal":        "aura.tool.cache.events_total",
 		"MetricModelAdaptiveDecisionsTotal": "aura.model.adaptive_decisions_total",
+		"MetricTurnDoomLoopEventsTotal":     "aura.turn.doom_loop.events_total",
 
 		"MetricPluginReloadEventsTotal":   "plugin.reload.events.total",
 		"MetricPluginReloadDrainDuration": "plugin.reload.drain.duration",
@@ -274,6 +276,7 @@ func TestMetricLabelsBounded(t *testing.T) {
 		{MetricSearchRequestsTotal, []string{AttrSearchProvider, AttrOutcome, AttrSearchFallbackCount}},
 		{MetricSearchProviderAttemptsTotal, []string{AttrSearchProvider, AttrOutcome}},
 		{MetricSearchProviderDuration, []string{AttrSearchProvider, AttrOutcome}},
+		{MetricTurnDoomLoopEventsTotal, []string{AttrTurnDoomLoopStage, AttrTurnDoomLoopKind}},
 	}
 	for _, tc := range cases {
 		got := AllowedMetricLabels(tc.metric)
@@ -308,6 +311,7 @@ func TestMetricLabelsExcludeHighCardinality(t *testing.T) {
 		MetricSearchRequestsTotal:         AllowedMetricLabels(MetricSearchRequestsTotal),
 		MetricSearchProviderAttemptsTotal: AllowedMetricLabels(MetricSearchProviderAttemptsTotal),
 		MetricSearchProviderDuration:      AllowedMetricLabels(MetricSearchProviderDuration),
+		MetricTurnDoomLoopEventsTotal:     AllowedMetricLabels(MetricTurnDoomLoopEventsTotal),
 	} {
 		for _, label := range labels {
 			for _, hc := range highCardinality {

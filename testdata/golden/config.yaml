@@ -8,6 +8,9 @@ runtime:
   answer_reserve: 30s
   max_consecutive_tool_errors: 3
   max_tool_errors_per_turn: 8
+  max_repeated_tool_calls: 3
+  loop_oscillation_cycles: 2
+  max_loop_nudges: 1
   shutdown_timeout: 30s
   run_retention: 720h0m0s
 replay:

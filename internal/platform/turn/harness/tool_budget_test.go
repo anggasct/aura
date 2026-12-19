@@ -263,6 +263,9 @@ func runDurableBudgetTurn(t *testing.T, model llm.LLM, broker *toolbroker.Broker
 			AnswerReserve:            time.Duration(cfg.AnswerReserve),
 			MaxConsecutiveToolErrors: cfg.MaxConsecutiveToolErrors,
 			MaxToolErrorsPerTurn:     cfg.MaxToolErrorsPerTurn,
+			MaxRepeatedToolCalls:     cfg.MaxRepeatedToolCalls,
+			LoopOscillationCycles:    cfg.LoopOscillationCycles,
+			MaxLoopNudges:            cfg.MaxLoopNudges,
 		}),
 	}, execOpts...)
 	if logger == nil {
@@ -604,14 +607,14 @@ func TestBudgetRefusesAfterTotalErrors(t *testing.T) {
 		for _, toolName := range []string{"tool_a", "tool_a", "tool_b", "tool_b", "tool_c", "tool_c", "tool_d", "tool_d"} {
 			budget.recordToolResponse(toolName, true)
 		}
-		first, err := budget.check(ctx, nil, "tool_a", "")
+		first, err := budget.check(ctx, nil, "tool_a", "", nil)
 		if err != nil || first.allowed {
 			t.Fatalf("first check = %+v err=%v, want refusal", first, err)
 		}
 		if got := first.refusal["error"]; got != wantRefusal {
 			t.Fatalf("first refusal = %v, want %q", got, wantRefusal)
 		}
-		if err := budget.observeEvent(&llm.Event{
+		if err := budget.observeEvent(ctx, &llm.Event{
 			LLMResponse: llm.LLMResponse{
 				Content: &llm.Content{
 					Role:  llm.RoleUser,
@@ -628,7 +631,7 @@ func TestBudgetRefusesAfterTotalErrors(t *testing.T) {
 			t.Fatalf("streak[tool_a] after observing refusal = %d, want 2", budget.streaks["tool_a"])
 		}
 		clockNow = clockNow.Add(4*time.Minute + 45*time.Second)
-		second, err := budget.check(ctx, nil, "tool_a", "")
+		second, err := budget.check(ctx, nil, "tool_a", "", nil)
 		if err != nil || second.allowed {
 			t.Fatalf("second check = %+v err=%v, want refusal", second, err)
 		}
@@ -1706,4 +1709,56 @@ func TestBudgetRefusesAfterMaxTools(t *testing.T) {
 	if len(exhaustedLogs) != 1 || exhaustedLogs[0].attrs["reason"] != "max_tools" {
 		t.Errorf("exhaustion logs = %+v, want one log with reason=max_tools", exhaustedLogs)
 	}
+}
+
+func TestWithToolBudgetDoomLoopValidation(t *testing.T) {
+	cases := []struct {
+		name    string
+		budget  ToolBudget
+		wantErr bool
+	}{
+		{"valid defaults", ToolBudget{MaxRepeatedToolCalls: 3, LoopOscillationCycles: 2, MaxLoopNudges: 1}, false},
+		{"valid disabled", ToolBudget{MaxRepeatedToolCalls: 0, LoopOscillationCycles: 0, MaxLoopNudges: 0}, false},
+		{"valid upper nudge bound", ToolBudget{MaxRepeatedToolCalls: 2, LoopOscillationCycles: 2, MaxLoopNudges: 3}, false},
+		{"negative repeated tool calls", ToolBudget{MaxRepeatedToolCalls: -1}, true},
+		{"repeated tool calls equals one", ToolBudget{MaxRepeatedToolCalls: 1}, true},
+		{"negative oscillation cycles", ToolBudget{LoopOscillationCycles: -1}, true},
+		{"oscillation cycles equals one", ToolBudget{LoopOscillationCycles: 1}, true},
+		{"negative max loop nudges", ToolBudget{MaxLoopNudges: -1}, true},
+		{"max loop nudges above three", ToolBudget{MaxLoopNudges: 4}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := WithToolBudget(tc.budget)(&Executor{})
+			if tc.wantErr && err == nil {
+				t.Fatalf("WithToolBudget(%+v) = nil, want error", tc.budget)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("WithToolBudget(%+v) = %v, want nil", tc.budget, err)
+			}
+		})
+	}
+}
+
+func TestDecodeBudgetDecisionLoopReasons(t *testing.T) {
+	for _, reason := range []string{budgetReasonLoopRepeat, budgetReasonLoopOscillation} {
+		t.Run("accepts "+reason, func(t *testing.T) {
+			raw, err := json.Marshal(budgetDecisionRecord{Allowed: false, Reason: reason})
+			if err != nil {
+				t.Fatalf("json.Marshal: %v", err)
+			}
+			rec, ok := decodeBudgetDecision(raw)
+			if !ok {
+				t.Fatalf("decodeBudgetDecision(%s) = false, want true", raw)
+			}
+			if rec.Allowed || rec.Reason != reason {
+				t.Fatalf("decoded = %+v, want allowed=false reason=%q", rec, reason)
+			}
+		})
+	}
+	t.Run("rejects unknown reason", func(t *testing.T) {
+		if _, ok := decodeBudgetDecision([]byte(`{"allowed":false,"reason":"loop_unknown"}`)); ok {
+			t.Fatal("decodeBudgetDecision accepted unknown reason")
+		}
+	})
 }

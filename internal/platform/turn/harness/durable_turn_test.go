@@ -8,6 +8,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -467,5 +468,227 @@ func TestReplayedTurnGivesTheModelEachMessageOnce(t *testing.T) {
 	}
 	if n := rig.gated.executionCount(); n != 1 {
 		t.Errorf("tool-a executions = %d, want 1", n)
+	}
+}
+
+func TestDurableTurnReplayWithDoomLoopNudgeAndKill(t *testing.T) {
+	releaseFinalModel := make(chan struct{})
+	var finalStepEntered sync.Once
+	finalStepCh := make(chan struct{})
+
+	var toolRuns int
+	var toolMu sync.Mutex
+
+	model := &doomLoopReplayModel{
+		onStep: func(ctx context.Context, step int) error {
+			if step == 4 {
+				finalStepEntered.Do(func() { close(finalStepCh) })
+				select {
+				case <-releaseFinalModel:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		},
+	}
+
+	db, sessions, events := newSessionTestDB(t)
+	mustCreateSession(t, db, "session-1")
+	broker, err := toolbroker.New(&toolbroker.Options{HostCapabilities: capabilitytest.Host(t)})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	if err := broker.RegisterTool(
+		&tools.Definition{Name: "tool-a", Version: "v1", Schema: json.RawMessage(`{"type":"object"}`), Validator: func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil }},
+		func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
+			toolMu.Lock()
+			toolRuns++
+			toolMu.Unlock()
+			return toolbroker.ToolResult{Output: json.RawMessage(`{"ok":true,"status":"same"}`)}, nil
+		},
+		&approval.Rule{ToolName: "tool-a", ToolVersion: "v1"},
+	); err != nil {
+		t.Fatalf("register tool-a: %v", err)
+	}
+	builtin, err := NewBrokerExecutor(broker, capabilitytest.Host(t))
+	if err != nil {
+		t.Fatalf("NewBrokerExecutor: %v", err)
+	}
+	cfg := runtimeengine.Default()
+	cfg.TurnTimeout = configkit.Duration(time.Minute)
+	executor, err := NewExecutor(
+		"aura",
+		model.Name(),
+		auramodel.Set{model.Name(): model},
+		sessions,
+		builtin,
+		nil,
+		slog.New(slog.DiscardHandler),
+		WithBuiltinToolExecutor(builtin),
+		WithToolBudget(ToolBudget{
+			AnswerReserve:            time.Duration(cfg.AnswerReserve),
+			MaxConsecutiveToolErrors: cfg.MaxConsecutiveToolErrors,
+			MaxToolErrorsPerTurn:     cfg.MaxToolErrorsPerTurn,
+			MaxRepeatedToolCalls:     cfg.MaxRepeatedToolCalls,
+			LoopOscillationCycles:    cfg.LoopOscillationCycles,
+			MaxLoopNudges:            cfg.MaxLoopNudges,
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	rt, err := sqlite.New(&sqlite.Options{DB: db, Logger: slog.New(slog.DiscardHandler), PollInterval: durableTurnPoll, HostTTL: durableTurnHostTTL})
+	if err != nil {
+		t.Fatalf("sqlite.New: %v", err)
+	}
+	sessionStore, err := sqlite.NewSessionStore(&sqlite.SessionStoreOptions{DB: db, Turns: turnstore.NewTurnStore(db)})
+	if err != nil {
+		t.Fatalf("sqlite.NewSessionStore: %v", err)
+	}
+	eng, err := runtimeengine.New(&runtimeengine.Deps{
+		Events:     events,
+		Dedupe:     turnstore.NewDedupeStore(db),
+		Executor:   executor,
+		Logger:     slog.New(slog.DiscardHandler),
+		Config:     cfg,
+		Durable:    &runtimeengine.DurableConfig{Sessions: sessionStore, Runtime: rt},
+		LiveEvents: turn.NewEventBus(nil),
+	})
+	if err != nil {
+		t.Fatalf("runtimeengine.New: %v", err)
+	}
+	hostCtx, cancelHost := context.WithCancel(context.WithoutCancel(t.Context()))
+	hostDone := make(chan error, 1)
+	go func() { hostDone <- rt.Run(hostCtx) }()
+	stopHost := sync.OnceFunc(func() {
+		cancelHost()
+		<-hostDone
+	})
+	t.Cleanup(func() {
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer cancel()
+		_ = eng.Shutdown(shutdownCtx)
+		stopHost()
+	})
+
+	done := make(chan []turn.Event, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		var collected []turn.Event
+		for ev, runErr := range eng.Run(context.WithoutCancel(t.Context()), ownerTurn("turn-doom-replay")) {
+			if runErr != nil {
+				errCh <- runErr
+				return
+			}
+			collected = append(collected, ev)
+		}
+		done <- collected
+	}()
+
+	select {
+	case <-finalStepCh:
+	case <-time.After(durableTurnWait):
+		t.Fatal("timed out waiting for turn to reach final model step after Stage 2 refusal")
+	}
+
+	if _, err := db.ExecContext(t.Context(), `DELETE FROM durable_host`); err != nil {
+		t.Fatalf("delete host lease: %v", err)
+	}
+	waitFor(t, "turn-doom-replay claimed again", func() bool {
+		var claim int
+		if err := db.QueryRowContext(t.Context(), `SELECT claim FROM durable_run WHERE key = ?`, "turn-doom-replay").Scan(&claim); err != nil {
+			return false
+		}
+		return claim >= 2
+	})
+	close(releaseFinalModel)
+
+	var collected []turn.Event
+	select {
+	case runErr := <-errCh:
+		t.Fatalf("engine.Run: %v", runErr)
+	case collected = <-done:
+	case <-time.After(durableTurnWait):
+		t.Fatal("timed out waiting for replayed doom-loop turn")
+	}
+	if len(collected) == 0 || collected[len(collected)-1].Kind != turn.EventKindTurnCompleted {
+		t.Fatalf("terminal event = %+v, want %q", collected, turn.EventKindTurnCompleted)
+	}
+	toolMu.Lock()
+	gotRuns := toolRuns
+	toolMu.Unlock()
+	if gotRuns != 3 {
+		t.Errorf("tool-a executions = %d, want 3 (4th refused and never re-executed on replay)", gotRuns)
+	}
+	if raw := dbActionResult(t, db, "turn-doom-replay", "call-4-0/budget"); raw != `{"allowed":false,"reason":"loop_repeat"}` {
+		t.Errorf("call-4-0/budget = %s, want loop_repeat refusal", raw)
+	}
+	step3Reqs := model.requestsAtStep(3)
+	if len(step3Reqs) == 0 {
+		t.Fatal("missing captured model request at step 3")
+	}
+	if nudges := findNudgeParts(step3Reqs[0]); len(nudges) != 1 || !strings.Contains(nudges[0].text, "[runtime_loop_nudge kind=repeat tool=tool-a occurrences=3]") {
+		t.Errorf("step 3 nudges = %+v, want one repeat nudge for tool-a", nudges)
+	}
+	step4Reqs := model.requestsAtStep(4)
+	if len(step4Reqs) < 2 {
+		t.Fatalf("step 4 model invocations = %d, want >= 2 (initial + replay)", len(step4Reqs))
+	}
+	replayedStep4 := step4Reqs[len(step4Reqs)-1]
+	if nudges := findNudgeParts(replayedStep4); len(nudges) != 0 {
+		t.Errorf("replayed step 4 had duplicate nudges: %+v", nudges)
+	}
+	if out, ok := lastFunctionResponseOutput(replayedStep4, "tool-a"); !ok || !strings.Contains(out, "tool_budget_exhausted: the tool tool-a repeated the same call without new results") {
+		t.Errorf("replayed step 4 tool-a response = %s, want loop_repeat refusal", out)
+	}
+}
+
+type doomLoopReplayModel struct {
+	onStep func(ctx context.Context, step int) error
+	mu     sync.Mutex
+	byStep map[int][]requestParts
+}
+
+func (m *doomLoopReplayModel) Name() string { return "doom-loop-replay-model" }
+
+func (m *doomLoopReplayModel) requestsAtStep(step int) []requestParts {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]requestParts(nil), m.byStep[step]...)
+}
+
+func (m *doomLoopReplayModel) GenerateContent(ctx context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		parts := capturedParts(req)
+		step := parts.count(isResponse)
+		m.mu.Lock()
+		if m.byStep == nil {
+			m.byStep = make(map[int][]requestParts)
+		}
+		m.byStep[step] = append(m.byStep[step], parts)
+		m.mu.Unlock()
+		if m.onStep != nil {
+			if err := m.onStep(ctx, step); err != nil {
+				yield(nil, err)
+				return
+			}
+		}
+		var reply []*llm.Part
+		if step < 4 {
+			reply = []*llm.Part{{
+				FunctionCall: &llm.FunctionCall{
+					ID:   fmt.Sprintf("call-%d", step+1),
+					Name: "tool-a",
+					Args: map[string]any{"query": "same"},
+				},
+			}}
+		} else {
+			reply = []*llm.Part{{Text: "finished after replay"}}
+		}
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Role: llm.RoleModel, Parts: reply},
+			TurnComplete: true,
+		}, nil)
 	}
 }
