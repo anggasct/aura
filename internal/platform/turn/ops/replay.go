@@ -332,6 +332,7 @@ func isKnownReplayKind(kind string) bool {
 		"approval.required",
 		turn.EventKindSessionTainted,
 		turnstore.EventKindSessionForked,
+		EventKindSessionRewound,
 		turnstore.ContextSummaryEventKind,
 		turn.EventKindSkillActivated,
 		turn.EventKindHookEvaluated,
@@ -381,6 +382,13 @@ func validateAndProjectEvent(ev *turn.Event, ownerID string) (eventProjection, e
 		}
 		if err := json.Unmarshal(ev.Payload, &fp); err != nil || fp.ForkID == "" || fp.SourceSessionID == "" || fp.SourceSequence == 0 || fp.SourceEventDigest == "" {
 			return eventProjection{}, fault.New(turnstore.ErrorCodeReplayEventInvalid, fmt.Sprintf("event %s has invalid session.forked.v1 payload", ev.ID))
+		}
+		return eventProjection{recognized: true}, nil
+
+	case ev.Kind == EventKindSessionRewound:
+		var rp sessionRewoundPayload
+		if err := json.Unmarshal(ev.Payload, &rp); err != nil || rp.CheckpointID == "" || rp.Mode == "" || rp.SourceSessionID == "" {
+			return eventProjection{}, fault.New(turnstore.ErrorCodeReplayEventInvalid, fmt.Sprintf("event %s has invalid session.rewound.v1 payload", ev.ID))
 		}
 		return eventProjection{recognized: true}, nil
 

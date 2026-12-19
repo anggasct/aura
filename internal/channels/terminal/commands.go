@@ -15,7 +15,7 @@ func CommandBinding() command.Binding {
 		Channel:     command.ChannelTerminal,
 		Style:       command.StyleTerminal,
 		Interactive: true,
-		Names:       []string{"help", "status", "session", "new", "cancel", "skill", "fast", "deep", "effort", "exit", "clear"},
+		Names:       []string{"help", "status", "session", "new", "cancel", "rewind", "skill", "fast", "deep", "effort", "exit", "clear"},
 		Notes:       []command.Note{{Syntax: ".", Summary: "compose a multi-line prompt in $EDITOR (interactive)"}},
 	}
 }
@@ -26,9 +26,10 @@ func (c *Console) buildCommands() error {
 		return err
 	}
 	dispatcher, err := command.NewDispatcher(registry, &command.Ports{
-		Sessions: consoleSessions{console: c},
-		Turns:    idleTurns{},
-		Skills:   c.skills,
+		Sessions:   consoleSessions{console: c},
+		Turns:      idleTurns{},
+		Skills:     c.skills,
+		Operations: c.operations,
 	}, c.recorder)
 	if err != nil {
 		return err

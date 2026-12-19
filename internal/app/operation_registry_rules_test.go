@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -240,12 +241,43 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	if err != nil {
 		t.Fatalf("child.NewSQLiteStore: %v", err)
 	}
-	childRegistry, err := child.NewStoreRegistry(childStore, turnstore.NewSessionService(db))
+	childSessions := turnstore.NewSessionService(db)
+	childRegistry, err := child.NewStoreRegistry(childStore, childSessions)
 	if err != nil {
 		t.Fatalf("child.NewStoreRegistry: %v", err)
 	}
+	childRepoDir := initRulesWorktreeRepo(t.Context(), t)
+	childWTBase := t.TempDir()
+	seedRulesWorktreeChild(t, childStore, childSessions, childRepoDir, childWTBase, "ch-wt-1", clock.Now())
+	resetWorktreeChild := func(ctx context.Context) error {
+		newRepo := initRulesWorktreeRepo(ctx, t)
+		newWTBase := t.TempDir()
+		wt, wtErr := workspace.CreateWorktree(ctx, &workspace.CreateWorktreeOptions{
+			RepoPath:        newRepo,
+			WorktreeBaseDir: newWTBase,
+			ID:              "ch-wt-1",
+		})
+		if wtErr != nil {
+			return wtErr
+		}
+		if wErr := os.WriteFile(filepath.Join(wt.Path, "ch-wt-1.txt"), []byte("worker\n"), 0o600); wErr != nil {
+			return wErr
+		}
+		runRulesGit(ctx, t, wt.Path, "add", "ch-wt-1.txt")
+		runRulesGit(ctx, t, wt.Path, "commit", "-m", "worker change")
+		_, err := db.ExecContext(ctx,
+			`UPDATE child_run
+			SET workspace_root = ?, worktree_branch = ?, worktree_repo = ?, worktree_base_commit = ?,
+				harvest_state = '', harvest_strategy = '', harvest_commit = '', harvested_at = ''
+			WHERE id = 'ch-wt-1'`,
+			wt.Path, wt.Branch, wt.RepoRoot, wt.BaseCommit,
+		)
+		return err
+	}
 	childOperations, err := child.NewOperations(&child.OperationDeps{
 		Store:    childStore,
+		Harvests: childStore,
+		Sessions: childSessions,
 		Registry: childRegistry,
 		Runs:     noopChildCanceller{},
 		Now:      clock.Now,
@@ -1198,27 +1230,29 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				return err
 			}
 			reseeds := map[string]func(context.Context) error{
-				"evals.activate": resetProposedEval,
-				"evals.retire":   resetActiveEval,
-				"evals.update":   resetActiveEval,
-				"kb.remove":      seedKnowledgeSource,
-				"kb.unembed":     seedEmbedded,
-				"memory.forget":  seedMemory,
-				"memory.purge":   seedMemory,
-				"profile.accept": resetProfileCandidate,
-				"profile.date":   resetProfileActive,
-				"profile.forget": resetProfileActive,
-				"profile.reject": resetProfileActive,
-				"profile.set":    resetProfileSetTarget,
-				"skills.accept":  resetQuarantinedSkill,
-				"skills.reject":  resetQuarantinedSkill,
-				"skills.disable": resetActiveSkill,
-				"plugin.approve": seedPlugin,
-				"plugin.remove":  seedPlugin,
-				"goals.approve":  resetGoalPending,
-				"goals.cancel":   resetGoalPending,
-				"goals.pause":    resetGoalPending,
-				"goals.resume":   resetGoalPaused,
+				"children.discard": resetWorktreeChild,
+				"children.merge":   resetWorktreeChild,
+				"evals.activate":   resetProposedEval,
+				"evals.retire":     resetActiveEval,
+				"evals.update":     resetActiveEval,
+				"kb.remove":        seedKnowledgeSource,
+				"kb.unembed":       seedEmbedded,
+				"memory.forget":    seedMemory,
+				"memory.purge":     seedMemory,
+				"profile.accept":   resetProfileCandidate,
+				"profile.date":     resetProfileActive,
+				"profile.forget":   resetProfileActive,
+				"profile.reject":   resetProfileActive,
+				"profile.set":      resetProfileSetTarget,
+				"skills.accept":    resetQuarantinedSkill,
+				"skills.reject":    resetQuarantinedSkill,
+				"skills.disable":   resetActiveSkill,
+				"plugin.approve":   seedPlugin,
+				"plugin.remove":    seedPlugin,
+				"goals.approve":    resetGoalPending,
+				"goals.cancel":     resetGoalPending,
+				"goals.pause":      resetGoalPending,
+				"goals.resume":     resetGoalPaused,
 			}
 			for i := range bindings {
 				id, handle, preview := bindings[i].ID, bindings[i].Handle, bindings[i].Preview
@@ -1334,7 +1368,10 @@ var registrySampleInput = map[string]string{
 	"aura_center_log":             `{"run_id":"cc-1"}`,
 	"aura_center_status":          `{}`,
 	"aura_children_cancel":        `{"id":"ch-1"}`,
+	"aura_children_diff":          `{"id":"ch-wt-1"}`,
+	"aura_children_discard":       `{"id":"ch-wt-1","force":true}`,
 	"aura_children_list":          `{}`,
+	"aura_children_merge":         `{"id":"ch-wt-1","strategy":"squash"}`,
 	"aura_children_show":          `{"id":"ch-1"}`,
 	"aura_config_check":           `{}`,
 	"aura_config_inspect":         `{}`,
@@ -1861,4 +1898,95 @@ func (b *rulesSmartHomeBridge) CallService(_ context.Context, call *smarthome.Se
 func (b *rulesSmartHomeBridge) Subscribe(ctx context.Context, _ func(context.Context, *smarthome.StateChangeEvent), _ func(bool, string)) error {
 	<-ctx.Done()
 	return ctx.Err()
+}
+
+func runRulesGit(ctx context.Context, t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"GIT_AUTHOR_NAME=Rules",
+		"GIT_AUTHOR_EMAIL=rules@example.com",
+		"GIT_COMMITTER_NAME=Rules",
+		"GIT_COMMITTER_EMAIL=rules@example.com",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, string(out))
+	}
+}
+
+func initRulesWorktreeRepo(ctx context.Context, t *testing.T) string {
+	t.Helper()
+	repoDir := t.TempDir()
+	runRulesGit(ctx, t, repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("base\n"), 0o600); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runRulesGit(ctx, t, repoDir, "add", ".")
+	runRulesGit(ctx, t, repoDir, "commit", "-m", "init")
+	return repoDir
+}
+
+func seedRulesWorktreeChild(t *testing.T, store *child.SQLiteStore, sessions turnstore.SessionService, repoDir, wtBase, id string, now time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := sessions.Get(ctx, operationtest.SessionID); err != nil {
+		if cErr := sessions.Create(ctx, &turn.Session{
+			ID:        operationtest.SessionID,
+			OwnerID:   principal.OwnerID,
+			AgentID:   rulesAgentID,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); cErr != nil {
+			t.Fatalf("create rules parent session: %v", cErr)
+		}
+	}
+	if err := sessions.Create(ctx, &turn.Session{
+		ID:        "child/" + id,
+		OwnerID:   principal.OwnerID,
+		AgentID:   rulesAgentID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("create rules child session: %v", err)
+	}
+	wt, err := workspace.CreateWorktree(ctx, &workspace.CreateWorktreeOptions{
+		RepoPath:        repoDir,
+		WorktreeBaseDir: wtBase,
+		ID:              id,
+	})
+	if err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wt.Path, id+".txt"), []byte("worker "+id+"\n"), 0o600); err != nil {
+		t.Fatalf("write %s.txt: %v", id, err)
+	}
+	runRulesGit(ctx, t, wt.Path, "add", id+".txt")
+	runRulesGit(ctx, t, wt.Path, "commit", "-m", "worker change "+id)
+
+	if err := store.InsertRun(ctx, &child.Run{
+		ID:                 id,
+		IdempotencyKey:     "idemp-" + id,
+		ParentSessionID:    operationtest.SessionID,
+		ParentTurnID:       "turn-rules-1",
+		ParentInvocation:   "inv-" + id,
+		ChildSessionID:     "child/" + id,
+		DurableKey:         "dur-" + id,
+		ContextDigest:      "sha256:rules",
+		GrantsJSON:         `{}`,
+		BudgetJSON:         `{}`,
+		State:              child.StatusSucceeded,
+		Deadline:           now.Add(time.Hour),
+		CreatedAt:          now,
+		UpdatedAt:          now,
+		WorkspaceRoot:      wt.Path,
+		WorktreeBranch:     wt.Branch,
+		WorktreeRepo:       wt.RepoRoot,
+		WorktreeBaseCommit: wt.BaseCommit,
+	}); err != nil {
+		t.Fatalf("InsertRun %s: %v", id, err)
+	}
 }

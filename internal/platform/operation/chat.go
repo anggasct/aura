@@ -335,7 +335,14 @@ func (c *Chat) invoke(ctx context.Context, pending *chatCall) command.OperationR
 		reply.Fate = command.FatePerformed
 		return reply
 	}
-	return recordedReply(descriptor.ID, lines)
+	reply := recordedReply(descriptor.ID, lines)
+	var sessionSwitch struct {
+		NewSessionID string `json:"new_session_id"`
+	}
+	if json.Unmarshal(result.Data, &sessionSwitch) == nil && strings.TrimSpace(sessionSwitch.NewSessionID) != "" {
+		reply.SessionID = strings.TrimSpace(sessionSwitch.NewSessionID)
+	}
+	return reply
 }
 
 func previewLines(preview *Preview) []string {

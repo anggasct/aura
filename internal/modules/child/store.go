@@ -24,7 +24,8 @@ const selectChildRunColumns = `SELECT id, idempotency_key, parent_session_id, pa
 	background, suppress_completion_wakeup, agent_id, parent_origin, parent_reply_context_json,
 	parent_wakeup_depth, parent_tainted, parent_taint_source, generation, task_summary, parent_agent_id,
 	workspace_root, worktree_branch, worktree_repo, worktree_base_commit,
-	error_code, error_message, failed_tool FROM child_run`
+	error_code, error_message, failed_tool,
+	harvest_state, harvest_strategy, harvest_commit, harvested_at FROM child_run`
 
 type Run struct {
 	ID                       string
@@ -74,6 +75,10 @@ type Run struct {
 	ErrorCode                string
 	ErrorMessage             string
 	FailedTool               string
+	HarvestState             string
+	HarvestStrategy          string
+	HarvestCommit            string
+	HarvestedAt              string
 }
 
 type StoredResult struct {
@@ -244,6 +249,7 @@ func scanRun(rows *sql.Rows) (Run, error) {
 		&run.TaskSummary, &run.ParentAgentID,
 		&run.WorkspaceRoot, &run.WorktreeBranch, &run.WorktreeRepo, &run.WorktreeBaseCommit,
 		&run.ErrorCode, &run.ErrorMessage, &run.FailedTool,
+		&run.HarvestState, &run.HarvestStrategy, &run.HarvestCommit, &run.HarvestedAt,
 	); err != nil {
 		return Run{}, sqlite.Classify(fmt.Errorf("scan child run: %w", err))
 	}
@@ -1143,6 +1149,61 @@ func (s *SQLiteStore) MarkOutboxDelivered(ctx context.Context, childID string, g
 	)
 	if err != nil {
 		return sqlite.Classify(fmt.Errorf("mark child outbox delivered: %w", err))
+	}
+	return nil
+}
+
+const (
+	HarvestStateMerged    = "merged"
+	HarvestStateDiscarded = "discarded"
+)
+
+type HarvestRecorder interface {
+	SetHarvestState(ctx context.Context, id, state, strategy, commitOID string, now time.Time) error
+}
+
+func (s *SQLiteStore) SetHarvestState(ctx context.Context, id, state, strategy, commitOID string, now time.Time) error {
+	if s == nil || s.db == nil {
+		return errNilArgument("db")
+	}
+	trimmedID := strings.TrimSpace(id)
+	if trimmedID == "" {
+		return Errorf(ErrorCodeInvalidArgument, "child id must not be empty")
+	}
+	switch state {
+	case HarvestStateMerged, HarvestStateDiscarded:
+	default:
+		return Errorf(ErrorCodeInvalidArgument, "invalid harvest state")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowFormatted := sqlite.FormatTime(now.UTC())
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE child_run
+		SET harvest_state = ?, harvest_strategy = ?, harvest_commit = ?, harvested_at = ?, updated_at = ?
+		WHERE id = ? AND harvest_state = ''`,
+		state, strategy, commitOID, nowFormatted, nowFormatted, trimmedID,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("set child harvest state: %w", err))
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("check child harvest rows: %w", err))
+	}
+	if affected == 0 {
+		run, found, getErr := s.GetRun(ctx, trimmedID)
+		if getErr != nil {
+			return getErr
+		}
+		if !found {
+			return Errorf(ErrorCodeChildNotFound, "child is not found")
+		}
+		if run.HarvestState != "" {
+			return Errorf(ErrorCodeHarvestAlreadyDone, "child worktree has already been harvested")
+		}
+		return Errorf(ErrorCodeChildConflict, "child harvest state could not be updated")
 	}
 	return nil
 }

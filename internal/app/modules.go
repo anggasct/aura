@@ -782,6 +782,8 @@ func (b *build) buildServerChildren(_ context.Context) error {
 		ModelName:       b.primaryModel(),
 		ResolveModel:    childModelResolver(b.registry, b.cfg),
 		Worktrees:       b.childWorktreeManager(),
+		Checkpoints:     b.checkpoints,
+		Tracker:         b.workspaceTracker,
 		Unconfined:      unconfinedFunc,
 	})
 	if err != nil {
