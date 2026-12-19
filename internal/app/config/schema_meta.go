@@ -147,7 +147,7 @@ func sectionMeta(section string) FieldMeta {
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "broadcast"}
 	case "reviewer", "self_improvement":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "security"}
-	case "vision", "speech", "talk", "resilience":
+	case "vision", "speech", "talk", "meetings", "resilience":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "media"}
 	case "logging", "terminal":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeNodeLocal, Group: "operations"}

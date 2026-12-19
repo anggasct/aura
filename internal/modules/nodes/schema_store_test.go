@@ -50,6 +50,7 @@ func TestNodesSchemaConstraintsAndCascade(t *testing.T) {
 		Capabilities: []ManifestCapability{
 			{ID: CapMessagesSend, OSSupported: true, OSPermission: OSPermGranted, HazardClass: HazardSecurityCritical},
 			{ID: CapLocationPlaces, OSSupported: true, OSPermission: OSPermGranted, HazardClass: HazardInformational},
+			{ID: CapAudioMeetingCapture, OSSupported: true, OSPermission: OSPermGranted, HazardClass: HazardSecurityCritical},
 		},
 	})
 	if err != nil {
@@ -59,6 +60,16 @@ func TestNodesSchemaConstraintsAndCascade(t *testing.T) {
 	if _, err := db.ExecContext(t.Context(), `
 		UPDATE device_node_capability SET policy = 'allowed' WHERE device_id = 'dev000000001' AND capability_id = 'messages.send'`); err == nil {
 		t.Fatalf("expected CHECK constraint failure when loosening messages.send policy")
+	}
+	if _, err := db.ExecContext(t.Context(), `
+		UPDATE device_node_capability SET policy = 'allowed' WHERE device_id = 'dev000000001' AND capability_id = 'audio.meeting_capture'`); err == nil {
+		t.Fatalf("expected CHECK constraint failure when setting audio.meeting_capture policy to allowed")
+	}
+	if _, err := store.EnableCapabilitySync(t.Context(), "dev000000001", CapAudioMeetingCapture, PolicyAllowed, nil, "owner-1"); err == nil {
+		t.Fatalf("expected store validation error when enabling audio.meeting_capture with allowed policy")
+	}
+	if _, err := store.EnableCapabilitySync(t.Context(), "dev000000001", CapAudioMeetingCapture, PolicyWhileInUse, nil, "owner-1"); err != nil {
+		t.Fatalf("expected while_in_use policy to succeed for audio.meeting_capture: %v", err)
 	}
 
 	if _, err := db.ExecContext(t.Context(), `

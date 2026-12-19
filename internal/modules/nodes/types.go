@@ -38,6 +38,7 @@ const (
 	CapHealthSummary         = "health.summary"
 	CapCommandsDevice        = "commands.device"
 	CapCommandsDesktopAction = "commands.desktop_action"
+	CapAudioMeetingCapture   = "audio.meeting_capture"
 
 	PolicyAskEachTime = "ask_each_time"
 	PolicyWhileInUse  = "while_in_use"
@@ -91,11 +92,12 @@ const (
 )
 
 type CapabilitySpec struct {
-	ID               string
-	DefaultPolicy    string
-	HazardClass      string
-	VisibleIndicator bool
-	PolicyLocked     bool
+	ID                  string
+	DefaultPolicy       string
+	HazardClass         string
+	VisibleIndicator    bool
+	PolicyLocked        bool
+	ForbidAllowedPolicy bool
 }
 
 var capabilityCatalog = map[string]CapabilitySpec{
@@ -113,6 +115,7 @@ var capabilityCatalog = map[string]CapabilitySpec{
 	CapHealthSummary:         {ID: CapHealthSummary, DefaultPolicy: PolicyAllowed, HazardClass: HazardInformational},
 	CapCommandsDevice:        {ID: CapCommandsDevice, DefaultPolicy: PolicyAllowed, HazardClass: HazardReversibleEnv},
 	CapCommandsDesktopAction: {ID: CapCommandsDesktopAction, DefaultPolicy: PolicyAskEachTime, HazardClass: HazardReversibleEnv},
+	CapAudioMeetingCapture:   {ID: CapAudioMeetingCapture, DefaultPolicy: PolicyAskEachTime, HazardClass: HazardSecurityCritical, VisibleIndicator: true, ForbidAllowedPolicy: true},
 }
 
 func LookupCapability(id string) (CapabilitySpec, bool) {

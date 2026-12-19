@@ -34,6 +34,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - kb: Manage knowledge collections: list, show, check, rebuild (owner), add?, refresh?, remove^, embed^, unembed^, trust (host), untrust (owner), folder add (host), folder list (host), folder sync?, folder remove (host)
 - limitations: Inspect, report, and triage recorded Aura limitations: list, show, summary, report?, add (owner), triage (owner), promote-eval (owner)
 - mcp: Review configured MCP servers and their trust state: list, trust approve^, trust revoke?, serve (host)
+- meetings: Consent-first meeting capture, live notes, private Q&A, synthesis, and approved follow-ups: start (owner), stop (owner), list, get, transcript, search, ask, followup-apply (owner), followup-send^, erase (owner)
 - memory: Inspect and forget projected session memory: inspect, search, forget^, purge^, consolidate (owner), graph-search, graph-rebuild (owner), playbooks-list, playbooks-approve (owner), playbooks-retire (owner)
 - mesh: Manage multi-node E2EE mesh sync and leader fencing: status (owner), peers-list (owner), peers-approve (owner), peers-revoke (owner), sync-now (owner), failover (owner)
 - models: Inspect model routes and circuit breaker states: routes, circuits, circuit-reset?

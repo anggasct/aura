@@ -523,6 +523,20 @@ telephony:
     auth_token_ref: ""
     caller_id_e164: ""
     webhook_signing_secret_ref: ""
+meetings:
+  enabled: false
+  default_jurisdiction_mode: all_party
+  bot_display_name_template: '{{.OwnerName}}''s Aura Assistant (Notes)'
+  local_stt_provider: ""
+  allow_cloud_stt_fallback: false
+  min_segment_confidence: 0.45
+  rolling_notes_interval: 45s
+  max_duration: 2h0m0s
+  warning_before_limit: 5m0s
+  max_session_cost_micros: 500000
+  default_retention: 2160h0m0s
+  confidential_retention: 168h0m0s
+  retain_audio_allowed: false
 limitations:
   enabled: true
   agent_reports_per_hour: 20

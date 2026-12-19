@@ -51,6 +51,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
+	"github.com/anggasct/aura/internal/modules/meetings"
 	"github.com/anggasct/aura/internal/modules/memory"
 	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/modules/mesh"
@@ -992,6 +993,7 @@ type serverBuild struct {
 	proactiveMod             *proactive.Module
 	smarthomeMod             *smarthome.Module
 	ambientMod               *ambient.Module
+	meetingsMod              *meetings.Module
 	selfImproveMod           *selfimprove.Module
 	reviewerMod              *reviewer.Module
 	actionReviewer           *lateActionReviewer
@@ -2359,7 +2361,7 @@ func (b *build) buildServerSurface(ctx context.Context) error {
 	steps := []func() error{
 		b.buildChannelHost,
 		b.buildBroadcast,
-		b.buildSchedule,
+		func() error { return b.buildSchedule(ctx) },
 		b.wireChildParts,
 		b.buildOperations,
 		func() error { return b.buildWorkflowHost(ctx) },
@@ -2446,7 +2448,7 @@ func (b *build) buildBroadcast() error {
 	}})
 }
 
-func (b *build) buildSchedule() error {
+func (b *build) buildSchedule(ctx context.Context) error {
 	cfg, db, logger, s := b.cfg, b.db, b.logger, b.server
 	scheduleRecorder, err := telemetry.NewScheduleRecorder(b.meters())
 	if err != nil {
@@ -2519,7 +2521,7 @@ func (b *build) buildSchedule() error {
 		nodeApprovalCards = s.durableApprovals.Store()
 	}
 	s.nodeTransport = &deferredAppNodeTransport{}
-	nodeSecrets := slices.Concat(configuredToolSecrets(cfg.Tools), emailAccountSecrets(cfg), activePluginSecrets(context.Background(), cfg, db))
+	nodeSecrets := slices.Concat(configuredToolSecrets(cfg.Tools), emailAccountSecrets(cfg), activePluginSecrets(ctx, cfg, db))
 	nodesMod, err := buildNodesModule(&nodesModuleWiring{
 		cfg:           cfg.Nodes,
 		db:            db,
@@ -2571,7 +2573,7 @@ func (b *build) buildSchedule() error {
 	if err := b.group.Add(server.Background("proactive_pass", s.proactiveMod.Run)); err != nil {
 		return err
 	}
-	goalFallbackDefs := goalFallbackToolDefinitions(context.Background(), cfg, db, b.broker)
+	goalFallbackDefs := goalFallbackToolDefinitions(ctx, cfg, db, b.broker)
 	s.goalWorkflows = &lateGoalWorkflowPort{
 		cfg:      cfg,
 		db:       db,
@@ -2579,7 +2581,7 @@ func (b *build) buildSchedule() error {
 		broker:   b.broker,
 		fallback: goalFallbackDefs,
 	}
-	s.goalsMod, err = buildGoalsModule(context.Background(), &goalsModuleWiring{
+	s.goalsMod, err = buildGoalsModule(ctx, &goalsModuleWiring{
 		cfg:           cfg,
 		db:            db,
 		workflowPort:  s.goalWorkflows,
@@ -2749,10 +2751,59 @@ func (b *build) buildSchedule() error {
 			return err
 		}
 	}
+	var meetingLocalLLM llm.LLM
+	var meetingCloudLLM llm.LLM
+	if b.models != nil {
+		for name := range cfg.Models.Definitions {
+			def := cfg.Models.Definitions[name]
+			if def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
+				if resolved, mErr := b.models.LLM(ctx, name); mErr == nil {
+					meetingLocalLLM = resolved
+					break
+				}
+			}
+		}
+		meetingModelID := b.primaryModel()
+		if meetingModelID != "" {
+			if resolved, mErr := b.models.LLM(ctx, meetingModelID); mErr == nil {
+				if def, ok := cfg.Models.Definitions[meetingModelID]; ok && def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
+					if meetingLocalLLM == nil {
+						meetingLocalLLM = resolved
+					}
+				} else {
+					meetingCloudLLM = resolved
+				}
+			}
+		}
+	}
+	s.meetingsMod, err = buildMeetingsModule(&meetingsModuleWiring{
+		cfg:      cfg,
+		db:       db,
+		stt:      b.speechService,
+		localLLM: meetingLocalLLM,
+		cloudLLM: meetingCloudLLM,
+		hub:      s.appHub,
+		nodesSvc: s.nodesMod.Service(),
+		now:      b.clock.Now,
+		logger:   logger,
+	})
+	if err != nil {
+		return err
+	}
+	if operationGroupEnabled(cfg, meetings.GroupName) {
+		if err := b.registerModule("meetings", s.meetingsMod); err != nil {
+			return err
+		}
+		if err := b.group.Add(server.Background("meetings_retention", func(ctx context.Context) {
+			_ = s.meetingsMod.RunRetentionReaper(ctx)
+		})); err != nil {
+			return err
+		}
+	}
 	var talkModel llm.LLM
 	talkModelID := b.primaryModel()
 	if b.models != nil && talkModelID != "" {
-		if resolved, mErr := b.models.LLM(context.Background(), talkModelID); mErr == nil {
+		if resolved, mErr := b.models.LLM(ctx, talkModelID); mErr == nil {
 			talkModel = resolved
 		}
 	}
@@ -2902,7 +2953,7 @@ func (b *build) buildSchedule() error {
 		return err
 	}
 	if cfg.Mesh.Enabled {
-		if err := s.meshMod.Service().EnsureLocalPeer(context.Background()); err != nil {
+		if err := s.meshMod.Service().EnsureLocalPeer(ctx); err != nil {
 			return err
 		}
 		if err := b.group.Add(server.Background("mesh_sync", s.meshMod.Run)); err != nil {
@@ -2929,7 +2980,7 @@ func (b *build) buildSchedule() error {
 		return err
 	}
 	if cfg.Constitution.Enabled || cfg.Constitution.Required {
-		if err := constitutionMod.Service().VerifyBoot(context.Background(), principal.OwnerID); err != nil {
+		if err := constitutionMod.Service().VerifyBoot(ctx, principal.OwnerID); err != nil {
 			return err
 		}
 	}
@@ -3553,11 +3604,15 @@ func (b *build) buildProbe() error {
 				return setupErr
 			}
 		}
+		var meetingsSvc *meetings.Service
+		if s.meetingsMod != nil && operationGroupEnabled(cfg, meetings.GroupName) {
+			meetingsSvc = s.meetingsMod.Service()
+		}
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			s.canvasMod.Service(), s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), s.reviewerMod, nodesSvc,
+			s.canvasMod.Service(), s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), meetingsSvc, s.reviewerMod, nodesSvc,
 			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			b.logger,

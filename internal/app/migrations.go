@@ -23,6 +23,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
+	"github.com/anggasct/aura/internal/modules/meetings"
 	"github.com/anggasct/aura/internal/modules/memory"
 	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/modules/mesh"
@@ -112,6 +113,7 @@ func Schemas() []sqlite.SchemaOwner {
 		constitution.Schema(),
 		telephony.Schema(),
 		avatar.Schema(),
+		meetings.Schema(),
 	}
 }
 

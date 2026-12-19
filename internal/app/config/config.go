@@ -28,6 +28,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/lsptools"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
+	"github.com/anggasct/aura/internal/modules/meetings"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/mesh"
 	"github.com/anggasct/aura/internal/modules/nodes"
@@ -139,6 +140,7 @@ type Config struct {
 	Speech          speech.Config               `json:"speech"`
 	Talk            talk.Config                 `json:"talk"`
 	Telephony       telephony.Config            `json:"telephony"`
+	Meetings        meetings.Config             `json:"meetings"`
 	Knowledge       *knowledge.Config           `json:"knowledge,omitempty"`
 	Limitations     *limitation.Config          `json:"limitations,omitempty"`
 	SelfImprovement *selfimprove.Config         `json:"self_improvement,omitempty"`
@@ -218,6 +220,7 @@ func Default() Config {
 		Speech:          speech.Default(),
 		Talk:            talk.Default(),
 		Telephony:       telephony.Default(),
+		Meetings:        meetings.Default(),
 		Context:         &defaultContext,
 		Profile:         &defaultProfile,
 		Children:        child.Default(),

@@ -215,6 +215,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		configkit.Under("speech", cfg.Speech.Validate()),
 		configkit.Under("talk", cfg.Talk.Validate()),
 		configkit.Under("telephony", cfg.Telephony.Validate()),
+		configkit.Under("meetings", cfg.Meetings.Validate()),
 		configkit.Under("owner", principal.ValidateOwner(cfg.Owner)),
 		validateAgents(cfg.Agents),
 		configkit.Under("bindings", auraagent.ValidateBindings(cfg.Bindings)),

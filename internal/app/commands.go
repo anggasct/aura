@@ -45,6 +45,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
+	"github.com/anggasct/aura/internal/modules/meetings"
 	"github.com/anggasct/aura/internal/modules/memory"
 	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/modules/mesh"
@@ -247,6 +248,7 @@ func operationCatalogs() []operation.Catalog {
 		knowledge.Catalog(),
 		limitation.Catalog(),
 		mcp.Catalog(),
+		meetings.Catalog(),
 		memory.Catalog(),
 		model.Catalog(),
 		nodeclient.Catalog(),
@@ -291,6 +293,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.SmartHome.Enabled
 	case ambient.GroupName:
 		return cfg.Ambient.Enabled
+	case meetings.GroupName:
+		return cfg.Meetings.Enabled
 	case limitation.GroupName, capabilityeval.GroupName:
 		return cfg.Limitations == nil || cfg.Limitations.Enabled
 	case benchmark.GroupName:
@@ -1451,6 +1455,15 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	meetingsMod, err := buildMeetingsModule(&meetingsModuleWiring{
+		cfg:    cfg,
+		db:     a.db,
+		stt:    speechSvc,
+		logger: a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	federationMod, err := federation.New(&federation.ModuleDeps{
 		Config:  cfg.Federation,
 		DB:      a.db,
@@ -1559,6 +1572,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		knowledgeOperations.Bindings(),
 		limitationOperations.Bindings(),
 		mcpOperations.Bindings(),
+		meetingsMod.Bindings(),
 		memoryOperations.Bindings(),
 		modelOperations.Bindings(),
 		privacyOperations.Bindings(),

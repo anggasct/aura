@@ -145,6 +145,7 @@ const (
 	MessageCommandSummaryHome          = "command_summary_home"
 	MessageCommandSummaryAmbient       = "command_summary_ambient"
 	MessageCommandSummaryAvatar        = "command_summary_avatar"
+	MessageCommandSummaryMeetings      = "command_summary_meetings"
 	MessageCommandSummaryTalk          = "command_summary_talk"
 	MessageCommandSummaryTelephony     = "command_summary_telephony"
 	MessageCommandSummaryFederation    = "command_summary_federation"
@@ -350,6 +351,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryHome:          "Observe and control allowed Home Assistant devices",
 		MessageCommandSummaryAmbient:       "Manage ambient device and spatial nodes, zero-LLM rules, and safe actuation",
 		MessageCommandSummaryAvatar:        "Manage per-persona animated avatar presence and likeness consent records",
+		MessageCommandSummaryMeetings:      "Consent-first meeting capture, live notes, private Q&A, synthesis, and approved follow-ups",
 		MessageCommandSummaryTalk:          "Manage realtime Talk Mode preferences and active voice sessions",
 		MessageCommandSummaryTelephony:     "Manage two-direction voice telephony calls, disclosure policies, and live call controls",
 		MessageCommandSummaryFederation:    "Manage A2A federation peers and delegated tasks",
@@ -498,6 +500,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryHome:          "Pantau dan kendalikan perangkat Home Assistant yang diizinkan",
 		MessageCommandSummaryAmbient:       "Kelola node perangkat dan spasial ambien, aturan tanpa LLM, dan aktuasi aman",
 		MessageCommandSummaryAvatar:        "Kelola kehadiran avatar animasi per persona dan catatan persetujuan kemiripan",
+		MessageCommandSummaryMeetings:      "Rekam rapat berbasis persetujuan, catatan langsung, tanya jawab privat, ringkasan, dan tindak lanjut disetujui",
 		MessageCommandSummaryTalk:          "Kelola preferensi Talk Mode real-time dan sesi suara aktif",
 		MessageCommandSummaryTelephony:     "Kelola panggilan telepon suara dua arah, kebijakan pengungkapan AI, dan kontrol panggilan langsung",
 		MessageCommandSummaryFederation:    "Kelola peer federasi A2A dan tugas yang didelegasikan",

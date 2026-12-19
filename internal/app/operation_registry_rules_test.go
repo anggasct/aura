@@ -44,6 +44,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/knowledge/knowledgetest"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
+	"github.com/anggasct/aura/internal/modules/meetings"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/memory/memorytest"
 	"github.com/anggasct/aura/internal/modules/mesh"
@@ -210,7 +211,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), constitution.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), mesh.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), telephony.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), constitution.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), meetings.Schema(), memory.Schema(), mesh.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), telephony.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -1135,6 +1136,68 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("ambient.New: %v", err)
 			}
+			meetingsMod, err := meetings.New(&meetings.ModuleDeps{
+				Config:       meetings.Default(),
+				DB:           db,
+				ApprovalGate: &rulesMeetingApprovalGate{},
+				Dispatcher:   &rulesMeetingDispatcher{},
+				Clock:        clock.Now,
+			})
+			if err != nil {
+				t.Fatalf("meetings.New: %v", err)
+			}
+			nowMeeting := clock.Now().UTC()
+			if err := meetingsMod.Store().CreateMeeting(t.Context(), &meetings.Meeting{
+				ID:          "mtg_rules_1",
+				OwnerID:     operationtest.OwnerID,
+				AgentID:     "main",
+				Title:       "Rules Meeting",
+				Status:      meetings.StatusCompleted,
+				CaptureMode: meetings.CaptureModeLocalDevice,
+				Consent: meetings.ConsentAttestation{
+					JurisdictionMode:     meetings.JurisdictionAllParty,
+					ParticipantsNotified: true,
+					AllPartyConfirmed:    true,
+					DisclosureMethod:     meetings.DisclosureVerbalRoom,
+					AttestedBy:           operationtest.OwnerID,
+					AttestedAt:           nowMeeting,
+				},
+				Tainted:   true,
+				StartedAt: nowMeeting,
+				ExpiresAt: nowMeeting.Add(24 * time.Hour),
+				CreatedAt: nowMeeting,
+				UpdatedAt: nowMeeting,
+			}); err != nil {
+				t.Fatalf("seed meeting: %v", err)
+			}
+			if err := meetingsMod.Store().InsertFollowUpDraft(t.Context(), &meetings.FollowUpDraft{
+				ID:              "mfd_rules_1",
+				MeetingID:       "mtg_rules_1",
+				Kind:            meetings.FollowUpEmail,
+				IsExternalSink:  true,
+				Status:          meetings.FollowUpStatusDraft,
+				Title:           "Rules Recap",
+				Recipients:      []string{"partner@example.com"},
+				Payload:         json.RawMessage(`{"subject":"Rules Recap","body":"Summary"}`),
+				ApprovalTokenID: "rules_appr_1",
+				CreatedAt:       nowMeeting,
+				UpdatedAt:       nowMeeting,
+			}); err != nil {
+				t.Fatalf("seed meeting followup draft: %v", err)
+			}
+			meetingsBindings := meetingsMod.Bindings()
+			for i := range meetingsBindings {
+				if meetingsBindings[i].ID == "meetings.followup-send" {
+					origHandle := meetingsBindings[i].Handle
+					meetingsBindings[i].Handle = func(ctx context.Context, call *operation.Call) (operation.Result, error) {
+						res, hErr := origHandle(ctx, call)
+						if hErr == nil {
+							_, _ = db.ExecContext(ctx, `UPDATE meeting_followup_draft SET status = 'draft' WHERE id = 'mfd_rules_1'`)
+						}
+						return res, hErr
+					}
+				}
+			}
 			ambPub, _, err := ed25519.GenerateKey(rand.Reader)
 			if err != nil {
 				t.Fatalf("ed25519.GenerateKey: %v", err)
@@ -1264,6 +1327,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				goalsMod.Bindings(),
 				smarthomeMod.Bindings(),
 				ambientMod.Bindings(),
+				meetingsBindings,
 				handoffOperations.Bindings(),
 				interpreterOperations.Bindings(),
 				operations.Bindings(),
@@ -1641,6 +1705,12 @@ var registrySampleInput = map[string]string{
 	"aura_constitution_trust_status":     `{}`,
 	"aura_constitution_trust_promote":    `{"operation_class":"read","target_level":"L1","replay_passed":true,"sig_alg":"ed25519","signer_key_id":"owner-1","signature_b64":"AAAA"}`,
 	"aura_constitution_estate_configure": `{"threshold_k":2,"total_n":3,"dead_man_window_days":30,"preserve_circles":["spouse_family"],"shred_circles":["private_self"],"post_mortem_simulation":"forbid"}`,
+	"aura_meetings_list":                 `{}`,
+	"aura_meetings_get":                  `{"meeting_id":"mtg_rules_1"}`,
+	"aura_meetings_transcript":           `{"meeting_id":"mtg_rules_1"}`,
+	"aura_meetings_search":               `{"query":"roadmap"}`,
+	"aura_meetings_ask":                  `{"meeting_id":"mtg_rules_1","question":"what was decided?"}`,
+	"aura_meetings_followup_send":        `{"meeting_id":"mtg_rules_1","draft_id":"mfd_rules_1","approval_token_id":"rules_appr_1"}`,
 }
 
 var (
@@ -2158,4 +2228,24 @@ func (*rulesAmbientDispatcher) QueryActuatorState(context.Context, string, strin
 		Status:     "executed",
 		ExecutedAt: time.Now().UTC(),
 	}, nil
+}
+
+type rulesMeetingApprovalGate struct{}
+
+func (*rulesMeetingApprovalGate) RequestExternalFollowUpApproval(_ context.Context, _ *meetings.ApprovalRequest) (*meetings.ApprovalReceipt, error) {
+	return &meetings.ApprovalReceipt{TokenID: "rules_appr_1", Approved: true}, nil
+}
+
+func (*rulesMeetingApprovalGate) VerifyApproval(_ context.Context, _, tokenID string) (bool, error) {
+	return tokenID == "rules_appr_1", nil
+}
+
+type rulesMeetingDispatcher struct{}
+
+func (*rulesMeetingDispatcher) SendExternal(_ context.Context, _ string, _ *meetings.FollowUpDraft) (string, error) {
+	return "eff_rules_ext_1", nil
+}
+
+func (*rulesMeetingDispatcher) ApplyOwnerItem(_ context.Context, _ string, _ *meetings.FollowUpDraft) (string, error) {
+	return "eff_rules_own_1", nil
 }

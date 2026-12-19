@@ -83,6 +83,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/lsptools"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
+	"github.com/anggasct/aura/internal/modules/meetings"
 	"github.com/anggasct/aura/internal/modules/memory"
 	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
 	"github.com/anggasct/aura/internal/modules/nodes"
@@ -6127,6 +6128,7 @@ func buildAppChannel(
 	talkMgr *talk.Manager,
 	telephonySvc *telephony.Service,
 	avatarSvc *avatar.Service,
+	meetingsSvc *meetings.Service,
 	reviewerMod *reviewer.Module,
 	nodesSvc *nodes.Service,
 	activitySvc appchannel.ActivityService,
@@ -6180,6 +6182,7 @@ func buildAppChannel(
 			Talk:                newAppTalkServiceAdapter(talkMgr),
 			Telephony:           newAppTelephonyServiceAdapter(telephonySvc),
 			Avatar:              newAppAvatarServiceAdapter(avatarSvc),
+			Meetings:            newAppMeetingsServiceAdapter(meetingsSvc),
 			OnPairingOpened:     onPairingOpened,
 			Canvas:              newAppCanvasServiceAdapter(canvasSvc),
 			CanvasHandler:       newAppCanvasFrameHandler(canvasSvc),
@@ -19509,4 +19512,225 @@ func querySingleStringColumn(ctx context.Context, conn interface {
 		return nil, err
 	}
 	return out, nil
+}
+
+type meetingsModuleWiring struct {
+	cfg      *appconfig.Config
+	db       *sql.DB
+	stt      speech.SpeechToTextPort
+	localLLM aurallm.LLM
+	cloudLLM aurallm.LLM
+	hub      *turn.SessionHub
+	nodesSvc *nodes.Service
+	now      func() time.Time
+	logger   *slog.Logger
+}
+
+func buildMeetingsModule(w *meetingsModuleWiring) (*meetings.Module, error) {
+	if w == nil || w.cfg == nil || w.db == nil {
+		return nil, errors.New("meetings wiring requires config and database")
+	}
+	var localCapture meetings.CaptureProvider
+	if w.nodesSvc != nil {
+		p, err := meetings.NewLocalDeviceCaptureProvider(&meetingsNodeAuthorizer{nodesSvc: w.nodesSvc})
+		if err != nil {
+			return nil, err
+		}
+		localCapture = p
+	}
+	var sttRouter *meetings.STTRouter
+	if w.stt != nil {
+		var localSTT speech.SpeechToTextPort
+		localProviderID := strings.TrimSpace(w.cfg.Meetings.LocalSTTProvider)
+		if localProviderID != "" && isLocalSpeechProvider(&w.cfg.Speech, localProviderID) {
+			localSTT = w.stt
+		} else {
+			localProviderID = ""
+		}
+		sttRouter = meetings.NewSTTRouter(&meetings.STTRouterOptions{
+			LocalSTT:             localSTT,
+			LocalProviderID:      localProviderID,
+			CloudSTT:             w.stt,
+			AllowCloudFallback:   w.cfg.Meetings.AllowCloudSTTFallback,
+			MinSegmentConfidence: w.cfg.Meetings.MinSegmentConfidence,
+		})
+	}
+	var synth meetings.Synthesizer
+	if w.localLLM != nil || w.cloudLLM != nil {
+		s, err := meetings.NewLLMSynthesizer(&meetings.LLMSynthesizerOptions{
+			LocalLLM:      w.localLLM,
+			CloudLLM:      w.cloudLLM,
+			PrivacyConfig: w.cfg.Privacy,
+			SecretSource:  &strictSecretSource{cfg: w.cfg},
+			Clock:         w.now,
+		})
+		if err != nil {
+			return nil, err
+		}
+		synth = s
+	}
+	var pub meetings.EventPublisher
+	if w.hub != nil {
+		pub = &meetingsHubPublisher{hub: w.hub}
+	}
+	return meetings.New(&meetings.ModuleDeps{
+		Config:       w.cfg.Meetings,
+		DB:           w.db,
+		LocalCapture: localCapture,
+		STTRouter:    sttRouter,
+		Synthesizer:  synth,
+		Publisher:    pub,
+		Clock:        w.now,
+		Logger:       w.logger,
+	})
+}
+
+type meetingsNodeAuthorizer struct {
+	nodesSvc *nodes.Service
+}
+
+func (a *meetingsNodeAuthorizer) CheckMeetingCapture(ctx context.Context, ownerID, deviceID string) error {
+	if a == nil || a.nodesSvc == nil {
+		return errors.New("nodes service unavailable")
+	}
+	_, err := a.nodesSvc.ResolveTargetDevice(ctx, ownerID, nodes.CapAudioMeetingCapture, deviceID, "", "")
+	return err
+}
+
+func (a *meetingsNodeAuthorizer) StartMeetingCapture(ctx context.Context, ownerID, deviceID, meetingID string, confidential bool) error {
+	if a == nil || a.nodesSvc == nil {
+		return errors.New("nodes service unavailable")
+	}
+	payload, err := json.Marshal(map[string]any{
+		"meeting_id":   meetingID,
+		"confidential": confidential,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = a.nodesSvc.DispatchCommand(ctx, &nodes.DispatchRequest{
+		OwnerID:      ownerID,
+		DeviceID:     deviceID,
+		CapabilityID: nodes.CapAudioMeetingCapture,
+		Action:       "start",
+		Params:       payload,
+	})
+	return err
+}
+
+func (a *meetingsNodeAuthorizer) StopMeetingCapture(ctx context.Context, ownerID, deviceID, meetingID, reason string) error {
+	if a == nil || a.nodesSvc == nil {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]any{
+		"meeting_id": meetingID,
+		"reason":     reason,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = a.nodesSvc.DispatchCommand(ctx, &nodes.DispatchRequest{
+		OwnerID:      ownerID,
+		DeviceID:     deviceID,
+		CapabilityID: nodes.CapAudioMeetingCapture,
+		Action:       "stop",
+		Params:       payload,
+	})
+	return err
+}
+
+type meetingsHubPublisher struct {
+	hub *turn.SessionHub
+}
+
+func (p *meetingsHubPublisher) PublishMeetingEvent(_ context.Context, ev *meetings.MeetingEvent) error {
+	if p == nil || p.hub == nil || ev == nil {
+		return nil
+	}
+	raw, err := json.Marshal(ev.Payload)
+	if err != nil {
+		return err
+	}
+	p.hub.Publish(ev.OwnerID, &turn.HubFrame{
+		Stream:  turn.HubStreamMeeting,
+		Type:    ev.Type,
+		Payload: raw,
+	})
+	return nil
+}
+
+type appMeetingsServiceAdapter struct {
+	svc *meetings.Service
+}
+
+func newAppMeetingsServiceAdapter(svc *meetings.Service) appchannel.MeetingService {
+	if svc == nil {
+		return nil
+	}
+	return &appMeetingsServiceAdapter{svc: svc}
+}
+
+func (a *appMeetingsServiceAdapter) StartMeeting(ctx context.Context, ownerID string, body json.RawMessage) (any, error) {
+	var req meetings.StartMeetingRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	req.OwnerID = ownerID
+	return a.svc.StartMeeting(ctx, &req)
+}
+
+func (a *appMeetingsServiceAdapter) StopMeeting(ctx context.Context, ownerID, meetingID, reason string) (any, error) {
+	return a.svc.StopMeeting(ctx, ownerID, meetingID, reason)
+}
+
+func (a *appMeetingsServiceAdapter) ResolveObjectionDisposition(ctx context.Context, ownerID, meetingID, disposition string) error {
+	return a.svc.ResolveObjectionDisposition(ctx, ownerID, meetingID, disposition)
+}
+
+func (a *appMeetingsServiceAdapter) ListMeetings(ctx context.Context, ownerID string, limit int) (any, error) {
+	return a.svc.ListMeetings(ctx, ownerID, limit)
+}
+
+func (a *appMeetingsServiceAdapter) GetMeeting(ctx context.Context, ownerID, meetingID string) (any, error) {
+	return a.svc.GetMeetingDetail(ctx, ownerID, meetingID)
+}
+
+func (a *appMeetingsServiceAdapter) GetTranscript(ctx context.Context, ownerID, meetingID string, fromSeq int64, limit int) (any, error) {
+	return a.svc.GetTranscript(ctx, ownerID, meetingID, fromSeq, limit)
+}
+
+func (a *appMeetingsServiceAdapter) RenameSpeaker(ctx context.Context, ownerID, meetingID, speakerLabel, displayName string) (any, error) {
+	return a.svc.RenameSpeaker(ctx, ownerID, meetingID, speakerLabel, displayName)
+}
+
+func (a *appMeetingsServiceAdapter) AskPrivateQuestion(ctx context.Context, ownerID, meetingID, question string) (any, error) {
+	return a.svc.AskPrivateQuestion(ctx, ownerID, meetingID, question)
+}
+
+func (a *appMeetingsServiceAdapter) RequestFollowUpSend(ctx context.Context, ownerID, meetingID, draftID string) (any, error) {
+	return a.svc.RequestFollowUpSendApproval(ctx, ownerID, meetingID, draftID)
+}
+
+func (a *appMeetingsServiceAdapter) EraseMeeting(ctx context.Context, ownerID, meetingID string) error {
+	return a.svc.EraseMeeting(ctx, ownerID, meetingID)
+}
+
+func isLocalSpeechProvider(cfg *speech.Config, providerID string) bool {
+	if cfg == nil {
+		return false
+	}
+	p, ok := cfg.Providers[providerID]
+	if !ok || !p.AllowPrivateEndpoint {
+		return false
+	}
+	parsed, err := url.Parse(strings.TrimSpace(p.BaseURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate())
 }
