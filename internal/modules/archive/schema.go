@@ -2,9 +2,9 @@ package archive
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const archiveSchemaStepVersion = 93
+const archiveSchemaStepVersion = 94
 
-const schemaStep93SQL = `
+const schemaStep94SQL = `
 CREATE TABLE archive_tombstone (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
@@ -44,7 +44,7 @@ func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "archive",
 		Steps: []sqlite.Step{
-			{Version: archiveSchemaStepVersion, SQL: schemaStep93SQL},
+			{Version: archiveSchemaStepVersion, SQL: schemaStep94SQL},
 		},
 	}
 }
