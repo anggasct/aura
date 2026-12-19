@@ -205,11 +205,17 @@ func TestAllWiringSitesPassToolBudget(t *testing.T) {
 	cfg.Runtime.AnswerReserve = configkit.Duration(12 * time.Second)
 	cfg.Runtime.MaxConsecutiveToolErrors = 2
 	cfg.Runtime.MaxToolErrorsPerTurn = 5
+	cfg.Runtime.MaxRepeatedToolCalls = 4
+	cfg.Runtime.LoopOscillationCycles = 3
+	cfg.Runtime.MaxLoopNudges = 2
 	cfg.Models.Definitions["primary"] = auramodel.Definition{Model: "primary-model"}
 	want := harness.ToolBudget{
 		AnswerReserve:            12 * time.Second,
 		MaxConsecutiveToolErrors: 2,
 		MaxToolErrorsPerTurn:     5,
+		MaxRepeatedToolCalls:     4,
+		LoopOscillationCycles:    3,
+		MaxLoopNudges:            2,
 	}
 
 	registry, err := auraagent.Build(nil, definitionNames(), appconfig.BuiltinToolDefinitions(), []string{"primary"}, "en")

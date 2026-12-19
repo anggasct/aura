@@ -26,6 +26,9 @@ type ToolBudget struct {
 	MaxConsecutiveToolErrors int
 	MaxToolErrorsPerTurn     int
 	MaxTools                 int
+	MaxRepeatedToolCalls     int
+	LoopOscillationCycles    int
+	MaxLoopNudges            int
 }
 
 func WithToolBudget(budget ToolBudget) ExecutorOption {
@@ -45,6 +48,15 @@ func WithToolBudget(budget ToolBudget) ExecutorOption {
 		if budget.MaxToolErrorsPerTurn > 0 && budget.MaxConsecutiveToolErrors > budget.MaxToolErrorsPerTurn {
 			return invalidArgument("max tool errors per turn must be at least max consecutive tool errors")
 		}
+		if budget.MaxRepeatedToolCalls < 0 || budget.MaxRepeatedToolCalls == 1 {
+			return invalidArgument("max repeated tool calls must be 0 or at least 2")
+		}
+		if budget.LoopOscillationCycles < 0 || budget.LoopOscillationCycles == 1 {
+			return invalidArgument("loop oscillation cycles must be 0 or at least 2")
+		}
+		if budget.MaxLoopNudges < 0 || budget.MaxLoopNudges > 3 {
+			return invalidArgument("max loop nudges must be between 0 and 3")
+		}
 		e.toolBudget = budget
 		return nil
 	}
@@ -61,13 +73,15 @@ func WithClock(clock func() time.Time) ExecutorOption {
 }
 
 const (
-	budgetActionName     = "budget"
-	budgetReasonTime     = "time"
-	budgetReasonStreak   = "streak"
-	budgetReasonTotal    = "total"
-	budgetReasonMaxTools = "max_tools"
-	budgetErrorPrefix    = "tool_budget_exhausted: "
-	budgetRefusalSuffix  = ". Do not call any more tools in this turn. Reply to the user now, in their language: what you tried, why it did not succeed, and what they can do next."
+	budgetActionName            = "budget"
+	budgetReasonTime            = "time"
+	budgetReasonStreak          = "streak"
+	budgetReasonTotal           = "total"
+	budgetReasonMaxTools        = "max_tools"
+	budgetReasonLoopRepeat      = "loop_repeat"
+	budgetReasonLoopOscillation = "loop_oscillation"
+	budgetErrorPrefix           = "tool_budget_exhausted: "
+	budgetRefusalSuffix         = ". Do not call any more tools in this turn. Reply to the user now, in their language: what you tried, why it did not succeed, and what they can do next."
 )
 
 type budgetDecisionRecord struct {
@@ -94,15 +108,17 @@ func turnToolBudgetFromContext(ctx context.Context) *turnToolBudget {
 }
 
 type turnToolBudget struct {
-	cfg             ToolBudget
-	turnID          string
-	hasHardDeadline bool
-	hardDeadline    time.Time
-	hasSoftDeadline bool
-	softDeadline    time.Time
-	explicitCap     time.Time
-	now             func() time.Time
-	logger          *slog.Logger
+	cfg              ToolBudget
+	turnID           string
+	hasHardDeadline  bool
+	hardDeadline     time.Time
+	hasSoftDeadline  bool
+	softDeadline     time.Time
+	explicitCap      time.Time
+	now              func() time.Time
+	logger           *slog.Logger
+	doomLoopObserver func(ctx context.Context, stage, kind string)
+	loopBreaker      *semanticLoopBreaker
 
 	mu              sync.Mutex
 	streaks         map[string]int
@@ -125,6 +141,7 @@ func newTurnToolBudget(ctx context.Context, cfg ToolBudget, turnID string, now f
 		turnID:         turnID,
 		now:            now,
 		logger:         logger,
+		loopBreaker:    newSemanticLoopBreaker(cfg),
 		streaks:        map[string]int{},
 		refusedCallIDs: map[string]bool{},
 	}
@@ -215,7 +232,7 @@ func decodeBudgetDecision(raw []byte) (budgetDecisionRecord, bool) {
 		return budgetDecisionRecord{}, false
 	}
 	switch record.Reason {
-	case budgetReasonTime, budgetReasonStreak, budgetReasonTotal, budgetReasonMaxTools:
+	case budgetReasonTime, budgetReasonStreak, budgetReasonTotal, budgetReasonMaxTools, budgetReasonLoopRepeat, budgetReasonLoopOscillation:
 		return record, true
 	default:
 		return budgetDecisionRecord{}, false
@@ -228,7 +245,27 @@ func (b *turnToolBudget) recordAllowedCall() {
 	b.mu.Unlock()
 }
 
-func (b *turnToolBudget) check(ctx context.Context, slot *toolcall.Slot, toolName, callID string) (budgetDecision, error) {
+func (b *turnToolBudget) consumePendingNudge() (string, bool) {
+	if b == nil || b.loopBreaker == nil {
+		return "", false
+	}
+	return b.loopBreaker.consumePendingNudge()
+}
+
+func (b *turnToolBudget) Nudged() bool {
+	if b == nil || b.loopBreaker == nil {
+		return false
+	}
+	return b.loopBreaker.Nudged()
+}
+
+func (b *turnToolBudget) emitDoomLoop(ctx context.Context, stage, kind string) {
+	if b != nil && b.doomLoopObserver != nil {
+		b.doomLoopObserver(ctx, stage, kind)
+	}
+}
+
+func (b *turnToolBudget) check(ctx context.Context, slot *toolcall.Slot, toolName, callID string, args map[string]any) (budgetDecision, error) {
 	scope, scoped := durable.TurnScopeFrom(ctx)
 	if scoped && slot == nil {
 		return budgetDecision{}, invalidArgument(fmt.Sprintf("tool %q has no call key", toolName))
@@ -236,9 +273,9 @@ func (b *turnToolBudget) check(ctx context.Context, slot *toolcall.Slot, toolNam
 	var record budgetDecisionRecord
 	if scoped {
 		evaluated := false
-		raw, err := scope.Invocation().RunAction(ctx, slot.Action(budgetActionName), func(context.Context) ([]byte, error) {
+		raw, err := scope.Invocation().RunAction(ctx, slot.Action(budgetActionName), func(actionCtx context.Context) ([]byte, error) {
 			evaluated = true
-			return json.Marshal(b.evaluate(toolName))
+			return json.Marshal(b.evaluate(actionCtx, toolName, args))
 		})
 		if err != nil {
 			return budgetDecision{}, err
@@ -252,7 +289,7 @@ func (b *turnToolBudget) check(ctx context.Context, slot *toolcall.Slot, toolNam
 			b.recordAllowedCall()
 		}
 	} else {
-		record = b.evaluate(toolName)
+		record = b.evaluate(ctx, toolName, args)
 	}
 	if record.Allowed {
 		var sd time.Time
@@ -268,7 +305,16 @@ func (b *turnToolBudget) check(ctx context.Context, slot *toolcall.Slot, toolNam
 	}, nil
 }
 
-func (b *turnToolBudget) evaluate(toolName string) budgetDecisionRecord {
+func (b *turnToolBudget) evaluate(ctx context.Context, toolName string, args map[string]any) budgetDecisionRecord {
+	var emitKillKind string
+	record := b.evaluateLocked(toolName, args, &emitKillKind)
+	if emitKillKind != "" {
+		b.emitDoomLoop(ctx, loopStageKill, emitKillKind)
+	}
+	return record
+}
+
+func (b *turnToolBudget) evaluateLocked(toolName string, args map[string]any, emitKillKind *string) budgetDecisionRecord {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if isBudgetExempt(toolName) {
@@ -302,6 +348,15 @@ func (b *turnToolBudget) evaluate(toolName string) budgetDecisionRecord {
 	if b.cfg.MaxTools > 0 && b.toolCalls >= b.cfg.MaxTools {
 		b.latchLocked(budgetReasonMaxTools, "", 0, b.toolCalls)
 		return budgetDecisionRecord{Allowed: false, Reason: budgetReasonMaxTools}
+	}
+	if reason, blocked := b.loopBreaker.isNudgedRepeatCall(toolName, args); blocked {
+		loopTool := ""
+		if reason == budgetReasonLoopRepeat {
+			loopTool = toolName
+		}
+		b.latchLocked(reason, loopTool, 0, 0)
+		*emitKillKind = loopKindForReason(reason)
+		return budgetDecisionRecord{Allowed: false, Reason: reason}
 	}
 	b.toolCalls++
 	record := budgetDecisionRecord{Allowed: true}
@@ -361,6 +416,14 @@ func (b *turnToolBudget) applyRefusal(ctx context.Context, reason, fallbackTool,
 				count = max(b.cfg.MaxTools, 1)
 			}
 			b.latchLocked(budgetReasonMaxTools, "", 0, count)
+		case budgetReasonLoopRepeat:
+			name := fallbackTool
+			if name == "" && b.loopBreaker != nil {
+				name = b.loopBreaker.lastTool()
+			}
+			b.latchLocked(budgetReasonLoopRepeat, name, 0, 0)
+		case budgetReasonLoopOscillation:
+			b.latchLocked(budgetReasonLoopOscillation, "", 0, 0)
 		default:
 			b.latchLocked(budgetReasonTime, "", 0, 0)
 		}
@@ -387,6 +450,10 @@ func (b *turnToolBudget) reasonTextLocked() string {
 		return strconv.Itoa(b.totalCount) + " tool calls did not succeed in this turn"
 	case budgetReasonMaxTools:
 		return strconv.Itoa(b.totalCount) + " tool calls were already used in this turn"
+	case budgetReasonLoopRepeat:
+		return "the tool " + b.streakTool + " repeated the same call without new results"
+	case budgetReasonLoopOscillation:
+		return "tool calls repeated the same oscillation cycle without new results"
 	default:
 		return "time for this turn is almost up"
 	}
@@ -419,18 +486,22 @@ func (b *turnToolBudget) recordToolResponse(toolName string, isErr bool) {
 	}
 }
 
-func (b *turnToolBudget) observeEvent(ev *llm.Event, origin turn.Origin) error {
+func (b *turnToolBudget) observeEvent(ctx context.Context, ev *llm.Event, origin turn.Origin) error {
 	if ev == nil || ev.Partial || ev.Content == nil {
 		return nil
 	}
 	hasNonExemptCall := false
 	refusedInEvent := false
+	var calls []*llm.FunctionCall
 	for _, part := range ev.Content.Parts {
 		if part == nil {
 			continue
 		}
-		if part.FunctionCall != nil && !isBudgetExempt(part.FunctionCall.Name) {
-			hasNonExemptCall = true
+		if part.FunctionCall != nil {
+			calls = append(calls, part.FunctionCall)
+			if !isBudgetExempt(part.FunctionCall.Name) {
+				hasNonExemptCall = true
+			}
 		}
 		if part.FunctionResponse != nil {
 			if b.isRecordedRefusal(part.FunctionResponse) {
@@ -438,7 +509,14 @@ func (b *turnToolBudget) observeEvent(ev *llm.Event, origin turn.Origin) error {
 				continue
 			}
 			b.recordToolResponse(part.FunctionResponse.Name, turn.IsToolError(part.FunctionResponse.Response))
+			trip := b.loopBreaker.recordResponse(part.FunctionResponse)
+			if trip.tripped {
+				b.handleLoopTrip(ctx, &trip)
+			}
 		}
+	}
+	if len(calls) > 0 {
+		b.loopBreaker.recordCalls(calls)
 	}
 	if hasNonExemptCall {
 		b.mu.Lock()
@@ -457,4 +535,35 @@ func (b *turnToolBudget) observeEvent(ev *llm.Event, origin turn.Origin) error {
 		}
 	}
 	return nil
+}
+
+func (b *turnToolBudget) handleLoopTrip(ctx context.Context, trip *loopTrip) {
+	if trip == nil || !trip.tripped {
+		return
+	}
+	switch trip.stage {
+	case loopStageNudge:
+		if b.logger != nil {
+			b.logger.InfoContext(ctx, "semantic doom loop nudge injected",
+				"component", "turn",
+				"turn_id", b.turnID,
+				"kind", trip.kind,
+				"tool", trip.toolName,
+				"occurrences", trip.occurrences,
+			)
+		}
+		b.emitDoomLoop(ctx, loopStageNudge, trip.kind)
+	case loopStageKill:
+		b.mu.Lock()
+		wasExhausted := b.exhausted
+		loopTool := ""
+		if trip.reason == budgetReasonLoopRepeat {
+			loopTool = trip.toolName
+		}
+		b.latchLocked(trip.reason, loopTool, 0, 0)
+		b.mu.Unlock()
+		if !wasExhausted {
+			b.emitDoomLoop(ctx, loopStageKill, trip.kind)
+		}
+	}
 }

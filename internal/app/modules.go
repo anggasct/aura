@@ -7924,6 +7924,9 @@ func toolBudgetFromRuntime(cfg *runtimeengine.Config) harness.ToolBudget {
 		AnswerReserve:            time.Duration(cfg.AnswerReserve),
 		MaxConsecutiveToolErrors: cfg.MaxConsecutiveToolErrors,
 		MaxToolErrorsPerTurn:     cfg.MaxToolErrorsPerTurn,
+		MaxRepeatedToolCalls:     cfg.MaxRepeatedToolCalls,
+		LoopOscillationCycles:    cfg.LoopOscillationCycles,
+		MaxLoopNudges:            cfg.MaxLoopNudges,
 	}
 }
 

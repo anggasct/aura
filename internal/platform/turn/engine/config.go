@@ -24,6 +24,9 @@ type Config struct {
 	AnswerReserve            configkit.Duration `json:"answer_reserve"`
 	MaxConsecutiveToolErrors int                `json:"max_consecutive_tool_errors"`
 	MaxToolErrorsPerTurn     int                `json:"max_tool_errors_per_turn"`
+	MaxRepeatedToolCalls     int                `json:"max_repeated_tool_calls"`
+	LoopOscillationCycles    int                `json:"loop_oscillation_cycles"`
+	MaxLoopNudges            int                `json:"max_loop_nudges"`
 	ShutdownTimeout          configkit.Duration `json:"shutdown_timeout"`
 	RunRetention             configkit.Duration `json:"run_retention"`
 }
@@ -38,6 +41,9 @@ func Default() Config {
 		AnswerReserve:            configkit.Duration(30 * time.Second),
 		MaxConsecutiveToolErrors: 3,
 		MaxToolErrorsPerTurn:     8,
+		MaxRepeatedToolCalls:     3,
+		LoopOscillationCycles:    2,
+		MaxLoopNudges:            1,
 		ShutdownTimeout:          configkit.Duration(30 * time.Second),
 		RunRetention:             configkit.Duration(720 * time.Hour),
 	}
@@ -70,6 +76,15 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxToolErrorsPerTurn < c.MaxConsecutiveToolErrors {
 		return configkit.Invalid("max_tool_errors_per_turn", "must be at least "+maxConsecutiveToolErrorsKey)
+	}
+	if c.MaxRepeatedToolCalls < 0 || c.MaxRepeatedToolCalls == 1 {
+		return configkit.Invalid("max_repeated_tool_calls", "must be 0 or at least 2")
+	}
+	if c.LoopOscillationCycles < 0 || c.LoopOscillationCycles == 1 {
+		return configkit.Invalid("loop_oscillation_cycles", "must be 0 or at least 2")
+	}
+	if c.MaxLoopNudges < 0 || c.MaxLoopNudges > 3 {
+		return configkit.Invalid("max_loop_nudges", "must be between 0 and 3")
 	}
 	if c.ShutdownTimeout <= 0 {
 		return configkit.Invalid("shutdown_timeout", "must be positive")

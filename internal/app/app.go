@@ -1460,6 +1460,10 @@ func (b *build) buildKernel(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	doomLoopRecorder, err := telemetry.NewDoomLoopRecorder(b.meters())
+	if err != nil {
+		return err
+	}
 	adaptiveObserver := func(ctx context.Context, d model.AdaptiveDecision) {
 		adaptiveRecorder.RecordDecision(ctx, string(d.Tier), d.Reason, d.Escalated)
 	}
@@ -1470,6 +1474,9 @@ func (b *build) buildKernel(ctx context.Context) error {
 		harness.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver)),
 		harness.WithTaintObserver(func(ctx context.Context, source turn.TaintSource) {
 			b.taintRecorder.RecordMark(ctx, string(source))
+		}),
+		harness.WithDoomLoopObserver(func(ctx context.Context, stage, kind string) {
+			doomLoopRecorder.RecordEvent(ctx, stage, kind)
 		}),
 		ownerContextOption(ctx, b.cfg.Owner, b.logger))
 	return nil
