@@ -54,6 +54,11 @@ import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.PushRegistrationResponse
 import dev.aura.mobile.protocol.ResolveApprovalRequest
 import dev.aura.mobile.protocol.ResolveApprovalResponse
+import dev.aura.mobile.protocol.ReviewerPauseResult
+import dev.aura.mobile.protocol.ReviewerResumeChallengeResponse
+import dev.aura.mobile.protocol.ReviewerResumeRequest
+import dev.aura.mobile.protocol.ReviewerRuleUndoRequest
+import dev.aura.mobile.protocol.ReviewerRuleUndoResult
 import dev.aura.mobile.protocol.RotateResponse
 import dev.aura.mobile.protocol.SendMessageOutcome
 import dev.aura.mobile.protocol.SendMessageRequest
@@ -709,6 +714,58 @@ class AuraApiClient(
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)
             setBody(AuraWireJson.encodeToString(NodeEventBatchRequest.serializer(), NodeEventBatchRequest(events)))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun pauseReviewer(
+        baseUrl: String,
+        credential: String,
+    ): ReviewerPauseResult {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/reviewer/pause"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun createReviewerResumeChallenge(
+        baseUrl: String,
+        credential: String,
+    ): ReviewerResumeChallengeResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/reviewer/resume/challenge"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun resumeReviewer(
+        baseUrl: String,
+        credential: String,
+        request: ReviewerResumeRequest,
+    ): ReviewerPauseResult {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/reviewer/resume"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ReviewerResumeRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun undoReviewerRule(
+        baseUrl: String,
+        credential: String,
+        ruleId: String,
+        reason: String = "",
+    ): ReviewerRuleUndoResult {
+        require('/' !in ruleId && ruleId.isNotBlank()) { "invalid rule_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/reviewer/rules/$ruleId/undo"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ReviewerRuleUndoRequest.serializer(), ReviewerRuleUndoRequest(reason)))
         }
         return decodeOrThrow(response)
     }

@@ -2,6 +2,7 @@ package dev.aura.mobile
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.fragment.app.FragmentActivity
 import dev.aura.mobile.android.AndroidCrashReporter
@@ -16,9 +17,11 @@ import dev.aura.mobile.domain.ApprovalCoordinator
 import dev.aura.mobile.domain.OperationCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairingCoordinator
+import dev.aura.mobile.domain.ReviewerCoordinator
 import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
+import dev.aura.mobile.node.AndroidPlatformNodeExecutor
 import dev.aura.mobile.security.AndroidHardwareKeyStore
 import dev.aura.mobile.security.AndroidSecureCredentialStore
 import dev.aura.mobile.security.HardwareKeyStore
@@ -34,6 +37,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 interface ActivityHostHandle {
     val fragmentActivity: FragmentActivity?
+    val isActivityForeground: Boolean
+        get() = fragmentActivity != null
+    suspend fun requestMediaProjectionConsent(): Pair<Int, Intent>? = null
 }
 
 class AuraAppContainer(
@@ -82,7 +88,15 @@ class AuraAppContainer(
             val outbox = OutboxCoordinator(apiClient, localStore, credentialStore) { System.currentTimeMillis() }
             val approvals = ApprovalCoordinator(apiClient, hardwareKeyStore, credentialStore, localStore)
             val operations = OperationCoordinator(apiClient, hardwareKeyStore, credentialStore, localStore) { System.currentTimeMillis() }
+            val reviewer = ReviewerCoordinator(apiClient, hardwareKeyStore, credentialStore)
             val revocation = RevocationCoordinator(realtimeClient, localStore, credentialStore, hardwareKeyStore)
+            val platformNodeExecutor = AndroidPlatformNodeExecutor(
+                context = appContext,
+                localStore = localStore,
+                lifecycleOwnerProvider = { activitySlot.get()?.fragmentActivity },
+                isForegroundProvider = { activitySlot.get()?.isActivityForeground == true },
+                mediaProjectionConsentRequester = { activitySlot.get()?.requestMediaProjectionConsent() },
+            )
 
             appController = AuraAppController(
                 scope = appScope,
@@ -95,6 +109,8 @@ class AuraAppContainer(
                 approvalCoordinator = approvals,
                 revocationCoordinator = revocation,
                 operationCoordinator = operations,
+                reviewerCoordinator = reviewer,
+                platformNodeExecutor = platformNodeExecutor,
                 deviceNameProvider = { "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80) },
                 platformName = "android",
                 onOutboundAudioFrame = { frame -> voicePlayer.playFrame(frame) },
@@ -161,9 +177,12 @@ class AuraAppContainer(
 
     fun onAppForegrounded() {
         controller.onAppForegrounded()
+        controller.onAppForegroundChanged(true)
+        controller.refreshNodePermissions()
     }
 
     fun onAppBackgrounded() {
+        controller.onAppForegroundChanged(false)
         controller.onAppBackgrounded()
         talkAudioCoordinator?.stopAllAudio(stopPlayback = false)
     }

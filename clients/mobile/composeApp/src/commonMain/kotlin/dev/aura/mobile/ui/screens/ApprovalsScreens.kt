@@ -46,6 +46,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.ReviewerAssessmentView
+import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.formatRiskClassLabel
 import dev.aura.mobile.ui.state.formatToolDisplayName
@@ -58,6 +60,8 @@ fun ApprovalsInboxScreen(
     approvals: List<ApprovalCardView>,
     onBack: () -> Unit,
     onInspect: (String) -> Unit,
+    showReviewerAction: Boolean = false,
+    onOpenReviewerSafety: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val pending = approvals.filter { it.state == "opening" || it.state == "pending" }
@@ -82,7 +86,13 @@ fun ApprovalsInboxScreen(
                 Icon(AuraIcons.ChevronLeft, contentDescription = "Back", tint = c.ink2, modifier = Modifier.size(21.dp))
             }
             Text("Approvals", style = MaterialTheme.typography.titleMedium, color = c.ink)
-            Spacer(modifier = Modifier.width(48.dp))
+            if (showReviewerAction) {
+                IconButton(onClick = onOpenReviewerSafety, modifier = Modifier.size(48.dp)) {
+                    Icon(AuraIcons.Shield, contentDescription = "Reviewer & Safety", tint = c.ink2, modifier = Modifier.size(19.dp))
+                }
+            } else {
+                Spacer(modifier = Modifier.width(48.dp))
+            }
         }
         HorizontalDivider(color = c.hairline)
 
@@ -225,6 +235,10 @@ fun ApprovalDetailSheet(
                         )
                     }
                 }
+            }
+
+            card.reviewerAssessment?.let { assessment ->
+                ReviewerAdvisoryBlock(assessment = assessment, compact = false)
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -396,4 +410,70 @@ private fun MetaRow(label: String, value: String) {
         Text(value, fontFamily = monoFont, fontSize = 12.sp, color = c.ink)
     }
     HorizontalDivider(color = c.hairline)
+}
+
+@Composable
+fun ReviewerAdvisoryBlock(
+    assessment: ReviewerAssessmentView,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    val normalized = assessment.signal.trim().lowercase()
+    val (label, fg, bg) = when (normalized) {
+        "routine" -> Triple("Routine", c.ok, c.surface2)
+        "caution" -> Triple("Caution", c.warn, c.warnBg)
+        "high_risk" -> Triple("High Risk", c.danger, c.dangerBg)
+        else -> Triple(normalized.ifBlank { "Advisory" }.replaceFirstChar { it.uppercase() }, c.ink2, c.surface2)
+    }
+    val safeSummary = sanitizeUntrustedDisplay(assessment.summary, 280)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(bg)
+            .border(1.dp, fg.copy(alpha = 0.35f), RoundedCornerShape(AuraRadius.Md))
+            .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(AuraIcons.Shield, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+                Text(
+                    text = "Reviewer Advisory",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink2,
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = fg,
+            )
+        }
+        if (safeSummary.isNotBlank()) {
+            Text(
+                text = safeSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.ink,
+                maxLines = if (compact) 2 else 6,
+            )
+        }
+        if (assessment.matchedRuleIds.isNotEmpty()) {
+            Text(
+                text = "Rules: ${assessment.matchedRuleIds.joinToString(", ") { sanitizeUntrustedDisplay(it, 64) }}",
+                fontFamily = mono,
+                fontSize = 11.sp,
+                color = c.ink3,
+            )
+        }
+    }
 }

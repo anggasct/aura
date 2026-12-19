@@ -11,6 +11,7 @@ import dev.aura.mobile.protocol.NodeCommandResultFrame
 import dev.aura.mobile.protocol.NodeEventBatchResponse
 import dev.aura.mobile.protocol.NodeEventFrame
 import dev.aura.mobile.protocol.NodeLeaseVerifyResult
+import dev.aura.mobile.protocol.NodePolicyUpdatedPayload
 import dev.aura.mobile.protocol.NodeReplayCache
 import dev.aura.mobile.protocol.NodeUsageLogEntry
 import dev.aura.mobile.storage.AuraLocalStore
@@ -169,6 +170,81 @@ class NodeRuntimeController(
             if (cmd.visibleIndicator) {
                 setVisibleUse(cmd.capabilityId, false)
             }
+        }
+    }
+
+    suspend fun handleIncomingCommandSuspend(
+        cmd: NodeCommandFrame,
+        canonicalParamsJson: String,
+        issuedAtEpochMs: Long,
+        expiresAtEpochMs: Long,
+        appForeground: Boolean,
+        executor: suspend (NodeCommandFrame) -> NodeCommandResultFrame,
+    ): NodeCommandResultFrame {
+        val verify = NodeCommandLeaseVerifier.verify(
+            cmd = cmd,
+            expectedDeviceId = deviceId,
+            canonicalParamsJson = canonicalParamsJson,
+            serverPubKey32 = serverPubKey32,
+            issuedAtEpochMs = issuedAtEpochMs,
+            expiresAtEpochMs = expiresAtEpochMs,
+            nowEpochMs = clockEpochMs(),
+            replayCache = replayCache,
+        )
+        if (verify is NodeLeaseVerifyResult.Rejected) {
+            return NodeCommandResultFrame(
+                commandId = cmd.commandId,
+                intentId = cmd.intentId,
+                status = "denied",
+                errorCode = verify.code,
+                errorMessage = verify.reason,
+            )
+        }
+        if (cmd.policyMode == "while_in_use" && !appForeground) {
+            return NodeCommandResultFrame(
+                commandId = cmd.commandId,
+                intentId = cmd.intentId,
+                status = "foreground_required",
+                errorCode = "node_not_in_use",
+                errorMessage = "app must be in foreground",
+            )
+        }
+        if (cmd.visibleIndicator) {
+            setVisibleUse(cmd.capabilityId, true)
+        }
+        return try {
+            executor(cmd).copy(visibleIndicatorShown = cmd.visibleIndicator)
+        } finally {
+            if (cmd.visibleIndicator) {
+                setVisibleUse(cmd.capabilityId, false)
+            }
+        }
+    }
+
+    fun applyPolicyUpdate(payload: NodePolicyUpdatedPayload): Boolean {
+        val drift = payload.reason == "manifest_drift"
+        val byId = payload.capabilities.associateBy { it.id }
+        _state.update { current ->
+            val updated = current.capabilities.map { cap ->
+                val incoming = byId[cap.capabilityId] ?: return@map cap
+                cap.copy(
+                    ownerEnabled = incoming.ownerEnabled,
+                    policy = incoming.policy,
+                    manifestSha256 = incoming.manifestSha256.ifBlank { cap.manifestSha256 },
+                    manifestDrift = drift || cap.manifestDrift,
+                )
+            }
+            current.copy(
+                capabilities = updated,
+                errorMessage = if (drift) "Device capability manifest drifted — re-approve affected capabilities." else current.errorMessage,
+            )
+        }
+        return drift
+    }
+
+    suspend fun acknowledgeEvent(dedupeKey: String) {
+        if (dedupeKey.isNotBlank()) {
+            localStore.deleteNodeEvent(dedupeKey)
         }
     }
 

@@ -133,6 +133,7 @@ fun AuraAppRoot(
     onStopVoicePlayback: () -> Unit,
     onTalkStateChanged: (route: AppRoute, talk: TalkSessionState, prefs: TalkPreferences) -> Unit = { _, _, _ -> },
     onRequestMicPermission: () -> Unit = {},
+    onRequestNodePermission: (String) -> Unit = {},
     onOpenAppSettings: () -> Unit = {},
     initialCrashReport: String? = null,
     onDismissCrashReport: () -> Unit = {},
@@ -212,6 +213,7 @@ fun AuraAppRoot(
             showSignOutConfirm ||
             state.confirmingOperation != null ||
             state.operationDetailSheet != null ||
+            state.showPairedDevicesSheet ||
             state.inspectingApproval != null ||
             state.inspectingCanvasPanelId != null ||
             drawerState.isOpen ||
@@ -219,6 +221,11 @@ fun AuraAppRoot(
             state.route == AppRoute.INBOX ||
             state.route == AppRoute.OPERATIONS ||
             state.route == AppRoute.INTEGRATIONS ||
+            state.route == AppRoute.REVIEWER_SAFETY ||
+            state.route == AppRoute.HEALTH_EVOLUTION ||
+            state.route == AppRoute.SMART_HOME ||
+            state.route == AppRoute.DEVICE_CAPABILITIES ||
+            state.route == AppRoute.DEVICE_ACTIVITY_LOG ||
             state.route == AppRoute.VOICE
         )
 
@@ -239,6 +246,7 @@ fun AuraAppRoot(
             showSignOutConfirm -> showSignOutConfirm = false
             state.confirmingOperation != null -> controller.dismissOperationConfirm()
             state.operationDetailSheet != null -> controller.dismissOperationDetail()
+            state.showPairedDevicesSheet -> controller.dismissPairedDevicesSheet()
             state.inspectingApproval != null -> controller.dismissApprovalSheet()
             state.inspectingCanvasPanelId != null -> controller.dismissCanvasSheet()
             drawerState.isOpen -> scope.launch { drawerState.close() }
@@ -246,10 +254,19 @@ fun AuraAppRoot(
                 onStopVoicePlayback()
                 controller.endTalkMode()
             }
+            state.route == AppRoute.DEVICE_ACTIVITY_LOG -> {
+                controller.navigate(AppRoute.DEVICE_CAPABILITIES)
+            }
+            state.route == AppRoute.DEVICE_CAPABILITIES -> {
+                controller.navigate(AppRoute.SETTINGS)
+            }
             state.route == AppRoute.SETTINGS ||
                 state.route == AppRoute.INBOX ||
                 state.route == AppRoute.OPERATIONS ||
-                state.route == AppRoute.INTEGRATIONS -> {
+                state.route == AppRoute.INTEGRATIONS ||
+                state.route == AppRoute.REVIEWER_SAFETY ||
+                state.route == AppRoute.HEALTH_EVOLUTION ||
+                state.route == AppRoute.SMART_HOME -> {
                 controller.navigate(AppRoute.CHAT)
             }
         }
@@ -333,6 +350,8 @@ fun AuraAppRoot(
                                 approvals = state.approvals,
                                 onBack = { controller.navigate(AppRoute.CHAT) },
                                 onInspect = { controller.inspectApproval(it) },
+                                showReviewerAction = state.reviewerAvailable || state.hasOperation("security.status"),
+                                onOpenReviewerSafety = { controller.openReviewerSafety() },
                             )
                         }
 
@@ -417,6 +436,84 @@ fun AuraAppRoot(
                                 onRemovePlugin = { controller.removePlugin(it) },
                                 onApproveMcpTrust = { controller.approveMcpTrust(it) },
                                 onRevokeMcpTrust = { controller.revokeMcpTrust(it) },
+                                onAddFederationPeer = { name, url -> controller.addFederationPeer(name, url) },
+                                onApproveFederationPeer = { name, scopes -> controller.approveFederationPeer(name, scopes) },
+                                onRevokeFederationPeer = { controller.revokeFederationPeer(it) },
+                                onCancelFederationTask = { controller.cancelFederationTask(it) },
+                                onCopyText = { text ->
+                                    onCopyText(text)
+                                    controller.showToast("Copied")
+                                },
+                            )
+                        }
+
+                        AppRoute.REVIEWER_SAFETY -> {
+                            ReviewerSafetyScreen(
+                                state = state.reviewerSafety,
+                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onRefresh = { controller.refreshReviewerSafety() },
+                                onSelectTab = { controller.selectReviewerSafetyTab(it) },
+                                onPauseReviewer = { controller.pauseReviewer() },
+                                onResumeReviewer = { controller.resumeReviewerWithBiometric() },
+                                onFilterRuleEffect = { controller.filterReviewerRulesEffect(it) },
+                                onToggleRuleEnabledOnly = { controller.toggleReviewerRulesEnabledOnly(it) },
+                                onInspectRule = { controller.inspectReviewerRule(it) },
+                                onDismissRuleDetail = { controller.dismissReviewerRuleDetail() },
+                                onUndoRule = { controller.undoReviewerRule(it) },
+                                onDeleteRule = { controller.deleteReviewerRule(it) },
+                                onAcceptSuggestion = { controller.acceptReviewerSuggestion(it) },
+                                onDismissSuggestion = { controller.dismissReviewerSuggestion(it) },
+                                onSendDigestNow = { controller.sendReviewerDigestNow() },
+                                onRequestApprovalMode = { controller.requestApprovalModeChange(it) },
+                                onRequestSandboxMode = { controller.requestSandboxModeChange(it) },
+                                onConfirmSecurityDowngrade = { controller.confirmSecurityDowngrade() },
+                                onDismissSecurityDowngrade = { controller.dismissSecurityDowngrade() },
+                                onResetSecurityModes = { controller.resetSecurityModes() },
+                                onToggleUsageEntries = { controller.toggleUsageEntries() },
+                            )
+                        }
+
+                        AppRoute.HEALTH_EVOLUTION -> {
+                            HealthEvolutionScreen(
+                                state = state.healthEvolution,
+                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onRefresh = { controller.refreshHealthEvolution() },
+                                onSelectTab = { controller.selectHealthEvolutionTab(it) },
+                                onFilterLimitations = { controller.filterLimitationsStatus(it) },
+                                onInspectLimitation = { controller.inspectLimitation(it) },
+                                onDismissLimitationDetail = { controller.dismissLimitationDetail() },
+                                onAddLimitation = { s, cat, sev -> controller.addLimitation(s, cat, sev) },
+                                onTriageLimitation = { id, st, note -> controller.triageLimitation(id, st, note) },
+                                onPromoteLimitationToEval = { id, slug -> controller.promoteLimitationToEval(id, slug) },
+                                onInspectProposal = { controller.inspectImproveProposal(it) },
+                                onDismissProposalDetail = { controller.dismissProposalDetail() },
+                                onDecideProposal = { id, dec -> controller.decideImproveProposal(id, dec) },
+                                onUndoProposal = { id, reason -> controller.undoImproveProposal(id, reason) },
+                                onChangeZoneLevel = { z, l -> controller.changeImproveZoneLevel(z, l) },
+                                onControlImproveLoop = { controller.controlImproveLoop(it) },
+                                onRunImproveNow = { controller.runImproveCycleNow() },
+                                onFilterEvals = { controller.filterEvalsStatus(it) },
+                                onRunEvals = { controller.runEvalsNow(it) },
+                                onActivateEval = { controller.activateEvalCase(it) },
+                                onRetireEval = { id, reason -> controller.retireEvalCase(id, reason) },
+                                onCompareEvals = { b, c -> controller.compareEvalRuns(b, c) },
+                            )
+                        }
+
+                        AppRoute.SMART_HOME -> {
+                            SmartHomeScreen(
+                                state = state.smartHome,
+                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onRefresh = { controller.refreshSmartHome() },
+                                onSelectTab = { controller.selectSmartHomeTab(it) },
+                                onActuateReversible = { ent, svc, data -> controller.actuateSmartHomeReversible(ent, svc, data) },
+                                onSecurityActuate = { ent, svc -> controller.securityActuateSmartHome(ent, svc) },
+                                onDismissOverriddenBanner = { controller.dismissSmartHomeOverriddenBanner() },
+                                onSyncDevices = { controller.syncSmartHomeDevices() },
+                                onAllowDevice = { id, mode, hz -> controller.allowSmartHomeDevice(id, mode, hz) },
+                                onRevokeDevice = { controller.revokeSmartHomeDevice(it) },
+                                onUpsertRule = { n, t, k, en -> controller.upsertSmartHomeRule(n, t, k, en) },
+                                onDeleteRule = { controller.deleteSmartHomeRule(it) },
                             )
                         }
 
@@ -441,6 +538,8 @@ fun AuraAppRoot(
                                     controller.refreshNodeCapabilities()
                                     controller.navigate(AppRoute.DEVICE_CAPABILITIES)
                                 },
+                                onOpenPairedDevices = { controller.openPairedDevicesSheet() },
+                                onOpenReviewerSafety = { controller.openReviewerSafety() },
                             )
                         }
 
@@ -461,11 +560,16 @@ fun AuraAppRoot(
                                     controller.refreshNodeAudit()
                                     controller.navigate(AppRoute.DEVICE_ACTIVITY_LOG)
                                 },
+                                onBack = { controller.navigate(AppRoute.SETTINGS) },
+                                onGrantPermission = { cap -> onRequestNodePermission(cap.capabilityId) },
                             )
                         }
 
                         AppRoute.DEVICE_ACTIVITY_LOG -> {
-                            DeviceActivityLogScreen(entries = state.nodeUiState.auditEntries)
+                            DeviceActivityLogScreen(
+                                entries = state.nodeUiState.auditEntries,
+                                onBack = { controller.navigate(AppRoute.DEVICE_CAPABILITIES) },
+                            )
                         }
 
                         AppRoute.CHAT -> {
@@ -489,6 +593,18 @@ fun AuraAppRoot(
                                         onOpenIntegrations = {
                                             scope.launch { drawerState.close() }
                                             controller.openIntegrationsHub()
+                                        },
+                                        onOpenReviewerSafety = {
+                                            scope.launch { drawerState.close() }
+                                            controller.openReviewerSafety()
+                                        },
+                                        onOpenHealthEvolution = {
+                                            scope.launch { drawerState.close() }
+                                            controller.openHealthEvolution()
+                                        },
+                                        onOpenSmartHome = {
+                                            scope.launch { drawerState.close() }
+                                            controller.openSmartHome()
                                         },
                                         onOpenCanvas = {
                                             scope.launch { drawerState.close() }
@@ -527,7 +643,13 @@ fun AuraAppRoot(
                                     onOpenPersonaSheet = { showPersonaSheet = true },
                                     onNewSession = { controller.newSession() },
                                     onOpenInbox = { controller.navigate(AppRoute.INBOX) },
-                                    onOpenCanvas = { panelId -> controller.openCanvasPanel(panelId) },
+                                    onOpenCanvas = { panelId ->
+                                        if (panelId == "pnl_smarthome_status" && state.smartHomeAvailable) {
+                                            controller.openSmartHome()
+                                        } else {
+                                            controller.openCanvasPanel(panelId)
+                                        }
+                                    },
                                     onOpenAttachSheet = { showAttachSheet = true },
                                     onOpenVoice = { controller.enterTalkMode() },
                                     onSendMessage = { controller.sendMessage(it) },
@@ -572,6 +694,30 @@ fun AuraAppRoot(
                         }
                     }
                 }
+            }
+
+            if (state.nodeUiState.visibleUse.active) {
+                VisibleUseBanner(
+                    visibleUse = state.nodeUiState.visibleUse,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 48.dp),
+                )
+            }
+
+            AuraModalBottomSheet(
+                visible = state.showPairedDevicesSheet,
+                onDismiss = { controller.dismissPairedDevicesSheet() },
+            ) {
+                PairedDevicesSheet(
+                    state = state.pairedDevices,
+                    currentDeviceId = state.paired?.deviceId,
+                    onDismiss = { controller.dismissPairedDevicesSheet() },
+                    onRefresh = { controller.refreshPairedDevices() },
+                    onRename = { id, name -> controller.renamePairedDevice(id, name) },
+                    onRevoke = { id -> controller.revokePairedDevice(id) },
+                    onGrantCapabilities = { id, csv -> controller.grantPairedDeviceCapabilities(id, csv) },
+                )
             }
 
             SkillPickerSheet(

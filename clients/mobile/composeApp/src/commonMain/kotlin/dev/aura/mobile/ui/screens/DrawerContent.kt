@@ -70,6 +70,9 @@ fun DrawerContent(
     onOpenInbox: () -> Unit,
     onOpenOperationsHub: () -> Unit = {},
     onOpenIntegrations: () -> Unit = {},
+    onOpenReviewerSafety: () -> Unit = {},
+    onOpenHealthEvolution: () -> Unit = {},
+    onOpenSmartHome: () -> Unit = {},
     onOpenCanvas: () -> Unit,
     onOpenPersonaPicker: () -> Unit,
     onSelectSession: (SessionSummary) -> Unit,
@@ -259,6 +262,75 @@ fun DrawerContent(
                 Text("Integrations & Trust", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
             }
             Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
+        }
+
+        if (state.reviewerAvailable || state.hasOperation("security.status")) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenReviewerSafety)
+                    .padding(horizontal = 10.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(AuraIcons.Shield, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
+                    Text("Reviewer & Safety", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                }
+                Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
+            }
+        }
+
+        if (state.healthEvolutionAvailable) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenHealthEvolution)
+                    .padding(horizontal = 10.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(AuraIcons.Layers, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
+                    Text("Health & Evolution", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                }
+                Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
+            }
+        }
+
+        if (state.smartHomeAvailable) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenSmartHome)
+                    .padding(horizontal = 10.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(AuraIcons.Sliders, contentDescription = null, tint = c.ink2, modifier = Modifier.size(16.dp))
+                    Text("Smart Home", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                }
+                Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
+            }
         }
 
         if (state.canvasPanels.isNotEmpty()) {

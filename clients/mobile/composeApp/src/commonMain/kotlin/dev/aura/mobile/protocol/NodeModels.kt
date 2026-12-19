@@ -4,8 +4,11 @@ import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 @Serializable
 data class NodeCapabilityRecord(
@@ -144,6 +147,104 @@ data class NodeArtifactUploadResponse(
     @SerialName("media_type") val mediaType: String,
     @SerialName("size_bytes") val sizeBytes: Long,
 )
+
+@Serializable
+data class NodeEdgeFeatures(
+    @SerialName("local_slm") val localSlm: Boolean = false,
+    @SerialName("offline_triage") val offlineTriage: Boolean = false,
+    val models: List<String> = emptyList(),
+)
+
+@Serializable
+data class NodeManifestCapability(
+    val id: String,
+    @SerialName("os_supported") val osSupported: Boolean,
+    @SerialName("os_permission") val osPermission: String,
+    @SerialName("hazard_class") val hazardClass: String = "",
+    val constraints: JsonElement? = null,
+)
+
+@Serializable
+data class NodeManifestPayload(
+    @SerialName("protocol_version") val protocolVersion: String = "node.v1",
+    @SerialName("node_class") val nodeClass: String = "mobile",
+    @SerialName("os_platform") val osPlatform: String = "android",
+    @SerialName("os_version") val osVersion: String = "",
+    @SerialName("app_version") val appVersion: String = "",
+    @SerialName("app_foreground") val appForeground: Boolean = true,
+    @SerialName("edge_features") val edgeFeatures: NodeEdgeFeatures = NodeEdgeFeatures(),
+    val capabilities: List<NodeManifestCapability> = emptyList(),
+)
+
+@Serializable
+data class NodeForegroundUpdatePayload(
+    @SerialName("app_foreground") val appForeground: Boolean,
+    @SerialName("active_surface_at") val activeSurfaceAt: String = "",
+)
+
+@Serializable
+data class NodePolicyUpdatedCapability(
+    val id: String,
+    @SerialName("owner_enabled") val ownerEnabled: Boolean = false,
+    val policy: String = "ask_each_time",
+    val config: JsonElement? = null,
+    @SerialName("manifest_sha256") val manifestSha256: String = "",
+)
+
+@Serializable
+data class NodePolicyUpdatedPayload(
+    @SerialName("device_id") val deviceId: String = "",
+    val capabilities: List<NodePolicyUpdatedCapability> = emptyList(),
+    val reason: String = "",
+)
+
+@Serializable
+data class NodeGeofence(
+    @SerialName("place_id") val placeId: String,
+    val name: String,
+    val latitude: Double,
+    val longitude: Double,
+    @SerialName("radius_meters") val radiusMeters: Double,
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+data class NodeNotificationFilter(
+    @SerialName("package_name") val packageName: String,
+    val mode: String,
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0L,
+)
+
+fun canonicalizeJsonElement(element: JsonElement?): String {
+    if (element == null || element is JsonNull) return "{}"
+    return buildCanonicalJson(element)
+}
+
+private fun buildCanonicalJson(el: JsonElement): String = when (el) {
+    is JsonNull -> "null"
+    is JsonPrimitive -> if (el.isString) escapeGoJsonString(el.toString()) else el.toString()
+    is JsonArray -> el.joinToString(prefix = "[", postfix = "]", separator = ",") { buildCanonicalJson(it) }
+    is JsonObject -> el.entries
+        .sortedBy { it.key }
+        .joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
+            "${escapeGoJsonString(JsonPrimitive(k).toString())}:${buildCanonicalJson(v)}"
+        }
+}
+
+private fun escapeGoJsonString(quoted: String): String {
+    val sb = StringBuilder(quoted.length)
+    for (ch in quoted) {
+        when (ch) {
+            '<' -> sb.append("\\u003c")
+            '>' -> sb.append("\\u003e")
+            '&' -> sb.append("\\u0026")
+            '\u2028' -> sb.append("\\u2028")
+            '\u2029' -> sb.append("\\u2029")
+            else -> sb.append(ch)
+        }
+    }
+    return sb.toString()
+}
 
 sealed class NodeLeaseVerifyResult {
     data object Valid : NodeLeaseVerifyResult()

@@ -316,12 +316,19 @@ class AuraRealtimeClient(
         }
     }
 
+    @Volatile
+    internal var onJsonFrameSentForTest: ((stream: String, type: String, payload: JsonElement?) -> Unit)? = null
+
     suspend fun sendJsonFrame(
         stream: String,
         type: String,
         sessionId: String? = null,
         payload: JsonElement? = null,
     ): Boolean = sendMutex.withLock {
+        onJsonFrameSentForTest?.let { hook ->
+            hook(stream, type, payload)
+            return@withLock true
+        }
         val session = activeSession ?: return@withLock false
         val frame = HubFrame(
             stream = stream,
@@ -335,6 +342,12 @@ class AuraRealtimeClient(
             true
         }.getOrDefault(false)
     }
+
+    suspend fun sendNodeFrame(type: String, payload: JsonElement? = null): Boolean = sendJsonFrame(
+        stream = "node",
+        type = type,
+        payload = payload,
+    )
 
     suspend fun sendAudioFrame(frame: BinaryAudioFrame): Boolean = sendMutex.withLock {
         val session = activeSession ?: return@withLock false

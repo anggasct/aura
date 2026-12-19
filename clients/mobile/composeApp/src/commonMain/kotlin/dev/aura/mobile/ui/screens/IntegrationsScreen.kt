@@ -21,18 +21,28 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.aura.mobile.protocol.FederationPeerItem
+import dev.aura.mobile.protocol.FederationTaskItem
 import dev.aura.mobile.protocol.McpServerItem
 import dev.aura.mobile.protocol.PluginItem
 import dev.aura.mobile.ui.icons.AuraIcons
@@ -54,8 +64,18 @@ fun IntegrationsScreen(
     onRemovePlugin: (String) -> Unit,
     onApproveMcpTrust: (String) -> Unit,
     onRevokeMcpTrust: (String) -> Unit,
+    onAddFederationPeer: (name: String, cardUrl: String) -> Unit = { _, _ -> },
+    onApproveFederationPeer: (name: String, scopes: List<String>) -> Unit = { _, _ -> },
+    onRevokeFederationPeer: (name: String) -> Unit = {},
+    onCancelFederationTask: (taskId: String) -> Unit = {},
+    onCopyText: (String) -> Unit = {},
 ) {
     val c = LocalAuraColors.current
+    val visibleTabs = if (state.federationAvailable) {
+        IntegrationsTab.entries
+    } else {
+        listOf(IntegrationsTab.PLUGINS, IntegrationsTab.MCP)
+    }
 
     Column(
         modifier = Modifier
@@ -92,7 +112,7 @@ fun IntegrationsScreen(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            for (tab in IntegrationsTab.entries) {
+            for (tab in visibleTabs) {
                 val selected = tab == state.activeTab
                 Row(
                     modifier = Modifier
@@ -153,6 +173,16 @@ fun IntegrationsScreen(
                     busyId = state.busyItemId,
                     onApproveTrust = onApproveMcpTrust,
                     onRevokeTrust = onRevokeMcpTrust,
+                )
+                IntegrationsTab.FEDERATION -> FederationTabContent(
+                    peers = state.federationPeers,
+                    tasks = state.federationTasks,
+                    busyId = state.busyItemId,
+                    onAddPeer = onAddFederationPeer,
+                    onApprovePeer = onApproveFederationPeer,
+                    onRevokePeer = onRevokeFederationPeer,
+                    onCancelTask = onCancelFederationTask,
+                    onCopyText = onCopyText,
                 )
             }
         }
@@ -311,5 +341,236 @@ private fun McpTabContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FederationTabContent(
+    peers: List<FederationPeerItem>,
+    tasks: List<FederationTaskItem>,
+    busyId: String?,
+    onAddPeer: (String, String) -> Unit,
+    onApprovePeer: (String, List<String>) -> Unit,
+    onRevokePeer: (String) -> Unit,
+    onCancelTask: (String) -> Unit,
+    onCopyText: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    var showAddDialog by remember { mutableStateOf(false) }
+    var peerName by remember { mutableStateOf("") }
+    var peerUrl by remember { mutableStateOf("") }
+    var revokingPeer by remember { mutableStateOf<FederationPeerItem?>(null) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("A2A Peers", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
+                HubActionButton(
+                    label = "Add Peer",
+                    primary = true,
+                    enabled = busyId == null,
+                    onClick = { showAddDialog = true },
+                )
+            }
+        }
+
+        if (peers.isEmpty()) {
+            item {
+                HubEmptyState(
+                    title = "No A2A peers configured",
+                    subtitle = "Add an external Agent Card URL to inspect its TOFU SHA-256 digest before granting trust.",
+                )
+            }
+        } else {
+            items(peers, key = { it.id }) { peer ->
+                val busy = busyId == "fed:${peer.name}"
+                val approved = peer.status.equals("approved", ignoreCase = true)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Lg))
+                        .background(c.surface)
+                        .border(
+                            1.dp,
+                            if (!approved) c.warn.copy(alpha = 0.5f) else c.hairline,
+                            RoundedCornerShape(AuraRadius.Lg),
+                        )
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(peer.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
+                            Text(peer.cardUrl, fontFamily = mono, fontSize = 11.sp, color = c.ink3)
+                        }
+                        StatusChip(
+                            text = peer.status,
+                            fg = if (approved) c.ok else if (peer.status == "revoked") c.danger else c.warn,
+                            bg = if (approved) c.surface2 else c.warnBg,
+                        )
+                    }
+                    if (peer.cardDigest.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(AuraRadius.Sm))
+                                .background(c.surface2)
+                                .clickable { onCopyText(peer.cardDigest) }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "TOFU SHA-256: ${peer.cardDigest}",
+                                fontFamily = mono,
+                                fontSize = 11.sp,
+                                color = c.ink2,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(AuraIcons.Copy, contentDescription = "Copy digest", tint = c.ink3, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!approved) {
+                            HubActionButton(
+                                label = "Approve (Biometric)",
+                                primary = true,
+                                enabled = !busy,
+                                onClick = { onApprovePeer(peer.name, listOf("tasks:read", "tasks:send")) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (peer.status != "revoked") {
+                            HubActionButton(
+                                label = "Revoke",
+                                destructive = true,
+                                enabled = !busy,
+                                onClick = { revokingPeer = peer },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (tasks.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Active A2A Tasks",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            items(tasks, key = { it.id }) { task ->
+                val busy = busyId == "fedtask:${task.id}"
+                val active = task.state.lowercase() !in setOf("completed", "canceled", "failed")
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Lg))
+                        .background(c.surface)
+                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Lg))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(task.id, fontFamily = mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.ink)
+                        StatusChip(text = task.state, fg = if (active) c.warn else c.ink3, bg = c.surface2)
+                    }
+                    Text(
+                        text = "${task.direction} · persona:${task.personaId}",
+                        fontFamily = mono,
+                        fontSize = 11.sp,
+                        color = c.ink3,
+                    )
+                    if (active) {
+                        HubActionButton(
+                            label = "Cancel Task",
+                            destructive = true,
+                            enabled = !busy,
+                            onClick = { onCancelTask(task.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("Add A2A Peer") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = peerName,
+                        onValueChange = { peerName = it.take(64) },
+                        label = { Text("Alias") },
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = peerUrl,
+                        onValueChange = { peerUrl = it.take(256) },
+                        label = { Text("Agent Card URL (https://…)") },
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (peerName.isNotBlank() && peerUrl.isNotBlank()) {
+                            onAddPeer(peerName.trim(), peerUrl.trim())
+                            peerName = ""
+                            peerUrl = ""
+                            showAddDialog = false
+                        }
+                    },
+                ) { Text("Add") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    revokingPeer?.let { peer ->
+        AlertDialog(
+            onDismissRequest = { revokingPeer = null },
+            title = { Text("Revoke Peer ${peer.name}?") },
+            text = { Text("Aura will immediately block outbound and inbound A2A tasks for this peer.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRevokePeer(peer.name)
+                        revokingPeer = null
+                    },
+                ) { Text("Revoke", color = c.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { revokingPeer = null }) { Text("Cancel") }
+            },
+        )
     }
 }

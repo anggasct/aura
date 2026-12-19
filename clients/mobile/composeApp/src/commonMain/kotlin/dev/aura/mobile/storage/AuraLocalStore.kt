@@ -4,6 +4,8 @@ import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.CommandCatalogSnapshot
 import dev.aura.mobile.protocol.NodeEventFrame
+import dev.aura.mobile.protocol.NodeGeofence
+import dev.aura.mobile.protocol.NodeNotificationFilter
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TurnEvent
 import kotlinx.serialization.Serializable
@@ -56,6 +58,14 @@ interface AuraLocalStore {
     suspend fun enqueueNodeEvent(event: NodeEventFrame) = Unit
     suspend fun listPendingNodeEvents(limit: Int = 100): List<NodeEventFrame> = emptyList()
     suspend fun deleteNodeEvent(dedupeKey: String) = Unit
+
+    suspend fun upsertNodeGeofence(geofence: NodeGeofence) = Unit
+    suspend fun listNodeGeofences(): List<NodeGeofence> = emptyList()
+    suspend fun deleteNodeGeofence(placeId: String) = Unit
+
+    suspend fun upsertNodeNotificationFilter(filter: NodeNotificationFilter) = Unit
+    suspend fun listNodeNotificationFilters(): List<NodeNotificationFilter> = emptyList()
+    suspend fun deleteNodeNotificationFilter(packageName: String) = Unit
 
     suspend fun saveCommandCatalog(snapshot: CommandCatalogSnapshot) = Unit
     suspend fun loadCommandCatalog(): CommandCatalogSnapshot? = null

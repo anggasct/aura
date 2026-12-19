@@ -8,6 +8,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -36,9 +37,11 @@ import dev.aura.mobile.protocol.TalkSessionState
 import dev.aura.mobile.ui.screens.AuraAppRoot
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.SharedFileInput
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -46,9 +49,41 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
     override val fragmentActivity: FragmentActivity
         get() = this
 
+    @Volatile
+    private var resumedForeground: Boolean = false
+
+    override val isActivityForeground: Boolean
+        get() = resumedForeground
+
+    @Volatile
+    private var pendingMediaProjectionDeferred: CompletableDeferred<Pair<Int, Intent>?>? = null
+
     private lateinit var container: AuraAppContainer
     private var requestedMicPermissionThisVisit: Boolean = false
     private var pendingCameraFile: File? = null
+
+    private val mediaProjectionLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val deferred = pendingMediaProjectionDeferred
+            pendingMediaProjectionDeferred = null
+            val data = result.data
+            if (result.resultCode == RESULT_OK && data != null) {
+                deferred?.complete(result.resultCode to data)
+            } else {
+                deferred?.complete(null)
+            }
+        }
+
+    override suspend fun requestMediaProjectionConsent(): Pair<Int, Intent>? {
+        val pm = getSystemService(MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: return null
+        val deferred = CompletableDeferred<Pair<Int, Intent>?>()
+        pendingMediaProjectionDeferred?.complete(null)
+        pendingMediaProjectionDeferred = deferred
+        withContext(Dispatchers.Main) {
+            mediaProjectionLauncher.launch(pm.createScreenCaptureIntent())
+        }
+        return withTimeoutOrNull(30_000L) { deferred.await() }
+    }
 
     private val pickPhotoLauncher =
         registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
@@ -89,6 +124,11 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
             if (!granted) {
                 container.controller.showToast("Notifications disabled — Aura cannot alert proactively")
             }
+        }
+
+    private val nodePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+            container.controller.refreshNodePermissions()
         }
 
     private val audioPermissionLauncher =
@@ -175,6 +215,9 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
                 onRequestMicPermission = {
                     audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 },
+                onRequestNodePermission = { capabilityId ->
+                    requestNodeCapabilityPermission(capabilityId)
+                },
                 onOpenAppSettings = { openAppSettings() },
                 initialCrashReport = previousCrash,
                 onDismissCrashReport = { AndroidCrashReporter.clearLastCrash(applicationContext) },
@@ -204,7 +247,48 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        resumedForeground = true
+        container.controller.refreshNodePermissions()
+    }
+
+    override fun onPause() {
+        resumedForeground = false
+        super.onPause()
+    }
+
+    private fun requestNodeCapabilityPermission(capabilityId: String) {
+        when (capabilityId) {
+            "camera.capture" -> nodePermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+            "location.current", "location.places" -> nodePermissionLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            )
+            "contacts.search" -> nodePermissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+            "calendar.read" -> nodePermissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR))
+            "calendar.write" -> nodePermissionLauncher.launch(
+                arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
+            )
+            "messages.search" -> if (BuildConfig.SUPPORTS_RESTRICTED_TELEPHONY) {
+                nodePermissionLauncher.launch(arrayOf(Manifest.permission.READ_SMS))
+            }
+            "messages.send" -> if (BuildConfig.SUPPORTS_RESTRICTED_TELEPHONY) {
+                nodePermissionLauncher.launch(arrayOf(Manifest.permission.SEND_SMS))
+            }
+            "calls.search" -> if (BuildConfig.SUPPORTS_RESTRICTED_TELEPHONY) {
+                nodePermissionLauncher.launch(arrayOf(Manifest.permission.READ_CALL_LOG))
+            }
+            "notifications.relay" -> {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }.onFailure { openAppSettings() }
+            }
+            else -> openAppSettings()
+        }
+    }
+
     override fun onStop() {
+        resumedForeground = false
         if (isChangingConfigurations) {
             container.flushCursorOnConfigurationChange()
         } else {
