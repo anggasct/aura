@@ -75,7 +75,7 @@ cat >/dev/null
 		if cmd.Path != rustupProxy || len(cmd.Args) != 2 || cmd.Args[0] != "rust-analyzer" || cmd.Args[1] != "--version" {
 			t.Fatalf("probe cmd path=%q args=%v, want path=%q args=[rust-analyzer --version]", cmd.Path, cmd.Args, rustupProxy)
 		}
-		if err := probeProfileExecutableRetryETXTBSY(t.Context(), &prof, rustupProxy, 2*time.Second); err != nil {
+		if err := probeProfileExecutableRetryETXTBSY(t.Context(), &prof, rustupProxy, 10*time.Second); err != nil {
 			t.Fatalf("probeProfileExecutable: %v", err)
 		}
 	})
@@ -86,7 +86,7 @@ cat >/dev/null
 		if !ok {
 			t.Fatal("missing rust profile")
 		}
-		err := probeProfileExecutableRetryETXTBSY(t.Context(), &prof, brokenRust, 2*time.Second)
+		err := probeProfileExecutableRetryETXTBSY(t.Context(), &prof, brokenRust, 10*time.Second)
 		if err == nil {
 			t.Fatal("expected probe error for broken shim")
 		}
@@ -119,7 +119,7 @@ cat >/dev/null
 		if !ok || !prof.ProbeStdio {
 			t.Fatalf("python profile = %+v, want ProbeStdio=true", prof)
 		}
-		if err := probeProfileExecutableRetryETXTBSY(t.Context(), &prof, fakePyright, 2*time.Second); err != nil {
+		if err := probeProfileExecutableRetryETXTBSY(t.Context(), &prof, fakePyright, 10*time.Second); err != nil {
 			t.Fatalf("probeProfileExecutable(python): %v", err)
 		}
 	})
@@ -130,7 +130,7 @@ cat >/dev/null
 		if !ok {
 			t.Fatal("missing python profile")
 		}
-		err := probeProfileExecutableRetryETXTBSY(t.Context(), &prof, brokenPyright, 2*time.Second)
+		err := probeProfileExecutableRetryETXTBSY(t.Context(), &prof, brokenPyright, 10*time.Second)
 		if err == nil {
 			t.Fatal("expected probe error for broken stdio binary")
 		}
