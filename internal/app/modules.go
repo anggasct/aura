@@ -45,6 +45,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
 	"github.com/anggasct/aura/internal/channels/kit/media"
+	"github.com/anggasct/aura/internal/channels/matrix"
 	"github.com/anggasct/aura/internal/channels/slack"
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
@@ -4719,6 +4720,7 @@ type serverChannelResult struct {
 	checks         []health.RegisteredCheck
 	approvers      []approvalAdapter
 	emailMailboxes []*email.Adapter
+	matrixAdapter  *matrix.Adapter
 	ownerRoute     *approval.OwnerRoute
 	workflowRoute  *approval.OwnerRoute
 	accessRecorder *telemetry.AccessRecorder
@@ -4738,7 +4740,7 @@ func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Rout
 		return serverChannelResult{}, err
 	}
 	result := serverChannelResult{accessRecorder: accessRecorder}
-	anyEnabled := cfg != nil && (cfg.Channels.Discord.Enabled || cfg.Channels.Telegram.Enabled || cfg.Channels.Slack.Enabled || cfg.Channels.Email.Enabled)
+	anyEnabled := cfg != nil && (cfg.Channels.Discord.Enabled || cfg.Channels.Telegram.Enabled || cfg.Channels.Slack.Enabled || cfg.Channels.Email.Enabled || cfg.Channels.Matrix.Enabled)
 	var bc *channelBuildContext
 	if anyEnabled {
 		if sharedVision == nil {
@@ -4797,6 +4799,15 @@ func buildServerChannelsWithSpeech(cfg *appconfig.Config, router *auraagent.Rout
 		result.ports = append(result.ports, emailPorts...)
 		result.checks = append(result.checks, emailChecks...)
 		result.emailMailboxes = mailboxes
+	}
+	if bc != nil && cfg.Channels.Matrix.Enabled {
+		matrixPorts, matrixChecks, matrixAdapter, err := buildMatrixAdapters(bc)
+		if err != nil {
+			return serverChannelResult{}, err
+		}
+		result.ports = append(result.ports, matrixPorts...)
+		result.checks = append(result.checks, matrixChecks...)
+		result.matrixAdapter = matrixAdapter
 	}
 	return result, nil
 }
@@ -4954,6 +4965,67 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 		Remediation: principal.RemediationMapOwnerIdentity,
 	})
 	return ports, checks, approvers, nil
+}
+
+func buildMatrixAdapters(bc *channelBuildContext) ([]runtimechannelhost.ChannelPort, []health.RegisteredCheck, *matrix.Adapter, error) {
+	if !bc.cfg.Channels.Matrix.Enabled {
+		return nil, nil, nil, nil
+	}
+	executor, err := newChannelEffects(bc.db, bc.logger)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	sessions, err := access.NewSessionEnsurer(turnstore.NewSessionService(bc.db))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	resolver, err := access.NewConversationResolver(turnstore.NewConversationSessionStore(bc.db))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	artifactStore := storage.NewArtifactStore(bc.db, bc.artifactRoot, int64(bc.cfg.Storage.ArtifactQuota))
+	mediaStore, err := media.NewArtifactStore(artifactStore)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	vault := appconfig.BuildSecretVault(bc.cfg)
+	adapter, err := matrix.New(&matrix.Deps{
+		Config:            &bc.cfg.Channels.Matrix,
+		DataDir:           filepath.Dir(bc.artifactRoot),
+		Effects:           executor,
+		Sessions:          sessions,
+		SessionResolver:   resolver,
+		PrincipalResolver: bc.owners,
+		SecretVault:       vault,
+		Media:             mediaStore,
+		Logger:            bc.logger,
+		OnAdmitted: func(ctx context.Context, class principal.Class) {
+			bc.principalRec.Admitted(ctx, string(class), principal.ChannelMatrix)
+		},
+		OnDropped: func(ctx context.Context, reason string) {
+			bc.ingressRec.Dropped(ctx, principal.ChannelMatrix, reason)
+		},
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	adapters := matrix.Adapters{adapter}
+	timeout := time.Duration(bc.cfg.Health.CheckTimeout)
+	checks := make([]health.RegisteredCheck, 0, len(adapters.HealthChecks()))
+	for _, check := range adapters.HealthChecks() {
+		if check.Timeout == 0 {
+			check.Timeout = timeout
+		}
+		checks = append(checks, check)
+	}
+	return []runtimechannelhost.ChannelPort{adapter}, checks, adapter, nil
+}
+
+func registerMatrixReconcilers(reg *effect.ReconcilerRegistry, adapter *matrix.Adapter) error {
+	if reg == nil || adapter == nil {
+		return nil
+	}
+	return reg.Register(matrix.ProviderName, matrix.OpSendEncryptedMessage, adapter.EffectProvider(), adapter)
 }
 
 func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.ChannelPort, []health.RegisteredCheck, []approvalAdapter, error) {

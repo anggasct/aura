@@ -742,3 +742,16 @@ channels:
         service_account_ref: ""
       unifiedpush:
         enabled: false
+  matrix:
+    enabled: false
+    instance: owner
+    homeserver: ""
+    user_id: ""
+    device_id: ""
+    allowed_user_ids: []
+    allowed_room_ids: []
+    require_verified_devices: true
+    max_media_bytes: 20971520
+    sync_timeout: 30s
+    sync_max_backoff: 1m0s
+    sync_timeline_limit: 50

@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-viper/mapstructure/v2"
 
+	"github.com/anggasct/aura/internal/channels/matrix"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
@@ -75,7 +76,7 @@ func Load(path string) (LoadResult, error) {
 	return LoadWithOptions(path, LoadOptions{
 		Build:        build,
 		Registry:     registry,
-		Dependencies: speech.VoiceNativeDependencies(dist.HostDependencies(interpreter.HostDependencies(sandbox.CapabilityDependencies()))),
+		Dependencies: matrix.MatrixNativeDependencies(speech.VoiceNativeDependencies(dist.HostDependencies(interpreter.HostDependencies(sandbox.CapabilityDependencies())))),
 	})
 }
 
@@ -201,6 +202,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		configkit.Under("channels.email", cfg.Channels.Email.Validate()),
 		configkit.Under("channels.http", cfg.Channels.HTTP.Validate()),
 		configkit.Under("channels.app", cfg.Channels.App.Validate()),
+		configkit.Under("channels.matrix", cfg.Channels.Matrix.Validate()),
 		configkit.Under("broadcast", cfg.Broadcast.Validate()),
 		configkit.Under("scheduler", cfg.Scheduler.Validate()),
 		configkit.Under("proactive", cfg.Proactive.Validate()),

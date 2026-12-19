@@ -1,12 +1,14 @@
 package capability
 
 const (
-	CapabilityVoiceNative = "voice-native"
+	CapabilityVoiceNative  = "voice-native"
+	CapabilityMatrixNative = "matrix-native"
 
-	DependencyProcessContainment = "process-containment"
-	DependencyInterpreterRuntime = "interpreter-runtime"
-	DependencyBrowserRuntime     = "browser-runtime"
-	DependencyVoiceNativeRuntime = "voice-native-runtime"
+	DependencyProcessContainment  = "process-containment"
+	DependencyInterpreterRuntime  = "interpreter-runtime"
+	DependencyBrowserRuntime      = "browser-runtime"
+	DependencyVoiceNativeRuntime  = "voice-native-runtime"
+	DependencyMatrixNativeRuntime = "matrix-native-runtime"
 )
 
 func BuiltinRegistry() (Registry, error) {
@@ -34,6 +36,12 @@ func BuiltinRegistry() (Registry, error) {
 			Effectful:  true,
 			Profiles:   []Profile{ProfileNativeLinux},
 			Dependency: DependencyVoiceNativeRuntime,
+		},
+		Definition{
+			Name:       CapabilityMatrixNative,
+			Effectful:  true,
+			Profiles:   []Profile{ProfileNativeLinux},
+			Dependency: DependencyMatrixNativeRuntime,
 		},
 		Definition{
 			Name:     "workspace-read",

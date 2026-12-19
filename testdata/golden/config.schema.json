@@ -10772,6 +10772,197 @@
           "x-aura-reload": "hot",
           "x-aura-tier": 1,
           "x-aura-widget": "section"
+        },
+        "matrix": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "toggle"
+            },
+            "instance": {
+              "type": "string",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "text"
+            },
+            "homeserver": {
+              "type": "string",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "text"
+            },
+            "user_id": {
+              "type": "string",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "text"
+            },
+            "device_id": {
+              "type": "string",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "text"
+            },
+            "access_token_ref": {
+              "type": "string",
+              "pattern": "^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*|vault://[a-z][a-z0-9_.-]{0,63})$",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-secret-ref": true,
+              "x-aura-tier": 1,
+              "x-aura-widget": "secret_ref"
+            },
+            "refresh_token_ref": {
+              "type": "string",
+              "pattern": "^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*|vault://[a-z][a-z0-9_.-]{0,63})$",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-secret-ref": true,
+              "x-aura-tier": 1,
+              "x-aura-widget": "secret_ref"
+            },
+            "recovery_key_ref": {
+              "type": "string",
+              "pattern": "^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*|vault://[a-z][a-z0-9_.-]{0,63})$",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-secret-ref": true,
+              "x-aura-tier": 1,
+              "x-aura-widget": "secret_ref"
+            },
+            "allowed_user_ids": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-aura-biometric": "never",
+                "x-aura-group": "channels",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "hot",
+                "x-aura-tier": 1,
+                "x-aura-widget": "text"
+              },
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "list"
+            },
+            "allowed_room_ids": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-aura-biometric": "never",
+                "x-aura-group": "channels",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "hot",
+                "x-aura-tier": 1,
+                "x-aura-widget": "text"
+              },
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "list"
+            },
+            "require_verified_devices": {
+              "type": "boolean",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "toggle"
+            },
+            "max_media_bytes": {
+              "type": "integer",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "number"
+            },
+            "sync_timeout": {
+              "type": "string",
+              "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "duration"
+            },
+            "sync_max_backoff": {
+              "type": "string",
+              "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "duration"
+            },
+            "sync_timeline_limit": {
+              "type": "integer",
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "number"
+            },
+            "allowed_media_origins": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-aura-biometric": "never",
+                "x-aura-group": "channels",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "hot",
+                "x-aura-tier": 1,
+                "x-aura-widget": "text"
+              },
+              "x-aura-biometric": "never",
+              "x-aura-group": "channels",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "hot",
+              "x-aura-tier": 1,
+              "x-aura-widget": "list"
+            }
+          },
+          "additionalProperties": false,
+          "x-aura-biometric": "never",
+          "x-aura-group": "channels",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "hot",
+          "x-aura-tier": 1,
+          "x-aura-widget": "section"
         }
       },
       "additionalProperties": false,

@@ -24,6 +24,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/httpchat"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
+	"github.com/anggasct/aura/internal/channels/matrix"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
 	"github.com/anggasct/aura/internal/modules/ambient"
@@ -963,6 +964,7 @@ type serverBuild struct {
 	meshMod                  *mesh.Module
 	attachmentsMod           *attachments.Module
 	emailMailboxes           []*email.Adapter
+	matrixAdapter            *matrix.Adapter
 	ownerRoute               *approval.OwnerRoute
 	workflowRoute            *approval.OwnerRoute
 	accessRecorder           *telemetry.AccessRecorder
@@ -1910,6 +1912,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	s.channels, s.checks, s.approvalAdapters = built.ports, built.checks, built.approvers
 	s.ownerRoute, s.workflowRoute, s.accessRecorder = built.ownerRoute, built.workflowRoute, built.accessRecorder
 	s.emailMailboxes = built.emailMailboxes
+	s.matrixAdapter = built.matrixAdapter
 	s.durableApprovals = newDurableApprovalBridge(
 		durablesqlite.NewApprovalCardStore(db),
 		built.approvers,
@@ -3068,6 +3071,9 @@ func (b *build) buildOperations() error {
 			return err
 		}
 		if err := registerAmbientReconcilers(reconcilers, b.server.ambientMod); err != nil {
+			return err
+		}
+		if err := registerMatrixReconcilers(reconcilers, b.server.matrixAdapter); err != nil {
 			return err
 		}
 	}

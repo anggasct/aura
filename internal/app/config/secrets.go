@@ -98,6 +98,21 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 		entry.Optional = !cfg.Channels.App.Enabled || !cfg.Channels.App.Push.FCM.Enabled
 		secrets = append(secrets, entry)
 	}
+	if ref := cfg.Channels.Matrix.AccessTokenRef.Reference(); ref.IsSet() {
+		entry := referenceSecret("matrix_access_token", ref)
+		entry.Optional = !cfg.Channels.Matrix.Enabled
+		secrets = append(secrets, entry)
+	}
+	if ref := cfg.Channels.Matrix.RefreshTokenRef.Reference(); ref.IsSet() {
+		entry := referenceSecret("matrix_refresh_token", ref)
+		entry.Optional = !cfg.Channels.Matrix.Enabled
+		secrets = append(secrets, entry)
+	}
+	if ref := cfg.Channels.Matrix.RecoveryKeyRef.Reference(); ref.IsSet() {
+		entry := referenceSecret("matrix_recovery_key", ref)
+		entry.Optional = !cfg.Channels.Matrix.Enabled
+		secrets = append(secrets, entry)
+	}
 	if cfg.Sync != nil {
 		if ref := cfg.Sync.TransportSecretRef.Reference(); ref.IsSet() {
 			entry := referenceSecret("sync_transport_secret", ref)

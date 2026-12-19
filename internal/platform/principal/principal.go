@@ -34,6 +34,7 @@ const (
 	ChannelTelegram = "telegram"
 	ChannelHTTP     = "http"
 	ChannelEmail    = "email"
+	ChannelMatrix   = "matrix"
 )
 
 const MaxEmailAddressBytes = 254
@@ -85,6 +86,10 @@ func ParseIdentity(raw string) (channel, externalID string, err error) {
 	case ChannelHTTP:
 		if !IsHTTPKeyID(externalID) {
 			return "", "", fault.New(ErrorCodeIdentityInvalid, "http identity must be an api key id")
+		}
+	case ChannelMatrix:
+		if !IsMatrixUserID(externalID) {
+			return "", "", fault.New(ErrorCodeIdentityInvalid, "matrix identity must be a valid @user:server id")
 		}
 	default:
 		return "", "", fault.New(ErrorCodeIdentityInvalid, "identity channel is not supported")
@@ -272,4 +277,27 @@ func (r *Resolver) Resolve(channel, externalID string, allowlisted, servesPublic
 		return Namespaced(channel, externalID), ClassPublic, true
 	}
 	return "", "", false
+}
+
+const maxMatrixUserIDBytes = 255
+
+func IsMatrixUserID(id string) bool {
+	if len(id) < 4 || len(id) > maxMatrixUserIDBytes || id[0] != '@' || !utf8.ValidString(id) {
+		return false
+	}
+	if strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return false
+	}
+	local, server, found := strings.Cut(id[1:], ":")
+	if !found || local == "" || server == "" {
+		return false
+	}
+	for i := range len(local) {
+		c := local[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '=' || c == '-' || c == '/' || c == '+'
+		if !ok {
+			return false
+		}
+	}
+	return !strings.ContainsAny(server, "/?#@")
 }

@@ -197,12 +197,20 @@ type InspectChannels struct {
 	Email    InspectChannelAccounts `json:"email"`
 	HTTP     InspectChannelHTTP     `json:"http"`
 	App      InspectChannelApp      `json:"app"`
+	Matrix   InspectChannelMatrix   `json:"matrix"`
 	Terminal InspectChannelTerminal `json:"terminal"`
 }
 
 type InspectChannelSlack struct {
 	Enabled bool   `json:"enabled"`
 	Mode    string `json:"mode"`
+}
+
+type InspectChannelMatrix struct {
+	Enabled                bool `json:"enabled"`
+	RequireVerifiedDevices bool `json:"require_verified_devices"`
+	AllowedUsersCount      int  `json:"allowed_users_count"`
+	AllowedRoomsCount      int  `json:"allowed_rooms_count"`
 }
 
 type InspectChannelApp struct {
@@ -589,6 +597,12 @@ func projectInspectChannels(cfg *Config) *InspectChannels {
 			APNsEnabled:        cfg.Channels.App.Push.APNs.Enabled,
 			FCMEnabled:         cfg.Channels.App.Push.FCM.Enabled,
 			UnifiedPushEnabled: cfg.Channels.App.Push.UnifiedPush.Enabled,
+		},
+		Matrix: InspectChannelMatrix{
+			Enabled:                cfg.Channels.Matrix.Enabled,
+			RequireVerifiedDevices: cfg.Channels.Matrix.RequireVerifiedDevices,
+			AllowedUsersCount:      len(cfg.Channels.Matrix.AllowedUserIDs),
+			AllowedRoomsCount:      len(cfg.Channels.Matrix.AllowedRoomIDs),
 		},
 		Terminal: InspectChannelTerminal{
 			PlainApproval: cfg.Terminal.PlainApproval,
