@@ -4230,7 +4230,7 @@ class AuraAppController(
             put("effect", "allow")
             put("scope", buildJsonObject {
                 put("targets", buildJsonArray { add(JsonPrimitive(target)) })
-                put("argument_constraints", buildJsonObject { })
+                put("argument_constraints", buildJsonArray { })
             })
             put("limits", buildJsonObject {
                 put("max_approvals_per_day", 10)
