@@ -290,7 +290,7 @@ func TestAdaptiveRoutingProductionTelemetryWiring(t *testing.T) {
 
 	run(t.Context())
 
-	deepCtx := model.WithAdaptiveHints(t.Context(), model.AdaptiveHints{TierHint: model.TierHintDeep})
+	deepCtx := model.WithAdaptiveHints(t.Context(), &model.AdaptiveHints{TierHint: model.TierHintDeep})
 	run(deepCtx)
 
 	fastStub.fail = true

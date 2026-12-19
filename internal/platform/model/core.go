@@ -723,8 +723,12 @@ func normalizedReasoningEffort(tc *llm.ThinkingConfig) string {
 		return ""
 	}
 	switch strings.ToLower(strings.TrimSpace(tc.ThinkingLevel)) {
-	case "low", "medium", "high":
+	case string(EffortOff):
+		return ""
+	case string(EffortLow), string(EffortMedium), string(EffortHigh):
 		return strings.ToLower(strings.TrimSpace(tc.ThinkingLevel))
+	case string(EffortMax):
+		return string(EffortHigh)
 	default:
 		return ""
 	}

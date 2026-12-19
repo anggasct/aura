@@ -571,3 +571,96 @@ func TestAnthropicThinkingRedactedAndCacheUsageRoundTrip(t *testing.T) {
 		t.Fatalf("negative anthropic usage was not clamped: %+v", clamped)
 	}
 }
+
+func TestBuildAnthropicRequestThinkingLevelsAndInvariants(t *testing.T) {
+	temp := float32(0.7)
+	topP := float32(0.9)
+
+	cases := []struct {
+		level      string
+		wantBudget int32
+	}{
+		{"low", 2048},
+		{"medium", 8192},
+		{"high", 16384},
+		{"max", 32768},
+	}
+	for _, tc := range cases {
+		t.Run("level_"+tc.level, func(t *testing.T) {
+			req := &llm.LLMRequest{
+				Model: "claude-sonnet-4-6",
+				Contents: []*llm.Content{
+					{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "think deeply"}}},
+				},
+				Config: &llm.GenerateContentConfig{
+					MaxOutputTokens: 1024,
+					Temperature:     &temp,
+					TopP:            &topP,
+					ThinkingConfig:  ThinkingConfigForEffort(EffortLevel(tc.level), nil),
+				},
+			}
+			raw, err := buildAnthropicRequest(t.Context(), req, false, false, true, true)
+			if err != nil {
+				t.Fatalf("buildAnthropicRequest: %v", err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			thinking, ok := decoded["thinking"].(map[string]any)
+			if !ok {
+				t.Fatalf("thinking missing: %v", decoded)
+			}
+			budgetVal, ok := thinking["budget_tokens"].(float64)
+			if !ok || thinking["type"] != "enabled" || int32(budgetVal) != tc.wantBudget {
+				t.Fatalf("thinking = %+v, want enabled/%d", thinking, tc.wantBudget)
+			}
+			maxVal, ok := decoded["max_tokens"].(float64)
+			if !ok {
+				t.Fatalf("max_tokens missing or not numeric: %v", decoded["max_tokens"])
+			}
+			maxTokens := int32(maxVal)
+			if maxTokens < tc.wantBudget+2048 {
+				t.Fatalf("max_tokens = %d, want >= %d", maxTokens, tc.wantBudget+2048)
+			}
+			if _, hasTemp := decoded["temperature"]; hasTemp {
+				t.Fatalf("temperature must be stripped when thinking enabled: %v", decoded["temperature"])
+			}
+			if _, hasTopP := decoded["top_p"]; hasTopP {
+				t.Fatalf("top_p must be stripped when thinking enabled: %v", decoded["top_p"])
+			}
+		})
+	}
+
+	t.Run("off omits thinking and keeps sampling params", func(t *testing.T) {
+		req := &llm.LLMRequest{
+			Model: "claude-sonnet-4-6",
+			Contents: []*llm.Content{
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "quick"}}},
+			},
+			Config: &llm.GenerateContentConfig{
+				MaxOutputTokens: 1024,
+				Temperature:     &temp,
+				TopP:            &topP,
+				ThinkingConfig:  ThinkingConfigForEffort(EffortOff, nil),
+			},
+		}
+		raw, err := buildAnthropicRequest(t.Context(), req, false, false, true, true)
+		if err != nil {
+			t.Fatalf("buildAnthropicRequest: %v", err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if _, hasThinking := decoded["thinking"]; hasThinking {
+			t.Fatalf("thinking must be omitted on off: %v", decoded["thinking"])
+		}
+		if _, hasTemp := decoded["temperature"]; !hasTemp {
+			t.Fatal("temperature should be preserved when thinking is off")
+		}
+		if _, hasTopP := decoded["top_p"]; !hasTopP {
+			t.Fatal("top_p should be preserved when thinking is off")
+		}
+	})
+}

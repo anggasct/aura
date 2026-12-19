@@ -230,3 +230,42 @@ func TestConfigValidatesKnowledgeContextMode(t *testing.T) {
 		t.Fatalf("Validate(invalid mode) = %v, want %s", err, ErrorCodePersonaInvalid)
 	}
 }
+
+func TestPersonaReasoningEffortValidationAndDigest(t *testing.T) {
+	for _, level := range []string{"", "auto", "off", "low", "medium", "high", "max", " HIGH "} {
+		cfg := Config{Definitions: []Persona{{ID: "main", ReasoningEffort: level}}}
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Config.Validate(reasoning_effort=%q) = %v, want nil", level, err)
+		}
+	}
+
+	bad := Config{Definitions: []Persona{{ID: "main", ReasoningEffort: "turbo"}}}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("Config.Validate(reasoning_effort=turbo) = nil, want error")
+	}
+
+	if _, err := Build([]Persona{{ID: "effort-bot", Description: "d", Instructions: "i", ReasoningEffort: "turbo"}}, nil, nil, nil, ""); err == nil {
+		t.Fatal("Build(reasoning_effort=turbo) = nil, want error")
+	}
+
+	reg, err := Build([]Persona{{ID: "effort-bot", Description: "d", Instructions: "i", ReasoningEffort: "high"}}, nil, nil, nil, "")
+	if err != nil {
+		t.Fatalf("Build(reasoning_effort=high): %v", err)
+	}
+	def, ok := reg.Lookup("effort-bot")
+	if !ok {
+		t.Fatal("Lookup(effort-bot) = false")
+	}
+	if def.ReasoningEffort != "high" {
+		t.Errorf("def.ReasoningEffort = %q, want high", def.ReasoningEffort)
+	}
+	cloned := def.clone()
+	if cloned.ReasoningEffort != "high" {
+		t.Errorf("cloned.ReasoningEffort = %q, want high", cloned.ReasoningEffort)
+	}
+	baseDef := def
+	baseDef.ReasoningEffort = ""
+	if def.EvalDigest() == baseDef.EvalDigest() {
+		t.Error("EvalDigest did not change when ReasoningEffort was set")
+	}
+}

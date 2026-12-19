@@ -92,5 +92,6 @@ func turnRequestFromEnvelope(env *runtimeingress.IngressEnvelope) (*turn.TurnReq
 		AgentID:        env.AgentID,
 		Skill:          env.Skill,
 		TierHint:       env.TierHint,
+		EffortHint:     env.EffortHint,
 	}, nil
 }

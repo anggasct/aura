@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
+	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/toolcall"
 	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -119,6 +120,7 @@ type turnToolBudget struct {
 	logger           *slog.Logger
 	doomLoopObserver func(ctx context.Context, stage, kind string)
 	loopBreaker      *semanticLoopBreaker
+	effortSignals    *auramodel.EffortStepSignals
 
 	mu              sync.Mutex
 	streaks         map[string]int
@@ -583,6 +585,9 @@ func (b *turnToolBudget) handleLoopTrip(ctx context.Context, trip *loopTrip) {
 			)
 		}
 		b.emitDoomLoop(ctx, loopStageNudge, trip.kind)
+		if b.effortSignals != nil {
+			b.effortSignals.RecordLoopNudge()
+		}
 	case loopStageKill:
 		b.mu.Lock()
 		wasExhausted := b.exhausted

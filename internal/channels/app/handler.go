@@ -891,6 +891,7 @@ type sendMessagePayload struct {
 	Text          string   `json:"text"`
 	AttachmentIDs []string `json:"attachment_ids,omitempty"`
 	TierHint      string   `json:"tier_hint,omitempty"`
+	EffortHint    string   `json:"effort_hint,omitempty"`
 }
 
 func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, sessionID, idempotencyKey string, body *sendMessagePayload) (res SubmitResult, resolvedSessionID string, err error) {
@@ -903,6 +904,10 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 	tierHint, validTier := runtimeingress.ParseTierHint(body.TierHint)
 	if !validTier {
 		return SubmitResult{}, "", invalidArg("invalid tier_hint")
+	}
+	effortHint, validEffort := runtimeingress.ParseEffortLevel(body.EffortHint)
+	if !validEffort {
+		return SubmitResult{}, "", invalidArg("invalid effort_hint")
 	}
 	sess, err := h.ensureOwnerAppSession(ctx, sessionID, dev.OwnerID)
 	if err != nil {
@@ -953,6 +958,7 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 		IdempotencyKey: strings.TrimSpace(idempotencyKey),
 		AgentID:        sess.AgentID,
 		TierHint:       tierHint,
+		EffortHint:     effortHint,
 		StreamPartial:  true,
 	})
 	if err != nil {

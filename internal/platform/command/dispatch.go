@@ -229,6 +229,12 @@ func (d *Dispatcher) execute(ctx context.Context, caller *Caller, inv *Invocatio
 		return Result{Turn: &TurnStart{Text: strings.Join(h.args, " "), TierHint: runtimeingress.TierHintFast}}
 	case "deep":
 		return Result{Turn: &TurnStart{Text: strings.Join(h.args, " "), TierHint: runtimeingress.TierHintDeep}}
+	case "effort":
+		level, ok := runtimeingress.ParseEffortLevel(h.args[0])
+		if !ok {
+			return d.usageReply(caller, def, b.Style)
+		}
+		return Result{Turn: &TurnStart{Text: strings.Join(h.args[1:], " "), EffortHint: level}}
 	case NameForgetMe:
 		if b.Style == StyleMessenger {
 			return Result{Lines: []string{h.message(agent.MessageForgetmeConfirm)}}

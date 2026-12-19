@@ -317,10 +317,22 @@ func buildAnthropicRequest(ctx context.Context, req *llm.LLMRequest, stream, def
 		body.StopSequences = req.Config.StopSequences
 		if reasoning && req.Config.ThinkingConfig != nil {
 			tc := req.Config.ThinkingConfig
-			if tc.IncludeThoughts && tc.ThinkingBudget != nil && *tc.ThinkingBudget > 0 {
-				body.Thinking = &anthropicThinking{
-					Type:         "enabled",
-					BudgetTokens: *tc.ThinkingBudget,
+			level := strings.ToLower(strings.TrimSpace(tc.ThinkingLevel))
+			if level != string(EffortOff) {
+				var budget int32
+				if tc.ThinkingBudget != nil && *tc.ThinkingBudget > 0 {
+					budget = *tc.ThinkingBudget
+				} else if defBudget, ok := anthropicDefaultThinkingBudget(level); ok {
+					budget = defBudget
+				}
+				if budget > 0 && (tc.IncludeThoughts || level != "") {
+					body.Thinking = &anthropicThinking{
+						Type:         "enabled",
+						BudgetTokens: budget,
+					}
+					body.MaxTokens = max(body.MaxTokens, budget+2048)
+					body.Temperature = nil
+					body.TopP = nil
 				}
 			}
 		}

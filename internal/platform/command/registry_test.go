@@ -136,14 +136,15 @@ func TestHelpGoldenPerChannelAndClass(t *testing.T) {
   /clear                    clear the screen
   .                         compose a multi-line prompt in $EDITOR (interactive)`},
 		{"owner messenger", "discord", principal.ClassOwner, `commands:
-  /help                     show this help
-  /status                   show the current session
-  /session [id]             show or switch to a session
-  /new                      start a new session
-  /cancel                   cancel the active turn
-  /skill <name> [request…]  activate a skill
-  /fast <message…>          run this turn on the fast model tier
-  /deep <message…>          run this turn on the deep model tier`},
+  /help                                              show this help
+  /status                                            show the current session
+  /session [id]                                      show or switch to a session
+  /new                                               start a new session
+  /cancel                                            cancel the active turn
+  /skill <name> [request…]                           activate a skill
+  /fast <message…>                                   run this turn on the fast model tier
+  /deep <message…>                                   run this turn on the deep model tier
+  /effort <off|low|medium|high|max|auto> <message…>  run this turn with a specific reasoning effort`},
 		{"trusted messenger", "discord", principal.ClassTrusted, `commands:
   /help                show this help
   /forgetme [confirm]  erase everything you shared with this bot`},

@@ -14,6 +14,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/llm"
+	auramodel "github.com/anggasct/aura/internal/platform/model"
 	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
@@ -59,6 +60,7 @@ type turnLoop struct {
 	steerLimit           int
 	buildSteerContent    func(*turn.SteerInput) (*llm.Content, error)
 	onSteer              func(*turn.SteerInput)
+	effortState          *directEffortState
 }
 
 func resolveLoopInvocationID(ctx context.Context) string {
@@ -183,10 +185,21 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 			} else {
 				modelStep++
 				modelCtx := usage.WithInvocation(ctx, invocationID, modelStep)
+				var stepEffort auramodel.EffortDecision
+				var hasStepEffort bool
+				if l.effortState != nil {
+					stepEffort, hasStepEffort = l.effortState.current()
+					if hasStepEffort {
+						modelCtx = auramodel.WithEffortDecision(modelCtx, stepEffort)
+					}
+				}
 				for resp, genErr := range l.model.GenerateContent(modelCtx, req, l.stream) {
 					if genErr != nil {
 						var errEv *llm.Event
 						if resp != nil {
+							if hasStepEffort && !resp.Partial {
+								resp = auramodel.StampEffortResponse(resp, stepEffort)
+							}
 							errEv = llm.NewEvent(invocationID)
 							errEv.Author = l.agentName
 							errEv.LLMResponse = *resp
@@ -196,6 +209,9 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 					}
 					if resp == nil {
 						continue
+					}
+					if hasStepEffort && !resp.Partial {
+						resp = auramodel.StampEffortResponse(resp, stepEffort)
 					}
 					ev := llm.NewEvent(invocationID)
 					ev.Author = l.agentName
@@ -277,6 +293,9 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 			thoughtOnlyCount = 0
 
 			respEv := l.executeToolCalls(ctx, userID, sessionID, invocationID, calls, toolMap)
+			if signals := auramodel.AdaptiveHintsFromContext(ctx).StepSignals; signals != nil {
+				recordToolRoundSignals(signals, respEv)
+			}
 			if err := l.sessions.AppendEvent(ctx, sess, respEv); err != nil {
 				yield(nil, err)
 				return

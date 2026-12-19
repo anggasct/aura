@@ -22,6 +22,7 @@ type ModelCapabilities struct {
 	ID            string
 	ContextTokens int
 	Tokenizer     string
+	Reasoning     bool
 }
 
 type CapabilityLookup interface {
@@ -372,6 +373,7 @@ func (x *Executor) lookupCapabilities(modelName string, llm aurallm.LLM) ModelCa
 					ID:            modelName,
 					ContextTokens: caps.ContextTokens,
 					Tokenizer:     caps.Tokenizer,
+					Reasoning:     caps.Reasoning,
 				}
 			}
 		}
@@ -400,6 +402,7 @@ func (x *Executor) lookupCapabilities(modelName string, llm aurallm.LLM) ModelCa
 				ID:            modelName,
 				ContextTokens: caps.ContextTokens,
 				Tokenizer:     caps.Tokenizer,
+				Reasoning:     caps.Reasoning,
 			}
 		}
 	}

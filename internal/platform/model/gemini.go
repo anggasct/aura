@@ -266,6 +266,37 @@ func buildGeminiRequest(req *llm.LLMRequest) ([]byte, error) {
 	return buildGeminiRequestWithCaps(req, true, true)
 }
 
+func buildGeminiThinkingConfig(tc *llm.ThinkingConfig) *geminiThinkingConfig {
+	if tc == nil {
+		return nil
+	}
+	level := strings.ToLower(strings.TrimSpace(tc.ThinkingLevel))
+	if level == string(EffortOff) {
+		zero := int32(0)
+		return &geminiThinkingConfig{ThinkingBudget: &zero}
+	}
+	if tc.ThinkingBudget != nil {
+		budget := *tc.ThinkingBudget
+		return &geminiThinkingConfig{
+			IncludeThoughts: tc.IncludeThoughts,
+			ThinkingBudget:  &budget,
+		}
+	}
+	if budget, ok := geminiDefaultThinkingBudget(level); ok {
+		return &geminiThinkingConfig{
+			IncludeThoughts: true,
+			ThinkingBudget:  &budget,
+		}
+	}
+	out := &geminiThinkingConfig{
+		IncludeThoughts: tc.IncludeThoughts,
+	}
+	if level != "" {
+		out.ThinkingLevel = strings.ToUpper(level)
+	}
+	return out
+}
+
 func buildGeminiRequestWithCaps(req *llm.LLMRequest, structuredOutput, reasoning bool) ([]byte, error) {
 	body := geminiRequest{}
 	if req.Config != nil {
@@ -281,12 +312,7 @@ func buildGeminiRequestWithCaps(req *llm.LLMRequest, structuredOutput, reasoning
 			body.GenerationConfig.ResponseJsonSchema = req.Config.ResponseJsonSchema
 		}
 		if reasoning && req.Config.ThinkingConfig != nil {
-			tc := req.Config.ThinkingConfig
-			body.GenerationConfig.ThinkingConfig = &geminiThinkingConfig{
-				IncludeThoughts: tc.IncludeThoughts,
-				ThinkingBudget:  tc.ThinkingBudget,
-				ThinkingLevel:   tc.ThinkingLevel,
-			}
+			body.GenerationConfig.ThinkingConfig = buildGeminiThinkingConfig(req.Config.ThinkingConfig)
 		}
 		if req.Config.CachedContent != "" {
 			body.CachedContent = req.Config.CachedContent

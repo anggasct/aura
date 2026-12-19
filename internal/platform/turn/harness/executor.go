@@ -75,6 +75,8 @@ type Executor struct {
 	toolBudget              ToolBudget
 	taintObserver           func(context.Context, turn.TaintSource)
 	doomLoopObserver        func(context.Context, string, string)
+	effortPolicy            *auramodel.EffortPolicyConfig
+	effortObserver          func(context.Context, auramodel.EffortDecision)
 	compactor               HistoryCompactor
 	capabilities            CapabilityLookup
 	budgetReader            BudgetSnapshotReader
@@ -152,6 +154,20 @@ func WithModelDefinitionResolver(modelDefForRoute func(route string) (string, er
 func WithAdaptiveModelResolver(wrap func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel llm.LLM) (llm.LLM, error)) ExecutorOption {
 	return func(e *Executor) error {
 		e.adaptiveWrap = wrap
+		return nil
+	}
+}
+
+func WithEffortPolicy(policy *auramodel.EffortPolicyConfig) ExecutorOption {
+	return func(e *Executor) error {
+		e.effortPolicy = policy
+		return nil
+	}
+}
+
+func WithEffortObserver(observer func(context.Context, auramodel.EffortDecision)) ExecutorOption {
+	return func(e *Executor) error {
+		e.effortObserver = observer
 		return nil
 	}
 }
@@ -364,6 +380,8 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		}
 		toolBudget := newTurnToolBudget(runCtx, effectiveBudget, req.TurnID, x.now, x.logger)
 		toolBudget.doomLoopObserver = x.doomLoopObserver
+		effortSignals := auramodel.NewEffortStepSignals()
+		toolBudget.effortSignals = effortSignals
 		runCtx = withTurnToolBudget(runCtx, toolBudget)
 		taintTracker := x.newTurnTaintTracker(runCtx, req)
 		runCtx = withTurnTaintTracker(runCtx, taintTracker)
@@ -448,10 +466,14 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		runCtx = withTurnRestriction(runCtx, extra.restriction)
 		extra.plan = x.planOperations(runCtx, &planInput{definition: &definition, req: req, extra: &extra})
 		runCtx = withOperationPlan(runCtx, extra.plan)
-		runCtx = auramodel.WithAdaptiveHints(runCtx, auramodel.AdaptiveHints{
-			TierHint:    req.TierHint,
-			Origin:      string(req.Origin),
-			HasSkillPin: req.Skill != nil,
+		personaEffort, _ := auramodel.ParseEffortLevel(definition.ReasoningEffort)
+		runCtx = auramodel.WithAdaptiveHints(runCtx, &auramodel.AdaptiveHints{
+			TierHint:      req.TierHint,
+			EffortHint:    req.EffortHint,
+			PersonaEffort: personaEffort,
+			Origin:        string(req.Origin),
+			HasSkillPin:   req.Skill != nil,
+			StepSignals:   effortSignals,
 		})
 		ownerCtx := x.ownerContextFor(req)
 		modelName, resolvedModel, err := x.resolveModelWithName(runCtx, &definition)
@@ -477,6 +499,13 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			ScopeKey:       scopeKey,
 		})
 		capability := x.lookupCapabilities(modelName, resolvedModel)
+		if _, isAdaptive := resolvedModel.(*auramodel.AdaptiveRouteAdapter); !isAdaptive {
+			extra.directEffort = &directEffortConfig{
+				reasoningSupported: capability.Reasoning,
+				policy:             x.effortPolicy,
+				observer:           x.effortObserver,
+			}
+		}
 		runCtx = withTurnVisionSupported(runCtx, x.lookupVisionSupported(modelName, resolvedModel))
 		if x.compactor != nil {
 			systemText := assembleSystemInstruction(&definition, recallAttached, ownerCtx, &extra)
@@ -695,6 +724,7 @@ type turnContext struct {
 	budgetProvider    func(ctx context.Context, metrics contextLayerMetrics) string
 	toolImages        *toolImageRegistry
 	toolBudget        *turnToolBudget
+	directEffort      *directEffortConfig
 }
 
 func (x *Executor) collectContextBlocks(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
@@ -1383,6 +1413,11 @@ func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, to
 			return ok
 		}
 	}
+	var effortState *directEffortState
+	if extra.directEffort != nil {
+		effortState = &directEffortState{}
+		beforeModel = append(beforeModel, withReasoningEffort(extra.directEffort, effortState))
+	}
 	return &turnLoop{
 		agentName:            name,
 		description:          definition.Description,
@@ -1393,6 +1428,7 @@ func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, to
 		beforeModel:          beforeModel,
 		beforeTool:           gate,
 		isAuthorizedDeferred: isAuthorizedDeferred,
+		effortState:          effortState,
 	}, nil
 }
 

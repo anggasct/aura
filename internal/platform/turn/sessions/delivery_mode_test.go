@@ -51,6 +51,8 @@ func TestCanSteerAndCanInterruptIsolationMatrix(t *testing.T) {
 			{name: "persona", mutate: func(d *Descriptor) { d.Persona = &turn.PersonaFingerprint{AgentID: "coder", SoulSHA256: "abc"} }},
 			{name: "skill", mutate: func(d *Descriptor) { d.Skill = &turn.SkillPin{SkillID: "debug", Digest: "sha256:1"} }},
 			{name: "tier_hint", mutate: func(d *Descriptor) { d.TierHint = "pro" }},
+			{name: "effort_hint", mutate: func(d *Descriptor) { d.EffortHint = "high" }},
+			{name: "effort_hint_off", mutate: func(d *Descriptor) { d.EffortHint = "off" }},
 			{name: "web_only", mutate: func(d *Descriptor) { d.WebOnly = true }},
 			{name: "tool_restriction", mutate: func(d *Descriptor) { d.ToolRestriction = &turn.ToolRestriction{Allowed: []string{"read_file"}} }},
 		}

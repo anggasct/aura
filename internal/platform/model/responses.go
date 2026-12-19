@@ -255,13 +255,16 @@ func buildOpenAIResponsesRequest(ctx context.Context, req *llm.LLMRequest, strea
 			}
 		}
 		if reasoning && req.Config.ThinkingConfig != nil {
-			effort := normalizedReasoningEffort(req.Config.ThinkingConfig)
-			if effort == "" && !req.Config.ThinkingConfig.IncludeThoughts && req.Config.ThinkingConfig.ThinkingBudget != nil && *req.Config.ThinkingConfig.ThinkingBudget == 0 {
-				effort = "low"
-			}
-			if effort != "" {
-				body.Reasoning = &openAIResponsesReasoning{Effort: effort}
-				body.Include = []string{"reasoning.encrypted_content"}
+			tc := req.Config.ThinkingConfig
+			if !strings.EqualFold(strings.TrimSpace(tc.ThinkingLevel), string(EffortOff)) {
+				effort := normalizedReasoningEffort(tc)
+				if effort == "" && !tc.IncludeThoughts && tc.ThinkingBudget != nil && *tc.ThinkingBudget == 0 {
+					effort = "low"
+				}
+				if effort != "" {
+					body.Reasoning = &openAIResponsesReasoning{Effort: effort}
+					body.Include = []string{"reasoning.encrypted_content"}
+				}
 			}
 		}
 		if req.Config.SystemInstruction != nil {

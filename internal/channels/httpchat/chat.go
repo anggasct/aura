@@ -169,6 +169,17 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		}
 		tierHint = parsed
 	}
+	effortHint := auramodel.EffortAuto
+	if rawEffort := strings.TrimSpace(request.effortHint); rawEffort != "" {
+		parsed, ok := auramodel.ParseEffortLevel(rawEffort)
+		if !ok {
+			c.reject(ctx, w, &errEffortHintInvalid, "invalid_effort")
+			return
+		}
+		if caller.Class == principal.ClassOwner {
+			effortHint = parsed
+		}
+	}
 	sessionID, continuing, spec := c.resolveSession(ctx, r, caller)
 	if spec != nil {
 		c.reject(ctx, w, spec, "session")
@@ -205,6 +216,7 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		Parts:          parts,
 		AgentID:        caller.PersonaID,
 		TierHint:       tierHint,
+		EffortHint:     effortHint,
 	}
 	release := c.approvals.Hold(sessionID, &approval.Requester{Principal: caller.ID, Class: caller.Class, Persona: caller.PersonaID})
 	defer release()

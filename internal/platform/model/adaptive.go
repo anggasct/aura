@@ -48,6 +48,7 @@ const (
 	AdaptiveReasonHistoryDepth          = "history_depth"
 	AdaptiveReasonPromptComplexity      = "prompt_complexity"
 	AdaptiveReasonFastFailureEscalated  = "fast_failure_escalated"
+	AdaptiveReasonEffortOverride        = "effort_override"
 )
 
 var defaultForceDeepTools = []string{
@@ -66,22 +67,31 @@ var defaultForceDeepOrigins = []string{
 }
 
 type AdaptiveConfig struct {
-	Enabled                 bool     `json:"enabled"`
-	FastRoute               string   `json:"fast_route,omitempty"`
-	DeepRoute               string   `json:"deep_route,omitempty"`
-	ShortPromptRunes        int      `json:"short_prompt_runes,omitempty"`
-	MaxFastHistoryMessages  int      `json:"max_fast_history_messages,omitempty"`
-	EscalateOnToolIteration int      `json:"escalate_on_tool_iteration,omitempty"`
-	EscalateOnFastFailure   *bool    `json:"escalate_on_fast_failure,omitempty"`
-	ForceDeepTools          []string `json:"force_deep_tools,omitempty"`
-	ForceDeepOrigins        []string `json:"force_deep_origins,omitempty"`
+	Enabled                 bool                `json:"enabled"`
+	FastRoute               string              `json:"fast_route,omitempty"`
+	DeepRoute               string              `json:"deep_route,omitempty"`
+	ShortPromptRunes        int                 `json:"short_prompt_runes,omitempty"`
+	MaxFastHistoryMessages  int                 `json:"max_fast_history_messages,omitempty"`
+	EscalateOnToolIteration int                 `json:"escalate_on_tool_iteration,omitempty"`
+	EscalateOnFastFailure   *bool               `json:"escalate_on_fast_failure,omitempty"`
+	ForceDeepTools          []string            `json:"force_deep_tools,omitempty"`
+	ForceDeepOrigins        []string            `json:"force_deep_origins,omitempty"`
+	Effort                  *EffortPolicyConfig `json:"effort,omitempty"`
 }
 
 func (c *AdaptiveConfig) Validate() error {
-	if c == nil || !c.Enabled {
+	if c == nil {
 		return nil
 	}
 	var problems []error
+	if c.Effort != nil {
+		if err := c.Effort.Validate(); err != nil {
+			problems = append(problems, err)
+		}
+	}
+	if !c.Enabled {
+		return errors.Join(problems...)
+	}
 	fast := strings.TrimSpace(c.FastRoute)
 	if fast == "" {
 		problems = append(problems, configkit.Invalid("fast_route", "is required when adaptive routing is enabled"))
@@ -171,18 +181,25 @@ type AdaptiveDecision struct {
 }
 
 type AdaptiveHints struct {
-	TierHint    TierHint
-	Origin      string
-	HasSkillPin bool
+	TierHint      TierHint
+	EffortHint    EffortLevel
+	PersonaEffort EffortLevel
+	Origin        string
+	HasSkillPin   bool
+	StepSignals   *EffortStepSignals
 }
 
 type adaptiveHintsContextKey struct{}
 
-func WithAdaptiveHints(ctx context.Context, hints AdaptiveHints) context.Context {
+func WithAdaptiveHints(ctx context.Context, hints *AdaptiveHints) context.Context {
 	if ctx == nil {
 		return nil
 	}
-	return context.WithValue(ctx, adaptiveHintsContextKey{}, hints)
+	var copied AdaptiveHints
+	if hints != nil {
+		copied = *hints
+	}
+	return context.WithValue(ctx, adaptiveHintsContextKey{}, copied)
 }
 
 func AdaptiveHintsFromContext(ctx context.Context) AdaptiveHints {

@@ -28,6 +28,36 @@ func ParseTierHint(raw string) (TierHint, bool) {
 	}
 }
 
+type EffortLevel string
+
+const (
+	EffortAuto   EffortLevel = ""
+	EffortOff    EffortLevel = "off"
+	EffortLow    EffortLevel = "low"
+	EffortMedium EffortLevel = "medium"
+	EffortHigh   EffortLevel = "high"
+	EffortMax    EffortLevel = "max"
+)
+
+func ParseEffortLevel(raw string) (EffortLevel, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return EffortAuto, true
+	case string(EffortOff):
+		return EffortOff, true
+	case string(EffortLow):
+		return EffortLow, true
+	case string(EffortMedium):
+		return EffortMedium, true
+	case string(EffortHigh):
+		return EffortHigh, true
+	case string(EffortMax):
+		return EffortMax, true
+	default:
+		return EffortAuto, false
+	}
+}
+
 type PartSource string
 
 const (
@@ -57,6 +87,7 @@ type IngressEnvelope struct {
 	TraceParent    string
 	Skill          *SkillPin
 	TierHint       TierHint
+	EffortHint     EffortLevel
 }
 
 type SkillPin struct {

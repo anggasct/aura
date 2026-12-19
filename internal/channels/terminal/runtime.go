@@ -65,6 +65,7 @@ func (r *RuntimeRunner) Run(ctx context.Context, req *Request) iter.Seq2[Event, 
 			AgentID:        agentID,
 			Skill:          req.Skill,
 			TierHint:       req.TierHint,
+			EffortHint:     req.EffortHint,
 		}
 		for ev, err := range r.engine.Run(ctx, runtimeReq) {
 			if err != nil {

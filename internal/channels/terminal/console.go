@@ -264,7 +264,7 @@ func (c *Console) run(ctx context.Context, interrupts <-chan struct{}) error {
 					continue
 				}
 				if ok {
-					if err := c.runTurn(ctx, composed, nil, ""); err != nil {
+					if err := c.runTurn(ctx, composed, nil, "", ""); err != nil {
 						return err
 					}
 					continue
@@ -283,7 +283,7 @@ func (c *Console) run(ctx context.Context, interrupts <-chan struct{}) error {
 				continue
 			}
 			ack()
-			if err := c.runTurn(ctx, line, nil, ""); err != nil {
+			if err := c.runTurn(ctx, line, nil, "", ""); err != nil {
 				return err
 			}
 		case <-ctx.Done():
@@ -295,7 +295,7 @@ func (c *Console) run(ctx context.Context, interrupts <-chan struct{}) error {
 	}
 }
 
-func (c *Console) runTurn(ctx context.Context, line string, skill *command.SkillPin, tierHint command.TierHint) error {
+func (c *Console) runTurn(ctx context.Context, line string, skill *command.SkillPin, tierHint command.TierHint, effortHint command.EffortLevel) error {
 	turnCtx, cancel := context.WithCancel(ctx)
 	c.setTurnCancel(cancel)
 	defer c.clearTurnCancel(cancel)
@@ -309,6 +309,7 @@ func (c *Console) runTurn(ctx context.Context, line string, skill *command.Skill
 		Parts:       []Input{{Text: line}},
 		Skill:       skill,
 		TierHint:    tierHint,
+		EffortHint:  effortHint,
 	}
 	var streamErr error
 	var failed, cancelled bool

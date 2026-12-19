@@ -39,10 +39,12 @@ type Request struct {
 }
 
 type Receipt struct {
-	Lines    []string                 `json:"lines"`
-	Code     string                   `json:"code,omitempty"`
-	Skill    *runtimeingress.SkillPin `json:"skill,omitempty"`
-	TierHint runtimeingress.TierHint  `json:"tier_hint,omitempty"`
+	Lines      []string                   `json:"lines"`
+	Code       string                     `json:"code,omitempty"`
+	Turn       bool                       `json:"turn,omitempty"`
+	Skill      *runtimeingress.SkillPin   `json:"skill,omitempty"`
+	TierHint   runtimeingress.TierHint    `json:"tier_hint,omitempty"`
+	EffortHint runtimeingress.EffortLevel `json:"effort_hint,omitempty"`
 }
 
 type Run struct {
@@ -173,7 +175,7 @@ func resumeOperation(ctx context.Context, run *Run, resumed *resumption) (Outcom
 
 func decodeReceipt(raw json.RawMessage) (Receipt, bool) {
 	var receipt Receipt
-	if json.Unmarshal(raw, &receipt) != nil || (len(receipt.Lines) == 0 && receipt.Skill == nil && receipt.TierHint == "") {
+	if json.Unmarshal(raw, &receipt) != nil || (len(receipt.Lines) == 0 && !receipt.Turn && receipt.Skill == nil && receipt.TierHint == "" && receipt.EffortHint == "") {
 		return Receipt{}, false
 	}
 	return receipt, true
@@ -223,11 +225,15 @@ func (p *commandProvider) Invoke(ctx context.Context, _ *effect.Invocation) (eff
 	}
 	var skill *runtimeingress.SkillPin
 	var tierHint runtimeingress.TierHint
+	var effortHint runtimeingress.EffortLevel
+	var isTurn bool
 	if result.Turn != nil {
+		isTurn = true
 		skill = result.Turn.Skill
 		tierHint = result.Turn.TierHint
+		effortHint = result.Turn.EffortHint
 	}
-	receipt, err := json.Marshal(Receipt{Lines: result.Lines, Code: p.code, Skill: skill, TierHint: tierHint})
+	receipt, err := json.Marshal(Receipt{Lines: result.Lines, Code: p.code, Turn: isTurn, Skill: skill, TierHint: tierHint, EffortHint: effortHint})
 	if err != nil {
 		return effect.Outcome{}, fault.New(ErrorCodeReceiptInvalid, "command receipt is not serializable")
 	}
