@@ -93,19 +93,16 @@ object ActionReceiptVerifier {
             ?: return ReceiptVerificationOutcome(false, canonicalText, "invalid signature_b64 encoding")
 
         val pinned = trustedPublicKeysByKeyId[receipt.signerKeyId]
-        val (effectiveAlg, pubBytes) = if (pinned != null) {
-            if (!pinned.first.equals(receipt.sigAlg, ignoreCase = true)) {
-                return ReceiptVerificationOutcome(false, canonicalText, "signer algorithm mismatch")
-            }
-            pinned.first.lowercase() to pinned.second
-        } else {
-            if (receipt.signerPubkeyB64.isBlank()) {
-                return ReceiptVerificationOutcome(false, canonicalText, "unknown signer_key_id: ${receipt.signerKeyId}")
-            }
-            val decodedPub = runCatching { PlatformCrypto.base64UrlDecode(receipt.signerPubkeyB64) }.getOrNull()
-                ?: return ReceiptVerificationOutcome(false, canonicalText, "invalid signer_pubkey_b64 encoding")
-            receipt.sigAlg.lowercase() to decodedPub
+            ?: return ReceiptVerificationOutcome(
+                verified = false,
+                canonicalJson = canonicalText,
+                reason = "untrusted or unknown signer_key_id: ${receipt.signerKeyId}",
+            )
+        if (!pinned.first.equals(receipt.sigAlg, ignoreCase = true)) {
+            return ReceiptVerificationOutcome(false, canonicalText, "signer algorithm mismatch")
         }
+        val effectiveAlg = pinned.first.lowercase()
+        val pubBytes = pinned.second
 
         val ok = when (effectiveAlg) {
             "ed25519" -> PlatformCrypto.verifyEd25519(pubBytes, canonicalBytes, sigBytes)

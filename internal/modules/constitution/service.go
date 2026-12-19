@@ -237,7 +237,11 @@ func (s *Service) Show(ctx context.Context, ownerID string) (ShowResult, error) 
 		out.HaltEventID = haltRec.ID
 		out.ChallengeNonce = haltRec.ChallengeNonce
 	}
-	if pol, exists, polErr := s.store.GetEstatePolicy(ctx, ownerID); polErr == nil && exists {
+	pol, exists, polErr := s.store.GetEstatePolicy(ctx, ownerID)
+	if polErr != nil {
+		return ShowResult{}, polErr
+	}
+	if exists {
 		out.Estate = &EstatePolicySummary{
 			ConstitutionVersion:  pol.ConstitutionVersion,
 			ThresholdK:           pol.ThresholdK,

@@ -223,11 +223,12 @@ class SovereignFiduciaryAndMeshTest {
 
         val okEd = AuraCrypto.verifyActionReceipt(signedEd, mapOf("key-ed-1" to ("ed25519" to edPub)))
         assertTrue(okEd.verified)
-        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(outcome = "failed")).verified)
-        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(requestDigest = "b".repeat(64))).verified)
-        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(actorChain = listOf("owner", "agent:beta"))).verified)
-        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(settledAt = "2026-12-19T12:00:01Z")).verified)
-        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(receiptVersion = "aura-receipt.v2")).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(signedEd, emptyMap()).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(outcome = "failed"), mapOf("key-ed-1" to ("ed25519" to edPub))).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(requestDigest = "b".repeat(64)), mapOf("key-ed-1" to ("ed25519" to edPub))).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(actorChain = listOf("owner", "agent:beta")), mapOf("key-ed-1" to ("ed25519" to edPub))).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(settledAt = "2026-12-19T12:00:01Z"), mapOf("key-ed-1" to ("ed25519" to edPub))).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(signedEd.copy(receiptVersion = "aura-receipt.v2"), mapOf("key-ed-1" to ("ed25519" to edPub))).verified)
 
         val kpg = KeyPairGenerator.getInstance("EC")
         kpg.initialize(ECGenParameterSpec("secp256r1"))
@@ -241,8 +242,9 @@ class SovereignFiduciaryAndMeshTest {
         ecSigEngine.initSign(ecPair.private)
         ecSigEngine.update(ActionReceiptVerifier.canonicalReceiptBytes(ecBase))
         val ecSigned = ecBase.copy(signatureB64 = PlatformCrypto.base64UrlEncode(ecSigEngine.sign()))
-        assertTrue(AuraCrypto.verifyActionReceipt(ecSigned).verified)
-        assertFalse(AuraCrypto.verifyActionReceipt(ecSigned.copy(outcome = "tampered")).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(ecSigned, emptyMap()).verified)
+        assertTrue(AuraCrypto.verifyActionReceipt(ecSigned, mapOf("key-ec-1" to ("ecdsa_p256" to ecPair.public.encoded))).verified)
+        assertFalse(AuraCrypto.verifyActionReceipt(ecSigned.copy(outcome = "tampered"), mapOf("key-ec-1" to ("ecdsa_p256" to ecPair.public.encoded))).verified)
     }
 
     @Test
@@ -377,10 +379,14 @@ class SovereignFiduciaryAndMeshTest {
             ): List<Pair<Long, MeshEnvelope>> = listOf(10L to tombstoneEnv)
         }
 
+        val ownerPriv = Ed25519PrivateKeyParameters(SecureRandom())
+        val ownerPub = ownerPriv.generatePublicKey().encoded
+
         val meshCoord = AuraMeshSyncCoordinator(
             store = store,
             relayGroupId = relayGroupId,
             relayAuthKey = relayAuthKey,
+            ownerTrustedPublicKey = "ed25519" to ownerPub,
             relayTransport = fakeRelay,
             directFailureThreshold = 2,
             nowMs = { currentMs },
@@ -441,6 +447,95 @@ class SovereignFiduciaryAndMeshTest {
         )
         meshCoord.ingestEnvelope(epochKey, gapEnv2)
         assertTrue(meshCoord.snapshot().withholdingSuspected)
+
+        val unsignedConst = MeshCausalEntryPayload(
+            entryId = "e-const-unsigned",
+            ownerId = "owner",
+            originNodeId = "node-home",
+            senderSeq = 9L,
+            keyEpoch = 1L,
+            hlcTs = "2026-12-19T12:00:09Z#0",
+            hlcWallMs = currentMs,
+            streamKind = "constitution",
+            version = 1,
+            documentSha256 = "1".repeat(64),
+        )
+        val unsignedConstEnv = AuraMeshCrypto.sealEnvelope(
+            epochKey,
+            relayGroupId,
+            "node-home",
+            1L,
+            9L,
+            AuraWireJson.encodeToString(MeshCausalEntryPayload.serializer(), unsignedConst).encodeToByteArray(),
+        )
+        val unsignedOutcome = meshCoord.ingestEnvelope(epochKey, unsignedConstEnv)
+        assertTrue(unsignedOutcome is MeshIngestOutcome.Rejected && unsignedOutcome.code == "mesh_unsigned_fiduciary_update")
+
+        val signedConstBase = unsignedConst.copy(entryId = "e-const-v1", senderSeq = 10L, sigAlg = "ed25519")
+        val constSigner = Ed25519Signer().apply {
+            init(true, ownerPriv)
+            val bytes = AuraMeshSyncCoordinator.canonicalFiduciarySigningPayload(signedConstBase)
+            update(bytes, 0, bytes.size)
+        }
+        val signedConst = signedConstBase.copy(signatureB64 = PlatformCrypto.base64UrlEncode(constSigner.generateSignature()))
+        val signedConstEnv = AuraMeshCrypto.sealEnvelope(
+            epochKey,
+            relayGroupId,
+            "node-home",
+            1L,
+            10L,
+            AuraWireJson.encodeToString(MeshCausalEntryPayload.serializer(), signedConst).encodeToByteArray(),
+        )
+        val signedOutcome = meshCoord.ingestEnvelope(epochKey, signedConstEnv)
+        assertTrue(signedOutcome is MeshIngestOutcome.Applied)
+        assertEquals(1, meshCoord.snapshot().activeConstitutionVersion)
+
+        val childEntry = MeshCausalEntryPayload(
+            entryId = "e-child-12",
+            ownerId = "owner",
+            originNodeId = "node-home",
+            senderSeq = 12L,
+            keyEpoch = 1L,
+            hlcTs = "2026-12-19T12:00:12Z#0",
+            hlcWallMs = currentMs,
+            streamKind = "event",
+            parentIds = listOf("e-parent-11"),
+        )
+        val childEnv = AuraMeshCrypto.sealEnvelope(
+            epochKey,
+            relayGroupId,
+            "node-home",
+            1L,
+            12L,
+            AuraWireJson.encodeToString(MeshCausalEntryPayload.serializer(), childEntry).encodeToByteArray(),
+        )
+        val bufferedOutcome = meshCoord.ingestEnvelope(epochKey, childEnv)
+        assertTrue(bufferedOutcome is MeshIngestOutcome.BufferedPendingParents)
+        assertFalse(store.hasMeshCausalEntry("e-child-12"))
+
+        val parentEntry = MeshCausalEntryPayload(
+            entryId = "e-parent-11",
+            ownerId = "owner",
+            originNodeId = "node-home",
+            senderSeq = 11L,
+            keyEpoch = 1L,
+            hlcTs = "2026-12-19T12:00:11Z#0",
+            hlcWallMs = currentMs,
+            streamKind = "event",
+        )
+        val parentEnv = AuraMeshCrypto.sealEnvelope(
+            epochKey,
+            relayGroupId,
+            "node-home",
+            1L,
+            11L,
+            AuraWireJson.encodeToString(MeshCausalEntryPayload.serializer(), parentEntry).encodeToByteArray(),
+        )
+        val parentOutcome = meshCoord.ingestEnvelope(epochKey, parentEnv)
+        assertTrue(parentOutcome is MeshIngestOutcome.Applied)
+        assertTrue(store.hasMeshCausalEntry("e-parent-11"))
+        assertTrue(store.hasMeshCausalEntry("e-child-12"))
+        assertTrue(store.listMeshPendingCausal().isEmpty())
 
         val hubState = WorkspaceHubState(
             showFiduciaryCenter = true,

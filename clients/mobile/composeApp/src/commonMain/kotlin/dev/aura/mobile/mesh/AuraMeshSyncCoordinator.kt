@@ -29,7 +29,8 @@ data class MeshCausalEntryPayload(
     @SerialName("version") val version: Int = 0,
     @SerialName("prev_version_sha256") val prevVersionSha256: String = "",
     @SerialName("document_sha256") val documentSha256: String = "",
-    @SerialName("owner_signature_valid") val ownerSignatureValid: Boolean = false,
+    @SerialName("sig_alg") val sigAlg: String = "",
+    @SerialName("signature_b64") val signatureB64: String = "",
     @SerialName("payload_json") val payloadJson: String = "",
 )
 
@@ -69,10 +70,24 @@ class AuraMeshSyncCoordinator(
     private val store: AuraLocalStore,
     private val relayGroupId: String,
     private val relayAuthKey: ByteArray = ByteArray(0),
+    private val ownerTrustedPublicKey: Pair<String, ByteArray>? = null,
     private val relayTransport: BlindRelayTransport? = null,
     private val directFailureThreshold: Int = 3,
     private val nowMs: () -> Long = { 0L },
 ) {
+    companion object {
+        fun canonicalFiduciarySigningPayload(entry: MeshCausalEntryPayload): ByteArray =
+            AuraMeshCrypto.lengthPrefixedBytes(
+                "mesh.fiduciary.v1",
+                entry.entryId,
+                entry.ownerId,
+                entry.streamKind.lowercase(),
+                entry.version.toString(),
+                entry.prevVersionSha256,
+                entry.documentSha256,
+            )
+    }
+
     val role: String = MOBILE_EDGE_ROLE
 
     fun canBidForLeaderLease(): Boolean = false
@@ -89,6 +104,7 @@ class AuraMeshSyncCoordinator(
     private val expectedNextSeq = mutableMapOf<String, Long>()
     private val gapObservations = mutableMapOf<String, Int>()
     private val parentGraph = mutableMapOf<String, List<String>>()
+    private val knownEpochKeys = mutableMapOf<Long, ByteArray>()
 
     fun snapshot(): MeshContinuitySnapshot = MeshContinuitySnapshot(
         role = role,
@@ -123,6 +139,7 @@ class AuraMeshSyncCoordinator(
         epochKeys: Map<Long, ByteArray>,
         peerNodeId: String = "relay",
     ): List<MeshIngestOutcome> {
+        knownEpochKeys.putAll(epochKeys)
         val transport = relayTransport ?: return emptyList()
         val cursor = store.getMeshSyncCursor(peerNodeId)
         val afterSeq = cursor?.lastRelaySeq ?: 0L
@@ -174,6 +191,44 @@ class AuraMeshSyncCoordinator(
         envelope: MeshEnvelope,
         relaySeq: Long = 0L,
     ): MeshIngestOutcome {
+        knownEpochKeys[envelope.keyEpoch] = epochKey
+        val outcome = ingestEnvelopeInternal(epochKey, envelope, relaySeq, isDrain = false)
+        if (outcome is MeshIngestOutcome.Applied) {
+            drainPendingCausalBuffer()
+        }
+        return outcome
+    }
+
+    private suspend fun drainPendingCausalBuffer() {
+        var progressed = true
+        while (progressed) {
+            progressed = false
+            val pendingList = store.listMeshPendingCausal()
+            for (pending in pendingList) {
+                val missing = pending.missingParentsJson
+                    .split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && !store.hasMeshCausalEntry(it) }
+                if (missing.isNotEmpty()) continue
+                val env = runCatching {
+                    AuraWireJson.decodeFromString(MeshEnvelope.serializer(), pending.envelopeB64)
+                }.getOrNull() ?: continue
+                val key = knownEpochKeys[env.keyEpoch] ?: continue
+                store.deleteMeshPendingCausal(pending.entryId)
+                val outcome = ingestEnvelopeInternal(key, env, relaySeq = 0L, isDrain = true)
+                if (outcome is MeshIngestOutcome.Applied) {
+                    progressed = true
+                }
+            }
+        }
+    }
+
+    private suspend fun ingestEnvelopeInternal(
+        epochKey: ByteArray,
+        envelope: MeshEnvelope,
+        relaySeq: Long,
+        isDrain: Boolean,
+    ): MeshIngestOutcome {
         val plaintext = try {
             AuraMeshCrypto.openEnvelope(epochKey, relayGroupId, envelope)
         } catch (e: MeshCryptoException) {
@@ -192,26 +247,28 @@ class AuraMeshSyncCoordinator(
         }
 
         val currentMs = nowMs()
-        if (currentMs > 0L && entry.hlcWallMs > 0L && kotlin.math.abs(entry.hlcWallMs - currentMs) > MESH_MAX_HLC_DRIFT_MS) {
+        if (!isDrain && currentMs > 0L && entry.hlcWallMs > 0L && kotlin.math.abs(entry.hlcWallMs - currentMs) > MESH_MAX_HLC_DRIFT_MS) {
             return MeshIngestOutcome.Rejected("mesh_hlc_drift_exceeded", "HLC wall clock drift exceeds 60s")
         }
 
         val cursor = store.getMeshSyncCursor(entry.originNodeId)
         val lastSeq = cursor?.lastSenderSeq ?: 0L
-        if (entry.senderSeq <= lastSeq) {
+        if (!isDrain && entry.senderSeq <= lastSeq) {
             return MeshIngestOutcome.Rejected("mesh_replay_detected", "replayed sender_seq ${entry.senderSeq} <= $lastSeq")
         }
 
-        val expectedSeq = expectedNextSeq[entry.originNodeId] ?: (lastSeq + 1L)
-        if (entry.senderSeq > expectedSeq) {
-            val count = (gapObservations[entry.originNodeId] ?: 0) + 1
-            gapObservations[entry.originNodeId] = count
-            if (count >= 2) {
-                withholdingSuspected = true
+        if (!isDrain) {
+            val expectedSeq = expectedNextSeq[entry.originNodeId] ?: (lastSeq + 1L)
+            if (entry.senderSeq > expectedSeq) {
+                val count = (gapObservations[entry.originNodeId] ?: 0) + 1
+                gapObservations[entry.originNodeId] = count
+                if (count >= 2) {
+                    withholdingSuspected = true
+                }
+            } else {
+                gapObservations.remove(entry.originNodeId)
+                expectedNextSeq[entry.originNodeId] = entry.senderSeq + 1L
             }
-        } else {
-            gapObservations.remove(entry.originNodeId)
-            expectedNextSeq[entry.originNodeId] = entry.senderSeq + 1L
         }
 
         if (wouldCreateCycle(entry.entryId, entry.parentIds)) {
@@ -256,7 +313,7 @@ class AuraMeshSyncCoordinator(
             MeshSyncCursorRecord(
                 peerNodeId = entry.originNodeId,
                 lastAckedHlc = entry.hlcTs,
-                lastSenderSeq = entry.senderSeq,
+                lastSenderSeq = maxOf(lastSeq, entry.senderSeq),
                 lastRelaySeq = maxOf(cursor?.lastRelaySeq ?: 0L, relaySeq),
                 updatedAtMs = currentMs,
             ),
@@ -270,8 +327,8 @@ class AuraMeshSyncCoordinator(
     ): MeshIngestOutcome.Rejected? {
         when (entry.streamKind.lowercase()) {
             "constitution", "estate_policy", "trust_ladder_state" -> {
-                if (!entry.ownerSignatureValid) {
-                    return MeshIngestOutcome.Rejected("mesh_unsigned_fiduciary_update", "owner signature required")
+                if (!verifyFiduciaryOwnerSignature(entry)) {
+                    return MeshIngestOutcome.Rejected("mesh_unsigned_fiduciary_update", "valid owner cryptographic signature required")
                 }
                 if (entry.version <= constitutionVersion) {
                     return MeshIngestOutcome.Rejected("mesh_constitution_rollback", "non-monotonic constitution version")
@@ -309,6 +366,19 @@ class AuraMeshSyncCoordinator(
             }
         }
         return null
+    }
+
+    private fun verifyFiduciaryOwnerSignature(entry: MeshCausalEntryPayload): Boolean {
+        val trusted = ownerTrustedPublicKey ?: return false
+        if (entry.sigAlg.isBlank() || entry.signatureB64.isBlank()) return false
+        if (!trusted.first.equals(entry.sigAlg, ignoreCase = true)) return false
+        val sigBytes = runCatching { PlatformCrypto.base64UrlDecode(entry.signatureB64) }.getOrNull() ?: return false
+        val payload = canonicalFiduciarySigningPayload(entry)
+        return when (trusted.first.lowercase()) {
+            "ed25519" -> PlatformCrypto.verifyEd25519(trusted.second, payload, sigBytes)
+            "ecdsa_p256" -> PlatformCrypto.verifyEcdsaP256Der(trusted.second, payload, sigBytes)
+            else -> false
+        }
     }
 
     private fun compareLww(a: Pair<String, String>, b: Pair<String, String>): Int {

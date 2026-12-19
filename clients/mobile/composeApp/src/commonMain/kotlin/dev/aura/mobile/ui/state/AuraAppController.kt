@@ -384,7 +384,18 @@ class AuraAppController(
     },
     private val nowMs: () -> Long = { 0L },
     private val appLockGraceMs: Long = AppLockPolicy.DEFAULT_BACKGROUND_GRACE_MS,
+    private val edgeSlmEngine: EdgeSlmEngine = UnavailableEdgeSlmEngine,
+    private val signEdgeTriagePayload: suspend (ByteArray) -> Pair<String, String> = { payload ->
+        "ed25519" to PlatformCrypto.base64Encode(PlatformCrypto.sha256(payload))
+    },
 ) {
+    private val pinnedReceiptSigners = mutableMapOf<String, Pair<String, ByteArray>>()
+    private val edgeSlmCoordinator = EdgeSlmCoordinator(
+        store = localStore,
+        engine = edgeSlmEngine,
+        signPayload = signEdgeTriagePayload,
+        nowMs = nowMs,
+    )
     private data class PendingDeepLink(
         val eventType: String,
         val refId: String,
@@ -5917,13 +5928,46 @@ class AuraAppController(
     internal suspend fun onNodeRealtimeConnected() {
         val paired = _state.value.paired ?: return
         val runtime = ensureNodeRuntime(paired) ?: return
-        val manifest = platformNodeExecutor.buildManifest(appInForeground)
+        val edgeFeatures = edgeSlmCoordinator.advertisedEdgeFeatures()
+        val manifest = platformNodeExecutor.buildManifest(appInForeground).copy(edgeFeatures = edgeFeatures)
         lastNodePermissions = platformNodeExecutor.inspectPermissions()
         realtime.sendNodeFrame(
             type = "node.hello",
             payload = AuraWireJson.encodeToJsonElement(NodeManifestPayload.serializer(), manifest),
         )
         runCatching { runtime.flushOfflineEvents() }
+        runCatching { flushEdgeTriageOutboxIfOnline() }
+    }
+
+    private suspend fun pushNodeEdgeFeaturesUpdate() {
+        val paired = _state.value.paired ?: return
+        if (_state.value.connectionState != RealtimeConnectionState.CONNECTED) return
+        if (nodeCapabilityGranted != true && "nodes" !in paired.capabilities) return
+        val edgeFeatures = edgeSlmCoordinator.advertisedEdgeFeatures()
+        val manifest = platformNodeExecutor.buildManifest(appInForeground).copy(edgeFeatures = edgeFeatures)
+        realtime.sendNodeFrame(
+            type = "node.capabilities.update",
+            payload = AuraWireJson.encodeToJsonElement(NodeManifestPayload.serializer(), manifest),
+        )
+    }
+
+    private suspend fun flushEdgeTriageOutboxIfOnline(): Int {
+        if (_state.value.connectionState != RealtimeConnectionState.CONNECTED) return 0
+        val flushed = edgeSlmCoordinator.flushOutbox { frame ->
+            realtime.sendNodeFrame(
+                type = "device.edge_triage_result",
+                payload = AuraWireJson.encodeToJsonElement(
+                    dev.aura.mobile.protocol.EdgeTriageResultFrame.serializer(),
+                    frame,
+                ),
+            )
+            true
+        }
+        val remaining = edgeSlmCoordinator.pendingOutboxCount()
+        _state.update { st ->
+            st.copy(privacyEdge = st.privacyEdge.copy(pendingEdgeTriageCount = remaining))
+        }
+        return flushed
     }
 
     suspend fun flushNodeEventsIfOnline() {
@@ -7708,8 +7752,28 @@ class AuraAppController(
         )
     }
 
+    fun registerTrustedReceiptSigner(keyId: String, sigAlg: String, publicKeyBytes: ByteArray) {
+        if (keyId.isNotBlank() && sigAlg.isNotBlank() && publicKeyBytes.isNotEmpty()) {
+            pinnedReceiptSigners[keyId] = sigAlg.lowercase() to publicKeyBytes.copyOf()
+        }
+    }
+
+    private fun trustedReceiptSigners(): Map<String, Pair<String, ByteArray>> {
+        val out = pinnedReceiptSigners.toMutableMap()
+        val serverPub = serverPubKeyProvider()
+        if (serverPub.size == 32) {
+            val fp = AuraCrypto.computeFingerprint(serverPub)
+            out.putIfAbsent(fp, "ed25519" to serverPub)
+            val constKeyId = _state.value.fiduciaryCenter.constitution.signerKeyId
+            if (constKeyId.isNotBlank()) {
+                out.putIfAbsent(constKeyId, "ed25519" to serverPub)
+            }
+        }
+        return out
+    }
+
     fun inspectActionReceipt(receipt: ActionReceiptPayload) {
-        val localOutcome = AuraCrypto.verifyActionReceipt(receipt)
+        val localOutcome = AuraCrypto.verifyActionReceipt(receipt, trustedReceiptSigners())
         _state.update { st ->
             st.copy(
                 fiduciaryCenter = st.fiduciaryCenter.copy(
@@ -7956,7 +8020,12 @@ class AuraAppController(
 
     fun activateLocalSlmModel(modelId: String) {
         scope.launch {
-            localStore.setActiveLocalSlmModel(modelId)
+            val res = edgeSlmCoordinator.activateModel(modelId)
+            if (res.isFailure) {
+                showToast(res.exceptionOrNull()?.message ?: "Failed to activate local SLM", isError = true)
+                return@launch
+            }
+            pushNodeEdgeFeaturesUpdate()
             refreshPrivacyEdge()
             showToast("Local SLM activated")
         }
@@ -7964,7 +8033,8 @@ class AuraAppController(
 
     fun deactivateLocalSlm() {
         scope.launch {
-            localStore.setActiveLocalSlmModel(null)
+            edgeSlmCoordinator.deactivateAll()
+            pushNodeEdgeFeaturesUpdate()
             refreshPrivacyEdge()
             showToast("Local SLM unloaded")
         }
@@ -7972,21 +8042,38 @@ class AuraAppController(
 
     fun deleteLocalSlmModel(modelId: String) {
         scope.launch {
-            localStore.deleteLocalSlmModel(modelId)
+            edgeSlmCoordinator.deleteModel(modelId)
+            pushNodeEdgeFeaturesUpdate()
             refreshPrivacyEdge()
             showToast("Local SLM deleted")
         }
     }
 
     fun runOfflineAdvisoryTriage(prompt: String) {
-        val activeModel = _state.value.privacyEdge.installedModels.firstOrNull { it.active }
-        if (activeModel == null) {
-            showToast("No verified local SLM active", isError = true)
-            return
-        }
-        val advisory = "On-device SLM · Offline advisory (${activeModel.displayName}): queued redacted triage."
-        _state.update { st ->
-            st.copy(privacyEdge = st.privacyEdge.copy(lastOfflineAdvisory = advisory))
+        scope.launch {
+            val deviceId = _state.value.paired?.deviceId?.ifBlank { "local-device" } ?: "local-device"
+            val cached = _state.value.sessions.take(5).map { it.title }
+            val outcome = edgeSlmCoordinator.runOfflineTriageAndQueue(
+                deviceId = deviceId,
+                prompt = prompt,
+                cachedContext = cached,
+            )
+            outcome.onSuccess { (output, _) ->
+                val pending = edgeSlmCoordinator.pendingOutboxCount()
+                _state.update { st ->
+                    st.copy(
+                        privacyEdge = st.privacyEdge.copy(
+                            pendingEdgeTriageCount = pending,
+                            lastOfflineAdvisory = "${output.advisoryLabel}: ${output.summaryRedacted}",
+                        ),
+                    )
+                }
+                if (_state.value.connectionState == RealtimeConnectionState.CONNECTED) {
+                    runCatching { flushEdgeTriageOutboxIfOnline() }
+                }
+            }.onFailure { err ->
+                showToast(err.message ?: "No verified local SLM active", isError = true)
+            }
         }
     }
 
