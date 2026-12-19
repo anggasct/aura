@@ -13,7 +13,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	wantTop := []string{
 		"agents", "apikey", "approvals", "attachments", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "delegation", "devices", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
-		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "proactive", "profile", "reviewer",
+		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "reviewer",
 		"security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "todo", "usage", "version", "voice", "workflow", "workspace",
 	}
 
@@ -69,6 +69,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"plan":        {"approve", "cancel", "execute", "reject", "show", "start"},
 		"plugin":      {"approve", "disable", "install", "list", "login", "logout", "reload", "remove", "review", "search"},
 		"principal":   {"forget", "list", "show"},
+		"privacy":     {"status", "test-scrub"},
 		"proactive":   {"budget", "configure", "run", "runs", "status", "suppress", "trigger-add", "trigger-list", "trigger-update"},
 		"profile":     {"accept", "consolidate", "date", "entities", "forget", "list", "query", "reject", "review", "set", "show", "timeline"},
 		"reviewer":    {"decisions", "digest", "pause", "resume", "rule", "status", "suggestion", "suggestions"},
