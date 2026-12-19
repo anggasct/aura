@@ -16,6 +16,9 @@ CREATE TABLE app_approval_challenge (nonce TEXT PRIMARY KEY CHECK (length(nonce)
 table app_attachment_upload on app_attachment_upload
 CREATE TABLE app_attachment_upload (session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, upload_key TEXT NOT NULL CHECK (length(trim(upload_key)) > 0 AND length(upload_key) <= 128), sha256 TEXT NOT NULL CHECK (length(sha256) = 64), kind TEXT NOT NULL CHECK (kind IN ('image', 'audio', 'file')), primary_artifact_id TEXT NOT NULL CHECK (length(trim(primary_artifact_id)) > 0), companion_artifact_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(companion_artifact_ids_json)), part_json TEXT NOT NULL CHECK (json_valid(part_json)), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), PRIMARY KEY (session_id, upload_key))
 
+table app_config_challenge on app_config_challenge
+CREATE TABLE app_config_challenge (nonce TEXT PRIMARY KEY, device_id TEXT NOT NULL, owner_id TEXT NOT NULL, action_kind TEXT NOT NULL CHECK (action_kind IN ('config_apply', 'config_rollback', 'config_import', 'secret_write', 'secret_delete', 'system_restart')), base_revision INTEGER NOT NULL CHECK (base_revision >= 0), payload_sha256 TEXT NOT NULL, expires_at TEXT NOT NULL, consumed_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)
+
 table app_device on app_device
 CREATE TABLE app_device (id TEXT PRIMARY KEY CHECK (length(id) = 12 AND id = lower(id) AND instr(id, '_') = 0), owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), principal_id TEXT NOT NULL CHECK (length(trim(principal_id)) > 0), principal_class TEXT NOT NULL CHECK (principal_class IN ('owner', 'trusted', 'public')), name TEXT NOT NULL CHECK (length(trim(name)) > 0 AND length(name) <= 80), platform TEXT NOT NULL CHECK (platform IN ('ios', 'android', 'macos', 'linux', 'windows', 'web')), public_key_alg TEXT NOT NULL CHECK (public_key_alg IN ('ed25519', 'ecdsa_p256')), public_key_b64 TEXT NOT NULL CHECK (length(trim(public_key_b64)) > 0), capabilities_json TEXT NOT NULL CHECK (json_valid(capabilities_json)), secret_sha256 TEXT NOT NULL CHECK (length(secret_sha256) = 64), prev_secret_sha256 TEXT NOT NULL DEFAULT '' CHECK (prev_secret_sha256 = '' OR length(prev_secret_sha256) = 64), prev_secret_expires_at TEXT NOT NULL DEFAULT '', last_rotate_key TEXT NOT NULL DEFAULT '', credential_version INTEGER NOT NULL DEFAULT 1 CHECK (credential_version >= 1), push_provider TEXT NOT NULL DEFAULT '' CHECK (push_provider IN ('', 'apns', 'fcm', 'unifiedpush')), push_target TEXT NOT NULL DEFAULT '', push_environment TEXT NOT NULL DEFAULT '' CHECK ((push_provider = 'apns' AND push_environment IN ('production', 'sandbox')) OR (push_provider <> 'apns' AND push_environment = '')), paired_at TEXT NOT NULL CHECK (length(trim(paired_at)) > 0), last_seen_at TEXT NOT NULL CHECK (length(trim(last_seen_at)) > 0), idle_expires_at TEXT NOT NULL CHECK (length(trim(idle_expires_at)) > 0), revoked_at TEXT NOT NULL DEFAULT '', CHECK ((push_provider = '') = (push_target = '')))
 
@@ -33,6 +36,12 @@ CREATE TABLE app_pairing_request (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 
 
 table app_push_delivery on app_push_delivery
 CREATE TABLE app_push_delivery (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0), device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE, event_type TEXT NOT NULL CHECK (event_type IN ('approval', 'clarification', 'turn_completed', 'proactive_alert', 'incoming_call')), ref_id TEXT NOT NULL CHECK (length(trim(ref_id)) > 0), priority TEXT NOT NULL CHECK (priority IN ('normal', 'time_sensitive', 'urgent')), collapse_key TEXT NOT NULL DEFAULT '', state TEXT NOT NULL CHECK (state IN ('pending', 'held', 'delivered', 'failed', 'superseded', 'fallback_sent')), attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0), not_before TEXT NOT NULL DEFAULT '', last_error_code TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
+
+table app_setup_token on app_setup_token
+CREATE TABLE app_setup_token (token_sha256 TEXT PRIMARY KEY, expires_at TEXT NOT NULL, consumed_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)
+
+table app_webauthn_credential on app_webauthn_credential
+CREATE TABLE app_webauthn_credential (credential_id_b64 TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE, owner_id TEXT NOT NULL, public_key_cose BLOB NOT NULL, aaguid TEXT NOT NULL DEFAULT '', sign_count INTEGER NOT NULL DEFAULT 0 CHECK (sign_count >= 0), transports_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(transports_json)), created_at TEXT NOT NULL, last_used_at TEXT NOT NULL DEFAULT '')
 
 table archive_audit_log on archive_audit_log
 CREATE TABLE archive_audit_log (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), action TEXT NOT NULL CHECK (action IN ('export','verify','import','rewrap','forget','rebuild_indices')), archive_id TEXT NOT NULL DEFAULT '', manifest_sha256 TEXT NOT NULL DEFAULT '', crypto_suite TEXT NOT NULL DEFAULT '', record_count INTEGER NOT NULL DEFAULT 0 CHECK (record_count >= 0), artifact_count INTEGER NOT NULL DEFAULT 0 CHECK (artifact_count >= 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0))
@@ -108,6 +117,12 @@ CREATE TABLE command_run_step (run_id TEXT NOT NULL REFERENCES command_run(id) O
 
 table command_run_worker on command_run_worker
 CREATE TABLE command_run_worker (run_id TEXT NOT NULL REFERENCES command_run(id) ON DELETE CASCADE, worker_name TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('specialist','verifier')), child_id TEXT NOT NULL UNIQUE, child_session_id TEXT NOT NULL UNIQUE REFERENCES session(id) ON DELETE CASCADE, agent_id TEXT NOT NULL, state TEXT NOT NULL, tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)), tokens_used INTEGER NOT NULL DEFAULT 0 CHECK (tokens_used >= 0), cost_micros INTEGER NOT NULL DEFAULT 0 CHECK (cost_micros >= 0), verdict_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT, workspace_root TEXT NOT NULL DEFAULT '', worktree_branch TEXT NOT NULL DEFAULT '', PRIMARY KEY (run_id, worker_name))
+
+table config_active on config_active
+CREATE TABLE config_active (id INTEGER PRIMARY KEY CHECK (id = 1), active_revision INTEGER NOT NULL DEFAULT 0 REFERENCES config_revision(revision), global_revision INTEGER NOT NULL DEFAULT 0 CHECK (global_revision >= 0), node_local_revision INTEGER NOT NULL DEFAULT 0 CHECK (node_local_revision >= 0), pending_restart INTEGER NOT NULL DEFAULT 0 CHECK (pending_restart IN (0, 1)), pending_restart_fields_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(pending_restart_fields_json)), updated_at TEXT NOT NULL)
+
+table config_revision on config_revision
+CREATE TABLE config_revision (revision INTEGER PRIMARY KEY AUTOINCREMENT, parent_revision INTEGER NOT NULL DEFAULT 0 CHECK (parent_revision >= 0), mesh_scope TEXT NOT NULL DEFAULT 'global' CHECK (mesh_scope IN ('global', 'node_local')), patch_json TEXT NOT NULL CHECK (json_valid(patch_json)), snapshot_json TEXT NOT NULL CHECK (json_valid(snapshot_json)), snapshot_sha256 TEXT NOT NULL, tier_applied INTEGER NOT NULL CHECK (tier_applied IN (1, 2)), restart_required INTEGER NOT NULL DEFAULT 0 CHECK (restart_required IN (0, 1)), biometric_verified INTEGER NOT NULL DEFAULT 0 CHECK (biometric_verified IN (0, 1)), reason TEXT NOT NULL DEFAULT '', actor_principal_id TEXT NOT NULL, actor_device_id TEXT NOT NULL DEFAULT '', rollback_from_revision INTEGER NOT NULL DEFAULT 0 CHECK (rollback_from_revision >= 0), hlc_ts TEXT NOT NULL DEFAULT '', owner_sig_alg TEXT NOT NULL DEFAULT '' CHECK (owner_sig_alg IN ('', 'ed25519', 'ecdsa_p256', 'ml_dsa_65')), owner_sig_b64 TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)
 
 table conversation_session on conversation_session
 CREATE TABLE conversation_session (conversation_key TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, updated_at TEXT NOT NULL)
@@ -366,6 +381,9 @@ CREATE TABLE scheduled_job (id TEXT PRIMARY KEY, name TEXT NOT NULL, cron_expres
 
 table scheduled_occurrence on scheduled_occurrence
 CREATE TABLE scheduled_occurrence (id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES scheduled_job(id) ON DELETE CASCADE, job_version INTEGER NOT NULL, scheduled_for_utc TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('fired','completed','failed','expired','skipped_overlap','cancelled','noop','script_failed')), turn_id TEXT UNIQUE, result_event_id TEXT REFERENCES runtime_event(id) ON DELETE SET NULL, safe_error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE (job_id, scheduled_for_utc))
+
+table secret_vault on secret_vault
+CREATE TABLE secret_vault (name TEXT PRIMARY KEY, wrapped_dek BLOB NOT NULL, dek_nonce BLOB NOT NULL, ciphertext BLOB NOT NULL, value_nonce BLOB NOT NULL, key_version INTEGER NOT NULL DEFAULT 1 CHECK (key_version >= 1), fingerprint TEXT NOT NULL, mesh_scope TEXT NOT NULL DEFAULT 'global' CHECK (mesh_scope IN ('global', 'node_local')), updated_at TEXT NOT NULL, updated_by TEXT NOT NULL)
 
 table security_mode_override on security_mode_override
 CREATE TABLE security_mode_override (id INTEGER PRIMARY KEY CHECK (id = 1), approval_mode TEXT CHECK (approval_mode IS NULL OR approval_mode IN ('strict', 'auto_safe', 'bypass')), sandbox_mode TEXT CHECK (sandbox_mode IS NULL OR sandbox_mode IN ('enforce', 'none')), updated_at TEXT NOT NULL, updated_by TEXT NOT NULL, CHECK (length(trim(updated_at)) > 0), CHECK (length(trim(updated_by)) > 0))
@@ -706,8 +724,17 @@ CREATE INDEX idx_a2a_task_owner_state_updated ON a2a_task(owner_id, state, updat
 index idx_a2a_task_peer_external on a2a_task
 CREATE INDEX idx_a2a_task_peer_external ON a2a_task(peer_id, external_task_id) WHERE external_task_id <> ''
 
+index idx_app_config_challenge_device_expires on app_config_challenge
+CREATE INDEX idx_app_config_challenge_device_expires ON app_config_challenge(device_id, expires_at)
+
+index idx_app_webauthn_credential_device on app_webauthn_credential
+CREATE INDEX idx_app_webauthn_credential_device ON app_webauthn_credential(device_id)
+
 index idx_canvas_panel_owner_session_status on canvas_panel
 CREATE INDEX idx_canvas_panel_owner_session_status ON canvas_panel(owner_id, session_id, status, pinned DESC, updated_at DESC)
+
+index idx_config_revision_scope_created on config_revision
+CREATE INDEX idx_config_revision_scope_created ON config_revision(mesh_scope, created_at DESC)
 
 index kb_chunk_source_idx on kb_chunk
 CREATE INDEX kb_chunk_source_idx ON kb_chunk(source_id)

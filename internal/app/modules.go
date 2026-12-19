@@ -17704,6 +17704,8 @@ func (h usageReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) e
 			SelfImprovementMonthlyMicros: cfg.Usage.SelfImprovementMonthlyBudgetMicros,
 			ReviewerDailyMicros:          cfg.Reviewer.Budget.DailyCapMicros,
 			ReviewerMonthlyMicros:        cfg.Reviewer.Budget.MonthlyCapMicros,
+			ConsolidationDailyMicros:     cfg.Usage.ConsolidationDailyBudgetMicros,
+			ConsolidationMonthlyMicros:   cfg.Usage.ConsolidationMonthlyBudgetMicros,
 		},
 		ReservationTTL: time.Duration(cfg.Usage.ReservationTTL),
 		PrincipalCaps:  usage.PrincipalTokenCaps(cfg.Access),
