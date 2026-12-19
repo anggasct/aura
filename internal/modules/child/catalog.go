@@ -1,17 +1,29 @@
 package child
 
-import "github.com/anggasct/aura/internal/platform/operation"
+import (
+	"encoding/json"
+
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/workspace"
+)
 
 const (
 	GroupName = "children"
 
-	operationCancel = "children.cancel"
-	operationList   = "children.list"
-	operationShow   = "children.show"
+	operationCancel  = "children.cancel"
+	operationList    = "children.list"
+	operationShow    = "children.show"
+	operationDiff    = "children.diff"
+	operationMerge   = "children.merge"
+	operationDiscard = "children.discard"
 
 	maxChildIDBytes = 128
 	listedChildCap  = 1000
 )
+
+func int64Ptr(v int64) *int64 {
+	return &v
+}
 
 func fieldsOutput(kind operation.OutputKind, names ...string) operation.Output {
 	fields := make([]operation.OutputField, 0, len(names))
@@ -80,6 +92,70 @@ func Catalog() operation.Catalog {
 					"context_digest", "grants", "budget", "tokens_used", "cost_micros",
 					"result_status", "result_completed_at", "result_provenance", "result_model", "result_trust",
 					"error_code", "error_message", "failed_tool",
+					"workspace_root", "worktree_branch", "harvest_state", "harvest_commit",
+				),
+			},
+			{
+				ID:              operationDiff,
+				Summary:         "Inspect the bounded git diff of a child worktree",
+				Description:     "Returns commits ahead, dirty status, changed files, diff stat, and UTF-8-bounded redacted unified patch for a child run isolated in a git worktree.",
+				Exposure:        operation.ExposureAgent,
+				Risk:            operation.RiskRead,
+				Commit:          operation.CommitNone,
+				UntrustedOutput: true,
+				Params: []operation.Param{
+					childIDParam(),
+					{Name: "stat_only", Kind: operation.KindBoolean, Default: json.RawMessage("false"), Summary: "return only diff summary without unified patch"},
+					{Name: "max_bytes", Kind: operation.KindInteger, Minimum: int64Ptr(workspace.MinDiffMaxBytes), Maximum: int64Ptr(workspace.MaxDiffMaxBytes), Default: json.RawMessage("32768"), Summary: "maximum patch bytes to return"},
+				},
+				Output: fieldsOutput(operation.OutputRecord,
+					"id", "branch", "base_commit", "commits_ahead", "dirty",
+					"changed_files", "diff_stat", "patch", "truncated", "harvest_state",
+				),
+			},
+			{
+				ID:          operationMerge,
+				Summary:     "Integrate a completed child worktree into its base repository",
+				Description: "Captures a pre-harvest workspace checkpoint, integrates a terminal child worktree branch using the selected strategy with atomic conflict rollback, records harvest state, and cleans up the worktree.",
+				Exposure:    operation.ExposureAgent,
+				Risk:        operation.RiskDestructive,
+				Commit:      operation.CommitTransactional,
+				Preview:     true,
+				Params: []operation.Param{
+					childIDParam(),
+					{
+						Name: "strategy",
+						Kind: operation.KindEnum,
+						Enum: []operation.EnumValue{
+							{Value: workspace.HarvestStrategyFF},
+							{Value: workspace.HarvestStrategySquash},
+							{Value: workspace.HarvestStrategyMerge},
+							{Value: workspace.HarvestStrategyCherryPick},
+						},
+						Default: json.RawMessage(`"squash"`),
+						Summary: "git integration strategy (ff, squash, merge, or cherry-pick)",
+					},
+					{Name: "commit_message", Kind: operation.KindString, MaxLength: 512, Summary: "optional commit message for squash or merge"},
+					{Name: "cleanup", Kind: operation.KindBoolean, Default: json.RawMessage("true"), Summary: "remove worktree and branch after successful merge"},
+				},
+				Output: fieldsOutput(operation.OutputRecord,
+					"id", "branch", "strategy", "commit_oid", "safety_checkpoint_id", "cleaned_up", "harvest_state",
+				),
+			},
+			{
+				ID:          operationDiscard,
+				Summary:     "Discard a completed child worktree and its branch",
+				Description: "Safely removes a terminal child run's worktree directory and branch, requiring force=true when dirty or commits ahead exist, and marks harvest_state as discarded.",
+				Exposure:    operation.ExposureAgent,
+				Risk:        operation.RiskDestructive,
+				Commit:      operation.CommitTransactional,
+				Preview:     true,
+				Params: []operation.Param{
+					childIDParam(),
+					{Name: "force", Kind: operation.KindBoolean, Default: json.RawMessage("false"), Summary: "required when worktree is dirty or has commits ahead"},
+				},
+				Output: fieldsOutput(operation.OutputRecord,
+					"id", "branch", "removed_worktree", "deleted_branch", "harvest_state",
 				),
 			},
 		},

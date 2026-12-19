@@ -46,11 +46,26 @@ const childSuppressWakeupVersion = 51
 const childAttributionVersion = 65
 const childWorktreeVersion = 79
 const childDiagnosticsVersion = 99
+const childHarvestVersion = 86
 
 const childDiagnosticsSQL = `
 ALTER TABLE child_run ADD COLUMN error_code TEXT NOT NULL DEFAULT '';
 ALTER TABLE child_run ADD COLUMN error_message TEXT NOT NULL DEFAULT '';
 ALTER TABLE child_run ADD COLUMN failed_tool TEXT NOT NULL DEFAULT '';
+`
+
+const childHarvestSQL = `
+ALTER TABLE child_run
+    ADD COLUMN harvest_state TEXT NOT NULL DEFAULT ''
+    CHECK (harvest_state IN ('', 'merged', 'discarded'));
+ALTER TABLE child_run
+    ADD COLUMN harvest_strategy TEXT NOT NULL DEFAULT ''
+    CHECK (harvest_strategy IN ('', 'ff', 'squash', 'merge', 'cherry-pick'));
+ALTER TABLE child_run
+    ADD COLUMN harvest_commit TEXT NOT NULL DEFAULT ''
+    CHECK (harvest_commit = '' OR length(harvest_commit) = 40);
+ALTER TABLE child_run
+    ADD COLUMN harvested_at TEXT NOT NULL DEFAULT '';
 `
 
 const childWorktreeSQL = `
@@ -128,6 +143,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: childAttributionVersion, SQL: childAttributionSQL},
 			{Version: childWorktreeVersion, SQL: childWorktreeSQL},
 			{Version: childDiagnosticsVersion, SQL: childDiagnosticsSQL},
+			{Version: childHarvestVersion, SQL: childHarvestSQL},
 		},
 	}
 }

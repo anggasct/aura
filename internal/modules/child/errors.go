@@ -21,6 +21,11 @@ const (
 	ErrorCodeRuntimeOverloaded    ErrorCode = "runtime_overloaded"
 	ErrorCodeTurnDeadlineExceeded ErrorCode = "turn_deadline_exceeded"
 	ErrorCodeTurnCancelled        ErrorCode = "turn_cancelled"
+	ErrorCodeHarvestDirtyTarget   ErrorCode = "child_harvest_dirty_target"
+	ErrorCodeHarvestDirtyChild    ErrorCode = "child_harvest_dirty_child"
+	ErrorCodeHarvestConflict      ErrorCode = "child_harvest_conflict"
+	ErrorCodeHarvestAlreadyDone   ErrorCode = "child_harvest_already_done"
+	ErrorCodeHarvestNotWorktree   ErrorCode = "child_harvest_not_worktree"
 )
 
 func Errorf(code ErrorCode, format string, args ...any) error {

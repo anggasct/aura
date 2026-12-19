@@ -12,6 +12,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	aurausage "github.com/anggasct/aura/internal/platform/usage"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 type ModuleDeps struct {
@@ -37,6 +38,8 @@ type ModuleDeps struct {
 	ModelName       string
 	ResolveModel    func(agentID string) (definitionID, modelName string)
 	Worktrees       *WorktreeManager
+	Checkpoints     *workspace.CheckpointManager
+	Tracker         *workspace.Tracker
 	Unconfined      UnconfinedFunc
 }
 
@@ -174,9 +177,14 @@ func New(deps *ModuleDeps) (*Module, error) {
 	}
 	operations, err := NewOperations(&OperationDeps{
 		Store:       store,
+		Harvests:    store,
+		Sessions:    deps.Sessions,
 		Registry:    registry,
 		Runs:        canceller,
 		ActivityBus: activityBus,
+		Checkpoints: deps.Checkpoints,
+		Tracker:     deps.Tracker,
+		Vault:       deps.Vault,
 		Now:         deps.Now,
 	})
 	if err != nil {
