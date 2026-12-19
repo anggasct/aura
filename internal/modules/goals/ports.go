@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
@@ -79,6 +80,7 @@ type BudgetPort interface {
 
 type ToolRiskInfo struct {
 	Exists             bool
+	ActionCategory     auratools.ActionCategory
 	BannedFromEnvelope bool
 	BanReason          string
 	ExternalSink       bool

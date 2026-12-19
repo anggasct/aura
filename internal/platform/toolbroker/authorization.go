@@ -26,7 +26,8 @@ type authorization struct {
 	scopedAuto bool
 	bypass     bool
 
-	previewLines []string
+	previewLines        []string
+	purchasePayloadJSON string
 
 	exactDisplay       bool
 	freshApproval      bool

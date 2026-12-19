@@ -151,6 +151,7 @@ internal/modules/
   internal/modules/proactive
   internal/modules/profile
   internal/modules/profile/profiletest
+  internal/modules/purchases
   internal/modules/reviewer
   internal/modules/schedule
   internal/modules/search

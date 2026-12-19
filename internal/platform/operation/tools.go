@@ -177,11 +177,12 @@ func (r *Registry) dynamicPolicy(found *entry) toolbroker.DynamicPolicy {
 			return toolbroker.DynamicPolicyDecision{}, brokerError(err, info)
 		}
 		out := toolbroker.DynamicPolicyDecision{
-			Outcome:         toolbroker.DynamicPolicyOutcome(decision.Outcome),
-			ReasonCode:      decision.ReasonCode,
-			NoStandingGrant: decision.NoStandingGrant,
-			FreshApproval:   decision.FreshApproval,
-			PreviewLines:    append([]string(nil), decision.PreviewLines...),
+			Outcome:             toolbroker.DynamicPolicyOutcome(decision.Outcome),
+			ReasonCode:          decision.ReasonCode,
+			NoStandingGrant:     decision.NoStandingGrant,
+			FreshApproval:       decision.FreshApproval,
+			PreviewLines:        append([]string(nil), decision.PreviewLines...),
+			PurchasePayloadJSON: decision.PurchasePayloadJSON,
 		}
 		if decision.DenyErr != nil {
 			info := runInfo{}

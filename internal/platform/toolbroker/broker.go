@@ -154,26 +154,28 @@ type ToolObserver interface {
 }
 
 type ApprovalPrompt struct {
-	ToolName         string
-	ToolVersion      string
-	SessionID        string
-	TurnID           string
-	PrincipalID      string
-	ReplyContext     json.RawMessage
-	Arguments        string
-	ArgumentsDigest  string
-	PreviewDigest    string
-	FullArguments    string
-	FullViewRequired bool
-	Network          bool
-	Timeout          time.Duration
-	MaxOutputBytes   int64
-	PolicyVersion    string
-	ReasonCode       string
-	RiskClass        string
-	FreshApproval    bool
-	TaintSource      string
-	ExpiresAt        time.Time
+	ToolName            string
+	ToolVersion         string
+	SessionID           string
+	TurnID              string
+	PrincipalID         string
+	ReplyContext        json.RawMessage
+	Arguments           string
+	ArgumentsDigest     string
+	PreviewDigest       string
+	FullArguments       string
+	FullViewRequired    bool
+	Network             bool
+	Timeout             time.Duration
+	MaxOutputBytes      int64
+	PolicyVersion       string
+	ReasonCode          string
+	RiskClass           string
+	ActionCategory      string
+	FreshApproval       bool
+	TaintSource         string
+	ExpiresAt           time.Time
+	PurchasePayloadJSON string
 
 	StandingGrantAllowed bool
 	ScopedGrantKey       string
@@ -911,8 +913,13 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	}
 	class := requestClass(&canonical)
 	mode := b.effectiveApprovalMode(ctx, canonical.PrincipalClass, canonical.Origin)
-	bypass := mode == security.ApprovalModeBypass
+	purchaseRequiresOwner := definition.ActionCategory == tools.ActionCategoryPurchase
+	bypass := mode == security.ApprovalModeBypass && !purchaseRequiresOwner
 	strict := mode == security.ApprovalModeStrict
+	if purchaseRequiresOwner && isPurchaseUnattendedOrigin(&canonical) {
+		policyOutcome = PolicyOutcomeDeny
+		return ToolResult{}, errorf(ResultOwnerTurnRequired, "purchase tool %q requires an interactive owner turn", key)
+	}
 	var previewLines []string
 	var dynDecision DynamicPolicyDecision
 	if definition.Operation != "" {
@@ -938,8 +945,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, preGateErr
 	}
-	preGatePinsOwner := preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
-	canScheduleReview := b.reviewer != nil && canReviewerEvaluateUnattended(&canonical, definition, preGate, strict)
+	preGatePinsOwner := purchaseRequiresOwner || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
+	canScheduleReview := !purchaseRequiresOwner && b.reviewer != nil && canReviewerEvaluateUnattended(&canonical, definition, preGate, strict)
 	if definition.Operation != "" {
 		if bypass {
 			if err := operationAttachedApprovalRefusal(&canonical, definition); err != nil {
@@ -1021,7 +1028,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	nonAttendedStateChange := definition.Effectful && definition.StateChanging && (unattendedRequest(&canonical, definition) || (canonical.Origin == turn.OriginChild && (!interactiveOwnerChild || canonical.Tainted)) || canonical.Origin == turn.OriginWorkflow)
 	strictRequiresApproval := strict && (definition.RequiresApproval || definition.Effectful || definition.ExternalSink)
 	hookApproval := strings.TrimSpace(canonical.ForceApprovalReason) != ""
-	if (guarded || tainted || nonAttendedStateChange || strictRequiresApproval || hookApproval || preGate.Outcome == PreGateRequireOwner || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
+	if (purchaseRequiresOwner || guarded || tainted || nonAttendedStateChange || strictRequiresApproval || hookApproval || preGate.Outcome == PreGateRequireOwner || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
 		decision.Outcome = approval.OutcomeRequireApproval
 		policyOutcome = decision.Outcome
 	}
@@ -1079,7 +1086,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	case settled:
 		approvalState = ApprovalReplayed
 	case canonical.Approval != nil:
-		if dynDecision.FreshApproval {
+		if purchaseRequiresOwner || dynDecision.FreshApproval {
 			policyOutcome = PolicyOutcomeDeny
 			return ToolResult{}, errorf(ResultFreshApprovalRequired, "tool %q needs a new answer from the owner for each call", key)
 		}
@@ -1170,16 +1177,17 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			}
 		}
 		call := &authorization{
-			canonical:       &canonical,
-			definition:      definition,
-			decision:        decision,
-			previewLines:    previewLines,
-			exactDisplay:    definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval,
-			freshApproval:   dynDecision.FreshApproval,
-			standingAllowed: definition.StandingGrantAllowed() && !dynDecision.NoStandingGrant && !guarded && !hookApproval && !strict && !preGatePinsOwner && canonical.Origin != turn.OriginChild,
-			preGate:         preGate,
-			strict:          strict,
-			unattended:      unattended,
+			canonical:           &canonical,
+			definition:          definition,
+			decision:            decision,
+			previewLines:        previewLines,
+			purchasePayloadJSON: dynDecision.PurchasePayloadJSON,
+			exactDisplay:        definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval || purchaseRequiresOwner,
+			freshApproval:       dynDecision.FreshApproval || purchaseRequiresOwner,
+			standingAllowed:     !purchaseRequiresOwner && definition.StandingGrantAllowed() && !dynDecision.NoStandingGrant && !guarded && !hookApproval && !strict && !preGatePinsOwner && canonical.Origin != turn.OriginChild,
+			preGate:             preGate,
+			strict:              strict,
+			unattended:          unattended,
 		}
 		if !strict && !hookApproval && !dynDecision.NoStandingGrant && !preGatePinsOwner && decision.Outcome == approval.OutcomeRequireApproval && standingCovers(class, definition, guarded, canonical.Tainted) {
 			call.standing, err = b.standingGrant(ctx, slot, call)
@@ -2239,26 +2247,28 @@ func (b *Broker) buildApprovalPrompt(call *authorization) (*ApprovalPrompt, erro
 		}
 	}
 	return &ApprovalPrompt{
-		ToolName:         request.ToolName,
-		ToolVersion:      request.ToolVersion,
-		SessionID:        request.SessionID,
-		TurnID:           request.TurnID,
-		PrincipalID:      request.PrincipalID,
-		ReplyContext:     slices.Clone(request.ReplyContext),
-		Arguments:        display,
-		ArgumentsDigest:  argsDigest,
-		PreviewDigest:    request.PreviewDigest,
-		FullArguments:    fullArgs,
-		FullViewRequired: fullView,
-		Network:          decision.Constraints.AllowNetwork || call.definition.ReachesNetwork,
-		Timeout:          decision.Constraints.Timeout,
-		MaxOutputBytes:   decision.Constraints.MaxOutputBytes,
-		PolicyVersion:    decision.PolicyVersion,
-		ReasonCode:       decision.ReasonCode,
-		RiskClass:        string(call.definition.Risk),
-		FreshApproval:    call.definition.FreshApproval || call.freshApproval,
-		TaintSource:      taintSourceOf(request),
-		ExpiresAt:        call.expiry,
+		ToolName:            request.ToolName,
+		ToolVersion:         request.ToolVersion,
+		SessionID:           request.SessionID,
+		TurnID:              request.TurnID,
+		PrincipalID:         request.PrincipalID,
+		ReplyContext:        slices.Clone(request.ReplyContext),
+		Arguments:           display,
+		ArgumentsDigest:     argsDigest,
+		PreviewDigest:       request.PreviewDigest,
+		FullArguments:       fullArgs,
+		FullViewRequired:    fullView,
+		Network:             decision.Constraints.AllowNetwork || call.definition.ReachesNetwork,
+		Timeout:             decision.Constraints.Timeout,
+		MaxOutputBytes:      decision.Constraints.MaxOutputBytes,
+		PolicyVersion:       decision.PolicyVersion,
+		ReasonCode:          decision.ReasonCode,
+		RiskClass:           string(call.definition.Risk),
+		ActionCategory:      string(call.definition.ActionCategory),
+		FreshApproval:       call.definition.FreshApproval || call.freshApproval,
+		TaintSource:         taintSourceOf(request),
+		ExpiresAt:           call.expiry,
+		PurchasePayloadJSON: call.purchasePayloadJSON,
 
 		StandingGrantAllowed: call.standingAllowed,
 		ScopedGrantKey:       call.scopedGrantKey,
@@ -2480,4 +2490,19 @@ func mapsClone(adapters map[string]Adapter) map[string]Adapter {
 		cloned[key] = adapter
 	}
 	return cloned
+}
+
+func isPurchaseUnattendedOrigin(req *ToolRequest) bool {
+	if req == nil {
+		return true
+	}
+	if req.Unattended {
+		return true
+	}
+	switch req.Origin {
+	case turn.OriginSchedule, turn.OriginWorkflow, turn.OriginProactive, turn.OriginChild:
+		return true
+	default:
+		return false
+	}
 }

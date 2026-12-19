@@ -35,6 +35,7 @@ const (
 	ApprovalKindPairing     = "pairing"
 	ApprovalKindDeviceGrant = "device_grant"
 	ApprovalKindSelfImprove = "self_improve"
+	ApprovalKindPurchase    = "purchase"
 
 	ApprovalRiskRead        = "read"
 	ApprovalRiskChange      = "change"
@@ -135,6 +136,7 @@ type ApprovalCard struct {
 	ResolvedSurface        string
 	ResolvedDeviceLabel    string
 	ReviewerAssessmentJSON string
+	PurchasePayloadJSON    string
 	CreatedAt              time.Time
 	ExpiresAt              time.Time
 	ResolvedAt             time.Time
@@ -151,7 +153,7 @@ func (c *ApprovalCard) RequiresAppUnlock() bool {
 	if c == nil {
 		return false
 	}
-	return c.FreshApproval || c.RiskClass == ApprovalRiskTrustGrant || c.RiskClass == ApprovalRiskDestructive
+	return c.Kind == ApprovalKindPurchase || c.FreshApproval || c.RiskClass == ApprovalRiskTrustGrant || c.RiskClass == ApprovalRiskDestructive
 }
 
 type ApprovalDelivery struct {

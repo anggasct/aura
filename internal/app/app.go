@@ -61,6 +61,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/modules/purchases"
 	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
@@ -995,6 +996,7 @@ type serverBuild struct {
 	scheduleMod              *schedule.Module
 	proactiveMod             *proactive.Module
 	smarthomeMod             *smarthome.Module
+	purchasesMod             *purchases.Module
 	ambientMod               *ambient.Module
 	meetingsMod              *meetings.Module
 	selfImproveMod           *selfimprove.Module
@@ -2211,15 +2213,17 @@ func (b *build) buildServerDurable() error {
 		b.server.approvalSettlement = &compositeApprovalSettlementHook{
 			appDevice: b.server.appStore,
 		}
+		requireBiometricPurchase := b.result.Config.Purchases.RequireBiometricAppApproval
 		resolver := durablesqlite.NewApprovalResolverWithOptions(&durablesqlite.ApprovalResolverOptions{
-			DB:             b.db,
-			Runtime:        runtime,
-			Clock:          b.clock,
-			StandingGrants: standingRecorder,
-			ScopedGrants:   scopedRecorder,
-			Closer:         b.server.durableApprovals,
-			UnlockVerifier: b.server.appStore,
-			SettlementHook: b.server.approvalSettlement,
+			DB:                          b.db,
+			Runtime:                     runtime,
+			Clock:                       b.clock,
+			StandingGrants:              standingRecorder,
+			ScopedGrants:                scopedRecorder,
+			Closer:                      b.server.durableApprovals,
+			UnlockVerifier:              b.server.appStore,
+			SettlementHook:              b.server.approvalSettlement,
+			RequireBiometricForPurchase: &requireBiometricPurchase,
 		})
 		b.server.durableApprovals.BindResolver(resolver)
 	}
@@ -2758,6 +2762,31 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		}
 		if err := b.group.Add(server.Background("smarthome_ws", func(ctx context.Context) {
 			_ = s.smarthomeMod.Run(ctx)
+		})); err != nil {
+			return err
+		}
+	}
+	s.purchasesMod, err = buildPurchasesModule(&purchasesModuleWiring{
+		cfg:             cfg,
+		db:              db,
+		broadcaster:     s.broadcastMod.Broadcaster(),
+		browserMod:      b.browserMod,
+		delegationStore: b.delegationStore,
+		effects:         b.broker.Effects(),
+		vault:           resolvedAllSecrets(cfg),
+		clock:           b.clock,
+		logger:          logger,
+	})
+	if err != nil {
+		return err
+	}
+	if operationGroupEnabled(cfg, purchases.GroupName) {
+		s.proactiveMod.RegisterSource(&purchasesProactiveSource{service: s.purchasesMod.Service()})
+		if err := b.registerModule("purchases", s.purchasesMod); err != nil {
+			return err
+		}
+		if err := b.group.Add(server.Background("purchases_sweep", func(ctx context.Context) {
+			_ = s.purchasesMod.Run(ctx)
 		})); err != nil {
 			return err
 		}
@@ -3648,11 +3677,15 @@ func (b *build) buildProbe() error {
 		if s.imageGenMod != nil {
 			imagesSvc = s.imageGenMod.Service()
 		}
+		var purchasesSvc *purchases.Service
+		if s.purchasesMod != nil {
+			purchasesSvc = s.purchasesMod.Service()
+		}
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			s.canvasMod.Service(), imagesSvc, s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), meetingsSvc, s.reviewerMod, nodesSvc,
+			s.canvasMod.Service(), imagesSvc, s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), meetingsSvc, s.reviewerMod, nodesSvc, purchasesSvc,
 			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			b.logger,

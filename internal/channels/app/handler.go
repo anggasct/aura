@@ -119,6 +119,7 @@ type HandlerOptions struct {
 	ConfigControl         ConfigControl
 	WebAuthn              WebAuthnService
 	SetupControl          SetupControl
+	Purchases             PurchasesService
 	Clock                 func() time.Time
 	Logger                *slog.Logger
 }
@@ -155,6 +156,7 @@ type Handler struct {
 	configControl         ConfigControl
 	webauthn              WebAuthnService
 	setupControl          SetupControl
+	purchases             PurchasesService
 	reviewerResumeNonces  *reviewerResumeNonceStore
 	commands              *command.Dispatcher
 	commandEffects        chatcommand.Effects
@@ -226,6 +228,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		configControl:         opts.ConfigControl,
 		webauthn:              opts.WebAuthn,
 		setupControl:          opts.SetupControl,
+		purchases:             opts.Purchases,
 		reviewerResumeNonces:  newReviewerResumeNonceStore(clock),
 		commands:              opts.Commands,
 		commandEffects:        opts.CommandEffects,
@@ -443,6 +446,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeImages(w, r, dev, strings.TrimPrefix(path, "/v1/app/images/"))
+		return
+	case path == "/v1/app/purchases" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.handleListPurchases(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/purchases/"):
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.routePurchases(w, r, dev, strings.TrimPrefix(path, "/v1/app/purchases/"))
 		return
 	case strings.HasPrefix(path, "/v1/app/reviewer/"):
 		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
@@ -1364,6 +1379,7 @@ type approvalCardView struct {
 	ResolvedSurface     string          `json:"resolved_surface,omitempty"`
 	ResolvedDeviceLabel string          `json:"resolved_device_label,omitempty"`
 	ReviewerAssessment  json.RawMessage `json:"reviewer_assessment,omitempty"`
+	PurchaseCard        json.RawMessage `json:"purchase_card,omitempty"`
 	CreatedAt           time.Time       `json:"created_at"`
 	ExpiresAt           time.Time       `json:"expires_at"`
 }
@@ -1399,6 +1415,9 @@ func toApprovalView(c *durable.ApprovalCard, includeFullArgs bool) approvalCardV
 	}
 	if c.ReviewerAssessmentJSON != "" {
 		v.ReviewerAssessment = json.RawMessage(c.ReviewerAssessmentJSON)
+	}
+	if c.PurchasePayloadJSON != "" {
+		v.PurchaseCard = json.RawMessage(c.PurchasePayloadJSON)
 	}
 	return v
 }
@@ -1808,7 +1827,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired):
 			status = http.StatusUnauthorized
-		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied":
+		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied":
 			status = http.StatusForbidden
 		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, "staff_not_found":
 			status = http.StatusNotFound

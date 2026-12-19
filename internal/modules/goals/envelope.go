@@ -35,7 +35,7 @@ func isHardBannedEnvelopeTool(name string) (string, bool) {
 	if auratools.IsOperationEntry(lower) {
 		return "operation tools are banned from goal envelopes", true
 	}
-	if strings.HasPrefix(lower, "purchase_") {
+	if strings.HasPrefix(lower, "purchase_") || strings.HasPrefix(lower, "aura_purchases_") {
 		return "purchase tools are banned from goal envelopes", true
 	}
 	if reason, banned := hardBannedEnvelopeTools[lower]; banned {
@@ -144,6 +144,9 @@ func CompileProposedEnvelope(cfg *Config, goal *Goal, raw *ProposedEnvelope, val
 			info, ok := inspector.InspectToolRisk(name)
 			if !ok || !info.Exists {
 				return ProposedEnvelope{}, errorf(ErrorCodeEnvelopeForbidden, "tool %q is not registered", name)
+			}
+			if info.ActionCategory == auratools.ActionCategoryPurchase {
+				return ProposedEnvelope{}, errorf(ErrorCodeEnvelopeForbidden, "tool %q cannot be added to a goal envelope: purchase tools are banned from goal envelopes", name)
 			}
 			if info.BannedFromEnvelope {
 				reason := info.BanReason

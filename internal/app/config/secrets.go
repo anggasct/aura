@@ -160,6 +160,11 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 		entry.Optional = !cfg.SmartHome.Enabled
 		secrets = append(secrets, entry)
 	}
+	if ref := cfg.Purchases.Issuer.APIKeyRef.Reference(); ref.Env != "" || ref.File != "" {
+		entry := referenceSecret("purchases_issuer_api_key", ref)
+		entry.Optional = !cfg.Purchases.Enabled
+		secrets = append(secrets, entry)
+	}
 	if len(cfg.Speech.Providers) > 0 {
 		ids := make([]string, 0, len(cfg.Speech.Providers))
 		for id := range cfg.Speech.Providers {

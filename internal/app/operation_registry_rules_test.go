@@ -56,6 +56,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/proactive"
 	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/modules/profile/profiletest"
+	"github.com/anggasct/aura/internal/modules/purchases"
 	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/modules/schedule"
 	"github.com/anggasct/aura/internal/modules/selfimprove"
@@ -212,7 +213,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), constitution.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), meetings.Schema(), memory.Schema(), mesh.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), telephony.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), constitution.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), meetings.Schema(), memory.Schema(), mesh.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), purchases.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), telephony.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -1111,6 +1112,72 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("smarthome.New: %v", err)
 			}
+			purchasesCfg := purchases.Default()
+			purchasesCfg.Enabled = true
+			purchasesMod, err := purchases.New(&purchases.ModuleDeps{
+				Config:           purchasesCfg,
+				DB:               db,
+				Issuer:           &rulesPurchaseIssuer{},
+				Connectors:       []purchases.MerchantCheckoutPort{&rulesPurchaseConnector{}},
+				DisputeSubmitter: &rulesPurchaseDisputeSubmitter{},
+				Clock:            clock,
+			})
+			if err != nil {
+				t.Fatalf("purchases.New: %v", err)
+			}
+			perPurchase := int64(100_000)
+			daily := int64(500_000)
+			monthly := int64(2_000_000)
+			if _, err := purchasesMod.Service().SetPolicy(t.Context(), operationtest.OwnerID, false, &purchases.SetPolicyRequest{
+				BaseCurrency:          "USD",
+				PerPurchaseLimitMinor: &perPurchase,
+				DailyLimitMinor:       &daily,
+				MonthlyLimitMinor:     &monthly,
+				AllowedCurrencies:     []string{"USD"},
+				Timezone:              "UTC",
+			}); err != nil {
+				t.Fatalf("seed purchase policy: %v", err)
+			}
+			seededOrder := purchases.Order{
+				ID:             "ord_rules_1",
+				OwnerID:        operationtest.OwnerID,
+				Status:         purchases.OrderStatusPrepared,
+				MerchantName:   "Rules Merchant",
+				MerchantDomain: "rules.example",
+				CheckoutMode:   purchases.CheckoutModeConnector,
+				ConnectorID:    "rules_conn",
+				CheckoutURL:    "https://rules.example/checkout",
+				Currency:       "USD",
+				SubtotalMinor:  2500,
+				TotalMinor:     2500,
+				MaxChargeMinor: 2550,
+				LineItems:      []purchases.LineItem{{Name: "Item", Quantity: 1, UnitPriceMinor: 2500, TotalMinor: 2500}},
+				DeliveryStatus: purchases.DeliveryStatusPending,
+				DisputeStatus:  purchases.DisputeStatusDraft,
+				ExpiresAt:      clock.Now().Add(time.Hour),
+				CreatedAt:      clock.Now(),
+				UpdatedAt:      clock.Now(),
+			}
+			seededDigest, err := purchases.ComputeOrderDigest(&seededOrder)
+			if err != nil {
+				t.Fatalf("compute seeded order digest: %v", err)
+			}
+			seededOrder.OrderDigest = seededDigest
+			if err := purchasesMod.Store().CreateOrder(t.Context(), &seededOrder); err != nil {
+				t.Fatalf("seed purchase order: %v", err)
+			}
+			if err := purchasesMod.Store().CreateDispute(t.Context(), &purchases.Dispute{
+				ID:           "dsp_rules_1",
+				OrderID:      seededOrder.ID,
+				Kind:         purchases.DisputeKindDamaged,
+				Status:       purchases.DisputeRecordDraft,
+				Reason:       "Damaged on arrival",
+				EvidenceJSON: json.RawMessage(`{}`),
+				CreatedAt:    clock.Now(),
+				UpdatedAt:    clock.Now(),
+			}); err != nil {
+				t.Fatalf("seed purchase dispute: %v", err)
+			}
 			if _, _, _, err := smarthomeMod.Service().SyncDevices(t.Context()); err != nil {
 				t.Fatalf("seed smarthome devices: %v", err)
 			}
@@ -1328,6 +1395,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				shellExecOperations.Bindings(),
 				goalsMod.Bindings(),
 				smarthomeMod.Bindings(),
+				purchasesMod.Bindings(),
 				ambientMod.Bindings(),
 				meetingsBindings,
 				handoffOperations.Bindings(),
@@ -1518,6 +1586,70 @@ func (r *registryRig) requireNothingHappened(t *testing.T, before string) {
 	if r.access.lookups != 0 {
 		t.Errorf("the refused call looked up %d standing grants", r.access.lookups)
 	}
+}
+
+func mustSeededPurchaseCheckoutInput() string {
+	order := purchases.Order{
+		MerchantName:   "Rules Merchant",
+		MerchantDomain: "rules.example",
+		CheckoutMode:   purchases.CheckoutModeConnector,
+		CheckoutURL:    "https://rules.example/checkout",
+		Currency:       "USD",
+		SubtotalMinor:  2500,
+		TotalMinor:     2500,
+		MaxChargeMinor: 2550,
+		LineItems:      []purchases.LineItem{{Name: "Item", Quantity: 1, UnitPriceMinor: 2500, TotalMinor: 2500}},
+	}
+	digest, err := purchases.ComputeOrderDigest(&order)
+	if err != nil {
+		panic(err)
+	}
+	return `{"order_id":"ord_rules_1","order_digest":"` + digest + `"}`
+}
+
+type rulesPurchaseIssuer struct {
+	seq int
+}
+
+func (r *rulesPurchaseIssuer) ProviderName() string { return "rules_issuer" }
+func (r *rulesPurchaseIssuer) IssueCard(_ context.Context, req *purchases.IssueCardRequest) (*purchases.IssuedCard, error) {
+	r.seq++
+	return &purchases.IssuedCard{
+		Provider:         "rules_issuer",
+		ExternalCardID:   "ext_rules_" + strconv.Itoa(r.seq),
+		Brand:            "Visa",
+		Last4:            "4242",
+		ExpMonth:         12,
+		ExpYear:          2028,
+		Currency:         req.Currency,
+		SpendingLimitMin: req.SpendingLimitMinor,
+		ExpiresAt:        req.ExpiresAt,
+		Credentials:      &purchases.EphemeralCardCredentials{PAN: []byte("4111111111114242"), CVV: []byte("123"), ExpMonth: 12, ExpYear: 2028},
+	}, nil
+}
+func (r *rulesPurchaseIssuer) CloseCard(context.Context, string, string) error { return nil }
+func (r *rulesPurchaseIssuer) ListCardTransactions(context.Context, string) ([]purchases.CardTransaction, error) {
+	return nil, nil
+}
+
+type rulesPurchaseConnector struct{}
+
+func (rulesPurchaseConnector) ConnectorID() string          { return "rules_conn" }
+func (rulesPurchaseConnector) SupportsDomain(d string) bool { return d == "rules.example" }
+func (rulesPurchaseConnector) VerifyQuote(_ context.Context, o *purchases.Order) (*purchases.QuoteVerification, error) {
+	return &purchases.QuoteVerification{MerchantDomain: o.MerchantDomain, Currency: o.Currency, TotalMinor: o.TotalMinor, LineItemsMatch: true}, nil
+}
+func (rulesPurchaseConnector) SubmitPayment(_ context.Context, o *purchases.Order, _ *purchases.IssuedCard) (*purchases.CheckoutConfirmation, error) {
+	return &purchases.CheckoutConfirmation{MerchantOrderRef: "mref_rules", ChargedMinor: o.TotalMinor, Currency: o.Currency, IssuerTxID: "tx_rules"}, nil
+}
+func (rulesPurchaseConnector) FetchDeliveryStatus(context.Context, string) (*purchases.DeliveryUpdate, error) {
+	return &purchases.DeliveryUpdate{}, nil
+}
+
+type rulesPurchaseDisputeSubmitter struct{}
+
+func (rulesPurchaseDisputeSubmitter) SubmitDispute(context.Context, *purchases.Order, *purchases.Dispute) (string, error) {
+	return "case_rules_1", nil
 }
 
 var registrySampleInput = map[string]string{
@@ -1717,6 +1849,12 @@ var registrySampleInput = map[string]string{
 	"aura_meetings_search":               `{"query":"roadmap"}`,
 	"aura_meetings_ask":                  `{"meeting_id":"mtg_rules_1","question":"what was decided?"}`,
 	"aura_meetings_followup_send":        `{"meeting_id":"mtg_rules_1","draft_id":"mfd_rules_1","approval_token_id":"rules_appr_1"}`,
+	"aura_purchases_prepare":             `{"merchant_name":"Rules Merchant","merchant_domain":"rules.example","checkout_url":"https://rules.example/checkout","currency":"USD","subtotal_minor":2500,"total_minor":2500,"line_items":[{"name":"Item","quantity":1,"unit_price_minor":2500,"total_minor":2500}]}`,
+	"aura_purchases_checkout":            mustSeededPurchaseCheckoutInput(),
+	"aura_purchases_list":                `{}`,
+	"aura_purchases_show":                `{"order_id":"ord_rules_1"}`,
+	"aura_purchases_dispute_draft":       `{"order_id":"ord_rules_1","kind":"damaged","reason":"Item arrived damaged"}`,
+	"aura_purchases_dispute_submit":      `{"dispute_id":"dsp_rules_1"}`,
 }
 
 var (
@@ -1913,7 +2051,16 @@ func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
 				t.Parallel()
 				rig := newRegistryRig(t, nil)
 				input := rig.sampleInput(t, name)
-				for range 2 {
+				for i := range 2 {
+					if i > 0 && name == "aura_purchases_checkout" {
+						_, _ = rig.DB.ExecContext(t.Context(), `DELETE FROM purchase_virtual_card WHERE order_id = 'ord_rules_1'`)
+						_, _ = rig.DB.ExecContext(t.Context(), `DELETE FROM purchase_spend_ledger WHERE order_id = 'ord_rules_1'`)
+						_, _ = rig.DB.ExecContext(t.Context(), `DELETE FROM purchase_receipt WHERE order_id = 'ord_rules_1'`)
+						_, _ = rig.DB.ExecContext(t.Context(), `UPDATE purchase_order SET status = 'prepared' WHERE id = 'ord_rules_1'`)
+					}
+					if i > 0 && name == "aura_purchases_dispute_submit" {
+						_, _ = rig.DB.ExecContext(t.Context(), `UPDATE purchase_dispute SET status = 'draft' WHERE id = 'dsp_rules_1'`)
+					}
 					request := rig.request(name, input)
 					request.ContentTaintTracked = tracked
 					if got := rig.Execute(t.Context(), request); got.Class != toolbroker.ResultOK {

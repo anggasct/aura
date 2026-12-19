@@ -16,12 +16,13 @@ const (
 )
 
 type DynamicPolicyDecision struct {
-	Outcome         DynamicPolicyOutcome
-	ReasonCode      string
-	NoStandingGrant bool
-	FreshApproval   bool
-	PreviewLines    []string
-	DenyErr         error
+	Outcome             DynamicPolicyOutcome
+	ReasonCode          string
+	NoStandingGrant     bool
+	FreshApproval       bool
+	PreviewLines        []string
+	PurchasePayloadJSON string
+	DenyErr             error
 }
 
 type DynamicPolicy func(ctx context.Context, request *ToolRequest) (DynamicPolicyDecision, error)
