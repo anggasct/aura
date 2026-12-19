@@ -331,6 +331,71 @@ func TestAppAPI_SessionEventsTailBeforeAndForwardCompatibility(t *testing.T) {
 		t.Fatalf("childTail = len:%d hasMore:%v oldest:%d latest:%d, want len:3 hasMore:true oldest:4 latest:6",
 			len(childTail.Events), childTail.HasMoreBefore, childTail.OldestSeq, childTail.LatestSeq)
 	}
+
+	// 5. Forked session before_seq crossing parentCutoff into ancestor events
+	reqBefore, err := http.NewRequestWithContext(ctx, http.MethodGet, rig.server.URL+"/v1/app/sessions/"+childID+"/events?before_seq=6&limit=4", http.NoBody)
+	if err != nil {
+		t.Fatalf("NewRequest child before_seq: %v", err)
+	}
+	reqBefore.Header.Set("Authorization", "Bearer "+cred)
+	respBefore, err := http.DefaultClient.Do(reqBefore)
+	if err != nil {
+		t.Fatalf("GET child before_seq: %v", err)
+	}
+	rawBefore, _ := io.ReadAll(respBefore.Body)
+	_ = respBefore.Body.Close()
+	if respBefore.StatusCode != http.StatusOK {
+		t.Fatalf("GET child before_seq status=%d body=%s", respBefore.StatusCode, string(rawBefore))
+	}
+	var childBefore eventsPageResp
+	if err := json.Unmarshal(rawBefore, &childBefore); err != nil {
+		t.Fatalf("unmarshal child before_seq: %v", err)
+	}
+	if len(childBefore.Events) != 4 || !childBefore.HasMoreBefore || childBefore.OldestSeq != 2 || childBefore.LatestSeq != 6 {
+		t.Fatalf("childBefore = len:%d hasMore:%v oldest:%d latest:%d, want len:4 hasMore:true oldest:2 latest:6",
+			len(childBefore.Events), childBefore.HasMoreBefore, childBefore.OldestSeq, childBefore.LatestSeq)
+	}
+
+	// 6. Exact-boundary tail=1 (len == limit) reports has_more_before=false
+	exact := getEvents("tail=1&limit=250")
+	if len(exact.Events) != totalEvents || exact.HasMoreBefore || exact.OldestSeq != 1 || exact.LatestSeq != totalEvents {
+		t.Fatalf("exact tail = len:%d hasMore:%v oldest:%d latest:%d, want len:%d hasMore:false oldest:1 latest:%d",
+			len(exact.Events), exact.HasMoreBefore, exact.OldestSeq, exact.LatestSeq, totalEvents, totalEvents)
+	}
+
+	// 7. Empty session tail=1 returns empty list and zero bounds
+	emptySessionID := "main/app/empty-session"
+	if err := ts.CreateSession(ctx, &turn.Session{
+		ID:        emptySessionID,
+		OwnerID:   principal.OwnerID,
+		AgentID:   "main",
+		Origin:    "app",
+		CreatedAt: base,
+		UpdatedAt: base,
+	}); err != nil {
+		t.Fatalf("CreateSession(empty): %v", err)
+	}
+	reqEmpty, err := http.NewRequestWithContext(ctx, http.MethodGet, rig.server.URL+"/v1/app/sessions/"+emptySessionID+"/events?tail=1&limit=100", http.NoBody)
+	if err != nil {
+		t.Fatalf("NewRequest empty: %v", err)
+	}
+	reqEmpty.Header.Set("Authorization", "Bearer "+cred)
+	respEmpty, err := http.DefaultClient.Do(reqEmpty)
+	if err != nil {
+		t.Fatalf("GET empty tail: %v", err)
+	}
+	rawEmpty, _ := io.ReadAll(respEmpty.Body)
+	_ = respEmpty.Body.Close()
+	if respEmpty.StatusCode != http.StatusOK {
+		t.Fatalf("GET empty tail status=%d body=%s", respEmpty.StatusCode, string(rawEmpty))
+	}
+	var emptyTail eventsPageResp
+	if err := json.Unmarshal(rawEmpty, &emptyTail); err != nil {
+		t.Fatalf("unmarshal empty tail: %v", err)
+	}
+	if len(emptyTail.Events) != 0 || emptyTail.HasMoreBefore || emptyTail.OldestSeq != 0 || emptyTail.LatestSeq != 0 {
+		t.Fatalf("emptyTail = %+v, want empty with has_more_before=false oldest=0 latest=0", emptyTail)
+	}
 }
 
 func TestAppAPI_PaginationValidationErrors(t *testing.T) {
@@ -378,8 +443,12 @@ func TestAppAPI_PaginationValidationErrors(t *testing.T) {
 	}
 
 	badTimestampCursor := base64.RawURLEncoding.EncodeToString([]byte(`{"u":"not-a-timestamp","i":"abc"}`))
+	malformedJSONCursor := base64.RawURLEncoding.EncodeToString([]byte(`{"u":`))
+	blankIDCursor := base64.RawURLEncoding.EncodeToString([]byte(`{"u":"2026-12-10T12:00:00Z","i":"   "}`))
 	assertBadRequest("/v1/app/sessions?cursor=!!!not-base64!!!", "invalid_cursor")
 	assertBadRequest("/v1/app/sessions?cursor="+badTimestampCursor, "invalid_cursor")
+	assertBadRequest("/v1/app/sessions?cursor="+malformedJSONCursor, "invalid_cursor")
+	assertBadRequest("/v1/app/sessions?cursor="+blankIDCursor, "invalid_cursor")
 
 	assertBadRequest("/v1/app/sessions/"+sessionID+"/events?after_seq=10&before_seq=20", "invalid_argument")
 	assertBadRequest("/v1/app/sessions/"+sessionID+"/events?after_seq=10&tail=1", "invalid_argument")

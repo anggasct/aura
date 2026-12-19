@@ -32,16 +32,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -64,11 +68,14 @@ import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import kotlinx.coroutines.flow.distinctUntilChanged
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
+import dev.aura.mobile.ui.state.SessionDrawerSortMode
+import dev.aura.mobile.ui.state.SessionDrawerViewMode
+import dev.aura.mobile.ui.state.availableDrawerChannels
+import dev.aura.mobile.ui.state.buildDrawerSessionSections
 import dev.aura.mobile.ui.state.displayName
-import dev.aura.mobile.ui.state.groupSessionsByDate
 import dev.aura.mobile.ui.theme.LocalAuraColors
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun DrawerContent(
     state: AuraUiState,
@@ -95,12 +102,22 @@ fun DrawerContent(
     val drawerListState = rememberLazyListState()
     var query by remember { mutableStateOf("") }
     var channelFilter by remember { mutableStateOf("all") }
+    var viewMode by remember { mutableStateOf(SessionDrawerViewMode.ALL) }
+    var sortMode by remember { mutableStateOf(SessionDrawerSortMode.RECENT) }
+    var showFilterSheet by remember { mutableStateOf(false) }
 
-    val filtered = remember(state.sessions, query, channelFilter) {
+    val availableChannels = remember(state.sessions) {
+        availableDrawerChannels(state.sessions)
+    }
+    val effectiveChannelFilter = remember(availableChannels, channelFilter) {
+        if (availableChannels.any { it.first == channelFilter }) channelFilter else "all"
+    }
+
+    val filtered = remember(state.sessions, query, effectiveChannelFilter) {
         val q = query.trim().lowercase()
         state.sessions.filter { session ->
             val origin = session.origin.ifBlank { "app" }.lowercase()
-            val matchesChannel = channelFilter == "all" || origin == channelFilter
+            val matchesChannel = effectiveChannelFilter == "all" || origin == effectiveChannelFilter
             val matchesQuery = q.isEmpty() ||
                 session.title.lowercase().contains(q) ||
                 session.id.lowercase().contains(q) ||
@@ -110,13 +127,53 @@ fun DrawerContent(
         }
     }
 
-    val nowMillis = remember(state.sessions) { currentEpochMillis() }
-    val groupedSessions = remember(filtered, nowMillis) {
-        groupSessionsByDate(filtered, nowMillis)
+    val pendingActionSessionIds = remember(state.approvals, state.clarifications) {
+        buildSet {
+            state.approvals.forEach { a ->
+                if ((a.state == "opening" || a.state == "pending") && a.sessionId.isNotBlank()) {
+                    add(a.sessionId)
+                }
+            }
+            state.clarifications.forEach { cl ->
+                if ((cl.state == "opening" || cl.state == "pending") && cl.sessionId.isNotBlank()) {
+                    add(cl.sessionId)
+                }
+            }
+        }
     }
 
-    LaunchedEffect(drawerListState, state.hasMoreSessions, state.loadingMoreSessions) {
-        if (!state.hasMoreSessions) return@LaunchedEffect
+    val nowMillis = remember(state.sessions) { currentEpochMillis() }
+    val sessionSections = remember(
+        filtered,
+        viewMode,
+        sortMode,
+        nowMillis,
+        state.activeSessionId,
+        state.runningTurnSessionIds,
+        pendingActionSessionIds,
+    ) {
+        buildDrawerSessionSections(
+            sessions = filtered,
+            viewMode = viewMode,
+            sortMode = sortMode,
+            nowEpochMillis = nowMillis,
+            activeSessionId = state.activeSessionId,
+            runningTurnSessionIds = state.runningTurnSessionIds,
+            pendingActionSessionIds = pendingActionSessionIds,
+        )
+    }
+
+    val latestHasMoreSessions by rememberUpdatedState(state.hasMoreSessions)
+    val latestLoadingMoreSessions by rememberUpdatedState(state.loadingMoreSessions)
+    val latestOnLoadMoreSessions by rememberUpdatedState(onLoadMoreSessions)
+    val latestCanAutoPaginate by rememberUpdatedState(
+        query.isBlank() &&
+            effectiveChannelFilter == "all" &&
+            viewMode == SessionDrawerViewMode.ALL &&
+            sortMode == SessionDrawerSortMode.RECENT,
+    )
+
+    LaunchedEffect(drawerListState) {
         snapshotFlow {
             val info = drawerListState.layoutInfo
             val total = info.totalItemsCount
@@ -125,8 +182,8 @@ fun DrawerContent(
         }
             .distinctUntilChanged()
             .collect { nearBottom ->
-                if (nearBottom && state.hasMoreSessions && !state.loadingMoreSessions) {
-                    onLoadMoreSessions()
+                if (nearBottom && latestCanAutoPaginate && latestHasMoreSessions && !latestLoadingMoreSessions) {
+                    latestOnLoadMoreSessions()
                 }
             }
     }
@@ -433,37 +490,16 @@ fun DrawerContent(
             )
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            listOf(
-                "all" to "All",
-                "app" to "App",
-                "discord" to "Discord",
-                "telegram" to "Telegram",
-            ).forEach { (key, label) ->
-                val selected = channelFilter == key
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(if (selected) c.surface2 else c.bg)
-                        .border(1.dp, if (selected) c.hairlineStrong else c.hairline, RoundedCornerShape(99.dp))
-                        .clickable { channelFilter = key }
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) c.ink else c.ink3,
-                    )
-                }
-            }
-        }
+        DrawerChatsHeaderBar(
+            viewMode = viewMode,
+            sortMode = sortMode,
+            selectedChannel = effectiveChannelFilter,
+            channelLabel = availableChannels.firstOrNull { it.first == effectiveChannelFilter }?.second ?: "All",
+            onOpenFilterSheet = { showFilterSheet = true },
+            onResetViewMode = { viewMode = SessionDrawerViewMode.ALL },
+            onResetSortMode = { sortMode = SessionDrawerSortMode.RECENT },
+            onResetChannel = { channelFilter = "all" },
+        )
 
         LazyColumn(
             state = drawerListState,
@@ -473,26 +509,72 @@ fun DrawerContent(
                 .padding(horizontal = 10.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (groupedSessions.isEmpty()) {
+            if (sessionSections.isEmpty()) {
                 item(key = "empty-history") {
-                    Text(
-                        text = if (query.isNotBlank() || channelFilter != "all") "No matching sessions." else "No conversations yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.ink3,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
-                    )
-                }
-            } else {
-                groupedSessions.forEach { group ->
-                    item(key = "hdr:${group.bucket.name}") {
+                    if (viewMode == SessionDrawerViewMode.ACTIVE && query.isBlank() && effectiveChannelFilter == "all") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "No active conversations",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.ink3,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                                    .background(c.bg)
+                                    .clickable(role = Role.Button) { viewMode = SessionDrawerViewMode.ALL }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Show all chats",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = c.ink,
+                                )
+                            }
+                        }
+                    } else {
                         Text(
-                            text = group.bucket.label,
-                            style = MaterialTheme.typography.labelSmall,
+                            text = if (query.isNotBlank() || effectiveChannelFilter != "all") "No matching sessions." else "No conversations yet.",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = c.ink3,
-                            modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 4.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp),
                         )
                     }
-                    items(items = group.sessions, key = { it.id }) { session ->
+                }
+            } else {
+                sessionSections.forEach { section ->
+                    item(key = "hdr:${section.key}") {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (section.isLiveActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(c.ok),
+                                )
+                            }
+                            Text(
+                                text = section.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (section.isLiveActive) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = if (section.isLiveActive) c.ink2 else c.ink3,
+                            )
+                        }
+                    }
+                    items(items = section.sessions, key = { it.id }) { session ->
                         val isCurrent = session.id == state.activeSessionId
                         Row(
                             modifier = Modifier
@@ -675,6 +757,31 @@ fun DrawerContent(
             Icon(AuraIcons.Settings, contentDescription = "Settings", tint = c.ink2, modifier = Modifier.size(19.dp))
         }
     }
+
+    if (showFilterSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showFilterSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = c.surface,
+            contentColor = c.ink,
+        ) {
+            DrawerSortFilterSheetContent(
+                viewMode = viewMode,
+                sortMode = sortMode,
+                channels = availableChannels,
+                selectedChannel = effectiveChannelFilter,
+                onSelectViewMode = { viewMode = it },
+                onSelectSortMode = { sortMode = it },
+                onSelectChannel = { channelFilter = it },
+                onResetAll = {
+                    viewMode = SessionDrawerViewMode.ALL
+                    sortMode = SessionDrawerSortMode.RECENT
+                    channelFilter = "all"
+                },
+                onDone = { showFilterSheet = false },
+            )
+        }
+    }
 }
 
 private fun sessionDisplayTitle(session: SessionSummary): String {
@@ -795,5 +902,317 @@ private fun DrawerWorkspaceMenuRow(
             }
             Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
         }
+    }
+}
+
+@Composable
+private fun DrawerChatsHeaderBar(
+    viewMode: SessionDrawerViewMode,
+    sortMode: SessionDrawerSortMode,
+    selectedChannel: String,
+    channelLabel: String,
+    onOpenFilterSheet: () -> Unit,
+    onResetViewMode: () -> Unit,
+    onResetSortMode: () -> Unit,
+    onResetChannel: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val hasCustomFilter = viewMode != SessionDrawerViewMode.ALL ||
+        sortMode != SessionDrawerSortMode.RECENT ||
+        selectedChannel != "all"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "CHATS",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = c.ink3,
+            )
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClick = onOpenFilterSheet)
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (hasCustomFilter) c.surface2 else c.bg)
+                        .border(1.dp, if (hasCustomFilter) c.hairlineStrong else c.hairline, RoundedCornerShape(99.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = AuraIcons.Sliders,
+                        contentDescription = "Sort and filter chats",
+                        tint = if (hasCustomFilter) c.ink else c.ink3,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "Sort & Filter",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (hasCustomFilter) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (hasCustomFilter) c.ink else c.ink3,
+                    )
+                    if (hasCustomFilter) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(c.ok),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (hasCustomFilter) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 4.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (viewMode != SessionDrawerViewMode.ALL) {
+                    RemovableFilterChip(label = viewMode.label, onRemove = onResetViewMode)
+                }
+                if (sortMode != SessionDrawerSortMode.RECENT) {
+                    RemovableFilterChip(label = sortMode.chipLabel, onRemove = onResetSortMode)
+                }
+                if (selectedChannel != "all") {
+                    RemovableFilterChip(label = channelLabel, onRemove = onResetChannel)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemovableFilterChip(
+    label: String,
+    onRemove: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(99.dp))
+            .background(c.surface2)
+            .border(1.dp, c.hairlineStrong, RoundedCornerShape(99.dp))
+            .clickable(role = Role.Button, onClick = onRemove)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = c.ink,
+        )
+        Icon(
+            imageVector = AuraIcons.Close,
+            contentDescription = "Clear $label filter",
+            tint = c.ink3,
+            modifier = Modifier.size(11.dp),
+        )
+    }
+}
+
+@Composable
+private fun DrawerSortFilterSheetContent(
+    viewMode: SessionDrawerViewMode,
+    sortMode: SessionDrawerSortMode,
+    channels: List<Pair<String, String>>,
+    selectedChannel: String,
+    onSelectViewMode: (SessionDrawerViewMode) -> Unit,
+    onSelectSortMode: (SessionDrawerSortMode) -> Unit,
+    onSelectChannel: (String) -> Unit,
+    onResetAll: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val hasCustom = viewMode != SessionDrawerViewMode.ALL ||
+        sortMode != SessionDrawerSortMode.RECENT ||
+        selectedChannel != "all"
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .windowInsetsPadding(WindowInsets.navigationBars),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Sort & Filter",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = c.ink,
+            )
+            if (hasCustom) {
+                Text(
+                    text = "Reset",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = c.ink2,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClick = onResetAll)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "View",
+                style = MaterialTheme.typography.labelSmall,
+                color = c.ink3,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.bg)
+                    .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SessionDrawerViewMode.entries.forEach { mode ->
+                    val selected = viewMode == mode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) c.surface2 else c.bg)
+                            .then(
+                                if (selected) Modifier.border(1.dp, c.hairlineStrong, RoundedCornerShape(8.dp)) else Modifier,
+                            )
+                            .clickable(role = Role.Tab) { onSelectViewMode(mode) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (selected) c.ink else c.ink3,
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Sort",
+                style = MaterialTheme.typography.labelSmall,
+                color = c.ink3,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.bg)
+                    .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                SessionDrawerSortMode.entries.forEach { mode ->
+                    val selected = sortMode == mode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) c.surface2 else c.bg)
+                            .then(
+                                if (selected) Modifier.border(1.dp, c.hairlineStrong, RoundedCornerShape(8.dp)) else Modifier,
+                            )
+                            .clickable(role = Role.Tab) { onSelectSortMode(mode) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (selected) c.ink else c.ink3,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (channels.size > 1) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Channel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.ink3,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    channels.forEach { (key, label) ->
+                        val selected = selectedChannel == key
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(if (selected) c.surface2 else c.bg)
+                                .border(1.dp, if (selected) c.hairlineStrong else c.hairline, RoundedCornerShape(99.dp))
+                                .clickable(role = Role.Tab) { onSelectChannel(key) }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                ),
+                                color = if (selected) c.ink else c.ink3,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(c.primaryBg)
+                .clickable(role = Role.Button, onClick = onDone),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "Done",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = c.primaryFg,
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
     }
 }

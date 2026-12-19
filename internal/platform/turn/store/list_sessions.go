@@ -70,7 +70,7 @@ func decodeSessionListCursor(cursor string) (sessionListCursor, error) {
 		return sessionListCursor{}, fault.New(ErrorCodeInvalidCursor, "invalid session cursor")
 	}
 	var c sessionListCursor
-	if err := json.Unmarshal(raw, &c); err != nil || c.UpdatedAt == "" || c.ID == "" {
+	if err := json.Unmarshal(raw, &c); err != nil || strings.TrimSpace(c.UpdatedAt) == "" || strings.TrimSpace(c.ID) == "" {
 		return sessionListCursor{}, fault.New(ErrorCodeInvalidCursor, "invalid session cursor")
 	}
 	if _, err := time.Parse(time.RFC3339Nano, c.UpdatedAt); err != nil {

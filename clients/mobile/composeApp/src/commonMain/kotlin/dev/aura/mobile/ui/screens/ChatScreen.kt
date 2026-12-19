@@ -71,6 +71,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -279,14 +280,19 @@ fun ChatScreen(
     var prevHadOlderHeader by remember { mutableStateOf(false) }
 
     val showOlderHeader = state.hasMoreBefore && timeline.isNotEmpty()
+    val latestHasMoreBefore by rememberUpdatedState(state.hasMoreBefore)
+    val latestLoadingOlderEvents by rememberUpdatedState(state.loadingOlderEvents)
+    val latestOnLoadOlderEvents by rememberUpdatedState(onLoadOlderEvents)
 
     LaunchedEffect(state.activeSessionId, forceScrollTrigger) {
         initialScrollDoneForSession = ""
-        val count = listState.layoutInfo.totalItemsCount
-        if (count > 0) {
-            runCatching { listState.scrollToItem(count - 1) }
+        if (timeline.isNotEmpty()) {
+            val count = listState.layoutInfo.totalItemsCount
+            if (count > 0) {
+                runCatching { listState.scrollToItem(count - 1) }
+            }
+            initialScrollDoneForSession = state.activeSessionId
         }
-        initialScrollDoneForSession = state.activeSessionId
     }
 
     LaunchedEffect(state.activeSessionId, timeline.firstOrNull()?.key, timeline.size, showOlderHeader) {
@@ -294,6 +300,7 @@ fun ChatScreen(
         val firstKey = timeline.firstOrNull()?.key
         val isSameSession = currentSession == prevSessionIdForAnchor
         val prevKey = prevFirstTimelineKey
+        val wasInitialTailArrival = isSameSession && prevKey == null && firstKey != null
         val wasPrepend = isSameSession &&
             prevKey != null &&
             firstKey != null &&
@@ -302,12 +309,19 @@ fun ChatScreen(
         if (wasPrepend) {
             val newAnchorIdx = timeline.indexOfFirst { it.key == prevKey }
             if (newAnchorIdx > 0) {
-                val headerDelta = (if (showOlderHeader) 1 else 0) - (if (prevHadOlderHeader) 1 else 0)
-                val targetIndex = (listState.firstVisibleItemIndex + newAnchorIdx + headerDelta).coerceAtLeast(0)
-                val savedOffset = listState.firstVisibleItemScrollOffset
-                runCatching { listState.scrollToItem(targetIndex, savedOffset) }
+                val currentFirstVisibleKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? String
+                val visibleTimelineIdx = if (currentFirstVisibleKey != null) {
+                    timeline.indexOfFirst { it.key == currentFirstVisibleKey }
+                } else {
+                    -1
+                }
+                if (visibleTimelineIdx < newAnchorIdx) {
+                    val targetIndex = (if (showOlderHeader) 1 else 0) + newAnchorIdx
+                    val savedOffset = listState.firstVisibleItemScrollOffset
+                    runCatching { listState.scrollToItem(targetIndex, savedOffset) }
+                }
             }
-        } else if (!isSameSession && timeline.isNotEmpty()) {
+        } else if (wasInitialTailArrival || (!isSameSession && timeline.isNotEmpty())) {
             val count = listState.layoutInfo.totalItemsCount
             if (count > 0) {
                 runCatching { listState.scrollToItem(count - 1) }
@@ -320,8 +334,8 @@ fun ChatScreen(
         prevHadOlderHeader = showOlderHeader
     }
 
-    LaunchedEffect(listState, state.activeSessionId, state.hasMoreBefore, state.loadingOlderEvents, initialScrollDoneForSession) {
-        if (initialScrollDoneForSession != state.activeSessionId || !state.hasMoreBefore) {
+    LaunchedEffect(listState, state.activeSessionId, initialScrollDoneForSession) {
+        if (initialScrollDoneForSession != state.activeSessionId) {
             return@LaunchedEffect
         }
         snapshotFlow {
@@ -330,8 +344,8 @@ fun ChatScreen(
         }
             .distinctUntilChanged()
             .collect { nearTop ->
-                if (nearTop && state.hasMoreBefore && !state.loadingOlderEvents) {
-                    onLoadOlderEvents()
+                if (nearTop && latestHasMoreBefore && !latestLoadingOlderEvents) {
+                    latestOnLoadOlderEvents()
                 }
             }
     }

@@ -24,6 +24,10 @@ import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.ui.state.AuraAppController
+import dev.aura.mobile.ui.state.SessionDrawerSortMode
+import dev.aura.mobile.ui.state.SessionDrawerViewMode
+import dev.aura.mobile.ui.state.availableDrawerChannels
+import dev.aura.mobile.ui.state.buildDrawerSessionSections
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
@@ -31,7 +35,9 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -319,6 +325,279 @@ class SessionHistoryPaginationTest {
         assertFalse(controller.state.value.loadingMoreSessions)
         assertEquals(65, local.listSessions().size)
         assertEquals(listOf(null, "cur_page_2"), seenCursors)
+
+        // Background refresh after exhausting pagination must not rewind cursor or resurrect hasMoreSessions
+        controller.handleHubFrame(
+            AuraWireJson.decodeFromString(
+                """{"stream":"chat","type":"turn.completed","session_id":"main/app/brand-new-trigger","hub_epoch":"ep1","ws_seq":9}""",
+            ),
+        )
+        runCurrent()
+        assertFalse(controller.state.value.hasMoreSessions)
+        assertNull(controller.state.value.sessionsNextCursor)
+    }
+
+    @Test
+    fun reopeningTailCachedSessionWithZeroNewEventsPreservesHasMoreBeforeAndConcurrentArrivalIsNotWiped() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val sessionId = "main/app/cached-tail"
+            val beforeGate = CompletableDeferred<Unit>()
+            var beforeRequests = 0
+            val liveEvents = mutableListOf(makeEvent(sessionId, 251L))
+
+            val engine = MockEngine(
+                MockEngineConfig().apply {
+                    this.dispatcher = dispatcher
+                    addHandler { req ->
+                        val path = req.url.encodedPath
+                        val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        when {
+                            path == "/v1/app/sessions" -> respond(
+                                content = AuraWireJson.encodeToString(
+                                    ListSessionsResponse.serializer(),
+                                    ListSessionsResponse(
+                                        sessions = listOf(
+                                            SessionSummary(
+                                                id = sessionId,
+                                                agentId = "main",
+                                                origin = "app",
+                                                updatedAt = "2026-12-19T12:00:00Z",
+                                            ),
+                                        ),
+                                        hasMore = false,
+                                    ),
+                                ),
+                                status = HttpStatusCode.OK,
+                                headers = jsonHeaders,
+                            )
+
+                            path == "/v1/app/sessions/$sessionId/events" -> {
+                                val beforeSeq = req.url.parameters["before_seq"]?.toLongOrNull()
+                                val afterSeq = req.url.parameters["after_seq"]?.toLongOrNull()
+                                if (beforeSeq != null) {
+                                    beforeRequests++
+                                    beforeGate.await()
+                                    val older = (51L..150L).map { makeEvent(sessionId, it) }
+                                    respond(
+                                        content = AuraWireJson.encodeToString(
+                                            SessionEventsResponse.serializer(),
+                                            SessionEventsResponse(
+                                                sessionId = sessionId,
+                                                events = older,
+                                                hasMoreBefore = true,
+                                                oldestSeq = 51L,
+                                                latestSeq = 251L,
+                                            ),
+                                        ),
+                                        status = HttpStatusCode.OK,
+                                        headers = jsonHeaders,
+                                    )
+                                } else {
+                                    val delta = if (afterSeq == 250L && beforeRequests > 0) liveEvents else emptyList()
+                                    respond(
+                                        content = AuraWireJson.encodeToString(
+                                            SessionEventsResponse.serializer(),
+                                            SessionEventsResponse(
+                                                sessionId = sessionId,
+                                                events = delta,
+                                                hasMoreBefore = true,
+                                                oldestSeq = delta.firstOrNull()?.sequence ?: 0L,
+                                                latestSeq = 250L + delta.size,
+                                            ),
+                                        ),
+                                        status = HttpStatusCode.OK,
+                                        headers = jsonHeaders,
+                                    )
+                                }
+                            }
+
+                            path == "/v1/app/approvals" -> respond("""{"approvals":[]}""", HttpStatusCode.OK, jsonHeaders)
+                            path == "/v1/app/clarifications" -> respond("""{"clarifications":[]}""", HttpStatusCode.OK, jsonHeaders)
+                            else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+                        }
+                    }
+                },
+            )
+
+            val creds = FakePaginationCredStore(makePairedState())
+            val local = FakePaginationLocalStore()
+            // Pre-seed SQLCipher with a tail slice (151..250) from a previous run
+            local.upsertSessions(
+                listOf(SessionSummary(id = sessionId, agentId = "main", origin = "app", updatedAt = "2026-12-19T12:00:00Z")),
+            )
+            local.upsertEvents(sessionId, (151L..250L).map { makeEvent(sessionId, it) })
+
+            val keys = FakePaginationKeyStore()
+            val api = AuraApiClient(engine)
+            val rt = AuraRealtimeClient(api.httpClient)
+
+            val controller = AuraAppController(
+                scope = backgroundScope,
+                api = api,
+                realtime = rt,
+                localStore = local,
+                credentialStore = creds,
+                pairingCoordinator = PairingCoordinator(api, keys, creds),
+                outboxCoordinator = OutboxCoordinator(api, local, creds) { 1000L },
+                approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
+                revocationCoordinator = RevocationCoordinator(rt, local, creds, keys),
+            )
+
+            controller.start()
+            runCurrent()
+
+            assertEquals(sessionId, controller.state.value.activeSessionId)
+            assertEquals(100, controller.state.value.events.size)
+            assertEquals(151L, controller.state.value.events.first().sequence)
+            assertTrue(controller.state.value.hasMoreBefore)
+
+            // Start loading older events (suspended on beforeGate)
+            val olderJob = backgroundScope.launch { controller.loadOlderEventsInternal(sessionId) }
+            runCurrent()
+            assertTrue(controller.state.value.loadingOlderEvents)
+
+            // Duplicate call while in-flight must be rejected
+            assertFalse(controller.loadOlderEventsInternal(sessionId))
+            assertEquals(1, beforeRequests)
+
+            // Concurrent new event 251 arrives while before_seq is in flight
+            controller.refreshSessionEvents(sessionId)
+            runCurrent()
+            assertEquals(251L, controller.state.value.events.last().sequence)
+
+            // Complete before_seq: merged result must retain both older 51..150 AND newly arrived 251
+            beforeGate.complete(Unit)
+            olderJob.join()
+            runCurrent()
+
+            assertFalse(controller.state.value.loadingOlderEvents)
+            assertEquals(201, controller.state.value.events.size)
+            assertEquals(51L, controller.state.value.events.first().sequence)
+            assertEquals(251L, controller.state.value.events.last().sequence)
+            assertTrue(controller.state.value.hasMoreBefore)
+        }
+
+    @Test
+    fun drawerSessionSortModesOrderRecentCreatedAndActiveCorrectly() {
+        val nowMs = 1_797_724_800_000L
+        val sessions = listOf(
+            SessionSummary(
+                id = "main/app/s-old-created-recent-update",
+                origin = "app",
+                createdAt = "2026-12-01T10:00:00Z",
+                updatedAt = "2026-12-19T12:00:00Z",
+            ),
+            SessionSummary(
+                id = "main/discord/s-new-created-older-update",
+                origin = "discord",
+                createdAt = "2026-12-19T11:00:00Z",
+                updatedAt = "2026-12-19T11:00:00Z",
+            ),
+            SessionSummary(
+                id = "main/app/s-running",
+                origin = "app",
+                createdAt = "2026-12-10T10:00:00Z",
+                updatedAt = "2026-12-18T10:00:00Z",
+            ),
+        )
+
+        val recentWithPinnedActive = buildDrawerSessionSections(
+            sessions = sessions,
+            viewMode = SessionDrawerViewMode.ALL,
+            sortMode = SessionDrawerSortMode.RECENT,
+            nowEpochMillis = nowMs,
+            activeSessionId = "main/discord/s-new-created-older-update",
+            runningTurnSessionIds = setOf("main/app/s-running"),
+            pendingActionSessionIds = emptySet(),
+            timezoneOffsetProvider = { 0L },
+        )
+        assertEquals("ACTIVE NOW", recentWithPinnedActive.first().label)
+        assertTrue(recentWithPinnedActive.first().isLiveActive)
+        assertEquals(listOf("main/app/s-running"), recentWithPinnedActive.first().sessions.map { it.id })
+        assertEquals(
+            listOf(
+                "main/app/s-running",
+                "main/app/s-old-created-recent-update",
+                "main/discord/s-new-created-older-update",
+            ),
+            recentWithPinnedActive.flatMap { it.sessions }.map { it.id },
+        )
+
+        val recentIdle = buildDrawerSessionSections(
+            sessions = sessions,
+            viewMode = SessionDrawerViewMode.ALL,
+            sortMode = SessionDrawerSortMode.RECENT,
+            nowEpochMillis = nowMs,
+            activeSessionId = "main/discord/s-new-created-older-update",
+            runningTurnSessionIds = emptySet(),
+            pendingActionSessionIds = emptySet(),
+            timezoneOffsetProvider = { 0L },
+        )
+        assertFalse(recentIdle.any { it.isLiveActive })
+        assertEquals(
+            listOf(
+                "main/app/s-old-created-recent-update",
+                "main/discord/s-new-created-older-update",
+                "main/app/s-running",
+            ),
+            recentIdle.flatMap { it.sessions }.map { it.id },
+        )
+
+        val createdIdle = buildDrawerSessionSections(
+            sessions = sessions,
+            viewMode = SessionDrawerViewMode.ALL,
+            sortMode = SessionDrawerSortMode.CREATED,
+            nowEpochMillis = nowMs,
+            activeSessionId = "main/discord/s-new-created-older-update",
+            runningTurnSessionIds = emptySet(),
+            pendingActionSessionIds = emptySet(),
+            timezoneOffsetProvider = { 0L },
+        ).flatMap { it.sessions }.map { it.id }
+        assertEquals(
+            listOf(
+                "main/discord/s-new-created-older-update",
+                "main/app/s-running",
+                "main/app/s-old-created-recent-update",
+            ),
+            createdIdle,
+        )
+
+        val activeOnly = buildDrawerSessionSections(
+            sessions = sessions,
+            viewMode = SessionDrawerViewMode.ACTIVE,
+            sortMode = SessionDrawerSortMode.RECENT,
+            nowEpochMillis = nowMs,
+            activeSessionId = "main/discord/s-new-created-older-update",
+            runningTurnSessionIds = setOf("main/app/s-running"),
+            pendingActionSessionIds = setOf("main/app/s-old-created-recent-update"),
+            timezoneOffsetProvider = { 0L },
+        ).flatMap { it.sessions }.map { it.id }
+        assertEquals(
+            listOf(
+                "main/app/s-running",
+                "main/app/s-old-created-recent-update",
+                "main/discord/s-new-created-older-update",
+            ),
+            activeOnly,
+        )
+
+        val emptyActive = buildDrawerSessionSections(
+            sessions = sessions,
+            viewMode = SessionDrawerViewMode.ACTIVE,
+            sortMode = SessionDrawerSortMode.RECENT,
+            nowEpochMillis = nowMs,
+            activeSessionId = "",
+            runningTurnSessionIds = emptySet(),
+            pendingActionSessionIds = emptySet(),
+            timezoneOffsetProvider = { 0L },
+        )
+        assertTrue(emptyActive.isEmpty())
+
+        assertEquals(
+            listOf("all" to "All", "app" to "App", "discord" to "Discord"),
+            availableDrawerChannels(sessions),
+        )
     }
 
     private class FakePaginationCredStore(private var value: PairedDeviceState?) : SecureCredentialStore {
