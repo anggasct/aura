@@ -62,6 +62,8 @@ data class PairedDeviceState(
     val quietHoursStartMinutes: Int = QuietHoursPolicy.DEFAULT_START_MINUTES,
     val quietHoursEndMinutes: Int = QuietHoursPolicy.DEFAULT_END_MINUTES,
     val talkPreferences: TalkPreferences = TalkPreferences(),
+    val serverPublicKeyB64: String? = null,
+    val capabilities: List<String> = emptyList(),
 )
 
 interface SecureCredentialStore {

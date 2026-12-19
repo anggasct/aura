@@ -154,7 +154,8 @@ class ContactsAndDeviceCommandsExecutor(
         )
     }
 
-    private suspend fun executeDeviceCommand(cmd: NodeCommandFrame, params: JsonObject): NodeCommandResultFrame {
+    private suspend fun executeDeviceCommand(cmd: NodeCommandFrame, rawParams: JsonObject): NodeCommandResultFrame {
+        val params = (rawParams["params"] as? JsonObject) ?: rawParams
         return when (cmd.action) {
             "open_url" -> {
                 val url = (params["url"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()

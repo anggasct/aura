@@ -21,6 +21,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
+import java.time.Instant
 
 class LocationNodeExecutor(
     private val context: Context,
@@ -90,8 +91,8 @@ class LocationNodeExecutor(
             data = buildJsonObject {
                 put("latitude", fix.latitude)
                 put("longitude", fix.longitude)
-                put("accuracy_meters", fix.accuracyMeters.toDouble())
-                put("timestamp_ms", fix.timestampMs)
+                put("accuracy_m", fix.accuracyMeters.toDouble())
+                put("timestamp", Instant.ofEpochMilli(fix.timestampMs).toString())
             },
         )
     }

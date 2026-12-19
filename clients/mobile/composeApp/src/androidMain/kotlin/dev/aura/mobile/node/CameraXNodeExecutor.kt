@@ -66,8 +66,12 @@ class CameraXNodeExecutor(
             )
         }
         val params = cmd.params as? JsonObject ?: JsonObject(emptyMap())
-        val lens = (params["lens"] as? JsonPrimitive)?.contentOrNull?.lowercase() ?: "rear"
-        val durationSec = (params["duration_sec"] as? JsonPrimitive)?.intOrNull
+        val lens = (
+            (params["camera"] as? JsonPrimitive)?.contentOrNull
+                ?: (params["lens"] as? JsonPrimitive)?.contentOrNull
+            )?.lowercase() ?: "rear"
+        val durationSec = (params["duration_seconds"] as? JsonPrimitive)?.intOrNull
+            ?: (params["duration_sec"] as? JsonPrimitive)?.intOrNull
         if (cmd.action == "clip" && durationSec != null && (durationSec <= 0 || durationSec > MAX_CLIP_DURATION_SEC)) {
             return NodeCommandResultFrame(
                 commandId = cmd.commandId,
@@ -81,6 +85,14 @@ class CameraXNodeExecutor(
         val (mediaType, bytes) = try {
             if (photoCapturer != null) {
                 photoCapturer.invoke(lens, if (cmd.action == "clip") MAX_CLIP_BYTES else MAX_PHOTO_BYTES)
+            } else if (cmd.action == "clip") {
+                return NodeCommandResultFrame(
+                    commandId = cmd.commandId,
+                    intentId = cmd.intentId,
+                    status = "failed",
+                    errorCode = "video_capture_unsupported",
+                    errorMessage = "video clip capture requires CameraX VideoCapture pipeline",
+                )
             } else {
                 captureStillPhoto(lens)
             }

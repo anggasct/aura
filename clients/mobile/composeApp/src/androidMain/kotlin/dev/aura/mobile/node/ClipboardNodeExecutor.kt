@@ -36,7 +36,8 @@ class ClipboardNodeExecutor(
     }
 
     suspend fun execute(cmd: NodeCommandFrame): NodeCommandResultFrame {
-        val params = cmd.params as? JsonObject ?: JsonObject(emptyMap())
+        val rawParams = cmd.params as? JsonObject ?: JsonObject(emptyMap())
+        val params = (rawParams["params"] as? JsonObject) ?: rawParams
         return when (cmd.action) {
             "clipboard_read" -> {
                 if (!isForegroundProvider()) {

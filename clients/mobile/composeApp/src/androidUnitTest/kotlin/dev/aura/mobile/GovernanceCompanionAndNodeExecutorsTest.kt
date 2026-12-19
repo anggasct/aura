@@ -163,7 +163,7 @@ private class FakeGovNodeApiPort : NodeApiPort {
 
 class GovernanceCompanionAndNodeExecutorsTest {
     @Test
-    fun ac01_approvalCardDecodesReviewerAssessmentAndLegacyAbsence() {
+    fun approvalCardDecodesReviewerAssessmentAndLegacyAbsence() {
         val withAssessment = AuraWireJson.decodeFromString<ApprovalCardView>(
             """
             {
@@ -190,7 +190,7 @@ class GovernanceCompanionAndNodeExecutorsTest {
     }
 
     @Test
-    fun ac01_reviewerResumeSigningVectorMatchesGoExactBytes() {
+    fun reviewerResumeSigningVectorMatchesGoExactBytes() {
         val msg = AuraCrypto.buildReviewerResumeMessage("dev_12345678", "nonce_abcdef0123456789abcdef01234567")
         val expected = "aura-reviewer-resume-v1\u0000dev_12345678\u0000nonce_abcdef0123456789abcdef01234567".encodeToByteArray()
         assertContentEquals(expected, msg)
@@ -206,7 +206,7 @@ class GovernanceCompanionAndNodeExecutorsTest {
     }
 
     @Test
-    fun ac01_reviewerCoordinatorPauseUndoAndBiometricResume() = runBlocking {
+    fun reviewerCoordinatorPauseUndoAndBiometricResume() = runBlocking {
         val hw = FakeGovHardwareKeyStore()
         var rejectResume = false
         val engine = MockEngine { req ->
@@ -264,7 +264,7 @@ class GovernanceCompanionAndNodeExecutorsTest {
     }
 
     @Test
-    fun ac02_securityDowngradeAndUncappedUsagePools() {
+    fun securityDowngradeAndUncappedUsagePools() {
         assertTrue(GovernanceParsers.isApprovalModeDowngrade("strict", "auto_safe"))
         assertTrue(GovernanceParsers.isApprovalModeDowngrade("auto_safe", "bypass"))
         assertFalse(GovernanceParsers.isApprovalModeDowngrade("auto_safe", "strict"))
@@ -295,7 +295,7 @@ class GovernanceCompanionAndNodeExecutorsTest {
     }
 
     @Test
-    fun ac03_federationAndHealthEvolutionParsersSanitizeUntrustedText() {
+    fun federationAndHealthEvolutionParsersSanitizeUntrustedText() {
         val peersJson = AuraWireJson.parseToJsonElement(
             """
             {"rows":[{"id":"peer_1","name":"Remote\u202EBot","card_url":"https://peer.test/card.json","card_digest":"sha256:abcdef123456","status":"quarantined"}]}
@@ -311,7 +311,7 @@ class GovernanceCompanionAndNodeExecutorsTest {
     }
 
     @Test
-    fun ac04_smartHomeSafetyGuardrailsAndParsers() {
+    fun smartHomeSafetyGuardrailsAndParsers() {
         val status = GovernanceParsers.parseSmartHomeStatus(
             AuraWireJson.parseToJsonElement("""{"online":false,"offline_since":"2026-12-19T10:00:00Z","allowed_entities":3}"""),
         )
@@ -346,12 +346,12 @@ class GovernanceCompanionAndNodeExecutorsTest {
     }
 
     @Test
-    fun ac05_canonicalJsonAndNodeRuntimePolicyDrift() = runBlocking {
+    fun canonicalJsonMatchesGoHtmlEscapingAndNodeRuntimePolicyDrift() = runBlocking {
         val raw = buildJsonObject {
             put("z", 1)
-            put("a", buildJsonObject { put("b", true); put("a", "ok") })
+            put("a", buildJsonObject { put("b", true); put("a", "ok & <tag>") })
         }
-        assertEquals("""{"a":{"a":"ok","b":true},"z":1}""", canonicalizeJsonElement(raw))
+        assertEquals("""{"a":{"a":"ok \u0026 \u003ctag\u003e","b":true},"z":1}""", canonicalizeJsonElement(raw))
 
         val priv = Ed25519PrivateKeyParameters(SecureRandom())
         val pubBytes = priv.generatePublicKey().encoded
@@ -409,7 +409,7 @@ class GovernanceCompanionAndNodeExecutorsTest {
     }
 
     @Test
-    fun ac06_hardwareExecutorGuardrailsAndFlavorGating() = runBlocking {
+    fun hardwareExecutorGuardrailsAndFlavorGating() = runBlocking {
         val api = FakeGovNodeApiPort()
         val camCmd = NodeCommandFrame(
             protocolVersion = "node.v1",

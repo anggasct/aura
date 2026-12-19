@@ -1,5 +1,6 @@
 package dev.aura.mobile.node
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,7 @@ import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.media.ImageReader
+import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
@@ -52,11 +54,11 @@ class MediaProjectionCaptureService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, -1) ?: -1
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
         @Suppress("DEPRECATION")
         val data: Intent? = intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         val future = pendingResult.get()
-        if (resultCode != -1 || data == null) {
+        if (resultCode != Activity.RESULT_OK || data == null) {
             future?.completeExceptionally(SecurityException("MediaProjection consent missing"))
             stopSelf()
             return START_NOT_STICKY
@@ -67,6 +69,14 @@ class MediaProjectionCaptureService : Service() {
         handler.post {
             val pm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val projection = pm.getMediaProjection(resultCode, data)
+            val callback = object : MediaProjection.Callback() {
+                override fun onStop() {
+                    if (future != null && !future.isDone) {
+                        future.completeExceptionally(IllegalStateException("MediaProjection stopped"))
+                    }
+                }
+            }
+            projection?.registerCallback(callback, handler)
             val metrics = resources.displayMetrics
             val width = metrics.widthPixels.coerceAtLeast(1)
             val height = metrics.heightPixels.coerceAtLeast(1)

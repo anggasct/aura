@@ -111,14 +111,17 @@ class SmsNodeExecutor(
             )
         }
         val recipient = (params["recipient"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
-        val body = (params["body"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+        val body = (
+            (params["text"] as? JsonPrimitive)?.contentOrNull
+                ?: (params["body"] as? JsonPrimitive)?.contentOrNull
+            ).orEmpty().trim()
         if (recipient.isBlank() || body.isBlank()) {
             return NodeCommandResultFrame(
                 commandId = cmd.commandId,
                 intentId = cmd.intentId,
                 status = "failed",
                 errorCode = "invalid_argument",
-                errorMessage = "recipient and body are required",
+                errorMessage = "recipient and text are required",
             )
         }
         if (smsSender != null) {

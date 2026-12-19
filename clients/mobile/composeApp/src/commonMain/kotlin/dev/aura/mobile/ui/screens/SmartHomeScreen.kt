@@ -28,11 +28,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -358,25 +361,86 @@ private fun SmartHomeControlsTab(
                                 }
                             }
                             entity.hazardClass == "reversible_env" -> {
-                                val isOn = entity.state.equals("on", ignoreCase = true)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = if (isOn) "Active" else "Off",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.ink2,
-                                    )
-                                    Switch(
-                                        checked = isOn,
-                                        enabled = entityOnline && !busy,
-                                        onCheckedChange = { checked ->
-                                            val svc = if (checked) "turn_on" else "turn_off"
-                                            onActuateReversible(entity, svc, null)
-                                        },
-                                    )
+                                when (entity.domain) {
+                                    "climate" -> {
+                                        var targetTemp by remember(entity.entityId) { mutableIntStateOf(21) }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text("Target: ${targetTemp}°C (18–26°C)", fontFamily = mono, fontSize = 12.sp, color = c.ink2)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                HubActionButton(
+                                                    label = "−",
+                                                    enabled = entityOnline && !busy && targetTemp > 18,
+                                                    onClick = {
+                                                        targetTemp = (targetTemp - 1).coerceIn(18, 26)
+                                                        onActuateReversible(entity, "set_temperature", mapOf("temperature" to targetTemp))
+                                                    },
+                                                )
+                                                HubActionButton(
+                                                    label = "+",
+                                                    enabled = entityOnline && !busy && targetTemp < 26,
+                                                    onClick = {
+                                                        targetTemp = (targetTemp + 1).coerceIn(18, 26)
+                                                        onActuateReversible(entity, "set_temperature", mapOf("temperature" to targetTemp))
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    "cover" -> {
+                                        var position by remember(entity.entityId) { mutableFloatStateOf(if (entity.state.equals("open", true)) 100f else 0f) }
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text("Position: ${position.toInt()}%", fontFamily = mono, fontSize = 11.sp, color = c.ink2)
+                                            Slider(
+                                                value = position,
+                                                onValueChange = { position = it },
+                                                onValueChangeFinished = {
+                                                    onActuateReversible(entity, "set_cover_position", mapOf("position" to position.toInt()))
+                                                },
+                                                valueRange = 0f..100f,
+                                                enabled = entityOnline && !busy,
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        val isOn = entity.state.equals("on", ignoreCase = true)
+                                        var brightness by remember(entity.entityId, isOn) { mutableFloatStateOf(if (isOn) 100f else 0f) }
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = if (isOn) "Active" else "Off",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = c.ink2,
+                                                )
+                                                Switch(
+                                                    checked = isOn,
+                                                    enabled = entityOnline && !busy,
+                                                    onCheckedChange = { checked ->
+                                                        val svc = if (checked) "turn_on" else "turn_off"
+                                                        onActuateReversible(entity, svc, null)
+                                                    },
+                                                )
+                                            }
+                                            if (entity.domain == "light" && isOn) {
+                                                Slider(
+                                                    value = brightness,
+                                                    onValueChange = { brightness = it },
+                                                    onValueChangeFinished = {
+                                                        onActuateReversible(entity, "turn_on", mapOf("brightness_pct" to brightness.toInt()))
+                                                    },
+                                                    valueRange = 5f..100f,
+                                                    enabled = entityOnline && !busy,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -2,6 +2,7 @@ package dev.aura.mobile
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.fragment.app.FragmentActivity
 import dev.aura.mobile.android.AndroidCrashReporter
@@ -36,6 +37,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 interface ActivityHostHandle {
     val fragmentActivity: FragmentActivity?
+    val isActivityForeground: Boolean
+        get() = fragmentActivity != null
+    suspend fun requestMediaProjectionConsent(): Pair<Int, Intent>? = null
 }
 
 class AuraAppContainer(
@@ -90,7 +94,8 @@ class AuraAppContainer(
                 context = appContext,
                 localStore = localStore,
                 lifecycleOwnerProvider = { activitySlot.get()?.fragmentActivity },
-                isForegroundProvider = { activitySlot.get()?.fragmentActivity != null },
+                isForegroundProvider = { activitySlot.get()?.isActivityForeground == true },
+                mediaProjectionConsentRequester = { activitySlot.get()?.requestMediaProjectionConsent() },
             )
 
             appController = AuraAppController(

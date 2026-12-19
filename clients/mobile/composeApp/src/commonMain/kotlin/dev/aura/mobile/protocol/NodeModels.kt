@@ -222,13 +222,28 @@ fun canonicalizeJsonElement(element: JsonElement?): String {
 
 private fun buildCanonicalJson(el: JsonElement): String = when (el) {
     is JsonNull -> "null"
-    is JsonPrimitive -> el.toString()
+    is JsonPrimitive -> if (el.isString) escapeGoJsonString(el.toString()) else el.toString()
     is JsonArray -> el.joinToString(prefix = "[", postfix = "]", separator = ",") { buildCanonicalJson(it) }
     is JsonObject -> el.entries
         .sortedBy { it.key }
         .joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
-            "${JsonPrimitive(k)}:${buildCanonicalJson(v)}"
+            "${escapeGoJsonString(JsonPrimitive(k).toString())}:${buildCanonicalJson(v)}"
         }
+}
+
+private fun escapeGoJsonString(quoted: String): String {
+    val sb = StringBuilder(quoted.length)
+    for (ch in quoted) {
+        when (ch) {
+            '<' -> sb.append("\\u003c")
+            '>' -> sb.append("\\u003e")
+            '&' -> sb.append("\\u0026")
+            '\u2028' -> sb.append("\\u2028")
+            '\u2029' -> sb.append("\\u2029")
+            else -> sb.append(ch)
+        }
+    }
+    return sb.toString()
 }
 
 sealed class NodeLeaseVerifyResult {

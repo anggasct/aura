@@ -12,6 +12,7 @@ import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -94,6 +95,12 @@ class AuraNotificationListenerService : NotificationListenerService() {
                 text = text,
             )
             runCatching { container.localStore.enqueueNodeEvent(event) }
+            runCatching { container.controller.flushNodeEventsIfOnline() }
         }
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
     }
 }

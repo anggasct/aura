@@ -1,5 +1,6 @@
 package dev.aura.mobile.ui.state
 
+import dev.aura.mobile.crypto.AuraCrypto
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
 import dev.aura.mobile.domain.ApprovalCoordinator
@@ -355,6 +356,8 @@ class AuraAppController(
     private var appInForeground: Boolean = true
     private var lastNodePermissions: Map<String, String> = emptyMap()
     private var nodeRuntimeController: NodeRuntimeController? = null
+    private var cachedServerPubKey32: ByteArray? = null
+    private var nodeCapabilityGranted: Boolean? = null
 
     init {
         scope.launch {
@@ -2100,6 +2103,9 @@ class AuraAppController(
             previewCache.clear()
             inFlightPreviewIds.clear()
             revocationCoordinator.wipeOnRevocation()
+            nodeRuntimeController = null
+            cachedServerPubKey32 = null
+            nodeCapabilityGranted = null
             hasServerPersonas = false
             _state.update {
                 AuraUiState(
@@ -4217,12 +4223,20 @@ class AuraAppController(
     }
 
     fun acceptReviewerSuggestion(suggestion: ReviewerSuggestionItem) {
+        val target = suggestion.draftName.trim().takeIf { it.isNotEmpty() } ?: "tool.read"
         val input = buildJsonObject {
             put("name", suggestion.draftName.ifBlank { suggestion.id })
             put("description", "Accepted from suggestion ${suggestion.id}")
             put("effect", "allow")
-            put("scope", buildJsonObject { })
-            put("limits", buildJsonObject { put("max_approvals_per_day", 10) })
+            put("scope", buildJsonObject {
+                put("targets", buildJsonArray { add(JsonPrimitive(target)) })
+                put("argument_constraints", buildJsonObject { })
+            })
+            put("limits", buildJsonObject {
+                put("max_approvals_per_day", 10)
+                put("max_approvals_per_session", 3)
+                put("allowed_origins", buildJsonArray { add(JsonPrimitive("app")) })
+            })
         }
         openOperationConfirm(
             operationId = "reviewer.rule.add",
@@ -4630,7 +4644,12 @@ class AuraAppController(
         )
     }
 
-    fun promoteLimitationToEval(id: String, slug: String) {
+    fun promoteLimitationToEval(
+        id: String,
+        slug: String,
+        check: String = "operation_available",
+        targetOperationId: String = "limitations.list",
+    ) {
         dismissLimitationDetail()
         openOperationConfirm(
             operationId = "limitations.promote-eval",
@@ -4639,7 +4658,10 @@ class AuraAppController(
                 put("id", id)
                 put("slug", slug)
                 put("kind", "deterministic")
-                put("spec", buildJsonObject { put("check", "operation_available"); put("operation_id", "limitations.list") })
+                put("spec", buildJsonObject {
+                    put("check", check)
+                    put("operation_id", targetOperationId)
+                })
             },
             refreshTarget = "health:${HealthEvolutionTab.LIMITATIONS.name}",
         )
@@ -4972,11 +4994,21 @@ class AuraAppController(
     }
 
     fun upsertSmartHomeRule(name: String, targetEntityId: String, actionKind: String, enabled: Boolean) {
-        val target = _state.value.smartHome.entities.firstOrNull { it.entityId == targetEntityId }
+        val st = _state.value.smartHome
+        val target = st.entities.firstOrNull { it.entityId == targetEntityId }
+            ?: st.allEntities.firstOrNull { it.entityId == targetEntityId }
         val safeActionKind = if (target?.isHighHazard == true && actionKind == "direct_actuate") {
             "direct_notify"
         } else {
             actionKind
+        }
+        val domain = targetEntityId.substringBefore('.', "")
+        val actionConfig = buildJsonObject {
+            put("target_entity_id", targetEntityId)
+            if (safeActionKind == "direct_actuate" && domain.isNotBlank()) {
+                put("domain", domain)
+                put("service", "turn_off")
+            }
         }
         runSimpleHubAction(
             busyId = "home.rule:$name",
@@ -4987,7 +5019,7 @@ class AuraAppController(
                 put("event_kind", "state_changed")
                 put("entity_filter", buildJsonObject { put("entity_ids", buildJsonArray { add(JsonPrimitive(targetEntityId)) }) })
                 put("action_kind", safeActionKind)
-                put("action_config", buildJsonObject { put("target_entity_id", targetEntityId) })
+                put("action_config", actionConfig)
                 put("cooldown_seconds", 60)
                 put("enabled", enabled)
             },
@@ -5015,15 +5047,71 @@ class AuraAppController(
         }
     }
 
-    private fun ensureNodeRuntime(paired: PairedDeviceState): NodeRuntimeController {
+    private suspend fun resolveVerifiedServerPubKey(paired: PairedDeviceState): ByteArray {
+        val injected = serverPubKeyProvider()
+        if (injected.size == 32) return injected
+        cachedServerPubKey32?.takeIf { it.size == 32 }?.let { return it }
+        val storedB64 = paired.serverPublicKeyB64
+        if (!storedB64.isNullOrBlank()) {
+            val decoded = runCatching { PlatformCrypto.base64Decode(storedB64) }.getOrNull()
+            if (decoded != null && decoded.size == 32 &&
+                AuraCrypto.computeFingerprint(decoded).equals(paired.serverFingerprint.trim(), ignoreCase = true)
+            ) {
+                cachedServerPubKey32 = decoded
+                return decoded
+            }
+        }
+        val nonce = AuraCrypto.generateChallengeNonceHex()
+        val proof = api.getIdentity(paired.baseUrl, nonce)
+        AuraCrypto.verifyIdentityProof(
+            proof = proof,
+            expectedNonceHex = nonce,
+            expectedFingerprint = paired.serverFingerprint,
+            expectedBaseUrl = paired.baseUrl,
+        )
+        val pubBytes = PlatformCrypto.base64Decode(proof.publicKeyEd25519)
+        cachedServerPubKey32 = pubBytes
+        val updated = paired.copy(serverPublicKeyB64 = proof.publicKeyEd25519)
+        runCatching { credentialStore.save(updated) }
+        _state.update { st -> if (st.paired?.deviceId == paired.deviceId) st.copy(paired = updated) else st }
+        return pubBytes
+    }
+
+    private suspend fun hasNodesCapability(paired: PairedDeviceState): Boolean {
+        if ("nodes" in paired.capabilities) {
+            nodeCapabilityGranted = true
+            return true
+        }
+        nodeCapabilityGranted?.let { return it }
+        return try {
+            api.getNodeCapabilities(paired.baseUrl, paired.credential)
+            nodeCapabilityGranted = true
+            val updated = paired.copy(capabilities = (paired.capabilities + "nodes").distinct())
+            runCatching { credentialStore.save(updated) }
+            _state.update { st -> if (st.paired?.deviceId == paired.deviceId) st.copy(paired = updated) else st }
+            true
+        } catch (e: AppApiException) {
+            if (e.statusCode == 403 || e.statusCode == 404 || e.statusCode == 503) {
+                nodeCapabilityGranted = false
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun ensureNodeRuntime(paired: PairedDeviceState): NodeRuntimeController? {
+        if (!hasNodesCapability(paired)) return null
         val existing = nodeRuntimeController
         if (existing != null) return existing
+        val serverPubKey = runCatching { resolveVerifiedServerPubKey(paired) }.getOrNull() ?: return null
+        if (serverPubKey.size != 32) return null
         val port = createNodeApiPort(paired)
         val created = NodeRuntimeController(
             api = port,
             localStore = localStore,
             deviceId = paired.deviceId,
-            serverPubKey32 = serverPubKeyProvider(),
+            serverPubKey32 = serverPubKey,
             clockEpochMs = nowMs,
         )
         nodeRuntimeController = created
@@ -5084,7 +5172,7 @@ class AuraAppController(
 
     internal suspend fun onNodeRealtimeConnected() {
         val paired = _state.value.paired ?: return
-        val runtime = ensureNodeRuntime(paired)
+        val runtime = ensureNodeRuntime(paired) ?: return
         val manifest = platformNodeExecutor.buildManifest(appInForeground)
         lastNodePermissions = platformNodeExecutor.inspectPermissions()
         realtime.sendNodeFrame(
@@ -5094,9 +5182,17 @@ class AuraAppController(
         runCatching { runtime.flushOfflineEvents() }
     }
 
+    suspend fun flushNodeEventsIfOnline() {
+        val paired = _state.value.paired ?: return
+        if (_state.value.connectionState != RealtimeConnectionState.CONNECTED) return
+        val runtime = ensureNodeRuntime(paired) ?: return
+        runCatching { runtime.flushOfflineEvents() }
+    }
+
     fun onAppForegroundChanged(foreground: Boolean) {
         appInForeground = foreground
-        if (_state.value.paired == null) return
+        val paired = _state.value.paired ?: return
+        if (nodeCapabilityGranted != true && "nodes" !in paired.capabilities) return
         scope.launch {
             realtime.sendNodeFrame(
                 type = "node.foreground.update",
@@ -5109,7 +5205,8 @@ class AuraAppController(
     }
 
     fun refreshNodePermissions() {
-        if (_state.value.paired == null) return
+        val paired = _state.value.paired ?: return
+        if (nodeCapabilityGranted != true && "nodes" !in paired.capabilities) return
         val current = platformNodeExecutor.inspectPermissions()
         if (current != lastNodePermissions) {
             lastNodePermissions = current
@@ -5125,7 +5222,7 @@ class AuraAppController(
     }
 
     private suspend fun handleNodeHubFrame(paired: PairedDeviceState, frame: HubFrame) {
-        val runtime = ensureNodeRuntime(paired)
+        val runtime = ensureNodeRuntime(paired) ?: return
         when (frame.type) {
             "node.cmd.v1" -> {
                 val cmd = frame.payload?.let {

@@ -13,11 +13,18 @@ import dev.aura.mobile.protocol.NodeCommandFrame
 import dev.aura.mobile.protocol.NodeCommandResultFrame
 import dev.aura.mobile.protocol.NodeManifestCapability
 import dev.aura.mobile.protocol.NodeManifestPayload
+import dev.aura.mobile.protocol.NodeNotificationFilter
 import dev.aura.mobile.storage.AuraLocalStore
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 
 class AndroidPlatformNodeExecutor(
     private val context: Context,
-    localStore: AuraLocalStore,
+    private val localStore: AuraLocalStore,
     private val appVersion: String = BuildConfig.VERSION_NAME,
     private val supportsRestrictedTelephony: Boolean = BuildConfig.SUPPORTS_RESTRICTED_TELEPHONY,
     lifecycleOwnerProvider: () -> LifecycleOwner? = { null },
@@ -67,7 +74,7 @@ class AndroidPlatformNodeExecutor(
 
     override fun inspectPermissions(): Map<String, String> = mapOf(
         "camera.capture" to permState(Manifest.permission.CAMERA),
-        "screen.snapshot" to "unknown",
+        "screen.snapshot" to "granted",
         "location.current" to if (locationExecutor.hasLocationPermission()) "granted" else "denied",
         "location.places" to if (locationExecutor.hasLocationPermission()) "granted" else "denied",
         "notifications.relay" to if (notificationListenerEnabledChecker()) "granted" else "denied",
@@ -119,6 +126,7 @@ class AndroidPlatformNodeExecutor(
                 "clipboard_read", "clipboard_write" -> clipboardExecutor.execute(cmd)
                 else -> contactsDeviceExecutor.execute(cmd)
             }
+            "notifications.relay" -> handleNotificationRelayCommand(cmd)
             else -> NodeCommandResultFrame(
                 commandId = cmd.commandId,
                 intentId = cmd.intentId,
@@ -127,6 +135,56 @@ class AndroidPlatformNodeExecutor(
                 errorMessage = "unsupported capability: ${cmd.capabilityId}",
             )
         }
+    }
+
+    private suspend fun handleNotificationRelayCommand(cmd: NodeCommandFrame): NodeCommandResultFrame {
+        if (!notificationListenerEnabledChecker()) {
+            return NodeCommandResultFrame(
+                commandId = cmd.commandId,
+                intentId = cmd.intentId,
+                status = "denied",
+                errorCode = "permission_revoked",
+                errorMessage = "Notification Access is not enabled in OS settings",
+            )
+        }
+        val params = cmd.params as? JsonObject ?: JsonObject(emptyMap())
+        when (cmd.action) {
+            "set_filter" -> {
+                val pkg = (params["package_name"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                val mode = (params["mode"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                if (pkg.isNotBlank() && (mode == "allow" || mode == "deny")) {
+                    localStore.upsertNodeNotificationFilter(
+                        NodeNotificationFilter(packageName = pkg, mode = mode, updatedAtMs = System.currentTimeMillis()),
+                    )
+                }
+            }
+            "delete_filter" -> {
+                val pkg = (params["package_name"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                if (pkg.isNotBlank()) localStore.deleteNodeNotificationFilter(pkg)
+            }
+        }
+        val pending = localStore.listPendingNodeEvents(25).filter { it.eventKind == "notification.relayed" }
+        val filters = localStore.listNodeNotificationFilters()
+        return NodeCommandResultFrame(
+            commandId = cmd.commandId,
+            intentId = cmd.intentId,
+            status = "succeeded",
+            data = buildJsonObject {
+                put("enabled", true)
+                put("pending_count", pending.size)
+                put("filters", buildJsonArray {
+                    for (f in filters) {
+                        add(buildJsonObject {
+                            put("package_name", f.packageName)
+                            put("mode", f.mode)
+                        })
+                    }
+                })
+                put("notifications", buildJsonArray {
+                    for (ev in pending) add(ev.payload)
+                })
+            },
+        )
     }
 
     private fun permState(permission: String): String =
