@@ -28,6 +28,7 @@ func validateReferences(cfg *Config, doc *document) error {
 	return errors.Join(
 		modelRouteReferenceProblems(cfg.ModelRoutes, cfg.Models),
 		adaptiveRoutingReferenceProblems(&cfg.Models, cfg.ModelRoutes, cfg.Agents),
+		privacyReferenceProblems(cfg),
 		validateRouting(cfg.Models, doc),
 		webhookListenProblem(&cfg.Webhook, cfg.Health.Listen),
 		appListenProblem(cfg),
@@ -78,7 +79,31 @@ func adaptiveRoutingReferenceProblems(models *model.Config, routes model.Routes,
 		}
 		return false
 	}
+	routeIsLocal := func(name string) bool {
+		if r, ok := routes[name]; ok && len(r.Candidates) > 0 {
+			for _, candidate := range r.Candidates {
+				def, exists := models.Definitions[candidate]
+				if !exists || def.Capabilities.EffectiveEgressZone() != model.EgressZoneLocal {
+					return false
+				}
+			}
+			return true
+		}
+		if def, ok := models.Definitions[name]; ok && def.Model != "" {
+			return def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal
+		}
+		return false
+	}
 	var problems []error
+	if models.Adaptive != nil {
+		if edge := strings.TrimSpace(models.Adaptive.EdgeRoute); edge != "" {
+			if !routeKnown(edge) {
+				problems = append(problems, configkit.Invalid("models.adaptive.edge_route", "references unknown model route or definition"))
+			} else if !routeIsLocal(edge) {
+				problems = append(problems, configkit.Invalid("models.adaptive.edge_route", "must reference a model route or definition with egress_zone: local"))
+			}
+		}
+	}
 	globalEnabled := models.Adaptive != nil && models.Adaptive.Enabled
 	globalFast := ""
 	if globalEnabled {
@@ -121,6 +146,20 @@ func adaptiveRoutingReferenceProblems(models *model.Config, routes model.Routes,
 		}
 	}
 	return errors.Join(problems...)
+}
+
+func privacyReferenceProblems(cfg *Config) error {
+	if cfg == nil || !cfg.Privacy.LocalNEREnabled {
+		return nil
+	}
+	edge := ""
+	if cfg.Models.Adaptive != nil {
+		edge = strings.TrimSpace(cfg.Models.Adaptive.EdgeRoute)
+	}
+	if edge == "" {
+		return configkit.Invalid("privacy.local_ner_enabled", "requires models.adaptive.edge_route to be configured with egress_zone: local")
+	}
+	return nil
 }
 
 func limitationEvalRouteProblem(cfg *Config, doc *document) error {

@@ -30,6 +30,11 @@ const (
 )
 
 const (
+	EgressZoneCloud = "cloud"
+	EgressZoneLocal = "local"
+)
+
+const (
 	DefaultModelRouteMaxProviderAttempts = 4
 	DefaultModelRouteRetryDelayBudget    = 20 * time.Second
 )
@@ -72,6 +77,15 @@ type Capabilities struct {
 	MicrosPerCacheToken      int64  `json:"micros_per_cache_token,omitempty"`
 	MicrosPerCacheWriteToken int64  `json:"micros_per_cache_write_token,omitempty"`
 	MicrosPerReasoningToken  int64  `json:"micros_per_reasoning_token,omitempty"`
+	EgressZone               string `json:"egress_zone,omitempty"`
+	AllowLANLocalHTTP        bool   `json:"allow_lan_local_http,omitempty"`
+}
+
+func (c *Capabilities) EffectiveEgressZone() string {
+	if c != nil && strings.EqualFold(strings.TrimSpace(c.EgressZone), EgressZoneLocal) {
+		return EgressZoneLocal
+	}
+	return EgressZoneCloud
 }
 
 type ProviderPreset struct {
@@ -198,7 +212,7 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 		if strings.TrimSpace(def.Protocol) != "" || strings.TrimSpace(def.BaseURL) != "" {
 			return ResolvedDefinition{}, configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "entry with custom must not set protocol or base_url"))
 		}
-		if err := validateProviderShape(where, *def.Custom); err != nil {
+		if err := validateProviderShapeForZone(where, *def.Custom, def.Capabilities.EffectiveEgressZone(), def.Capabilities.AllowLANLocalHTTP); err != nil {
 			return ResolvedDefinition{}, err
 		}
 		return ResolvedDefinition{
@@ -224,7 +238,11 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 		if strings.TrimSpace(def.BaseURL) != "" {
 			baseURL = def.BaseURL
 		}
-		if err := egress.ValidateBaseURL(baseURL); err != nil {
+		if def.Capabilities.EffectiveEgressZone() == EgressZoneLocal {
+			if err := egress.ValidateLocalBaseURL(baseURL, def.Capabilities.AllowLANLocalHTTP); err != nil {
+				return ResolvedDefinition{}, configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "entry with provider has invalid local base_url: "+err.Error()))
+			}
+		} else if err := egress.ValidateBaseURL(baseURL); err != nil {
 			return ResolvedDefinition{}, configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "entry with provider has invalid base_url: "+err.Error()))
 		}
 		return ResolvedDefinition{
@@ -243,13 +261,21 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 }
 
 func validateProviderShape(where string, preset ProviderPreset) error {
+	return validateProviderShapeForZone(where, preset, EgressZoneCloud, false)
+}
+
+func validateProviderShapeForZone(where string, preset ProviderPreset, egressZone string, allowLAN bool) error {
 	if !ValidProtocol(preset.Protocol) {
 		return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "uses unsupported protocol (must be one of "+strings.Join(ProtocolNames(), ", ")+")"))
 	}
 	if strings.TrimSpace(preset.BaseURL) == "" {
 		return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "requires a non-empty base_url"))
 	}
-	if err := egress.ValidateBaseURL(preset.BaseURL); err != nil {
+	if egressZone == EgressZoneLocal {
+		if err := egress.ValidateLocalBaseURL(preset.BaseURL, allowLAN); err != nil {
+			return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "has invalid local base_url: "+err.Error()))
+		}
+	} else if err := egress.ValidateBaseURL(preset.BaseURL); err != nil {
 		return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "has invalid base_url: "+err.Error()))
 	}
 	if preset.AuthScheme != ProviderAuthBearer {
@@ -328,7 +354,11 @@ func (c Config) definitionProblems(name string, definition *Definition) []error 
 	case !ValidProtocol(definition.Protocol):
 		problems = append(problems, configkit.Field("definitions."+name, fault.New(ErrorCodeProtocolInvalid, "uses unsupported protocol (must be one of "+strings.Join(ProtocolNames(), ", ")+")")))
 	}
-	if err := egress.ValidateBaseURL(definition.BaseURL); err != nil {
+	if definition.Capabilities.EffectiveEgressZone() == EgressZoneLocal {
+		if err := egress.ValidateLocalBaseURL(definition.BaseURL, definition.Capabilities.AllowLANLocalHTTP); err != nil {
+			problems = append(problems, configkit.Field("definitions."+name+".base_url", fault.New(ErrorCodeProtocolInvalid, err.Error())))
+		}
+	} else if err := egress.ValidateBaseURL(definition.BaseURL); err != nil {
 		problems = append(problems, configkit.Field("definitions."+name+".base_url", fault.New(ErrorCodeProtocolInvalid, err.Error())))
 	}
 	problems = append(problems, secretProblems(name, definition, definition.BaseURL)...)
@@ -353,7 +383,10 @@ func (c Config) providerDefinitionProblems(name string, definition *Definition) 
 
 func secretProblems(name string, definition *Definition, baseURL string) []error {
 	var problems []error
-	if definition.APIKeyRef.IsZero() && !egress.IsLoopbackBaseURL(baseURL) {
+	if definition.APIKeyRef.IsZero() &&
+		!egress.IsLoopbackBaseURL(baseURL) &&
+		!egress.IsUnixBaseURL(baseURL) &&
+		definition.Capabilities.EffectiveEgressZone() != EgressZoneLocal {
 		problems = append(problems, configkit.Field("definitions."+name, fault.New(ErrorCodeSecretInvalid, "requires api_key_ref for a non-loopback endpoint")))
 	}
 	return problems
@@ -378,6 +411,13 @@ func capabilityProblems(name, protocol string, definition *Definition) []error {
 		if protocol != "" && protocol != ProtocolAnthropicMessages && protocol != ProtocolOpenAIResponses {
 			problems = append(problems, configkit.Field("definitions."+name+".capabilities", fault.New(ErrorCodeCapabilityUnsupported, "deferred_tools is supported only on anthropic_messages and openai_responses")))
 		}
+	}
+	zone := strings.TrimSpace(definition.Capabilities.EgressZone)
+	if zone != "" && zone != EgressZoneCloud && zone != EgressZoneLocal {
+		problems = append(problems, configkit.Field("definitions."+name+".capabilities.egress_zone", fault.New(ErrorCodeCapabilityUnsupported, "must be local or cloud")))
+	}
+	if definition.Capabilities.AllowLANLocalHTTP && definition.Capabilities.EffectiveEgressZone() != EgressZoneLocal {
+		problems = append(problems, configkit.Field("definitions."+name+".capabilities.allow_lan_local_http", fault.New(ErrorCodeCapabilityUnsupported, "requires egress_zone: local")))
 	}
 	return problems
 }

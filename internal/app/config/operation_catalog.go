@@ -38,6 +38,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	storageops "github.com/anggasct/aura/internal/platform/storage/ops"
 	turnops "github.com/anggasct/aura/internal/platform/turn/ops"
@@ -79,6 +80,7 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		plan.PlanCatalog(),
 		plugin.Catalog(),
 		principalops.PrincipalCatalog(),
+		privacy.Catalog(),
 		proactive.Catalog(),
 		profile.Catalog(),
 		securityops.Catalog(),

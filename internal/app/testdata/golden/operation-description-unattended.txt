@@ -40,6 +40,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - plan: Plan-then-approve-then-execute mode: start (owner), show (owner), approve (owner), reject (owner), execute (owner), cancel (owner)
 - plugin: Install, review and approve plugins: approve^, disable?, install?, list, login (host), logout (owner), reload (owner), remove^, review, search
 - principal: Inspect and erase people who talk to your personas: forget (owner), list (owner), show (owner)
+- privacy: Inspect privacy egress zones and test PII scrubbing: status (owner), test-scrub (owner)
 - proactive: Manage proactive checks, briefs, triggers, and budget: status, configure?, budget?, trigger-add?, trigger-list, trigger-update?, suppress?, runs, run?
 - profile: Inspect and manage the learned owner profile: accept^, consolidate (owner), date^, entities, forget^, list, query, reject?, review (owner), set^, show, timeline
 - reviewer: Manage independent action reviewer rules and digests: status (owner), rule list (owner), rule show (owner), rule add^, rule update^, rule delete^, rule undo (owner), pause (owner), resume (owner), decisions (owner), digest show (owner), digest send (owner), suggestions (owner), suggestion dismiss (owner)

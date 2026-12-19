@@ -11,6 +11,7 @@ type TierHint string
 
 const (
 	TierHintAuto TierHint = ""
+	TierHintEdge TierHint = "edge"
 	TierHintFast TierHint = "fast"
 	TierHintDeep TierHint = "deep"
 )
@@ -19,6 +20,8 @@ func ParseTierHint(raw string) (TierHint, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
 		return TierHintAuto, true
+	case string(TierHintEdge):
+		return TierHintEdge, true
 	case string(TierHintFast):
 		return TierHintFast, true
 	case string(TierHintDeep):

@@ -132,6 +132,16 @@ models:
     profiling: auxiliary
     summarize: auxiliary
     title: auxiliary
+privacy:
+  egress_scrub: false
+  local_ner_enabled: false
+  local_ner_timeout: 5s
+  classes:
+    - email
+    - phone
+    - card
+    - iban
+    - national_id
 storage:
   path: ""
   busy_timeout: 5s

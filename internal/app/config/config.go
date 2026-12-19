@@ -44,6 +44,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/security"
@@ -87,6 +88,7 @@ type Config struct {
 	Logging         logging.Config              `json:"logging"`
 	Models          model.Config                `json:"models"`
 	ModelRoutes     map[string]model.ModelRoute `json:"model_routes,omitempty"`
+	Privacy         privacy.Config              `json:"privacy"`
 	Storage         storage.Config              `json:"storage"`
 	Telemetry       telemetry.Config            `json:"telemetry"`
 	Usage           usage.Config                `json:"usage"`
@@ -153,6 +155,7 @@ func Default() Config {
 		Server:       server.Default(),
 		Logging:      logging.Default(),
 		Models:       model.Default(),
+		Privacy:      privacy.Default(),
 		Storage:      storage.Default(),
 		Telemetry:    telemetry.Default(),
 		Usage:        usage.Default(),

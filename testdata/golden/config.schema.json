@@ -595,6 +595,9 @@
               "reasoning_effort": {
                 "type": "string"
               },
+              "privacy_mode": {
+                "type": "string"
+              },
               "adaptive_routing": {
                 "type": "object",
                 "properties": {
@@ -1196,6 +1199,12 @@
                   },
                   "micros_per_reasoning_token": {
                     "type": "integer"
+                  },
+                  "egress_zone": {
+                    "type": "string"
+                  },
+                  "allow_lan_local_http": {
+                    "type": "boolean"
                   }
                 },
                 "additionalProperties": false
@@ -1251,11 +1260,17 @@
             "enabled": {
               "type": "boolean"
             },
+            "edge_route": {
+              "type": "string"
+            },
             "fast_route": {
               "type": "string"
             },
             "deep_route": {
               "type": "string"
+            },
+            "offline_fallback_to_edge": {
+              "type": "boolean"
             },
             "short_prompt_runes": {
               "type": "integer"
@@ -1348,6 +1363,34 @@
         },
         "additionalProperties": false
       }
+    },
+    "privacy": {
+      "type": "object",
+      "properties": {
+        "egress_scrub": {
+          "type": "boolean"
+        },
+        "local_ner_enabled": {
+          "type": "boolean"
+        },
+        "local_ner_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "classes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "custom_terms": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "storage": {
       "type": "object",

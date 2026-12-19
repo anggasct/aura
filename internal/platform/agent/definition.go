@@ -24,6 +24,7 @@ type Definition struct {
 	RoutingTags     []string
 	ModelRoute      string
 	ReasoningEffort string
+	PrivacyMode     string
 	AdaptiveRouting *PersonaAdaptiveRouting
 	MemoryScope     string
 	Limits          Limits
@@ -284,6 +285,9 @@ func (d *Definition) EvalDigest() string {
 	if d.ReasoningEffort != "" {
 		canonical += "\nreasoning_effort=" + d.ReasoningEffort
 	}
+	if d.PrivacyMode != "" {
+		canonical += "\nprivacy_mode=" + d.PrivacyMode
+	}
 	return sha256Hex(canonical)
 }
 
@@ -308,6 +312,7 @@ func (d *Definition) clone() Definition {
 		RoutingTags:     append([]string(nil), d.RoutingTags...),
 		ModelRoute:      d.ModelRoute,
 		ReasoningEffort: d.ReasoningEffort,
+		PrivacyMode:     d.PrivacyMode,
 		AdaptiveRouting: cloneAdaptiveRouting(d.AdaptiveRouting),
 		MemoryScope:     d.MemoryScope,
 		Limits:          d.Limits,

@@ -80,6 +80,9 @@ const (
 	MetricSearchRequestsTotal         = "search.requests.total"
 	MetricSearchProviderAttemptsTotal = "search.provider.attempts.total"
 	MetricSearchProviderDuration      = "search.provider.duration"
+
+	MetricPrivacyScrubReplacementsTotal = "aura_privacy_scrub_replacements_total"
+	MetricEdgeRouteTotal                = "aura_edge_route_total"
 )
 
 const (
@@ -91,6 +94,10 @@ const (
 
 	AttrSearchProvider      = "search.provider"
 	AttrSearchFallbackCount = "search.fallback_count"
+
+	AttrPrivacyPIIClass = "privacy.pii_class"
+	AttrEdgeRouteZone   = "edge.route.zone"
+	AttrEdgeRouteReason = "edge.route.reason"
 
 	AttrSessionID       = "session.id"
 	AttrTurnID          = "turn.id"

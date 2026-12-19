@@ -85,6 +85,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	auraregistry "github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
@@ -837,6 +838,8 @@ type build struct {
 	effortPolicy         *model.EffortPolicyConfig
 	effortObserver       func(context.Context, model.EffortDecision)
 	microCompactRecorder *telemetry.MicroCompactRecorder
+	privacyStats         *privacy.Stats
+	privacyRecorder      *telemetry.PrivacyRecorder
 	microCompactor       harness.MicroCompactor
 	workspaceTracker     *workspace.Tracker
 	securityPolicy       *security.Policy
@@ -1522,8 +1525,19 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	b.microCompactRecorder = microCompactRecorder
+	if b.privacyStats == nil {
+		b.privacyStats = privacy.NewStats()
+	}
+	privacyRecorder, err := telemetry.NewPrivacyRecorder(b.meters())
+	if err != nil {
+		return err
+	}
+	b.privacyRecorder = privacyRecorder
 	adaptiveObserver := func(ctx context.Context, d model.AdaptiveDecision) {
 		adaptiveRecorder.RecordDecision(ctx, string(d.Tier), d.Reason, d.Escalated)
+		if d.Tier == model.TierHintEdge {
+			privacyRecorder.RecordEdgeRoute(ctx, model.EgressZoneLocal, d.Reason)
+		}
 	}
 	effortObserver := func(ctx context.Context, d model.EffortDecision) {
 		adaptiveRecorder.RecordEffortDecision(ctx, string(d.Level), d.Reason, d.Escalated)
@@ -1538,7 +1552,9 @@ func (b *build) buildKernel(ctx context.Context) error {
 		harness.WithBudgetLedger(b.ledger, "primary"),
 		harness.WithAgentResolver(registry, routeModel),
 		harness.WithModelDefinitionResolver(routeModelDef),
-		harness.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver, effortObserver)),
+		harness.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver, effortObserver, b.privacyStats, func(ctx context.Context, class string, count int) {
+			privacyRecorder.RecordScrubReplacements(ctx, class, count)
+		}, b.broker)),
 		harness.WithEffortPolicy(effortPolicy),
 		harness.WithEffortObserver(effortObserver),
 		harness.WithTaintObserver(func(ctx context.Context, source turn.TaintSource) {
@@ -2077,7 +2093,7 @@ func (b *build) buildTurnRuntime() error {
 	b.executor = executor
 	turnHooks := slices.Clone(b.turnHooks)
 	if b.onServer() && b.db != nil {
-		titler, tErr := buildSessionTitler(b.cfg, b.db, b.models, b.server.appHub, b.logger)
+		titler, tErr := buildSessionTitler(b.cfg, b.db, b.backgroundModels(), b.server.appHub, b.logger)
 		if tErr != nil {
 			return tErr
 		}
@@ -2757,6 +2773,18 @@ func (b *build) buildOperations() error {
 	if err != nil {
 		return err
 	}
+	privacyOperations, err := privacy.NewOperations(&privacy.OperationDeps{
+		Config:       b.cfg.Privacy,
+		Models:       b.cfg.Models,
+		Routes:       b.cfg.ModelRoutes,
+		Circuits:     b.models.Circuits(),
+		Personas:     privacyPersonaModes(b.cfg.Agents),
+		Stats:        b.privacyStats,
+		SecretSource: &strictSecretSource{cfg: b.cfg},
+	})
+	if err != nil {
+		return err
+	}
 	usageOperations, err := usage.NewOperations(&usage.OperationDeps{
 		Logger: b.logger,
 		Ledger: b.ledger,
@@ -2836,6 +2864,7 @@ func (b *build) buildOperations() error {
 		devicesBindings,
 		effectOperations.Bindings(),
 		modelOperations.Bindings(),
+		privacyOperations.Bindings(),
 		nodeclient.Bindings(),
 		principalOperations.Bindings(),
 		securityops.NewOperations(b.securityPolicy).Bindings(),

@@ -76,6 +76,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/security"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
@@ -533,6 +534,13 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 	})
 	if err != nil {
 		t.Fatalf("model.NewOperations: %v", err)
+	}
+	privacyOperations, err := privacy.NewOperations(&privacy.OperationDeps{
+		Config: privacy.Default(),
+		Models: modelCfg,
+	})
+	if err != nil {
+		t.Fatalf("privacy.NewOperations: %v", err)
 	}
 	usagePrices := usage.NewPriceRegistry()
 	usageLedger, err := usage.NewTurnLedger(usage.Default(), nil, db, usagePrices, nil)
@@ -1113,6 +1121,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				mcpOperations.Bindings(),
 				memoryOperations.Bindings(),
 				modelOperations.Bindings(),
+				privacyOperations.Bindings(),
 				personaOperations.Bindings(),
 				planMod.Bindings(),
 				pluginOperations.Bindings(),

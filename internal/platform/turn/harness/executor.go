@@ -476,6 +476,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			Origin:        string(req.Origin),
 			HasSkillPin:   req.Skill != nil,
 			StepSignals:   effortSignals,
+			PrivacyMode:   definition.PrivacyMode,
 		})
 		ownerCtx := x.ownerContextFor(req)
 		modelName, resolvedModel, err := x.resolveModelWithName(runCtx, &definition)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
@@ -163,6 +164,14 @@ func (a *OpenAIAdapter) withCapabilities(caps *Capabilities) *OpenAIAdapter {
 			a.core.codec = codec
 		}
 	}
+	return a
+}
+
+func (a *OpenAIAdapter) withLocalResolver(resolver egress.Resolver) *OpenAIAdapter {
+	if a == nil || a.core == nil {
+		return a
+	}
+	a.core.withLocalResolver(resolver)
 	return a
 }
 
@@ -603,6 +612,11 @@ func classifyHTTPStatus(status int, provider string) error {
 
 func classifyRequestError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if fault.HasCode(err, ErrorCodePrivacyLocalRedirectBlock) ||
+		fault.HasCode(err, ErrorCodeLocalModelUnavailable) ||
+		fault.HasCode(err, egress.ErrorCodeEgressDenied) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", codedError(ErrorCodeConnectionFailed, ErrConnectionFailed, "request failed"), err)

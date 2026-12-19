@@ -69,6 +69,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	principalops "github.com/anggasct/aura/internal/platform/principal/ops"
+	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/security"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
@@ -321,6 +322,10 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("model.NewOperations: %v", err)
 	}
+	privacyOps, err := privacy.NewOperations(&privacy.OperationDeps{Config: privacy.Default()})
+	if err != nil {
+		t.Fatalf("privacy.NewOperations: %v", err)
+	}
 	usagePrices := usage.NewPriceRegistry()
 	usageLedger, err := usage.NewTurnLedger(usage.Default(), nil, db, usagePrices, nil)
 	if err != nil {
@@ -457,6 +462,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		mcpOps.Bindings(),
 		memory.UnavailableOperations().Bindings(),
 		modelOps.Bindings(),
+		privacyOps.Bindings(),
 		personaOps.Bindings(),
 		planMod.Bindings(),
 		plugin.UnavailableOperations().Bindings(),
