@@ -4628,6 +4628,10 @@ func (a *appSessionStoreAdapter) SetSessionTitle(ctx context.Context, sessionID,
 	return a.ts.SetSessionTitle(ctx, sessionID, title, manual)
 }
 
+func (a *appSessionStoreAdapter) DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error) {
+	return a.ts.DeleteOwnerSession(ctx, req)
+}
+
 func buildSessionTitler(
 	cfg *appconfig.Config,
 	db *sql.DB,
@@ -4840,6 +4844,13 @@ func (s *appTurnSubmitter) Cancel(ctx context.Context, sessionID string) (bool, 
 	}
 	_, cancelled, err := s.engine.CancelActive(ctx, sessionID)
 	return cancelled, err
+}
+
+func (s *appTurnSubmitter) HasActiveTurn(ctx context.Context, sessionID string) (bool, error) {
+	if s == nil || s.engine == nil {
+		return false, fault.New(ErrorCodeInvalidArgument, "app turn submitter is not configured")
+	}
+	return s.engine.HasActiveTurn(ctx, sessionID)
 }
 
 type broadcastQuietHoursPolicy struct {

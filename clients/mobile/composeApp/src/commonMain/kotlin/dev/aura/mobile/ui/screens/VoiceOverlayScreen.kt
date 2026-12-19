@@ -43,6 +43,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,12 +67,18 @@ import dev.aura.mobile.ui.components.PlatformBackHandler
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.theme.LocalAuraColors
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.PI
 import kotlin.math.sin
+
+private val ZeroRmsFlow: StateFlow<Float> = MutableStateFlow(0f)
 
 @Composable
 fun VoiceOverlayScreen(
     state: AuraUiState,
+    micRmsFlow: StateFlow<Float> = ZeroRmsFlow,
+    playbackRmsFlow: StateFlow<Float> = ZeroRmsFlow,
     onToggleMute: () -> Unit,
     onToggleStandby: () -> Unit,
     onInterruptSpeech: () -> Unit,
@@ -82,6 +89,7 @@ fun VoiceOverlayScreen(
     onSelectTalkMode: (TalkMode) -> Unit,
     onUpdateTalkPreferences: ((TalkPreferences) -> TalkPreferences) -> Unit,
     onRequestMicPermission: () -> Unit = {},
+    onOpenAppSettings: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val talk = state.talk
@@ -268,12 +276,24 @@ fun VoiceOverlayScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             if (!talk.micPermissionGranted) {
-                                Text(
-                                    text = "Grant",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = c.ink,
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(start = 10.dp),
-                                )
+                                ) {
+                                    Text(
+                                        text = "Grant",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = c.ink,
+                                        modifier = Modifier.clickable(onClick = onRequestMicPermission),
+                                    )
+                                    Text(
+                                        text = "Open Settings",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = c.ink2,
+                                        modifier = Modifier.clickable(onClick = onOpenAppSettings),
+                                    )
+                                }
                             }
                         }
                     }
@@ -296,12 +316,14 @@ fun VoiceOverlayScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    ReactiveTalkWaveform(
+                    IsolatedReactiveTalkWaveform(
                         phase = talk.phase,
-                        rms = talk.effectiveRms,
+                        isSpeaking = talk.isSpeaking,
                         isMuted = talk.muted,
                         isStandby = talk.standby,
                         isDeviceTtsSpeaking = talk.deviceTtsSpeaking,
+                        micRmsFlow = micRmsFlow,
+                        playbackRmsFlow = playbackRmsFlow,
                     )
                     Text(
                         text = phaseLabel,
@@ -493,6 +515,28 @@ fun VoiceOverlayScreen(
             )
         }
     }
+}
+
+@Composable
+private fun IsolatedReactiveTalkWaveform(
+    phase: TalkPhase,
+    isSpeaking: Boolean,
+    isMuted: Boolean,
+    isStandby: Boolean,
+    isDeviceTtsSpeaking: Boolean,
+    micRmsFlow: StateFlow<Float>,
+    playbackRmsFlow: StateFlow<Float>,
+) {
+    val micRms by micRmsFlow.collectAsState()
+    val playbackRms by playbackRmsFlow.collectAsState()
+    val effectiveRms = if (isSpeaking) playbackRms else micRms
+    ReactiveTalkWaveform(
+        phase = phase,
+        rms = effectiveRms,
+        isMuted = isMuted,
+        isStandby = isStandby,
+        isDeviceTtsSpeaking = isDeviceTtsSpeaking,
+    )
 }
 
 @Composable

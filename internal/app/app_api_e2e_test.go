@@ -49,6 +49,10 @@ func (s *e2eTurnSubmitter) Cancel(context.Context, string) (bool, error) {
 	return true, nil
 }
 
+func (s *e2eTurnSubmitter) HasActiveTurn(context.Context, string) (bool, error) {
+	return false, nil
+}
+
 type e2ePersonaLookup struct{}
 
 func (e2ePersonaLookup) HasAgent(id string) bool { return id == "main" }

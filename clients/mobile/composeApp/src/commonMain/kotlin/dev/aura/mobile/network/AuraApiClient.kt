@@ -19,6 +19,7 @@ import dev.aura.mobile.protocol.CanvasPanelEnvelope
 import dev.aura.mobile.protocol.CanvasPanelsResponse
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.ContinueSessionResponse
+import dev.aura.mobile.protocol.DeleteSessionResponse
 import dev.aura.mobile.protocol.IdentityProof
 import dev.aura.mobile.protocol.ListApprovalsResponse
 import dev.aura.mobile.protocol.ListClarificationsResponse
@@ -252,6 +253,22 @@ class AuraApiClient(
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)
             setBody(AuraWireJson.encodeToString(SetSessionTitleRequest.serializer(), SetSessionTitleRequest(title)))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun deleteSession(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        cascadeForks: Boolean = false,
+    ): DeleteSessionResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$sessionId"
+        val response = httpClient.delete(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (cascadeForks) {
+                parameter("cascade_forks", "true")
+            }
         }
         return decodeOrThrow(response)
     }

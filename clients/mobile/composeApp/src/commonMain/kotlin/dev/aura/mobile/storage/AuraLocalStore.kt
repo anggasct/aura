@@ -30,6 +30,7 @@ data class OutboxMessage(
 interface AuraLocalStore {
     suspend fun upsertSessions(sessions: List<SessionSummary>)
     suspend fun listSessions(): List<SessionSummary>
+    suspend fun deleteSession(sessionId: String) = Unit
     suspend fun upsertEvents(sessionId: String, events: List<TurnEvent>)
     suspend fun listEvents(sessionId: String): List<TurnEvent>
     suspend fun latestEventSequence(sessionId: String): Long

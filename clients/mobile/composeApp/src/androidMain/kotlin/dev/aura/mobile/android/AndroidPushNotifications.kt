@@ -15,6 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import dev.aura.mobile.AuraApplication
 import dev.aura.mobile.MainActivity
+import dev.aura.mobile.R
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.PushRegistrationRequest
@@ -141,7 +142,7 @@ object AndroidPushNotifications {
         )
 
         val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_aura_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setPriority(priority)

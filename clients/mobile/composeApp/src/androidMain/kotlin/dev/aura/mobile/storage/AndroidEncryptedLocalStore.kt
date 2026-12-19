@@ -90,6 +90,21 @@ class AndroidEncryptedLocalStore(
         }
     }
 
+    override suspend fun deleteSession(sessionId: String) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val d = db()
+            d.beginTransaction()
+            try {
+                d.delete("outbox", "session_id = ?", arrayOf(sessionId))
+                d.delete("events", "session_id = ?", arrayOf(sessionId))
+                d.delete("sessions", "id = ?", arrayOf(sessionId))
+                d.setTransactionSuccessful()
+            } finally {
+                d.endTransaction()
+            }
+        }
+    }
+
     override suspend fun upsertEvents(sessionId: String, events: List<TurnEvent>) = mutex.withLock {
         withContext(Dispatchers.IO) {
             val d = db()

@@ -520,4 +520,53 @@ object AuraIcons {
             }
         }
     }
+
+    val Camera: ImageVector by lazy {
+        strokeIcon("Camera") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4f, 8.5f)
+                curveTo(4f, 7.4f, 4.9f, 6.5f, 6f, 6.5f)
+                lineTo(8.2f, 6.5f)
+                lineTo(9.6f, 4.5f)
+                lineTo(14.4f, 4.5f)
+                lineTo(15.8f, 6.5f)
+                lineTo(18f, 6.5f)
+                curveTo(19.1f, 6.5f, 20f, 7.4f, 20f, 8.5f)
+                lineTo(20f, 17.5f)
+                curveTo(20f, 18.6f, 19.1f, 19.5f, 18f, 19.5f)
+                lineTo(6f, 19.5f)
+                curveTo(4.9f, 19.5f, 4f, 18.6f, 4f, 17.5f)
+                close()
+                moveTo(15.5f, 13f)
+                arcTo(3.5f, 3.5f, 0f, true, true, 8.5f, 13f)
+                arcTo(3.5f, 3.5f, 0f, true, true, 15.5f, 13f)
+            }
+        }
+    }
+
+    val Trash: ImageVector by lazy {
+        strokeIcon("Trash") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4.5f, 6.5f); lineTo(19.5f, 6.5f)
+                moveTo(9.5f, 4f); lineTo(14.5f, 4f)
+                moveTo(6.5f, 6.5f); lineTo(7.4f, 18.5f)
+                curveTo(7.5f, 19.4f, 8.2f, 20f, 9.1f, 20f)
+                lineTo(14.9f, 20f)
+                curveTo(15.8f, 20f, 16.5f, 19.4f, 16.6f, 18.5f)
+                lineTo(17.5f, 6.5f)
+                moveTo(10f, 10.5f); lineTo(10f, 16.5f)
+                moveTo(14f, 10.5f); lineTo(14f, 16.5f)
+            }
+        }
+    }
 }
