@@ -61,23 +61,127 @@ func policyEnumValues() []operation.EnumValue {
 	}
 }
 
-func senseResultTaint(raw json.RawMessage) bool {
+func isStrictNumericHealthData(raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return false
 	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return false
+	}
+	for k, v := range obj {
+		switch k {
+		case "days":
+			arr, ok := v.([]any)
+			if !ok {
+				return false
+			}
+			for _, elem := range arr {
+				dayObj, ok := elem.(map[string]any)
+				if !ok {
+					return false
+				}
+				for dk, dv := range dayObj {
+					switch dk {
+					case "date":
+						if _, ok := dv.(string); !ok {
+							return false
+						}
+					case "metrics":
+						m, ok := dv.(map[string]any)
+						if !ok {
+							return false
+						}
+						for _, mv := range m {
+							if _, ok := mv.(float64); !ok {
+								return false
+							}
+						}
+					default:
+						if _, ok := dv.(float64); !ok {
+							return false
+						}
+					}
+				}
+			}
+		case "metrics":
+			m, ok := v.(map[string]any)
+			if !ok {
+				return false
+			}
+			for _, mv := range m {
+				if _, ok := mv.(float64); !ok {
+					return false
+				}
+			}
+		case "date", "period":
+			if _, ok := v.(string); !ok {
+				return false
+			}
+		default:
+			if _, ok := v.(float64); !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isCleanLocationData(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return false
+	}
+	for k, v := range obj {
+		switch k {
+		case "lat", "lng", "latitude", "longitude", "accuracy_m", "altitude_m":
+			if _, ok := v.(float64); !ok {
+				return false
+			}
+		case "timestamp", "owner_place":
+			if _, ok := v.(string); !ok {
+				return false
+			}
+		case "external_poi":
+			b, ok := v.(bool)
+			if !ok || b {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func senseResultTaint(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return true
+	}
 	var payload struct {
-		Kind        string `json:"kind"`
-		ExternalPOI bool   `json:"external_poi"`
-		POIText     string `json:"poi_text"`
-		Address     string `json:"address"`
+		Kind        string          `json:"kind"`
+		ExternalPOI bool            `json:"external_poi"`
+		POIText     string          `json:"poi_text"`
+		Address     string          `json:"address"`
+		Data        json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return true
 	}
-	if payload.Kind == "health_summary" {
-		return false
+	if payload.ExternalPOI || strings.TrimSpace(payload.POIText) != "" || strings.TrimSpace(payload.Address) != "" {
+		return true
 	}
-	return payload.ExternalPOI || strings.TrimSpace(payload.POIText) != "" || strings.TrimSpace(payload.Address) != ""
+	switch payload.Kind {
+	case "health_summary":
+		return !isStrictNumericHealthData(payload.Data)
+	case "location":
+		return !isCleanLocationData(payload.Data)
+	default:
+		return true
+	}
 }
 
 func commandResultTaint(raw json.RawMessage) bool {

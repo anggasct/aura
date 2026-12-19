@@ -116,6 +116,25 @@ func ValidateActions(cfg *ActionsFile) error {
 	return errors.Join(errs...)
 }
 
+const maxActionOutputBytes = 64 * 1024
+
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	rem := l.limit - l.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			_, _ = l.buf.Write(p)
+		} else {
+			_, _ = l.buf.Write(p[:rem])
+		}
+	}
+	return len(p), nil
+}
+
 func ExecuteAction(ctx context.Context, action *ActionDef, params json.RawMessage) (string, error) {
 	if action == nil {
 		return "", newErr(ErrorCodeActionNotFound, "action must not be nil")
@@ -154,13 +173,13 @@ func ExecuteAction(ctx context.Context, action *ActionDef, params json.RawMessag
 		}
 	}
 	cmd := exec.CommandContext(ctx, expanded[0], expanded[1:]...)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	out := &limitedBuffer{limit: maxActionOutputBytes}
+	cmd.Stdout = out
+	cmd.Stderr = out
 	if err := cmd.Run(); err != nil {
 		return "", wrapErr(ErrorCodeExecutionFailed, fmt.Sprintf("action %q failed", action.ActionID), err)
 	}
-	return out.String(), nil
+	return out.buf.String(), nil
 }
 
 func formatArgValue(v any) (string, error) {

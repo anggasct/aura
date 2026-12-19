@@ -759,12 +759,14 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	nodeSecrets := slices.Concat(configuredToolSecrets(cfg.Tools), emailAccountSecrets(cfg), activePluginSecrets(ctx, cfg, a.db))
 	nodesMod, err := buildNodesModule(&nodesModuleWiring{
 		cfg:           cfg.Nodes,
 		db:            a.db,
 		devices:       appStore,
 		identity:      appIdentity,
 		approvalCards: approvalCardsStore,
+		secrets:       func() []string { return nodeSecrets },
 		logger:        a.logger,
 	})
 	if err != nil {

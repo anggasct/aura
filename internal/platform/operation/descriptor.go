@@ -237,6 +237,7 @@ type PolicyDecision struct {
 	Outcome         PolicyOutcome
 	ReasonCode      string
 	NoStandingGrant bool
+	FreshApproval   bool
 	PreviewLines    []string
 	DenyErr         error
 }

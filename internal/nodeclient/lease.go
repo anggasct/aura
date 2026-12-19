@@ -55,7 +55,7 @@ func (c *ReplayCache) Claim(intentID string, expiresAt, now time.Time) bool {
 		return false
 	}
 	if len(c.entries) >= maxReplayEntries {
-		clear(c.entries)
+		return false
 	}
 	c.entries[intentID] = expiresAt.Add(MaxCommandLeaseTTL)
 	return true

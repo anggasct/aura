@@ -969,10 +969,23 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("federation.New: %v", err)
 			}
-			nodesMod, err := buildNodesModule(&nodesModuleWiring{cfg: nodes.Default(), db: db, devices: devicesStore, clock: clock.Now})
+			rulesNodeIdentity, idErr := appdevice.LoadOrCreateIdentity(t.TempDir())
+			if idErr != nil {
+				t.Fatalf("LoadOrCreateIdentity: %v", idErr)
+			}
+			rulesNodeTransport := &rulesStubNodeTransport{deviceID: "devrules0001"}
+			nodesMod, err := buildNodesModule(&nodesModuleWiring{
+				cfg:       nodes.Default(),
+				db:        db,
+				devices:   devicesStore,
+				identity:  rulesNodeIdentity,
+				transport: rulesNodeTransport,
+				clock:     clock.Now,
+			})
 			if err != nil {
 				t.Fatalf("buildNodesModule: %v", err)
 			}
+			rulesNodeTransport.svc = nodesMod.Service()
 			nowStr := clock.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
 			expStr := clock.Now().UTC().Add(24 * time.Hour).Format("2006-01-02T15:04:05.000000000Z")
 			if _, err := db.ExecContext(t.Context(), `

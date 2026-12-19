@@ -164,7 +164,7 @@ class NodeReplayCache(private val maxEntries: Int = 2048) {
             return false
         }
         if (seen.size >= maxEntries) {
-            seen.clear()
+            return false
         }
         seen[intentId] = expiresAtEpochMs + 60_000L
         return true
@@ -191,6 +191,7 @@ object NodeCommandLeaseVerifier {
 
     fun verify(
         cmd: NodeCommandFrame,
+        expectedDeviceId: String,
         canonicalParamsJson: String,
         serverPubKey32: ByteArray,
         issuedAtEpochMs: Long,
@@ -203,6 +204,9 @@ object NodeCommandLeaseVerifier {
         }
         if (cmd.intentId.isBlank() || cmd.commandId.isBlank() || cmd.deviceId.isBlank()) {
             return NodeLeaseVerifyResult.Rejected("invalid_command_lease", "missing required identifiers")
+        }
+        if (expectedDeviceId.isNotBlank() && cmd.deviceId != expectedDeviceId) {
+            return NodeLeaseVerifyResult.Rejected("invalid_command_lease", "device_id mismatch")
         }
         val ttlMs = expiresAtEpochMs - issuedAtEpochMs
         if (ttlMs <= 0L || ttlMs > MAX_LEASE_MS) {

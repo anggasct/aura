@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -66,6 +67,15 @@ func SaveCredentials(path string, creds *Credentials) error {
 		_ = os.Remove(tmpName)
 		return wrapErr(ErrorCodeInvalidConfig, "rename credentials file", err)
 	}
+	if runtime.GOOS != "windows" {
+		if dirRoot, dErr := os.OpenRoot(dir); dErr == nil {
+			if dirFile, oErr := dirRoot.Open("."); oErr == nil {
+				_ = dirFile.Sync()
+				_ = dirFile.Close()
+			}
+			_ = dirRoot.Close()
+		}
+	}
 	return nil
 }
 
@@ -76,7 +86,15 @@ func LoadCredentials(path string) (*Credentials, error) {
 		return nil, wrapErr(ErrorCodeInvalidConfig, "open credentials directory", err)
 	}
 	defer func() { _ = root.Close() }()
-	raw, err := root.ReadFile(filepath.Base(cleaned))
+	base := filepath.Base(cleaned)
+	info, err := root.Stat(base)
+	if err != nil {
+		return nil, wrapErr(ErrorCodeInvalidConfig, "stat credentials file", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return nil, newErr(ErrorCodePermissionDenied, "credentials file must have owner-only 0600 permissions")
+	}
+	raw, err := root.ReadFile(base)
 	if err != nil {
 		return nil, wrapErr(ErrorCodeInvalidConfig, "read credentials file", err)
 	}

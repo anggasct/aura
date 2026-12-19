@@ -5,17 +5,20 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/coder/websocket"
 )
 
@@ -126,13 +129,24 @@ func ParsePairURI(raw string) (PairURI, error) {
 	return PairURI{BaseURL: strings.TrimRight(baseURL, "/"), Code: code, Fingerprint: fp}, nil
 }
 
+func nodeOSPlatform() string {
+	if runtime.GOOS == "darwin" {
+		return "macos"
+	}
+	return runtime.GOOS
+}
+
 func VerifyServerIdentity(ctx context.Context, client *http.Client, baseURL, expectedFP string) (string, error) {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return "", err
 	}
 	nonceHex := hex.EncodeToString(nonce[:])
-	endpoint := strings.TrimRight(baseURL, "/") + "/v1/app/identity?nonce=" + url.QueryEscape(nonceHex)
+	canonicalURL, err := appdevice.CanonicalPublicBaseURL(baseURL)
+	if err != nil {
+		return "", wrapErr(ErrorCodeInvalidArgument, "invalid server base url", err)
+	}
+	endpoint := canonicalURL + "/v1/app/identity?nonce=" + url.QueryEscape(nonceHex)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, http.NoBody)
 	if err != nil {
 		return "", err
@@ -152,17 +166,140 @@ func VerifyServerIdentity(ctx context.Context, client *http.Client, baseURL, exp
 	if resp.StatusCode != http.StatusOK {
 		return "", errorf(ErrorCodeNetworkFailed, "server identity returned status %d", resp.StatusCode)
 	}
-	var idResp struct {
-		PublicKeyB64 string `json:"public_key_b64"`
-		Fingerprint  string `json:"fingerprint"`
-	}
-	if err := json.Unmarshal(raw, &idResp); err != nil {
+	var proof appdevice.IdentityProof
+	if err := json.Unmarshal(raw, &proof); err != nil {
 		return "", wrapErr(ErrorCodeInvalidSignature, "decode server identity", err)
 	}
-	if !strings.EqualFold(strings.TrimSpace(idResp.Fingerprint), strings.TrimSpace(expectedFP)) {
+	pubRaw, err := base64.StdEncoding.DecodeString(proof.PublicKeyEd25519)
+	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
+		return "", newErr(ErrorCodeInvalidSignature, "invalid server public key")
+	}
+	fpSum := sha256.Sum256(pubRaw)
+	derivedFP := "sha256:" + hex.EncodeToString(fpSum[:])
+	if !strings.EqualFold(derivedFP, strings.TrimSpace(expectedFP)) || !strings.EqualFold(strings.TrimSpace(proof.Fingerprint), derivedFP) {
 		return "", newErr(ErrorCodeInvalidSignature, "server fingerprint does not match pairing URI")
 	}
-	return idResp.PublicKeyB64, nil
+	sigRaw, err := base64.StdEncoding.DecodeString(proof.Signature)
+	if err != nil || len(sigRaw) != ed25519.SignatureSize {
+		return "", newErr(ErrorCodeInvalidSignature, "invalid server identity signature")
+	}
+	msg := make([]byte, 0, len("aura-app-identity-v1")+1+len(nonce)+1+len(canonicalURL))
+	msg = append(msg, "aura-app-identity-v1"...)
+	msg = append(msg, 0)
+	msg = append(msg, nonce[:]...)
+	msg = append(msg, 0)
+	msg = append(msg, canonicalURL...)
+	if !ed25519.Verify(ed25519.PublicKey(pubRaw), msg, sigRaw) {
+		return "", newErr(ErrorCodeInvalidSignature, "server identity proof signature verification failed")
+	}
+	return proof.PublicKeyEd25519, nil
+}
+
+func CompletePairing(ctx context.Context, client *http.Client, parsed PairURI, serverPubB64 string) (*Credentials, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	hostName, _ := os.Hostname()
+	if strings.TrimSpace(hostName) == "" {
+		hostName = "Aura Desktop Node"
+	}
+	redeemBody, err := json.Marshal(map[string]any{
+		"code":                   parsed.Code,
+		"device_name":            hostName,
+		"platform":               nodeOSPlatform(),
+		"public_key_alg":         "ed25519",
+		"public_key_b64":         base64.StdEncoding.EncodeToString(pub),
+		"requested_capabilities": []string{"nodes"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	redeemReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(parsed.BaseURL, "/")+"/v1/app/pair/redeem", bytes.NewReader(redeemBody))
+	if err != nil {
+		return nil, err
+	}
+	redeemReq.Header.Set("Content-Type", "application/json")
+	redeemResp, err := client.Do(redeemReq)
+	if err != nil {
+		return nil, wrapErr(ErrorCodeNetworkFailed, "redeem pairing code", err)
+	}
+	redeemRaw, readErr := io.ReadAll(io.LimitReader(redeemResp.Body, maxHTTPResponseBytes))
+	_ = redeemResp.Body.Close()
+	if readErr != nil {
+		return nil, wrapErr(ErrorCodeNetworkFailed, "read redeem response", readErr)
+	}
+	if redeemResp.StatusCode < 200 || redeemResp.StatusCode >= 300 {
+		return nil, errorf(ErrorCodeNetworkFailed, "pair redeem returned status %d", redeemResp.StatusCode)
+	}
+	var redeemOut struct {
+		RequestID  string `json:"request_id"`
+		PollSecret string `json:"poll_secret"`
+	}
+	if err := json.Unmarshal(redeemRaw, &redeemOut); err != nil || strings.TrimSpace(redeemOut.RequestID) == "" {
+		return nil, newErr(ErrorCodeNetworkFailed, "invalid pair redeem response")
+	}
+
+	statusURL := strings.TrimRight(parsed.BaseURL, "/") + "/v1/app/pair/status/" + url.PathEscape(redeemOut.RequestID)
+	for range 60 {
+		stReq, err := http.NewRequestWithContext(ctx, http.MethodGet, statusURL, http.NoBody)
+		if err != nil {
+			return nil, err
+		}
+		if redeemOut.PollSecret != "" {
+			stReq.Header.Set("X-Aura-Pair-Secret", redeemOut.PollSecret)
+		}
+		stResp, err := client.Do(stReq)
+		if err != nil {
+			return nil, wrapErr(ErrorCodeNetworkFailed, "poll pairing status", err)
+		}
+		stRaw, stReadErr := io.ReadAll(io.LimitReader(stResp.Body, maxHTTPResponseBytes))
+		_ = stResp.Body.Close()
+		if stReadErr != nil {
+			return nil, wrapErr(ErrorCodeNetworkFailed, "read pairing status", stReadErr)
+		}
+		if stResp.StatusCode != http.StatusOK {
+			return nil, errorf(ErrorCodeNetworkFailed, "pair status returned status %d", stResp.StatusCode)
+		}
+		var stOut struct {
+			State       string `json:"state"`
+			DeviceID    string `json:"device_id"`
+			BearerToken string `json:"bearer_token"`
+			Credential  string `json:"credential"`
+		}
+		if err := json.Unmarshal(stRaw, &stOut); err != nil {
+			return nil, wrapErr(ErrorCodeNetworkFailed, "decode pairing status", err)
+		}
+		switch stOut.State {
+		case "approved", "claimed":
+			tok := stOut.BearerToken
+			if tok == "" {
+				tok = stOut.Credential
+			}
+			return &Credentials{
+				ServerURL:       parsed.BaseURL,
+				ServerPubKeyB64: serverPubB64,
+				Fingerprint:     parsed.Fingerprint,
+				DeviceID:        stOut.DeviceID,
+				BearerToken:     tok,
+				DevicePubKeyB64: base64.StdEncoding.EncodeToString(pub),
+				DevicePrivB64:   base64.StdEncoding.EncodeToString(priv),
+			}, nil
+		case "rejected", "expired":
+			return nil, errorf(ErrorCodePermissionDenied, "pairing request %s", stOut.State)
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return nil, newErr(ErrorCodeLeaseExpired, "pairing approval timed out")
 }
 
 type Runner struct {
@@ -190,6 +327,9 @@ func (r *Runner) HandleCommand(ctx context.Context, cmd *CommandFrame) (status, 
 	now := time.Now().UTC()
 	if r.Clock != nil {
 		now = r.Clock().UTC()
+	}
+	if r.Creds.DeviceID != "" && cmd.DeviceID != r.Creds.DeviceID {
+		return "denied", string(ErrorCodeInvalidSignature), "command device_id does not match paired device", nil
 	}
 	if err := VerifyCommandLease(cmd, pub, now, r.Replay); err != nil {
 		return "denied", string(ErrorCodeInvalidSignature), err.Error(), nil
@@ -273,7 +413,7 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	helloPayload, err := json.Marshal(map[string]any{
 		"protocol_version": ProtocolVersionV1,
 		"node_class":       "desktop",
-		"os_platform":      runtime.GOOS,
+		"os_platform":      nodeOSPlatform(),
 		"os_version":       runtime.GOARCH,
 		"app_version":      "0.9.0",
 		"app_foreground":   true,

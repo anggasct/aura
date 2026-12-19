@@ -16,8 +16,46 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
+	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
+
+type rulesStubNodeTransport struct {
+	deviceID string
+	svc      *nodes.Service
+}
+
+func (s *rulesStubNodeTransport) IsDeviceOnline(deviceID string) bool {
+	return deviceID == s.deviceID
+}
+
+func (s *rulesStubNodeTransport) SendToDevice(ctx context.Context, deviceID string, frame *turn.HubFrame) error {
+	if frame == nil || frame.Type != nodes.FrameNodeCmdV1 || s.svc == nil {
+		return nil
+	}
+	var cmd nodes.CommandFrame
+	if err := json.Unmarshal(frame.Payload, &cmd); err != nil {
+		return err
+	}
+	resPayload, err := json.Marshal(nodes.CommandResultFrame{
+		CommandID: cmd.CommandID,
+		IntentID:  cmd.IntentID,
+		Status:    "succeeded",
+		Data:      json.RawMessage(`{"ok":true}`),
+	})
+	if err != nil {
+		return err
+	}
+	dev := &appdevice.Device{ID: deviceID, OwnerID: "owner-1"}
+	go func(dctx context.Context) {
+		_ = s.svc.HandleNodeFrame(dctx, dev, &turn.HubFrame{
+			Stream:  turn.HubStreamNode,
+			Type:    nodes.FrameNodeCmdResult,
+			Payload: resPayload,
+		})
+	}(context.WithoutCancel(ctx))
+	return nil
+}
 
 type nodeCapSpySettlementHook struct {
 	resolved []string
