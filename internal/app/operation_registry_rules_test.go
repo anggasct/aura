@@ -61,6 +61,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
+	"github.com/anggasct/aura/internal/modules/telephony"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/nodeclient"
@@ -207,7 +208,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), constitution.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), mesh.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), constitution.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), mesh.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), telephony.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -1012,6 +1013,10 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if err != nil {
 				t.Fatalf("talk.New: %v", err)
 			}
+			telephonyMod, err := telephony.New(&telephony.ModuleDeps{DB: db, Config: telephony.Default(), Now: clock.Now})
+			if err != nil {
+				t.Fatalf("telephony.New: %v", err)
+			}
 			federationMod, err := federation.New(&federation.ModuleDeps{DB: db})
 			if err != nil {
 				t.Fatalf("federation.New: %v", err)
@@ -1269,6 +1274,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				storageOperations.Bindings(),
 				syncOperations.Bindings(),
 				talkMod.Bindings(),
+				telephonyMod.Bindings(),
 				federationMod.Bindings(),
 				delegationStore.Bindings(),
 				usageOperations.Bindings(),

@@ -60,6 +60,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
+	"github.com/anggasct/aura/internal/modules/telephony"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/nodeclient"
@@ -267,6 +268,7 @@ func operationCatalogs() []operation.Catalog {
 		storageops.Catalog(),
 		gitsync.Catalog(),
 		talk.Catalog(),
+		telephony.Catalog(),
 		plan.TodoCatalog(),
 		usage.Catalog(),
 		voice.Catalog(),
@@ -1430,6 +1432,14 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	telephonyMod, err := telephony.New(&telephony.ModuleDeps{
+		DB:     a.db,
+		Config: cfg.Telephony,
+		Logger: a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
 	federationMod, err := federation.New(&federation.ModuleDeps{
 		Config:  cfg.Federation,
 		DB:      a.db,
@@ -1559,6 +1569,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		storageOperations.Bindings(),
 		syncOperations.Bindings(),
 		talkMod.Bindings(),
+		telephonyMod.Bindings(),
 		usageOperations.Bindings(),
 		voiceMod.Bindings(),
 		workflowOperations.Bindings(),

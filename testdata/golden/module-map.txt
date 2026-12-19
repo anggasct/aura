@@ -69,6 +69,9 @@ internal/platform/
   internal/platform/storage
   internal/platform/storage/ops (package storageops)
   internal/platform/telemetry
+  internal/platform/telephony
+  internal/platform/telephony/adapters/twilio
+  internal/platform/telephony/telephonytest
   internal/platform/textsearch
   internal/platform/toolbroker
   internal/platform/toolbroker/toolbrokertest
@@ -153,6 +156,7 @@ internal/modules/
   internal/modules/smarthome
   internal/modules/staff
   internal/modules/talk
+  internal/modules/telephony
   internal/modules/voice
   internal/modules/workflow
 

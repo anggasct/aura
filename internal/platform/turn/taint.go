@@ -55,6 +55,7 @@ const (
 	TaintSourceAmbient            TaintSource = "ambient_node"
 	TaintSourceCanvasInteraction  TaintSource = "canvas_interaction"
 	TaintSourceMCPApp             TaintSource = "mcp_app"
+	TaintSourceTelephonyCallee    TaintSource = "telephony_callee"
 )
 
 const MaxTaintDetailBytes = 120
@@ -147,6 +148,8 @@ func (m TaintMark) label() string {
 		return "an interactive canvas panel"
 	case TaintSourceMCPApp:
 		return "a sandboxed MCP app"
+	case TaintSourceTelephonyCallee:
+		return "a telephony callee"
 	default:
 		return "content from outside your control"
 	}
@@ -220,7 +223,8 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceSmartHome,
 		TaintSourceAmbient,
 		TaintSourceCanvasInteraction,
-		TaintSourceMCPApp:
+		TaintSourceMCPApp,
+		TaintSourceTelephonyCallee:
 		return true
 	default:
 		return false
@@ -250,7 +254,8 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceSmartHome,
 		TaintSourceAmbient,
 		TaintSourceCanvasInteraction,
-		TaintSourceMCPApp:
+		TaintSourceMCPApp,
+		TaintSourceTelephonyCallee:
 		return true
 	default:
 		return false

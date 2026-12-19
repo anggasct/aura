@@ -18,6 +18,7 @@ import (
 	"maps"
 	"math"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -97,6 +98,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
+	"github.com/anggasct/aura/internal/modules/telephony"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -132,6 +134,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/telemetry"
+	platformtelephony "github.com/anggasct/aura/internal/platform/telephony"
+	"github.com/anggasct/aura/internal/platform/telephony/adapters/twilio"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/trigger"
@@ -6048,6 +6052,7 @@ func buildAppChannel(
 	stt speech.SpeechToTextPort,
 	canvasSvc *canvas.Service,
 	talkMgr *talk.Manager,
+	telephonySvc *telephony.Service,
 	reviewerMod *reviewer.Module,
 	nodesSvc *nodes.Service,
 	activitySvc appchannel.ActivityService,
@@ -6099,6 +6104,7 @@ func buildAppChannel(
 			},
 			RealtimeSpeech:      realtimeSpeech,
 			Talk:                newAppTalkServiceAdapter(talkMgr),
+			Telephony:           newAppTelephonyServiceAdapter(telephonySvc),
 			OnPairingOpened:     onPairingOpened,
 			Canvas:              newAppCanvasServiceAdapter(canvasSvc),
 			CanvasHandler:       newAppCanvasFrameHandler(canvasSvc),
@@ -6258,6 +6264,101 @@ func buildTalkModule(w *talkModuleWiring) (*talk.Module, error) {
 		Now:    w.now,
 		Logger: w.logger,
 	})
+}
+
+type telephonyModuleWiring struct {
+	db          *sql.DB
+	cfg         telephony.Config
+	usageLedger *usage.Ledger
+	push        *appdevice.PushDispatcher
+	now         func() time.Time
+	logger      *slog.Logger
+}
+
+func buildTelephonyModule(w *telephonyModuleWiring) (*telephony.Module, error) {
+	var provider platformtelephony.TelephonyProviderPort
+	if strings.EqualFold(strings.TrimSpace(w.cfg.Provider.Kind), "twilio") &&
+		!w.cfg.Provider.AccountIDRef.IsZero() &&
+		!w.cfg.Provider.AuthTokenRef.IsZero() {
+		if tw, err := twilio.New(&twilio.Config{
+			AccountSIDRef:           w.cfg.Provider.AccountIDRef,
+			AuthTokenRef:            w.cfg.Provider.AuthTokenRef,
+			WebhookSigningSecretRef: w.cfg.Provider.WebhookSigningSecretRef,
+			Now:                     w.now,
+		}); err == nil {
+			provider = tw
+		}
+	}
+	var pushDisp telephony.PushDispatcher
+	if w.push != nil {
+		pushDisp = &appTelephonyPushAdapter{push: w.push}
+	}
+	return telephony.New(&telephony.ModuleDeps{
+		DB:             w.db,
+		Config:         w.cfg,
+		Provider:       provider,
+		PushDispatcher: pushDisp,
+		UsageLedger:    w.usageLedger,
+		Now:            w.now,
+		Logger:         w.logger,
+	})
+}
+
+type appTelephonyPushAdapter struct {
+	push *appdevice.PushDispatcher
+}
+
+func (a *appTelephonyPushAdapter) SendIncomingCall(ctx context.Context, ownerID string, payload *telephony.IncomingCallPush) error {
+	if a == nil || a.push == nil || payload == nil {
+		return nil
+	}
+	return a.push.EnqueueForOwner(ctx, ownerID, appdevice.PushEventIncomingCall, payload.CallID, "high", "telephony:"+payload.CallID)
+}
+
+type appTelephonyServiceAdapter struct {
+	svc *telephony.Service
+}
+
+func newAppTelephonyServiceAdapter(svc *telephony.Service) appchannel.TelephonyService {
+	if svc == nil {
+		return nil
+	}
+	return &appTelephonyServiceAdapter{svc: svc}
+}
+
+func (a *appTelephonyServiceAdapter) HandleWebhook(ctx context.Context, r *http.Request, body []byte) error {
+	_, err := a.svc.HandleProviderWebhook(ctx, r, body)
+	return err
+}
+
+func (a *appTelephonyServiceAdapter) AcceptMediaStream(ctx context.Context, callID string, w http.ResponseWriter, r *http.Request) error {
+	return a.svc.AcceptProviderMediaStream(ctx, callID, w, r)
+}
+
+func (a *appTelephonyServiceAdapter) AnswerOwnerCall(ctx context.Context, callID, callToken string, sink appchannel.TelephonySink) error {
+	return a.svc.AnswerOwnerCall(ctx, callID, callToken, sink)
+}
+
+func (a *appTelephonyServiceAdapter) DeclineOwnerCall(callID string) error {
+	return a.svc.DeclineOwnerCall(callID)
+}
+
+func (a *appTelephonyServiceAdapter) SetListenEnabled(callID string, enabled bool, sink appchannel.TelephonySink) error {
+	return a.svc.SetListenEnabled(callID, enabled, sink)
+}
+
+func (a *appTelephonyServiceAdapter) Takeover(ctx context.Context, callID string, sink appchannel.TelephonySink) error {
+	_, err := a.svc.Takeover(ctx, callID, sink)
+	return err
+}
+
+func (a *appTelephonyServiceAdapter) Hangup(ctx context.Context, callID string) error {
+	_, err := a.svc.Hangup(ctx, callID)
+	return err
+}
+
+func (a *appTelephonyServiceAdapter) ForwardOwnerAudio(ctx context.Context, callID string, pcm16 []byte, seq uint32, gap bool) error {
+	return a.svc.ForwardOwnerAudio(ctx, callID, pcm16, seq, gap)
 }
 
 type appTalkToolExecutor struct {

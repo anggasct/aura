@@ -29,6 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
+	"github.com/anggasct/aura/internal/modules/telephony"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
@@ -91,6 +92,7 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		storageops.Catalog(),
 		gitsync.Catalog(),
 		talk.Catalog(),
+		telephony.Catalog(),
 		plan.TodoCatalog(),
 		usage.Catalog(),
 		voice.Catalog(),

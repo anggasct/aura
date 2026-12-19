@@ -211,9 +211,30 @@ func EncodeBinaryVideoFrame(tag, flags byte, seq uint32, codecID, width, height 
 }
 
 type wsAudioState struct {
-	mu       sync.Mutex
-	stream   speech.SpeechStream
-	talkConn TalkConnection
+	mu              sync.Mutex
+	stream          speech.SpeechStream
+	talkConn        TalkConnection
+	telephonyCallID string
+}
+
+func (a *wsAudioState) setTelephonyCall(callID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.telephonyCallID = callID
+}
+
+func (a *wsAudioState) clearTelephonyCall(callID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.telephonyCallID == callID {
+		a.telephonyCallID = ""
+	}
+}
+
+func (a *wsAudioState) activeTelephonyCall() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.telephonyCallID
 }
 
 func (a *wsAudioState) close() {
@@ -577,6 +598,10 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 			h.writeWSError(ctx, client, turn.HubStreamAudio, "capability_denied", "missing voice capability")
 			return
 		}
+		if strings.HasPrefix(frame.Type, "telephony.") {
+			h.handleInboundWSTelephony(ctx, client, dev, &frame, audioState)
+			return
+		}
 		talkConn := audioState.getOrOpenTalk(h, client, dev)
 		if talkConn == nil {
 			h.writeWSError(ctx, client, turn.HubStreamAudio, string(ErrorCodeUnavailable), "talk mode is unavailable")
@@ -630,6 +655,11 @@ func (h *Handler) handleInboundWSAudio(
 	}
 	if codecID != AudioCodecPCM16_16KMono {
 		h.writeWSError(ctx, client, turn.HubStreamAudio, "unsupported_audio_codec", "unsupported audio codec_id")
+		return
+	}
+	if callID := audioState.activeTelephonyCall(); callID != "" && h.telephony != nil {
+		pcmCopy := append([]byte(nil), payload...)
+		_ = h.telephony.ForwardOwnerAudio(ctx, callID, pcmCopy, seq, flags&AudioFlagGap != 0)
 		return
 	}
 	if talkConn := audioState.activeTalk(); talkConn != nil {
