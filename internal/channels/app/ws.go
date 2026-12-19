@@ -83,30 +83,65 @@ func newWSManager(maxPerDevice int) *wsManager {
 	}
 }
 
-func (m *wsManager) register(client *wsClient) bool {
+func (m *wsManager) register(client *wsClient) (registered, becameOnline bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	set := m.byDevice[client.deviceID]
 	if len(set) >= m.maxPerDevice {
-		return false
+		return false, false
 	}
 	if set == nil {
 		set = map[*wsClient]struct{}{}
 		m.byDevice[client.deviceID] = set
+		becameOnline = true
 	}
 	set[client] = struct{}{}
-	return true
+	return true, becameOnline
 }
 
-func (m *wsManager) unregister(client *wsClient) {
+func (m *wsManager) unregister(client *wsClient) (becameOffline bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if set := m.byDevice[client.deviceID]; set != nil {
 		delete(set, client)
 		if len(set) == 0 {
 			delete(m.byDevice, client.deviceID)
+			becameOffline = true
 		}
 	}
+	return becameOffline
+}
+
+func (m *wsManager) isOnline(deviceID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.byDevice[deviceID]) > 0
+}
+
+func (m *wsManager) sendToDevice(ctx context.Context, deviceID string, frame *turn.HubFrame) error {
+	m.mu.Lock()
+	set := m.byDevice[deviceID]
+	clients := make([]*wsClient, 0, len(set))
+	for c := range set {
+		clients = append(clients, c)
+	}
+	m.mu.Unlock()
+	if len(clients) == 0 {
+		return fault.New(ErrorCodeUnavailable, "device has no active websocket connection")
+	}
+	var lastErr error
+	sent := false
+	for _, c := range clients {
+		if err := c.writeJSON(ctx, frame); err != nil {
+			lastErr = err
+		} else {
+			sent = true
+		}
+	}
+	if !sent && lastErr != nil {
+		return lastErr
+	}
+	return nil
 }
 
 func (m *wsManager) closeDevice(deviceID string) {
@@ -231,14 +266,22 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 	conn.SetReadLimit(wsReadLimitBytes)
 
 	client := &wsClient{deviceID: dev.ID, conn: conn}
-	if !h.wsMgr.register(client) {
+	registered, becameOnline := h.wsMgr.register(client)
+	if !registered {
 		_ = conn.Close(WSCloseTooManySockets, "max_ws_per_device_exceeded")
 		return
 	}
-	defer func() {
-		h.wsMgr.unregister(client)
+	if becameOnline && h.nodeLifecycle != nil && dev.HasCapability(appdevice.CapabilityNodes) {
+		h.nodeLifecycle.OnDeviceConnected(r.Context(), dev.ID)
+	}
+	disconnectCtx := context.WithoutCancel(r.Context())
+	defer func(dctx context.Context) {
+		becameOffline := h.wsMgr.unregister(client)
+		if becameOffline && h.nodeLifecycle != nil && dev.HasCapability(appdevice.CapabilityNodes) {
+			h.nodeLifecycle.OnDeviceDisconnected(dctx, dev.ID)
+		}
 		_ = conn.Close(websocket.StatusNormalClosure, "closed")
-	}()
+	}(disconnectCtx)
 
 	hubEpoch := strings.TrimSpace(r.Header.Get("X-Aura-Hub-Epoch"))
 	if hubEpoch == "" {

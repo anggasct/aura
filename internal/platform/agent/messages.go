@@ -141,6 +141,7 @@ const (
 	MessageCommandSummaryFederation    = "command_summary_federation"
 	MessageCommandSummaryVoice         = "command_summary_voice"
 	MessageCommandSummaryDevices       = "command_summary_devices"
+	MessageCommandSummaryNodes         = "command_summary_nodes"
 	MessageCommandSummaryImprove       = "command_summary_improve"
 	MessageCommandSummaryReviewer      = "command_summary_reviewer"
 	MessageApprovalSummary             = "approval_summary"
@@ -335,6 +336,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryFederation:    "Manage A2A federation peers and delegated tasks",
 		MessageCommandSummaryVoice:         "Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences",
 		MessageCommandSummaryDevices:       "Pair, inspect, rename, grant capabilities, and revoke first-party app devices",
+		MessageCommandSummaryNodes:         "Use paired phone and desktop device capabilities",
 		MessageCommandSummaryImprove:       "Inspect and control Aura's measured runtime self-improvement loop",
 		MessageCommandSummaryReviewer:      "Manage independent action reviewer rules and digests",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
@@ -472,6 +474,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryFederation:    "Kelola peer federasi A2A dan tugas yang didelegasikan",
 		MessageCommandSummaryVoice:         "Lihat konfigurasi suara, transkripsi audio, sintesis ucapan, dan atur preferensi balasan suara",
 		MessageCommandSummaryDevices:       "Pasangkan, periksa, ubah nama, beri izin, dan cabut perangkat aplikasi pihak pertama",
+		MessageCommandSummaryNodes:         "Gunakan kapabilitas perangkat ponsel dan desktop yang terpasang",
 		MessageCommandSummaryImprove:       "Periksa dan kendalikan loop self-improvement runtime terukur Aura",
 		MessageCommandSummaryReviewer:      "Kelola aturan dan ringkasan peninjau aksi independen",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",

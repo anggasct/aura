@@ -92,6 +92,8 @@ enum class AppRoute {
     INBOX,
     VOICE,
     SETTINGS,
+    DEVICE_CAPABILITIES,
+    DEVICE_ACTIVITY_LOG,
 }
 
 data class ActiveToolActivity(
@@ -118,6 +120,7 @@ data class AuraUiState(
     val paired: PairedDeviceState? = null,
     val connectionState: RealtimeConnectionState = RealtimeConnectionState.DISCONNECTED,
     val palette: AuraPalette = AuraPalette.MONOCHROME,
+    val nodeUiState: dev.aura.mobile.node.DeviceCapabilitiesUiState = dev.aura.mobile.node.DeviceCapabilitiesUiState(),
     val themeMode: AuraThemeMode = AuraThemeMode.SYSTEM,
 
     val activePersona: String = "main",
@@ -2401,6 +2404,11 @@ class AuraAppController(
             "audio" -> {
                 handleAudioHubFrame(frame)
             }
+            "node" -> {
+                if (frame.type == "node.policy.updated") {
+                    refreshNodeCapabilities()
+                }
+            }
             "canvas" -> {
                 when (frame.type) {
                     "canvas.panel.upserted" -> {
@@ -2836,6 +2844,82 @@ class AuraAppController(
                             talk = if (st.talk.active) st.talk.copy(partialUserText = tr.text) else st.talk,
                         )
                     }
+                }
+            }
+        }
+    }
+
+    fun refreshNodeCapabilities() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            runCatching {
+                api.getNodeCapabilities(paired.baseUrl, paired.credential)
+            }.onSuccess { resp ->
+                _state.update { st ->
+                    st.copy(nodeUiState = st.nodeUiState.copy(deviceId = resp.deviceId, capabilities = resp.capabilities, errorMessage = null))
+                }
+            }.onFailure { err ->
+                _state.update { st ->
+                    st.copy(nodeUiState = st.nodeUiState.copy(errorMessage = err.message ?: "Failed to load capabilities"))
+                }
+            }
+        }
+    }
+
+    fun refreshNodeAudit(limit: Int = 50) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            runCatching {
+                api.getNodeAudit(paired.baseUrl, paired.credential, limit = limit)
+            }.onSuccess { resp ->
+                _state.update { st ->
+                    st.copy(nodeUiState = st.nodeUiState.copy(auditEntries = resp.entries, errorMessage = null))
+                }
+            }
+        }
+    }
+
+    fun requestEnableNodeCapability(capabilityId: String, policy: String?) {
+        val paired = _state.value.paired ?: return
+        val effectivePolicy = if (capabilityId == "messages.send") "ask_each_time" else policy
+        scope.launch {
+            runCatching {
+                api.enableNodeCapability(
+                    paired.baseUrl,
+                    paired.credential,
+                    capabilityId,
+                    dev.aura.mobile.protocol.NodeCapabilityEnableRequest(policy = effectivePolicy),
+                )
+            }.onSuccess { resp ->
+                _state.update { st ->
+                    val updated = st.nodeUiState.capabilities.map { cap ->
+                        if (cap.capabilityId == capabilityId) {
+                            cap.copy(policy = resp.policy, pendingApprovalTokenId = resp.approvalTokenId)
+                        } else {
+                            cap
+                        }
+                    }
+                    st.copy(nodeUiState = st.nodeUiState.copy(capabilities = updated, pendingBiometricTokenId = resp.approvalTokenId, errorMessage = null))
+                }
+            }
+        }
+    }
+
+    fun disableNodeCapability(capabilityId: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            runCatching {
+                api.disableNodeCapability(paired.baseUrl, paired.credential, capabilityId)
+            }.onSuccess {
+                _state.update { st ->
+                    val updated = st.nodeUiState.capabilities.map { cap ->
+                        if (cap.capabilityId == capabilityId) {
+                            cap.copy(ownerEnabled = false, pendingApprovalTokenId = "")
+                        } else {
+                            cap
+                        }
+                    }
+                    st.copy(nodeUiState = st.nodeUiState.copy(capabilities = updated, errorMessage = null))
                 }
             }
         }

@@ -38,6 +38,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/lsptools"
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/profile"
@@ -50,6 +51,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/workflow"
+	"github.com/anggasct/aura/internal/nodeclient"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	agentops "github.com/anggasct/aura/internal/platform/agent/ops"
 	"github.com/anggasct/aura/internal/platform/appdevice"
@@ -369,6 +371,10 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("federation.New: %v", err)
 	}
+	nodesMod, err := buildNodesModule(&nodesModuleWiring{cfg: nodes.Default(), db: db, devices: devicesStore})
+	if err != nil {
+		t.Fatalf("buildNodesModule: %v", err)
+	}
 	attachmentsMod, err := attachments.New(&attachments.ModuleDeps{
 		DB:        db,
 		Artifacts: storage.NewArtifactStore(db, filepath.Join(t.TempDir(), "artifacts"), storage.DefaultArtifactQuotaBytes),
@@ -388,6 +394,8 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, "", capability.Report{}),
 		devicesMod.Bindings(),
+		nodeclient.Bindings(),
+		nodesMod.Bindings(),
 		effectOps.Bindings(),
 		capabilityeval.UnavailableOperations().Bindings(),
 		benchmark.UnavailableOperations().Bindings(),
@@ -456,8 +464,8 @@ func TestToolCatalogGolden(t *testing.T) {
 	registerOperationToolProvider(t, broker)
 
 	definitions := broker.Definitions()
-	if len(definitions) != 208 {
-		t.Fatalf("registered definitions = %d, want 208", len(definitions))
+	if len(definitions) != 216 {
+		t.Fatalf("registered definitions = %d, want 216", len(definitions))
 	}
 
 	catalog := toolCatalog{}

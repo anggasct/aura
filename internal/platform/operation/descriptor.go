@@ -63,6 +63,7 @@ type Descriptor struct {
 	Risk                 Risk
 	ActionCategory       tools.ActionCategory
 	Commit               CommitClass
+	ExternalDispatch     bool
 	FreshApproval        bool
 	Sink                 bool
 	UntrustedOutput      bool
@@ -196,6 +197,7 @@ type Call struct {
 	Caller         Caller
 	Input          json.RawMessage
 	IdempotencyKey string
+	EffectIntentID string
 	RequestDigest  string
 	PreviewDigest  string
 	Confirmation   string
@@ -223,11 +225,31 @@ type Previewer func(ctx context.Context, call *Call) (Preview, error)
 
 type RateLimit func(ctx context.Context, call *Call) error
 
+type PolicyOutcome string
+
+const (
+	PolicyAllow           PolicyOutcome = "allow"
+	PolicyRequireApproval PolicyOutcome = "require_approval"
+	PolicyDeny            PolicyOutcome = "deny"
+)
+
+type PolicyDecision struct {
+	Outcome         PolicyOutcome
+	ReasonCode      string
+	NoStandingGrant bool
+	FreshApproval   bool
+	PreviewLines    []string
+	DenyErr         error
+}
+
+type DynamicPolicy func(ctx context.Context, call *Call) (PolicyDecision, error)
+
 type Binding struct {
-	ID        string
-	Handle    Handler
-	Preview   Previewer
-	RateLimit RateLimit
+	ID            string
+	Handle        Handler
+	Preview       Previewer
+	RateLimit     RateLimit
+	DynamicPolicy DynamicPolicy
 }
 
 type Provider interface {
