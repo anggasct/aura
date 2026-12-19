@@ -15,6 +15,15 @@ const (
 	ErrorCodeConflict         ErrorCode = "conflict"
 	ErrorCodeUnavailable      ErrorCode = "unavailable"
 	ErrorCodeConnectionFailed ErrorCode = "connection_failed"
+
+	ErrorCodeSkillUnavailable     ErrorCode = "skill_unavailable"
+	ErrorCodeOperationNotFound    ErrorCode = "operation_not_found"
+	ErrorCodeOperationNotExposed  ErrorCode = "operation_not_exposed"
+	ErrorCodePreviewStale         ErrorCode = "preview_stale"
+	ErrorCodeUnlockProofRequired  ErrorCode = "unlock_proof_required"
+	ErrorCodeUnlockProofInvalid   ErrorCode = "unlock_proof_invalid"
+	ErrorCodeConfirmationRequired ErrorCode = "confirmation_required"
+	ErrorCodeOperationFailed      ErrorCode = "operation_failed"
 )
 
 func invalidArg(msg string) error {

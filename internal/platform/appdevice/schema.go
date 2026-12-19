@@ -2,7 +2,10 @@ package appdevice
 
 import dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 
-const schemaStepVersion = 71
+const (
+	schemaStepVersion             = 71
+	operationChallengeStepVersion = 98
+)
 
 const schemaStepSQL = `
 CREATE TABLE app_pairing_code (
@@ -131,6 +134,20 @@ CREATE TABLE app_attachment_upload (
 );
 `
 
+const operationChallengeStepSQL = `
+CREATE TABLE app_operation_challenge (
+    nonce TEXT PRIMARY KEY CHECK (length(nonce) >= 32),
+    operation_id TEXT NOT NULL CHECK (length(trim(operation_id)) > 0),
+    device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE,
+    request_digest TEXT NOT NULL CHECK (length(request_digest) = 64),
+    preview_digest TEXT NOT NULL DEFAULT '' CHECK (preview_digest = '' OR length(preview_digest) = 64),
+    expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    consumed_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX app_operation_challenge_expires_idx ON app_operation_challenge(expires_at);
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "appdevice",
@@ -139,6 +156,10 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: schemaStepVersion,
 				SQL:     schemaStepSQL,
+			},
+			{
+				Version: operationChallengeStepVersion,
+				SQL:     operationChallengeStepSQL,
 			},
 		},
 	}

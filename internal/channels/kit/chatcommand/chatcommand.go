@@ -39,12 +39,16 @@ type Request struct {
 }
 
 type Receipt struct {
-	Lines      []string                   `json:"lines"`
-	Code       string                     `json:"code,omitempty"`
-	Turn       bool                       `json:"turn,omitempty"`
-	Skill      *runtimeingress.SkillPin   `json:"skill,omitempty"`
-	TierHint   runtimeingress.TierHint    `json:"tier_hint,omitempty"`
-	EffortHint runtimeingress.EffortLevel `json:"effort_hint,omitempty"`
+	Lines           []string                   `json:"lines"`
+	Code            string                     `json:"code,omitempty"`
+	Turn            bool                       `json:"turn,omitempty"`
+	Skill           *runtimeingress.SkillPin   `json:"skill,omitempty"`
+	TierHint        runtimeingress.TierHint    `json:"tier_hint,omitempty"`
+	EffortHint      runtimeingress.EffortLevel `json:"effort_hint,omitempty"`
+	Diagnostic      bool                       `json:"diagnostic,omitempty"`
+	OperationID     string                     `json:"operation_id,omitempty"`
+	SwitchSessionID string                     `json:"switch_session_id,omitempty"`
+	TurnText        string                     `json:"turn_text,omitempty"`
 }
 
 type Run struct {
@@ -101,7 +105,7 @@ func Execute(ctx context.Context, run *Run) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, fault.New(ErrorCodeInvalidArgument, "command request is not serializable")
 	}
-	provider := &commandProvider{takeover: isOperation, run: func(ctx context.Context) command.Result {
+	provider := &commandProvider{takeover: isOperation, operationID: request.Operation, run: func(ctx context.Context) command.Result {
 		return run.Dispatcher.Execute(ctx, run.Caller, &inv)
 	}}
 	intent, err := run.Effects.Execute(ctx, &effect.PrepareRequest{
@@ -153,7 +157,7 @@ func resumeOperation(ctx context.Context, run *Run, resumed *resumption) (Outcom
 	recovery := &command.OperationRecovery{
 		Provider: resumed.provider,
 		Settle: func(lines []string, record json.RawMessage) (effect.Outcome, error) {
-			receipt, err := json.Marshal(Receipt{Lines: lines})
+			receipt, err := json.Marshal(Receipt{Lines: lines, OperationID: resumed.provider.operationID})
 			if err != nil {
 				return effect.Outcome{}, fault.New(ErrorCodeReceiptInvalid, "command receipt is not serializable")
 			}
@@ -170,7 +174,7 @@ func resumeOperation(ctx context.Context, run *Run, resumed *resumption) (Outcom
 	if len(result.Lines) == 0 {
 		return Outcome{}, nil
 	}
-	return Outcome{IntentID: intent.ID, Receipt: &Receipt{Lines: result.Lines, Code: string(result.Code)}}, nil
+	return Outcome{IntentID: intent.ID, Receipt: &Receipt{Lines: result.Lines, Code: string(result.Code), Diagnostic: result.Diagnostic, OperationID: resumed.provider.operationID}}, nil
 }
 
 func decodeReceipt(raw json.RawMessage) (Receipt, bool) {
@@ -199,11 +203,12 @@ func logResult(ctx context.Context, logger *slog.Logger, caller *command.Caller,
 }
 
 type commandProvider struct {
-	run      func(ctx context.Context) command.Result
-	ran      bool
-	code     string
-	takeover bool
-	resuming bool
+	run         func(ctx context.Context) command.Result
+	ran         bool
+	code        string
+	takeover    bool
+	resuming    bool
+	operationID string
 }
 
 func (p *commandProvider) SupportsIdempotency() bool { return false }
@@ -223,19 +228,20 @@ func (p *commandProvider) Invoke(ctx context.Context, _ *effect.Invocation) (eff
 			return effect.Outcome{Ambiguous: true}, nil
 		}
 	}
-	var skill *runtimeingress.SkillPin
-	var tierHint runtimeingress.TierHint
-	var effortHint runtimeingress.EffortLevel
-	var isTurn bool
+	receipt := Receipt{Lines: result.Lines, Code: p.code, Diagnostic: result.Diagnostic, OperationID: p.operationID}
 	if result.Turn != nil {
-		isTurn = true
-		skill = result.Turn.Skill
-		tierHint = result.Turn.TierHint
-		effortHint = result.Turn.EffortHint
+		receipt.Turn = true
+		receipt.Skill = result.Turn.Skill
+		receipt.TierHint = result.Turn.TierHint
+		receipt.EffortHint = result.Turn.EffortHint
+		receipt.TurnText = result.Turn.Text
 	}
-	receipt, err := json.Marshal(Receipt{Lines: result.Lines, Code: p.code, Turn: isTurn, Skill: skill, TierHint: tierHint, EffortHint: effortHint})
+	if result.Session != nil {
+		receipt.SwitchSessionID = result.Session.ID
+	}
+	encoded, err := json.Marshal(receipt)
 	if err != nil {
 		return effect.Outcome{}, fault.New(ErrorCodeReceiptInvalid, "command receipt is not serializable")
 	}
-	return effect.Outcome{Succeeded: true, Receipt: receipt, Result: result.Record}, nil
+	return effect.Outcome{Succeeded: true, Receipt: encoded, Result: result.Record}, nil
 }

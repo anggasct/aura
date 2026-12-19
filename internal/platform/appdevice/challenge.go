@@ -258,27 +258,8 @@ func (s *Store) VerifyAndConsume(ctx context.Context, req *durable.ApprovalUnloc
 		return err
 	}
 
-	var alg, pubB64, revokedAt, idleExpiresRaw string
-	err = dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT public_key_alg, public_key_b64, revoked_at, idle_expires_at
-		FROM app_device
-		WHERE id = ?`, req.DeviceID).Scan(&alg, &pubB64, &revokedAt, &idleExpiresRaw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fault.New(ErrorCodeUnlockProofInvalid, "device not found for unlock proof")
-	}
-	if err != nil {
-		return fmt.Errorf("load device for unlock proof: %w", err)
-	}
 	now := s.nowUTC()
-	if revokedAt != "" {
-		return fault.New(ErrorCodeUnlockProofInvalid, "device is revoked")
-	}
-	idleExp, err := time.Parse(time.RFC3339Nano, idleExpiresRaw)
-	if err != nil || !now.Before(idleExp) {
-		return fault.New(ErrorCodeUnlockProofInvalid, "device session is idle-expired")
-	}
-
-	if err := VerifyDeviceUnlockSignature(alg, pubB64, msg, req.Proof.SigFormat, req.Proof.SignatureB64); err != nil {
+	if err := s.verifyActiveDeviceSignature(ctx, req.DeviceID, msg, req.Proof, now); err != nil {
 		return err
 	}
 
@@ -308,4 +289,26 @@ func (s *Store) VerifyAndConsume(ctx context.Context, req *durable.ApprovalUnloc
 		return fault.New(ErrorCodeUnlockProofInvalid, "unlock challenge is invalid, expired, or already consumed")
 	}
 	return nil
+}
+
+func (s *Store) verifyActiveDeviceSignature(ctx context.Context, deviceID string, msg []byte, proof *durable.ApprovalUnlockProof, now time.Time) error {
+	var alg, pubB64, revokedAt, idleExpiresRaw string
+	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT public_key_alg, public_key_b64, revoked_at, idle_expires_at
+		FROM app_device
+		WHERE id = ?`, deviceID).Scan(&alg, &pubB64, &revokedAt, &idleExpiresRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fault.New(ErrorCodeUnlockProofInvalid, "device not found for unlock proof")
+	}
+	if err != nil {
+		return fmt.Errorf("load device for unlock proof: %w", err)
+	}
+	if revokedAt != "" {
+		return fault.New(ErrorCodeUnlockProofInvalid, "device is revoked")
+	}
+	idleExp, err := time.Parse(time.RFC3339Nano, idleExpiresRaw)
+	if err != nil || !now.Before(idleExp) {
+		return fault.New(ErrorCodeUnlockProofInvalid, "device session is idle-expired")
+	}
+	return VerifyDeviceUnlockSignature(alg, pubB64, msg, proof.SigFormat, proof.SignatureB64)
 }

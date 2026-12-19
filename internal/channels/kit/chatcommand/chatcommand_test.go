@@ -183,3 +183,54 @@ func TestExecuteRejectsIncompleteRuns(t *testing.T) {
 		})
 	}
 }
+
+type switchingSessions struct{ noSessions }
+
+func (switchingSessions) Switch(_ context.Context, caller *command.Caller, id string) (command.Session, error) {
+	return command.Session{ID: id, OwnerID: caller.PrincipalID, AgentID: caller.AgentID}, nil
+}
+
+type pinningSkills struct{}
+
+func (pinningSkills) Activate(_ context.Context, name string) (command.SkillPin, error) {
+	return command.SkillPin{SkillID: name}, nil
+}
+
+func TestExecuteRecordsTurnTextAndSessionSwitchInTheReceipt(t *testing.T) {
+	registry, err := command.New(command.Binding{Channel: testChannel, Style: command.StyleMessenger, Names: []string{"session", "skill"}})
+	if err != nil {
+		t.Fatalf("command.New(): %v", err)
+	}
+	dispatcher, err := command.NewDispatcher(registry, &command.Ports{Sessions: switchingSessions{}, Skills: pinningSkills{}}, nil)
+	if err != nil {
+		t.Fatalf("NewDispatcher(): %v", err)
+	}
+	run := func(line string) *Receipt {
+		t.Helper()
+		inv, ok := command.Parse(line)
+		if !ok {
+			t.Fatalf("Parse(%q) is not a command", line)
+		}
+		outcome, err := Execute(t.Context(), &Run{
+			Effects:        &scriptedEffects{invoke: true},
+			Dispatcher:     dispatcher,
+			Logger:         slog.New(slog.DiscardHandler),
+			Caller:         &command.Caller{Channel: testChannel, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, ConversationKey: "conv", SessionID: "sess", AgentID: "main", Direct: true},
+			Invocation:     &inv,
+			IdempotencyKey: "app:" + line,
+			EffectSession:  "sess",
+		})
+		if err != nil || outcome.Receipt == nil {
+			t.Fatalf("Execute(%q) = %+v, %v", line, outcome, err)
+		}
+		return outcome.Receipt
+	}
+	skill := run("/skill review check the diff")
+	if skill.Skill == nil || skill.Skill.SkillID != "review" || skill.TurnText != "/skill review check the diff" {
+		t.Errorf("skill receipt = %+v", skill)
+	}
+	switched := run("/session other")
+	if switched.SwitchSessionID != "other" || !switched.Diagnostic {
+		t.Errorf("session receipt = %+v", switched)
+	}
+}

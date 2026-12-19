@@ -898,6 +898,8 @@ type serverBuild struct {
 	commandTurns           *deferredCommandTurns
 	commandSkills          *deferredCommandSkills
 	commandOperations      *deferredCommandOperations
+	commandDispatcher      *command.Dispatcher
+	appOperations          *deferredAppOperations
 	mcp                    *mcp.Module
 	pluginReconciler       *plugin.PluginReconciler
 	personaRecorder        *telemetry.PersonaRecorder
@@ -1707,6 +1709,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	s.commandTurns = &deferredCommandTurns{}
 	s.commandSkills = &deferredCommandSkills{}
 	s.commandOperations = &deferredCommandOperations{}
+	s.appOperations = &deferredAppOperations{}
 	dispatcher, err := newChatCommandDispatcher(&chatCommandDeps{
 		sessions:   b.sessions,
 		events:     b.events,
@@ -1721,6 +1724,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	if err != nil {
 		return toolWiring{}, err
 	}
+	s.commandDispatcher = dispatcher
 	s.reviewerUndo = &lateReviewerUndo{}
 	built, err := buildServerChannelsWithSpeech(cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService, voiceNativeActive(b.result.CapabilityReport), b.liveVoiceRouter, s.reviewerUndo.Handle)
 	if err != nil {
@@ -2907,7 +2911,10 @@ func (b *build) buildOperations() error {
 	if err != nil {
 		return err
 	}
-	return b.server.commandOperations.bind(chat)
+	if err := b.server.commandOperations.bind(chat); err != nil {
+		return err
+	}
+	return b.server.appOperations.bind(chat)
 }
 
 func (b *build) operationFiles() *operation.FileDeps {
@@ -3106,11 +3113,17 @@ func (b *build) buildProbe() error {
 		if s.nodesMod != nil && cfg.Nodes.EffectiveEnabled(cfg.Channels.App.Enabled) {
 			nodesSvc = s.nodesMod.Service()
 		}
+		appEffects, effErr := newChannelEffects(b.db, b.logger)
+		if effErr != nil {
+			return effErr
+		}
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			s.canvasMod.Service(), s.talkMod.Manager(), s.reviewerMod, nodesSvc, onPairingOpened, b.logger,
+			s.canvasMod.Service(), s.talkMod.Manager(), s.reviewerMod, nodesSvc, onPairingOpened,
+			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
+			b.logger,
 		)
 		if appErr != nil {
 			return appErr

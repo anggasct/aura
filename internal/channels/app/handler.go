@@ -15,7 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/egress"
@@ -99,6 +101,10 @@ type HandlerOptions struct {
 	NodeHandler           StreamFrameHandler
 	NodeLifecycle         NodeLifecycleHandler
 	Reviewer              ReviewerControl
+	Commands              *command.Dispatcher
+	CommandEffects        chatcommand.Effects
+	Skills                command.Skills
+	Operations            OperationProjection
 	Clock                 func() time.Time
 	Logger                *slog.Logger
 }
@@ -128,8 +134,13 @@ type Handler struct {
 	nodeLifecycle         NodeLifecycleHandler
 	reviewer              ReviewerControl
 	reviewerResumeNonces  *reviewerResumeNonceStore
+	commands              *command.Dispatcher
+	commandEffects        chatcommand.Effects
+	skills                command.Skills
+	operations            OperationProjection
 	clock                 func() time.Time
 	logger                *slog.Logger
+	async                 *asyncCommands
 
 	publicLimiter     *fixedWindowLimiter
 	globalPairLimiter *fixedWindowLimiter
@@ -183,6 +194,11 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		nodeLifecycle:         opts.NodeLifecycle,
 		reviewer:              opts.Reviewer,
 		reviewerResumeNonces:  newReviewerResumeNonceStore(clock),
+		commands:              opts.Commands,
+		commandEffects:        opts.CommandEffects,
+		skills:                opts.Skills,
+		operations:            opts.Operations,
+		async:                 newAsyncCommands(),
 		clock:                 clock,
 		logger:                logger,
 		publicLimiter:         newFixedWindowLimiter(publicRatePerMin, time.Minute, clock),
@@ -276,6 +292,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handleListPersonas(w)
+		return
+	case path == "/v1/app/commands" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleCommandCatalog(w, r)
+		return
+	case strings.HasPrefix(path, "/v1/app/operations/") && r.Method == http.MethodPost:
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.routeOperations(w, r, dev, strings.TrimPrefix(path, "/v1/app/operations/"))
 		return
 	case path == "/v1/app/sessions" && r.Method == http.MethodGet:
 		if !requireCap(w, dev, appdevice.CapabilityChat) {
@@ -929,22 +957,54 @@ type sendMessagePayload struct {
 	AttachmentIDs []string `json:"attachment_ids,omitempty"`
 	TierHint      string   `json:"tier_hint,omitempty"`
 	EffortHint    string   `json:"effort_hint,omitempty"`
+	Skill         string   `json:"skill,omitempty"`
 }
 
-func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, sessionID, idempotencyKey string, body *sendMessagePayload) (res SubmitResult, resolvedSessionID string, err error) {
+type turnOverrides struct {
+	skill      *runtimeingress.SkillPin
+	tierHint   runtimeingress.TierHint
+	effortHint runtimeingress.EffortLevel
+	text       string
+}
+
+func (h *Handler) resolveTurnOverrides(ctx context.Context, body *sendMessagePayload, overrides *turnOverrides) (*turnOverrides, error) {
+	if overrides != nil {
+		return overrides, nil
+	}
+	tierHint, validTier := runtimeingress.ParseTierHint(body.TierHint)
+	if !validTier {
+		return nil, invalidArg("invalid tier_hint")
+	}
+	effortHint, validEffort := runtimeingress.ParseEffortLevel(body.EffortHint)
+	if !validEffort {
+		return nil, invalidArg("invalid effort_hint")
+	}
+	resolved := &turnOverrides{tierHint: tierHint, effortHint: effortHint}
+	name := strings.TrimSpace(body.Skill)
+	if name == "" {
+		return resolved, nil
+	}
+	if h.skills == nil {
+		return nil, fault.New(ErrorCodeSkillUnavailable, "skills are unavailable")
+	}
+	pin, err := h.skills.Activate(ctx, name)
+	if err != nil {
+		return nil, fault.New(ErrorCodeSkillUnavailable, "skill is not available: "+name)
+	}
+	resolved.skill = &pin
+	return resolved, nil
+}
+
+func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, sessionID, idempotencyKey string, body *sendMessagePayload, overrides *turnOverrides) (res SubmitResult, resolvedSessionID string, err error) {
 	if h.turns == nil {
 		return SubmitResult{}, "", fault.New(ErrorCodeUnavailable, "turn runtime is unavailable")
 	}
 	if body == nil {
 		return SubmitResult{}, "", invalidArg("message body is required")
 	}
-	tierHint, validTier := runtimeingress.ParseTierHint(body.TierHint)
-	if !validTier {
-		return SubmitResult{}, "", invalidArg("invalid tier_hint")
-	}
-	effortHint, validEffort := runtimeingress.ParseEffortLevel(body.EffortHint)
-	if !validEffort {
-		return SubmitResult{}, "", invalidArg("invalid effort_hint")
+	resolved, err := h.resolveTurnOverrides(ctx, body, overrides)
+	if err != nil {
+		return SubmitResult{}, "", err
 	}
 	sess, err := h.ensureOwnerAppSession(ctx, sessionID, dev.OwnerID)
 	if err != nil {
@@ -1001,8 +1061,9 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 		Parts:          parts,
 		IdempotencyKey: strings.TrimSpace(idempotencyKey),
 		AgentID:        sess.AgentID,
-		TierHint:       tierHint,
-		EffortHint:     effortHint,
+		TierHint:       resolved.tierHint,
+		EffortHint:     resolved.effortHint,
+		Skill:          resolved.skill,
 		StreamPartial:  true,
 	})
 	if err != nil {
@@ -1016,23 +1077,54 @@ func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request, dev 
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
-	submitted, resolvedSess, err := h.submitAppMessage(r.Context(), dev, sessionID, r.Header.Get("Idempotency-Key"), &body)
+	if inv, isCommand := h.slashInvocation(&body); isCommand {
+		h.handleSlashCommand(w, r, dev, sessionID, &inv, &body)
+		return
+	}
+	resolved, err := h.resolveTurnOverrides(r.Context(), &body, nil)
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
+	submitted, resolvedSess, err := h.submitAppMessage(r.Context(), dev, sessionID, r.Header.Get("Idempotency-Key"), &body, resolved)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeTurnAccepted(w, &submitted, resolvedSess, resolved)
+}
+
+func writeTurnAccepted(w http.ResponseWriter, submitted *SubmitResult, sessionID string, overrides *turnOverrides) {
+	var skillName string
+	var tierHint runtimeingress.TierHint
+	var effortHint runtimeingress.EffortLevel
+	if overrides != nil {
+		tierHint = overrides.tierHint
+		effortHint = overrides.effortHint
+		if overrides.skill != nil {
+			skillName = overrides.skill.SkillID
+		}
+	}
 	writeJSON(w, http.StatusAccepted, struct {
-		TurnID    string `json:"turn_id"`
-		SessionID string `json:"session_id"`
-		State     string `json:"state"`
-		Steered   bool   `json:"steered,omitempty"`
-		SteerID   string `json:"steer_id,omitempty"`
+		Kind       string                     `json:"kind"`
+		TurnID     string                     `json:"turn_id"`
+		SessionID  string                     `json:"session_id"`
+		State      string                     `json:"state"`
+		Steered    bool                       `json:"steered,omitempty"`
+		SteerID    string                     `json:"steer_id,omitempty"`
+		SkillName  string                     `json:"skill_name,omitempty"`
+		TierHint   runtimeingress.TierHint    `json:"tier_hint,omitempty"`
+		EffortHint runtimeingress.EffortLevel `json:"effort_hint,omitempty"`
 	}{
-		TurnID:    submitted.TurnID,
-		SessionID: resolvedSess,
-		State:     "accepted",
-		Steered:   submitted.Steered,
-		SteerID:   submitted.SteerID,
+		Kind:       responseKindTurn,
+		TurnID:     submitted.TurnID,
+		SessionID:  sessionID,
+		State:      "accepted",
+		Steered:    submitted.Steered,
+		SteerID:    submitted.SteerID,
+		SkillName:  skillName,
+		TierHint:   tierHint,
+		EffortHint: effortHint,
 	})
 }
 
@@ -1456,7 +1548,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 		code = ErrorCode(rawCode)
 		msg = err.Error()
 		switch rawCode {
-		case string(ErrorCodeInvalidArgument), string(appdevice.ErrorCodePushInvalid), canvasErrInvalidSpec:
+		case string(ErrorCodeInvalidArgument), string(ErrorCodeSkillUnavailable), string(appdevice.ErrorCodePushInvalid), canvasErrInvalidSpec:
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired):
 			status = http.StatusUnauthorized

@@ -40,6 +40,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/httpchat"
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
+	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
 	"github.com/anggasct/aura/internal/channels/kit/media"
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
@@ -5382,6 +5383,13 @@ func buildAppDevicesStatus(cfg *appchannel.Config) devices.StatusInfo {
 	}
 }
 
+type appCommandWiring struct {
+	dispatcher *command.Dispatcher
+	effects    chatcommand.Effects
+	skills     command.Skills
+	operations appchannel.OperationProjection
+}
+
 func buildAppChannel(
 	cfg *appconfig.Config,
 	db *sql.DB,
@@ -5403,6 +5411,7 @@ func buildAppChannel(
 	reviewerMod *reviewer.Module,
 	nodesSvc *nodes.Service,
 	onPairingOpened func(context.Context, *durable.ApprovalCard),
+	commands *appCommandWiring,
 	logger *slog.Logger,
 ) (*appchannel.Server, []health.RegisteredCheck, error) {
 	settings := &cfg.Channels.App
@@ -5444,6 +5453,10 @@ func buildAppChannel(
 			Nodes:           newAppNodeServiceAdapter(nodesSvc),
 			NodeHandler:     newAppNodeFrameHandler(nodesSvc),
 			NodeLifecycle:   newAppNodeLifecycleAdapter(nodesSvc),
+			Commands:        commands.dispatcher,
+			CommandEffects:  commands.effects,
+			Skills:          commands.skills,
+			Operations:      commands.operations,
 			Logger:          logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
@@ -6649,6 +6662,147 @@ func missingSession(err error) bool {
 	return errors.Is(err, sql.ErrNoRows) || (ok && code == turnstore.ErrorCodeSessionNotFound)
 }
 
+type channelCommandSessions struct {
+	messenger command.Sessions
+	app       command.Sessions
+}
+
+func (c *channelCommandSessions) route(caller *command.Caller) command.Sessions {
+	if caller != nil && caller.Channel == appchannel.CommandChannel {
+		return c.app
+	}
+	return c.messenger
+}
+
+func (c *channelCommandSessions) EventCount(ctx context.Context, sessionID string) (int, error) {
+	return c.messenger.EventCount(ctx, sessionID)
+}
+
+func (c *channelCommandSessions) Create(ctx context.Context, caller *command.Caller) (command.Session, error) {
+	return c.route(caller).Create(ctx, caller)
+}
+
+func (c *channelCommandSessions) Switch(ctx context.Context, caller *command.Caller, id string) (command.Session, error) {
+	return c.route(caller).Switch(ctx, caller, id)
+}
+
+type appCommandSessions struct {
+	sessions turnstore.SessionService
+	events   sequenceReader
+	now      func() time.Time
+}
+
+func (s *appCommandSessions) EventCount(ctx context.Context, sessionID string) (int, error) {
+	return (&discordCommandSessions{events: s.events}).EventCount(ctx, sessionID)
+}
+
+func (s *appCommandSessions) Create(ctx context.Context, caller *command.Caller) (command.Session, error) {
+	if caller == nil || caller.PrincipalID == "" || caller.AgentID == "" {
+		return command.Session{}, errors.New("an app session needs an owner and a persona")
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return command.Session{}, fmt.Errorf("app session token: %w", err)
+	}
+	now := time.Now().UTC()
+	if s.now != nil {
+		now = s.now().UTC()
+	}
+	sess := turn.Session{
+		ID:        caller.AgentID + "/app/" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw[:])),
+		OwnerID:   caller.PrincipalID,
+		AgentID:   caller.AgentID,
+		Origin:    string(turn.OriginApp),
+		Metadata:  json.RawMessage(`{}`),
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := s.sessions.Create(ctx, &sess); err != nil {
+		return command.Session{}, err
+	}
+	return command.Session{ID: sess.ID, OwnerID: sess.OwnerID, AgentID: sess.AgentID}, nil
+}
+
+func (s *appCommandSessions) Switch(ctx context.Context, caller *command.Caller, id string) (command.Session, error) {
+	if caller == nil || turn.IsReservedSessionID(id) {
+		return command.Session{}, command.Errorf(command.ErrorCodeNotSwitchable, "reserved for internal runs")
+	}
+	sess, err := s.sessions.Get(ctx, id)
+	if err != nil {
+		if missingSession(err) {
+			return command.Session{}, command.Errorf(command.ErrorCodeNotSwitchable, "not found")
+		}
+		return command.Session{}, err
+	}
+	if sess.OwnerID != caller.PrincipalID {
+		return command.Session{}, command.Errorf(command.ErrorCodeNotSwitchable, "owned by another principal")
+	}
+	return command.Session{ID: sess.ID, OwnerID: sess.OwnerID, AgentID: sess.AgentID}, nil
+}
+
+type deferredAppOperations struct {
+	chat atomic.Pointer[operation.Chat]
+}
+
+func (o *deferredAppOperations) bind(chat *operation.Chat) error {
+	if o == nil || chat == nil {
+		return invalidOptions("the app operations need a chat projection")
+	}
+	if !o.chat.CompareAndSwap(nil, chat) {
+		return invalidOptions("the app operations are already bound")
+	}
+	return nil
+}
+
+func (o *deferredAppOperations) load() (*operation.Chat, error) {
+	if o != nil {
+		if chat := o.chat.Load(); chat != nil {
+			return chat, nil
+		}
+	}
+	return nil, operation.NewError(operation.ErrorCodeSourceUnavailable, "operations are not ready yet")
+}
+
+func (o *deferredAppOperations) Catalog() []operation.ChatGroup {
+	chat, err := o.load()
+	if err != nil {
+		return nil
+	}
+	return chat.Catalog()
+}
+
+func (o *deferredAppOperations) Operation(id string) (*operation.Descriptor, error) {
+	chat, err := o.load()
+	if err != nil {
+		return nil, err
+	}
+	return chat.Operation(id)
+}
+
+func (o *deferredAppOperations) Preview(ctx context.Context, caller *operation.Caller, id string, input json.RawMessage) (operation.ChatPreview, error) {
+	chat, err := o.load()
+	if err != nil {
+		return operation.ChatPreview{}, err
+	}
+	return chat.Preview(ctx, caller, id, input)
+}
+
+func (o *deferredAppOperations) Confirm(ctx context.Context, caller *operation.Caller, id string, input json.RawMessage, previewDigest string) (operation.ChatPreview, error) {
+	chat, err := o.load()
+	if err != nil {
+		return operation.ChatPreview{}, err
+	}
+	return chat.Confirm(ctx, caller, id, input, previewDigest)
+}
+
+func (o *deferredAppOperations) Execute(ctx context.Context, call *operation.ChatExecution) (operation.ChatResult, error) {
+	chat, err := o.load()
+	if err != nil {
+		return operation.ChatResult{}, err
+	}
+	return chat.Execute(ctx, call)
+}
+
 type chatCommandDeps struct {
 	sessions   turnstore.SessionService
 	events     sequenceReader
@@ -6694,15 +6848,17 @@ func newChatCommandDispatcher(deps *chatCommandDeps) (*command.Dispatcher, error
 		return nil, invalidOptions("the chat command dispatcher needs its ports")
 	}
 	groups := operation.ChatGroups(deps.catalogs)
-	discordBinding, telegramBinding := discord.CommandBinding(), telegram.CommandBinding()
+	discordBinding, telegramBinding, appBinding := discord.CommandBinding(), telegram.CommandBinding(), appchannel.CommandBinding()
 	addOperationGroups(&discordBinding, groups)
 	addOperationGroups(&telegramBinding, groups)
-	registry, err := command.NewRegistry(append(command.Catalog(), groups...), discordBinding, telegramBinding)
+	addOperationGroups(&appBinding, groups)
+	registry, err := command.NewRegistry(append(command.Catalog(), groups...), discordBinding, telegramBinding, appBinding)
 	if err != nil {
 		return nil, err
 	}
+	messenger := &discordCommandSessions{sessions: deps.sessions, events: deps.events, pointers: deps.pointers}
 	return command.NewDispatcher(registry, &command.Ports{
-		Sessions:   &discordCommandSessions{sessions: deps.sessions, events: deps.events, pointers: deps.pointers},
+		Sessions:   &channelCommandSessions{messenger: messenger, app: &appCommandSessions{sessions: deps.sessions, events: deps.events}},
 		Turns:      deps.turns,
 		Skills:     deps.skills,
 		Operations: deps.operations,
