@@ -106,6 +106,14 @@ tools:
   #   max_log_entries: 50
   #   max_output_bytes: 65536
   #   ssh_identity_file: /etc/aura/secrets/git-push-id
+  # Workspace turn checkpoints for /rewind and pre-harvest safety snapshots.
+  checkpoints:
+    enabled: true
+    max_per_session: 50
+    retention: 336h0m0s
+    max_file_bytes: 10485760
+    max_snapshot_bytes: 268435456
+    max_files: 50000
 
 workflows:
   definitions_dir: /etc/aura/workflows

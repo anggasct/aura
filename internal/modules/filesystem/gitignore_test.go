@@ -80,7 +80,7 @@ secret.txt
 	for range 10 {
 		capped = capped.push(".", bigRules)
 	}
-	if len(capped.rules) != gitignoreMaxTotalRules {
-		t.Fatalf("cumulative rules = %d, want capped at %d", len(capped.rules), gitignoreMaxTotalRules)
+	if capped.inner.RuleCount() != gitignoreMaxTotalRules {
+		t.Fatalf("cumulative rules = %d, want capped at %d", capped.inner.RuleCount(), gitignoreMaxTotalRules)
 	}
 }

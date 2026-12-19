@@ -328,26 +328,62 @@ func InspectWorktree(ctx context.Context, worktreePath, baseRef string) (Worktre
 }
 
 func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, branchName string, deleteBranch bool) error {
+	_, _, err := RemoveWorktreeDetailed(ctx, repoRoot, worktreePath, branchName, deleteBranch)
+	return err
+}
+
+func RemoveWorktreeDetailed(ctx context.Context, repoRoot, worktreePath, branchName string, deleteBranch bool) (removedWorktree, deletedBranch bool, err error) {
 	if ctx == nil {
-		return errors.New("workspace: context must not be nil")
+		return false, false, errors.New("workspace: context must not be nil")
 	}
 	trimmedRepo := strings.TrimSpace(repoRoot)
 	trimmedWT := strings.TrimSpace(worktreePath)
 	if trimmedRepo == "" || trimmedWT == "" {
-		return nil
+		return false, false, nil
+	}
+	wtExisted := false
+	if _, statErr := os.Stat(trimmedWT); statErr == nil {
+		wtExisted = true
 	}
 	var firstErr error
-	if _, err := runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "worktree", "remove", "--force", trimmedWT); err != nil {
-		firstErr = err
+	if _, rmErr := runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "worktree", "remove", "--force", trimmedWT); rmErr != nil {
+		firstErr = rmErr
 		if removeErr := os.RemoveAll(trimmedWT); removeErr == nil {
 			_, _ = runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "worktree", "prune")
 			firstErr = nil
+			removedWorktree = wtExisted
+		}
+	} else {
+		removedWorktree = wtExisted
+	}
+	trimmedBranch := strings.TrimSpace(branchName)
+	if deleteBranch && strings.HasPrefix(trimmedBranch, DefaultWorktreeBranchPrefix) {
+		if _, brErr := runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "branch", "-D", trimmedBranch); brErr == nil {
+			deletedBranch = true
+		} else if firstErr == nil {
+			if _, verifyErr := runGitHelper(ctx, trimmedRepo, defaultInspectTimeout, "rev-parse", "--verify", "refs/heads/"+trimmedBranch); verifyErr == nil {
+				firstErr = brErr
+			}
 		}
 	}
-	if deleteBranch && strings.HasPrefix(strings.TrimSpace(branchName), DefaultWorktreeBranchPrefix) {
-		_, _ = runGitHelper(ctx, trimmedRepo, defaultWorktreeTimeout, "branch", "-D", strings.TrimSpace(branchName))
+	return removedWorktree, deletedBranch, firstErr
+}
+
+func hardenedGitEnv() []string {
+	pathEnv := os.Getenv("PATH")
+	if strings.TrimSpace(pathEnv) == "" {
+		pathEnv = "/usr/bin:/bin"
 	}
-	return firstErr
+	return []string{
+		"PATH=" + pathEnv,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_ASKPASS=",
+		"SSH_ASKPASS=",
+		"LC_ALL=C",
+	}
 }
 
 func runGitHelper(ctx context.Context, dir string, timeout time.Duration, args ...string) (string, error) {
@@ -363,20 +399,7 @@ func runGitHelper(ctx context.Context, dir string, timeout time.Duration, args .
 	)
 	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(runCtx, "git", fullArgs...)
-	pathEnv := os.Getenv("PATH")
-	if strings.TrimSpace(pathEnv) == "" {
-		pathEnv = "/usr/bin:/bin"
-	}
-	cmd.Env = []string{
-		"PATH=" + pathEnv,
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_OPTIONAL_LOCKS=0",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_ASKPASS=",
-		"SSH_ASKPASS=",
-		"LC_ALL=C",
-	}
+	cmd.Env = hardenedGitEnv()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -388,6 +411,54 @@ func runGitHelper(ctx context.Context, dir string, timeout time.Duration, args .
 		return "", fmt.Errorf("%w: %s", err, truncateUTF8(msg, 256))
 	}
 	return stdout.String(), nil
+}
+
+func runGitDirHelper(ctx context.Context, gitDir string, timeout time.Duration, args ...string) (string, error) {
+	out, err := runGitDirBytes(ctx, gitDir, timeout, args...)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func runGitDirBytes(ctx context.Context, gitDir string, timeout time.Duration, args ...string) ([]byte, error) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	fullArgs := make([]string, 0, len(args)+10)
+	fullArgs = append(fullArgs,
+		"--git-dir="+gitDir,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.pager=cat",
+		"-c", "core.quotePath=false",
+	)
+	fullArgs = append(fullArgs, args...)
+	cmd := exec.CommandContext(runCtx, "git", fullArgs...)
+	cmd.Env = hardenedGitEnv()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %s", err, truncateUTF8(msg, 256))
+	}
+	return stdout.Bytes(), nil
+}
+
+func newGitFastImportCmd(ctx context.Context, shadowRepo string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git",
+		"--git-dir="+shadowRepo,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.pager=cat",
+		"-c", "core.quotePath=false",
+		"fast-import", "--quiet",
+	)
+	cmd.Env = hardenedGitEnv()
+	return cmd
 }
 
 func truncateUTF8(value string, limit int) string {

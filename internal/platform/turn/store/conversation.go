@@ -70,3 +70,26 @@ func (s *sqliteConversationSessionStore) Clear(ctx context.Context, conversation
 	}
 	return nil
 }
+
+func RepointConversationSessions(ctx context.Context, db *sql.DB, fromSessionID, toSessionID string, now time.Time) error {
+	if db == nil {
+		return errorf(ErrorCodeInvalidArgument, "db must not be nil")
+	}
+	if fromSessionID == "" || toSessionID == "" {
+		return errorf(ErrorCodeInvalidArgument, "from and to session ids must not be empty")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	_, err := sqlite.Conn(ctx, db).ExecContext(ctx,
+		`UPDATE conversation_session SET session_id = ?, updated_at = ? WHERE session_id = ?`,
+		toSessionID, sqlite.FormatTime(now.UTC()), fromSessionID,
+	)
+	if err != nil {
+		if isConstraintForeignKey(err) {
+			return errorf(ErrorCodeSessionNotFound, "target session does not exist")
+		}
+		return classify(fmt.Errorf("repoint conversation sessions: %w", err))
+	}
+	return nil
+}

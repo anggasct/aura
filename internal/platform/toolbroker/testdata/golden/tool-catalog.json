@@ -1581,6 +1581,112 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_children_diff@v1",
+      "name": "aura_children_diff",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Inspect the bounded git diff of a child worktree\n\nReturns commits ahead, dirty status, changed files, diff stat, and UTF-8-bounded redacted unified patch for a child run isolated in a git worktree.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/children.diff/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "child run id"
+          },
+          "stat_only": {
+            "type": "boolean",
+            "description": "return only diff summary without unified patch",
+            "default": false
+          },
+          "max_bytes": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 65536,
+            "description": "maximum patch bytes to return",
+            "default": 32768
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "id",
+        "stat_only",
+        "max_bytes"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "children.diff",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_children_discard@v1",
+      "name": "aura_children_discard",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Discard a completed child worktree and its branch\n\nSafely removes a terminal child run's worktree directory and branch, requiring force=true when dirty or commits ahead exist, and marks harvest_state as discarded.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/children.discard/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "child run id"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "required when worktree is dirty or has commits ahead",
+            "default": false
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id",
+        "force"
+      ],
+      "has_validator": false,
+      "risk": "destructive",
+      "operation": "children.discard",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_children_list@v1",
       "name": "aura_children_list",
       "version": "v1",
@@ -1623,6 +1729,73 @@
       "has_validator": false,
       "risk": "read",
       "operation": "children.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_children_merge@v1",
+      "name": "aura_children_merge",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Integrate a completed child worktree into its base repository\n\nCaptures a pre-harvest workspace checkpoint, integrates a terminal child worktree branch using the selected strategy with atomic conflict rollback, records harvest state, and cleans up the worktree.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/children.merge/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "child run id"
+          },
+          "strategy": {
+            "type": "string",
+            "enum": [
+              "ff",
+              "squash",
+              "merge",
+              "cherry-pick"
+            ],
+            "description": "git integration strategy (ff, squash, merge, or cherry-pick)",
+            "default": "squash"
+          },
+          "commit_message": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "optional commit message for squash or merge"
+          },
+          "cleanup": {
+            "type": "boolean",
+            "description": "remove worktree and branch after successful merge",
+            "default": true
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id",
+        "strategy",
+        "commit_message",
+        "cleanup"
+      ],
+      "has_validator": false,
+      "risk": "destructive",
+      "operation": "children.merge",
       "fresh_approval": false,
       "owner_notice": false,
       "untrusted_output": false
@@ -12536,9 +12709,57 @@
       }
     },
     {
+      "tool_name": "aura_children_diff",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_children_discard",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
       "tool_name": "aura_children_list",
       "tool_version": "v1",
       "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_children_merge",
+      "tool_version": "v1",
+      "requires_approval": true,
       "required_capabilities": null,
       "allowed_trust": [
         "owner_input",

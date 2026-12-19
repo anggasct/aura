@@ -11,7 +11,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - browser: Manage pinned headless browser runtime and active browser sessions: status, install (host), remove (host), close?
 - canvas: Render and manage interactive native HUD panels: present?, update?, dismiss?, list
 - center: Inspect, steer, and cancel Command Center orchestration runs: status, log, cancel?, steer (owner)
-- children: Inspect and manage durable child agent runs: cancel?, list, show
+- children: Inspect and manage durable child agent runs: cancel?, list, show, diff, merge^, discard^
 - config: Inspect and validate the configuration: check, init (host), inspect, schema
 - cron: Manage scheduled recurring jobs: add^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs
 - devices: Pair, inspect, rename, grant capabilities, and revoke first-party app devices: status (owner), list (owner), pair (owner), revoke (owner), rename (owner), grant (owner)
@@ -40,7 +40,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - profile: Inspect and manage the learned owner profile: accept^, consolidate (owner), date^, entities, forget^, list, query, reject?, review (owner), set^, show, timeline
 - reviewer: Manage independent action reviewer rules and digests: status (owner), rule list (owner), rule show (owner), rule add^, rule update^, rule delete^, rule undo (owner), pause (owner), resume (owner), decisions (owner), digest show (owner), digest send (owner), suggestions (owner), suggestion dismiss (owner)
 - security: Manage owner approval and sandbox modes: status (owner), approval (owner), sandbox (owner), reset (owner)
-- sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?, mode (owner)
+- sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?, mode (owner), rewind (owner)
 - skills: Inspect and review agent skills: accept^, create?, disable?, doctor, install (owner), list, reject?, review, search, show, validate
 - staff: Delegate tasks to specialist personas and manage clarifications: specialists, delegate?, list, cancel?, answer
 - storage: SQLite storage, backup, and reconciliation operations: backup (host), gc (host), reconcile, restore (host), upgrade (host), verify (host)

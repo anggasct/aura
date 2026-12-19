@@ -15,6 +15,7 @@ const (
 	OperationExport     = "sessions.export"
 	OperationCompact    = "sessions.compact"
 	OperationMode       = "sessions.mode"
+	OperationRewind     = "sessions.rewind"
 )
 
 func int64Ptr(v int64) *int64 {
@@ -157,6 +158,35 @@ func Catalog() operation.Catalog {
 				},
 				Output: fieldsOutput(operation.OutputRecord,
 					"session_id", "effective_mode", "session_override", "default_mode", "updated",
+				),
+			},
+			{
+				ID:          OperationRewind,
+				Summary:     "List checkpoints or atomically rewind chat and workspace state",
+				Description: "Lists available workspace checkpoints when target is omitted, previews file deltas with dry_run, or rewinds chat history via immutable session fork and restores workspace files atomically with a pre-rewind safety checkpoint.",
+				Exposure:    operation.ExposureOwner,
+				Risk:        operation.RiskDestructive,
+				Commit:      operation.CommitTransactional,
+				Params: []operation.Param{
+					{Name: "target", Kind: operation.KindString, Position: 1, MaxLength: 64, Summary: "checkpoint id, turn id, or 1-based recent index (omit to list checkpoints)"},
+					{Name: "session", Kind: operation.KindString, MaxLength: 256, Summary: "session id (defaults to active session in chat)"},
+					{
+						Name: "mode",
+						Kind: operation.KindEnum,
+						Enum: []operation.EnumValue{
+							{Value: RewindModeBoth},
+							{Value: RewindModeChat},
+							{Value: RewindModeWorkspace},
+						},
+						Default: json.RawMessage(`"both"`),
+						Summary: "rewind scope (both, chat, or workspace)",
+					},
+					{Name: "dry_run", Kind: operation.KindBoolean, Default: json.RawMessage(`false`), Summary: "preview rewind delta without modifying disk or sessions"},
+				},
+				Output: fieldsOutput(operation.OutputRecord,
+					"session_id", "mode", "dry_run", "checkpoint_id", "event_sequence",
+					"new_session_id", "fork_id", "safety_checkpoint_id",
+					"restored_files", "deleted_files", "tainted", "workspace_diff", "checkpoints",
 				),
 			},
 		},

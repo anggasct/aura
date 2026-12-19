@@ -62,6 +62,15 @@ func (d *Dispatcher) planOperation(call *operationCall) (plan OperationPlan, tok
 	if err != nil {
 		return refuse(ErrorCodeUsage, tokenizeReply(err))
 	}
+	if def.Operation != "" {
+		if group, verb, ok := strings.Cut(def.Operation, "."); ok {
+			verbParts := strings.Split(verb, ".")
+			prefixed := make([]string, 0, len(verbParts)+len(tokens))
+			prefixed = append(prefixed, verbParts...)
+			prefixed = append(prefixed, tokens...)
+			return d.ports.Operations.Plan(group, prefixed), tokens
+		}
+	}
 	return d.ports.Operations.Plan(def.Name, tokens), tokens
 }
 
@@ -168,5 +177,9 @@ func (d *Dispatcher) Resume(ctx context.Context, req *ResumeRequest) (result Res
 }
 
 func (r *OperationReply) result() Result {
-	return Result{Lines: r.Lines, Diagnostic: r.Code != ErrorCodeOK, Code: r.Code, Record: r.Record, Fate: r.Fate}
+	res := Result{Lines: r.Lines, Diagnostic: r.Code != ErrorCodeOK, Code: r.Code, Record: r.Record, Fate: r.Fate}
+	if r.SessionID != "" {
+		res.Session = &Session{ID: r.SessionID}
+	}
+	return res
 }

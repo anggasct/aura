@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn/harness"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 const (
@@ -42,6 +43,7 @@ type Tools struct {
 	WebSearch                 search.Config               `json:"web_search"`
 	Git                       *gittools.Config            `json:"git,omitempty"`
 	ReadCache                 *toolbroker.ReadCacheConfig `json:"read_cache,omitempty"`
+	Checkpoints               workspace.CheckpointConfig  `json:"checkpoints"`
 }
 
 func DefaultTools() *Tools {
@@ -56,6 +58,7 @@ func DefaultTools() *Tools {
 		Exec:                      shellexec.Default(),
 		Fetch:                     fetch.Default(),
 		WebSearch:                 search.Default(),
+		Checkpoints:               workspace.DefaultCheckpointConfig(),
 	}
 }
 
@@ -102,7 +105,9 @@ func (t *Tools) Validate() error {
 		}
 	}
 	if t.ReadCache != nil {
-		return configkit.Under("read_cache", t.ReadCache.Validate())
+		if err := configkit.Under("read_cache", t.ReadCache.Validate()); err != nil {
+			return err
+		}
 	}
-	return nil
+	return configkit.Under("checkpoints", t.Checkpoints.Validate())
 }

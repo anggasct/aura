@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -48,6 +49,7 @@ func TestTerminalHelpMatchesTheRegistryGolden(t *testing.T) {
   /session [id]                                      show or switch to a session
   /new                                               start a new session
   /cancel                                            cancel the active turn
+  /rewind [target]                                   rewind chat and workspace to a checkpoint
   /skill <name> [request…]                           activate a skill
   /fast <message…>                                   run this turn on the fast model tier
   /deep <message…>                                   run this turn on the deep model tier
@@ -66,6 +68,65 @@ func TestTerminalHelpMatchesTheRegistryGolden(t *testing.T) {
 	if got := strings.Join(registry.Help(command.ChannelTerminal, principal.ClassOwner, true), "\n") + "\n"; got != out {
 		t.Errorf("terminal help is not the registry help:\n%s", got)
 	}
+}
+
+func TestTerminalRewindSwitchesActiveSessionID(t *testing.T) {
+	t.Parallel()
+	sessions := newFakeSessions()
+	runner := &fakeRunner{}
+	var stdout, stderr bytes.Buffer
+	var seenSessionIDs []string
+	ops := &stubTerminalOperations{
+		planFn: func(group string, tokens []string) command.OperationPlan {
+			if group != "sessions" || len(tokens) < 2 || tokens[0] != "rewind" || tokens[1] != "1" {
+				return command.OperationPlan{Refusal: &command.Result{Lines: []string{"unexpected plan"}, Diagnostic: true, Code: command.ErrorCodeUsage}}
+			}
+			return command.OperationPlan{Operation: "sessions.rewind", Input: []byte(`{"target":"1"}`)}
+		},
+		runFn: func(run *command.OperationRun) command.OperationReply {
+			seenSessionIDs = append(seenSessionIDs, run.Caller.SessionID)
+			return command.OperationReply{
+				Lines:     []string{"rewound to fork:new-sess"},
+				SessionID: "fork:new-sess",
+			}
+		},
+	}
+	console, err := New(&Deps{
+		Runner:     runner,
+		Sessions:   sessions,
+		In:         strings.NewReader("/rewind 1\n/status\n"),
+		Out:        &stdout,
+		Diag:       &stderr,
+		Config:     Default(),
+		Principal:  principal.OwnerID,
+		AgentID:    "main",
+		Operations: ops,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := console.Run(t.Context()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(seenSessionIDs) != 1 || seenSessionIDs[0] == "" || seenSessionIDs[0] == "fork:new-sess" {
+		t.Fatalf("rewind caller session ids = %v, want initial session id", seenSessionIDs)
+	}
+	if !strings.Contains(stdout.String(), "fork:new-sess") {
+		t.Fatalf("expected /status after /rewind to reflect switched session fork:new-sess, got:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+	}
+}
+
+type stubTerminalOperations struct {
+	planFn func(group string, tokens []string) command.OperationPlan
+	runFn  func(run *command.OperationRun) command.OperationReply
+}
+
+func (s *stubTerminalOperations) Plan(group string, tokens []string) command.OperationPlan {
+	return s.planFn(group, tokens)
+}
+
+func (s *stubTerminalOperations) Run(_ context.Context, run *command.OperationRun) command.OperationReply {
+	return s.runFn(run)
 }
 
 func TestTerminalCanonicalStatusAndCancel(t *testing.T) {

@@ -13,6 +13,8 @@ const (
 	ErrorCodeTranscriptTooLarge     ErrorCode = "transcript_too_large"
 	ErrorCodeTranscriptExportExists ErrorCode = "transcript_export_exists"
 	ErrorCodeInvalidArgument        ErrorCode = "invalid_argument"
+	ErrorCodeRewindConflict         ErrorCode = "command_conflict"
+	ErrorCodeRewindUnavailable      ErrorCode = "rewind_unavailable"
 )
 
 func errorf(code ErrorCode, format string, args ...any) error {
