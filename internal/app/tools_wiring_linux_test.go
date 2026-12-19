@@ -421,20 +421,27 @@ func TestBuiltinToolExecutorSpillsOversizedResultsToArtifacts(t *testing.T) {
 		t.Fatalf("execute read_file: %v", err)
 	}
 	var envelope struct {
-		ArtifactID string `json:"artifact_id"`
-		Digest     string `json:"digest"`
-		SizeBytes  int64  `json:"size_bytes"`
-		Truncated  bool   `json:"truncated"`
-		Body       string `json:"body"`
+		ArtifactID  string `json:"artifact_id"`
+		Digest      string `json:"digest"`
+		SizeBytes   int64  `json:"size_bytes"`
+		Offloaded   bool   `json:"offloaded"`
+		Truncated   bool   `json:"truncated"`
+		HeadPreview string `json:"head_preview"`
+		TailPreview string `json:"tail_preview"`
+		InspectHint string `json:"inspect_hint"`
+		Body        string `json:"body"`
 	}
 	if err := json.Unmarshal(output.Output, &envelope); err != nil {
 		t.Fatalf("decode envelope: %v (%s)", err, output.Output)
 	}
-	if envelope.ArtifactID == "" {
+	if envelope.ArtifactID == "" || !envelope.Offloaded {
 		t.Fatalf("oversized result did not spill to an artifact: %s", output.Output)
 	}
-	if envelope.Truncated {
-		t.Fatalf("artifact spill must not be marked truncated: %s", output.Output)
+	if !envelope.Truncated {
+		t.Fatalf("artifact spill envelope must mark inline preview truncated: %s", output.Output)
+	}
+	if envelope.HeadPreview == "" && envelope.TailPreview == "" {
+		t.Fatalf("artifact spill envelope lacks preview text: %s", output.Output)
 	}
 	if envelope.Digest == "" || envelope.SizeBytes == 0 {
 		t.Fatalf("envelope lacks digest/size: %s", output.Output)
