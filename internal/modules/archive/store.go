@@ -33,28 +33,27 @@ func (s *SQLiteStore) DB() *sql.DB {
 	return s.db
 }
 
-func (s *SQLiteStore) LatestTombstoneHead(ctx context.Context, ownerID string) (string, error) {
+func (s *SQLiteStore) LatestTombstoneHead(ctx context.Context, ownerID string) (seq int64, head string, err error) {
 	if s == nil || s.db == nil {
-		return "", errorf(ErrorCodeInvalidArgument, "archive store must not be nil")
+		return 0, "", errorf(ErrorCodeInvalidArgument, "archive store must not be nil")
 	}
 	if strings.TrimSpace(ownerID) == "" {
-		return "", errorf(ErrorCodeInvalidArgument, "owner id must not be empty")
+		return 0, "", errorf(ErrorCodeInvalidArgument, "owner id must not be empty")
 	}
-	var head string
-	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT entry_sha256
+	err = sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT seq, entry_sha256
 		FROM archive_tombstone
 		WHERE owner_id = ?
-		ORDER BY created_at DESC, id DESC
+		ORDER BY seq DESC
 		LIMIT 1
-	`, ownerID).Scan(&head)
+	`, ownerID).Scan(&seq, &head)
 	if errors.Is(err, sql.ErrNoRows) {
-		return genesisTombstoneHash, nil
+		return 0, genesisTombstoneHash, nil
 	}
 	if err != nil {
-		return "", classifyStorageError(err, "failed to read tombstone chain head")
+		return 0, "", classifyStorageError(err, "failed to read tombstone chain head")
 	}
-	return head, nil
+	return seq, head, nil
 }
 
 func (s *SQLiteStore) AppendTombstone(ctx context.Context, t *Tombstone) error {
@@ -69,11 +68,11 @@ func (s *SQLiteStore) AppendTombstone(ctx context.Context, t *Tombstone) error {
 	}
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO archive_tombstone (
-			id, owner_id, target_kind, target_id, reason,
+			id, owner_id, seq, target_kind, target_id, reason,
 			prev_tombstone_sha256, entry_sha256,
 			sig_alg, signer_key_id, signature_b64, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, t.ID, t.OwnerID, t.TargetKind, t.TargetID, t.Reason,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, t.ID, t.OwnerID, t.Seq, t.TargetKind, t.TargetID, t.Reason,
 		t.PrevTombstoneSHA256, t.EntrySHA256,
 		t.SigAlg, t.SignerKeyID, t.SignatureB64, t.CreatedAt)
 	if err != nil {
@@ -94,11 +93,11 @@ func (s *SQLiteStore) InsertTombstoneIdempotent(ctx context.Context, t *Tombston
 	}
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT OR IGNORE INTO archive_tombstone (
-			id, owner_id, target_kind, target_id, reason,
+			id, owner_id, seq, target_kind, target_id, reason,
 			prev_tombstone_sha256, entry_sha256,
 			sig_alg, signer_key_id, signature_b64, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, t.ID, t.OwnerID, t.TargetKind, t.TargetID, t.Reason,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, t.ID, t.OwnerID, t.Seq, t.TargetKind, t.TargetID, t.Reason,
 		t.PrevTombstoneSHA256, t.EntrySHA256,
 		t.SigAlg, t.SignerKeyID, t.SignatureB64, t.CreatedAt)
 	if err != nil {
@@ -119,12 +118,12 @@ func (s *SQLiteStore) ListTombstones(ctx context.Context, ownerID string) ([]Tom
 		return nil, errorf(ErrorCodeInvalidArgument, "owner id must not be empty")
 	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
-		SELECT id, owner_id, target_kind, target_id, reason,
+		SELECT id, owner_id, seq, target_kind, target_id, reason,
 		       prev_tombstone_sha256, entry_sha256,
 		       sig_alg, signer_key_id, signature_b64, created_at
 		FROM archive_tombstone
 		WHERE owner_id = ?
-		ORDER BY created_at ASC, id ASC
+		ORDER BY seq ASC
 	`, ownerID)
 	if err != nil {
 		return nil, classifyStorageError(err, "failed to list archive tombstones")
@@ -135,7 +134,7 @@ func (s *SQLiteStore) ListTombstones(ctx context.Context, ownerID string) ([]Tom
 	for rows.Next() {
 		var t Tombstone
 		if err := rows.Scan(
-			&t.ID, &t.OwnerID, &t.TargetKind, &t.TargetID, &t.Reason,
+			&t.ID, &t.OwnerID, &t.Seq, &t.TargetKind, &t.TargetID, &t.Reason,
 			&t.PrevTombstoneSHA256, &t.EntrySHA256,
 			&t.SigAlg, &t.SignerKeyID, &t.SignatureB64, &t.CreatedAt,
 		); err != nil {

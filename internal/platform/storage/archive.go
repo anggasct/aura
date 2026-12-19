@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -190,21 +191,119 @@ func (s *ArtifactArchiveStore) ImportArtifact(ctx context.Context, rec *ArchiveA
 	return n > 0, nil
 }
 
-func (s *ArtifactArchiveStore) DeleteOwnerArtifact(ctx context.Context, ownerID, artifactID string) (bool, error) {
+func (s *ArtifactArchiveStore) DeleteOwnerArtifact(ctx context.Context, ownerID, artifactID string) (deleted bool, unlinked []string, err error) {
 	if s == nil || s.db == nil {
-		return false, errNilArgument("artifact archive store")
+		return false, nil, errNilArgument("artifact archive store")
 	}
-	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+	conn := sqlite.Conn(ctx, s.db)
+	var digest string
+	err = conn.QueryRowContext(ctx, `
+		SELECT ar.blob_digest
+		FROM artifact_ref ar
+		INNER JOIN session s ON s.id = ar.session_id
+		WHERE ar.id = ? AND s.owner_id = ?
+	`, artifactID, ownerID).Scan(&digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, sqlite.Classify(err)
+	}
+	res, err := conn.ExecContext(ctx, `
 		DELETE FROM artifact_ref
 		WHERE id = ?
 		  AND session_id IN (SELECT id FROM session WHERE owner_id = ?)
 	`, artifactID, ownerID)
 	if err != nil {
-		return false, sqlite.Classify(err)
+		return false, nil, sqlite.Classify(err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, sqlite.Classify(err)
+		return false, nil, sqlite.Classify(err)
 	}
-	return n > 0, nil
+	unlinked, err = s.pruneUnreferencedBlobs(ctx, []string{digest})
+	if err != nil {
+		return n > 0, nil, err
+	}
+	return n > 0, unlinked, nil
+}
+
+func (s *ArtifactArchiveStore) DeleteSessionArtifacts(ctx context.Context, ownerID, sessionID string) ([]string, error) {
+	if s == nil || s.db == nil {
+		return nil, errNilArgument("artifact archive store")
+	}
+	conn := sqlite.Conn(ctx, s.db)
+	rows, err := conn.QueryContext(ctx, `
+		SELECT DISTINCT ar.blob_digest
+		FROM artifact_ref ar
+		INNER JOIN session s ON s.id = ar.session_id
+		WHERE ar.session_id = ? AND s.owner_id = ?
+	`, sessionID, ownerID)
+	if err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var digests []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, sqlite.Classify(err)
+		}
+		digests = append(digests, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	if len(digests) == 0 {
+		return nil, nil
+	}
+	if _, err := conn.ExecContext(ctx, `
+		DELETE FROM artifact_ref
+		WHERE session_id = ?
+		  AND session_id IN (SELECT id FROM session WHERE owner_id = ?)
+	`, sessionID, ownerID); err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	return s.pruneUnreferencedBlobs(ctx, digests)
+}
+
+func (s *ArtifactArchiveStore) pruneUnreferencedBlobs(ctx context.Context, digests []string) ([]string, error) {
+	conn := sqlite.Conn(ctx, s.db)
+	var unlinked []string
+	for _, digest := range digests {
+		var refs int
+		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifact_ref WHERE blob_digest = ?`, digest).Scan(&refs); err != nil {
+			return nil, sqlite.Classify(err)
+		}
+		if refs > 0 {
+			continue
+		}
+		var relPath string
+		err := conn.QueryRowContext(ctx, `SELECT relative_path FROM blob WHERE digest = ?`, digest).Scan(&relPath)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, sqlite.Classify(err)
+		}
+		if _, err := conn.ExecContext(ctx, `DELETE FROM blob WHERE digest = ?`, digest); err != nil {
+			return nil, sqlite.Classify(err)
+		}
+		unlinked = append(unlinked, relPath)
+	}
+	return unlinked, nil
+}
+
+func (s *ArtifactArchiveStore) UnlinkBlobs(relPaths []string) {
+	if s == nil || strings.TrimSpace(s.root) == "" || len(relPaths) == 0 {
+		return
+	}
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	for _, relPath := range relPaths {
+		_ = root.Remove(filepath.FromSlash(relPath))
+	}
 }

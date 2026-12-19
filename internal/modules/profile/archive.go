@@ -180,3 +180,143 @@ func (s *SQLiteStore) DeleteOwnerEntityForArchive(ctx context.Context, ownerID, 
 	}
 	return n > 0, nil
 }
+
+type ArchiveEvidence struct {
+	ID                    string
+	FactID                string
+	SourceEventID         *string
+	SourceDocID           *string
+	SourceDigest          string
+	ExtractorProvider     *string
+	ExtractorModel        *string
+	ExtractorModelVersion *string
+	PromptVersion         *string
+	PromptDigest          *string
+	ObservedAt            string
+}
+
+func (s *SQLiteStore) ListOwnerEvidenceForArchive(ctx context.Context, ownerID string) ([]ArchiveEvidence, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "profile store must not be nil")
+	}
+	if strings.TrimSpace(ownerID) == "" {
+		return nil, fault.New(ErrorCodeInvalidArgument, "owner id must not be empty")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT pe.id, pe.fact_id, pe.source_event_id, pe.source_doc_id, pe.source_digest,
+		       pe.extractor_provider, pe.extractor_model, pe.extractor_model_version,
+		       pe.prompt_version, pe.prompt_digest, pe.observed_at
+		FROM profile_evidence pe
+		INNER JOIN profile_fact pf ON pf.id = pe.fact_id
+		WHERE pf.owner_id = ?
+		ORDER BY pe.observed_at ASC, pe.id ASC
+	`, ownerID)
+	if err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]ArchiveEvidence, 0)
+	for rows.Next() {
+		var rec ArchiveEvidence
+		var srcEvent, srcDoc, extProv, extModel, extVer, promptVer, promptDigest sql.NullString
+		if err := rows.Scan(
+			&rec.ID, &rec.FactID, &srcEvent, &srcDoc, &rec.SourceDigest,
+			&extProv, &extModel, &extVer, &promptVer, &promptDigest, &rec.ObservedAt,
+		); err != nil {
+			return nil, sqlite.Classify(err)
+		}
+		if srcEvent.Valid {
+			v := srcEvent.String
+			rec.SourceEventID = &v
+		}
+		if srcDoc.Valid {
+			v := srcDoc.String
+			rec.SourceDocID = &v
+		}
+		if extProv.Valid {
+			v := extProv.String
+			rec.ExtractorProvider = &v
+		}
+		if extModel.Valid {
+			v := extModel.String
+			rec.ExtractorModel = &v
+		}
+		if extVer.Valid {
+			v := extVer.String
+			rec.ExtractorModelVersion = &v
+		}
+		if promptVer.Valid {
+			v := promptVer.String
+			rec.PromptVersion = &v
+		}
+		if promptDigest.Valid {
+			v := promptDigest.String
+			rec.PromptDigest = &v
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) ImportArchiveEvidence(ctx context.Context, rec *ArchiveEvidence) (bool, error) {
+	if s == nil || s.db == nil || rec == nil {
+		return false, fault.New(ErrorCodeInvalidArgument, "profile store and evidence must not be nil")
+	}
+	var srcEvent, srcDoc, extProv, extModel, extVer, promptVer, promptDigest any
+	if rec.SourceEventID != nil {
+		srcEvent = *rec.SourceEventID
+	}
+	if rec.SourceDocID != nil {
+		srcDoc = *rec.SourceDocID
+	}
+	if rec.ExtractorProvider != nil {
+		extProv = *rec.ExtractorProvider
+	}
+	if rec.ExtractorModel != nil {
+		extModel = *rec.ExtractorModel
+	}
+	if rec.ExtractorModelVersion != nil {
+		extVer = *rec.ExtractorModelVersion
+	}
+	if rec.PromptVersion != nil {
+		promptVer = *rec.PromptVersion
+	}
+	if rec.PromptDigest != nil {
+		promptDigest = *rec.PromptDigest
+	}
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT OR IGNORE INTO profile_evidence (
+			id, fact_id, source_event_id, source_doc_id, source_digest,
+			extractor_provider, extractor_model, extractor_model_version,
+			prompt_version, prompt_digest, observed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, rec.ID, rec.FactID, srcEvent, srcDoc, rec.SourceDigest,
+		extProv, extModel, extVer, promptVer, promptDigest, rec.ObservedAt)
+	if err != nil {
+		return false, sqlite.Classify(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, sqlite.Classify(err)
+	}
+	return n > 0, nil
+}
+
+func (s *SQLiteStore) DeleteSessionEvidenceForArchive(ctx context.Context, ownerID, sessionID string) error {
+	if s == nil || s.db == nil {
+		return fault.New(ErrorCodeInvalidArgument, "profile store must not be nil")
+	}
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		DELETE FROM profile_evidence
+		WHERE fact_id IN (SELECT id FROM profile_fact WHERE owner_id = ?)
+		  AND source_event_id IN (SELECT id FROM runtime_event WHERE session_id = ?)
+	`, ownerID, sessionID)
+	if err != nil {
+		return sqlite.Classify(err)
+	}
+	return nil
+}

@@ -35,10 +35,10 @@ table app_push_delivery on app_push_delivery
 CREATE TABLE app_push_delivery (id TEXT PRIMARY KEY CHECK (length(trim(id)) > 0), device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE, event_type TEXT NOT NULL CHECK (event_type IN ('approval', 'clarification', 'turn_completed', 'proactive_alert', 'incoming_call')), ref_id TEXT NOT NULL CHECK (length(trim(ref_id)) > 0), priority TEXT NOT NULL CHECK (priority IN ('normal', 'time_sensitive', 'urgent')), collapse_key TEXT NOT NULL DEFAULT '', state TEXT NOT NULL CHECK (state IN ('pending', 'held', 'delivered', 'failed', 'superseded', 'fallback_sent')), attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0), not_before TEXT NOT NULL DEFAULT '', last_error_code TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
 
 table archive_audit_log on archive_audit_log
-CREATE TABLE archive_audit_log (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, action TEXT NOT NULL CHECK (action IN ('export','verify','import','rewrap','forget','rebuild_indices')), archive_id TEXT NOT NULL DEFAULT '', manifest_sha256 TEXT NOT NULL DEFAULT '', crypto_suite TEXT NOT NULL DEFAULT '', record_count INTEGER NOT NULL DEFAULT 0, artifact_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)
+CREATE TABLE archive_audit_log (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), action TEXT NOT NULL CHECK (action IN ('export','verify','import','rewrap','forget','rebuild_indices')), archive_id TEXT NOT NULL DEFAULT '', manifest_sha256 TEXT NOT NULL DEFAULT '', crypto_suite TEXT NOT NULL DEFAULT '', record_count INTEGER NOT NULL DEFAULT 0 CHECK (record_count >= 0), artifact_count INTEGER NOT NULL DEFAULT 0 CHECK (artifact_count >= 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0))
 
 table archive_tombstone on archive_tombstone
-CREATE TABLE archive_tombstone (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, target_kind TEXT NOT NULL CHECK (target_kind IN ('session','memory_document','profile_fact','artifact','entity','playbook')), target_id TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', prev_tombstone_sha256 TEXT NOT NULL, entry_sha256 TEXT NOT NULL UNIQUE, sig_alg TEXT NOT NULL, signer_key_id TEXT NOT NULL, signature_b64 TEXT NOT NULL, created_at TEXT NOT NULL)
+CREATE TABLE archive_tombstone (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), seq INTEGER NOT NULL CHECK (seq > 0), target_kind TEXT NOT NULL CHECK (target_kind IN ('session','memory_document','profile_fact','artifact','entity','playbook')), target_id TEXT NOT NULL CHECK (length(trim(target_id)) > 0), reason TEXT NOT NULL DEFAULT '', prev_tombstone_sha256 TEXT NOT NULL CHECK (length(prev_tombstone_sha256) = 64), entry_sha256 TEXT NOT NULL UNIQUE CHECK (length(entry_sha256) = 64), sig_alg TEXT NOT NULL CHECK (length(trim(sig_alg)) > 0), signer_key_id TEXT NOT NULL CHECK (length(trim(signer_key_id)) > 0), signature_b64 TEXT NOT NULL CHECK (length(trim(signature_b64)) > 0), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), UNIQUE (owner_id, seq), UNIQUE (owner_id, prev_tombstone_sha256))
 
 table artifact_ref on artifact_ref
 CREATE TABLE artifact_ref (id TEXT PRIMARY KEY, blob_digest TEXT NOT NULL REFERENCES blob(digest) ON DELETE RESTRICT, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, event_id TEXT REFERENCES runtime_event(id) ON DELETE SET NULL, filename TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL)
@@ -481,8 +481,14 @@ CREATE INDEX app_push_delivery_collapse_idx ON app_push_delivery(device_id, coll
 index app_push_delivery_pending_idx on app_push_delivery
 CREATE INDEX app_push_delivery_pending_idx ON app_push_delivery(state, not_before)
 
+index archive_audit_log_owner_created_idx on archive_audit_log
+CREATE INDEX archive_audit_log_owner_created_idx ON archive_audit_log(owner_id, created_at DESC, id DESC)
+
 index archive_tombstone_owner_created_idx on archive_tombstone
 CREATE INDEX archive_tombstone_owner_created_idx ON archive_tombstone(owner_id, created_at, id)
+
+index archive_tombstone_owner_seq_idx on archive_tombstone
+CREATE INDEX archive_tombstone_owner_seq_idx ON archive_tombstone(owner_id, seq)
 
 index archive_tombstone_target_idx on archive_tombstone
 CREATE INDEX archive_tombstone_target_idx ON archive_tombstone(owner_id, target_kind, target_id)
