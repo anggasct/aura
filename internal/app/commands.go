@@ -877,10 +877,33 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 				return nil, err
 			}
 		}
+		var cliCheckpoints *workspace.CheckpointManager
+		var cliTracker *workspace.Tracker
+		if cfg.Tools != nil {
+			cliTracker = workspace.NewTracker(cfg.Tools.Workspace, workspace.NewTaintStore(a.db), cfg.Tools.WorkspaceTaintScanEntries, nil, a.logger)
+			if cfg.Tools.Checkpoints.Enabled {
+				if dataRoot, dErr := storage.ResolveDataRoot(&cfg.Storage); dErr == nil && strings.TrimSpace(dataRoot) != "" {
+					if chkMgr, chkErr := workspace.NewCheckpointManager(&workspace.CheckpointManagerDeps{
+						DB:       a.db,
+						DataRoot: dataRoot,
+						Config:   cfg.Tools.Checkpoints,
+						Tracker:  cliTracker,
+						Logger:   a.logger,
+					}); chkErr == nil {
+						cliCheckpoints = chkMgr
+					}
+				}
+			}
+		}
 		childOperations, err = child.NewOperations(&child.OperationDeps{
-			Store:    childStore,
-			Registry: childRegistry,
-			Runs:     childRuns,
+			Store:       childStore,
+			Harvests:    childStore,
+			Sessions:    turnstore.NewSessionService(a.db),
+			Registry:    childRegistry,
+			Runs:        childRuns,
+			Checkpoints: cliCheckpoints,
+			Tracker:     cliTracker,
+			Vault:       resolvedAllSecrets(cfg),
 		})
 		if err != nil {
 			return nil, err
@@ -1182,12 +1205,28 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if operationGroupEnabled(cfg, goals.GroupName) {
 		proactiveMod.RegisterSource(&goalsProactiveSource{service: goalsMod.Service()})
 	}
+	var cliTurnCheckpoints *workspace.CheckpointManager
+	if cfg.Tools != nil && cfg.Tools.Checkpoints.Enabled {
+		if dataRoot, dErr := storage.ResolveDataRoot(&cfg.Storage); dErr == nil && strings.TrimSpace(dataRoot) != "" {
+			cliTracker := workspace.NewTracker(cfg.Tools.Workspace, workspace.NewTaintStore(a.db), cfg.Tools.WorkspaceTaintScanEntries, nil, a.logger)
+			if chkMgr, chkErr := workspace.NewCheckpointManager(&workspace.CheckpointManagerDeps{
+				DB:       a.db,
+				DataRoot: dataRoot,
+				Config:   cfg.Tools.Checkpoints,
+				Tracker:  cliTracker,
+				Logger:   a.logger,
+			}); chkErr == nil {
+				cliTurnCheckpoints = chkMgr
+			}
+		}
+	}
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
 		DB:                  a.db,
 		Config:              &cfg.Replay,
 		DefaultDeliveryMode: cfg.Runtime.DeliveryMode,
 		Vault:               resolvedAllSecrets(cfg),
 		Compactor:           sessionCompactorOrNil(compactionMod),
+		Checkpoints:         cliTurnCheckpoints,
 		Logger:              a.logger,
 	})
 	voiceMod, _, speechSvc, err := buildSpeechAndVoice(cfg, a.db, artifactRoot, usageLedger, nil, nil, voiceNativeCapabilityStatus(a.result.CapabilityReport), a.logger)

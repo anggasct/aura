@@ -637,7 +637,7 @@ func findWalkDir(ctx context.Context, root int, relDir string, depth int, ig *gi
 
 func loadConfinedAncestorGitignores(root int, relTarget string) *gitignoreStack {
 	stack := newGitignoreStack()
-	clean := normalizeSlashPath(relTarget)
+	clean := workspace.NormalizeIgnorePath(relTarget)
 	if clean == "" || clean == "." {
 		return stack
 	}
@@ -759,5 +759,5 @@ func matchGlob(pattern, target string) (bool, error) {
 		patSegs = append(patSegs, seg)
 	}
 	targetSegs := strings.Split(strings.TrimPrefix(target, "./"), "/")
-	return matchGlobSegments(patSegs, targetSegs), nil
+	return workspace.MatchIgnoreGlobSegments(patSegs, targetSegs), nil
 }

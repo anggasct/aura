@@ -350,6 +350,23 @@ func RemoveWorktree(ctx context.Context, repoRoot, worktreePath, branchName stri
 	return firstErr
 }
 
+func hardenedGitEnv() []string {
+	pathEnv := os.Getenv("PATH")
+	if strings.TrimSpace(pathEnv) == "" {
+		pathEnv = "/usr/bin:/bin"
+	}
+	return []string{
+		"PATH=" + pathEnv,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_ASKPASS=",
+		"SSH_ASKPASS=",
+		"LC_ALL=C",
+	}
+}
+
 func runGitHelper(ctx context.Context, dir string, timeout time.Duration, args ...string) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -363,20 +380,7 @@ func runGitHelper(ctx context.Context, dir string, timeout time.Duration, args .
 	)
 	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(runCtx, "git", fullArgs...)
-	pathEnv := os.Getenv("PATH")
-	if strings.TrimSpace(pathEnv) == "" {
-		pathEnv = "/usr/bin:/bin"
-	}
-	cmd.Env = []string{
-		"PATH=" + pathEnv,
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_OPTIONAL_LOCKS=0",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_ASKPASS=",
-		"SSH_ASKPASS=",
-		"LC_ALL=C",
-	}
+	cmd.Env = hardenedGitEnv()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -388,6 +392,54 @@ func runGitHelper(ctx context.Context, dir string, timeout time.Duration, args .
 		return "", fmt.Errorf("%w: %s", err, truncateUTF8(msg, 256))
 	}
 	return stdout.String(), nil
+}
+
+func runGitDirHelper(ctx context.Context, gitDir string, timeout time.Duration, args ...string) (string, error) {
+	out, err := runGitDirBytes(ctx, gitDir, timeout, args...)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func runGitDirBytes(ctx context.Context, gitDir string, timeout time.Duration, args ...string) ([]byte, error) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	fullArgs := make([]string, 0, len(args)+10)
+	fullArgs = append(fullArgs,
+		"--git-dir="+gitDir,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.pager=cat",
+		"-c", "core.quotePath=false",
+	)
+	fullArgs = append(fullArgs, args...)
+	cmd := exec.CommandContext(runCtx, "git", fullArgs...)
+	cmd.Env = hardenedGitEnv()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %s", err, truncateUTF8(msg, 256))
+	}
+	return stdout.Bytes(), nil
+}
+
+func newGitFastImportCmd(ctx context.Context, shadowRepo string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git",
+		"--git-dir="+shadowRepo,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.pager=cat",
+		"-c", "core.quotePath=false",
+		"fast-import", "--quiet",
+	)
+	cmd.Env = hardenedGitEnv()
+	return cmd
 }
 
 func truncateUTF8(value string, limit int) string {

@@ -15,7 +15,6 @@ import (
 	"log/slog"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -683,15 +682,31 @@ func (m *CheckpointManager) getPreTurn(ctx context.Context, sessionID, turnID st
 	return chk, true, nil
 }
 
+type prunedCheckpointRow struct {
+	id         string
+	shadowRepo string
+}
+
+func (m *CheckpointManager) queryPrunedCheckpoints(ctx context.Context, query string, args ...any) []prunedCheckpointRow {
+	rows, err := sqlite.Conn(ctx, m.db).QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+	var out []prunedCheckpointRow
+	for rows.Next() {
+		var p prunedCheckpointRow
+		if scanErr := rows.Scan(&p.id, &p.shadowRepo); scanErr == nil {
+			out = append(out, p)
+		}
+	}
+	_ = rows.Err()
+	return out
+}
+
 func (m *CheckpointManager) enforceRetention(ctx context.Context, sessionID string, now time.Time) {
 	cutoff := now.Add(-time.Duration(m.cfg.Retention)).UTC().Format(time.RFC3339Nano)
-	type prunedRow struct {
-		id         string
-		shadowRepo string
-	}
-	toDelete := make([]prunedRow, 0)
-
-	rows, err := sqlite.Conn(ctx, m.db).QueryContext(ctx,
+	toDelete := m.queryPrunedCheckpoints(ctx,
 		`SELECT id, shadow_repo FROM workspace_checkpoint
 		WHERE session_id = ?
 		ORDER BY created_at DESC, id DESC
@@ -699,33 +714,12 @@ func (m *CheckpointManager) enforceRetention(ctx context.Context, sessionID stri
 		sessionID,
 		m.cfg.MaxPerSession,
 	)
-	if err == nil {
-		for rows.Next() {
-			var p prunedRow
-			if scanErr := rows.Scan(&p.id, &p.shadowRepo); scanErr == nil {
-				toDelete = append(toDelete, p)
-			}
-		}
-		_ = rows.Err()
-		_ = rows.Close()
-	}
-
-	expRows, expErr := sqlite.Conn(ctx, m.db).QueryContext(ctx,
+	toDelete = append(toDelete, m.queryPrunedCheckpoints(ctx,
 		`SELECT id, shadow_repo FROM workspace_checkpoint
 		WHERE session_id = ? AND created_at < ?`,
 		sessionID,
 		cutoff,
-	)
-	if expErr == nil {
-		for expRows.Next() {
-			var p prunedRow
-			if scanErr := expRows.Scan(&p.id, &p.shadowRepo); scanErr == nil {
-				toDelete = append(toDelete, p)
-			}
-		}
-		_ = expRows.Err()
-		_ = expRows.Close()
-	}
+	)...)
 
 	seen := make(map[string]struct{}, len(toDelete))
 	for _, p := range toDelete {
@@ -777,15 +771,7 @@ func (m *CheckpointManager) snapshotToShadow(ctx context.Context, canonicalRoot,
 	runCtx, cancel := context.WithTimeout(ctx, defaultWorktreeTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, "git",
-		"--git-dir="+shadowRepo,
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-		"-c", "core.pager=cat",
-		"-c", "core.quotePath=false",
-		"fast-import", "--quiet",
-	)
-	cmd.Env = hardenedGitEnv()
+	cmd := newGitFastImportCmd(runCtx, shadowRepo)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return snapshotStats{}, fmt.Errorf("workspace: fast-import stdin: %w", err)
@@ -907,38 +893,43 @@ func (m *CheckpointManager) walkAndEmit(
 	return nil
 }
 
-func (m *CheckpointManager) emitFile(root *os.Root, relPath string, bw *bufio.Writer, stats *snapshotStats) error {
+func readRegularFileForCheckpoint(root *os.Root, relPath string, maxFileBytes, remainingBytes int64) (data []byte, mode string, skippedLarge, ok bool) {
 	f, err := root.Open(relPath)
 	if err != nil {
-		return nil
+		return nil, "", false, false
 	}
 	info, statErr := f.Stat()
 	if statErr != nil || !info.Mode().IsRegular() {
 		_ = f.Close()
-		return nil
+		return nil, "", false, false
 	}
-	if info.Size() > m.cfg.MaxFileBytes {
+	if info.Size() > maxFileBytes || remainingBytes < info.Size() {
 		_ = f.Close()
-		stats.skippedLargeFiles++
-		return nil
+		return nil, "", true, false
 	}
-	if m.cfg.MaxSnapshotBytes-stats.byteSize < info.Size() {
-		_ = f.Close()
-		stats.skippedLargeFiles++
-		return nil
-	}
-	data, readErr := io.ReadAll(io.LimitReader(f, m.cfg.MaxFileBytes+1))
+	raw, readErr := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	_ = f.Close()
 	if readErr != nil {
-		return fmt.Errorf("workspace: read file for checkpoint: %w", readErr)
+		return nil, "", false, false
 	}
-	if int64(len(data)) > m.cfg.MaxFileBytes || m.cfg.MaxSnapshotBytes-stats.byteSize < int64(len(data)) {
+	if int64(len(raw)) > maxFileBytes || remainingBytes < int64(len(raw)) {
+		return nil, "", true, false
+	}
+	fileMode := "100644"
+	if info.Mode()&0o111 != 0 {
+		fileMode = "100755"
+	}
+	return raw, fileMode, false, true
+}
+
+func (m *CheckpointManager) emitFile(root *os.Root, relPath string, bw *bufio.Writer, stats *snapshotStats) error {
+	data, mode, skippedLarge, ok := readRegularFileForCheckpoint(root, relPath, m.cfg.MaxFileBytes, m.cfg.MaxSnapshotBytes-stats.byteSize)
+	if skippedLarge {
 		stats.skippedLargeFiles++
 		return nil
 	}
-	mode := "100644"
-	if info.Mode()&0o111 != 0 {
-		mode = "100755"
+	if !ok {
+		return nil
 	}
 	if _, err := fmt.Fprintf(bw, "M %s inline %s\ndata %d\n", mode, quoteFastImportPath(relPath), len(data)); err != nil {
 		return err
@@ -1265,56 +1256,4 @@ func scanCheckpoint(s checkpointScanner) (Checkpoint, error) {
 	}
 	chk.CreatedAt = ts.UTC()
 	return chk, nil
-}
-
-func hardenedGitEnv() []string {
-	pathEnv := os.Getenv("PATH")
-	if strings.TrimSpace(pathEnv) == "" {
-		pathEnv = "/usr/bin:/bin"
-	}
-	return []string{
-		"PATH=" + pathEnv,
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_OPTIONAL_LOCKS=0",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_ASKPASS=",
-		"SSH_ASKPASS=",
-		"LC_ALL=C",
-	}
-}
-
-func runGitDirHelper(ctx context.Context, gitDir string, timeout time.Duration, args ...string) (string, error) {
-	out, err := runGitDirBytes(ctx, gitDir, timeout, args...)
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
-}
-
-func runGitDirBytes(ctx context.Context, gitDir string, timeout time.Duration, args ...string) ([]byte, error) {
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	fullArgs := make([]string, 0, len(args)+10)
-	fullArgs = append(fullArgs,
-		"--git-dir="+gitDir,
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-		"-c", "core.pager=cat",
-		"-c", "core.quotePath=false",
-	)
-	fullArgs = append(fullArgs, args...)
-	cmd := exec.CommandContext(runCtx, "git", fullArgs...)
-	cmd.Env = hardenedGitEnv()
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %s", err, truncateUTF8(msg, 256))
-	}
-	return stdout.Bytes(), nil
 }

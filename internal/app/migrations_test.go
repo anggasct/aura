@@ -548,8 +548,8 @@ func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
 			}
 		}
 	}
-	if len(tableOwners) != 134 {
-		t.Fatalf("owned tables = %d, want 134", len(tableOwners))
+	if len(tableOwners) != 135 {
+		t.Fatalf("owned tables = %d, want 135", len(tableOwners))
 	}
 	finalTables := listSchemaObjectsByType(t, db, "table")
 	for _, tbl := range finalTables {

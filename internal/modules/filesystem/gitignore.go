@@ -32,11 +32,3 @@ func (s *gitignoreStack) isIgnored(relPath string, isDir bool) bool {
 	}
 	return s.inner.IsIgnored(relPath, isDir)
 }
-
-func normalizeSlashPath(p string) string {
-	return workspace.NormalizeIgnorePath(p)
-}
-
-func matchGlobSegments(pat, tgt []string) bool {
-	return workspace.MatchIgnoreGlobSegments(pat, tgt)
-}
