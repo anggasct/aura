@@ -11,10 +11,11 @@ func Report(tb testing.TB, enabled ...string) capability.Report {
 	tb.Helper()
 	registry, names := registered(tb)
 	dependencies := capability.Dependencies{
-		capability.DependencyProcessContainment: true,
-		capability.DependencyInterpreterRuntime: true,
-		capability.DependencyBrowserRuntime:     true,
-		capability.DependencyVoiceNativeRuntime: true,
+		capability.DependencyProcessContainment:  true,
+		capability.DependencyInterpreterRuntime:  true,
+		capability.DependencyBrowserRuntime:      true,
+		capability.DependencyVoiceNativeRuntime:  true,
+		capability.DependencyMatrixNativeRuntime: true,
 	}
 	report, err := registry.Resolve(build(tb, names), enabled, dependencies)
 	if err != nil {
