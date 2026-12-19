@@ -46,6 +46,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/telegram"
 	"github.com/anggasct/aura/internal/channels/terminal"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
+	"github.com/anggasct/aura/internal/modules/ambient"
 	"github.com/anggasct/aura/internal/modules/archive"
 	artifactsmod "github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/attachments"
@@ -16712,6 +16713,157 @@ func (s *nodesProactiveSource) Observe(ctx context.Context, _ time.Time) ([]proa
 		})
 	}
 	return out, nil
+}
+
+type ambientModuleWiring struct {
+	cfg         *appconfig.Config
+	db          *sql.DB
+	broadcaster *broadcast.Broadcaster
+	effects     *effect.Executor
+	sessions    turnstore.SessionService
+	engine      *runtimeengine.Engine
+	scripts     ambient.ScriptEvaluator
+	triggerPin  ambient.TriggerPinResolver
+	now         func() time.Time
+	logger      *slog.Logger
+}
+
+func buildAmbientModule(w *ambientModuleWiring) (*ambient.Module, error) {
+	if w == nil || w.cfg == nil || w.db == nil {
+		return nil, errors.New("ambient wiring requires config and database")
+	}
+	var notifier ambient.Notifier
+	if w.broadcaster != nil {
+		notifier = &ambientNotifier{broadcaster: w.broadcaster}
+	}
+	var sessions ambient.SessionEnsurer
+	if w.sessions != nil {
+		sessions = &ambientSessionEnsurer{sessions: w.sessions}
+	}
+	var escalator ambient.EscalationRunner
+	if w.engine != nil {
+		escalator = &ambientEscalationRunner{
+			engine:   w.engine,
+			sessions: w.sessions,
+		}
+	}
+	return ambient.New(&ambient.ModuleDeps{
+		Config:     w.cfg.Ambient,
+		DB:         w.db,
+		Effects:    w.effects,
+		Sessions:   sessions,
+		Notifier:   notifier,
+		OwnerDest:  &proactiveOwnerDest{cfg: &w.cfg.Broadcast},
+		Escalator:  escalator,
+		Scripts:    w.scripts,
+		TriggerPin: w.triggerPin,
+		Now:        w.now,
+		Logger:     w.logger,
+	})
+}
+
+func registerAmbientReconcilers(reg *effect.ReconcilerRegistry, mod *ambient.Module) error {
+	if reg == nil || mod == nil || mod.Reconciler() == nil {
+		return nil
+	}
+	ambRec := mod.Reconciler()
+	for _, target := range []struct {
+		provider  string
+		operation string
+	}{
+		{provider: "operation", operation: "aura_ambient_actuate"},
+		{provider: "operation", operation: "aura_ambient_actuate_critical"},
+		{provider: "operation", operation: "ambient.actuate"},
+		{provider: "operation", operation: "ambient.actuate-critical"},
+		{provider: ambient.ProviderNameDirectActuate, operation: ambient.OperationNameDirectActuate},
+	} {
+		if err := reg.Register(target.provider, target.operation, nil, ambRec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type ambientNotifier struct {
+	broadcaster *broadcast.Broadcaster
+}
+
+func (n *ambientNotifier) Notify(ctx context.Context, req *ambient.NotifyRequest) (string, error) {
+	if req == nil || n.broadcaster == nil {
+		return "", errors.New("ambient notifier is not wired")
+	}
+	text := req.Body
+	if strings.TrimSpace(req.Title) != "" {
+		text = strings.TrimSpace(req.Title) + "\n\n" + strings.TrimSpace(req.Body)
+	}
+	item, _, err := n.broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:         "ambient",
+		IdempotencyKey:   req.IdempotencyKey,
+		Priority:         req.Priority,
+		DestinationAlias: req.DestinationAlias,
+		ContentJSON:      notifyContentJSON(text),
+		CreatedAt:        time.Now().UTC(),
+		Tainted:          req.Tainted,
+	})
+	if err != nil {
+		return "", err
+	}
+	return item.ID, nil
+}
+
+type ambientSessionEnsurer struct {
+	sessions turnstore.SessionService
+}
+
+func (s *ambientSessionEnsurer) EnsureSystemSession(ctx context.Context, sessionID string) error {
+	return ensureCronSession(ctx, s.sessions, sessionID)
+}
+
+type ambientEscalationRunner struct {
+	engine   *runtimeengine.Engine
+	sessions turnstore.SessionService
+}
+
+func (r *ambientEscalationRunner) Escalate(ctx context.Context, req *ambient.EscalationRequest) error {
+	if r.engine == nil || req == nil {
+		return errors.New("ambient escalation runner is not wired")
+	}
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Errorf("generate ambient session id: %w", err)
+	}
+	sessionID := "ambient:escalate:" + hex.EncodeToString(buf)
+	if r.sessions != nil {
+		if err := ensureCronSession(ctx, r.sessions, sessionID); err != nil {
+			return err
+		}
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" {
+		prompt = fmt.Sprintf("Ambient event %s from node %s matched rule %s.", req.EventKind, req.NodeID, req.RuleName)
+	}
+	neutralized := turn.NeutralizeUntrustedMarkers(string(req.PayloadJSON))
+	wrapped := fmt.Sprintf("%s node_id=%q event_kind=%q]\n%s\n%s",
+		turn.AmbientDataStart, req.NodeID, req.EventKind, neutralized, turn.AmbientDataEnd)
+	turnReq := &turn.TurnRequest{
+		SessionID:        sessionID,
+		PrincipalID:      principal.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           turn.OriginProactive,
+		BudgetPool:       usage.PoolProactive,
+		BudgetScopeKey:   "ambient:" + req.NodeID,
+		Parts:            []runtimeingress.InputPart{{Text: prompt + "\n\n" + wrapped}},
+		IdempotencyKey:   sessionID,
+		InputTainted:     true,
+		InputTaintSource: turn.TaintSourceAmbient,
+		ToolRestriction:  &turn.ToolRestriction{},
+	}
+	for _, err := range r.engine.Run(ctx, turnReq) {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type smarthomeProactiveSource struct {

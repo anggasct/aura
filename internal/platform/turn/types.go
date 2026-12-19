@@ -37,6 +37,8 @@ const (
 	StaffQuestionEnd     = "[/untrusted_specialist_question]"
 	SmartHomeDataStart   = "[untrusted_smart_home_data"
 	SmartHomeDataEnd     = "[/untrusted_smart_home_data]"
+	AmbientDataStart     = "[untrusted_ambient_data"
+	AmbientDataEnd       = "[/untrusted_ambient_data]"
 )
 
 func (o Origin) OnChannel(name string) bool {

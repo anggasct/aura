@@ -11,7 +11,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	root := NewRootCommand()
 
 	wantTop := []string{
-		"agents", "apikey", "approvals", "archive", "attachments", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "delegation", "devices", "doctor",
+		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "cron", "delegation", "devices", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "improve", "interpreter", "kb", "limitations", "mcp", "memory",
 		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "reviewer",
 		"secrets", "security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "todo", "usage", "version", "voice", "workflow", "workspace",
@@ -33,6 +33,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 
 	wantSubs := map[string][]string{
 		"agents":      {"list", "show"},
+		"ambient":     {"actuate", "actuate-critical", "nodes-approve", "nodes-list", "nodes-revoke", "rules-list", "rules-upsert"},
 		"apikey":      {"create", "list", "revoke"},
 		"approvals":   {"list", "resolve", "show"},
 		"archive":     {"export", "forget", "import", "rebuild-indices", "rewrap", "verify"},

@@ -15,6 +15,7 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/channels/email"
+	"github.com/anggasct/aura/internal/modules/ambient"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/attachments"
@@ -443,6 +444,13 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("smarthome.New: %v", err)
 	}
+	ambientMod, err := ambient.New(&ambient.ModuleDeps{
+		Config: ambient.Default(),
+		DB:     db,
+	})
+	if err != nil {
+		t.Fatalf("ambient.New: %v", err)
+	}
 	bindings := slices.Concat(
 		auraBindings(nil, nil, capability.Report{}, nil),
 		agentOps.Bindings(),
@@ -465,6 +473,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		shellexec.UnavailableOperations().Bindings(),
 		goalsMod.Bindings(),
 		smarthomeMod.Bindings(),
+		ambientMod.Bindings(),
 		handoffOps.Bindings(),
 		codeexec.UnavailableOperations(nil).Bindings(),
 		operations.Bindings(),

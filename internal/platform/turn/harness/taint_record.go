@@ -711,7 +711,8 @@ func isWholeTurnRequestSource(source turn.TaintSource) bool {
 		turn.TaintSourceStaffClarification,
 		turn.TaintSourceLiveVision,
 		turn.TaintSourceA2AInbound,
-		turn.TaintSourceSmartHome:
+		turn.TaintSourceSmartHome,
+		turn.TaintSourceAmbient:
 		return true
 	default:
 		return false
@@ -756,6 +757,8 @@ var (
 	untrustedStaffQClosePattern      = regexp.MustCompile(`(?i)\[/untrusted_specialist_question\]`)
 	untrustedSmartHomeOpenPattern    = regexp.MustCompile(`(?i)\[untrusted_smart_home_data\b[^\]]*\]`)
 	untrustedSmartHomeClosePattern   = regexp.MustCompile(`(?i)\[/untrusted_smart_home_data\]`)
+	untrustedAmbientOpenPattern      = regexp.MustCompile(`(?i)\[untrusted_ambient_data\b[^\]]*\]`)
+	untrustedAmbientClosePattern     = regexp.MustCompile(`(?i)\[/untrusted_ambient_data\]`)
 )
 
 func stripUntrustedFromOwnerText(text string) string {
@@ -772,6 +775,7 @@ func stripUntrustedFromOwnerText(text string) string {
 	cleaned = stripTaggedBlocks(cleaned, untrustedSelfImproveOpenPattern, untrustedSelfImproveClosePattern)
 	cleaned = stripTaggedBlocks(cleaned, untrustedStaffQOpenPattern, untrustedStaffQClosePattern)
 	cleaned = stripTaggedBlocks(cleaned, untrustedSmartHomeOpenPattern, untrustedSmartHomeClosePattern)
+	cleaned = stripTaggedBlocks(cleaned, untrustedAmbientOpenPattern, untrustedAmbientClosePattern)
 	lines := strings.Split(cleaned, "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {

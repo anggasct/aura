@@ -6,6 +6,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/discord"
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/channels/telegram"
+	"github.com/anggasct/aura/internal/modules/ambient"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/canvas"
@@ -102,6 +103,7 @@ func Schemas() []sqlite.SchemaOwner {
 		smarthome.Schema(),
 		archive.Schema(),
 		configcontrol.Schema(),
+		ambient.Schema(),
 	}
 }
 
