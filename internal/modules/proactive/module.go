@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/operation"
 )
 
@@ -21,6 +22,7 @@ type ModuleDeps struct {
 	Sources          []Source
 	Now              func() time.Time
 	Logger           *slog.Logger
+	LeaderGate       durable.LeaderGate
 }
 
 type Module struct {
@@ -60,6 +62,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Sources:          deps.Sources,
 		Now:              deps.Now,
 		Logger:           logger,
+		LeaderGate:       deps.LeaderGate,
 	})
 	if err != nil {
 		return nil, err

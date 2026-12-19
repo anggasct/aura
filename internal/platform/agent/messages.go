@@ -96,6 +96,7 @@ const (
 	MessageCommandSummaryDeep          = "command_summary_deep"
 	MessageCommandSummaryEffort        = "command_summary_effort"
 	MessageCommandSummaryArchive       = "command_summary_archive"
+	MessageCommandSummaryMesh          = "command_summary_mesh"
 	MessageCommandSummaryAttachments   = "command_summary_attachments"
 	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
 	MessageCommandSummaryBrowser       = "command_summary_browser"
@@ -297,6 +298,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryDeep:          "Force the deep model tier for this turn",
 		MessageCommandSummaryEffort:        "run this turn with a specific reasoning effort",
 		MessageCommandSummaryArchive:       "Manage portable canonical archives",
+		MessageCommandSummaryMesh:          "Manage multi-node E2EE mesh sync and leader fencing",
 		MessageCommandSummaryAttachments:   "List, read, and share file attachments across owner sessions",
 		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
 		MessageCommandSummaryBrowser:       "Manage pinned headless browser runtime and active session",
@@ -441,6 +443,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryDeep:          "Gunakan tier model mendalam untuk giliran ini",
 		MessageCommandSummaryEffort:        "jalankan giliran ini dengan tingkat penalaran tertentu",
 		MessageCommandSummaryArchive:       "Kelola arsip memori kanonik",
+		MessageCommandSummaryMesh:          "Kelola sinkronisasi mesh E2EE multi-node dan fencing pemimpin",
 		MessageCommandSummaryAttachments:   "Lihat, baca, dan bagikan lampiran file antar sesi pemilik",
 		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
 		MessageCommandSummaryBrowser:       "Kelola runtime browser headless dan sesi aktif",

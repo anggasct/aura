@@ -11565,6 +11565,7 @@ type proactiveModuleWiring struct {
 	workflowStore *workflow.Store
 	scheduleStore *schedule.SQLiteStore
 	nodesMod      *nodes.Module
+	leaderGate    durable.LeaderGate
 	logger        *slog.Logger
 }
 
@@ -11619,6 +11620,7 @@ func buildProactiveModule(w *proactiveModuleWiring) (*proactive.Module, error) {
 		MCP:              mcpWatcher,
 		Sources:          sources,
 		Logger:           w.logger,
+		LeaderGate:       w.leaderGate,
 	})
 }
 

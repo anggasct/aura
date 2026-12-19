@@ -44,6 +44,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/memory/memorytest"
+	"github.com/anggasct/aura/internal/modules/mesh"
 	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -205,7 +206,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), memory.Schema(), mesh.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -1157,6 +1158,27 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			if _, err := ambientMod.Service().ApproveNode(t.Context(), operationtest.OwnerID, ambPhone.ID, ambPhone.CapabilitiesSHA256); err != nil {
 				t.Fatalf("approve owner_phone node: %v", err)
 			}
+			meshMod, err := mesh.New(&mesh.ModuleDeps{
+				Config:   mesh.Default(),
+				DB:       db,
+				DataRoot: t.TempDir(),
+				Now:      clock.Now,
+			})
+			if err != nil {
+				t.Fatalf("mesh.New: %v", err)
+			}
+			meshSeedPub := base64.StdEncoding.EncodeToString(make([]byte, 32))
+			if _, err := meshMod.Service().ApprovePeer(t.Context(), principal.OwnerID, &mesh.ApprovePeerRequest{
+				NodeID:       "peer-laptop-1",
+				Name:         "laptop",
+				Role:         mesh.RoleStandby,
+				SigAlg:       mesh.SigAlgEd25519,
+				PubKeySigB64: meshSeedPub,
+				KEMAlg:       mesh.KEMAlgX25519,
+				PubKeyKEMB64: meshSeedPub,
+			}); err != nil {
+				t.Fatalf("seed mesh peer: %v", err)
+			}
 			if _, err := canvasMod.Service().Present(t.Context(), &canvas.PresentInput{
 				PanelID:   "pnl_rules_1",
 				OwnerID:   principal.OwnerID,
@@ -1193,6 +1215,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				agentOperations.Bindings(),
 				approvalOperations.Bindings(),
 				archiveMod.Bindings(),
+				meshMod.Bindings(),
 				attachmentsMod.Bindings(),
 				broadcastOperations.Bindings(),
 				browserOperations.Bindings(),
@@ -1401,6 +1424,12 @@ func (r *registryRig) requireNothingHappened(t *testing.T, before string) {
 }
 
 var registrySampleInput = map[string]string{
+	"aura_mesh_status":              `{}`,
+	"aura_mesh_peers_list":          `{}`,
+	"aura_mesh_peers_approve":       `{"node_id":"peer-laptop-1","name":"laptop","role":"standby","sig_alg":"ed25519","pubkey_sig_b64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","kem_alg":"x25519","pubkey_kem_b64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`,
+	"aura_mesh_peers_revoke":        `{"node_id":"peer-laptop-1","owner_sig_b64":"AAAA","created_at":"2026-12-19T12:00:00Z"}`,
+	"aura_mesh_sync_now":            `{}`,
+	"aura_mesh_failover":            `{"target_node_id":"peer-laptop-1","fencing_epoch":2,"owner_sig_b64":"AAAA"}`,
 	"aura_ambient_actuate":          `{"node_id":"amb_rules_1","actuator_id":"living_light","action":"turn_on"}`,
 	"aura_ambient_actuate_critical": `{"node_id":"amb_rules_1","actuator_id":"front_lock","action":"unlock","preconditions":[{"name":"owner_home","source_node_id":"owner_phone","expected_state":"home","actual_state":"home","verified":true,"verified_at":"2026-08-12T09:00:00Z"}]}`,
 	"aura_ambient_nodes_list":       `{}`,

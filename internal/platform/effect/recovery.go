@@ -55,7 +55,7 @@ const selectExpiredStartedSQL = `
 SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
        classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
        safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
-       reviewer_decision_id, reviewer_rule_id,
+       reviewer_decision_id, reviewer_rule_id, fencing_epoch,
        COALESCE(lease_expires_at, '')
 FROM effect_intent
 WHERE state = ?
@@ -99,7 +99,7 @@ func scanExpiredIntentRow(s scanner) (expiredIntentRow, error) {
 		&i.ID, &i.SessionID, &turnID, &toolCallID, &i.IdempotencyKey, &i.Provider, &i.Operation,
 		&i.Classification, &i.State, &i.RequestDigest, &requestJSON, &requestRedacted, &receiptJSON,
 		&safeErrorCode, &retryOf, &preparedAt, &startedAt, &finishedAt, &reconciledAt, &updatedAt,
-		&reviewerDecisionID, &reviewerRuleID,
+		&reviewerDecisionID, &reviewerRuleID, &i.FencingEpoch,
 		&row.leaseExpires,
 	)
 	if err != nil {
@@ -366,7 +366,7 @@ func (j *Journal) ValidateResumeEffects(ctx context.Context, sessionID, turnID s
 	SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
 	       classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
 	       safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
-	       reviewer_decision_id, reviewer_rule_id
+	       reviewer_decision_id, reviewer_rule_id, fencing_epoch
 	FROM effect_intent
 	WHERE session_id = ? AND turn_id = ?
 	  AND tool_call_id IN (SELECT value FROM json_each(?))`

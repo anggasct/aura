@@ -107,6 +107,7 @@ type Intent struct {
 	leaseExpiresAt     time.Time
 	ReviewerDecisionID string
 	ReviewerRuleID     string
+	FencingEpoch       int64
 }
 
 type PrepareRequest struct {
@@ -144,6 +145,7 @@ type Journal struct {
 	turns          TurnStore
 	retainedOwners RetainedOwnerCheck
 	settlementHook SettlementHook
+	leaderGate     durable.LeaderGate
 }
 
 type JournalOption func(*Journal)
@@ -158,6 +160,26 @@ func WithSettlementHook(hook SettlementHook) JournalOption {
 	return func(j *Journal) {
 		j.settlementHook = hook
 	}
+}
+
+func WithLeaderGate(gate durable.LeaderGate) JournalOption {
+	return func(j *Journal) {
+		j.leaderGate = gate
+	}
+}
+
+func (j *Journal) checkLeaderEpoch(ctx context.Context) (int64, error) {
+	if j == nil || j.leaderGate == nil {
+		return 0, nil
+	}
+	epoch, active, err := j.leaderGate.LeaderFencingEpoch(ctx)
+	if err != nil {
+		return 0, codedError(ErrorCodeLeaderFenced, "effect: leader lease check failed", err)
+	}
+	if !active || epoch < 1 {
+		return 0, codedError(ErrorCodeLeaderFenced, "effect: node is not active mesh leader", nil)
+	}
+	return epoch, nil
 }
 
 type EventPublisher interface {
@@ -208,22 +230,22 @@ INSERT INTO effect_intent (
     id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
     classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
     safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
-    reviewer_decision_id, reviewer_rule_id
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, NULL, NULL, ?, ?, ?)`
+    reviewer_decision_id, reviewer_rule_id, fencing_epoch
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, NULL, NULL, ?, ?, ?, ?)`
 
 const insertIntentSQLWithRetry = `
 INSERT INTO effect_intent (
     id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
     classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
     safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
-    reviewer_decision_id, reviewer_rule_id
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?, ?)`
+    reviewer_decision_id, reviewer_rule_id, fencing_epoch
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?)`
 
 const selectIntentByKeySQL = `
 SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
        classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
        safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
-       reviewer_decision_id, reviewer_rule_id
+       reviewer_decision_id, reviewer_rule_id, fencing_epoch
 FROM effect_intent
 WHERE provider = ? AND operation = ? AND idempotency_key = ?`
 
@@ -231,7 +253,7 @@ const selectIntentByIDSQL = `
 SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
        classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
        safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
-       reviewer_decision_id, reviewer_rule_id
+       reviewer_decision_id, reviewer_rule_id, fencing_epoch
 FROM effect_intent
 WHERE id = ?`
 
@@ -276,6 +298,10 @@ func (j *Journal) Prepare(ctx context.Context, req *PrepareRequest) (*Intent, er
 			return nil
 		}
 
+		fencingEpoch, fenceErr := j.checkLeaderEpoch(ctx)
+		if fenceErr != nil {
+			return fenceErr
+		}
 		now := j.clock.Now()
 		intentID, idErr := randomID()
 		if idErr != nil {
@@ -284,7 +310,7 @@ func (j *Journal) Prepare(ctx context.Context, req *PrepareRequest) (*Intent, er
 		_, execErr := q.ExecContext(ctx, insertIntentSQL,
 			intentID, req.SessionID, req.TurnID, req.ToolCallID, req.IdempotencyKey, req.Provider, req.Operation,
 			string(req.Classification), string(StatePrepared), digest, string(storedRequest), boolToInt(requestRedacted),
-			fmtTime(now), fmtTime(now), nullableText(req.ReviewerDecisionID), nullableText(req.ReviewerRuleID),
+			fmtTime(now), fmtTime(now), nullableText(req.ReviewerDecisionID), nullableText(req.ReviewerRuleID), fencingEpoch,
 		)
 		if execErr != nil {
 			if isUniqueViolation(execErr) {
@@ -393,6 +419,7 @@ func (j *Journal) Prepare(ctx context.Context, req *PrepareRequest) (*Intent, er
 			UpdatedAt:          now,
 			ReviewerDecisionID: req.ReviewerDecisionID,
 			ReviewerRuleID:     req.ReviewerRuleID,
+			FencingEpoch:       fencingEpoch,
 		}
 		return nil
 	})
@@ -503,15 +530,21 @@ func digestRequest(req json.RawMessage) string {
 }
 
 func (j *Journal) Start(ctx context.Context, id string) (*Intent, error) {
+	fencingEpoch, err := j.checkLeaderEpoch(ctx)
+	if err != nil {
+		return nil, err
+	}
 	token := newLeaseToken()
 	expiresAt := j.clock.Now().Add(leaseDuration)
 	intent, err := j.transition(ctx, id, &transitionSpec{
-		from:           []State{StatePrepared},
-		to:             StateStarted,
-		setStartedAt:   true,
-		leaseToken:     token,
-		leaseExpiresAt: expiresAt,
-		invalidCode:    ErrorCodeTransitionInvalid,
+		from:            []State{StatePrepared},
+		to:              StateStarted,
+		setStartedAt:    true,
+		setFencingEpoch: j.leaderGate != nil,
+		fencingEpoch:    fencingEpoch,
+		leaseToken:      token,
+		leaseExpiresAt:  expiresAt,
+		invalidCode:     ErrorCodeTransitionInvalid,
 	})
 	if err != nil {
 		return nil, err
@@ -645,6 +678,8 @@ type transitionSpec struct {
 	setStartedAt    bool
 	setFinishedAt   bool
 	setReconciledAt bool
+	setFencingEpoch bool
+	fencingEpoch    int64
 	leaseToken      string
 	leaseExpiresAt  time.Time
 	fenced          bool
@@ -711,7 +746,8 @@ func (j *Journal) transition(ctx context.Context, id string, spec *transitionSpe
 		    result_digest = ?,
 		    safe_error_code = ?,
 		    lease_token = COALESCE(?, lease_token),
-		    lease_expires_at = COALESCE(?, lease_expires_at)
+		    lease_expires_at = COALESCE(?, lease_expires_at),
+		    fencing_epoch = CASE WHEN ? THEN ? ELSE fencing_epoch END
 		WHERE id = ? AND state = ? AND (? OR lease_token IS ?)`,
 			string(spec.to), fmtTime(now),
 			boolToInt(spec.setStartedAt), fmtTime(now),
@@ -719,6 +755,7 @@ func (j *Journal) transition(ctx context.Context, id string, spec *transitionSpe
 			boolToInt(spec.setReconciledAt), fmtTime(now),
 			receiptArg, resultArg, nullableString(spec.resultDigest), nullableString(spec.safeErrorCode),
 			nullableString(spec.leaseToken), leaseExpiresArg,
+			boolToInt(spec.setFencingEpoch), spec.fencingEpoch,
 			id, string(currentState), boolToInt(!spec.fenced), nullableString(spec.fenceToken),
 		)
 		if err != nil {
@@ -815,7 +852,7 @@ func (j *Journal) ListByState(ctx context.Context, state State, limit int) ([]In
 	SELECT id, session_id, turn_id, tool_call_id, idempotency_key, provider, operation,
 	       classification, state, request_digest, request_json, request_redacted, provider_receipt_json,
 	       safe_error_code, retry_of, prepared_at, started_at, finished_at, reconciled_at, updated_at,
-	       reviewer_decision_id, reviewer_rule_id
+	       reviewer_decision_id, reviewer_rule_id, fencing_epoch
 	FROM effect_intent
 	WHERE state = ?
 	ORDER BY updated_at ASC`
@@ -878,7 +915,7 @@ func scanIntent(s scanner) (*Intent, error) {
 		&i.ID, &i.SessionID, &i.TurnID, &i.ToolCallID, &i.IdempotencyKey, &i.Provider, &i.Operation,
 		&classification, &state, &i.RequestDigest, &request, &requestRedacted, &receipt,
 		&safeErrorCode, &retryOf, &preparedAt, &startedAt, &finishedAt, &reconciledAt, &updatedAt,
-		&reviewerDecisionID, &reviewerRuleID,
+		&reviewerDecisionID, &reviewerRuleID, &i.FencingEpoch,
 	); err != nil {
 		return nil, err
 	}

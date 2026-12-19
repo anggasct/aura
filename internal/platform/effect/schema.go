@@ -74,6 +74,13 @@ CREATE INDEX effect_intent_reviewer_idx
 
 const reviewerColumnsStepVersion = 90
 
+const fencingEpochStepSQL = `
+ALTER TABLE effect_intent ADD COLUMN fencing_epoch INTEGER NOT NULL DEFAULT 0 CHECK (fencing_epoch >= 0);
+CREATE INDEX effect_intent_fencing_epoch_idx ON effect_intent(fencing_epoch, state);
+`
+
+const fencingEpochStepVersion = 108
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "effect",
@@ -82,6 +89,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: leaseStepVersion, SQL: leaseStepSQL},
 			{Version: requestRedactedStepVersion, SQL: requestRedactedStepSQL},
 			{Version: reviewerColumnsStepVersion, SQL: reviewerColumnsStepSQL},
+			{Version: fencingEpochStepVersion, SQL: fencingEpochStepSQL},
 		},
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	mcpserver "github.com/anggasct/aura/internal/modules/mcp/server"
 	"github.com/anggasct/aura/internal/modules/memory"
+	"github.com/anggasct/aura/internal/modules/mesh"
 	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -102,6 +103,7 @@ type Config struct {
 	Privacy         privacy.Config              `json:"privacy"`
 	Storage         storage.Config              `json:"storage"`
 	Archive         archive.Config              `json:"archive"`
+	Mesh            mesh.Config                 `json:"mesh"`
 	Telemetry       telemetry.Config            `json:"telemetry"`
 	Usage           usage.Config                `json:"usage"`
 	Health          health.Config               `json:"health"`
@@ -171,6 +173,7 @@ func Default() Config {
 		Privacy:      privacy.Default(),
 		Storage:      storage.Default(),
 		Archive:      archive.Default(),
+		Mesh:         mesh.Default(),
 		Telemetry:    telemetry.Default(),
 		Usage:        usage.Default(),
 		Health:       health.Default(),

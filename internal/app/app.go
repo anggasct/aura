@@ -50,6 +50,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/memory"
 	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
+	"github.com/anggasct/aura/internal/modules/mesh"
 	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plan"
 	"github.com/anggasct/aura/internal/modules/plugin"
@@ -672,6 +673,7 @@ type toolExecutorInput struct {
 	planReadOnly    func(ctx context.Context, sessionID string) bool
 	delegationStore *delegation.Store
 	checkpoints     *workspace.CheckpointManager
+	leaderGate      durable.LeaderGate
 }
 
 func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerExecutor, storage.ArtifactStore, error) {
@@ -701,6 +703,9 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 	journalOpts := []effect.JournalOption{effect.WithRetainedOwners(retainedOwners)}
 	if in.result.Config.Delegation.Enabled && in.delegationStore != nil {
 		journalOpts = append(journalOpts, effect.WithSettlementHook(&delegationReceiptHook{store: in.delegationStore}))
+	}
+	if in.leaderGate != nil {
+		journalOpts = append(journalOpts, effect.WithLeaderGate(in.leaderGate))
 	}
 	journal, err := effect.NewJournal(in.db, effect.Options{Logger: logger, Events: in.events, Turns: turnstore.NewTurnStore(in.db)}, journalOpts...)
 	if err != nil {
@@ -852,6 +857,7 @@ type build struct {
 	prices           *usage.PriceRegistry
 	models           *model.Registry
 	runtime          durable.Runtime
+	meshMod          *mesh.Module
 	workflowMod      *workflow.Module
 	childMod         *child.Module
 	commandCenterMod *commandcenter.Module
@@ -944,6 +950,7 @@ type serverBuild struct {
 	delegationStore        *delegation.Store
 	operations             *operation.Registry
 	archiveMod             *archive.Module
+	meshMod                *mesh.Module
 	attachmentsMod         *attachments.Module
 	emailMailboxes         []*email.Adapter
 	ownerRoute             *approval.OwnerRoute
@@ -1170,11 +1177,13 @@ func declareRunHandlers(runtime runHandlerDeclarer) {
 	runtime.DeclareHandlers(broadcast.HandlerName, schedule.HandlerName, child.HandlerName, workflow.HandlerName)
 }
 
-func durableRuntimeForConfig(cfg *appconfig.Config, db *sql.DB, logger *slog.Logger) (durable.Runtime, error) {
+func durableRuntimeForConfig(cfg *appconfig.Config, db *sql.DB, logger *slog.Logger, leaderGate durable.LeaderGate) (durable.Runtime, error) {
 	if cfg == nil || db == nil {
 		return nil, invalidOptions("the durable runtime needs a config and open storage")
 	}
-	runtime, err := durablesqlite.New(durablesqlite.HostOptions(db, logger, time.Duration(cfg.Runtime.ShutdownTimeout)))
+	opts := durablesqlite.HostOptions(db, logger, time.Duration(cfg.Runtime.ShutdownTimeout))
+	opts.LeaderGate = leaderGate
+	runtime, err := durablesqlite.New(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1182,11 +1191,48 @@ func durableRuntimeForConfig(cfg *appconfig.Config, db *sql.DB, logger *slog.Log
 	return runtime, nil
 }
 
+func (b *build) meshModule() (*mesh.Module, error) {
+	if b.meshMod != nil {
+		return b.meshMod, nil
+	}
+	dataRoot := ""
+	if b.artifactRoot != "" {
+		dataRoot = filepath.Dir(b.artifactRoot)
+	}
+	mod, err := mesh.New(&mesh.ModuleDeps{
+		Config:   b.cfg.Mesh,
+		DataRoot: dataRoot,
+		DB:       b.db,
+		Now:      b.clock.Now,
+		Logger:   b.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	b.meshMod = mod
+	return mod, nil
+}
+
+func (b *build) meshLeaderGate() (durable.LeaderGate, error) {
+	if b.cfg == nil || !b.cfg.Mesh.Enabled {
+		return durable.LeaderGate(nil), nil
+	}
+	mod, err := b.meshModule()
+	if err != nil {
+		return nil, err
+	}
+	return mod.LeaderGate(), nil
+}
+
 func (b *build) durableRuntime() (durable.Runtime, error) {
 	if b.runtime != nil {
 		return b.runtime, nil
 	}
-	runtime, err := durableRuntimeForConfig(b.cfg, b.db, b.logger)
+	gate, err := b.meshLeaderGate()
+	if err != nil {
+		return nil, err
+	}
+	runtime, err := durableRuntimeForConfig(b.cfg, b.db, b.logger, gate)
 	if err != nil {
 		return nil, err
 	}
@@ -1550,10 +1596,15 @@ func (b *build) buildKernel(ctx context.Context) error {
 			}
 			b.delegationStore = delStore
 		}
+		leaderGate, gateErr := b.meshLeaderGate()
+		if gateErr != nil {
+			return gateErr
+		}
 		broker, builtin, artifacts, err := newToolBroker(&toolExecutorInput{
 			result: b.result, db: b.db, artifactRoot: b.artifactRoot, logger: b.logger, wiring: &b.wiring,
 			events: b.liveEvents, clock: b.clock, securityPolicy: b.securityPolicy,
 			planReadOnly: planReadOnly, delegationStore: b.delegationStore, checkpoints: b.checkpoints,
+			leaderGate: leaderGate,
 		})
 		if err != nil {
 			return err
@@ -2369,6 +2420,10 @@ func (b *build) buildSchedule() error {
 		StagingRoot: triggerStagingRoot(cfg),
 		Vault:       resolvedAllSecrets(cfg),
 	})
+	leaderGate, err := b.meshLeaderGate()
+	if err != nil {
+		return err
+	}
 	s.scheduleMod, err = schedule.New(&schedule.ModuleDeps{
 		Config:     cfg.Scheduler,
 		DB:         db,
@@ -2383,8 +2438,9 @@ func (b *build) buildSchedule() error {
 		WorkflowChecker: func(ctx context.Context, id string) error {
 			return checkScheduledWorkflow(ctx, cfg, db, id)
 		},
-		WebTools: webToolsOfPersona(func() (*auraagent.Registry, error) { return b.registry, nil }),
-		Owner:    &cfg.Broadcast,
+		WebTools:   webToolsOfPersona(func() (*auraagent.Registry, error) { return b.registry, nil }),
+		Owner:      &cfg.Broadcast,
+		LeaderGate: leaderGate,
 	})
 	if err != nil {
 		return err
@@ -2461,6 +2517,7 @@ func (b *build) buildSchedule() error {
 		workflowStore: workflowStore,
 		scheduleStore: s.scheduleMod.Store(),
 		nodesMod:      s.nodesMod,
+		leaderGate:    leaderGate,
 		logger:        logger,
 	})
 	if err != nil {
@@ -2740,6 +2797,22 @@ func (b *build) buildSchedule() error {
 	s.archiveMod = archiveMod
 	if err := b.registerModule("archive", s.archiveMod); err != nil {
 		return err
+	}
+	meshMod, err := b.meshModule()
+	if err != nil {
+		return err
+	}
+	s.meshMod = meshMod
+	if err := b.registerModule("mesh", s.meshMod); err != nil {
+		return err
+	}
+	if cfg.Mesh.Enabled {
+		if err := s.meshMod.Service().EnsureLocalPeer(context.Background()); err != nil {
+			return err
+		}
+		if err := b.group.Add(server.Background("mesh_sync", s.meshMod.Run)); err != nil {
+			return err
+		}
 	}
 	if err := b.group.Add(server.Background("self_improvement", func(ctx context.Context) {
 		_ = s.selfImproveMod.Run(ctx)

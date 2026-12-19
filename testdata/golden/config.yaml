@@ -165,6 +165,21 @@ archive:
   default_enc_alg: x25519-hkdf-sha256-aes256gcm-chunked
   chunk_size: 1048576
   rebuild_batch_size: 100
+mesh:
+  enabled: false
+  node_name: home-server
+  role: primary
+  relay_url: ""
+  relay_cas_witness: false
+  sync_interval: 30s
+  leader_lease_ttl: 1m30s
+  clock_skew_margin: 15s
+  max_clock_skew: 15s
+  max_hlc_drift: 1m0s
+  withholding_grace: 2m0s
+  max_pending_entries: 4096
+  max_frame_bytes: 1048576
+  pad_bucket_bytes: 4096
 telemetry:
   exporter: none
   endpoint: ""

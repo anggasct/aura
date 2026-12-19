@@ -71,6 +71,22 @@ archive:
   chunk_size: 1048576
   rebuild_batch_size: 100
 
+mesh:
+  enabled: false
+  node_name: home-server
+  role: primary
+  relay_url: ""
+  relay_cas_witness: false
+  sync_interval: 30s
+  leader_lease_ttl: 90s
+  clock_skew_margin: 15s
+  max_clock_skew: 15s
+  max_hlc_drift: 60s
+  withholding_grace: 2m
+  max_pending_entries: 4096
+  max_frame_bytes: 1048576
+  pad_bucket_bytes: 4096
+
 tools:
   workspace: /var/lib/aura/workspace
   exec:
