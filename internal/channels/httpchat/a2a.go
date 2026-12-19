@@ -1,6 +1,7 @@
 package httpchat
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -187,6 +189,13 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 		return
 	}
 	persona, ok := t.personas.Lookup(caller.PersonaID)
+	if (!ok || !persona.ExposesA2A()) && caller.Delegated && caller.PersonaID == "" {
+		exposed := t.personas.ExposedA2APersonas()
+		if len(exposed) > 0 {
+			persona = exposed[0]
+			ok = true
+		}
+	}
 	if !ok || !persona.ExposesA2A() {
 		writeJSONStatus(w, http.StatusForbidden, map[string]any{
 			"error": map[string]any{"code": "persona_not_exposed", "message": "persona is not exposed for A2A federation"},
@@ -365,11 +374,19 @@ func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, c
 		Origin:           turn.OriginHTTP,
 		Parts:            []runtimeingress.InputPart{{Text: prompt}},
 		InputTainted:     true,
-		InputTaintSource: turn.TaintSourceA2AInbound,
+		InputTaintSource: cmp.Or(turn.TaintSource(caller.TaintSource), turn.TaintSourceA2AInbound),
+	}
+	runCtx := ctx
+	if caller.Delegated {
+		runCtx = delegation.WithDelegationContext(ctx, delegation.DelegationContext{
+			OwnerID:    caller.ID,
+			GrantID:    caller.GrantID,
+			ActorChain: caller.ActorChain,
+		})
 	}
 	var events []turn.Event
 	var runErr error
-	for ev, err := range t.runtime.Run(ctx, req) {
+	for ev, err := range t.runtime.Run(runCtx, req) {
 		if err != nil {
 			runErr = err
 			break

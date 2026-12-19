@@ -131,6 +131,10 @@ type PrepareRequest struct {
 	EventAuthor      string
 }
 
+type SettlementHook interface {
+	OnEffectSettled(ctx context.Context, intent *Intent) error
+}
+
 type Journal struct {
 	db             *sql.DB
 	clock          durable.Clock
@@ -139,6 +143,7 @@ type Journal struct {
 	events         EventPublisher
 	turns          TurnStore
 	retainedOwners RetainedOwnerCheck
+	settlementHook SettlementHook
 }
 
 type JournalOption func(*Journal)
@@ -146,6 +151,12 @@ type JournalOption func(*Journal)
 func WithRetainedOwners(check RetainedOwnerCheck) JournalOption {
 	return func(j *Journal) {
 		j.retainedOwners = check
+	}
+}
+
+func WithSettlementHook(hook SettlementHook) JournalOption {
+	return func(j *Journal) {
+		j.settlementHook = hook
 	}
 }
 
@@ -723,6 +734,15 @@ func (j *Journal) transition(ctx context.Context, id string, spec *transitionSpe
 		if affected == 0 {
 			return codedError(spec.invalidCode,
 				fmt.Sprintf("effect: intent %s changed state before transition to %s", id, spec.to), nil)
+		}
+		if j.settlementHook != nil && (spec.to == StateSucceeded || spec.to == StateFailed) {
+			settled, getErr := j.Get(ctx, id)
+			if getErr != nil {
+				return getErr
+			}
+			if hookErr := j.settlementHook.OnEffectSettled(ctx, settled); hookErr != nil {
+				return hookErr
+			}
 		}
 		return nil
 	})

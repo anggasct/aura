@@ -148,6 +148,7 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 	return errors.Join(
 		configkit.Under("capabilities", cfg.Capabilities.Validate()),
+		configkit.Under("delegation", cfg.Delegation.Validate()),
 		configkit.Under("security", cfg.Security.Validate()),
 		configkit.Under("hooks", cfg.Hooks.Validate()),
 		configkit.Under("plan", cfg.Plan.Validate()),

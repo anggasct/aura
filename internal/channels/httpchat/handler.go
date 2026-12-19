@@ -13,6 +13,7 @@ import (
 	"time"
 
 	cc "github.com/anggasct/aura/internal/platform/commandcenter"
+	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -45,6 +46,10 @@ type KeyStore interface {
 	GetByID(ctx context.Context, id string) (Key, bool, error)
 }
 
+type CapabilityVerifier interface {
+	VerifyAndConsume(ctx context.Context, rawToken, expectedAudience, requiredScope string) (delegation.VerifiedToken, error)
+}
+
 type Principal struct {
 	ID                   string
 	Class                principal.Class
@@ -54,6 +59,12 @@ type Principal struct {
 	MaxRequestsPerMinute int
 	DailyBudgetMicros    int64
 	KeyCreatedAt         time.Time
+	ActorChain           []string
+	TaskID               string
+	GrantID              string
+	Tainted              bool
+	TaintSource          string
+	Delegated            bool
 }
 
 func (p *Principal) HasScope(scope string) bool {
@@ -75,6 +86,7 @@ type ChatHandler interface {
 
 type Options struct {
 	Keys                   KeyStore
+	Capabilities           CapabilityVerifier
 	Chat                   ChatHandler
 	Replies                RepliesHandler
 	DurableApprovals       DurableApprovalsHandler
@@ -100,6 +112,7 @@ type route struct {
 
 type Handler struct {
 	keys                   KeyStore
+	capabilities           CapabilityVerifier
 	routes                 map[string]route
 	durableApprovals       DurableApprovalsHandler
 	clarificationStore     durable.ClarificationStore
@@ -134,6 +147,7 @@ func NewHandler(opts *Options) (*Handler, error) {
 	}
 	h := &Handler{
 		keys:                   opts.Keys,
+		capabilities:           opts.Capabilities,
 		routes:                 map[string]route{routeModels: {method: http.MethodGet, serve: serveModels}},
 		clarificationStore:     opts.ClarificationStore,
 		clarificationResolver:  opts.ClarificationResolver,
@@ -250,50 +264,93 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		target.serve(w, r, nil)
 		return
 	}
-	key, spec, reason := h.authenticate(r)
+	caller, slotKey, spec, reason := h.authenticate(r)
 	if spec != nil {
 		h.reject(ctx, w, spec, reason)
 		return
 	}
 	if !target.skipSlots {
-		if !h.slots.acquire(key.ID) {
+		if !h.slots.acquire(slotKey) {
 			w.Header().Set("Retry-After", overloadRetryAfter)
 			h.reject(ctx, w, &errRuntimeOverloaded, "concurrency")
 			return
 		}
-		defer h.slots.release(key.ID)
+		defer h.slots.release(slotKey)
 	}
-	if allowed, wait := h.limiter.allow(key.ID, time.Now()); !allowed {
+	if allowed, wait := h.limiter.allow(slotKey, time.Now()); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)))
 		h.reject(ctx, w, &errRateLimited, "rate")
 		return
 	}
-	caller := principalFor(&key)
 	target.serve(w, r, &caller)
 }
 
-func (h *Handler) authenticate(r *http.Request) (Key, *errorSpec, string) {
+func (h *Handler) authenticate(r *http.Request) (caller Principal, slotKey string, spec *errorSpec, reason string) {
 	presented, ok := bearerToken(r)
 	if !ok {
-		return Key{}, &errInvalidAPIKey, "missing_key"
+		return Principal{}, "", &errInvalidAPIKey, "missing_key"
+	}
+	if strings.HasPrefix(presented, delegation.CapabilityPrefix) {
+		if h.capabilities == nil {
+			return Principal{}, "", &errInvalidAPIKey, "delegation_unavailable"
+		}
+		expectedAud, requiredScope, allowed := expectedDelegationTarget(r.URL.Path)
+		if !allowed {
+			return Principal{}, "", &errInvalidAPIKey, "delegation_route_denied"
+		}
+		verified, err := h.capabilities.VerifyAndConsume(r.Context(), presented, expectedAud, requiredScope)
+		if err != nil {
+			if fault.HasCode(err, delegation.ErrorCodeHalted) {
+				return Principal{}, "", &errDelegationHalted, "delegation_halted"
+			}
+			return Principal{}, "", &errInvalidAPIKey, "delegation_invalid"
+		}
+		class := principal.ClassOwner
+		if r.URL.Path == routeA2ARPC {
+			class = principal.ClassTrusted
+		}
+		p := Principal{
+			ID:          verified.OwnerID,
+			Class:       class,
+			KeyID:       verified.JTI,
+			Scopes:      slices.Clone(verified.Scopes),
+			ActorChain:  slices.Clone(verified.ActorChain),
+			TaskID:      verified.TaskID,
+			GrantID:     verified.GrantID,
+			Tainted:     verified.Tainted,
+			TaintSource: verified.TaintSource,
+			Delegated:   true,
+		}
+		return p, verified.GrantID, nil, ""
 	}
 	id, err := ParseKey(presented)
 	if err != nil {
-		return Key{}, &errInvalidAPIKey, "malformed_key"
+		return Principal{}, "", &errInvalidAPIKey, "malformed_key"
 	}
 	key, found, err := h.keys.GetByID(r.Context(), id)
 	switch {
 	case err != nil:
 		h.logger.ErrorContext(r.Context(), "http api key lookup failed", "component", "http", "error", err)
-		return Key{}, &errInternal, "key_lookup"
+		return Principal{}, "", &errInternal, "key_lookup"
 	case !found:
-		return Key{}, &errInvalidAPIKey, "unknown_key"
+		return Principal{}, "", &errInvalidAPIKey, "unknown_key"
 	case !VerifyKey(presented, key.Digest):
-		return Key{}, &errInvalidAPIKey, "digest_mismatch"
+		return Principal{}, "", &errInvalidAPIKey, "digest_mismatch"
 	case key.Revoked:
-		return Key{}, &errInvalidAPIKey, "revoked_key"
+		return Principal{}, "", &errInvalidAPIKey, "revoked_key"
 	}
-	return key, nil, ""
+	return principalFor(&key), key.ID, nil, ""
+}
+
+func expectedDelegationTarget(path string) (audience, scope string, allowed bool) {
+	switch path {
+	case routeMCP:
+		return routeMCP, "", true
+	case routeA2ARPC:
+		return routeA2ARPC, A2AScopeInvoke, true
+	default:
+		return "", "", false
+	}
 }
 
 func bearerToken(r *http.Request) (string, bool) {

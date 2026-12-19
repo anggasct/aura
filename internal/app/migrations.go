@@ -33,6 +33,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/delegation"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -90,6 +91,7 @@ func Schemas() []sqlite.SchemaOwner {
 		federation.Schema(),
 		benchmark.Schema(),
 		reviewer.Schema(),
+		delegation.Schema(),
 	}
 }
 

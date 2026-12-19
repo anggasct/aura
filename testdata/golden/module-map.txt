@@ -28,6 +28,7 @@ internal/platform/
   internal/platform/command
   internal/platform/commandcenter
   internal/platform/configkit
+  internal/platform/delegation
   internal/platform/document
   internal/platform/durable
   internal/platform/durable/durabletest

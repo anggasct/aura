@@ -55,6 +55,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability"
+	"github.com/anggasct/aura/internal/platform/delegation"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
@@ -369,6 +370,10 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("federation.New: %v", err)
 	}
+	delegationStore, err := delegation.NewStore(&delegation.StoreOptions{DB: db})
+	if err != nil {
+		t.Fatalf("delegation.NewStore: %v", err)
+	}
 	attachmentsMod, err := attachments.New(&attachments.ModuleDeps{
 		DB:        db,
 		Artifacts: storage.NewArtifactStore(db, filepath.Join(t.TempDir(), "artifacts"), storage.DefaultArtifactQuotaBytes),
@@ -418,6 +423,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		gitsync.NewOperations(nil).Bindings(),
 		talkMod.Bindings(),
 		federationMod.Bindings(),
+		delegationStore.Bindings(),
 		usageOps.Bindings(),
 		voiceMod.Bindings(),
 		workflow.UnavailableOperations().Bindings(),

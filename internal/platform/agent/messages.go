@@ -139,6 +139,7 @@ const (
 	MessageCommandSummaryGoals         = "command_summary_goals"
 	MessageCommandSummaryTalk          = "command_summary_talk"
 	MessageCommandSummaryFederation    = "command_summary_federation"
+	MessageCommandSummaryDelegation    = "command_summary_delegation"
 	MessageCommandSummaryVoice         = "command_summary_voice"
 	MessageCommandSummaryDevices       = "command_summary_devices"
 	MessageCommandSummaryImprove       = "command_summary_improve"
@@ -333,6 +334,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryGoals:         "Manage lasting owner goals, plans, approval envelopes, and execution status",
 		MessageCommandSummaryTalk:          "Manage realtime Talk Mode preferences and active voice sessions",
 		MessageCommandSummaryFederation:    "Manage A2A federation peers and delegated tasks",
+		MessageCommandSummaryDelegation:    "Manage delegated agent grants, ephemeral tokens, and signed action receipts",
 		MessageCommandSummaryVoice:         "Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences",
 		MessageCommandSummaryDevices:       "Pair, inspect, rename, grant capabilities, and revoke first-party app devices",
 		MessageCommandSummaryImprove:       "Inspect and control Aura's measured runtime self-improvement loop",
@@ -470,6 +472,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryGoals:         "Kelola tujuan jangka panjang, rencana, amplop persetujuan, dan status eksekusi",
 		MessageCommandSummaryTalk:          "Kelola preferensi Talk Mode real-time dan sesi suara aktif",
 		MessageCommandSummaryFederation:    "Kelola peer federasi A2A dan tugas yang didelegasikan",
+		MessageCommandSummaryDelegation:    "Kelola izin delegasi agen, token sementara, dan tanda terima tindakan bertanda tangan",
 		MessageCommandSummaryVoice:         "Lihat konfigurasi suara, transkripsi audio, sintesis ucapan, dan atur preferensi balasan suara",
 		MessageCommandSummaryDevices:       "Pasangkan, periksa, ubah nama, beri izin, dan cabut perangkat aplikasi pihak pertama",
 		MessageCommandSummaryImprove:       "Periksa dan kendalikan loop self-improvement runtime terukur Aura",
