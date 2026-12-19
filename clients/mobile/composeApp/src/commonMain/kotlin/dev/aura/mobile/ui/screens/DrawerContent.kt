@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,10 +38,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,7 +58,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.SessionSummary
+import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.components.currentEpochMillis
+import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
+import kotlinx.coroutines.flow.distinctUntilChanged
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.state.displayName
@@ -81,9 +87,12 @@ fun DrawerContent(
     onDeleteSession: (SessionSummary) -> Unit = {},
     onOpenSessionActions: (SessionSummary) -> Unit = {},
     onOpenSettings: () -> Unit,
+    onLoadMoreSessions: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val haptics = LocalHapticFeedback.current
+    val reducedMotion = rememberReducedMotionEnabled()
+    val drawerListState = rememberLazyListState()
     var query by remember { mutableStateOf("") }
     var channelFilter by remember { mutableStateOf("all") }
 
@@ -104,6 +113,22 @@ fun DrawerContent(
     val nowMillis = remember(state.sessions) { currentEpochMillis() }
     val groupedSessions = remember(filtered, nowMillis) {
         groupSessionsByDate(filtered, nowMillis)
+    }
+
+    LaunchedEffect(drawerListState, state.hasMoreSessions, state.loadingMoreSessions) {
+        if (!state.hasMoreSessions) return@LaunchedEffect
+        snapshotFlow {
+            val info = drawerListState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && lastVisible >= (total - 5).coerceAtLeast(0)
+        }
+            .distinctUntilChanged()
+            .collect { nearBottom ->
+                if (nearBottom && state.hasMoreSessions && !state.loadingMoreSessions) {
+                    onLoadMoreSessions()
+                }
+            }
     }
 
     Column(
@@ -441,6 +466,7 @@ fun DrawerContent(
         }
 
         LazyColumn(
+            state = drawerListState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -548,6 +574,56 @@ fun DrawerContent(
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (state.loadingMoreSessions || state.hasMoreSessions) {
+                    item(key = "load-more-sessions") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 8.dp)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, c.hairline, RoundedCornerShape(10.dp))
+                                .background(c.bg)
+                                .clickable(
+                                    enabled = !state.loadingMoreSessions,
+                                    role = Role.Button,
+                                    onClick = onLoadMoreSessions,
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                        ) {
+                            Text(
+                                text = if (state.loadingMoreSessions) {
+                                    "Loading earlier conversations"
+                                } else {
+                                    "Load earlier conversations"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.ink3,
+                            )
+                            if (state.loadingMoreSessions) {
+                                if (reducedMotion) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.45f)
+                                            .height(2.dp)
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(c.hairlineStrong),
+                                    )
+                                } else {
+                                    IndeterminateProgressBar(
+                                        trackColor = c.surface2,
+                                        fillColor = c.ink3,
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.55f)
+                                            .height(2.dp),
+                                    )
                                 }
                             }
                         }

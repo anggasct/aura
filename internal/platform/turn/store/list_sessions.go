@@ -48,6 +48,7 @@ type SessionSummary struct {
 type ListSessionsPage struct {
 	Sessions   []SessionSummary `json:"sessions"`
 	NextCursor string           `json:"next_cursor,omitempty"`
+	HasMore    bool             `json:"has_more"`
 }
 
 type sessionListCursor struct {
@@ -66,11 +67,14 @@ func encodeSessionListCursor(updatedAt, id string) string {
 func decodeSessionListCursor(cursor string) (sessionListCursor, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
-		return sessionListCursor{}, fault.New(ErrorCodeInvalidArgument, "invalid session cursor")
+		return sessionListCursor{}, fault.New(ErrorCodeInvalidCursor, "invalid session cursor")
 	}
 	var c sessionListCursor
 	if err := json.Unmarshal(raw, &c); err != nil || c.UpdatedAt == "" || c.ID == "" {
-		return sessionListCursor{}, fault.New(ErrorCodeInvalidArgument, "invalid session cursor")
+		return sessionListCursor{}, fault.New(ErrorCodeInvalidCursor, "invalid session cursor")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, c.UpdatedAt); err != nil {
+		return sessionListCursor{}, fault.New(ErrorCodeInvalidCursor, "invalid session cursor")
 	}
 	return c, nil
 }
@@ -201,6 +205,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 	if hasMore && len(items) > 0 {
 		last := items[len(items)-1]
 		page.NextCursor = encodeSessionListCursor(rawUpdated[len(rawUpdated)-1], last.ID)
+		page.HasMore = true
 	}
 	return page, nil
 }

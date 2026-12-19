@@ -240,11 +240,17 @@ class AuraApiClient(
         sessionId: String,
         afterSeq: Long = 0,
         limit: Int = 100,
+        beforeSeq: Long? = null,
+        tail: Boolean = false,
     ): SessionEventsResponse {
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$sessionId/events"
         val response = httpClient.get(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
-            if (afterSeq > 0) parameter("after_seq", afterSeq)
+            when {
+                tail -> parameter("tail", 1)
+                beforeSeq != null && beforeSeq > 0 -> parameter("before_seq", beforeSeq)
+                afterSeq > 0 -> parameter("after_seq", afterSeq)
+            }
             parameter("limit", limit.coerceIn(1, 500))
         }
         return decodeOrThrow(response)

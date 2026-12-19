@@ -771,6 +771,7 @@ fun AuraAppRoot(
                                             scope.launch { drawerState.close() }
                                             controller.navigate(AppRoute.SETTINGS)
                                         },
+                                        onLoadMoreSessions = { controller.loadMoreSessions() },
                                     )
                                 },
                             ) {
@@ -829,6 +830,7 @@ fun AuraAppRoot(
                                         controller.loadAvailableSkills()
                                     },
                                     onClearSkill = { controller.selectSkill(null) },
+                                    onLoadOlderEvents = { controller.loadOlderEvents() },
                                     onReviewAndConfirmCommand = { entry ->
                                         controller.openOperationConfirmFromCommand(entry)
                                     },
