@@ -135,7 +135,9 @@ fun OperationsHubScreen(
                     OperationsHubTab.HANDOFFS -> state.handoffs.size
                     OperationsHubTab.WORKFLOWS -> state.workflowProposals.size
                     OperationsHubTab.SCHEDULES -> state.cronJobs.count { it.tainted }
-                    OperationsHubTab.MEMORY_PROFILE -> state.profileFacts.count { it.conflict || it.status.equals("pending", ignoreCase = true) }
+                    OperationsHubTab.MEMORY_PROFILE -> state.profileFacts.count {
+                        it.conflict || it.status.lowercase() in setOf("candidate", "unverified", "conflict", "pending")
+                    }
                 }
                 Row(
                     modifier = Modifier

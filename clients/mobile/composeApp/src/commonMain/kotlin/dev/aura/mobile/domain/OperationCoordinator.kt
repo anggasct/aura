@@ -83,8 +83,7 @@ class OperationCoordinator(
         val paired = requireNotNull(credentialStore.load()) { "device not paired" }
         val unlockProof = if (preview.unlockRequired) {
             val existing = preview.unlockChallenge
-            val needsFresh = forceRefreshChallenge || existing == null || isChallengeExpired(existing.expiresAt, nowMs())
-            val challenge = if (!needsFresh && existing != null) {
+            val challenge = if (!forceRefreshChallenge && existing != null && !isChallengeExpired(existing.expiresAt, nowMs())) {
                 existing
             } else {
                 api.createOperationChallenge(

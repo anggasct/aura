@@ -310,13 +310,16 @@ class SlashCommandsAndOperationsTest {
         assertTrue(facts[0].conflict)
 
         val plugins = OperationDataParser.parsePlugins(
-            AuraWireJson.parseToJsonElement("""{"rows":[{"id":"jira-plugin","name":"Jira Sync","version":"1.2.0","approved_version":"1.1.0","digest_prefix":"abcdef123456","state":"pending_approval"}]}"""),
+            AuraWireJson.parseToJsonElement("""{"rows":[{"id":"jira-plugin","name":"Jira Sync","version":"1.2.0","approved_version":"1.1.0","digest_prefix":"abcdef123456","state":"quarantined"},{"id":"slack-plugin","name":"Slack","version":"2.0.0","digest_prefix":"112233445566","state":"active"}]}"""),
         )
-        assertEquals(1, plugins.size)
+        assertEquals(2, plugins.size)
         assertEquals("jira-plugin", plugins[0].id)
         assertEquals("Jira Sync", plugins[0].name)
         assertEquals("abcdef123456", plugins[0].digestPrefix)
         assertTrue(plugins[0].pendingApproval)
+        assertFalse(plugins[0].enabled)
+        assertFalse(plugins[1].pendingApproval)
+        assertTrue(plugins[1].enabled)
 
         val mcp = OperationDataParser.parseMcpServers(
             AuraWireJson.parseToJsonElement("""{"rows":[{"server":"github","transport":"stdio","trust":"untrusted","digest_prefix":"abcdef123456","tools":"list_issues,create_pr"}]}"""),

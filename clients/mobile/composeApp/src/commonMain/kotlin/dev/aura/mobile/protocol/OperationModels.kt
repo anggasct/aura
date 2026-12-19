@@ -271,10 +271,11 @@ object OperationDataParser {
                 status = status.ifBlank { "installed" },
                 summary = obj.str("summary", "description").orEmpty(),
                 pendingApproval = obj.bool("pending_approval", "needs_approval")
-                    ?: status.contains("pending", ignoreCase = true) ||
+                    ?: status.equals("quarantined", ignoreCase = true) ||
+                    status.contains("pending", ignoreCase = true) ||
                     status.contains("unapproved", ignoreCase = true) ||
                     status.equals("staged", ignoreCase = true),
-                enabled = obj.bool("enabled") ?: !status.equals("disabled", ignoreCase = true),
+                enabled = obj.bool("enabled") ?: status.equals("active", ignoreCase = true),
             )
         }
 
