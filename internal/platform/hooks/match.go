@@ -17,11 +17,8 @@ func normalizeRelPathInWorkspace(raw, workspaceRoot string) string {
 		return ""
 	}
 	if workspaceRoot != "" && filepath.IsAbs(trimmed) {
-		canonicalWS := canonicalizeDir(workspaceRoot)
-		target := filepath.Clean(trimmed)
-		if resolved, err := filepath.EvalSymlinks(target); err == nil {
-			target = resolved
-		}
+		canonicalWS := canonicalizePath(workspaceRoot)
+		target := canonicalizePath(trimmed)
 		if rel, err := filepath.Rel(canonicalWS, target); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			trimmed = filepath.ToSlash(rel)
 		}
@@ -41,6 +38,30 @@ func normalizeGlob(raw string) string {
 	slash = strings.TrimPrefix(slash, "./")
 	slash = strings.TrimPrefix(slash, "/")
 	return slash
+}
+
+func canonicalizePath(raw string) string {
+	cleaned := filepath.Clean(raw)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return resolved
+	}
+	cur := cleaned
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			slices.Reverse(tail)
+			return filepath.Join(append([]string{resolved}, tail...)...)
+		}
+	}
 }
 
 func ExtractArgumentPaths(args map[string]any) []string {

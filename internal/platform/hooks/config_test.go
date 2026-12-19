@@ -3,6 +3,8 @@ package hooks
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -372,10 +374,25 @@ func TestMatchGlobAndExtractArgumentPaths(t *testing.T) {
 
 	ws := t.TempDir()
 	absPaths := ExtractArgumentPathsInWorkspace(map[string]any{
-		"destination": ws + "/deploy/prod/app.yaml",
+		"destination": filepath.Join(ws, "deploy", "prod", "app.yaml"),
 	}, ws)
 	if len(absPaths) != 1 || absPaths[0] != "deploy/prod/app.yaml" {
 		t.Fatalf("ExtractArgumentPathsInWorkspace = %v, want [deploy/prod/app.yaml]", absPaths)
+	}
+
+	realWS := filepath.Join(ws, "real-ws")
+	if err := os.MkdirAll(realWS, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	linkWS := filepath.Join(ws, "link-ws")
+	if err := os.Symlink(realWS, linkWS); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	symlinkedPaths := ExtractArgumentPathsInWorkspace(map[string]any{
+		"destination": filepath.Join(linkWS, "deploy", "prod", "new.yaml"),
+	}, linkWS)
+	if len(symlinkedPaths) != 1 || symlinkedPaths[0] != "deploy/prod/new.yaml" {
+		t.Fatalf("ExtractArgumentPathsInWorkspace(symlinked non-existent) = %v, want [deploy/prod/new.yaml]", symlinkedPaths)
 	}
 
 	cases := []struct {
