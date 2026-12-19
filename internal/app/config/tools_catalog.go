@@ -2,6 +2,7 @@ package config
 
 import (
 	"github.com/anggasct/aura/internal/channels/email"
+	"github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
@@ -34,6 +35,7 @@ func BuiltinToolDefinitions() []tools.Definition {
 		lsptools.ToolDefinition(),
 	)
 	definitions = append(definitions, filesystem.ToolDefinitions()...)
+	definitions = append(definitions, artifacts.ToolDefinitions()...)
 	definitions = append(definitions, gittools.ToolDefinitions()...)
 	definitions = append(definitions,
 		fetch.ToolDefinition(),

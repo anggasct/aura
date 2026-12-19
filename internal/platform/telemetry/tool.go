@@ -33,6 +33,8 @@ type ToolRecorder struct {
 	taintRelief       metric.Int64Counter
 	taintedTrustGrant metric.Int64Counter
 	readCacheEvents   metric.Int64Counter
+	outputOffloaded   metric.Int64Counter
+	artifactInspect   metric.Int64Counter
 }
 
 func NewToolRecorder(tp trace.TracerProvider, mp metric.MeterProvider) (*ToolRecorder, error) {
@@ -63,6 +65,14 @@ func NewToolRecorder(tp trace.TracerProvider, mp metric.MeterProvider) (*ToolRec
 	if err != nil {
 		return nil, fmt.Errorf("telemetry: create tool cache events counter: %w", err)
 	}
+	outputOffloaded, err := meter.Int64Counter(MetricToolOutputOffloadedTotal, metric.WithDescription("oversized tool outputs offloaded or degraded by tool name"))
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: create tool output offloaded counter: %w", err)
+	}
+	artifactInspect, err := meter.Int64Counter(MetricToolArtifactInspectTotal, metric.WithDescription("artifact inspection tool calls by tool name and outcome"))
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: create artifact inspect counter: %w", err)
+	}
 	return &ToolRecorder{
 		tracer:            tp.Tracer(ScopeName),
 		calls:             calls,
@@ -70,6 +80,8 @@ func NewToolRecorder(tp trace.TracerProvider, mp metric.MeterProvider) (*ToolRec
 		taintRelief:       taintRelief,
 		taintedTrustGrant: taintedTrustGrant,
 		readCacheEvents:   readCacheEvents,
+		outputOffloaded:   outputOffloaded,
+		artifactInspect:   artifactInspect,
 	}, nil
 }
 
@@ -100,6 +112,26 @@ func (r *ToolRecorder) RecordReadCacheEvent(ctx context.Context, outcome, domain
 	r.readCacheEvents.Add(ctx, 1, metric.WithAttributes(
 		attribute.String(AttrToolCacheOutcome, outcome),
 		attribute.String(AttrToolCacheDomain, domain),
+	))
+}
+
+func (r *ToolRecorder) RecordOutputOffloaded(ctx context.Context, toolName string, stored bool) {
+	if r == nil || r.outputOffloaded == nil {
+		return
+	}
+	r.outputOffloaded.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrToolNameLabel, toolName),
+		attribute.Bool(AttrToolOutputStored, stored),
+	))
+}
+
+func (r *ToolRecorder) RecordArtifactInspect(ctx context.Context, toolName, outcome string) {
+	if r == nil || r.artifactInspect == nil {
+		return
+	}
+	r.artifactInspect.Add(ctx, 1, metric.WithAttributes(
+		attribute.String(AttrToolNameLabel, toolName),
+		attribute.String(AttrOutcome, outcome),
 	))
 }
 

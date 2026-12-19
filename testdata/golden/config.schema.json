@@ -532,6 +532,18 @@
             }
           },
           "additionalProperties": false
+        },
+        "spill_preview": {
+          "type": "object",
+          "properties": {
+            "head_bytes": {
+              "type": "integer"
+            },
+            "tail_bytes": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -1864,6 +1876,30 @@
             "failure_cooldown": {
               "type": "string",
               "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "micro_compact": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "trigger_ratio": {
+              "type": "number"
+            },
+            "keep_recent_tool_steps": {
+              "type": "integer"
+            },
+            "batch_stride": {
+              "type": "integer"
+            },
+            "min_mask_bytes": {
+              "type": "integer"
+            },
+            "head_preview_bytes": {
+              "type": "integer"
             }
           },
           "additionalProperties": false

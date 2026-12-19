@@ -78,6 +78,8 @@ type Executor struct {
 	effortPolicy            *auramodel.EffortPolicyConfig
 	effortObserver          func(context.Context, auramodel.EffortDecision)
 	compactor               HistoryCompactor
+	microCompactor          MicroCompactor
+	microCompactObserver    MicroCompactObserver
 	capabilities            CapabilityLookup
 	budgetReader            BudgetSnapshotReader
 	contextHighWaterRatio   float64
@@ -523,6 +525,9 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			}
 		}
 		extra.budgetProvider = x.newBudgetProvider(capability.ContextTokens, sessionService)
+		extra.microCompactor = x.microCompactor
+		extra.microCompactObserver = x.microCompactObserver
+		extra.effectiveBudget = capability.ContextTokens
 		resolvedDefID := cmp.Or(x.modelDefinitionID, modelName)
 		if definition.ModelRoute != "" && x.modelDefForRoute != nil {
 			routedDefID, derr := x.modelDefForRoute(definition.ModelRoute)
@@ -709,22 +714,25 @@ func (x *Executor) ownerContextFor(req *turn.TurnRequest) string {
 }
 
 type turnContext struct {
-	blocks            []turn.ContextBlock
-	knowledgeScope    []string
-	restriction       *turn.ToolRestriction
-	history           historyReader
-	catalog           *toolCatalogSnapshot
-	plan              *operationPlan
-	webOnly           string
-	compactionEnabled bool
-	checkEventsErr    func() error
-	logger            *slog.Logger
-	turnID            string
-	sessionID         string
-	budgetProvider    func(ctx context.Context, metrics contextLayerMetrics) string
-	toolImages        *toolImageRegistry
-	toolBudget        *turnToolBudget
-	directEffort      *directEffortConfig
+	blocks               []turn.ContextBlock
+	knowledgeScope       []string
+	restriction          *turn.ToolRestriction
+	history              historyReader
+	catalog              *toolCatalogSnapshot
+	plan                 *operationPlan
+	webOnly              string
+	compactionEnabled    bool
+	checkEventsErr       func() error
+	logger               *slog.Logger
+	turnID               string
+	sessionID            string
+	budgetProvider       func(ctx context.Context, metrics contextLayerMetrics) string
+	toolImages           *toolImageRegistry
+	toolBudget           *turnToolBudget
+	directEffort         *directEffortConfig
+	microCompactor       MicroCompactor
+	microCompactObserver MicroCompactObserver
+	effectiveBudget      int
 }
 
 func (x *Executor) collectContextBlocks(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
@@ -1398,6 +1406,12 @@ func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, to
 		beforeModel = append(beforeModel, func(_ context.Context, _ *CallMeta, _ *llm.LLMRequest) (*llm.LLMResponse, error) {
 			return nil, check()
 		})
+	}
+	if extra.microCompactor != nil {
+		beforeModel = append(
+			beforeModel,
+			withMicroCompaction(extra.microCompactor, extra.microCompactObserver, extra.effectiveBudget, extra.sessionID),
+		)
 	}
 	beforeModel = append(
 		beforeModel,

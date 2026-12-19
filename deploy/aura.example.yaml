@@ -204,6 +204,13 @@ context:
     workers: 1
     queue_capacity: 64
     failure_cooldown: 5m
+  micro_compact:
+    enabled: true
+    trigger_ratio: 0.65
+    keep_recent_tool_steps: 4
+    batch_stride: 4
+    min_mask_bytes: 2048
+    head_preview_bytes: 256
 
 # Governs both channel image attachments and the built-in inspect_image tool.
 vision:
