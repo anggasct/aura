@@ -185,19 +185,19 @@ type openAIResponsesRequest struct {
 }
 
 type openAIResponsesInput struct {
-	ID               string                            `json:"id,omitempty"`
-	Type             string                            `json:"type,omitempty"`
-	Role             string                            `json:"role,omitempty"`
-	Content          []openAIResponsesContent          `json:"content,omitempty"`
-	CallID           string                            `json:"call_id,omitempty"`
-	Name             string                            `json:"name,omitempty"`
-	Execution        string                            `json:"execution,omitempty"`
-	Status           string                            `json:"status,omitempty"`
-	Arguments        any                               `json:"arguments,omitempty"`
-	Output           string                            `json:"output,omitempty"`
-	Tools            *[]openAIResponsesTool            `json:"tools,omitempty"`
-	EncryptedContent string                            `json:"encrypted_content,omitempty"`
-	Summary          []openAIResponsesReasoningSummary `json:"summary,omitempty"`
+	ID               string                             `json:"id,omitempty"`
+	Type             string                             `json:"type,omitempty"`
+	Role             string                             `json:"role,omitempty"`
+	Content          []openAIResponsesContent           `json:"content,omitempty"`
+	CallID           string                             `json:"call_id,omitempty"`
+	Name             string                             `json:"name,omitempty"`
+	Execution        string                             `json:"execution,omitempty"`
+	Status           string                             `json:"status,omitempty"`
+	Arguments        any                                `json:"arguments,omitempty"`
+	Output           string                             `json:"output,omitempty"`
+	Tools            *[]openAIResponsesTool             `json:"tools,omitempty"`
+	EncryptedContent string                             `json:"encrypted_content,omitempty"`
+	Summary          *[]openAIResponsesReasoningSummary `json:"summary,omitempty"`
 }
 
 type openAIResponsesContent struct {
@@ -325,10 +325,15 @@ func contentToOpenAIResponsesInput(content *llm.Content, deferred *DeferredTools
 		role = "assistant"
 	}
 	var text []openAIResponsesContent
-	var reasoningItems []openAIResponsesInput
 	var items []openAIResponsesInput
 	var companionParts []openAIResponsesContent
 	hasToolOutput := false
+	flushAssistantText := func() {
+		if role == "assistant" && len(text) > 0 {
+			items = append(items, openAIResponsesInput{Role: role, Content: text})
+			text = nil
+		}
+	}
 	for _, part := range content.Parts {
 		if part == nil {
 			continue
@@ -343,15 +348,17 @@ func contentToOpenAIResponsesInput(content *llm.Content, deferred *DeferredTools
 				len(part.ThoughtSignature) == 0 {
 				continue
 			}
-			item := openAIResponsesInput{
+			flushAssistantText()
+			summary := []openAIResponsesReasoningSummary{}
+			if part.Text != "" {
+				summary = append(summary, openAIResponsesReasoningSummary{Type: "summary_text", Text: part.Text})
+			}
+			items = append(items, openAIResponsesInput{
 				ID:               partMetaString(part.PartMetadata, partMetaReasoningID),
 				Type:             "reasoning",
 				EncryptedContent: string(part.ThoughtSignature),
-			}
-			if part.Text != "" {
-				item.Summary = []openAIResponsesReasoningSummary{{Type: "summary_text", Text: part.Text}}
-			}
-			reasoningItems = append(reasoningItems, item)
+				Summary:          &summary,
+			})
 		case part.Text != "":
 			contentType := "input_text"
 			if role == "assistant" {
@@ -369,6 +376,7 @@ func contentToOpenAIResponsesInput(content *llm.Content, deferred *DeferredTools
 		case part.FileData != nil:
 			return nil, newError(ErrorCodeProtocolInvalid, "", "", "file content reference is not supported")
 		case part.FunctionCall != nil:
+			flushAssistantText()
 			tc, err := toCanonicalToolCall(part.FunctionCall)
 			if err != nil {
 				return nil, err
@@ -445,14 +453,11 @@ func contentToOpenAIResponsesInput(content *llm.Content, deferred *DeferredTools
 		}
 	}
 	if len(text) > 0 {
-		if hasToolOutput {
+		if role == "assistant" || hasToolOutput {
 			items = append(items, openAIResponsesInput{Role: role, Content: text})
 		} else {
 			items = append([]openAIResponsesInput{{Role: role, Content: text}}, items...)
 		}
-	}
-	if len(reasoningItems) > 0 {
-		items = append(reasoningItems, items...)
 	}
 	if len(companionParts) > 0 {
 		items = append(items, openAIResponsesInput{Role: "user", Content: companionParts})

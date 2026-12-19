@@ -50,8 +50,8 @@ func (p *Price) appliesAt(modelDefinitionID, currency string, at time.Time) bool
 func (p *Price) ReserveCostMicros(inputTokens, requestedMaxOutputTokens int64) int64 {
 	in := mulChecked(inputTokens, p.MicrosPerInputToken)
 	out := mulChecked(requestedMaxOutputTokens, p.MicrosPerOutputToken)
-	estimate := in + out
-	reserved := estimate * p.MaxReservationRate / 100
+	estimate := addChecked(in, out)
+	reserved := mulChecked(estimate, p.MaxReservationRate) / 100
 	if reserved < 1 {
 		return 1
 	}
@@ -69,11 +69,11 @@ func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
 	out := mulChecked(req.RequestedMaxOutputTokens, p.MicrosPerOutputToken)
 	audio := mulChecked(req.EstimatedAudioSeconds, p.MicrosPerAudioSecond)
 	tts := mulChecked(req.EstimatedTTSChars, p.MicrosPerTTSChar)
-	estimate := in + out + audio + tts
+	estimate := addChecked(addChecked(addChecked(in, out), audio), tts)
 	if estimate == 0 && req.KnownInputTokens == 0 && req.RequestedMaxOutputTokens == 0 {
 		return 0
 	}
-	reserved := estimate * p.MaxReservationRate / 100
+	reserved := mulChecked(estimate, p.MaxReservationRate) / 100
 	if reserved < 1 {
 		return 1
 	}
@@ -93,14 +93,14 @@ func (p *Price) CostMicros(usage Usage) int64 {
 	if reasoningRate == 0 {
 		reasoningRate = p.MicrosPerOutputToken
 	}
-	input := mulChecked(usage.InputTokens, p.MicrosPerInputToken)
-	output := mulChecked(usage.OutputTokens, p.MicrosPerOutputToken)
-	cache := mulChecked(usage.CacheTokens, cacheRate)
-	cacheWrite := mulChecked(usage.CacheWriteTokens, cacheWriteRate)
-	reasoning := mulChecked(usage.ReasoningTokens, reasoningRate)
-	audio := mulChecked(usage.AudioSeconds, p.MicrosPerAudioSecond)
-	tts := mulChecked(usage.TTSCharacters, p.MicrosPerTTSChar)
-	return input + output + cache + cacheWrite + reasoning + audio + tts
+	total := mulChecked(usage.InputTokens, p.MicrosPerInputToken)
+	total = addChecked(total, mulChecked(usage.OutputTokens, p.MicrosPerOutputToken))
+	total = addChecked(total, mulChecked(usage.CacheTokens, cacheRate))
+	total = addChecked(total, mulChecked(usage.CacheWriteTokens, cacheWriteRate))
+	total = addChecked(total, mulChecked(usage.ReasoningTokens, reasoningRate))
+	total = addChecked(total, mulChecked(usage.AudioSeconds, p.MicrosPerAudioSecond))
+	total = addChecked(total, mulChecked(usage.TTSCharacters, p.MicrosPerTTSChar))
+	return total
 }
 
 type Usage struct {
@@ -169,11 +169,24 @@ func (r *PriceRegistry) All() []Price {
 }
 
 func mulChecked(a, b int64) int64 {
-	if a == 0 || b == 0 {
+	if a <= 0 || b <= 0 {
 		return 0
 	}
 	if a > math.MaxInt64/b {
 		return math.MaxInt64
 	}
 	return a * b
+}
+
+func addChecked(a, b int64) int64 {
+	if a <= 0 {
+		return max(0, b)
+	}
+	if b <= 0 {
+		return a
+	}
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
 }

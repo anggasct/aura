@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -551,6 +552,18 @@ func TestOpenAIChatPromptCacheKeyAndDisjointUsageAndReasoning(t *testing.T) {
 		t.Fatalf("streaming GenerateContent: %v", err)
 	}
 	final := streamed[len(streamed)-1]
+	for _, r := range streamed[:len(streamed)-1] {
+		if r.Partial && r.Content != nil {
+			for _, p := range r.Content.Parts {
+				if strings.Contains(p.Text, "step by step") {
+					t.Fatalf("partial chunk leaked reasoning_content: %+v", p)
+				}
+			}
+		}
+	}
+	if len(final.Content.Parts) != 2 || !final.Content.Parts[0].Thought || final.Content.Parts[0].Text != "step by step" || final.Content.Parts[1].Text != "done" {
+		t.Fatalf("streamed parts = %+v, want thought + visible text", final.Content.Parts)
+	}
 	if final.UsageMetadata == nil ||
 		final.UsageMetadata.PromptTokenCount != 150 ||
 		final.UsageMetadata.CachedContentTokenCount != 350 ||
@@ -657,5 +670,80 @@ func TestOpenAIResponsesPromptCacheKeyReasoningAndDisjointUsage(t *testing.T) {
 	}
 	if inputs[1].Type != "function_call" || inputs[1].CallID != "call_1" {
 		t.Fatalf("inputs[1] = %+v", inputs[1])
+	}
+
+	emptySummaryInputs, err := contentToOpenAIResponsesInput(&llm.Content{
+		Role: "model",
+		Parts: []*llm.Part{
+			{
+				Thought:          true,
+				ThoughtSignature: []byte("enc-1"),
+				PartMetadata: map[string]any{
+					"provider_protocol":     ProtocolOpenAIResponses,
+					"provider_block_type":   "openai_reasoning",
+					"provider_reasoning_id": "rs_empty_1",
+				},
+			},
+			{FunctionCall: &llm.FunctionCall{ID: "call_a", Name: "fn_a", Args: map[string]any{}}},
+			{
+				Thought:          true,
+				ThoughtSignature: []byte("enc-2"),
+				PartMetadata: map[string]any{
+					"provider_protocol":     ProtocolOpenAIResponses,
+					"provider_block_type":   "openai_reasoning",
+					"provider_reasoning_id": "rs_empty_2",
+				},
+			},
+			{FunctionCall: &llm.FunctionCall{ID: "call_b", Name: "fn_b", Args: map[string]any{}}},
+		},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("contentToOpenAIResponsesInput interleaved: %v", err)
+	}
+	if len(emptySummaryInputs) != 4 ||
+		emptySummaryInputs[0].Type != "reasoning" ||
+		emptySummaryInputs[1].Type != "function_call" ||
+		emptySummaryInputs[2].Type != "reasoning" ||
+		emptySummaryInputs[3].Type != "function_call" {
+		t.Fatalf("interleaved order not preserved: %+v", emptySummaryInputs)
+	}
+	encodedEmptySummary, err := json.Marshal(emptySummaryInputs[0])
+	if err != nil {
+		t.Fatalf("marshal empty summary reasoning: %v", err)
+	}
+	if !strings.Contains(string(encodedEmptySummary), `"summary":[]`) {
+		t.Fatalf("expected required empty summary array in reasoning wire JSON, got: %s", encodedEmptySummary)
+	}
+
+	var compactResp bytes.Buffer
+	if err := json.Compact(&compactResp, []byte(respJSON)); err != nil {
+		t.Fatalf("compact respJSON: %v", err)
+	}
+	streamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":"+compactResp.String()+"}\n\n")
+	}))
+	defer streamSrv.Close()
+
+	respAdapter, err := NewOpenAIResponsesAdapter("gpt-5", streamSrv.URL, "k", 0)
+	if err != nil {
+		t.Fatalf("NewOpenAIResponsesAdapter: %v", err)
+	}
+	streamedResp, err := collect(respAdapter.GenerateContent(t.Context(), sampleRequest("analyze"), true))
+	if err != nil {
+		t.Fatalf("responses streaming GenerateContent: %v", err)
+	}
+	finalStreamed := streamedResp[len(streamedResp)-1]
+	if len(finalStreamed.Content.Parts) != 2 || !finalStreamed.Content.Parts[0].Thought || string(finalStreamed.Content.Parts[0].ThoughtSignature) != "enc-blob-123" {
+		t.Fatalf("streamed responses parts = %+v", finalStreamed.Content.Parts)
+	}
+	if finalStreamed.UsageMetadata == nil ||
+		finalStreamed.UsageMetadata.PromptTokenCount != 200 ||
+		finalStreamed.UsageMetadata.CachedContentTokenCount != 600 ||
+		finalStreamed.UsageMetadata.CandidatesTokenCount != 60 ||
+		finalStreamed.UsageMetadata.ThoughtsTokenCount != 140 ||
+		finalStreamed.UsageMetadata.TotalTokenCount != 1000 {
+		t.Fatalf("streamed responses usage = %+v", finalStreamed.UsageMetadata)
 	}
 }

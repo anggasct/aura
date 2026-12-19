@@ -541,6 +541,17 @@ func TestCrossProviderThinkingAndSignatureIsolation(t *testing.T) {
 			{Text: "visible answer"},
 		},
 	}
+	chatContent := &llm.Content{
+		Role: "model",
+		Parts: []*llm.Part{
+			{
+				Text:         "chat-secret-reasoning",
+				Thought:      true,
+				PartMetadata: map[string]any{"provider_protocol": ProtocolOpenAIChatCompat},
+			},
+			{Text: "chat visible"},
+		},
+	}
 
 	reqFor := func(c *llm.Content) *llm.LLMRequest {
 		return &llm.LLMRequest{
@@ -568,6 +579,9 @@ func TestCrossProviderThinkingAndSignatureIsolation(t *testing.T) {
 		{"responses to anthropic", responsesContent, ProtocolAnthropicMessages, []string{"responses-secret-summary", "resp-enc-blob", `"type":"thinking"`}},
 		{"responses to gemini", responsesContent, ProtocolGeminiNative, []string{"responses-secret-summary", "resp-enc-blob", "thoughtSignature"}},
 		{"responses to openai chat", responsesContent, ProtocolOpenAIChatCompat, []string{"responses-secret-summary", "resp-enc-blob"}},
+		{"openai chat to anthropic", chatContent, ProtocolAnthropicMessages, []string{"chat-secret-reasoning", `"type":"thinking"`}},
+		{"openai chat to gemini", chatContent, ProtocolGeminiNative, []string{"chat-secret-reasoning", "thoughtSignature"}},
+		{"openai chat to openai responses", chatContent, ProtocolOpenAIResponses, []string{"chat-secret-reasoning", "encrypted_content"}},
 	}
 
 	for _, tc := range cases {

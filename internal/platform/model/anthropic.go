@@ -69,9 +69,9 @@ func (anthropicCodec) decodeStreamEvent(_ context.Context, data []byte) ([]strea
 				streamOp{kind: opModel, model: event.Message.Model},
 				streamOp{
 					kind:               opUsage,
-					usageIn:            event.Message.Usage.InputTokens,
-					usageCached:        event.Message.Usage.CacheReadInputTokens,
-					usageCacheCreation: event.Message.Usage.CacheCreationInputTokens,
+					usageIn:            max(0, event.Message.Usage.InputTokens),
+					usageCached:        max(0, event.Message.Usage.CacheReadInputTokens),
+					usageCacheCreation: max(0, event.Message.Usage.CacheCreationInputTokens),
 				},
 			)
 		}
@@ -110,10 +110,10 @@ func (anthropicCodec) decodeStreamEvent(_ context.Context, data []byte) ([]strea
 		if event.Usage != nil {
 			ops = append(ops, streamOp{
 				kind:               opUsage,
-				usageIn:            event.Usage.InputTokens,
-				usageOut:           event.Usage.OutputTokens,
-				usageCached:        event.Usage.CacheReadInputTokens,
-				usageCacheCreation: event.Usage.CacheCreationInputTokens,
+				usageIn:            max(0, event.Usage.InputTokens),
+				usageOut:           max(0, event.Usage.OutputTokens),
+				usageCached:        max(0, event.Usage.CacheReadInputTokens),
+				usageCacheCreation: max(0, event.Usage.CacheCreationInputTokens),
 			})
 		}
 	case "message_stop":
@@ -230,7 +230,7 @@ type anthropicMessage struct {
 type anthropicContentBlock struct {
 	Type         string                 `json:"type"`
 	Text         string                 `json:"text,omitempty"`
-	Thinking     string                 `json:"thinking,omitempty"`
+	Thinking     *string                `json:"thinking,omitempty"`
 	Signature    string                 `json:"signature,omitempty"`
 	Data         string                 `json:"data,omitempty"`
 	ID           string                 `json:"id,omitempty"`
@@ -465,9 +465,10 @@ func contentToAnthropicMessages(c *llm.Content, deferred *DeferredTools, catalog
 				})
 				continue
 			}
+			thinkingText := p.Text
 			blocks = append(blocks, anthropicContentBlock{
 				Type:      blockTypeThinking,
-				Thinking:  p.Text,
+				Thinking:  &thinkingText,
 				Signature: string(p.ThoughtSignature),
 			})
 		case p.Text != "":
@@ -567,8 +568,12 @@ func anthropicContentToGenai(blocks []anthropicContentBlock) (*llm.Content, erro
 		b := &blocks[i]
 		switch b.Type {
 		case blockTypeThinking:
+			thinkingText := ""
+			if b.Thinking != nil {
+				thinkingText = *b.Thinking
+			}
 			c.Parts = append(c.Parts, &llm.Part{
-				Text:             b.Thinking,
+				Text:             thinkingText,
 				Thought:          true,
 				ThoughtSignature: []byte(b.Signature),
 				PartMetadata: map[string]any{
@@ -607,11 +612,15 @@ func anthropicUsageToMetadata(u *anthropicUsage) *llm.UsageMetadata {
 	if u == nil {
 		return nil
 	}
+	in := max(0, u.InputTokens)
+	cached := max(0, u.CacheReadInputTokens)
+	cacheCreation := max(0, u.CacheCreationInputTokens)
+	out := max(0, u.OutputTokens)
 	return &llm.UsageMetadata{
-		PromptTokenCount:        u.InputTokens,
-		CachedContentTokenCount: u.CacheReadInputTokens,
-		CacheCreationTokenCount: u.CacheCreationInputTokens,
-		CandidatesTokenCount:    u.OutputTokens,
-		TotalTokenCount:         u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens + u.OutputTokens,
+		PromptTokenCount:        in,
+		CachedContentTokenCount: cached,
+		CacheCreationTokenCount: cacheCreation,
+		CandidatesTokenCount:    out,
+		TotalTokenCount:         in + cached + cacheCreation + out,
 	}
 }

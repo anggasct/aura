@@ -8806,10 +8806,11 @@ func priceMetadata(prices *usage.PriceRegistry, modelDefID, currency string, met
 		return 0, fault.New(capabilityeval.ErrorCodeModelUnpriced, fmt.Sprintf("model %q has no price entry for currency %q", modelDefID, currency))
 	}
 	return price.CostMicros(usage.Usage{
-		InputTokens:     int64(meta.PromptTokenCount),
-		OutputTokens:    int64(meta.CandidatesTokenCount),
-		CacheTokens:     int64(meta.CachedContentTokenCount),
-		ReasoningTokens: int64(meta.ThoughtsTokenCount),
+		InputTokens:      int64(meta.PromptTokenCount),
+		OutputTokens:     int64(meta.CandidatesTokenCount),
+		CacheTokens:      int64(meta.CachedContentTokenCount),
+		CacheWriteTokens: int64(meta.CacheCreationTokenCount),
+		ReasoningTokens:  int64(meta.ThoughtsTokenCount),
 	}), nil
 }
 
@@ -12973,7 +12974,7 @@ func (a *selfImproveModelsAdapter) InvokeZeroTool(ctx context.Context, req *self
 		genCfg.SystemInstruction = aurallm.NewContentFromText(req.System, aurallm.RoleUser)
 	}
 	var collected strings.Builder
-	var promptTokens, completionTokens, cachedTokens int64
+	var promptTokens, completionTokens, cachedTokens, cacheWriteTokens, reasoningTokens int64
 	for resp, rerr := range llmModel.GenerateContent(callCtx, &aurallm.LLMRequest{
 		Contents: []*aurallm.Content{{
 			Role:  aurallm.RoleUser,
@@ -12991,10 +12992,12 @@ func (a *selfImproveModelsAdapter) InvokeZeroTool(ctx context.Context, req *self
 			promptTokens = int64(resp.UsageMetadata.PromptTokenCount)
 			completionTokens = int64(resp.UsageMetadata.CandidatesTokenCount)
 			cachedTokens = int64(resp.UsageMetadata.CachedContentTokenCount)
+			cacheWriteTokens = int64(resp.UsageMetadata.CacheCreationTokenCount)
+			reasoningTokens = int64(resp.UsageMetadata.ThoughtsTokenCount)
 		}
 		if resp.Content != nil {
 			for _, part := range resp.Content.Parts {
-				if part != nil {
+				if part != nil && !part.Thought {
 					collected.WriteString(part.Text)
 				}
 			}
@@ -13008,9 +13011,11 @@ func (a *selfImproveModelsAdapter) InvokeZeroTool(ctx context.Context, req *self
 		}
 		if price, perr := a.prices.At(modelDefID, currency, time.Now().UTC()); perr == nil && price != nil {
 			costMicros = price.CostMicros(usage.Usage{
-				InputTokens:  promptTokens,
-				OutputTokens: completionTokens,
-				CacheTokens:  cachedTokens,
+				InputTokens:      promptTokens,
+				OutputTokens:     completionTokens,
+				CacheTokens:      cachedTokens,
+				CacheWriteTokens: cacheWriteTokens,
+				ReasoningTokens:  reasoningTokens,
 			})
 		}
 	}

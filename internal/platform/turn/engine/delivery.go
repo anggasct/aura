@@ -139,14 +139,15 @@ func messageCompletedTexts(payload json.RawMessage) []string {
 	var shaped struct {
 		Content *struct {
 			Parts []struct {
-				Text string `json:"text"`
+				Text    string `json:"text"`
+				Thought bool   `json:"thought"`
 			} `json:"parts"`
 		} `json:"content"`
 	}
 	if err := json.Unmarshal(payload, &shaped); err == nil && shaped.Content != nil {
 		var texts []string
 		for _, part := range shaped.Content.Parts {
-			if strings.TrimSpace(part.Text) != "" {
+			if !part.Thought && strings.TrimSpace(part.Text) != "" {
 				texts = append(texts, part.Text)
 			}
 		}

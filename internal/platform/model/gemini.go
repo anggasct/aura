@@ -64,13 +64,16 @@ func (geminiCodec) decodeStreamEvent(_ context.Context, data []byte) ([]streamOp
 	}
 	ops := []streamOp{
 		{kind: opModel, model: response.ModelVersion},
-		{
+	}
+	if response.UsageMetadata != nil {
+		ops = append(ops, streamOp{
 			kind:          opUsage,
 			usageIn:       usageIn(response),
 			usageOut:      usageOut(response),
 			usageCached:   usageCached(response),
 			usageThoughts: usageThoughts(response),
-		},
+			usageReplace:  true,
+		})
 	}
 	for _, part := range response.Content.Parts {
 		switch {
@@ -344,7 +347,7 @@ func contentToGeminiContent(content *llm.Content) (geminiContent, error) {
 		}
 		switch {
 		case part.Thought:
-			if !partMatchesProtocol(part.PartMetadata, ProtocolGeminiNative) {
+			if role != "model" || !partMatchesProtocol(part.PartMetadata, ProtocolGeminiNative) {
 				continue
 			}
 			if part.Text == "" && len(part.ThoughtSignature) == 0 {

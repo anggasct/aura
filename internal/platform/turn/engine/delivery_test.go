@@ -525,3 +525,11 @@ func TestPlanDeliveryCarriesAdmissionTaint(t *testing.T) {
 		t.Error("tainted turn planned a clean delivery")
 	}
 }
+
+func TestMessageCompletedTextsExcludesThoughtParts(t *testing.T) {
+	payload := json.RawMessage(`{"content":{"role":"model","parts":[{"text":"secret thinking","thought":true},{"text":"public reply"}]}}`)
+	got := messageCompletedTexts(payload)
+	if len(got) != 1 || got[0] != "public reply" {
+		t.Fatalf("messageCompletedTexts = %v, want [public reply]", got)
+	}
+}

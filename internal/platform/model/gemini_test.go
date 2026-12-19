@@ -153,3 +153,29 @@ func TestGeminiThoughtSignatureAndDisjointUsageRoundTrip(t *testing.T) {
 		t.Fatalf("wire part[1] = %+v", modelParts[1])
 	}
 }
+
+func TestGeminiStreamingFullCacheHitReplacesSnapshotUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hel\"}]}}],\"usageMetadata\":{\"promptTokenCount\":1000,\"cachedContentTokenCount\":0,\"candidatesTokenCount\":10,\"totalTokenCount\":1010}}\n\n")
+		_, _ = io.WriteString(w, "data: {\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"lo\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1000,\"cachedContentTokenCount\":1000,\"candidatesTokenCount\":40,\"totalTokenCount\":1040}}\n\n")
+	}))
+	defer srv.Close()
+
+	adapter, err := NewGeminiAdapter("gemini-2.5-pro", srv.URL, "k", 0)
+	if err != nil {
+		t.Fatalf("NewGeminiAdapter: %v", err)
+	}
+	streamed, err := collect(adapter.GenerateContent(t.Context(), sampleRequest("cached"), true))
+	if err != nil {
+		t.Fatalf("GenerateContent: %v", err)
+	}
+	final := streamed[len(streamed)-1]
+	if final.UsageMetadata == nil ||
+		final.UsageMetadata.PromptTokenCount != 0 ||
+		final.UsageMetadata.CachedContentTokenCount != 1000 ||
+		final.UsageMetadata.CandidatesTokenCount != 40 ||
+		final.UsageMetadata.TotalTokenCount != 1040 {
+		t.Fatalf("usage = %+v, want uncached=0 cached=1000 candidates=40 total=1040", final.UsageMetadata)
+	}
+}

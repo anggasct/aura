@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -257,5 +258,33 @@ prices:
 	bad.MicrosPerCacheWriteToken = -1
 	if err := reg.Put(bad); err == nil {
 		t.Fatal("expected rejection of negative MicrosPerCacheWriteToken")
+	}
+}
+
+func TestPriceCostMicrosSaturatesWithoutOverflow(t *testing.T) {
+	p := &Price{
+		ModelDefinitionID:        "huge",
+		Currency:                 "USD",
+		MicrosPerInputToken:      math.MaxInt64 / 2,
+		MicrosPerOutputToken:     math.MaxInt64 / 2,
+		MicrosPerCacheToken:      math.MaxInt64 / 2,
+		MicrosPerCacheWriteToken: math.MaxInt64 / 2,
+		MicrosPerReasoningToken:  math.MaxInt64 / 2,
+		EffectiveFrom:            time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		MaxReservationRate:       200,
+	}
+	cost := p.CostMicros(Usage{
+		InputTokens:      10,
+		OutputTokens:     10,
+		CacheTokens:      10,
+		CacheWriteTokens: 10,
+		ReasoningTokens:  10,
+	})
+	if cost != math.MaxInt64 {
+		t.Fatalf("CostMicros = %d, want math.MaxInt64", cost)
+	}
+	reserved := p.ReserveCostMicros(10, 10)
+	if reserved <= 0 {
+		t.Fatalf("ReserveCostMicros = %d, want positive saturated value", reserved)
 	}
 }

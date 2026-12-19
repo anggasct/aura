@@ -78,6 +78,7 @@ func (openaiCodec) decodeStreamEvent(_ context.Context, data []byte) ([]streamOp
 			usageOut:      u.CandidatesTokenCount,
 			usageCached:   u.CachedContentTokenCount,
 			usageThoughts: u.ThoughtsTokenCount,
+			usageReplace:  true,
 		})
 	}
 	if len(chunk.Choices) == 0 {

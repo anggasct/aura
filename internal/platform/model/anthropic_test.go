@@ -529,7 +529,7 @@ func TestAnthropicThinkingRedactedAndCacheUsageRoundTrip(t *testing.T) {
 	if len(msgs) != 1 || len(msgs[0].Content) != 3 {
 		t.Fatalf("encoded blocks = %+v, want exactly 3 (thinking, redacted_thinking, tool_use)", msgs)
 	}
-	if msgs[0].Content[0].Type != "thinking" || msgs[0].Content[0].Thinking != "plan step 1" || msgs[0].Content[0].Signature != "sig-abc" {
+	if msgs[0].Content[0].Type != "thinking" || msgs[0].Content[0].Thinking == nil || *msgs[0].Content[0].Thinking != "plan step 1" || msgs[0].Content[0].Signature != "sig-abc" {
 		t.Fatalf("encoded[0] = %+v", msgs[0].Content[0])
 	}
 	if msgs[0].Content[1].Type != "redacted_thinking" || msgs[0].Content[1].Data != "opaque-blob" {
@@ -537,5 +537,37 @@ func TestAnthropicThinkingRedactedAndCacheUsageRoundTrip(t *testing.T) {
 	}
 	if msgs[0].Content[2].Type != "tool_use" {
 		t.Fatalf("encoded[2] = %+v", msgs[0].Content[2])
+	}
+
+	emptyThinkingMsgs, err := contentToAnthropicMessages(&llm.Content{
+		Role: "model",
+		Parts: []*llm.Part{{
+			Text:             "",
+			Thought:          true,
+			ThoughtSignature: []byte("sig-empty"),
+			PartMetadata: map[string]any{
+				"provider_protocol":   ProtocolAnthropicMessages,
+				"provider_block_type": "thinking",
+			},
+		}},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("contentToAnthropicMessages empty thinking: %v", err)
+	}
+	rawEmptyThinking, err := json.Marshal(emptyThinkingMsgs)
+	if err != nil {
+		t.Fatalf("marshal empty thinking: %v", err)
+	}
+	if !strings.Contains(string(rawEmptyThinking), `"thinking":""`) {
+		t.Fatalf("expected explicit empty thinking field in JSON, got: %s", rawEmptyThinking)
+	}
+	clamped := anthropicUsageToMetadata(&anthropicUsage{
+		InputTokens:              -5,
+		OutputTokens:             -3,
+		CacheReadInputTokens:     -2,
+		CacheCreationInputTokens: -1,
+	})
+	if clamped.PromptTokenCount != 0 || clamped.CandidatesTokenCount != 0 || clamped.CachedContentTokenCount != 0 || clamped.CacheCreationTokenCount != 0 || clamped.TotalTokenCount != 0 {
+		t.Fatalf("negative anthropic usage was not clamped: %+v", clamped)
 	}
 }

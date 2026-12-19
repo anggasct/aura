@@ -112,6 +112,7 @@ type streamOp struct {
 	usageCached        int32
 	usageCacheCreation int32
 	usageThoughts      int32
+	usageReplace       bool
 	finish             llm.FinishReason
 	final              *llm.LLMResponse
 }
@@ -250,7 +251,7 @@ func (c *coreClient) GenerateContent(ctx context.Context, req *llm.LLMRequest, s
 			return
 		}
 		if budget := BudgetFromContext(ctx); budget != nil && out != nil && out.UsageMetadata != nil {
-			if bErr := budget.RecordTokens(ctx, int(out.UsageMetadata.CandidatesTokenCount)); bErr != nil {
+			if bErr := budget.RecordTokens(ctx, int(out.UsageMetadata.CandidatesTokenCount)+int(out.UsageMetadata.ThoughtsTokenCount)); bErr != nil {
 				telemetry.finish(ctx, nil, bErr)
 				yield(nil, bErr)
 				return
@@ -368,7 +369,7 @@ func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *
 			case opToolArgs:
 				acc.appendToolArgsAt(op.idx, op.toolArgs)
 			case opUsage:
-				acc.setUsage(op.usageIn, op.usageOut, op.usageCached, op.usageCacheCreation, op.usageThoughts)
+				acc.setUsage(op.usageIn, op.usageOut, op.usageCached, op.usageCacheCreation, op.usageThoughts, op.usageReplace)
 			case opStop:
 				acc.finishReason = op.finish
 			case opDone:
@@ -392,7 +393,7 @@ func (c *coreClient) stream(ctx context.Context, body io.ReadCloser, telemetry *
 			}
 		}
 		if err == nil && budget != nil && resp != nil && resp.UsageMetadata != nil {
-			if bErr := budget.RecordTokens(ctx, int(resp.UsageMetadata.CandidatesTokenCount)); bErr != nil {
+			if bErr := budget.RecordTokens(ctx, int(resp.UsageMetadata.CandidatesTokenCount)+int(resp.UsageMetadata.ThoughtsTokenCount)); bErr != nil {
 				telemetry.finish(ctx, nil, bErr)
 				yield(nil, bErr)
 				return
@@ -573,7 +574,20 @@ func (a *streamAccumulator) appendToolArgsAt(idx int, s string) {
 	a.parts[len(a.parts)-1].tool.args.WriteString(s)
 }
 
-func (a *streamAccumulator) setUsage(input, output, cached, cacheCreation, thoughts int32) {
+func (a *streamAccumulator) setUsage(input, output, cached, cacheCreation, thoughts int32, replace bool) {
+	input = max(0, input)
+	output = max(0, output)
+	cached = max(0, cached)
+	cacheCreation = max(0, cacheCreation)
+	thoughts = max(0, thoughts)
+	if replace {
+		a.inputTokens = input
+		a.outputTokens = output
+		a.cachedTokens = cached
+		a.cacheCreationTokens = cacheCreation
+		a.thoughtsTokens = thoughts
+		return
+	}
 	if input != 0 {
 		a.inputTokens = input
 	}
@@ -696,7 +710,7 @@ func requestMentionsJSON(req *llm.LLMRequest) bool {
 			continue
 		}
 		for _, part := range content.Parts {
-			if part != nil && part.Text != "" && strings.Contains(strings.ToLower(part.Text), "json") {
+			if part != nil && !part.Thought && part.Text != "" && strings.Contains(strings.ToLower(part.Text), "json") {
 				return true
 			}
 		}
