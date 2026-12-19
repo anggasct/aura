@@ -4,8 +4,8 @@ import "github.com/anggasct/aura/internal/platform/sqlite"
 
 const (
 	SchemaOwnerName = "configcontrol"
-	schemaStepVer   = 98
-	schemaStep98SQL = `
+	schemaStepVer   = 99
+	schemaStep99SQL = `
 CREATE TABLE config_revision (
     revision INTEGER PRIMARY KEY AUTOINCREMENT,
     parent_revision INTEGER NOT NULL DEFAULT 0 CHECK (parent_revision >= 0),
@@ -95,7 +95,7 @@ func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: SchemaOwnerName,
 		Steps: []sqlite.Step{
-			{Version: schemaStepVer, SQL: schemaStep98SQL},
+			{Version: schemaStepVer, SQL: schemaStep99SQL},
 		},
 	}
 }
