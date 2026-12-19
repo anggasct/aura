@@ -421,7 +421,24 @@ func (b *TokenExchangeBroker) storeProxyToken(entry *proxyTokenEntry) string {
 
 type proxyCancelBody struct {
 	io.ReadCloser
+	done    <-chan struct{}
+	errFn   func() error
 	cleanup func()
+}
+
+func (p *proxyCancelBody) Read(buf []byte) (int, error) {
+	select {
+	case <-p.done:
+		return 0, p.errFn()
+	default:
+	}
+	n, err := p.ReadCloser.Read(buf)
+	select {
+	case <-p.done:
+		return 0, p.errFn()
+	default:
+		return n, err
+	}
 }
 
 func (p *proxyCancelBody) Close() error {
@@ -501,6 +518,8 @@ func (b *TokenExchangeBroker) ProxyDo(ctx context.Context, grantID, proxyHandleI
 	}
 	resp.Body = &proxyCancelBody{
 		ReadCloser: resp.Body,
+		done:       reqCtx.Done(),
+		errFn:      reqCtx.Err,
 		cleanup:    cleanup,
 	}
 	return resp, nil
