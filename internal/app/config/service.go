@@ -94,13 +94,22 @@ func (s *ControlService) currentEffectiveLocked(ctx context.Context) (*Effective
 	if s.domainOverrides != nil {
 		domainOverrides = s.domainOverrides(ctx)
 	}
+	var nodeLocalPaths map[string]bool
+	if !s.safeMode && active.ActiveRevision > 0 {
+		revs, listErr := s.store.ListRevisionsUpTo(ctx, active.ActiveRevision)
+		if listErr != nil {
+			return nil, configcontrol.ActiveState{}, listErr
+		}
+		nodeLocalPaths = replayActiveNodeLocalPaths(revs)
+	}
 	eff, err := LoadEffective(&EffectiveOptions{
-		BaseYAMLPath:         s.baseYAMLPath,
-		BaseYAMLBytes:        s.baseYAMLBytes,
-		OverlayMap:           overlayMap,
-		DomainTableOverrides: domainOverrides,
-		SafeMode:             s.safeMode,
-		PendingRestartFields: active.PendingRestartFields,
+		BaseYAMLPath:           s.baseYAMLPath,
+		BaseYAMLBytes:          s.baseYAMLBytes,
+		OverlayMap:             overlayMap,
+		DomainTableOverrides:   domainOverrides,
+		NodeLocalOverridePaths: nodeLocalPaths,
+		SafeMode:               s.safeMode,
+		PendingRestartFields:   active.PendingRestartFields,
 	})
 	if err != nil {
 		return nil, configcontrol.ActiveState{}, err
@@ -181,7 +190,24 @@ func (s *ControlService) Validate(ctx context.Context, req appchannel.ConfigVali
 	if s.domainOverrides != nil {
 		domainOverrides = s.domainOverrides(ctx)
 	}
-	return ValidateAndClassifyPatch(eff, req.Patch, domainOverrides)
+	plan, err := ValidateAndClassifyPatch(eff, req.Patch, domainOverrides)
+	if err != nil {
+		return nil, err
+	}
+	if req.MeshScope != "" && req.MeshScope != MeshScopeGlobal && req.MeshScope != MeshScopeNodeLocal {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("invalid mesh_scope %q", req.MeshScope))
+	}
+	if req.MeshScope == MeshScopeGlobal {
+		secretLookup, sErr := s.secretScopeLookup(ctx)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if scopeErrs := ValidateMeshScopePartition(req.MeshScope, req.Patch, plan.Diff, secretLookup); len(scopeErrs) > 0 {
+			plan.Valid = false
+			plan.Errors = append(plan.Errors, scopeErrs...)
+		}
+	}
+	return plan, nil
 }
 
 func (s *ControlService) IssueChallenge(ctx context.Context, dev *appdevice.Device, req appchannel.ConfigChallengeRequest) (*configcontrol.Challenge, error) {
@@ -232,6 +258,23 @@ func (s *ControlService) applyPatchLocked(
 	if len(plan.LockedFields) > 0 {
 		return nil, fault.New(configcontrol.ErrorCodeFieldLocked, "cannot modify locked fields: "+strings.Join(plan.LockedFields, ", "))
 	}
+	if meshScope != "" && meshScope != configcontrol.MeshScopeGlobal && meshScope != configcontrol.MeshScopeNodeLocal {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("invalid mesh_scope %q", meshScope))
+	}
+	secretLookup, sErr := s.secretScopeLookup(ctx)
+	if sErr != nil {
+		return nil, sErr
+	}
+	if meshScope == configcontrol.MeshScopeGlobal {
+		if scopeErrs := ValidateMeshScopePartition(meshScope, patch, plan.Diff, secretLookup); len(scopeErrs) > 0 {
+			msgs := make([]string, 0, len(scopeErrs))
+			for _, se := range scopeErrs {
+				msgs = append(msgs, se.Path+": "+se.Message)
+			}
+			return nil, fault.New(configcontrol.ErrorCodeMeshScopeViolation, strings.Join(msgs, "; "))
+		}
+	}
+
 	if !plan.Valid {
 		msgs := make([]string, 0, len(plan.Errors))
 		for _, fe := range plan.Errors {
@@ -251,6 +294,9 @@ func (s *ControlService) applyPatchLocked(
 				meshScope = configcontrol.MeshScopeNodeLocal
 				break
 			}
+		}
+		if meshScope == configcontrol.MeshScopeGlobal && PatchContainsNodeLocalRefs(patch, secretLookup) {
+			meshScope = configcontrol.MeshScopeNodeLocal
 		}
 	}
 
@@ -382,7 +428,7 @@ func (s *ControlService) Rollback(ctx context.Context, dev *appdevice.Device, re
 	if err != nil {
 		return nil, err
 	}
-	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, "", reason, configcontrol.ActionConfigRollback, req.TargetRevision, challengeSHA, req.UnlockProof)
+	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, req.MeshScope, reason, configcontrol.ActionConfigRollback, req.TargetRevision, challengeSHA, req.UnlockProof)
 }
 
 func (s *ControlService) ExportYAML(ctx context.Context) (yamlBytes []byte, revision int64, err error) {
@@ -428,7 +474,7 @@ func (s *ControlService) ImportYAML(ctx context.Context, dev *appdevice.Device, 
 	if err != nil {
 		return nil, err
 	}
-	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, "", reason, configcontrol.ActionConfigImport, 0, challengeSHA, req.UnlockProof)
+	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, req.MeshScope, reason, configcontrol.ActionConfigImport, 0, challengeSHA, req.UnlockProof)
 }
 
 func (s *ControlService) ListSecrets(ctx context.Context) ([]configcontrol.SecretMeta, error) {
@@ -686,6 +732,76 @@ func (s *ControlService) Restart(ctx context.Context, dev *appdevice.Device, req
 		Restarting:  true,
 		ScheduledAt: s.clock().UTC(),
 	}, nil
+}
+
+func (s *ControlService) Store() *configcontrol.Store {
+	return s.store
+}
+
+func (s *ControlService) secretScopeLookup(ctx context.Context) (SecretScopeLookup, error) {
+	if s.secrets == nil {
+		return func(string) (string, bool) { return "", false }, nil
+	}
+	items, err := s.secrets.List(ctx)
+	if err != nil {
+		return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, "list secret scopes for mesh partition check", err)
+	}
+	scopes := make(map[string]string, len(items))
+	for i := range items {
+		scopes[items[i].Name] = items[i].MeshScope
+	}
+	return func(name string) (string, bool) {
+		sc, ok := scopes[name]
+		return sc, ok
+	}, nil
+}
+
+func replayActiveNodeLocalPaths(revs []configcontrol.Revision) map[string]bool {
+	active := map[string]bool{}
+	for i := range revs {
+		rev := &revs[i]
+		if strings.TrimSpace(rev.PatchJSON) == "" {
+			continue
+		}
+		patchMap, err := unmarshalJSONMapPreserveInts([]byte(rev.PatchJSON))
+		if err != nil {
+			continue
+		}
+		applyNodeLocalReplay(active, patchMap, "", rev.MeshScope == configcontrol.MeshScopeNodeLocal)
+	}
+	return active
+}
+
+func applyNodeLocalReplay(active map[string]bool, m map[string]any, prefix string, isNodeLocal bool) {
+	for k, v := range m {
+		next := k
+		if prefix != "" {
+			next = prefix + "." + k
+		}
+		if v == nil {
+			clearNodeLocalPathOrPrefix(active, next)
+			continue
+		}
+		if sub, ok := v.(map[string]any); ok && len(sub) > 0 {
+			applyNodeLocalReplay(active, sub, next, isNodeLocal)
+			continue
+		}
+		if isNodeLocal {
+			active[next] = true
+		} else {
+			clearNodeLocalPathOrPrefix(active, next)
+		}
+	}
+}
+
+func clearNodeLocalPathOrPrefix(active map[string]bool, target string) {
+	delete(active, target)
+	prefix := target + "."
+	for k := range active {
+		if strings.HasPrefix(k, prefix) {
+			delete(active, k)
+		}
+	}
 }
 
 func buildMergePatchDiff(current, target map[string]any) map[string]any {

@@ -1,0 +1,180 @@
+import { useState } from 'react';
+import type { ConfigDocumentResponse, WebAuthnCredentialInfo } from '../api/types';
+import { FingerprintIcon, PlusIcon, ShieldLockIcon } from '../components/Icons';
+import { PhaseProgress } from '../components/PhaseProgress';
+
+interface SecurityScreenProps {
+  doc: ConfigDocumentResponse;
+  passkeys: WebAuthnCredentialInfo[];
+  onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<void>;
+  onRegisterPasskey: () => Promise<void>;
+}
+
+export function SecurityScreen({ doc, passkeys, onApplyPatch, onRegisterPasskey }: SecurityScreenProps) {
+  const secCfg = (doc.config.security as Record<string, unknown> | undefined) || {};
+  const reviewerCfg = (doc.config.reviewer as Record<string, unknown> | undefined) || {};
+  const accessCfg = (doc.config.access as Record<string, unknown> | undefined) || {};
+
+  const [approvalMode, setApprovalMode] = useState(String(secCfg.approval_mode || 'auto_safe'));
+  const [sandboxMode, setSandboxMode] = useState(String(secCfg.sandbox_mode || 'enforce'));
+  const [reviewerEnabled, setReviewerEnabled] = useState(Boolean(reviewerCfg.enabled));
+  const [standingGrantTTL, setStandingGrantTTL] = useState(String(accessCfg.standing_grant_ttl || '24h'));
+  const [phase, setPhase] = useState<string | null>(null);
+
+  const handleSave = async () => {
+    setPhase('Validating security policy → Checking Passkey requirement');
+    try {
+      await onApplyPatch(
+        {
+          security: {
+            approval_mode: approvalMode,
+            sandbox_mode: sandboxMode,
+          },
+          reviewer: {
+            enabled: reviewerEnabled,
+          },
+          access: {
+            standing_grant_ttl: standingGrantTTL,
+          },
+        },
+        'update security and approvals policy',
+      );
+    } finally {
+      setPhase(null);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h1 className="card-title">Security &amp; Approvals</h1>
+            <p className="card-subtitle">
+              Guardrail reductions and Tier 2 containment changes require hardware WebAuthn Passkey confirmation.
+            </p>
+          </div>
+          <span className="badge badge-warn">
+            <ShieldLockIcon size={12} /> Tier 2 Protected
+          </span>
+        </div>
+
+        {phase && <PhaseProgress label={phase} />}
+
+        <div className="grid-2">
+          <div className="field">
+            <label className="field-label" htmlFor="sec-approval-mode">
+              Approval Mode
+            </label>
+            <select
+              id="sec-approval-mode"
+              className="select"
+              value={approvalMode}
+              onChange={(e) => setApprovalMode(e.target.value)}
+            >
+              <option value="strict">Strict</option>
+              <option value="auto_safe">Auto Safe</option>
+              <option value="bypass">Bypass</option>
+            </select>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="sec-sandbox-mode">
+              Sandbox Mode (Node Local · Restart)
+            </label>
+            <select
+              id="sec-sandbox-mode"
+              className="select"
+              value={sandboxMode}
+              onChange={(e) => setSandboxMode(e.target.value)}
+            >
+              <option value="enforce">Enforce</option>
+              <option value="none">None</option>
+            </select>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="sec-grant-ttl">
+              Standing Grant TTL (<code className="mono">access.standing_grant_ttl</code>)
+            </label>
+            <input
+              id="sec-grant-ttl"
+              className="input mono"
+              value={standingGrantTTL}
+              onChange={(e) => setStandingGrantTTL(e.target.value)}
+            />
+          </div>
+
+          <div className="toggle-row" style={{ alignSelf: 'end' }}>
+            <div>
+              <strong>Action Reviewer</strong>
+              <div className="field-hint">Secondary model review before executing risky actions.</div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={reviewerEnabled}
+              aria-label="Enable Action Reviewer"
+              className="switch"
+              onClick={() => setReviewerEnabled((v) => !v)}
+            >
+              <span className="switch-thumb" />
+            </button>
+          </div>
+        </div>
+
+        <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn btn-primary" onClick={handleSave} disabled={phase !== null}>
+            <FingerprintIcon size={16} />
+            <span>Save Security Policy</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Registered WebAuthn Passkeys ({passkeys.length})</h2>
+            <p className="card-subtitle">
+              Hardware-backed <code className="mono">ES256</code> / <code className="mono">EdDSA</code> credentials
+              enforcing <code className="mono">userVerification: required</code>.
+            </p>
+          </div>
+          <button type="button" className="btn btn-primary" onClick={onRegisterPasskey}>
+            <PlusIcon size={16} />
+            <span>Register Passkey</span>
+          </button>
+        </div>
+
+        {passkeys.length === 0 ? (
+          <p className="card-subtitle">
+            No Passkeys registered for this browser yet. Register a Passkey to authorize Tier 2 and secret mutations.
+          </p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Credential ID</th>
+                  <th>Algorithm</th>
+                  <th>Sign Count</th>
+                  <th>Transports</th>
+                </tr>
+              </thead>
+              <tbody>
+                {passkeys.map((pk) => (
+                  <tr key={pk.credential_id}>
+                    <td className="mono">{pk.credential_id.slice(0, 24)}...</td>
+                    <td className="mono">{pk.alg === -7 ? 'ES256' : pk.alg === -8 ? 'EdDSA' : String(pk.alg)}</td>
+                    <td className="mono">{pk.sign_count}</td>
+                    <td className="mono">{pk.transports.join(', ') || 'internal'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

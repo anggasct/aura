@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"strconv"
@@ -38,19 +40,21 @@ func ValidActionKind(kind string) bool {
 }
 
 type Challenge struct {
-	Nonce         string    `json:"nonce"`
-	Domain        string    `json:"domain"`
-	DeviceID      string    `json:"device_id"`
-	ActionKind    string    `json:"action_kind"`
-	BaseRevision  int64     `json:"base_revision"`
-	PayloadSHA256 string    `json:"payload_sha256"`
-	ExpiresAt     time.Time `json:"expires_at"`
+	Nonce           string                  `json:"nonce"`
+	Domain          string                  `json:"domain"`
+	DeviceID        string                  `json:"device_id"`
+	ActionKind      string                  `json:"action_kind"`
+	BaseRevision    int64                   `json:"base_revision"`
+	PayloadSHA256   string                  `json:"payload_sha256"`
+	ExpiresAt       time.Time               `json:"expires_at"`
+	WebAuthnOptions *WebAuthnRequestOptions `json:"webauthn_options,omitempty"`
 }
 
 type UnlockProof struct {
-	Nonce     string `json:"nonce"`
-	SigFormat string `json:"sig_format,omitempty"`
-	Signature string `json:"signature"`
+	Nonce     string             `json:"nonce"`
+	SigFormat string             `json:"sig_format,omitempty"`
+	Signature string             `json:"signature,omitempty"`
+	WebAuthn  *WebAuthnAssertion `json:"webauthn,omitempty"`
 }
 
 func BuildConfigApplyMessage(deviceID, nonce string, baseRevision int64, payloadSHA256 string) ([]byte, error) {
@@ -111,7 +115,7 @@ func (s *Store) IssueChallenge(ctx context.Context, deviceID, ownerID, actionKin
 		return nil, wrapError(ErrorCodeUnavailable, "persist config challenge", err)
 	}
 
-	return &Challenge{
+	ch := &Challenge{
 		Nonce:         nonce,
 		Domain:        ConfigApplyDomain,
 		DeviceID:      deviceID,
@@ -119,7 +123,35 @@ func (s *Store) IssueChallenge(ctx context.Context, deviceID, ownerID, actionKin
 		BaseRevision:  baseRevision,
 		PayloadSHA256: digest,
 		ExpiresAt:     expiresAt,
-	}, nil
+	}
+
+	if creds, listErr := s.ListWebAuthnCredentials(ctx, deviceID); listErr == nil && len(creds) > 0 {
+		if msg, msgErr := BuildConfigApplyMessage(deviceID, nonce, baseRevision, digest); msgErr == nil {
+			sum := sha256.Sum256(msg)
+			rpID, _ := s.webAuthnPolicy()
+			allow := make([]WebAuthnCredentialDescriptor, 0, len(creds))
+			for i := range creds {
+				allow = append(allow, WebAuthnCredentialDescriptor{
+					Type:       "public-key",
+					ID:         creds[i].CredentialIDB64,
+					Transports: creds[i].Transports,
+				})
+			}
+			ch.WebAuthnOptions = &WebAuthnRequestOptions{
+				Challenge:        base64.RawURLEncoding.EncodeToString(sum[:]),
+				RPID:             rpID,
+				UserVerification: "required",
+				Timeout:          webAuthnDefaultTimeout,
+				AllowCredentials: allow,
+			}
+		}
+	}
+
+	return ch, nil
+}
+
+func (s *Store) VerifyAndConsumeConfigUnlock(ctx context.Context, dev *appdevice.Device, actionKind string, baseRevision int64, payloadSHA256 string, proof *UnlockProof) error {
+	return s.VerifyAndConsumeChallenge(ctx, dev, actionKind, baseRevision, payloadSHA256, proof)
 }
 
 func (s *Store) VerifyAndConsumeChallenge(ctx context.Context, dev *appdevice.Device, actionKind string, baseRevision int64, payloadSHA256 string, proof *UnlockProof) error {
@@ -135,7 +167,7 @@ func (s *Store) verifyAndConsumeChallengeConn(ctx context.Context, conn dbsqlite
 	if dev == nil || strings.TrimSpace(dev.ID) == "" {
 		return errorf(ErrorCodeUnlockInvalid, "authenticated device is required")
 	}
-	if proof == nil || strings.TrimSpace(proof.Nonce) == "" || strings.TrimSpace(proof.Signature) == "" {
+	if proof == nil || strings.TrimSpace(proof.Nonce) == "" || (strings.TrimSpace(proof.Signature) == "" && proof.WebAuthn == nil) {
 		return errorf(ErrorCodeUnlockRequired, "biometric unlock_proof is required")
 	}
 	digest := strings.ToLower(strings.TrimSpace(payloadSHA256))
@@ -143,8 +175,15 @@ func (s *Store) verifyAndConsumeChallengeConn(ctx context.Context, conn dbsqlite
 	if err != nil {
 		return err
 	}
-	if err := appdevice.VerifyDeviceUnlockSignature(dev.PublicKeyAlg, dev.PublicKeyB64, msg, proof.SigFormat, proof.Signature); err != nil {
-		return wrapError(ErrorCodeUnlockInvalid, "unlock signature verification failed", err)
+	if proof.WebAuthn != nil {
+		challengeDigest := sha256.Sum256(msg)
+		if err := s.verifyWebAuthnAssertionConn(ctx, conn, dev, challengeDigest[:], proof.WebAuthn); err != nil {
+			return err
+		}
+	} else {
+		if err := appdevice.VerifyDeviceUnlockSignature(dev.PublicKeyAlg, dev.PublicKeyB64, msg, proof.SigFormat, proof.Signature); err != nil {
+			return wrapError(ErrorCodeUnlockInvalid, "unlock signature verification failed", err)
+		}
 	}
 
 	var storedDeviceID, storedAction, storedDigest, expiresRaw, consumedAt string

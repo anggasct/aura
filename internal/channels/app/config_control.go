@@ -74,6 +74,7 @@ type ConfigApplyResponse struct {
 type ConfigRollbackRequest struct {
 	BaseRevision   int64                      `json:"base_revision"`
 	TargetRevision int64                      `json:"target_revision"`
+	MeshScope      string                     `json:"mesh_scope,omitempty"`
 	Reason         string                     `json:"reason,omitempty"`
 	UnlockProof    *configcontrol.UnlockProof `json:"unlock_proof,omitempty"`
 }
@@ -81,6 +82,7 @@ type ConfigRollbackRequest struct {
 type ConfigImportRequest struct {
 	BaseRevision int64                      `json:"base_revision"`
 	YAML         string                     `json:"yaml"`
+	MeshScope    string                     `json:"mesh_scope,omitempty"`
 	Reason       string                     `json:"reason,omitempty"`
 	UnlockProof  *configcontrol.UnlockProof `json:"unlock_proof,omitempty"`
 }
@@ -174,6 +176,12 @@ func writeConfigControlError(w http.ResponseWriter, err error) {
 		writeAppError(w, http.StatusNotFound, ErrorCode(configcontrol.ErrorCodeRevisionNotFound), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeSecretNotFound):
 		writeAppError(w, http.StatusNotFound, ErrorCode(configcontrol.ErrorCodeSecretNotFound), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeMeshScopeViolation):
+		writeAppError(w, http.StatusBadRequest, ErrorCode(configcontrol.ErrorCodeMeshScopeViolation), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeEnvelopeInvalid):
+		writeAppError(w, http.StatusForbidden, ErrorCode(configcontrol.ErrorCodeEnvelopeInvalid), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeWebAuthnInvalid):
+		writeAppError(w, http.StatusBadRequest, ErrorCode(configcontrol.ErrorCodeWebAuthnInvalid), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeInvalidArgument):
 		writeAppError(w, http.StatusBadRequest, ErrorCode(configcontrol.ErrorCodeInvalidArgument), err.Error())
 	default:

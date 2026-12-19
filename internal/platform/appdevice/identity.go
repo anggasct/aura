@@ -165,6 +165,17 @@ func (id *ServerIdentity) DeriveSecretVaultKEK() ([]byte, error) {
 	return hkdf.Key(sha256.New, id.privateKey.Seed(), []byte("aura-secret-vault-kek-v1"), "aura-secret-vault-aead-v1", 32)
 }
 
+func (id *ServerIdentity) SignGlobalConfigEnvelope(payload []byte) ([]byte, error) {
+	if id == nil || len(id.privateKey) != ed25519.PrivateKeySize {
+		return nil, invalidArg("server identity is not initialized")
+	}
+	const domainPrefix = "aura-config-global-v1\x00"
+	if !strings.HasPrefix(string(payload), domainPrefix) {
+		return nil, invalidArg("payload does not carry global config envelope domain prefix")
+	}
+	return ed25519.Sign(id.privateKey, payload), nil
+}
+
 func CanonicalPublicBaseURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

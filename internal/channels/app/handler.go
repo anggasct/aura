@@ -109,6 +109,7 @@ type HandlerOptions struct {
 	StaffClarifications   StaffClarificationService
 	ActivityEmitter       *ActivityEmitter
 	ConfigControl         ConfigControl
+	WebAuthn              WebAuthnService
 	Clock                 func() time.Time
 	Logger                *slog.Logger
 }
@@ -138,6 +139,7 @@ type Handler struct {
 	nodeLifecycle         NodeLifecycleHandler
 	reviewer              ReviewerControl
 	configControl         ConfigControl
+	webauthn              WebAuthnService
 	reviewerResumeNonces  *reviewerResumeNonceStore
 	commands              *command.Dispatcher
 	commandEffects        chatcommand.Effects
@@ -202,6 +204,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		nodeLifecycle:         opts.NodeLifecycle,
 		reviewer:              opts.Reviewer,
 		configControl:         opts.ConfigControl,
+		webauthn:              opts.WebAuthn,
 		reviewerResumeNonces:  newReviewerResumeNonceStore(clock),
 		commands:              opts.Commands,
 		commandEffects:        opts.CommandEffects,
@@ -251,12 +254,17 @@ func (h *Handler) ActiveWSCount() int {
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.URL.Query().Has("token") || r.URL.Query().Has("access_token") {
+	path := r.URL.Path
+	isSetupPage := path == "/setup" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+	if r.URL.Query().Has("access_token") || (r.URL.Query().Has("token") && !isSetupPage) {
 		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "query parameter token authentication is forbidden")
 		return
 	}
 
-	path := r.URL.Path
+	if !isReservedAPIRoute(path) && h.serveWebAdminSPA(w, r) {
+		return
+	}
+
 	switch {
 	case path == "/v1/app/identity" && r.Method == http.MethodGet:
 		h.handleIdentity(w, r)
@@ -429,6 +437,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handleSystemRestart(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/webauthn/"):
+		if !requireWebOwnerConfigAdmin(w, dev) {
+			return
+		}
+		h.routeWebAuthn(w, r, dev, strings.TrimPrefix(path, "/v1/app/webauthn/"))
 		return
 	default:
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "endpoint not found")

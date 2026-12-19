@@ -5987,6 +5987,10 @@ func buildAppChannel(
 	if talkMgr != nil {
 		realtimeSpeech = talkMgr
 	}
+	var webAuthnSvc appchannel.WebAuthnService
+	if provider, ok := configControl.(interface{ Store() *configcontrol.Store }); ok && provider.Store() != nil {
+		webAuthnSvc = provider.Store()
+	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
 			Config:                settings,
@@ -6026,6 +6030,7 @@ func buildAppChannel(
 			StaffClarifications: staffClarifications,
 			ActivityEmitter:     activityEmitter,
 			ConfigControl:       configControl,
+			WebAuthn:            webAuthnSvc,
 			Logger:              logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
@@ -17950,6 +17955,18 @@ func (h modelReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config)
 	})
 }
 
+type identityEnvelopeSigner struct {
+	identity *appdevice.ServerIdentity
+}
+
+func (s identityEnvelopeSigner) Algorithm() string {
+	return appdevice.KeyAlgEd25519
+}
+
+func (s identityEnvelopeSigner) Sign(payload []byte) ([]byte, error) {
+	return s.identity.SignGlobalConfigEnvelope(payload)
+}
+
 func buildConfigControlService(
 	ctx context.Context,
 	cfg *appconfig.Config,
@@ -17970,7 +17987,22 @@ func buildConfigControlService(
 	if db == nil {
 		return nil, func() {}, nil
 	}
-	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+	rpID, webAuthnOrigins := configcontrol.ResolveWebAuthnOrigin(cfg.Channels.App.PublicBaseURL, cfg.Channels.App.ListenAddress)
+	storeOpts := configcontrol.StoreOptions{
+		WebAuthn: &configcontrol.WebAuthnOptions{
+			RPID:    rpID,
+			Origins: webAuthnOrigins,
+		},
+	}
+	if identity != nil {
+		fp := strings.TrimPrefix(identity.Fingerprint(), "sha256:")
+		if len(fp) > 16 {
+			fp = fp[:16]
+		}
+		storeOpts.NodeID = fp
+		storeOpts.EnvelopeSigner = identityEnvelopeSigner{identity: identity}
+	}
+	store, err := configcontrol.NewStore(db, storeOpts)
 	if err != nil {
 		return nil, nil, err
 	}
