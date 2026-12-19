@@ -43,7 +43,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"bindings":    {"explain"},
 		"broadcast":   {"notify", "reconcile", "status"},
 		"browser":     {"close", "install", "remove", "status"},
-		"canvas":      {"dismiss", "list", "present", "update"},
+		"canvas":      {"dismiss", "interact", "list", "present", "present-a2ui", "present-mcp-app", "update"},
 		"center":      {"cancel", "log", "status", "steer"},
 		"children":    {"cancel", "diff", "discard", "list", "merge", "show"},
 		"config":      {"check", "export", "init", "inspect", "rollback", "schema"},
