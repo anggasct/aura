@@ -86,6 +86,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/voice"
@@ -14713,6 +14714,254 @@ func (a *reviewerDigestSenderAdapter) SendDigest(ctx context.Context, digest *re
 	return err
 }
 
+type smarthomeModuleWiring struct {
+	cfg         *appconfig.Config
+	db          *sql.DB
+	broadcaster *broadcast.Broadcaster
+	effects     *effect.Executor
+	sessions    turnstore.SessionService
+	engine      *runtimeengine.Engine
+	scripts     smarthome.ScriptEvaluator
+	triggerPin  smarthome.TriggerPinResolver
+	canvasSvc   *canvas.Service
+	vault       *secret.Vault
+	now         func() time.Time
+	logger      *slog.Logger
+}
+
+func buildSmartHomeModule(w *smarthomeModuleWiring) (*smarthome.Module, error) {
+	if w == nil || w.cfg == nil || w.db == nil {
+		return nil, errors.New("smarthome wiring requires config and database")
+	}
+	var notifier smarthome.Notifier
+	if w.broadcaster != nil {
+		notifier = &smarthomeNotifier{broadcaster: w.broadcaster}
+	}
+	var sessions smarthome.SessionEnsurer
+	if w.sessions != nil {
+		sessions = &smarthomeSessionEnsurer{sessions: w.sessions}
+	}
+	var escalator smarthome.EscalationRunner
+	if w.engine != nil {
+		escalator = &smarthomeEscalationRunner{
+			engine:   w.engine,
+			sessions: w.sessions,
+		}
+	}
+	var canvasPresenter smarthome.CanvasPresenter
+	if w.canvasSvc != nil {
+		canvasPresenter = &smarthomeCanvasPresenter{svc: w.canvasSvc}
+	}
+	return smarthome.New(&smarthome.ModuleDeps{
+		Config:     w.cfg.SmartHome,
+		DB:         w.db,
+		Vault:      w.vault,
+		Effects:    w.effects,
+		Sessions:   sessions,
+		Notifier:   notifier,
+		OwnerDest:  &proactiveOwnerDest{cfg: &w.cfg.Broadcast},
+		Escalator:  escalator,
+		Scripts:    w.scripts,
+		TriggerPin: w.triggerPin,
+		Canvas:     canvasPresenter,
+		Now:        w.now,
+		Logger:     w.logger,
+	})
+}
+
+func registerSmartHomeReconcilers(reg *effect.ReconcilerRegistry, mod *smarthome.Module) error {
+	if reg == nil || mod == nil || mod.Reconciler() == nil {
+		return nil
+	}
+	shRec := mod.Reconciler()
+	for _, target := range []struct {
+		provider  string
+		operation string
+	}{
+		{provider: "operation", operation: "aura_home_actuate"},
+		{provider: "operation", operation: "aura_home_security_actuate"},
+		{provider: "operation", operation: "home.actuate"},
+		{provider: "operation", operation: "home.security-actuate"},
+		{provider: smarthome.ProviderNameDirectActuate, operation: smarthome.OperationNameDirectActuate},
+	} {
+		if err := reg.Register(target.provider, target.operation, nil, shRec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type smarthomeNotifier struct {
+	broadcaster *broadcast.Broadcaster
+}
+
+func (n *smarthomeNotifier) Notify(ctx context.Context, req *smarthome.NotifyRequest) (string, error) {
+	if req == nil || n.broadcaster == nil {
+		return "", errors.New("smarthome notifier is not wired")
+	}
+	text := req.Body
+	if strings.TrimSpace(req.Title) != "" {
+		text = strings.TrimSpace(req.Title) + "\n\n" + strings.TrimSpace(req.Body)
+	}
+	item, _, err := n.broadcaster.Submit(ctx, &broadcast.Notification{
+		Producer:         "smarthome",
+		IdempotencyKey:   req.IdempotencyKey,
+		Priority:         req.Priority,
+		DestinationAlias: req.DestinationAlias,
+		ContentJSON:      notifyContentJSON(text),
+		CreatedAt:        time.Now().UTC(),
+		Tainted:          req.Tainted,
+	})
+	if err != nil {
+		return "", err
+	}
+	return item.ID, nil
+}
+
+type smarthomeSessionEnsurer struct {
+	sessions turnstore.SessionService
+}
+
+func (s *smarthomeSessionEnsurer) EnsureSession(ctx context.Context, sessionID string) error {
+	return ensureCronSession(ctx, s.sessions, sessionID)
+}
+
+type smarthomeEscalationRunner struct {
+	engine   *runtimeengine.Engine
+	sessions turnstore.SessionService
+}
+
+func (r *smarthomeEscalationRunner) RunEscalation(ctx context.Context, req *smarthome.EscalationRequest) (smarthome.EscalationDecision, error) {
+	if r.engine == nil || req == nil {
+		return smarthome.EscalationDecision{}, errors.New("smarthome escalation runner is not wired")
+	}
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return smarthome.EscalationDecision{}, fmt.Errorf("generate smarthome session id: %w", err)
+	}
+	sessionID := "smarthome:escalate:" + hex.EncodeToString(buf)
+	if r.sessions != nil {
+		if err := ensureCronSession(ctx, r.sessions, sessionID); err != nil {
+			return smarthome.EscalationDecision{}, err
+		}
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	if strings.TrimSpace(req.WrappedData) != "" {
+		prompt += "\n\n" + req.WrappedData
+	}
+	turnReq := &turn.TurnRequest{
+		SessionID:        sessionID,
+		PrincipalID:      principal.OwnerID,
+		PrincipalClass:   principal.ClassOwner,
+		Origin:           turn.OriginProactive,
+		BudgetPool:       usage.PoolProactive,
+		BudgetScopeKey:   req.BudgetScopeKey,
+		Parts:            []runtimeingress.InputPart{{Text: prompt}},
+		IdempotencyKey:   sessionID,
+		InputTainted:     true,
+		InputTaintSource: turn.TaintSourceSmartHome,
+		ToolRestriction:  &turn.ToolRestriction{},
+	}
+	var stream []terminal.Event
+	var failedCode string
+	var cancelled bool
+	var completed bool
+	for event, err := range r.engine.Run(ctx, turnReq) {
+		if err != nil {
+			if fault.HasCode(err, usage.ErrorCodePoolBudgetExceeded) || fault.HasCode(err, usage.ErrorCodeBudgetExceeded) || fault.HasCode(err, turn.ErrorCodeBudgetExhausted) {
+				return smarthome.EscalationDecision{}, fault.Wrap(usage.ErrorCodePoolBudgetExceeded, "proactive budget exhausted", err)
+			}
+			return smarthome.EscalationDecision{}, err
+		}
+		switch event.Kind {
+		case turn.EventKindTurnFailed:
+			failedCode = extractTurnFailedCode(event.Payload)
+		case turn.EventKindTurnCancelled:
+			cancelled = true
+		case turn.EventKindTurnCompleted:
+			completed = true
+		}
+		stream = append(stream, terminal.Event{Kind: event.Kind, Author: event.Author, TurnID: event.TurnID, Payload: event.Payload})
+	}
+	if cancelled {
+		return smarthome.EscalationDecision{}, context.Canceled
+	}
+	if failedCode != "" {
+		if failedCode == string(turn.ErrorCodeBudgetExhausted) {
+			return smarthome.EscalationDecision{}, fault.New(usage.ErrorCodePoolBudgetExceeded, "proactive budget exhausted")
+		}
+		return smarthome.EscalationDecision{}, fault.New(smarthome.ErrorCodeUnavailable, "smarthome escalation turn failed: "+failedCode)
+	}
+	text, _, terminalReached := terminal.PlainRenderer{}.RenderTurn(stream)
+	if !terminalReached || !completed {
+		return smarthome.EscalationDecision{}, errors.New("smarthome escalation turn ended before completion")
+	}
+	trimmed := strings.TrimSpace(text)
+	var decision smarthome.EscalationDecision
+	if err := json.Unmarshal([]byte(trimmed), &decision); err == nil {
+		return decision, nil
+	}
+	return smarthome.EscalationDecision{
+		Alert:    trimmed != "",
+		Priority: smarthome.PriorityWarning,
+		Summary:  trimmed,
+	}, nil
+}
+
+type smarthomeCanvasPresenter struct {
+	svc *canvas.Service
+}
+
+func (p *smarthomeCanvasPresenter) PresentHomePanel(ctx context.Context, snap *smarthome.CanvasPanelSnapshot) error {
+	if p == nil || p.svc == nil || snap == nil {
+		return nil
+	}
+	components := make([]canvas.Component, 0, 3)
+	if snap.CalloutText != "" {
+		components = append(components, canvas.Component{
+			Type: canvas.ComponentCallout,
+			Body: snap.CalloutText,
+			Tone: canvas.Tone(snap.CalloutTone),
+		})
+	}
+	if len(snap.Metrics) > 0 {
+		items := make([]canvas.MetricItem, 0, len(snap.Metrics))
+		for _, m := range snap.Metrics {
+			items = append(items, canvas.MetricItem{
+				Label: m.Label,
+				Value: m.Value,
+				Tone:  canvas.Tone(m.Tone),
+			})
+		}
+		components = append(components, canvas.Component{
+			Type:        canvas.ComponentMetricRow,
+			MetricItems: items,
+		})
+	}
+	if len(snap.Devices) > 0 {
+		rows := make([][]string, 0, len(snap.Devices))
+		for _, d := range snap.Devices {
+			rows = append(rows, []string{d.Name, d.Area, d.State})
+		}
+		components = append(components, canvas.Component{
+			Type:      canvas.ComponentTable,
+			Headers:   []string{"Device", "Area", "State"},
+			TableRows: rows,
+		})
+	}
+	_, err := p.svc.Present(ctx, &canvas.PresentInput{
+		PanelID:    snap.PanelID,
+		OwnerID:    principal.OwnerID,
+		Scope:      snap.Scope,
+		Kind:       canvas.PanelKind(snap.Kind),
+		Title:      snap.Title,
+		Subtitle:   snap.Subtitle,
+		Status:     canvas.PanelStatus(snap.Status),
+		Components: components,
+	})
+	return err
+}
+
 type lateReviewerUndo struct {
 	mu  sync.RWMutex
 	mod *reviewer.Module
@@ -15034,6 +15283,39 @@ func (s *nodesProactiveSource) Observe(ctx context.Context, _ time.Time) ([]proa
 			Summary:    string(ev.PayloadJSON),
 			Attributes: attrs,
 			OccurredAt: occ,
+			Untrusted:  true,
+		})
+	}
+	return out, nil
+}
+
+type smarthomeProactiveSource struct {
+	service *smarthome.Service
+}
+
+func (s *smarthomeProactiveSource) Name() string { return proactive.SourceSmartHome }
+
+func (s *smarthomeProactiveSource) Observe(ctx context.Context, since time.Time) ([]proactive.Observation, error) {
+	if s == nil || s.service == nil {
+		return nil, nil
+	}
+	items, err := s.service.ProactiveObservations(ctx, since)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]proactive.Observation, 0, len(items))
+	for i := range items {
+		it := &items[i]
+		out = append(out, proactive.Observation{
+			Source:     proactive.SourceSmartHome,
+			ExternalID: it.ExternalID,
+			Category:   it.Category,
+			StateKey:   it.StateKey,
+			Priority:   it.Priority,
+			Title:      it.Title,
+			Summary:    it.Summary,
+			Attributes: it.Attributes,
+			OccurredAt: it.OccurredAt,
 			Untrusted:  true,
 		})
 	}

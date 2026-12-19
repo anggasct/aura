@@ -52,6 +52,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/voice"
@@ -220,6 +221,7 @@ func operationCatalogs() []operation.Catalog {
 		shellexec.Catalog(),
 		federation.Catalog(),
 		goals.Catalog(),
+		smarthome.Catalog(),
 		principalops.GrantsCatalog(),
 		handoff.Catalog(),
 		hooksops.Catalog(),
@@ -265,6 +267,8 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 		return cfg.CommandCenter != nil && cfg.CommandCenter.Enabled
 	case goals.GroupName:
 		return cfg.Goals.Enabled
+	case smarthome.GroupName:
+		return cfg.SmartHome.Enabled
 	case limitation.GroupName, capabilityeval.GroupName:
 		return cfg.Limitations == nil || cfg.Limitations.Enabled
 	case benchmark.GroupName:
@@ -1202,6 +1206,26 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if operationGroupEnabled(cfg, goals.GroupName) {
 		proactiveMod.RegisterSource(&goalsProactiveSource{service: goalsMod.Service()})
 	}
+	cliScriptSource := &skillsScriptSource{engine: a.skillsEngine, cfg: cfg, db: a.db, logger: a.logger}
+	smarthomeMod, err := buildSmartHomeModule(&smarthomeModuleWiring{
+		cfg:         cfg,
+		db:          a.db,
+		broadcaster: broadcaster,
+		effects:     effects,
+		sessions:    turnstore.NewSessionService(a.db),
+		triggerPin:  cliScriptSource,
+		vault:       resolvedAllSecrets(cfg),
+		logger:      a.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := registerSmartHomeReconcilers(reconcilers, smarthomeMod); err != nil {
+		return nil, err
+	}
+	if operationGroupEnabled(cfg, smarthome.GroupName) {
+		proactiveMod.RegisterSource(&smarthomeProactiveSource{service: smarthomeMod.Service()})
+	}
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{
 		DB:                  a.db,
 		Config:              &cfg.Replay,
@@ -1320,6 +1344,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		shellexec.NewOperations(a.db, nil).Bindings(),
 		federationMod.Bindings(),
 		goalsMod.Bindings(),
+		smarthomeMod.Bindings(),
 		handoffOperations.Bindings(),
 		interpreterOperations.Bindings(),
 		browserOperations.Bindings(),

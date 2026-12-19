@@ -122,6 +122,11 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 		entry.Optional = cfg.Talk.Realtime.Adapter == "" || cfg.Talk.Realtime.Adapter == "cascade"
 		secrets = append(secrets, entry)
 	}
+	if ref := cfg.SmartHome.TokenRef.Reference(); ref.Env != "" || ref.File != "" {
+		entry := referenceSecret("smarthome_token", ref)
+		entry.Optional = !cfg.SmartHome.Enabled
+		secrets = append(secrets, entry)
+	}
 	if len(cfg.Speech.Providers) > 0 {
 		ids := make([]string, 0, len(cfg.Speech.Providers))
 		for id := range cfg.Speech.Providers {

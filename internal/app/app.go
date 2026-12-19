@@ -57,6 +57,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/modules/shellexec"
 	"github.com/anggasct/aura/internal/modules/skills"
+	"github.com/anggasct/aura/internal/modules/smarthome"
 	"github.com/anggasct/aura/internal/modules/staff"
 	"github.com/anggasct/aura/internal/modules/talk"
 	"github.com/anggasct/aura/internal/modules/voice"
@@ -746,6 +747,13 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 	for _, value := range emailAccountSecrets(in.result.Config) {
 		broker.RegisterSecret(value)
 	}
+	if in.result.Config != nil {
+		if token, err := in.result.Config.SmartHome.TokenRef.Reference().Resolve(); err == nil {
+			if trimmed := strings.TrimRight(token, "\r\n"); trimmed != "" {
+				broker.RegisterSecret(trimmed)
+			}
+		}
+	}
 	executor, err := harness.NewBrokerExecutor(broker, host)
 	if err != nil {
 		return nil, nil, nil, err
@@ -905,6 +913,7 @@ type serverBuild struct {
 	broadcastMod           *broadcast.Module
 	scheduleMod            *schedule.Module
 	proactiveMod           *proactive.Module
+	smarthomeMod           *smarthome.Module
 	selfImproveMod         *selfimprove.Module
 	reviewerMod            *reviewer.Module
 	actionReviewer         *lateActionReviewer
@@ -2468,6 +2477,34 @@ func (b *build) buildSchedule() error {
 	if err := b.registerModule("canvas", s.canvasMod); err != nil {
 		return err
 	}
+	s.smarthomeMod, err = buildSmartHomeModule(&smarthomeModuleWiring{
+		cfg:         cfg,
+		db:          db,
+		broadcaster: s.broadcastMod.Broadcaster(),
+		effects:     b.broker.Effects(),
+		sessions:    b.sessions,
+		engine:      b.engine,
+		scripts:     triggerRunner,
+		triggerPin:  scriptSource,
+		canvasSvc:   s.canvasMod.Service(),
+		vault:       resolvedAllSecrets(cfg),
+		now:         b.clock.Now,
+		logger:      logger,
+	})
+	if err != nil {
+		return err
+	}
+	if operationGroupEnabled(cfg, smarthome.GroupName) {
+		s.proactiveMod.RegisterSource(&smarthomeProactiveSource{service: s.smarthomeMod.Service()})
+		if err := b.registerModule("smarthome", s.smarthomeMod); err != nil {
+			return err
+		}
+		if err := b.group.Add(server.Background("smarthome_ws", func(ctx context.Context) {
+			_ = s.smarthomeMod.Run(ctx)
+		})); err != nil {
+			return err
+		}
+	}
 	var talkModel llm.LLM
 	talkModelID := b.primaryModel()
 	if b.models != nil && talkModelID != "" {
@@ -2670,6 +2707,11 @@ func (b *build) buildOperations() error {
 	reconcilers, err := buildEffectReconcilersWithFederation(b.db, b.broker.Effects().Journal(), b.clock, b.cfg.Federation, b.logger)
 	if err != nil {
 		return err
+	}
+	if b.server != nil {
+		if err := registerSmartHomeReconcilers(reconcilers, b.server.smarthomeMod); err != nil {
+			return err
+		}
 	}
 	var approvalResolver durable.ApprovalResolver
 	if b.server != nil && b.server.durableApprovals != nil {

@@ -18,6 +18,7 @@ const (
 	SourceGoals     = "goals"
 	SourcePersonal  = "personal"
 	SourceNodes     = "nodes"
+	SourceSmartHome = "smart_home"
 	SourceAny       = "any"
 
 	TriggerDeliveryNotify  = "notify"

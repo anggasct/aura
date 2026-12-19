@@ -3878,6 +3878,252 @@
       "untrusted_output": true
     },
     {
+      "key": "aura_home_actuate@v1",
+      "name": "aura_home_actuate",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Run a service on an allowed reversible smart home device",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/home.actuate/v1",
+        "type": "object",
+        "properties": {
+          "entity_id": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 192,
+            "description": "target entity id"
+          },
+          "service": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Home Assistant service name"
+          },
+          "domain": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional domain override"
+          },
+          "data": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "entity_id",
+          "service"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "entity_id",
+        "service",
+        "domain",
+        "data"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "home.actuate",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_home_list@v1",
+      "name": "aura_home_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List allowed smart home entities",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/home.list/v1",
+        "type": "object",
+        "properties": {
+          "area": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "filter by area id or name"
+          },
+          "domain": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "filter by Home Assistant domain"
+          },
+          "hazard_class": {
+            "type": "string",
+            "enum": [
+              "informational",
+              "reversible_env",
+              "security_critical",
+              "physical_irreversible"
+            ],
+            "description": "filter by hazard class"
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "filter by current state"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "area",
+        "domain",
+        "hazard_class",
+        "state"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "home.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_home_rules_list@v1",
+      "name": "aura_home_rules_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List deterministic smart home rules and active overrides",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/home.rules-list/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "home.rules-list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_home_security_actuate@v1",
+      "name": "aura_home_security_actuate",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Run a service on a security-critical or irreversible home device",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/home.security-actuate/v1",
+        "type": "object",
+        "properties": {
+          "entity_id": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 192,
+            "description": "target security entity id"
+          },
+          "service": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Home Assistant service name"
+          },
+          "domain": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional domain override"
+          },
+          "data": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "entity_id",
+          "service"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": true,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": true,
+      "no_standing_grant": true,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "entity_id",
+        "service",
+        "domain",
+        "data"
+      ],
+      "has_validator": false,
+      "risk": "destructive",
+      "operation": "home.security-actuate",
+      "fresh_approval": true,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
+      "key": "aura_home_status@v1",
+      "name": "aura_home_status",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Read live Home Assistant connection, presence, and home summary",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/home.status/v1",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": null,
+      "has_validator": false,
+      "risk": "read",
+      "operation": "home.status",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": true
+    },
+    {
       "key": "aura_improve_list@v1",
       "name": "aura_improve_list",
       "version": "v1",
@@ -6699,7 +6945,8 @@
               "mcp",
               "goals",
               "personal",
-              "nodes"
+              "nodes",
+              "smart_home"
             ],
             "description": "target source",
             "default": "any"
@@ -13796,6 +14043,86 @@
     },
     {
       "tool_name": "aura_handoff_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_home_actuate",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_home_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_home_rules_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_home_security_actuate",
+      "tool_version": "v1",
+      "requires_approval": true,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_home_status",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,
