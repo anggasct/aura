@@ -538,7 +538,9 @@ func sealArchiveEnvelopeToFile(
 	pr, pw := io.Pipe()
 	tarErrCh := make(chan error, 1)
 	go func() {
-		tarErrCh <- pw.CloseWithError(writeTarPayload(pw, payload))
+		wErr := writeTarPayload(pw, payload)
+		_ = pw.CloseWithError(wErr)
+		tarErrCh <- wErr
 	}()
 
 	ciphertextSHA, sealErr := encSuite.SealStream(dek, headerPrefixSHA, noncePrefix, chunkSize, pr, ctTmp)

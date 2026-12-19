@@ -1277,12 +1277,6 @@ func (s *Service) Forget(ctx context.Context, ownerID string, req *ForgetRequest
 	var result ForgetResult
 	var blobsToUnlink []string
 	err = sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
-		if _, lockErr := sqlite.Conn(txCtx, s.store.DB()).ExecContext(txCtx, `
-			INSERT INTO archive_audit_log (id, owner_id, action, created_at)
-			VALUES ('__lock_probe__', 'lock', 'forget', '1970-01-01T00:00:00Z')
-		`); lockErr == nil {
-			_, _ = sqlite.Conn(txCtx, s.store.DB()).ExecContext(txCtx, `DELETE FROM archive_audit_log WHERE id = '__lock_probe__'`)
-		}
 		prevSeq, prevHead, hErr := s.store.LatestTombstoneHead(txCtx, ownerID)
 		if hErr != nil {
 			return hErr
@@ -1428,6 +1422,79 @@ func (s *Service) purgeTargetInTx(ctx context.Context, ownerID, targetKind, targ
 	return false, nil, nil
 }
 
+func (s *Service) RebuildEmbeddings(ctx context.Context, req *RebuildIndicesRequest) (memRebuilt, profRebuilt int, err error) {
+	if s == nil || s.store == nil {
+		return 0, 0, errorf(ErrorCodeUnavailable, "archive service is unavailable")
+	}
+	if ctx == nil {
+		return 0, 0, errorf(ErrorCodeInvalidArgument, "context must not be nil")
+	}
+	batchSize := s.cfg.RebuildBatchSize
+	if req != nil && req.BatchSize > 0 {
+		if req.BatchSize > MaxRebuildBatchSize {
+			return 0, 0, errorf(ErrorCodeInvalidArgument, "batch size must be between 1 and %d", MaxRebuildBatchSize)
+		}
+		batchSize = req.BatchSize
+	}
+	if s.memory != nil {
+		memRebuilt, err = drainBackfill(ctx, batchSize, s.memory.BackfillEmbeddingsOnce)
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+	if s.profile != nil {
+		profRebuilt, err = drainBackfill(ctx, batchSize, s.profile.BackfillEmbeddingsOnce)
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+	return memRebuilt, profRebuilt, nil
+}
+
+func (s *Service) RebuildLocalIndicesTx(ctx context.Context, ownerID string, memEmbedded, profEmbedded int) (RebuildIndicesResult, error) {
+	if s == nil || s.store == nil {
+		return RebuildIndicesResult{}, errorf(ErrorCodeUnavailable, "archive service is unavailable")
+	}
+	if ctx == nil {
+		return RebuildIndicesResult{}, errorf(ErrorCodeInvalidArgument, "context must not be nil")
+	}
+	if strings.TrimSpace(ownerID) == "" {
+		return RebuildIndicesResult{}, errorf(ErrorCodeInvalidArgument, "owner id must not be empty")
+	}
+	res := RebuildIndicesResult{
+		MemoryEmbeddingsRebuilt:  memEmbedded,
+		ProfileEmbeddingsRebuilt: profEmbedded,
+	}
+	if s.memory != nil {
+		if err := s.memory.RebuildFTS(ctx); err != nil {
+			return RebuildIndicesResult{}, err
+		}
+		res.MemoryFTSRebuilt = true
+	}
+	if s.profile != nil {
+		if err := s.profile.RebuildFTS(ctx); err != nil {
+			return RebuildIndicesResult{}, err
+		}
+		res.ProfileFTSRebuilt = true
+	}
+	if s.knowledge != nil {
+		chunks, err := s.knowledge.RebuildIndex(ctx)
+		if err != nil {
+			return RebuildIndicesResult{}, err
+		}
+		res.KnowledgeChunksRebuilt = chunks
+	}
+	res.TotalDerivedItemsRebuilt = res.MemoryEmbeddingsRebuilt + res.ProfileEmbeddingsRebuilt + res.KnowledgeChunksRebuilt
+	if err := s.store.AppendAuditLog(ctx, &AuditLogEntry{
+		OwnerID:     ownerID,
+		Action:      ActionRebuildIndices,
+		RecordCount: int64(res.TotalDerivedItemsRebuilt),
+	}); err != nil {
+		return RebuildIndicesResult{}, err
+	}
+	return res, nil
+}
+
 func (s *Service) RebuildIndices(ctx context.Context, ownerID string, req *RebuildIndicesRequest) (RebuildIndicesResult, error) {
 	if s == nil || s.store == nil {
 		return RebuildIndicesResult{}, errorf(ErrorCodeUnavailable, "archive service is unavailable")
@@ -1438,58 +1505,19 @@ func (s *Service) RebuildIndices(ctx context.Context, ownerID string, req *Rebui
 	if strings.TrimSpace(ownerID) == "" {
 		return RebuildIndicesResult{}, errorf(ErrorCodeInvalidArgument, "owner id must not be empty")
 	}
-	batchSize := s.cfg.RebuildBatchSize
-	if req != nil && req.BatchSize > 0 {
-		if req.BatchSize > MaxRebuildBatchSize {
-			return RebuildIndicesResult{}, errorf(ErrorCodeInvalidArgument, "batch size must be between 1 and %d", MaxRebuildBatchSize)
-		}
-		batchSize = req.BatchSize
-	}
-
-	var res RebuildIndicesResult
-
-	if s.memory != nil {
-		if err := s.memory.RebuildFTS(ctx); err != nil {
-			return RebuildIndicesResult{}, err
-		}
-		res.MemoryFTSRebuilt = true
-		rebuilt, err := drainBackfill(ctx, batchSize, s.memory.BackfillEmbeddingsOnce)
-		if err != nil {
-			return RebuildIndicesResult{}, err
-		}
-		res.MemoryEmbeddingsRebuilt = rebuilt
-	}
-
-	if s.profile != nil {
-		if err := s.profile.RebuildFTS(ctx); err != nil {
-			return RebuildIndicesResult{}, err
-		}
-		res.ProfileFTSRebuilt = true
-		rebuilt, err := drainBackfill(ctx, batchSize, s.profile.BackfillEmbeddingsOnce)
-		if err != nil {
-			return RebuildIndicesResult{}, err
-		}
-		res.ProfileEmbeddingsRebuilt = rebuilt
-	}
-
-	if s.knowledge != nil {
-		chunks, err := s.knowledge.RebuildIndex(ctx)
-		if err != nil {
-			return RebuildIndicesResult{}, err
-		}
-		res.KnowledgeChunksRebuilt = chunks
-	}
-
-	res.TotalDerivedItemsRebuilt = res.MemoryEmbeddingsRebuilt + res.ProfileEmbeddingsRebuilt + res.KnowledgeChunksRebuilt
-
-	if err := s.store.AppendAuditLog(ctx, &AuditLogEntry{
-		OwnerID:     ownerID,
-		Action:      ActionRebuildIndices,
-		RecordCount: int64(res.TotalDerivedItemsRebuilt),
-	}); err != nil {
+	memEmbedded, profEmbedded, err := s.RebuildEmbeddings(ctx, req)
+	if err != nil {
 		return RebuildIndicesResult{}, err
 	}
-
+	var res RebuildIndicesResult
+	err = sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+		var txErr error
+		res, txErr = s.RebuildLocalIndicesTx(txCtx, ownerID, memEmbedded, profEmbedded)
+		return txErr
+	})
+	if err != nil {
+		return RebuildIndicesResult{}, err
+	}
 	return res, nil
 }
 

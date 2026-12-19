@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,11 +16,15 @@ import (
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/memory"
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
+	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/embedding"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -548,5 +553,91 @@ func TestArchiveMigrationFromV84(t *testing.T) {
 	var tableCount int
 	if err := upgradedDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('archive_tombstone', 'archive_audit_log')`).Scan(&tableCount); err != nil || tableCount != 2 {
 		t.Fatalf("expected 2 archive tables after v84->v85 migration, got %d (err=%v)", tableCount, err)
+	}
+}
+
+func TestArchiveRebuildIndicesThroughRegistry(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	dataRoot := t.TempDir()
+	artifactRoot := filepath.Join(dataRoot, "artifacts")
+	db, err := sqlite.OpenAndMigrate(ctx, filepath.Join(dataRoot, "reg.db"), sqlite.Options{}, Migrations())
+	if err != nil {
+		t.Fatalf("OpenAndMigrate: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	mod, err := buildArchiveModule(&archiveModuleWiring{
+		cfg:          archive.Default(),
+		dataRoot:     dataRoot,
+		artifactRoot: artifactRoot,
+		db:           db,
+	})
+	if err != nil {
+		t.Fatalf("buildArchiveModule: %v", err)
+	}
+	confirmer, err := operation.NewConfirmer(t.TempDir())
+	if err != nil {
+		t.Fatalf("operation.NewConfirmer: %v", err)
+	}
+	journal, err := effect.NewJournal(db, effect.Options{Turns: turnstore.NewTurnStore(db)})
+	if err != nil {
+		t.Fatalf("effect.NewJournal: %v", err)
+	}
+	executor, err := effect.NewExecutor(journal)
+	if err != nil {
+		t.Fatalf("effect.NewExecutor: %v", err)
+	}
+	broker, err := toolbroker.New(&toolbroker.Options{
+		HostCapabilities: capabilitytest.Host(t),
+		Effects:          executor,
+	})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	reg, err := operation.NewRegistry([]operation.Catalog{archive.Catalog()}, mod.Bindings(), &operation.Deps{
+		DB:        db,
+		Effects:   executor,
+		Tools:     broker,
+		Confirmer: confirmer,
+		Logger:    slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("operation.NewRegistry: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		surface operation.Surface
+		idemKey string
+	}{
+		{name: "cli", surface: operation.SurfaceCLI, idemKey: "rebuild-cli-1"},
+		{name: "owner_chat", surface: operation.SurfaceChat, idemKey: "rebuild-chat-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rawInput := json.RawMessage(`{"batch_size":10}`)
+			res, err := reg.Invoke(ctx, "archive.rebuild-indices", &operation.Call{
+				Caller: operation.Caller{
+					Surface:     tc.surface,
+					Class:       principal.ClassOwner,
+					PrincipalID: principal.OwnerID,
+					Direct:      tc.surface == operation.SurfaceChat,
+				},
+				Input:          rawInput,
+				IdempotencyKey: tc.idemKey,
+				RequestDigest:  operation.Digest(rawInput),
+			})
+			if err != nil {
+				t.Fatalf("Invoke(%s): %v", tc.name, err)
+			}
+			var out archive.RebuildIndicesResult
+			if err := json.Unmarshal(res.Data, &out); err != nil {
+				t.Fatalf("decode result: %v", err)
+			}
+			if !out.MemoryFTSRebuilt || !out.ProfileFTSRebuilt {
+				t.Fatalf("expected FTS rebuilt flags true on %s, got %+v", tc.name, out)
+			}
+		})
 	}
 }

@@ -503,6 +503,17 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 				input.parts = append(input.parts, PartModels)
 			}
 		}
+		if descriptor.ID == "archive.rebuild-indices" {
+			if result.Config.Memory.Enabled && !slices.Contains(input.parts, PartMemory) {
+				input.parts = append(input.parts, PartMemory)
+			}
+			if result.Config.Profile != nil && result.Config.Profile.Enabled && !slices.Contains(input.parts, PartProfile) {
+				input.parts = append(input.parts, PartProfile)
+			}
+			if !slices.Contains(input.parts, PartKnowledge) {
+				input.parts = append(input.parts, PartKnowledge)
+			}
+		}
 		if strings.HasPrefix(descriptor.ID, goals.GroupName+".") && !operationGroupEnabled(result.Config, goals.GroupName) {
 			return errors.New("goals are not enabled")
 		}
