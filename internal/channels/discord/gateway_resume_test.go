@@ -418,8 +418,10 @@ func TestAdapter_RestartResumesUsingPersistedResumeGatewayURL(t *testing.T) {
 	done1 := make(chan error, 1)
 	go func() { done1 <- firstAdapter.Start(ctx1, sink) }()
 
+	const wantResumeURL = "wss://gateway-us-east1-d.discord.gg/?v=10&encoding=json"
+
 	ws1 := gateway.nextConn(5 * time.Second)
-	gateway.send(ws1, opHello, helloData(30), nil, "")
+	gateway.send(ws1, opHello, helloData(5000), nil, "")
 	if frameOp(t, gateway.nextFrame(5*time.Second)) != opIdentify {
 		t.Fatal("expected initial identify")
 	}
@@ -429,8 +431,12 @@ func TestAdapter_RestartResumesUsingPersistedResumeGatewayURL(t *testing.T) {
 	gateway.send(ws1, opDispatch, messageData("6001", "333", "222", "111", "first", []string{"999"}), seqPtr(1), eventMessageCreate)
 	waitFor(t, 5*time.Second, func() bool {
 		calls, _ := sink.stats("message:6001")
-		return calls == 1
-	}, "first message")
+		if calls != 1 {
+			return false
+		}
+		cursor, found, loadErr := resumes.Load(t.Context())
+		return loadErr == nil && found && cursor.ResumeGatewayURL == wantResumeURL && cursor.Sequence == 1
+	}, "first message and persisted cursor")
 
 	cancel1()
 	<-done1
@@ -441,7 +447,6 @@ func TestAdapter_RestartResumesUsingPersistedResumeGatewayURL(t *testing.T) {
 	}
 	firstMu.Unlock()
 
-	const wantResumeURL = "wss://gateway-us-east1-d.discord.gg/?v=10&encoding=json"
 	cursor, found, err := resumes.Load(t.Context())
 	if err != nil || !found {
 		t.Fatalf("Load() after first run: err=%v found=%v", err, found)
@@ -457,7 +462,7 @@ func TestAdapter_RestartResumesUsingPersistedResumeGatewayURL(t *testing.T) {
 	go func() { done2 <- secondAdapter.Start(ctx2, sink) }()
 
 	ws2 := gateway.nextConn(5 * time.Second)
-	gateway.send(ws2, opHello, helloData(30), nil, "")
+	gateway.send(ws2, opHello, helloData(5000), nil, "")
 	resumeFrame := gateway.nextFrame(5 * time.Second)
 	if frameOp(t, resumeFrame) != opResume {
 		t.Fatalf("restart frame op = %v, want resume", resumeFrame["op"])
@@ -466,8 +471,12 @@ func TestAdapter_RestartResumesUsingPersistedResumeGatewayURL(t *testing.T) {
 	gateway.send(ws2, opDispatch, messageData("6002", "333", "222", "111", "second", []string{"999"}), seqPtr(3), eventMessageCreate)
 	waitFor(t, 5*time.Second, func() bool {
 		calls, _ := sink.stats("message:6002")
-		return calls == 1
-	}, "second message")
+		if calls != 1 {
+			return false
+		}
+		cursor, found, loadErr := resumes.Load(t.Context())
+		return loadErr == nil && found && cursor.ResumeGatewayURL == wantResumeURL && cursor.Sequence == 3
+	}, "second message and persisted cursor")
 	cancel2()
 	<-done2
 
@@ -695,8 +704,10 @@ func TestAdapter_ShutdownFlushesLatestSequenceAfterDrain(t *testing.T) {
 	go func() { done <- adapter.Start(ctx, sink) }()
 
 	ws := gateway.nextConn(5 * time.Second)
-	gateway.send(ws, opHello, helloData(30), nil, "")
-	_ = gateway.nextFrame(5 * time.Second)
+	gateway.send(ws, opHello, helloData(5000), nil, "")
+	if frameOp(t, gateway.nextFrame(5*time.Second)) != opIdentify {
+		t.Fatal("expected initial identify")
+	}
 	gateway.send(ws, opDispatch, readyData("sess-flush", "999"), seqPtr(0), eventReady)
 	gateway.send(ws, opDispatch, messageData("6301", "333", "222", "111", "admitted", []string{"999"}), seqPtr(1), eventMessageCreate)
 	gateway.send(ws, opDispatch, messageData("6302", "333", "222", "888", "dropped non-allowlisted", []string{"999"}), seqPtr(2), eventMessageCreate)
@@ -758,8 +769,10 @@ func TestAdapter_IntakeFailureNeverAdvancesSafeSeq(t *testing.T) {
 	go func() { done <- adapter.Start(ctx, sink) }()
 
 	ws := gateway.nextConn(5 * time.Second)
-	gateway.send(ws, opHello, helloData(30), nil, "")
-	_ = gateway.nextFrame(5 * time.Second)
+	gateway.send(ws, opHello, helloData(5000), nil, "")
+	if frameOp(t, gateway.nextFrame(5*time.Second)) != opIdentify {
+		t.Fatal("expected initial identify")
+	}
 	gateway.send(ws, opDispatch, readyData("sess-fail-seq", "999"), seqPtr(0), eventReady)
 	gateway.send(ws, opDispatch, messageData("6401", "333", "222", "111", "ok", []string{"999"}), seqPtr(1), eventMessageCreate)
 	gateway.send(ws, opDispatch, messageData("6402", "333", "222", "111", "boom", []string{"999"}), seqPtr(2), eventMessageCreate)

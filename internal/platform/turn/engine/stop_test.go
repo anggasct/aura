@@ -86,12 +86,12 @@ func TestStopPressCancelsExactlyThatTurn(t *testing.T) {
 	for mode, build := range engineModes() {
 		t.Run(mode, func(t *testing.T) {
 			gate := make(chan struct{})
-			t.Cleanup(func() { close(gate) })
 			executor := turntest.NewFakeExecutor([]turntest.FakeStep{
 				{Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Block: gate},
 			})
 			capture := &presenceCapture{}
 			engine, db := build(t, Deps{Config: testLimits(4, 16), Channels: []runtimechannelhost.ChannelPort{capture}}, executor)
+			t.Cleanup(func() { close(gate) })
 			mustCreateSession(t, db, "channel:333")
 			dispatcher := engineCommandDispatcher(t, engine)
 
@@ -219,12 +219,12 @@ func TestStopEndStates(t *testing.T) {
 			for _, tc := range classes {
 				t.Run(mode+"/"+tc.name, func(t *testing.T) {
 					gate := make(chan struct{})
-					t.Cleanup(func() { close(gate) })
 					executor := turntest.NewFakeExecutor([]turntest.FakeStep{
 						{Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Block: gate},
 					})
 					capture := &presenceCapture{}
 					engine, db := build(t, Deps{Config: testLimits(4, 16), Channels: []runtimechannelhost.ChannelPort{capture}}, executor)
+					t.Cleanup(func() { close(gate) })
 					mustCreateSession(t, db, "channel:333")
 
 					turnID := "turn-cancel-" + tc.name

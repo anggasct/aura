@@ -226,7 +226,6 @@ func TestCancelledDurableTurnDoesItsPostTurnWork(t *testing.T) {
 	start := func(t *testing.T, cfg Deps) (rig *durableHostRig, presence *presenceCapture, outcome <-chan turnOutcome, logs *lockedBuffer) {
 		t.Helper()
 		gate := make(chan struct{})
-		t.Cleanup(func() { close(gate) })
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{textStep("partial answer"), {Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Block: gate}})
 		presence = &presenceCapture{}
 		cfg.Config = testLimits(4, 16)
@@ -236,6 +235,7 @@ func TestCancelledDurableTurnDoesItsPostTurnWork(t *testing.T) {
 		rig.engine.logger = slog.New(slog.NewTextHandler(logs, nil))
 		mustCreateSession(t, rig.db, "channel:333")
 		rig.startHost()
+		t.Cleanup(func() { close(gate) })
 		outcome = callTurn(context.WithoutCancel(t.Context()), rig.engine, channelPostTurnRequest("turn-1"))
 		eventually(t, "the turn reaches the executor", func() bool { return executor.StartCount() == 1 })
 		eventually(t, "the model message is stored", func() bool { return len(executorEventsOf(t, rig.db, "turn-1")) == 1 })
@@ -367,9 +367,9 @@ func TestTurnIsCountedOnceAfterItsPostTurnHook(t *testing.T) {
 	})
 	t.Run("a cancelled turn", func(t *testing.T) {
 		gate := make(chan struct{})
-		t.Cleanup(func() { close(gate) })
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{{Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Block: gate}})
 		engine, order := newOrder(t, executor)
+		t.Cleanup(func() { close(gate) })
 		outcome := callTurn(context.WithoutCancel(t.Context()), engine, sampleRequest("session-a", "turn-1"))
 		eventually(t, "the turn reaches the executor", func() bool { return executor.StartCount() == 1 })
 		if _, cancelled, err := engine.CancelActive(t.Context(), "session-a"); err != nil || !cancelled {

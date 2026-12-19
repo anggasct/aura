@@ -35,6 +35,8 @@ jobs:
           java-version: '21'
 
       - uses: gradle/actions/setup-gradle@af1da67850ed9a4cedd57bfd976089dd991e2582 # v4
+        with:
+          gradle-home-cache-cleanup: true
 
       - name: Configure persistent Android debug keystore
         env:
@@ -66,10 +68,36 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           SHORT_SHA="${COMMIT_SHA:0:9}"
-          ./gradlew :composeApp:testDebugUnitTest :composeApp:assembleDebug \
-            -PauraVersionCode="${RUN_NUMBER}" \
-            -PauraVersionName="0.1.0-${SHORT_SHA}" \
+          GRADLE_ARGS=(
+            :composeApp:testDebugUnitTest
+            :composeApp:assembleDebug
+            "-PauraVersionCode=${RUN_NUMBER}"
+            "-PauraVersionName=0.1.0-${SHORT_SHA}"
             --stacktrace
+          )
+          GRADLE_LOG="${RUNNER_TEMP}/gradle-build.log"
+          MAX_ATTEMPTS=3
+          for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
+            EXTRA_ARGS=()
+            if [ "${attempt}" -gt 1 ]; then
+              echo "::warning::Retrying Gradle build (attempt ${attempt}/${MAX_ATTEMPTS}) after transient dependency download error"
+              sleep $((attempt * 5))
+              EXTRA_ARGS+=(--refresh-dependencies)
+            fi
+            set +e
+            ./gradlew "${GRADLE_ARGS[@]}" "${EXTRA_ARGS[@]}" 2>&1 | tee "${GRADLE_LOG}"
+            GRADLE_STATUS=${PIPESTATUS[0]}
+            set -e
+            if [ "${GRADLE_STATUS}" -eq 0 ]; then
+              break
+            fi
+            if [ "${attempt}" -lt "${MAX_ATTEMPTS}" ] && grep -Eiq \
+              'Could not resolve|Could not GET|Could not HEAD|Read timed out|Connection reset|Connection timed out|Temporary failure in name resolution|UnknownHostException|SocketTimeoutException|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout' \
+              "${GRADLE_LOG}"; then
+              continue
+            fi
+            exit "${GRADLE_STATUS}"
+          done
           mkdir -p dist
           cp composeApp/build/outputs/apk/debug/composeApp-debug.apk dist/aura-mobile-debug.apk
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"

@@ -177,6 +177,11 @@ func (r *durableHostRig) build(executor TurnExecutor) {
 	r.runtime = rt
 	r.engine = engine
 	r.host = nil
+	r.t.Cleanup(func() {
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.WithoutCancel(r.t.Context()), 5*time.Second)
+		defer cancelShutdown()
+		_ = engine.Shutdown(shutdownCtx)
+	})
 }
 
 func (r *durableHostRig) startHost() {
@@ -189,7 +194,7 @@ func (r *durableHostRig) startHost() {
 	engine := r.engine
 	r.t.Cleanup(func() {
 		_ = h.stop()
-		shutdownCtx, cancelShutdown := context.WithTimeout(context.WithoutCancel(r.t.Context()), time.Second)
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.WithoutCancel(r.t.Context()), 5*time.Second)
 		defer cancelShutdown()
 		_ = engine.Shutdown(shutdownCtx)
 	})

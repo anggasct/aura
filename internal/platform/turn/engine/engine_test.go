@@ -60,6 +60,7 @@ func newTestRuntime(t *testing.T, deps Deps, executor TurnExecutor) (*Engine, *s
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	t.Cleanup(func() { _ = engine.Shutdown(context.Background()) })
 	return engine, db, events
 }
 

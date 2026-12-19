@@ -432,12 +432,12 @@ func TestAnswerSentIsNeverFollowedByAFailedTerminal(t *testing.T) {
 func TestCancelledTurnSendsNoFinalMessage(t *testing.T) {
 	t.Run("a user cancel", func(t *testing.T) {
 		gate := make(chan struct{})
-		t.Cleanup(func() { close(gate) })
 		capture := &capturingAdapter{}
 		executor := turntest.NewFakeExecutor([]turntest.FakeStep{{Kind: turn.EventKindModelStarted, Payload: []byte(`{}`), Block: gate}})
 		rig := newDurableHostRig(t, Deps{Config: testLimits(4, 16), Channels: []runtimechannelhost.ChannelPort{capture}}, executor)
 		mustCreateSession(t, rig.db, "channel:333")
 		rig.startHost()
+		t.Cleanup(func() { close(gate) })
 		outcome := callTurn(context.WithoutCancel(t.Context()), rig.engine, channelTurnRequest("channel:333", "turn-1"))
 		eventually(t, "the turn reaches the executor", func() bool { return executor.StartCount() == 1 })
 		if _, cancelled, err := rig.engine.CancelActive(t.Context(), "channel:333"); err != nil || !cancelled {

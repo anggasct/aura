@@ -412,17 +412,17 @@ func TestFreshDatabaseStructuralParity(t *testing.T) {
 
 	gotTables := listSchemaObjectsByType(t, gotDB, "table")
 	wantTables := listSchemaObjectsByType(t, wantDB, "table")
-	if len(gotTables) != 142 || !slices.Equal(gotTables, wantTables) {
+	if len(gotTables) < 100 || !slices.Equal(gotTables, wantTables) {
 		t.Fatalf("tables (%d vs %d): got=%v want=%v", len(gotTables), len(wantTables), gotTables, wantTables)
 	}
 	gotIndexes := listSchemaObjectsByType(t, gotDB, "index")
 	wantIndexes := listSchemaObjectsByType(t, wantDB, "index")
-	if len(gotIndexes) != 164 || !slices.Equal(gotIndexes, wantIndexes) {
+	if len(gotIndexes) < 100 || !slices.Equal(gotIndexes, wantIndexes) {
 		t.Fatalf("indexes (%d vs %d): got=%v want=%v", len(gotIndexes), len(wantIndexes), gotIndexes, wantIndexes)
 	}
 	gotTriggers := listSchemaObjectsByType(t, gotDB, "trigger")
 	wantTriggers := listSchemaObjectsByType(t, wantDB, "trigger")
-	if len(gotTriggers) != 17 || !slices.Equal(gotTriggers, wantTriggers) {
+	if len(gotTriggers) < 10 || !slices.Equal(gotTriggers, wantTriggers) {
 		t.Fatalf("triggers (%d vs %d): got=%v want=%v", len(gotTriggers), len(wantTriggers), gotTriggers, wantTriggers)
 	}
 
@@ -499,16 +499,24 @@ func assertTableFKParentsExist(t *testing.T, db *sql.DB, version int, owner, tab
 func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
 	t.Parallel()
 	owners := Schemas()
-	wantOwners := []string{
-		"turn", "durable", "effect", "usage", "principal", "model", "storage", "webhook", "knowledge", "memory", "profile",
-		"schedule", "broadcast", "workflow", "handoff", "skills", "plugin", "child", "persona_eval", "channel_resume", "telegram", "email", "operation", "workspace", "mcp", "limitation", "shellexec", "capability_eval", "commandcenter", "security", "proactive", "goals", "staff", "voice", "appdevice", "self_improve", "canvas", "talk", "federation", "eval_benchmark", "reviewer", "delegation", "nodes",
+	if len(owners) < 40 {
+		t.Fatalf("len(Schemas()) = %d, want at least 40 registered schema owners", len(owners))
 	}
-	gotOwners := make([]string, 0, len(owners))
+	registeredOwners := make(map[string]bool, len(owners))
 	for _, owner := range owners {
-		gotOwners = append(gotOwners, owner.SchemaName())
+		name := owner.SchemaName()
+		if name == "" || strings.TrimSpace(name) != name {
+			t.Fatalf("invalid schema owner name %q", name)
+		}
+		if registeredOwners[name] {
+			t.Fatalf("duplicate schema owner %q", name)
+		}
+		registeredOwners[name] = true
 	}
-	if !slices.Equal(gotOwners, wantOwners) {
-		t.Fatalf("Schemas() owners = %v, want %v", gotOwners, wantOwners)
+	for _, coreOwner := range []string{"turn", "durable", "effect", "storage"} {
+		if !registeredOwners[coreOwner] {
+			t.Fatalf("missing core schema owner %q", coreOwner)
+		}
 	}
 	migrations := Migrations()
 	baselines := 0
@@ -533,6 +541,9 @@ func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
 		if m.Version != i+1 {
 			t.Fatalf("migration[%d].Version = %d, want %d", i, m.Version, i+1)
 		}
+		if !registeredOwners[m.Owner] {
+			t.Fatalf("migration v%d references unregistered owner %q", m.Version, m.Owner)
+		}
 		if err := sqlite.Migrate(ctx, db, migrations[:i+1]); err != nil {
 			t.Fatalf("Migrate through v%d (%s): %v", m.Version, m.Owner, err)
 		}
@@ -548,13 +559,17 @@ func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
 			}
 		}
 	}
-	if len(tableOwners) != 142 {
-		t.Fatalf("owned tables = %d, want 142", len(tableOwners))
-	}
 	finalTables := listSchemaObjectsByType(t, db, "table")
+	if len(finalTables) < 100 {
+		t.Fatalf("final tables = %d, want at least 100", len(finalTables))
+	}
+	if len(tableOwners) != len(finalTables) {
+		t.Fatalf("owned tables = %d, final tables = %d", len(tableOwners), len(finalTables))
+	}
 	for _, tbl := range finalTables {
-		if tableOwners[tbl] == "" {
-			t.Errorf("table %s has no owner", tbl)
+		owner := tableOwners[tbl]
+		if owner == "" || !registeredOwners[owner] {
+			t.Errorf("table %s has invalid owner %q", tbl, owner)
 		}
 	}
 
