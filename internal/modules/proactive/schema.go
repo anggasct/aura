@@ -146,9 +146,9 @@ WHERE id = 1
   );
 `
 
-const nodesSourceStepVersion = 89
+const nodesSourceStepVersion = 90
 
-const schemaStep89SQL = `
+const schemaStep90SQL = `
 UPDATE proactive_state
 SET enabled_sources_json = json_insert(enabled_sources_json, '$[#]', 'nodes')
 WHERE id = 1
@@ -164,7 +164,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: schemaStepVersion, SQL: schemaStep59SQL},
 			{Version: goalsHandoffStepVersion, SQL: schemaStep63SQL},
 			{Version: personalSourceStepVersion, SQL: schemaStep67SQL},
-			{Version: nodesSourceStepVersion, SQL: schemaStep89SQL},
+			{Version: nodesSourceStepVersion, SQL: schemaStep90SQL},
 		},
 	}
 }
