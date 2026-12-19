@@ -193,6 +193,9 @@ func (v *validation) classification(d *Descriptor) {
 	if d.Risk == RiskRead && (d.Commit != CommitNone || d.FreshApproval) {
 		v.reject(id, "a read has no commit class and no fresh approval")
 	}
+	if d.ExternalDispatch && d.Risk != RiskRead {
+		v.reject(id, "external dispatch is only for read operations")
+	}
 	if d.Risk.effectful() && d.Commit == CommitNone && d.Exposure != ExposureHost {
 		v.reject(id, "an effectful operation without a commit class must be host")
 	}

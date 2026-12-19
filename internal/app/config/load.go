@@ -199,6 +199,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		configkit.Under("scheduler", cfg.Scheduler.Validate()),
 		configkit.Under("proactive", cfg.Proactive.Validate()),
 		configkit.Under("goals", cfg.Goals.Validate()),
+		configkit.Under("nodes", cfg.Nodes.Validate()),
 		configkit.Under("memory", cfg.Memory.Validate()),
 		configkit.Under("speech", cfg.Speech.Validate()),
 		configkit.Under("talk", cfg.Talk.Validate()),

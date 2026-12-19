@@ -95,7 +95,9 @@ type HandlerOptions struct {
 	OnPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	Canvas                CanvasService
 	CanvasHandler         StreamFrameHandler
+	Nodes                 NodeService
 	NodeHandler           StreamFrameHandler
+	NodeLifecycle         NodeLifecycleHandler
 	Reviewer              ReviewerControl
 	Clock                 func() time.Time
 	Logger                *slog.Logger
@@ -121,7 +123,9 @@ type Handler struct {
 	onPairingOpened       func(ctx context.Context, card *durable.ApprovalCard)
 	canvas                CanvasService
 	canvasHandler         StreamFrameHandler
+	nodes                 NodeService
 	nodeHandler           StreamFrameHandler
+	nodeLifecycle         NodeLifecycleHandler
 	reviewer              ReviewerControl
 	reviewerResumeNonces  *reviewerResumeNonceStore
 	clock                 func() time.Time
@@ -174,7 +178,9 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		onPairingOpened:       opts.OnPairingOpened,
 		canvas:                opts.Canvas,
 		canvasHandler:         opts.CanvasHandler,
+		nodes:                 opts.Nodes,
 		nodeHandler:           opts.NodeHandler,
+		nodeLifecycle:         opts.NodeLifecycle,
 		reviewer:              opts.Reviewer,
 		reviewerResumeNonces:  newReviewerResumeNonceStore(clock),
 		clock:                 clock,
@@ -192,6 +198,23 @@ func (h *Handler) CloseDeviceConnections(deviceID string) {
 		return
 	}
 	h.wsMgr.closeDevice(deviceID)
+	if h.nodeLifecycle != nil {
+		h.nodeLifecycle.OnDeviceDisconnected(context.Background(), deviceID)
+	}
+}
+
+func (h *Handler) SendToDevice(ctx context.Context, deviceID string, frame *turn.HubFrame) error {
+	if h == nil || h.wsMgr == nil {
+		return fault.New(ErrorCodeUnavailable, "websocket manager is unavailable")
+	}
+	return h.wsMgr.sendToDevice(ctx, deviceID, frame)
+}
+
+func (h *Handler) IsDeviceOnline(deviceID string) bool {
+	if h == nil || h.wsMgr == nil {
+		return false
+	}
+	return h.wsMgr.isOnline(deviceID)
 }
 
 func (h *Handler) ActiveWSCount() int {
@@ -327,6 +350,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeReviewer(w, r, dev, strings.TrimPrefix(path, "/v1/app/reviewer/"))
+		return
+	case strings.HasPrefix(path, "/v1/app/node/"):
+		if !requireCap(w, dev, appdevice.CapabilityNodes) {
+			return
+		}
+		h.routeNodes(w, r, dev, strings.TrimPrefix(path, "/v1/app/node/"))
 		return
 	default:
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "endpoint not found")
@@ -959,12 +988,19 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 		return SubmitResult{}, "", err
 	}
 	reqTurnID := "appturn_" + strings.ToLower(idBase32.EncodeToString(randBuf[:]))
+	replyCtx, err := json.Marshal(struct {
+		DeviceID string `json:"device_id"`
+	}{DeviceID: dev.ID})
+	if err != nil {
+		return SubmitResult{}, "", err
+	}
 	submitted, err := h.turns.Submit(ctx, &turn.TurnRequest{
 		TurnID:         reqTurnID,
 		SessionID:      sess.ID,
 		PrincipalID:    dev.OwnerID,
 		PrincipalClass: principal.ClassOwner,
 		Origin:         turn.OriginApp,
+		ReplyContext:   replyCtx,
 		Parts:          parts,
 		IdempotencyKey: strings.TrimSpace(idempotencyKey),
 		AgentID:        sess.AgentID,

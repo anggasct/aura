@@ -1737,6 +1737,42 @@
       },
       "additionalProperties": false
     },
+    "nodes": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "command_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "max_events_per_minute": {
+          "type": "integer"
+        },
+        "max_event_batch": {
+          "type": "integer"
+        },
+        "event_retention": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "audit_retention": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+        },
+        "max_photo_bytes": {
+          "type": "integer"
+        },
+        "max_clip_bytes": {
+          "type": "integer"
+        },
+        "max_clip_seconds": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
     "memory": {
       "type": "object",
       "properties": {
