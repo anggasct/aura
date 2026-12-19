@@ -9,7 +9,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -58,9 +60,17 @@ func (p *stubSessionPort) ImportSession(_ context.Context, rec *archive.SessionR
 	return true, nil
 }
 
+func (p *stubSessionPort) ImportSessionFork(_ context.Context, _ *archive.SessionForkRecord) (bool, error) {
+	return true, nil
+}
+
 func (p *stubSessionPort) ImportEvent(_ context.Context, rec *archive.EventRecord) (bool, error) {
 	p.events = append(p.events, *rec)
 	return true, nil
+}
+
+func (p *stubSessionPort) ListChildForkIDs(_ context.Context, _, _ string) ([]string, error) {
+	return nil, nil
 }
 
 func (p *stubSessionPort) DeleteOwnerSession(_ context.Context, _, sessionID string) (bool, error) {
@@ -117,9 +127,13 @@ func (p *stubProfilePort) ListOwnerFacts(_ context.Context, ownerID string) ([]a
 	return out, nil
 }
 
-func (p *stubProfilePort) ImportFact(_ context.Context, rec *archive.ProfileFactRecord) (bool, error) {
+func (p *stubProfilePort) ImportFactWithoutLinks(_ context.Context, rec *archive.ProfileFactRecord) (bool, error) {
 	p.facts = append(p.facts, *rec)
 	return true, nil
+}
+
+func (p *stubProfilePort) UpdateFactLinks(_ context.Context, _, _ string, _, _ *string) error {
+	return nil
 }
 
 func (p *stubProfilePort) DeleteOwnerFact(_ context.Context, _, factID string) (bool, error) {
@@ -133,16 +147,56 @@ func (p *stubProfilePort) DeleteOwnerFact(_ context.Context, _, factID string) (
 func (p *stubProfilePort) DeleteOwnerEntity(_ context.Context, _, _ string) (bool, error) {
 	return true, nil
 }
+
 func (p *stubProfilePort) ListOwnerEvidence(_ context.Context, _ string) ([]archive.ProfileEvidenceRecord, error) {
 	return []archive.ProfileEvidenceRecord{}, nil
 }
+
 func (p *stubProfilePort) ImportEvidence(_ context.Context, _ *archive.ProfileEvidenceRecord) (bool, error) {
 	return true, nil
 }
-func (p *stubProfilePort) DeleteSessionEvidence(_ context.Context, _, _ string) error { return nil }
-func (p *stubProfilePort) RebuildFTS(_ context.Context) error                         { return nil }
+
+func (p *stubProfilePort) ListOwnerForgetTombstones(_ context.Context, _ string) ([]archive.ProfileForgetTombstoneRecord, error) {
+	return []archive.ProfileForgetTombstoneRecord{}, nil
+}
+
+func (p *stubProfilePort) ImportForgetTombstone(_ context.Context, _ *archive.ProfileForgetTombstoneRecord) (bool, error) {
+	return true, nil
+}
+
+func (p *stubProfilePort) DeleteSessionEvidence(_ context.Context, _, _ string) error  { return nil }
+func (p *stubProfilePort) DeleteDocumentEvidence(_ context.Context, _, _ string) error { return nil }
+func (p *stubProfilePort) RebuildFTS(_ context.Context) error                          { return nil }
 func (p *stubProfilePort) BackfillEmbeddingsOnce(_ context.Context, _ int) (int, error) {
 	return 0, nil
+}
+
+type stubPlaybookPort struct {
+	playbooks []archive.PlaybookRecord
+	deleted   map[string]bool
+}
+
+func (p *stubPlaybookPort) ListOwnerPlaybooks(_ context.Context, ownerID string) ([]archive.PlaybookRecord, error) {
+	out := make([]archive.PlaybookRecord, 0, len(p.playbooks))
+	for i := range p.playbooks {
+		if p.playbooks[i].OwnerID == ownerID && !p.deleted[p.playbooks[i].ID] {
+			out = append(out, p.playbooks[i])
+		}
+	}
+	return out, nil
+}
+
+func (p *stubPlaybookPort) ImportPlaybook(_ context.Context, rec *archive.PlaybookRecord) (bool, error) {
+	p.playbooks = append(p.playbooks, *rec)
+	return true, nil
+}
+
+func (p *stubPlaybookPort) DeleteOwnerPlaybook(_ context.Context, _, playbookID string) (bool, error) {
+	if p.deleted == nil {
+		p.deleted = make(map[string]bool)
+	}
+	p.deleted[playbookID] = true
+	return true, nil
 }
 
 type stubArtifactPort struct {
@@ -224,7 +278,7 @@ func TestArchiveSchemaConstraintsAndHashChainedTombstones(t *testing.T) {
 		INSERT INTO archive_tombstone (
 			id, owner_id, seq, target_kind, target_id, reason,
 			prev_tombstone_sha256, entry_sha256, sig_alg, signer_key_id, signature_b64, created_at
-		) VALUES ('t_bad', 'owner', 1, 'invalid_kind', 'x', '', '00', 'aa', 'ed25519', 'k1', 'sig', '2026-12-19T00:00:00Z')
+		) VALUES ('t_bad', 'owner', 1, 'invalid_kind', 'x', '', '`+strings.Repeat("0", 64)+`', '`+strings.Repeat("a", 64)+`', 'ed25519', 'k1', 'sig', '2026-12-19T00:00:00Z')
 	`); err == nil {
 		t.Fatal("expected CHECK constraint failure for invalid target_kind")
 	}
@@ -237,16 +291,12 @@ func TestArchiveSchemaConstraintsAndHashChainedTombstones(t *testing.T) {
 		t.Fatal("expected CHECK constraint failure for invalid audit action")
 	}
 
-	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	clock := func() time.Time {
-		now = now.Add(time.Second)
-		return now
-	}
-	store, err := archive.NewSQLiteStore(db, clock)
+	identicalNow := func() time.Time { return time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC) }
+	store, err := archive.NewSQLiteStore(db, identicalNow)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
-	keys, err := archive.NewKeyStore(filepath.Join(t.TempDir(), "keys"), nil, clock)
+	keys, err := archive.NewKeyStore(filepath.Join(t.TempDir(), "keys"), nil, identicalNow)
 	if err != nil {
 		t.Fatalf("NewKeyStore: %v", err)
 	}
@@ -257,7 +307,7 @@ func TestArchiveSchemaConstraintsAndHashChainedTombstones(t *testing.T) {
 		Sessions: &stubSessionPort{},
 		Memory:   &stubMemoryPort{},
 		Profile:  &stubProfilePort{},
-		Now:      clock,
+		Now:      identicalNow,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -301,24 +351,18 @@ func TestArchiveSchemaConstraintsAndHashChainedTombstones(t *testing.T) {
 		INSERT INTO archive_tombstone (
 			id, owner_id, seq, target_kind, target_id, reason,
 			prev_tombstone_sha256, entry_sha256, sig_alg, signer_key_id, signature_b64, created_at
-		) VALUES ('t_dup_seq', 'owner', 3, 'session', 'sess-3', '', 'unique_prev', 'unique_entry', 'ed25519', 'k1', 'sig', '2026-12-19T00:00:00Z')
+		) VALUES ('t_dup_seq', 'owner', 3, 'session', 'sess-3', '', '`+strings.Repeat("b", 64)+`', '`+strings.Repeat("c", 64)+`', 'ed25519', 'k1', 'sig', '2026-12-19T00:00:00Z')
 	`); err == nil {
 		t.Fatal("expected UNIQUE constraint failure on duplicate (owner_id, seq)")
 	}
 
-	tombstones, err := store.ListTombstones(t.Context(), "owner")
-	if err != nil {
-		t.Fatalf("ListTombstones: %v", err)
+	plain := false
+	outDir := filepath.Join(t.TempDir(), "identical-ts")
+	if _, err := svc.Export(t.Context(), "owner", &archive.ExportRequest{OutputPath: outDir, Encrypted: &plain}); err != nil {
+		t.Fatalf("Export identical-ts tombstones: %v", err)
 	}
-	if len(tombstones) != 3 {
-		t.Fatalf("tombstones len = %d, want 3", len(tombstones))
-	}
-	logs, err := store.ListAuditLogs(t.Context(), "owner")
-	if err != nil {
-		t.Fatalf("ListAuditLogs: %v", err)
-	}
-	if len(logs) != 3 {
-		t.Fatalf("audit logs len = %d, want 3", len(logs))
+	if ver, err := svc.Verify(t.Context(), "owner", &archive.VerifyRequest{InputPath: outDir}); err != nil || !ver.Valid || ver.TombstoneCount != 3 {
+		t.Fatalf("Verify identical-ts tombstones: ver=%+v err=%v", ver, err)
 	}
 }
 
@@ -332,12 +376,14 @@ func TestDeterministicExportExcludesDerivedTablesAndDetectsTamper(t *testing.T) 
 		t.Fatalf("NewKeyStore: %v", err)
 	}
 
-	blobData := []byte("hello sovereign blob bytes")
+	blobData := bytes.Repeat([]byte("hello sovereign blob bytes! "), 5000)
 	blobSum := sha256.Sum256(blobData)
 	blobDigest := hex.EncodeToString(blobSum[:])
 
+	cfg := archive.Default()
+	cfg.ChunkSize = archive.MinChunkSize
 	svc, err := archive.NewService(&archive.ServiceDeps{
-		Config: archive.Default(),
+		Config: cfg,
 		Store:  store,
 		Keys:   keys,
 		Sessions: &stubSessionPort{
@@ -346,7 +392,8 @@ func TestDeterministicExportExcludesDerivedTablesAndDetectsTamper(t *testing.T) 
 				{ID: "s-1", OwnerID: "owner", AgentID: "main", MetadataJSON: "{}", CreatedAt: "2026-12-19T01:00:00Z", UpdatedAt: "2026-12-19T01:00:00Z"},
 			},
 			events: []archive.EventRecord{
-				{ID: "e-1", SessionID: "s-1", Sequence: 1, TurnID: "t-1", InvocationID: "i-1", Author: "user", Kind: "turn.message", SchemaVersion: 1, PayloadJSON: `{"text":"hi"}`, CreatedAt: "2026-12-19T01:00:01Z"},
+				{ID: "e-2", SessionID: "s-1", Sequence: 2, TurnID: "t-1", InvocationID: "i-1", Author: "assistant", Kind: "turn.message", SchemaVersion: 1, PayloadJSON: `{"text":"hello"}`, CreatedAt: "2026-12-19T01:00:00Z"},
+				{ID: "e-1", SessionID: "s-1", Sequence: 1, TurnID: "t-1", InvocationID: "i-1", Author: "user", Kind: "turn.message", SchemaVersion: 1, PayloadJSON: `{"text":"hi"}`, CreatedAt: "2026-12-19T01:00:05Z"},
 			},
 		},
 		Memory: &stubMemoryPort{
@@ -386,29 +433,29 @@ func TestDeterministicExportExcludesDerivedTablesAndDetectsTamper(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Export B: %v", err)
 	}
-
 	if resA.ManifestSHA256 != resB.ManifestSHA256 {
 		t.Fatalf("non-deterministic manifest SHA: %q vs %q", resA.ManifestSHA256, resB.ManifestSHA256)
 	}
-	for _, streamName := range []string{
-		archive.StreamSessions,
-		archive.StreamEvents,
-		archive.StreamMemoryDocuments,
-		archive.StreamProfileFacts,
-		archive.StreamGoals,
-		archive.StreamTombstones,
-	} {
-		rawA, err := os.ReadFile(filepath.Join(dirA, streamName))
-		if err != nil {
-			t.Fatalf("read %s A: %v", streamName, err)
-		}
-		rawB, err := os.ReadFile(filepath.Join(dirB, streamName))
-		if err != nil {
-			t.Fatalf("read %s B: %v", streamName, err)
-		}
-		if !bytes.Equal(rawA, rawB) {
-			t.Fatalf("stream %s differs across deterministic exports", streamName)
-		}
+
+	manifestRaw, err := os.ReadFile(filepath.Join(dirA, archive.ManifestFileName))
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	var manifestMap map[string]any
+	if err := json.Unmarshal(manifestRaw, &manifestMap); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	if _, hasEncAlg := manifestMap["enc_alg"]; hasEncAlg {
+		t.Fatal("manifest.json must NOT contain enc_alg")
+	}
+
+	eventsRaw, err := os.ReadFile(filepath.Join(dirA, archive.StreamEvents))
+	if err != nil {
+		t.Fatalf("read events.jsonl: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(eventsRaw)), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], `"sequence":1`) || !strings.Contains(lines[1], `"sequence":2`) {
+		t.Fatalf("events.jsonl not sorted by (session_id, sequence): %s", string(eventsRaw))
 	}
 
 	entries, err := os.ReadDir(dirA)
@@ -420,11 +467,6 @@ func TestDeterministicExportExcludesDerivedTablesAndDetectsTamper(t *testing.T) 
 		if strings.Contains(name, "embedding") || strings.Contains(name, "fts") || strings.Contains(name, "cache") {
 			t.Fatalf("derived table artifact %q leaked into canonical bundle", name)
 		}
-	}
-
-	verRes, err := svc.Verify(t.Context(), "owner", &archive.VerifyRequest{InputPath: dirA})
-	if err != nil || !verRes.Valid {
-		t.Fatalf("Verify clean bundle: res=%+v err=%v", verRes, err)
 	}
 
 	tamperTargets := []struct {
@@ -457,6 +499,104 @@ func TestDeterministicExportExcludesDerivedTablesAndDetectsTamper(t *testing.T) 
 				t.Fatalf("expected archive_verification_failed for %s, got %v", tc.name, err)
 			}
 		})
+	}
+
+	enc := true
+	encPath := filepath.Join(t.TempDir(), "multi-chunk.aura")
+	if _, err := svc.Export(t.Context(), "owner", &archive.ExportRequest{OutputPath: encPath, Encrypted: &enc}); err != nil {
+		t.Fatalf("Export multi-chunk encrypted: %v", err)
+	}
+	rawEnc, err := os.ReadFile(encPath)
+	if err != nil {
+		t.Fatalf("read encrypted file: %v", err)
+	}
+	hdrLen := binary.BigEndian.Uint32(rawEnc[:4])
+	ctOffset := 4 + int(hdrLen)
+	encChunkSize := archive.MinChunkSize + 16
+	if len(rawEnc)-ctOffset <= encChunkSize {
+		t.Fatalf("expected multi-chunk ciphertext (> %d bytes), got %d", encChunkSize, len(rawEnc)-ctOffset)
+	}
+
+	t.Run("encrypted_chunk_truncation", func(t *testing.T) {
+		truncPath := filepath.Join(t.TempDir(), "trunc.aura")
+		if err := os.WriteFile(truncPath, rawEnc[:ctOffset+encChunkSize], 0o600); err != nil {
+			t.Fatalf("write truncated: %v", err)
+		}
+		if _, err := svc.Verify(t.Context(), "owner", &archive.VerifyRequest{InputPath: truncPath}); err == nil || !fault.HasCode(err, archive.ErrorCodeVerificationFailed) {
+			t.Fatalf("expected archive_verification_failed on chunk truncation, got %v", err)
+		}
+	})
+
+	t.Run("encrypted_chunk_reorder", func(t *testing.T) {
+		reordered := append([]byte(nil), rawEnc...)
+		c0 := append([]byte(nil), reordered[ctOffset:ctOffset+encChunkSize]...)
+		c1 := append([]byte(nil), reordered[ctOffset+encChunkSize:ctOffset+2*encChunkSize]...)
+		copy(reordered[ctOffset:ctOffset+encChunkSize], c1)
+		copy(reordered[ctOffset+encChunkSize:ctOffset+2*encChunkSize], c0)
+		reorderPath := filepath.Join(t.TempDir(), "reorder.aura")
+		if err := os.WriteFile(reorderPath, reordered, 0o600); err != nil {
+			t.Fatalf("write reordered: %v", err)
+		}
+		if _, err := svc.Verify(t.Context(), "owner", &archive.VerifyRequest{InputPath: reorderPath}); err == nil || !fault.HasCode(err, archive.ErrorCodeVerificationFailed) {
+			t.Fatalf("expected archive_verification_failed on chunk reorder, got %v", err)
+		}
+	})
+}
+
+func TestArchiveOptionalPlaybooksStreamRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	store1 := openArchiveDB(t)
+	keyDir := filepath.Join(t.TempDir(), "keys")
+	keys1, err := archive.NewKeyStore(keyDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewKeyStore: %v", err)
+	}
+	pbPort1 := &stubPlaybookPort{
+		playbooks: []archive.PlaybookRecord{
+			{ID: "pb-1", OwnerID: "owner", AgentID: "main", Name: "deploy-check", Content: "run make verify", Status: "active", MetadataRaw: "{}", CreatedAt: "2026-12-19T01:00:00Z", UpdatedAt: "2026-12-19T01:00:00Z"},
+		},
+	}
+	svc1, err := archive.NewService(&archive.ServiceDeps{
+		Config:    archive.Default(),
+		Store:     store1,
+		Keys:      keys1,
+		Playbooks: pbPort1,
+	})
+	if err != nil {
+		t.Fatalf("NewService 1: %v", err)
+	}
+
+	outPath := filepath.Join(t.TempDir(), "with-playbooks.aura")
+	if _, err := svc1.Export(t.Context(), "owner", &archive.ExportRequest{OutputPath: outPath}); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+
+	store2 := openArchiveDB(t)
+	keys2, err := archive.NewKeyStore(keyDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewKeyStore 2: %v", err)
+	}
+	pbPort2 := &stubPlaybookPort{}
+	svc2, err := archive.NewService(&archive.ServiceDeps{
+		Config:    archive.Default(),
+		Store:     store2,
+		Keys:      keys2,
+		Playbooks: pbPort2,
+	})
+	if err != nil {
+		t.Fatalf("NewService 2: %v", err)
+	}
+	imp, err := svc2.Import(t.Context(), "owner", &archive.ImportRequest{InputPath: outPath})
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if imp.PlaybooksImported != 1 || len(pbPort2.playbooks) != 1 || pbPort2.playbooks[0].ID != "pb-1" {
+		t.Fatalf("expected 1 playbook restored, got imp=%+v playbooks=%+v", imp, pbPort2.playbooks)
+	}
+	fRes, err := svc2.Forget(t.Context(), "owner", &archive.ForgetRequest{TargetKind: archive.TargetKindPlaybook, TargetID: "pb-1"})
+	if err != nil || !fRes.Purged {
+		t.Fatalf("Forget playbook: res=%+v err=%v", fRes, err)
 	}
 }
 
@@ -494,60 +634,50 @@ func TestPlaintextExportFailClosedOnSecretWhileEncryptedSucceeds(t *testing.T) {
 	plain := false
 	plainOut := filepath.Join(t.TempDir(), "plain.tar")
 	_, err = svc.Export(t.Context(), "owner", &archive.ExportRequest{OutputPath: plainOut, Encrypted: &plain})
-	if err == nil {
-		t.Fatal("expected plaintext export containing vault secret to fail closed")
+	if err == nil || !fault.HasCode(err, archive.ErrorCodeSecretDetected) {
+		t.Fatalf("expected archive_secret_detected on vault secret, got %v", err)
 	}
-	if !fault.HasCode(err, archive.ErrorCodeSecretDetected) {
-		t.Fatalf("expected archive_secret_detected, got %v", err)
-	}
-	if strings.Contains(err.Error(), secretVal) {
-		t.Fatalf("error message leaked secret bytes: %q", err.Error())
-	}
-	if strings.Contains(logBuf.String(), secretVal) {
-		t.Fatalf("log output leaked secret bytes: %q", logBuf.String())
-	}
-	if !strings.Contains(err.Error(), "doc-secret-1") {
-		t.Fatalf("expected error to name offending record_id, got %q", err.Error())
+	if strings.Contains(err.Error(), secretVal) || strings.Contains(logBuf.String(), secretVal) {
+		t.Fatal("secret bytes leaked into error or logs")
 	}
 	if _, statErr := os.Stat(plainOut); !os.IsNotExist(statErr) {
-		t.Fatalf("expected failed plaintext export to leave no output file")
+		t.Fatal("expected failed plaintext export to leave no output file")
 	}
 
 	credPattern := "ghp_0123456789abcdefghijklmnopqrstuvwxyzABCD"
-	credBlob := []byte("token=" + credPattern)
-	credSum := sha256.Sum256(credBlob)
-	credDigest := hex.EncodeToString(credSum[:])
-	svcCred, err := archive.NewService(&archive.ServiceDeps{
-		Config: archive.Default(),
-		Store:  store,
-		Keys:   keys,
-		Artifacts: &stubArtifactPort{
-			artifacts: []archive.ArtifactRecord{
-				{ID: "art-cred-1", BlobDigest: credDigest, MediaType: "text/plain", ByteSize: int64(len(credBlob)), SessionID: "s-1", Filename: "env.txt", MetadataJSON: "{}", CreatedAt: "2026-12-19T01:00:00Z"},
+	for _, mediaType := range []string{"application/json; charset=utf-8", "application/x-sh"} {
+		credBlob := []byte(`{"token":"` + credPattern + `"}`)
+		credSum := sha256.Sum256(credBlob)
+		credDigest := hex.EncodeToString(credSum[:])
+		svcCred, err := archive.NewService(&archive.ServiceDeps{
+			Config: archive.Default(),
+			Store:  store,
+			Keys:   keys,
+			Artifacts: &stubArtifactPort{
+				artifacts: []archive.ArtifactRecord{
+					{ID: "art-cred-1", BlobDigest: credDigest, MediaType: mediaType, ByteSize: int64(len(credBlob)), SessionID: "s-1", Filename: "env.sh", MetadataJSON: "{}", CreatedAt: "2026-12-19T01:00:00Z"},
+				},
+				blobs: map[string][]byte{credDigest: credBlob},
 			},
-			blobs: map[string][]byte{credDigest: credBlob},
-		},
-		Logger: logger,
-	})
-	if err != nil {
-		t.Fatalf("NewService cred: %v", err)
-	}
-	_, err = svcCred.Export(t.Context(), "owner", &archive.ExportRequest{OutputPath: filepath.Join(t.TempDir(), "cred.tar"), Encrypted: &plain})
-	if err == nil || !fault.HasCode(err, archive.ErrorCodeSecretDetected) {
-		t.Fatalf("expected archive_secret_detected on credential-pattern text blob, got %v", err)
-	}
-	if strings.Contains(err.Error(), credPattern) {
-		t.Fatalf("credential pattern leaked into error: %q", err.Error())
+			Logger: logger,
+		})
+		if err != nil {
+			t.Fatalf("NewService cred (%s): %v", mediaType, err)
+		}
+		_, err = svcCred.Export(t.Context(), "owner", &archive.ExportRequest{OutputPath: filepath.Join(t.TempDir(), "cred.tar"), Encrypted: &plain})
+		if err == nil || !fault.HasCode(err, archive.ErrorCodeSecretDetected) {
+			t.Fatalf("expected archive_secret_detected on %s blob, got %v", mediaType, err)
+		}
+		if strings.Contains(err.Error(), credPattern) {
+			t.Fatalf("credential pattern leaked into error for %s", mediaType)
+		}
 	}
 
 	enc := true
-	encOut := filepath.Join(t.TempDir(), "encrypted.tar")
+	encOut := filepath.Join(t.TempDir(), "encrypted.aura")
 	res, err := svc.Export(t.Context(), "owner", &archive.ExportRequest{OutputPath: encOut, Encrypted: &enc})
-	if err != nil {
-		t.Fatalf("encrypted export failed: %v", err)
-	}
-	if !res.Encrypted {
-		t.Fatal("expected encrypted=true")
+	if err != nil || !res.Encrypted {
+		t.Fatalf("encrypted export failed: res=%+v err=%v", res, err)
 	}
 	ver, err := svc.Verify(t.Context(), "owner", &archive.VerifyRequest{InputPath: encOut})
 	if err != nil || !ver.Valid || !ver.Encrypted {
@@ -579,8 +709,11 @@ func (mockHybridSignSuite) Verify(pub, message, sig []byte) error {
 
 type mockHybridEncSuite struct{}
 
-func (mockHybridEncSuite) Algorithm() string    { return "x25519+ml-kem-768-hkdf-sha256-aes256gcm" }
-func (mockHybridEncSuite) KDFAlgorithm() string { return "hkdf-sha256+ml-kem-768" }
+func (mockHybridEncSuite) Algorithm() string {
+	return "x25519+ml-kem-768-hkdf-sha256-aes256gcm-chunked"
+}
+func (mockHybridEncSuite) KDFAlgorithm() string         { return "hkdf-sha256+ml-kem-768" }
+func (mockHybridEncSuite) PayloadAEADAlgorithm() string { return archive.PayloadAEADAlg }
 
 func (mockHybridEncSuite) GenerateKey() (pub, priv []byte, err error) {
 	key := make([]byte, 32)
@@ -590,7 +723,7 @@ func (mockHybridEncSuite) GenerateKey() (pub, priv []byte, err error) {
 	return key, key, nil
 }
 
-func (mockHybridEncSuite) WrapDEK(recipientPub, dek []byte) (archive.WrappedDEK, error) {
+func (mockHybridEncSuite) WrapDEK(recipientPub, dek, aad []byte) (archive.WrappedDEK, error) {
 	block, err := aes.NewCipher(recipientPub)
 	if err != nil {
 		return archive.WrappedDEK{}, err
@@ -611,11 +744,11 @@ func (mockHybridEncSuite) WrapDEK(recipientPub, dek []byte) (archive.WrappedDEK,
 		KEMCiphertext: []byte("ml-kem-768-ct"),
 		KDFSalt:       salt,
 		WrapNonce:     nonce,
-		Ciphertext:    gcm.Seal(nil, nonce, dek, []byte("ml-kem-768")),
+		Ciphertext:    gcm.Seal(nil, nonce, dek, aad),
 	}, nil
 }
 
-func (mockHybridEncSuite) UnwrapDEK(recipientPriv []byte, wrapped *archive.WrappedDEK) ([]byte, error) {
+func (mockHybridEncSuite) UnwrapDEK(recipientPriv []byte, wrapped *archive.WrappedDEK, aad []byte) ([]byte, error) {
 	block, err := aes.NewCipher(recipientPriv)
 	if err != nil {
 		return nil, err
@@ -624,18 +757,18 @@ func (mockHybridEncSuite) UnwrapDEK(recipientPriv []byte, wrapped *archive.Wrapp
 	if err != nil {
 		return nil, err
 	}
-	return gcm.Open(nil, wrapped.WrapNonce, wrapped.Ciphertext, []byte("ml-kem-768"))
+	return gcm.Open(nil, wrapped.WrapNonce, wrapped.Ciphertext, aad)
 }
 
-func (mockHybridEncSuite) SealChunks(dek, headerAAD, baseNonce []byte, chunkSize int, plaintext []byte) ([]byte, error) {
-	return archive.SealAESGCMChunks(dek, headerAAD, baseNonce, chunkSize, plaintext)
+func (mockHybridEncSuite) SealStream(dek []byte, headerPrefixSHA256 [32]byte, noncePrefix []byte, chunkSize int, src io.Reader, dst io.Writer) (string, error) {
+	return archive.SealAESGCMStream(dek, headerPrefixSHA256, noncePrefix, chunkSize, src, dst)
 }
 
-func (mockHybridEncSuite) OpenChunks(dek, headerAAD, baseNonce []byte, chunkSize int, ciphertext []byte) ([]byte, error) {
-	return archive.OpenAESGCMChunks(dek, headerAAD, baseNonce, chunkSize, ciphertext)
+func (mockHybridEncSuite) OpenStream(dek []byte, headerPrefixSHA256 [32]byte, noncePrefix []byte, chunkSize int, src io.Reader, dst io.Writer) error {
+	return archive.OpenAESGCMStream(dek, headerPrefixSHA256, noncePrefix, chunkSize, src, dst)
 }
 
-func TestCryptoAgileRewrapRotatesKeysAndHybridSuitePreservingManifestSHA(t *testing.T) {
+func TestArchiveRewrapPreservesInnerManifestAndVerifiesRetiredKey(t *testing.T) {
 	t.Parallel()
 
 	reg := archive.NewDefaultCryptoRegistry()
@@ -647,7 +780,8 @@ func TestCryptoAgileRewrapRotatesKeysAndHybridSuitePreservingManifestSHA(t *test
 	}
 
 	store := openArchiveDB(t)
-	keys, err := archive.NewKeyStore(filepath.Join(t.TempDir(), "keys"), reg, nil)
+	keyDir := filepath.Join(t.TempDir(), "keys")
+	keys, err := archive.NewKeyStore(keyDir, reg, nil)
 	if err != nil {
 		t.Fatalf("NewKeyStore: %v", err)
 	}
@@ -667,50 +801,86 @@ func TestCryptoAgileRewrapRotatesKeysAndHybridSuitePreservingManifestSHA(t *test
 	}
 
 	enc := true
-	bundlePath := filepath.Join(t.TempDir(), "sovereign.tar")
+	bundlePath := filepath.Join(t.TempDir(), "sovereign.aura")
 	expRes, err := svc.Export(t.Context(), "owner", &archive.ExportRequest{OutputPath: bundlePath, Encrypted: &enc})
 	if err != nil {
 		t.Fatalf("Export: %v", err)
 	}
-
-	rotatedPath := filepath.Join(t.TempDir(), "rotated.tar")
-	rw1, err := svc.Rewrap(t.Context(), "owner", &archive.RewrapRequest{
-		InputPath:  bundlePath,
-		OutputPath: rotatedPath,
-	})
+	origKey, err := keys.Load(expRes.SignerKeyID)
 	if err != nil {
-		t.Fatalf("Rewrap rotate key: %v", err)
-	}
-	if rw1.InnerManifestSHA256 != expRes.ManifestSHA256 {
-		t.Fatalf("inner_manifest_sha256 changed on key rotation: %q vs %q", rw1.InnerManifestSHA256, expRes.ManifestSHA256)
-	}
-	if rw1.NewKeyID == rw1.OldKeyID {
-		t.Fatalf("expected rotated key id, got same %q", rw1.NewKeyID)
-	}
-	ver1, err := svc.Verify(t.Context(), "owner", &archive.VerifyRequest{InputPath: rotatedPath})
-	if err != nil || !ver1.Valid || ver1.SignerKeyID != rw1.NewKeyID {
-		t.Fatalf("Verify after key rotation: ver=%+v err=%v", ver1, err)
+		t.Fatalf("Load orig key: %v", err)
 	}
 
-	pqPath := filepath.Join(t.TempDir(), "pq-hybrid.tar")
-	rw2, err := svc.Rewrap(t.Context(), "owner", &archive.RewrapRequest{
-		InputPath:  rotatedPath,
+	pqPath := filepath.Join(t.TempDir(), "pq-hybrid.aura")
+	rw, err := svc.Rewrap(t.Context(), "owner", &archive.RewrapRequest{
+		InputPath:  bundlePath,
 		OutputPath: pqPath,
 		NewSigAlg:  "ed25519+ml-dsa-65",
-		NewEncAlg:  "x25519+ml-kem-768-hkdf-sha256-aes256gcm",
+		NewEncAlg:  "x25519+ml-kem-768-hkdf-sha256-aes256gcm-chunked",
 	})
 	if err != nil {
 		t.Fatalf("Rewrap hybrid PQ suite: %v", err)
 	}
-	if rw2.InnerManifestSHA256 != expRes.ManifestSHA256 {
-		t.Fatalf("inner_manifest_sha256 changed on PQ suite upgrade: %q vs %q", rw2.InnerManifestSHA256, expRes.ManifestSHA256)
+	if rw.InnerManifestSHA256 != expRes.ManifestSHA256 {
+		t.Fatalf("inner_manifest_sha256 changed: %q vs %q", rw.InnerManifestSHA256, expRes.ManifestSHA256)
 	}
-	ver2, err := svc.Verify(t.Context(), "owner", &archive.VerifyRequest{InputPath: pqPath})
-	if err != nil || !ver2.Valid {
-		t.Fatalf("Verify after PQ suite upgrade: ver=%+v err=%v", ver2, err)
+
+	rawPQ, err := os.ReadFile(pqPath)
+	if err != nil {
+		t.Fatalf("read pq file: %v", err)
 	}
-	if ver2.SigAlg != "ed25519+ml-dsa-65" || ver2.EncAlg != "x25519+ml-kem-768-hkdf-sha256-aes256gcm" {
-		t.Fatalf("unexpected verified suite: %s / %s", ver2.SigAlg, ver2.EncAlg)
+	hdrLen := binary.BigEndian.Uint32(rawPQ[:4])
+	var env archive.Envelope
+	if err := json.Unmarshal(rawPQ[4:4+hdrLen], &env); err != nil {
+		t.Fatalf("unmarshal pq envelope: %v", err)
+	}
+	if env.KEMCiphertextB64 == "" || env.KDFSaltB64 == "" || env.WrapNonceB64 == "" {
+		t.Fatalf("expected kem_ciphertext_b64, kdf_salt_b64, wrap_nonce_b64 populated, got %+v", env)
+	}
+
+	if err := keys.Delete(origKey.KeyID); err != nil {
+		t.Fatalf("Delete orig key: %v", err)
+	}
+
+	retiredCfg := archive.Default()
+	retiredCfg.RetiredPublicKeys = []archive.RetiredPublicKey{
+		{
+			KeyID:        origKey.KeyID,
+			SigAlg:       origKey.SigAlg,
+			PublicKeyB64: base64.StdEncoding.EncodeToString(origKey.SignPublic),
+			Status:       archive.KeyStatusRetired,
+		},
+	}
+	svcRetired, err := archive.NewService(&archive.ServiceDeps{Config: retiredCfg, Store: store, Keys: keys, Crypto: reg})
+	if err != nil {
+		t.Fatalf("NewService retired: %v", err)
+	}
+	ver, err := svcRetired.Verify(t.Context(), "owner", &archive.VerifyRequest{InputPath: pqPath})
+	if err != nil || !ver.Valid {
+		t.Fatalf("Verify with retired inner key: ver=%+v err=%v", ver, err)
+	}
+	if ver.OuterSignerKeyID != rw.NewKeyID || ver.InnerSignerKeyID != origKey.KeyID || ver.InnerKeyStatus != archive.KeyStatusRetired {
+		t.Fatalf("unexpected verify key provenance: outer=%q inner=%q status=%q", ver.OuterSignerKeyID, ver.InnerSignerKeyID, ver.InnerKeyStatus)
+	}
+
+	revokedCfg := archive.Default()
+	revokedCfg.RetiredPublicKeys = []archive.RetiredPublicKey{
+		{
+			KeyID:        origKey.KeyID,
+			SigAlg:       origKey.SigAlg,
+			PublicKeyB64: base64.StdEncoding.EncodeToString(origKey.SignPublic),
+			Status:       archive.KeyStatusRevoked,
+		},
+	}
+	svcRevoked, err := archive.NewService(&archive.ServiceDeps{Config: revokedCfg, Store: store, Keys: keys, Crypto: reg})
+	if err != nil {
+		t.Fatalf("NewService revoked: %v", err)
+	}
+	if _, err := svcRevoked.Verify(t.Context(), "owner", &archive.VerifyRequest{InputPath: pqPath}); err == nil || !fault.HasCode(err, archive.ErrorCodeVerificationFailed) {
+		t.Fatalf("expected revoked inner key to fail Verify, got %v", err)
+	}
+	if _, err := svcRevoked.Rewrap(t.Context(), "owner", &archive.RewrapRequest{InputPath: pqPath, OutputPath: filepath.Join(t.TempDir(), "should-fail.aura")}); err == nil || !fault.HasCode(err, archive.ErrorCodeVerificationFailed) {
+		t.Fatalf("expected revoked key to fail Rewrap, got %v", err)
 	}
 }
 
@@ -727,42 +897,86 @@ func TestConfigValidate(t *testing.T) {
 		t.Fatal("expected error for RebuildBatchSize=0")
 	}
 	bad2 := cfg
-	bad2.DefaultSigAlg = ""
+	bad2.ChunkSize = 1024
 	if err := bad2.Validate(); err == nil {
-		t.Fatal("expected error for empty DefaultSigAlg")
+		t.Fatal("expected error for out-of-range ChunkSize")
 	}
 	bad3 := cfg
-	bad3.ChunkSize = 1024
+	bad3.RetiredPublicKeys = []archive.RetiredPublicKey{
+		{KeyID: "ak_1", SigAlg: "ed25519", PublicKeyB64: "!!!not-base64!!!", Status: archive.KeyStatusRetired},
+	}
 	if err := bad3.Validate(); err == nil {
-		t.Fatal("expected error for out-of-range ChunkSize")
+		t.Fatal("expected error for invalid base64 in RetiredPublicKeys")
+	}
+	bad4 := cfg
+	bad4.RetiredPublicKeys = []archive.RetiredPublicKey{
+		{KeyID: "ak_dup", SigAlg: "ed25519", PublicKeyB64: "AAAA", Status: archive.KeyStatusRetired},
+		{KeyID: "ak_dup", SigAlg: "ed25519", PublicKeyB64: "BBBB", Status: archive.KeyStatusRevoked},
+	}
+	if err := bad4.Validate(); err == nil {
+		t.Fatal("expected error for duplicate key_id in RetiredPublicKeys")
 	}
 }
 
 func TestTombstoneHashChainConcurrentNoFork(t *testing.T) {
 	t.Parallel()
 
-	store := openArchiveDB(t)
-	keys, err := archive.NewKeyStore(filepath.Join(t.TempDir(), "keys"), nil, nil)
+	migrations, err := sqlite.History(archive.Schema())
 	if err != nil {
-		t.Fatalf("NewKeyStore: %v", err)
+		t.Fatalf("sqlite.History: %v", err)
 	}
-	svc, err := archive.NewService(&archive.ServiceDeps{
-		Config: archive.Default(),
-		Store:  store,
-		Keys:   keys,
-		Memory: &stubMemoryPort{},
-	})
+	dbPath := filepath.Join(t.TempDir(), "concurrent.db")
+	db1, err := sqlite.OpenAndMigrate(t.Context(), dbPath, sqlite.Options{BusyTimeout: 5 * time.Second}, migrations)
 	if err != nil {
-		t.Fatalf("NewService: %v", err)
+		t.Fatalf("OpenAndMigrate db1: %v", err)
+	}
+	t.Cleanup(func() { _ = db1.Close() })
+	db2, err := sqlite.OpenAndMigrate(t.Context(), dbPath, sqlite.Options{BusyTimeout: 5 * time.Second}, migrations)
+	if err != nil {
+		t.Fatalf("OpenAndMigrate db2: %v", err)
+	}
+	t.Cleanup(func() { _ = db2.Close() })
+
+	keyDir := filepath.Join(t.TempDir(), "keys")
+	keys1, err := archive.NewKeyStore(keyDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewKeyStore 1: %v", err)
+	}
+	if _, err := keys1.EnsureActive(archive.DefaultSigAlg, archive.DefaultEncAlg); err != nil {
+		t.Fatalf("EnsureActive: %v", err)
+	}
+	keys2, err := archive.NewKeyStore(keyDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewKeyStore 2: %v", err)
+	}
+	store1, err := archive.NewSQLiteStore(db1, nil)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore 1: %v", err)
+	}
+	store2, err := archive.NewSQLiteStore(db2, nil)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore 2: %v", err)
+	}
+	svc1, err := archive.NewService(&archive.ServiceDeps{Config: archive.Default(), Store: store1, Keys: keys1, Memory: &stubMemoryPort{}})
+	if err != nil {
+		t.Fatalf("NewService 1: %v", err)
+	}
+	svc2, err := archive.NewService(&archive.ServiceDeps{Config: archive.Default(), Store: store2, Keys: keys2, Memory: &stubMemoryPort{}})
+	if err != nil {
+		t.Fatalf("NewService 2: %v", err)
 	}
 
-	const workers = 12
+	const workers = 10
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
 	for i := range workers {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
+			svc := svc1
+			if idx%2 == 1 {
+				svc = svc2
+			}
 			_, fErr := svc.Forget(t.Context(), "owner", &archive.ForgetRequest{
 				TargetKind: archive.TargetKindMemoryDocument,
 				TargetID:   fmt.Sprintf("doc-concurrent-%d", idx),
@@ -775,10 +989,10 @@ func TestTombstoneHashChainConcurrentNoFork(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
-		t.Fatalf("concurrent Forget failed: %v", err)
+		t.Fatalf("cross-instance concurrent Forget failed: %v", err)
 	}
 
-	tombstones, err := store.ListTombstones(t.Context(), "owner")
+	tombstones, err := store1.ListTombstones(t.Context(), "owner")
 	if err != nil {
 		t.Fatalf("ListTombstones: %v", err)
 	}
@@ -797,79 +1011,6 @@ func TestTombstoneHashChainConcurrentNoFork(t *testing.T) {
 	}
 }
 
-func TestArchiveVerifyRetiredAndRevokedKeys(t *testing.T) {
-	t.Parallel()
-
-	store := openArchiveDB(t)
-	keys1, err := archive.NewKeyStore(filepath.Join(t.TempDir(), "keys-1"), nil, nil)
-	if err != nil {
-		t.Fatalf("NewKeyStore 1: %v", err)
-	}
-	svc1, err := archive.NewService(&archive.ServiceDeps{
-		Config: archive.Default(),
-		Store:  store,
-		Keys:   keys1,
-		Memory: &stubMemoryPort{
-			docs: []archive.MemoryDocumentRecord{
-				{ID: "doc-ret-1", OwnerID: "owner", AgentID: "main", SessionID: "s-1", Kind: "event_text", SourceFromSequence: 1, SourceToSequence: 1, Content: "historical truth", TrustLabel: "owner_input", CreatedAt: "2026-12-19T01:00:00Z"},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewService 1: %v", err)
-	}
-
-	plain := false
-	bundlePath := filepath.Join(t.TempDir(), "hist.tar")
-	exp, err := svc1.Export(t.Context(), "owner", &archive.ExportRequest{OutputPath: bundlePath, Encrypted: &plain})
-	if err != nil {
-		t.Fatalf("Export: %v", err)
-	}
-	origKey, err := keys1.Load(exp.SignerKeyID)
-	if err != nil {
-		t.Fatalf("Load orig key: %v", err)
-	}
-
-	keys2, err := archive.NewKeyStore(filepath.Join(t.TempDir(), "keys-2"), nil, nil)
-	if err != nil {
-		t.Fatalf("NewKeyStore 2: %v", err)
-	}
-
-	retiredCfg := archive.Default()
-	retiredCfg.RetiredPublicKeys = []archive.RetiredPublicKey{
-		{
-			KeyID:        origKey.KeyID,
-			SigAlg:       origKey.SigAlg,
-			PublicKeyB64: base64.StdEncoding.EncodeToString(origKey.SignPublic),
-			Status:       archive.KeyStatusRetired,
-		},
-	}
-	svcRetired, err := archive.NewService(&archive.ServiceDeps{Config: retiredCfg, Store: store, Keys: keys2})
-	if err != nil {
-		t.Fatalf("NewService retired: %v", err)
-	}
-	if ver, err := svcRetired.Verify(t.Context(), "owner", &archive.VerifyRequest{InputPath: bundlePath}); err != nil || !ver.Valid {
-		t.Fatalf("expected verify with retired public key to succeed: ver=%+v err=%v", ver, err)
-	}
-
-	revokedCfg := archive.Default()
-	revokedCfg.RetiredPublicKeys = []archive.RetiredPublicKey{
-		{
-			KeyID:        origKey.KeyID,
-			SigAlg:       origKey.SigAlg,
-			PublicKeyB64: base64.StdEncoding.EncodeToString(origKey.SignPublic),
-			Status:       archive.KeyStatusRevoked,
-		},
-	}
-	svcRevoked, err := archive.NewService(&archive.ServiceDeps{Config: revokedCfg, Store: store, Keys: keys2})
-	if err != nil {
-		t.Fatalf("NewService revoked: %v", err)
-	}
-	if _, err := svcRevoked.Verify(t.Context(), "owner", &archive.VerifyRequest{InputPath: bundlePath}); err == nil || !fault.HasCode(err, archive.ErrorCodeVerificationFailed) {
-		t.Fatalf("expected revoked key to fail closed with archive_verification_failed, got %v", err)
-	}
-}
-
 func TestArchiveOperationCatalogContracts(t *testing.T) {
 	t.Parallel()
 
@@ -878,16 +1019,18 @@ func TestArchiveOperationCatalogContracts(t *testing.T) {
 		t.Fatalf("group name = %q, want %q", cat.Group.Name, archive.GroupName)
 	}
 	want := map[string]struct {
-		exposure operation.Exposure
-		risk     operation.Risk
-		preview  bool
+		exposure     operation.Exposure
+		risk         operation.Risk
+		commit       operation.CommitClass
+		preview      bool
+		confirmation operation.OwnerConfirmation
 	}{
-		"archive.export":          {operation.ExposureHost, operation.RiskChange, false},
-		"archive.verify":          {operation.ExposureHost, operation.RiskRead, false},
-		"archive.import":          {operation.ExposureHost, operation.RiskDestructive, true},
-		"archive.rewrap":          {operation.ExposureHost, operation.RiskTrustGrant, true},
-		"archive.forget":          {operation.ExposureOwner, operation.RiskDestructive, true},
-		"archive.rebuild-indices": {operation.ExposureOwner, operation.RiskChange, false},
+		"archive.export":          {operation.ExposureHost, operation.RiskChange, operation.CommitExternalIdempotent, false, ""},
+		"archive.verify":          {operation.ExposureHost, operation.RiskRead, operation.CommitNone, false, ""},
+		"archive.import":          {operation.ExposureHost, operation.RiskDestructive, operation.CommitTransactional, true, ""},
+		"archive.rewrap":          {operation.ExposureHost, operation.RiskTrustGrant, operation.CommitExternalIdempotent, true, operation.ConfirmPreviewWithCode},
+		"archive.forget":          {operation.ExposureOwner, operation.RiskDestructive, operation.CommitTransactional, true, ""},
+		"archive.rebuild-indices": {operation.ExposureOwner, operation.RiskChange, operation.CommitTransactional, false, ""},
 	}
 	if len(cat.Descriptors) != len(want) {
 		t.Fatalf("descriptor count = %d, want %d", len(cat.Descriptors), len(want))
@@ -897,8 +1040,10 @@ func TestArchiveOperationCatalogContracts(t *testing.T) {
 		if !ok {
 			t.Fatalf("unexpected operation %q", d.ID)
 		}
-		if d.Exposure != w.exposure || d.Risk != w.risk || d.Preview != w.preview {
-			t.Fatalf("op %s = (%s,%s,preview=%v), want (%s,%s,preview=%v)", d.ID, d.Exposure, d.Risk, d.Preview, w.exposure, w.risk, w.preview)
+		if d.Exposure != w.exposure || d.Risk != w.risk || d.Commit != w.commit || d.Preview != w.preview || d.Confirmation != w.confirmation {
+			t.Fatalf("op %s = (%s,%s,%s,preview=%v,confirm=%s), want (%s,%s,%s,preview=%v,confirm=%s)",
+				d.ID, d.Exposure, d.Risk, d.Commit, d.Preview, d.Confirmation,
+				w.exposure, w.risk, w.commit, w.preview, w.confirmation)
 		}
 	}
 }

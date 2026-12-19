@@ -1336,10 +1336,10 @@
         "directory": {
           "type": "string"
         },
-        "key_directory": {
+        "key_path": {
           "type": "string"
         },
-        "encrypt_by_default": {
+        "default_encrypted": {
           "type": "boolean"
         },
         "default_sig_alg": {

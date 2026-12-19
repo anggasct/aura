@@ -9,23 +9,25 @@ import (
 )
 
 const (
-	FormatVersion    = "aura-archive.v1"
-	EnvelopeVersion  = "aura-envelope.v1"
-	HashAlgSHA256    = "sha256"
-	DefaultChunkSize = 64 * 1024
+	FormatVersion   = "aura-archive.v1"
+	EnvelopeVersion = "aura-envelope.v1"
+	HashAlgSHA256   = "sha256"
+	PayloadAEADAlg  = "aes-256-gcm-chunked"
 
-	StreamSessions        = "sessions.jsonl"
-	StreamEvents          = "events.jsonl"
-	StreamMemoryDocuments = "memory_documents.jsonl"
-	StreamProfileFacts    = "profile_facts.jsonl"
-	StreamProfileEvidence = "profile_evidence.jsonl"
-	StreamGoals           = "goals.jsonl"
-	StreamArtifactRefs    = "artifact_refs.jsonl"
-	StreamTombstones      = "tombstones.jsonl"
+	StreamSessions               = "sessions.jsonl"
+	StreamEvents                 = "events.jsonl"
+	StreamArtifactRefs           = "artifact_refs.jsonl"
+	StreamMemoryDocuments        = "memory_documents.jsonl"
+	StreamProfileFacts           = "profile_facts.jsonl"
+	StreamProfileEvidence        = "profile_evidence.jsonl"
+	StreamGoals                  = "goals.jsonl"
+	StreamGoalEnvelopes          = "goal_envelopes.jsonl"
+	StreamGoalPlans              = "goal_plans.jsonl"
+	StreamTombstones             = "tombstones.jsonl"
+	StreamProfileForgetTombstone = "profile_forget_tombstones.jsonl"
+	StreamPlaybooks              = "playbooks.jsonl"
 
 	ManifestFileName = "manifest.json"
-	EnvelopeFileName = "envelope.json"
-	PayloadFileName  = "payload.bin"
 	BlobsDirName     = "blobs"
 
 	TargetKindSession        = "session"
@@ -44,6 +46,21 @@ const (
 )
 
 var genesisTombstoneHash = strings.Repeat("0", 64)
+
+func mandatoryStreamNames() []string {
+	return []string{
+		StreamArtifactRefs,
+		StreamEvents,
+		StreamGoalEnvelopes,
+		StreamGoalPlans,
+		StreamGoals,
+		StreamMemoryDocuments,
+		StreamProfileEvidence,
+		StreamProfileFacts,
+		StreamSessions,
+		StreamTombstones,
+	}
+}
 
 func validTargetKind(kind string) bool {
 	switch kind {
@@ -72,7 +89,6 @@ type ManifestStream struct {
 }
 
 type ManifestArtifact struct {
-	ID        string `json:"id"`
 	SHA256    string `json:"sha256"`
 	MediaType string `json:"media_type"`
 	ByteSize  int64  `json:"byte_size"`
@@ -93,22 +109,23 @@ type Manifest struct {
 }
 
 type Envelope struct {
-	EnvelopeVersion     string `json:"envelope_version"`
-	EncAlg              string `json:"enc_alg"`
-	KDFAlg              string `json:"kdf_alg"`
-	KeyID               string `json:"key_id"`
-	KEMEphemeralPubB64  string `json:"kem_ephemeral_pub_b64,omitempty"`
-	KEMCiphertextB64    string `json:"kem_ciphertext_b64,omitempty"`
-	KDFSaltB64          string `json:"kdf_salt_b64"`
-	WrapNonceB64        string `json:"wrap_nonce_b64"`
-	WrappedDEKB64       string `json:"wrapped_dek_b64"`
-	NonceB64            string `json:"nonce_b64"`
-	ChunkSize           int    `json:"chunk_size"`
-	InnerManifestSHA256 string `json:"inner_manifest_sha256"`
-	CiphertextSHA256    string `json:"ciphertext_sha256"`
-	SigAlg              string `json:"sig_alg"`
-	SignerKeyID         string `json:"signer_key_id"`
-	SignatureB64        string `json:"signature_b64,omitempty"`
+	EnvelopeVersion       string `json:"envelope_version"`
+	EncAlg                string `json:"enc_alg"`
+	KDFAlg                string `json:"kdf_alg"`
+	KDFSaltB64            string `json:"kdf_salt_b64"`
+	RecipientKeyID        string `json:"recipient_key_id"`
+	KEMEphemeralPubB64    string `json:"kem_ephemeral_pub_b64,omitempty"`
+	KEMCiphertextB64      string `json:"kem_ciphertext_b64,omitempty"`
+	WrapNonceB64          string `json:"wrap_nonce_b64"`
+	WrappedDEKB64         string `json:"wrapped_dek_b64"`
+	PayloadAEADAlg        string `json:"payload_aead_alg"`
+	ChunkSize             int    `json:"chunk_size"`
+	PayloadNoncePrefixB64 string `json:"payload_nonce_prefix_b64"`
+	CiphertextSHA256      string `json:"ciphertext_sha256"`
+	InnerManifestSHA256   string `json:"inner_manifest_sha256"`
+	SigAlg                string `json:"sig_alg"`
+	SignerKeyID           string `json:"signer_key_id"`
+	SignatureB64          string `json:"signature_b64,omitempty"`
 }
 
 type Tombstone struct {
@@ -200,26 +217,36 @@ func ManifestSigningBytes(m *Manifest) ([]byte, error) {
 	return CanonicalJSON(unsigned)
 }
 
-func EnvelopeHeaderAADBytes(e *Envelope) ([]byte, error) {
+func DEKWrapAAD(envelopeVersion, encAlg, recipientKeyID, innerManifestSHA256 string) []byte {
+	return []byte(envelopeVersion + "|" + encAlg + "|" + recipientKeyID + "|" + innerManifestSHA256)
+}
+
+func EnvelopeHeaderPrefixSHA256(e *Envelope) ([32]byte, error) {
 	if e == nil {
-		return nil, errorf(ErrorCodeInvalidArgument, "envelope must not be nil")
+		return [32]byte{}, errorf(ErrorCodeInvalidArgument, "envelope must not be nil")
 	}
-	aadHeader := struct {
-		ChunkSize           int    `json:"chunk_size"`
-		EncAlg              string `json:"enc_alg"`
-		EnvelopeVersion     string `json:"envelope_version"`
-		InnerManifestSHA256 string `json:"inner_manifest_sha256"`
-		KDFAlg              string `json:"kdf_alg"`
-		NonceB64            string `json:"nonce_b64"`
+	prefix := struct {
+		ChunkSize             int    `json:"chunk_size"`
+		EncAlg                string `json:"enc_alg"`
+		EnvelopeVersion       string `json:"envelope_version"`
+		InnerManifestSHA256   string `json:"inner_manifest_sha256"`
+		KDFAlg                string `json:"kdf_alg"`
+		PayloadAEADAlg        string `json:"payload_aead_alg"`
+		PayloadNoncePrefixB64 string `json:"payload_nonce_prefix_b64"`
 	}{
-		ChunkSize:           e.ChunkSize,
-		EncAlg:              e.EncAlg,
-		EnvelopeVersion:     e.EnvelopeVersion,
-		InnerManifestSHA256: e.InnerManifestSHA256,
-		KDFAlg:              e.KDFAlg,
-		NonceB64:            e.NonceB64,
+		ChunkSize:             e.ChunkSize,
+		EncAlg:                e.EncAlg,
+		EnvelopeVersion:       e.EnvelopeVersion,
+		InnerManifestSHA256:   e.InnerManifestSHA256,
+		KDFAlg:                e.KDFAlg,
+		PayloadAEADAlg:        e.PayloadAEADAlg,
+		PayloadNoncePrefixB64: e.PayloadNoncePrefixB64,
 	}
-	return CanonicalJSON(aadHeader)
+	raw, err := CanonicalJSON(prefix)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(raw), nil
 }
 
 func EnvelopeSigningBytes(e *Envelope) ([]byte, error) {
