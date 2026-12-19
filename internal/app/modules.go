@@ -7939,16 +7939,17 @@ func effectiveToolBudget(budget harness.ToolBudget) harness.ToolBudget {
 }
 
 type agentStepExecutorInput struct {
-	models        harness.ModelSource
-	modelName     string
-	sessions      harness.SessionPort
-	builtin       harness.BuiltinToolExecutor
-	ledger        *usage.Ledger
-	registry      *auraagent.Registry
-	routeModel    func(route string) (string, error)
-	routeModelDef func(route string) (string, error)
-	toolBudget    harness.ToolBudget
-	logger        *slog.Logger
+	models           harness.ModelSource
+	modelName        string
+	sessions         harness.SessionPort
+	builtin          harness.BuiltinToolExecutor
+	ledger           *usage.Ledger
+	registry         *auraagent.Registry
+	routeModel       func(route string) (string, error)
+	routeModelDef    func(route string) (string, error)
+	toolBudget       harness.ToolBudget
+	doomLoopObserver func(context.Context, string, string)
+	logger           *slog.Logger
 }
 
 func newAgentStepExecutor(in *agentStepExecutorInput) (*harness.Executor, error) {
@@ -7959,6 +7960,9 @@ func newAgentStepExecutor(in *agentStepExecutorInput) (*harness.Executor, error)
 	}
 	if in.routeModelDef != nil {
 		opts = append(opts, harness.WithModelDefinitionResolver(in.routeModelDef))
+	}
+	if in.doomLoopObserver != nil {
+		opts = append(opts, harness.WithDoomLoopObserver(in.doomLoopObserver))
 	}
 	readOnly, err := newReadOnlyAgentStepTools(in.builtin)
 	if err != nil {
@@ -7975,26 +7979,34 @@ func (b *build) routeModelDefinition(route string) (string, error) {
 	return defID, err
 }
 
+func (b *build) doomLoopObserver() func(context.Context, string, string) {
+	if b.doomLoopRecorder == nil {
+		return nil
+	}
+	return b.doomLoopRecorder.RecordEvent
+}
+
 func (b *build) newAgentStepExecutor() (*harness.Executor, error) {
 	return newAgentStepExecutor(&agentStepExecutorInput{
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
-		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), logger: b.logger,
+		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), doomLoopObserver: b.doomLoopObserver(), logger: b.logger,
 	})
 }
 
 type childExecutorInput struct {
-	models        harness.ModelSource
-	modelName     string
-	sessions      harness.SessionPort
-	builtin       harness.BuiltinToolExecutor
-	ledger        *usage.Ledger
-	registry      *auraagent.Registry
-	routeModel    func(route string) (string, error)
-	routeModelDef func(route string) (string, error)
-	toolBudget    harness.ToolBudget
-	taintObserver func(context.Context, turn.TaintSource)
-	logger        *slog.Logger
+	models           harness.ModelSource
+	modelName        string
+	sessions         harness.SessionPort
+	builtin          harness.BuiltinToolExecutor
+	ledger           *usage.Ledger
+	registry         *auraagent.Registry
+	routeModel       func(route string) (string, error)
+	routeModelDef    func(route string) (string, error)
+	toolBudget       harness.ToolBudget
+	taintObserver    func(context.Context, turn.TaintSource)
+	doomLoopObserver func(context.Context, string, string)
+	logger           *slog.Logger
 }
 
 func newChildExecutor(in *childExecutorInput) (*harness.Executor, error) {
@@ -8008,6 +8020,9 @@ func newChildExecutor(in *childExecutorInput) (*harness.Executor, error) {
 	}
 	if in.taintObserver != nil {
 		opts = append(opts, harness.WithTaintObserver(in.taintObserver))
+	}
+	if in.doomLoopObserver != nil {
+		opts = append(opts, harness.WithDoomLoopObserver(in.doomLoopObserver))
 	}
 	if in.builtin != nil && len(in.builtin.Definitions()) > 0 {
 		opts = append(opts, harness.WithBuiltinToolExecutor(in.builtin))
@@ -8025,7 +8040,7 @@ func (b *build) newChildExecutor() (*harness.Executor, error) {
 	return newChildExecutor(&childExecutorInput{
 		models: b.models, modelName: b.primaryModel(), sessions: b.sessions, builtin: b.builtin,
 		ledger: b.ledger, registry: b.registry, routeModel: b.routeModel, routeModelDef: b.routeModelDefinition,
-		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), taintObserver: taintObserver, logger: b.logger,
+		toolBudget: toolBudgetFromRuntime(&b.cfg.Runtime), taintObserver: taintObserver, doomLoopObserver: b.doomLoopObserver(), logger: b.logger,
 	})
 }
 

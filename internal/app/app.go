@@ -814,6 +814,7 @@ type build struct {
 	sessions         turnstore.SessionService
 	events           turnstore.EventStore
 	taintRecorder    *telemetry.TaintRecorder
+	doomLoopRecorder *telemetry.DoomLoopRecorder
 	workspaceTracker *workspace.Tracker
 	securityPolicy   *security.Policy
 	planMod          *plan.Module
@@ -1464,6 +1465,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	b.doomLoopRecorder = doomLoopRecorder
 	adaptiveObserver := func(ctx context.Context, d model.AdaptiveDecision) {
 		adaptiveRecorder.RecordDecision(ctx, string(d.Tier), d.Reason, d.Escalated)
 	}

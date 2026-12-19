@@ -417,9 +417,12 @@ func (b *turnToolBudget) applyRefusal(ctx context.Context, reason, fallbackTool,
 			}
 			b.latchLocked(budgetReasonMaxTools, "", 0, count)
 		case budgetReasonLoopRepeat:
-			name := fallbackTool
-			if name == "" && b.loopBreaker != nil {
+			name := ""
+			if b.loopBreaker != nil {
 				name = b.loopBreaker.lastTool()
+			}
+			if name == "" {
+				name = fallbackTool
 			}
 			b.latchLocked(budgetReasonLoopRepeat, name, 0, 0)
 		case budgetReasonLoopOscillation:
@@ -486,6 +489,30 @@ func (b *turnToolBudget) recordToolResponse(toolName string, isErr bool) {
 	}
 }
 
+func (b *turnToolBudget) hardLimitReachedLocked() bool {
+	if b.exhausted {
+		return true
+	}
+	if b.cfg.MaxConsecutiveToolErrors > 0 {
+		if _, _, hit := b.streakHitLocked(); hit {
+			return true
+		}
+	}
+	if b.cfg.MaxToolErrorsPerTurn > 0 && b.totalErrors >= b.cfg.MaxToolErrorsPerTurn {
+		return true
+	}
+	if b.cfg.MaxTools > 0 && b.toolCalls >= b.cfg.MaxTools {
+		return true
+	}
+	return false
+}
+
+func (b *turnToolBudget) hardLimitReached() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hardLimitReachedLocked()
+}
+
 func (b *turnToolBudget) observeEvent(ctx context.Context, ev *llm.Event, origin turn.Origin) error {
 	if ev == nil || ev.Partial || ev.Content == nil {
 		return nil
@@ -509,6 +536,9 @@ func (b *turnToolBudget) observeEvent(ctx context.Context, ev *llm.Event, origin
 				continue
 			}
 			b.recordToolResponse(part.FunctionResponse.Name, turn.IsToolError(part.FunctionResponse.Response))
+			if b.hardLimitReached() {
+				continue
+			}
 			trip := b.loopBreaker.recordResponse(part.FunctionResponse)
 			if trip.tripped {
 				b.handleLoopTrip(ctx, &trip)

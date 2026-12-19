@@ -8,6 +8,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -623,18 +624,50 @@ func TestDurableTurnReplayWithDoomLoopNudgeAndKill(t *testing.T) {
 	if raw := dbActionResult(t, db, "turn-doom-replay", "call-4-0/budget"); raw != `{"allowed":false,"reason":"loop_repeat"}` {
 		t.Errorf("call-4-0/budget = %s, want loop_repeat refusal", raw)
 	}
+	step3Reqs := model.requestsAtStep(3)
+	if len(step3Reqs) == 0 {
+		t.Fatal("missing captured model request at step 3")
+	}
+	if nudges := findNudgeParts(step3Reqs[0]); len(nudges) != 1 || !strings.Contains(nudges[0].text, "[runtime_loop_nudge kind=repeat tool=tool-a occurrences=3]") {
+		t.Errorf("step 3 nudges = %+v, want one repeat nudge for tool-a", nudges)
+	}
+	step4Reqs := model.requestsAtStep(4)
+	if len(step4Reqs) < 2 {
+		t.Fatalf("step 4 model invocations = %d, want >= 2 (initial + replay)", len(step4Reqs))
+	}
+	replayedStep4 := step4Reqs[len(step4Reqs)-1]
+	if nudges := findNudgeParts(replayedStep4); len(nudges) != 0 {
+		t.Errorf("replayed step 4 had duplicate nudges: %+v", nudges)
+	}
+	if out, ok := lastFunctionResponseOutput(replayedStep4, "tool-a"); !ok || !strings.Contains(out, "tool_budget_exhausted: the tool tool-a repeated the same call without new results") {
+		t.Errorf("replayed step 4 tool-a response = %s, want loop_repeat refusal", out)
+	}
 }
 
 type doomLoopReplayModel struct {
 	onStep func(ctx context.Context, step int) error
+	mu     sync.Mutex
+	byStep map[int][]requestParts
 }
 
 func (m *doomLoopReplayModel) Name() string { return "doom-loop-replay-model" }
+
+func (m *doomLoopReplayModel) requestsAtStep(step int) []requestParts {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]requestParts(nil), m.byStep[step]...)
+}
 
 func (m *doomLoopReplayModel) GenerateContent(ctx context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
 	return func(yield func(*llm.LLMResponse, error) bool) {
 		parts := capturedParts(req)
 		step := parts.count(isResponse)
+		m.mu.Lock()
+		if m.byStep == nil {
+			m.byStep = make(map[int][]requestParts)
+		}
+		m.byStep[step] = append(m.byStep[step], parts)
+		m.mu.Unlock()
 		if m.onStep != nil {
 			if err := m.onStep(ctx, step); err != nil {
 				yield(nil, err)

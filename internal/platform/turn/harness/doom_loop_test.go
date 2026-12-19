@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"log/slog"
 	"strconv"
@@ -635,6 +636,223 @@ func TestSemanticDoomLoopStage2HardKill(t *testing.T) {
 		gotMetrics := metrics.snapshot()
 		if len(gotMetrics) != 1 || gotMetrics[0] != (doomLoopMetricEvent{stage: loopStageKill, kind: loopKindRepeat}) {
 			t.Errorf("doom loop metrics = %+v, want [{kill repeat}]", gotMetrics)
+		}
+	})
+
+	t.Run("second loop detection after pivot triggers Stage 2 kill naming looped tool", func(t *testing.T) {
+		var aRuns, bRuns, cRuns atomic.Int64
+		broker, err := toolbroker.New(&toolbroker.Options{HostCapabilities: capabilitytest.Host(t)})
+		if err != nil {
+			t.Fatalf("toolbroker.New: %v", err)
+		}
+		registerBudgetTestTool(t, broker, "tool_a", nil, func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
+			aRuns.Add(1)
+			return toolbroker.ToolResult{Output: json.RawMessage(`{"v":"a"}`)}, nil
+		})
+		registerBudgetTestTool(t, broker, "tool_b", nil, func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
+			bRuns.Add(1)
+			return toolbroker.ToolResult{Output: json.RawMessage(`{"v":"b"}`)}, nil
+		})
+		registerBudgetTestTool(t, broker, "tool_c", nil, func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
+			cRuns.Add(1)
+			return toolbroker.ToolResult{Output: json.RawMessage(`{"v":"c"}`)}, nil
+		})
+		model := &scriptedLoopModel{steps: []scriptedLoopStep{
+			{calls: []scriptedCall{{id: "c1", name: "tool_a", args: map[string]any{"k": 1}}}},
+			{calls: []scriptedCall{{id: "c2", name: "tool_a", args: map[string]any{"k": 1}}}},
+			{calls: []scriptedCall{{id: "c3", name: "tool_a", args: map[string]any{"k": 1}}}},
+			{calls: []scriptedCall{{id: "c4", name: "tool_b", args: map[string]any{"k": 2}}}},
+			{calls: []scriptedCall{{id: "c5", name: "tool_b", args: map[string]any{"k": 2}}}},
+			{calls: []scriptedCall{{id: "c6", name: "tool_b", args: map[string]any{"k": 2}}}},
+			{calls: []scriptedCall{{id: "c7", name: "tool_c", args: map[string]any{"k": 3}}}},
+			{text: "stopped after second loop"},
+		}}
+		metrics := &doomLoopEventCapture{}
+		events, db := runDurableBudgetTurn(
+			t,
+			model,
+			broker,
+			runtimeengine.Default(),
+			nil,
+			[]ExecutorOption{WithDoomLoopObserver(metrics.observe)},
+			nil,
+			ownerTurn("turn-second-loop-kill"),
+		)
+		if last := events[len(events)-1].Kind; last != turn.EventKindTurnCompleted {
+			t.Fatalf("terminal kind = %q, want %q", last, turn.EventKindTurnCompleted)
+		}
+		if aRuns.Load() != 3 || bRuns.Load() != 3 || cRuns.Load() != 0 {
+			t.Fatalf("runs a=%d b=%d c=%d, want 3, 3, 0", aRuns.Load(), bRuns.Load(), cRuns.Load())
+		}
+		if raw := dbActionResult(t, db, "turn-second-loop-kill", "call-7-0/budget"); raw != `{"allowed":false,"reason":"loop_repeat"}` {
+			t.Errorf("call-7-0/budget = %s, want loop_repeat refusal", raw)
+		}
+		reqs := model.requests()
+		if out, ok := lastFunctionResponseOutput(reqs[7], "tool_c"); !ok || !strings.Contains(out, "the tool tool_b repeated the same call without new results") {
+			t.Errorf("7th response = %s, want refusal naming tool_b", out)
+		}
+		gotMetrics := metrics.snapshot()
+		wantMetrics := []doomLoopMetricEvent{
+			{stage: loopStageNudge, kind: loopKindRepeat},
+			{stage: loopStageKill, kind: loopKindRepeat},
+		}
+		if len(gotMetrics) != len(wantMetrics) || gotMetrics[0] != wantMetrics[0] || gotMetrics[1] != wantMetrics[1] {
+			t.Errorf("doom loop metrics = %+v, want %+v", gotMetrics, wantMetrics)
+		}
+	})
+}
+
+func TestSemanticDoomLoopWindowPatterns(t *testing.T) {
+	t.Run("intervening progress resets repeat count", func(t *testing.T) {
+		b := newSemanticLoopBreaker(ToolBudget{
+			MaxRepeatedToolCalls:  3,
+			LoopOscillationCycles: 2,
+			MaxLoopNudges:         1,
+		})
+		seq := []struct {
+			id   string
+			resp map[string]any
+		}{
+			{"c1", map[string]any{"state": "r1"}},
+			{"c2", map[string]any{"state": "r1"}},
+			{"c3", map[string]any{"state": "r2"}},
+			{"c4", map[string]any{"state": "r1"}},
+			{"c5", map[string]any{"state": "r1"}},
+		}
+		for _, item := range seq {
+			b.recordCalls([]*llm.FunctionCall{{ID: item.id, Name: "tool_a", Args: map[string]any{"k": 1}}})
+			trip := b.recordResponse(&llm.FunctionResponse{ID: item.id, Name: "tool_a", Response: item.resp})
+			if trip.tripped {
+				t.Fatalf("unexpected trip on %s: %+v", item.id, trip)
+			}
+		}
+		if b.Nudged() {
+			t.Fatal("intervening progress should not trigger nudge")
+		}
+	})
+
+	t.Run("stray unrelated read still trips repeat detector", func(t *testing.T) {
+		b := newSemanticLoopBreaker(ToolBudget{
+			MaxRepeatedToolCalls:  3,
+			LoopOscillationCycles: 2,
+			MaxLoopNudges:         1,
+		})
+		seq := []struct {
+			id   string
+			name string
+			resp map[string]any
+		}{
+			{"c1", "tool_a", map[string]any{"state": "r1"}},
+			{"c2", "tool_b", map[string]any{"state": "r2"}},
+			{"c3", "tool_a", map[string]any{"state": "r1"}},
+			{"c4", "tool_a", map[string]any{"state": "r1"}},
+		}
+		var lastTrip loopTrip
+		for _, item := range seq {
+			b.recordCalls([]*llm.FunctionCall{{ID: item.id, Name: item.name, Args: map[string]any{"k": 1}}})
+			lastTrip = b.recordResponse(&llm.FunctionResponse{ID: item.id, Name: item.name, Response: item.resp})
+		}
+		if !lastTrip.tripped || lastTrip.stage != loopStageNudge || lastTrip.kind != loopKindRepeat || lastTrip.toolName != "tool_a" || lastTrip.occurrences != 3 {
+			t.Fatalf("lastTrip = %+v, want nudge repeat on tool_a with occurrences=3", lastTrip)
+		}
+	})
+}
+
+func TestSemanticDoomLoopHardLimitPrecedence(t *testing.T) {
+	t.Run("three consecutive identical errors hit streak with zero doom-loop nudges or metrics", func(t *testing.T) {
+		var runs atomic.Int64
+		broker, err := toolbroker.New(&toolbroker.Options{HostCapabilities: capabilitytest.Host(t)})
+		if err != nil {
+			t.Fatalf("toolbroker.New: %v", err)
+		}
+		registerBudgetTestTool(t, broker, "tool_err", nil, func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
+			runs.Add(1)
+			return toolbroker.ToolResult{}, errors.New("boom")
+		})
+		model := &scriptedLoopModel{steps: []scriptedLoopStep{
+			{calls: []scriptedCall{{id: "c1", name: "tool_err", args: map[string]any{"k": 1}}}},
+			{calls: []scriptedCall{{id: "c2", name: "tool_err", args: map[string]any{"k": 1}}}},
+			{calls: []scriptedCall{{id: "c3", name: "tool_err", args: map[string]any{"k": 1}}}},
+			{calls: []scriptedCall{{id: "c4", name: "tool_err", args: map[string]any{"k": 1}}}},
+			{text: "stopped on streak"},
+		}}
+		logs := &logCaptureHandler{}
+		metrics := &doomLoopEventCapture{}
+		events, db := runDurableBudgetTurn(
+			t,
+			model,
+			broker,
+			runtimeengine.Default(),
+			slog.New(logs),
+			[]ExecutorOption{WithDoomLoopObserver(metrics.observe)},
+			nil,
+			ownerTurn("turn-streak-precedence"),
+		)
+		if last := events[len(events)-1].Kind; last != turn.EventKindTurnCompleted {
+			t.Fatalf("terminal kind = %q, want %q", last, turn.EventKindTurnCompleted)
+		}
+		if got := runs.Load(); got != 3 {
+			t.Fatalf("tool_err runs = %d, want 3", got)
+		}
+		if raw := dbActionResult(t, db, "turn-streak-precedence", "call-4-0/budget"); raw != `{"allowed":false,"reason":"streak"}` {
+			t.Errorf("call-4-0/budget = %s, want streak refusal", raw)
+		}
+		for i, req := range model.requests() {
+			if nudges := findNudgeParts(req); len(nudges) != 0 {
+				t.Errorf("step %d had unexpected nudge: %+v", i, nudges)
+			}
+		}
+		if nudgeLogs := logs.matching("semantic doom loop nudge injected"); len(nudgeLogs) != 0 {
+			t.Errorf("unexpected nudge logs: %+v", nudgeLogs)
+		}
+		if gotMetrics := metrics.snapshot(); len(gotMetrics) != 0 {
+			t.Errorf("unexpected doom loop metrics: %+v", gotMetrics)
+		}
+	})
+
+	t.Run("higher consecutive error limit still nudges on repeated identical errors", func(t *testing.T) {
+		var runs atomic.Int64
+		broker, err := toolbroker.New(&toolbroker.Options{HostCapabilities: capabilitytest.Host(t)})
+		if err != nil {
+			t.Fatalf("toolbroker.New: %v", err)
+		}
+		registerBudgetTestTool(t, broker, "tool_err", nil, func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
+			runs.Add(1)
+			return toolbroker.ToolResult{}, errors.New("boom")
+		})
+		model := &scriptedLoopModel{steps: []scriptedLoopStep{
+			{calls: []scriptedCall{{id: "c1", name: "tool_err", args: map[string]any{"k": 1}}}},
+			{calls: []scriptedCall{{id: "c2", name: "tool_err", args: map[string]any{"k": 1}}}},
+			{calls: []scriptedCall{{id: "c3", name: "tool_err", args: map[string]any{"k": 1}}}},
+			{text: "pivoted after nudge"},
+		}}
+		cfg := runtimeengine.Default()
+		cfg.MaxConsecutiveToolErrors = 5
+		cfg.MaxToolErrorsPerTurn = 10
+		metrics := &doomLoopEventCapture{}
+		events, _ := runDurableBudgetTurn(
+			t,
+			model,
+			broker,
+			cfg,
+			nil,
+			[]ExecutorOption{WithDoomLoopObserver(metrics.observe)},
+			nil,
+			ownerTurn("turn-err-nudge"),
+		)
+		if last := events[len(events)-1].Kind; last != turn.EventKindTurnCompleted {
+			t.Fatalf("terminal kind = %q, want %q", last, turn.EventKindTurnCompleted)
+		}
+		reqs := model.requests()
+		if len(reqs) != 4 {
+			t.Fatalf("model calls = %d, want 4", len(reqs))
+		}
+		if nudges := findNudgeParts(reqs[3]); len(nudges) != 1 {
+			t.Fatalf("step 3 nudges = %+v, want 1", nudges)
+		}
+		gotMetrics := metrics.snapshot()
+		if len(gotMetrics) != 1 || gotMetrics[0] != (doomLoopMetricEvent{stage: loopStageNudge, kind: loopKindRepeat}) {
+			t.Errorf("doom loop metrics = %+v, want [{nudge repeat}]", gotMetrics)
 		}
 	})
 }

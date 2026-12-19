@@ -13,14 +13,11 @@ import (
 )
 
 const (
-	loopKindRepeat               = "repeat"
-	loopKindOscillation          = "oscillation"
-	loopStageNudge               = "nudge"
-	loopStageKill                = "kill"
-	defaultLoopWindowSize        = 12
-	defaultMaxRepeatedToolCalls  = 3
-	defaultLoopOscillationCycles = 2
-	defaultMaxLoopNudges         = 1
+	loopKindRepeat        = "repeat"
+	loopKindOscillation   = "oscillation"
+	loopStageNudge        = "nudge"
+	loopStageKill         = "kill"
+	defaultLoopWindowSize = 12
 )
 
 type pendingLoopCall struct {
