@@ -457,3 +457,69 @@ func TestHarnessMicroCompactionDurableReplayDeterminism(t *testing.T) {
 		t.Fatalf("replay created %d duplicate artifact blobs, want 0", mc2.spillCalls)
 	}
 }
+
+func TestHarnessMicroCompactionMidTurnCompactionAnchorStability(t *testing.T) {
+	mc := &testMicroCompactor{
+		keepRecent:   2,
+		batchStride:  2,
+		minMaskBytes: 512,
+	}
+	cb := withMicroCompaction(mc, nil, 100000, "sess-anchor-1")
+
+	priorUser1 := llm.NewContentFromText("prior-user-1", llm.RoleUser)
+	priorModel1 := llm.NewContentFromText("prior-model-1", llm.RoleModel)
+	priorUser2 := llm.NewContentFromText("prior-user-2", llm.RoleUser)
+	priorModel2 := llm.NewContentFromText("prior-model-2", llm.RoleModel)
+	priorSummary := llm.NewContentFromText("compacted summary", llm.RoleUser)
+
+	activeTurnUser := llm.NewContentFromText("active turn prompt", llm.RoleUser)
+	activeSteps := make([]*llm.Content, 0, 10)
+	for s := 1; s <= 5; s++ {
+		activeSteps = append(activeSteps,
+			llm.NewContentFromText(fmt.Sprintf("call-%d", s), llm.RoleModel),
+			&llm.Content{
+				Role: llm.RoleUser,
+				Parts: []*llm.Part{
+					{
+						FunctionResponse: &llm.FunctionResponse{
+							ID:       fmt.Sprintf("call-%d", s),
+							Name:     "read_file",
+							Response: map[string]any{"stdout": strings.Repeat("M", 1200)},
+						},
+					},
+				},
+			},
+		)
+	}
+
+	req1 := &llm.LLMRequest{
+		Contents: []*llm.Content{priorUser1, priorModel1, priorUser2, priorModel2, activeTurnUser},
+	}
+	if _, err := cb(t.Context(), &CallMeta{SessionID: "sess-anchor-1"}, req1); err != nil {
+		t.Fatalf("step 1: %v", err)
+	}
+
+	req2Contents := append([]*llm.Content{priorUser1, priorModel1, priorUser2, priorModel2, activeTurnUser}, activeSteps[:8]...)
+	req2 := &llm.LLMRequest{Contents: req2Contents}
+	if _, err := cb(t.Context(), &CallMeta{SessionID: "sess-anchor-1"}, req2); err != nil {
+		t.Fatalf("step 2: %v", err)
+	}
+	if req2.Contents[6].Parts[0].FunctionResponse.Response["micro_compacted"] != true ||
+		req2.Contents[8].Parts[0].FunctionResponse.Response["micro_compacted"] != true {
+		t.Fatalf("expected active steps 1 and 2 to be masked at stride boundary")
+	}
+
+	compactedPrior := []*llm.Content{priorSummary, activeTurnUser}
+	compactedPrior = append(compactedPrior, activeSteps...)
+	req3 := &llm.LLMRequest{Contents: compactedPrior}
+	if _, err := cb(t.Context(), &CallMeta{SessionID: "sess-anchor-1"}, req3); err != nil {
+		t.Fatalf("step 3 after mid-turn compaction: %v", err)
+	}
+	if req3.Contents[3].Parts[0].FunctionResponse.Response["micro_compacted"] != true ||
+		req3.Contents[5].Parts[0].FunctionResponse.Response["micro_compacted"] != true {
+		t.Fatalf("mid-turn history compaction shifted anchor and unmasked active steps 1 and 2")
+	}
+	if _, masked := req3.Contents[7].Parts[0].FunctionResponse.Response["micro_compacted"]; masked {
+		t.Fatalf("step 3 should remain unmasked until next stride")
+	}
+}

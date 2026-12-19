@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -404,5 +406,199 @@ func TestArtifactGrepEnforces16MiBScanCap(t *testing.T) {
 	}
 	if resp.TotalLinesScanned != maxArtifactScanBytes/1024 {
 		t.Fatalf("TotalLinesScanned = %d, want %d", resp.TotalLinesScanned, maxArtifactScanBytes/1024)
+	}
+}
+
+type staticToolProvider struct {
+	regs []toolbroker.ToolRegistration
+}
+
+func (p staticToolProvider) Tools() []toolbroker.ToolRegistration { return p.regs }
+
+func TestBrokerSpillJSONInspectMiddleTailAndGrepEndToEnd(t *testing.T) {
+	_, store, _ := newTestArtifactEnv(t)
+
+	var stdout strings.Builder
+	for i := 1; i <= 400; i++ {
+		fmt.Fprintf(&stdout, "step-%04d: %s\n", i, strings.Repeat("p", 80))
+	}
+	payload, err := json.Marshal(map[string]any{
+		"stdout": stdout.String(),
+		"stderr": "FAIL: TestDeepTailFailure (0.04s)\n",
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	bigDef := tools.Definition{
+		Name:        "big_exec",
+		Version:     tools.Version,
+		Description: "emits large json",
+		Schema:      []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{},"additionalProperties":false}`),
+		Validator: func(raw json.RawMessage) (json.RawMessage, error) {
+			return raw, nil
+		},
+	}
+
+	tightBroker, err := toolbroker.New(&toolbroker.Options{
+		Artifacts:            store,
+		MaxInlineResultBytes: 4096,
+	})
+	if err != nil {
+		t.Fatalf("toolbroker.New tight: %v", err)
+	}
+	mod, err := New(&Deps{
+		Artifacts: store,
+		Access:    stubSessionAccess{owners: map[string]string{"sess-1": principal.OwnerID}},
+	})
+	if err != nil {
+		t.Fatalf("artifacts.New: %v", err)
+	}
+	if err := tightBroker.RegisterProvider(mod); err != nil {
+		t.Fatalf("RegisterProvider: %v", err)
+	}
+	if err := tightBroker.RegisterProvider(staticToolProvider{
+		regs: []toolbroker.ToolRegistration{{
+			Definition: bigDef,
+			Rule:       toolbroker.DefaultRule(&bigDef),
+			Adapter: func(context.Context, *toolbroker.ToolRequest, approval.Constraints) (toolbroker.ToolResult, error) {
+				return toolbroker.ToolResult{Output: payload}, nil
+			},
+		}},
+	}); err != nil {
+		t.Fatalf("RegisterProvider big_exec: %v", err)
+	}
+
+	spilledRes, err := execArtifactTool(t, tightBroker, "big_exec", `{}`)
+	if err != nil {
+		t.Fatalf("big_exec: %v", err)
+	}
+	var env struct {
+		ArtifactID string `json:"artifact_id"`
+		LineCount  int    `json:"line_count"`
+		Offloaded  bool   `json:"offloaded"`
+	}
+	if err := json.Unmarshal(spilledRes.Output, &env); err != nil {
+		t.Fatalf("unmarshal spill envelope: %v", err)
+	}
+	if !env.Offloaded || env.ArtifactID == "" || env.LineCount < 400 {
+		t.Fatalf("unexpected spill envelope: %+v", env)
+	}
+
+	midRes, err := execArtifactTool(t, tightBroker, ArtifactReadToolName, fmt.Sprintf(`{"artifact_id":%q,"offset_line":200,"limit_lines":20}`, env.ArtifactID))
+	if err != nil {
+		t.Fatalf("artifact_read middle: %v", err)
+	}
+	var midResp artifactReadResponse
+	if err := json.Unmarshal(midRes.Output, &midResp); err != nil {
+		t.Fatalf("unmarshal midResp: %v", err)
+	}
+	if midResp.TotalLines != env.LineCount || midResp.StartLine != 200 || !strings.Contains(midResp.Content, "step-0200:") {
+		t.Fatalf("middle read mismatch: total=%d want=%d start=%d", midResp.TotalLines, env.LineCount, midResp.StartLine)
+	}
+
+	tailRes, err := execArtifactTool(t, tightBroker, ArtifactReadToolName, fmt.Sprintf(`{"artifact_id":%q,"tail_lines":5}`, env.ArtifactID))
+	if err != nil {
+		t.Fatalf("artifact_read tail: %v", err)
+	}
+	var tailResp artifactReadResponse
+	if err := json.Unmarshal(tailRes.Output, &tailResp); err != nil {
+		t.Fatalf("unmarshal tailResp: %v", err)
+	}
+	if !strings.Contains(tailResp.Content, "FAIL: TestDeepTailFailure") {
+		t.Fatalf("tail read missing stderr failure: %q", tailResp.Content)
+	}
+
+	grepRes, err := execArtifactTool(t, tightBroker, ArtifactGrepToolName, fmt.Sprintf(`{"artifact_id":%q,"pattern":"TestDeepTailFailure"}`, env.ArtifactID))
+	if err != nil {
+		t.Fatalf("artifact_grep tail: %v", err)
+	}
+	var grepResp artifactGrepResponse
+	if err := json.Unmarshal(grepRes.Output, &grepResp); err != nil {
+		t.Fatalf("unmarshal grepResp: %v", err)
+	}
+	if grepResp.MatchCount != 1 || !strings.Contains(grepResp.Matches[0].Text, "FAIL: TestDeepTailFailure") {
+		t.Fatalf("grep missed failure past 8KiB: %+v", grepResp)
+	}
+}
+
+func TestArtifactReadBoundaryHardening(t *testing.T) {
+	_, store, broker := newTestArtifactEnv(t)
+
+	longText := strings.Repeat("a", 2000) + "\n" + strings.Repeat("b", 2000) + "\n"
+	ref, err := store.Put(t.Context(), strings.NewReader(longText), &storage.ArtifactMetadata{
+		ID:        "art-wide-lines",
+		SessionID: "sess-1",
+		Filename:  "wide.txt",
+		MediaType: "text/plain",
+		Metadata:  json.RawMessage(`{"untrusted":false}`),
+	})
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	res, err := execArtifactTool(t, broker, ArtifactReadToolName, fmt.Sprintf(`{"artifact_id":%q,"offset_line":1,"limit_lines":10,"max_bytes":512}`, ref.ID))
+	if err != nil {
+		t.Fatalf("artifact_read wide first line: %v", err)
+	}
+	var resp artifactReadResponse
+	if err := json.Unmarshal(res.Output, &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.StartLine != 1 || resp.EndLine != 1 || len(resp.Content) != 512 || !resp.TruncatedBytes || !resp.HasMore {
+		t.Fatalf("expected non-empty progress slice for wide line, got %+v (len=%d)", resp, len(resp.Content))
+	}
+
+	overflowRes, err := execArtifactTool(t, broker, ArtifactReadToolName, fmt.Sprintf(`{"artifact_id":%q,"offset_line":%d,"limit_lines":500}`, ref.ID, math.MaxInt-10))
+	if err != nil {
+		t.Fatalf("artifact_read near MaxInt: %v", err)
+	}
+	var overflowResp artifactReadResponse
+	if err := json.Unmarshal(overflowRes.Output, &overflowResp); err != nil {
+		t.Fatalf("unmarshal overflowResp: %v", err)
+	}
+	if overflowResp.HasMore {
+		t.Fatalf("near MaxInt offset unexpectedly set has_more=true: %+v", overflowResp)
+	}
+
+	heavyEscape := strings.Repeat("\x1b", 32000) + "\n"
+	escRef, err := store.Put(t.Context(), strings.NewReader(heavyEscape), &storage.ArtifactMetadata{
+		ID:        "art-heavy-escape",
+		SessionID: "sess-1",
+		Filename:  "esc.txt",
+		MediaType: "text/plain",
+		Metadata:  json.RawMessage(`{"untrusted":false}`),
+	})
+	if err != nil {
+		t.Fatalf("Put esc: %v", err)
+	}
+	escRes, err := execArtifactTool(t, broker, ArtifactReadToolName, fmt.Sprintf(`{"artifact_id":%q,"max_bytes":32768}`, escRef.ID))
+	if err != nil {
+		t.Fatalf("artifact_read heavy escape: %v", err)
+	}
+	if len(escRes.Output) >= 65536 {
+		t.Fatalf("marshaled output size = %d, want < 65536", len(escRes.Output))
+	}
+
+	longSingleLine := strings.Repeat("z", 12000) + "NEEDLE_AT_12KB" + strings.Repeat("z", 1000) + "\n"
+	grepRef, err := store.Put(t.Context(), strings.NewReader(longSingleLine), &storage.ArtifactMetadata{
+		ID:        "art-long-grep",
+		SessionID: "sess-1",
+		Filename:  "longgrep.txt",
+		MediaType: "text/plain",
+		Metadata:  json.RawMessage(`{"untrusted":false}`),
+	})
+	if err != nil {
+		t.Fatalf("Put longgrep: %v", err)
+	}
+	gRes, err := execArtifactTool(t, broker, ArtifactGrepToolName, fmt.Sprintf(`{"artifact_id":%q,"pattern":"NEEDLE_AT_12KB"}`, grepRef.ID))
+	if err != nil {
+		t.Fatalf("artifact_grep past 8KiB: %v", err)
+	}
+	var gResp artifactGrepResponse
+	if err := json.Unmarshal(gRes.Output, &gResp); err != nil {
+		t.Fatalf("unmarshal gResp: %v", err)
+	}
+	if gResp.MatchCount != 1 {
+		t.Fatalf("artifact_grep missed match past 8KiB on single line: %+v", gResp)
 	}
 }

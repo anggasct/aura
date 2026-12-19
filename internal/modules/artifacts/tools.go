@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"mime"
 	"regexp"
 	"strings"
@@ -23,24 +24,35 @@ const (
 	ArtifactReadToolName = "artifact_read"
 	ArtifactGrepToolName = "artifact_grep"
 
-	maxArtifactIDBytes   = 128
-	defaultReadLimit     = 200
-	minReadLimit         = 1
-	maxReadLimit         = 500
-	defaultReadMaxBytes  = 16384
-	minReadMaxBytes      = 512
-	maxReadMaxBytes      = 32768
-	maxLineLengthBytes   = 8192
-	lineTruncatedSuffix  = "... [line truncated]"
-	mediaSniffBytes      = 4096
-	maxPatternBytes      = 256
-	defaultContextLines  = 2
-	maxContextLines      = 5
-	defaultMaxMatches    = 30
-	maxAllowedMatches    = 100
-	maxGrepOutputBytes   = 32768
-	maxArtifactScanBytes = 16 * 1024 * 1024
+	maxArtifactIDBytes    = 128
+	defaultReadLimit      = 200
+	minReadLimit          = 1
+	maxReadLimit          = 500
+	defaultReadMaxBytes   = 16384
+	minReadMaxBytes       = 512
+	maxReadMaxBytes       = 32768
+	maxReadMarshaledBytes = 65535
+	maxLineLengthBytes    = 8192
+	lineTruncatedSuffix   = "... [line truncated]"
+	mediaSniffBytes       = 4096
+	maxPatternBytes       = 256
+	defaultContextLines   = 2
+	maxContextLines       = 5
+	defaultMaxMatches     = 30
+	maxAllowedMatches     = 100
+	maxGrepOutputBytes    = 32768
+	maxArtifactScanBytes  = 16 * 1024 * 1024
 )
+
+var jsonInspectKeys = []string{
+	"stdout",
+	"stderr",
+	"content",
+	"output",
+	"diff",
+	"patch",
+	"body",
+}
 
 func ToolDefinitions() []tools.Definition {
 	return []tools.Definition{
@@ -245,15 +257,21 @@ func unsupportedMediaTypeError() error {
 	)
 }
 
-func isExplicitlyBinaryMediaType(mediaType string) bool {
+func normalizedMediaType(mediaType string) string {
 	if strings.TrimSpace(mediaType) == "" {
-		return false
+		return ""
 	}
 	base, _, err := mime.ParseMediaType(mediaType)
 	if err != nil {
-		base = strings.ToLower(strings.TrimSpace(mediaType))
-	} else {
-		base = strings.ToLower(base)
+		return strings.ToLower(strings.TrimSpace(mediaType))
+	}
+	return strings.ToLower(base)
+}
+
+func isExplicitlyBinaryMediaType(mediaType string) bool {
+	base := normalizedMediaType(mediaType)
+	if base == "" {
+		return false
 	}
 	if strings.HasPrefix(base, "image/") ||
 		strings.HasPrefix(base, "audio/") ||
@@ -270,16 +288,8 @@ func isExplicitlyBinaryMediaType(mediaType string) bool {
 }
 
 func isAllowedTextMediaType(mediaType string) bool {
-	if strings.TrimSpace(mediaType) == "" {
-		return true
-	}
-	base, _, err := mime.ParseMediaType(mediaType)
-	if err != nil {
-		base = strings.ToLower(strings.TrimSpace(mediaType))
-	} else {
-		base = strings.ToLower(base)
-	}
-	if strings.HasPrefix(base, "text/") {
+	base := normalizedMediaType(mediaType)
+	if base == "" || strings.HasPrefix(base, "text/") {
 		return true
 	}
 	switch base {
@@ -288,6 +298,11 @@ func isAllowedTextMediaType(mediaType string) bool {
 		return true
 	}
 	return strings.HasSuffix(base, "+json") || strings.HasSuffix(base, "+xml")
+}
+
+func isJSONMediaType(mediaType string) bool {
+	base := normalizedMediaType(mediaType)
+	return base == "application/json" || strings.HasSuffix(base, "+json")
 }
 
 func isValidUTF8Prefix(sample []byte, eof bool) bool {
@@ -324,6 +339,52 @@ func openTextReader(r io.Reader, mediaType string) (*bufio.Reader, error) {
 		return nil, unsupportedMediaTypeError()
 	}
 	return br, nil
+}
+
+func extractJSONInspectText(raw []byte) (string, bool) {
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err == nil && len(fields) > 0 {
+		var sections []string
+		for _, key := range jsonInspectKeys {
+			val, ok := fields[key]
+			if !ok {
+				continue
+			}
+			str, ok := val.(string)
+			if !ok || str == "" {
+				continue
+			}
+			sections = append(sections, key+":\n"+str)
+		}
+		if len(sections) > 0 {
+			return strings.Join(sections, "\n"), true
+		}
+	}
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, raw, "", "  "); err == nil && pretty.Len() > 0 {
+		return pretty.String(), true
+	}
+	return "", false
+}
+
+func openInspectReader(r io.Reader, mediaType string) (br *bufio.Reader, rawTotalBytes int64, err error) {
+	br, err = openTextReader(r, mediaType)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !isJSONMediaType(mediaType) {
+		return br, 0, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(br, maxArtifactScanBytes+1))
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(raw) <= maxArtifactScanBytes {
+		if extracted, ok := extractJSONInspectText(raw); ok {
+			return bufio.NewReader(strings.NewReader(extracted)), int64(len(raw)), nil
+		}
+	}
+	return bufio.NewReaderSize(io.MultiReader(bytes.NewReader(raw), br), 32*1024), 0, nil
 }
 
 func readBoundedLine(br *bufio.Reader) (line string, rawBytes int64, hasLine bool, err error) {
@@ -367,7 +428,55 @@ func readBoundedLine(br *bufio.Reader) (line string, rawBytes int64, hasLine boo
 	}
 }
 
+func readFullLineUpTo(br *bufio.Reader, maxBytes int64) (line string, rawBytes int64, hasLine, limitHit bool, err error) {
+	var buf bytes.Buffer
+	for {
+		chunk, rerr := br.ReadSlice('\n')
+		if len(chunk) > 0 {
+			hasLine = true
+			if rawBytes+int64(len(chunk)) > maxBytes {
+				avail := maxBytes - rawBytes
+				if avail > 0 {
+					buf.Write(chunk[:avail])
+					rawBytes += avail
+				}
+				limitHit = true
+				break
+			}
+			buf.Write(chunk)
+			rawBytes += int64(len(chunk))
+		}
+		if errors.Is(rerr, bufio.ErrBufferFull) {
+			continue
+		}
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return "", rawBytes, hasLine, false, rerr
+		}
+		if !hasLine {
+			return "", rawBytes, false, false, io.EOF
+		}
+		text := buf.String()
+		text = strings.TrimSuffix(text, "\n")
+		text = strings.TrimSuffix(text, "\r")
+		return text, rawBytes, true, false, rerr
+	}
+	text := buf.String()
+	text = strings.TrimSuffix(text, "\n")
+	text = strings.TrimSuffix(text, "\r")
+	return text, rawBytes, hasLine, limitHit, nil
+}
+
+func boundDisplayLine(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	return trimValidUTF8(s, maxBytes) + lineTruncatedSuffix
+}
+
 func trimValidUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(s) <= maxBytes {
 		for s != "" && !utf8.ValidString(s) {
 			s = s[:len(s)-1]
@@ -404,7 +513,7 @@ func (m *Module) runRead(ctx context.Context, req *toolbroker.ToolRequest) (tool
 		return toolbroker.ToolResult{}, err
 	}
 
-	br, err := openTextReader(rc, meta.MediaType)
+	br, rawTotalBytes, err := openInspectReader(rc, meta.MediaType)
 	if err != nil {
 		if fault.HasCode(err, ErrorCodeUnsupportedMediaType) {
 			m.recordOutcome(ctx, ArtifactReadToolName, "unsupported")
@@ -443,6 +552,9 @@ func (m *Module) runRead(ctx context.Context, req *toolbroker.ToolRequest) (tool
 		ring := make([]numberedLine, 0, tailCount)
 		ringPos := 0
 		for {
+			if err := ctx.Err(); err != nil {
+				return toolbroker.ToolResult{}, err
+			}
 			line, n, ok, rerr := readBoundedLine(br)
 			totalBytes += n
 			if ok {
@@ -477,6 +589,12 @@ func (m *Module) runRead(ctx context.Context, req *toolbroker.ToolRequest) (tool
 				add++
 			}
 			if used+add > maxBytes {
+				if len(selected) == 0 {
+					selected = append(selected, numberedLine{
+						num:  ordered[i].num,
+						text: trimValidUTF8(ordered[i].text, maxBytes),
+					})
+				}
 				truncatedBytes = true
 				hasMore = true
 				break
@@ -489,8 +607,14 @@ func (m *Module) runRead(ctx context.Context, req *toolbroker.ToolRequest) (tool
 		}
 	} else {
 		used := 0
-		endTarget := offsetLine + limitLines - 1
+		endTarget := math.MaxInt
+		if offsetLine <= math.MaxInt-(limitLines-1) {
+			endTarget = offsetLine + limitLines - 1
+		}
 		for {
+			if err := ctx.Err(); err != nil {
+				return toolbroker.ToolResult{}, err
+			}
 			line, n, ok, rerr := readBoundedLine(br)
 			totalBytes += n
 			if ok {
@@ -504,6 +628,12 @@ func (m *Module) runRead(ctx context.Context, req *toolbroker.ToolRequest) (tool
 						selected = append(selected, numberedLine{num: totalLines, text: line})
 						used += add
 					} else {
+						if len(selected) == 0 {
+							selected = append(selected, numberedLine{
+								num:  totalLines,
+								text: trimValidUTF8(line, maxBytes),
+							})
+						}
 						truncatedBytes = true
 						hasMore = true
 					}
@@ -519,6 +649,10 @@ func (m *Module) runRead(ctx context.Context, req *toolbroker.ToolRequest) (tool
 				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "read artifact failed")
 			}
 		}
+	}
+
+	if rawTotalBytes > 0 {
+		totalBytes = rawTotalBytes
 	}
 
 	var contentBuilder strings.Builder
@@ -546,7 +680,7 @@ func (m *Module) runRead(ctx context.Context, req *toolbroker.ToolRequest) (tool
 		TruncatedBytes: truncatedBytes,
 		Content:        turn.NeutralizeUntrustedMarkers(contentBuilder.String()),
 	}
-	encoded, err := json.Marshal(resp)
+	encoded, err := encodeBoundedReadResponse(&resp)
 	if err != nil {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "encode artifact_read response")
 	}
@@ -556,6 +690,40 @@ func (m *Module) runRead(ctx context.Context, req *toolbroker.ToolRequest) (tool
 		Untrusted:        untrusted,
 		WorkspaceTainted: workspaceTainted,
 	}, nil
+}
+
+func encodeBoundedReadResponse(resp *artifactReadResponse) (json.RawMessage, error) {
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		return nil, err
+	}
+	if len(encoded) <= maxReadMarshaledBytes {
+		return encoded, nil
+	}
+	full := resp.Content
+	resp.TruncatedBytes = true
+	resp.HasMore = true
+	low, high := 0, len(full)
+	var best json.RawMessage
+	for low < high {
+		mid := low + (high-low+1)/2
+		resp.Content = trimValidUTF8(full, mid)
+		cand, err := json.Marshal(resp)
+		if err != nil {
+			return nil, err
+		}
+		if len(cand) <= maxReadMarshaledBytes {
+			low = mid
+			best = cand
+		} else {
+			high = mid - 1
+		}
+	}
+	if len(best) > 0 {
+		return best, nil
+	}
+	resp.Content = ""
+	return json.Marshal(resp)
 }
 
 func compileMatcher(pattern string, useRegex, caseSensitive bool) (func(string) bool, error) {
@@ -610,7 +778,8 @@ func (m *Module) runGrep(ctx context.Context, req *toolbroker.ToolRequest) (tool
 		return toolbroker.ToolResult{}, err
 	}
 
-	br, err := openTextReader(rc, meta.MediaType)
+	limited := io.LimitReader(rc, maxArtifactScanBytes+1)
+	br, _, err := openInspectReader(limited, meta.MediaType)
 	if err != nil {
 		if fault.HasCode(err, ErrorCodeUnsupportedMediaType) {
 			m.recordOutcome(ctx, ArtifactGrepToolName, "unsupported")
@@ -638,20 +807,30 @@ func (m *Module) runGrep(ctx context.Context, req *toolbroker.ToolRequest) (tool
 	stoppedAdding := false
 
 	for {
-		line, n, ok, rerr := readBoundedLine(br)
-		if ok {
-			if scannedBytes+n > maxArtifactScanBytes {
-				truncated = true
+		if err := ctx.Err(); err != nil {
+			return toolbroker.ToolResult{}, err
+		}
+		remaining := maxArtifactScanBytes - scannedBytes
+		if remaining <= 0 {
+			truncated = true
+			break
+		}
+		fullLine, n, ok, limitHit, rerr := readFullLineUpTo(br, remaining)
+		if limitHit {
+			truncated = true
+			if !ok {
 				break
 			}
+		}
+		if ok {
 			scannedBytes += n
 			linesScanned++
-			safeLine := turn.NeutralizeUntrustedMarkers(line)
+			displayLine := turn.NeutralizeUntrustedMarkers(boundDisplayLine(fullLine, maxLineLengthBytes))
 
 			if len(pendingAfter) > 0 {
 				nextPending := pendingAfter[:0]
 				for _, idx := range pendingAfter {
-					matches[idx].After = append(matches[idx].After, safeLine)
+					matches[idx].After = append(matches[idx].After, displayLine)
 					if len(matches[idx].After) < contextLines {
 						nextPending = append(nextPending, idx)
 					}
@@ -659,7 +838,7 @@ func (m *Module) runGrep(ctx context.Context, req *toolbroker.ToolRequest) (tool
 				pendingAfter = nextPending
 			}
 
-			if !stoppedAdding && matcher(line) {
+			if !stoppedAdding && matcher(fullLine) {
 				if len(matches) >= maxMatches {
 					truncated = true
 					stoppedAdding = true
@@ -670,7 +849,7 @@ func (m *Module) runGrep(ctx context.Context, req *toolbroker.ToolRequest) (tool
 					}
 					matches = append(matches, artifactGrepMatch{
 						Line:   linesScanned,
-						Text:   safeLine,
+						Text:   displayLine,
 						Before: before,
 					})
 					if contextLines > 0 {
@@ -681,12 +860,15 @@ func (m *Module) runGrep(ctx context.Context, req *toolbroker.ToolRequest) (tool
 
 			if contextLines > 0 {
 				if len(beforeRing) < contextLines {
-					beforeRing = append(beforeRing, safeLine)
+					beforeRing = append(beforeRing, displayLine)
 				} else {
 					copy(beforeRing, beforeRing[1:])
-					beforeRing[len(beforeRing)-1] = safeLine
+					beforeRing[len(beforeRing)-1] = displayLine
 				}
 			}
+		}
+		if limitHit {
+			break
 		}
 		if errors.Is(rerr, io.EOF) {
 			break
