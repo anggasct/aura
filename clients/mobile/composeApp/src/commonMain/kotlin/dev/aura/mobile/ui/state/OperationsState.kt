@@ -2,6 +2,8 @@ package dev.aura.mobile.ui.state
 
 import dev.aura.mobile.protocol.CronJobItem
 import dev.aura.mobile.protocol.CronRunItem
+import dev.aura.mobile.protocol.FederationPeerItem
+import dev.aura.mobile.protocol.FederationTaskItem
 import dev.aura.mobile.protocol.HandoffItem
 import dev.aura.mobile.protocol.McpServerItem
 import dev.aura.mobile.protocol.MemoryEntryItem
@@ -22,6 +24,7 @@ enum class OperationsHubTab(val label: String) {
 enum class IntegrationsTab(val label: String) {
     PLUGINS("Plugins"),
     MCP("MCP"),
+    FEDERATION("Federation"),
 }
 
 data class OperationsHubState(
@@ -54,6 +57,9 @@ data class IntegrationsHubState(
     val error: String? = null,
     val plugins: List<PluginItem> = emptyList(),
     val mcpServers: List<McpServerItem> = emptyList(),
+    val federationAvailable: Boolean = false,
+    val federationPeers: List<FederationPeerItem> = emptyList(),
+    val federationTasks: List<FederationTaskItem> = emptyList(),
     val busyItemId: String? = null,
 )
 

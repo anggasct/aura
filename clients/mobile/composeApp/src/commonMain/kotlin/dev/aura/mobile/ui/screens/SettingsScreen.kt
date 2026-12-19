@@ -85,6 +85,8 @@ fun SettingsScreen(
     onRotateCredential: () -> Unit,
     onRequestSignOut: () -> Unit,
     onOpenDeviceCapabilities: () -> Unit = {},
+    onOpenPairedDevices: () -> Unit = {},
+    onOpenReviewerSafety: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val monoFont = LocalAuraMonoFont.current
@@ -518,6 +520,32 @@ fun SettingsScreen(
             }
 
             SettingsSection("DEVICE NODE") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClick = onOpenPairedDevices)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Paired Devices", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                    Text("Manage", style = MaterialTheme.typography.labelMedium, color = c.ink3)
+                }
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClick = onOpenReviewerSafety)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Reviewer, Security & Budget", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                    Text("Configure", style = MaterialTheme.typography.labelMedium, color = c.ink3)
+                }
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

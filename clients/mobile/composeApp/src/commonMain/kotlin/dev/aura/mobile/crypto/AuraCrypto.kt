@@ -48,6 +48,7 @@ object AuraCrypto {
     private const val IDENTITY_CHALLENGE_PREFIX = "aura-app-identity-v1"
     private const val APPROVAL_UNLOCK_PREFIX = "aura-approval-unlock-v1"
     private const val OPERATION_UNLOCK_PREFIX = "aura-operation-unlock-v1"
+    private const val REVIEWER_RESUME_PREFIX = "aura-reviewer-resume-v1"
     private val VALID_UNLOCK_ACTIONS = setOf("approve", "allow_standing", "allow_scoped")
 
     fun generateChallengeNonceHex(numBytes: Int = 16): String {
@@ -175,6 +176,22 @@ object AuraCrypto {
                 deviceId.encodeToByteArray(),
                 requestDigest.encodeToByteArray(),
                 previewDigest.encodeToByteArray(),
+                nonce.encodeToByteArray(),
+            ),
+        )
+    }
+
+    fun buildReviewerResumeMessage(
+        deviceId: String,
+        nonce: String,
+    ): ByteArray {
+        require(deviceId.isNotEmpty() && '\u0000' !in deviceId) { "invalid device_id" }
+        require(nonce.isNotEmpty() && '\u0000' !in nonce) { "invalid challenge nonce" }
+
+        return joinNullDelimited(
+            listOf(
+                REVIEWER_RESUME_PREFIX.encodeToByteArray(),
+                deviceId.encodeToByteArray(),
                 nonce.encodeToByteArray(),
             ),
         )

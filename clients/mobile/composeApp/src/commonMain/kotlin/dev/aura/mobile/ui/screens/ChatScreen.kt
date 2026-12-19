@@ -2084,6 +2084,10 @@ fun InlineApprovalBlock(
             )
         }
 
+        card.reviewerAssessment?.let { assessment ->
+            ReviewerAdvisoryBlock(assessment = assessment, compact = true)
+        }
+
         Text(
             text = card.cardText.ifBlank { formatToolDisplayName(card.toolName) },
             fontFamily = monoFont,

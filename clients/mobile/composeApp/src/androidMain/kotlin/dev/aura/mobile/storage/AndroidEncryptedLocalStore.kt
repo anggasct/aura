@@ -8,6 +8,8 @@ import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.CommandCatalog
 import dev.aura.mobile.protocol.CommandCatalogSnapshot
 import dev.aura.mobile.protocol.NodeEventFrame
+import dev.aura.mobile.protocol.NodeGeofence
+import dev.aura.mobile.protocol.NodeNotificationFilter
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.security.AndroidSecureCredentialStore
@@ -357,6 +359,88 @@ class AndroidEncryptedLocalStore(
         }
     }
 
+    override suspend fun upsertNodeGeofence(geofence: NodeGeofence) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val cv = ContentValues().apply {
+                put("place_id", geofence.placeId)
+                put("name", geofence.name)
+                put("latitude", geofence.latitude)
+                put("longitude", geofence.longitude)
+                put("radius_meters", geofence.radiusMeters)
+                put("updated_at_ms", geofence.updatedAtMs)
+            }
+            db().insertWithOnConflict("node_geofence", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            Unit
+        }
+    }
+
+    override suspend fun listNodeGeofences(): List<NodeGeofence> = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val out = mutableListOf<NodeGeofence>()
+            db().rawQuery(
+                "SELECT place_id, name, latitude, longitude, radius_meters, updated_at_ms FROM node_geofence ORDER BY name ASC",
+                null,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out += NodeGeofence(
+                        placeId = c.getString(0),
+                        name = c.getString(1),
+                        latitude = c.getDouble(2),
+                        longitude = c.getDouble(3),
+                        radiusMeters = c.getDouble(4),
+                        updatedAtMs = c.getLong(5),
+                    )
+                }
+            }
+            out
+        }
+    }
+
+    override suspend fun deleteNodeGeofence(placeId: String) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            db().delete("node_geofence", "place_id = ?", arrayOf(placeId))
+            Unit
+        }
+    }
+
+    override suspend fun upsertNodeNotificationFilter(filter: NodeNotificationFilter) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val cv = ContentValues().apply {
+                put("package_name", filter.packageName)
+                put("mode", filter.mode)
+                put("updated_at_ms", filter.updatedAtMs)
+            }
+            db().insertWithOnConflict("node_notification_filter", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            Unit
+        }
+    }
+
+    override suspend fun listNodeNotificationFilters(): List<NodeNotificationFilter> = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val out = mutableListOf<NodeNotificationFilter>()
+            db().rawQuery(
+                "SELECT package_name, mode, updated_at_ms FROM node_notification_filter ORDER BY package_name ASC",
+                null,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out += NodeNotificationFilter(
+                        packageName = c.getString(0),
+                        mode = c.getString(1),
+                        updatedAtMs = c.getLong(2),
+                    )
+                }
+            }
+            out
+        }
+    }
+
+    override suspend fun deleteNodeNotificationFilter(packageName: String) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            db().delete("node_notification_filter", "package_name = ?", arrayOf(packageName))
+            Unit
+        }
+    }
+
     override suspend fun saveCommandCatalog(snapshot: CommandCatalogSnapshot) = mutex.withLock {
         withContext(Dispatchers.IO) {
             val cv = ContentValues().apply {
@@ -442,6 +526,12 @@ class AndroidEncryptedLocalStore(
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_approvals_state ON approvals(state)")
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS command_catalog_cache (id TEXT PRIMARY KEY, etag TEXT NOT NULL, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)",
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS node_geofence (place_id TEXT PRIMARY KEY, name TEXT NOT NULL, latitude REAL NOT NULL, longitude REAL NOT NULL, radius_meters REAL NOT NULL, updated_at_ms INTEGER NOT NULL)",
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS node_notification_filter (package_name TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('allow','deny')), updated_at_ms INTEGER NOT NULL)",
             )
         }
     }

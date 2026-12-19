@@ -91,6 +91,11 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
             }
         }
 
+    private val nodePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+            container.controller.refreshNodePermissions()
+        }
+
     private val audioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             container.controller.onMicPermissionChanged(granted)
@@ -175,6 +180,9 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
                 onRequestMicPermission = {
                     audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 },
+                onRequestNodePermission = { capabilityId ->
+                    requestNodeCapabilityPermission(capabilityId)
+                },
                 onOpenAppSettings = { openAppSettings() },
                 initialCrashReport = previousCrash,
                 onDismissCrashReport = { AndroidCrashReporter.clearLastCrash(applicationContext) },
@@ -201,6 +209,40 @@ class MainActivity : FragmentActivity(), ActivityHostHandle {
         updateKeepScreenOn(st.route == AppRoute.VOICE)
         if (st.route == AppRoute.VOICE && st.talk.active) {
             syncTalkAudio(st.route, st.talk, st.talkPreferences)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        container.controller.refreshNodePermissions()
+    }
+
+    private fun requestNodeCapabilityPermission(capabilityId: String) {
+        when (capabilityId) {
+            "camera.capture" -> nodePermissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+            "location.current", "location.places" -> nodePermissionLauncher.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            )
+            "contacts.search" -> nodePermissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+            "calendar.read" -> nodePermissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR))
+            "calendar.write" -> nodePermissionLauncher.launch(
+                arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR),
+            )
+            "messages.search" -> if (BuildConfig.SUPPORTS_RESTRICTED_TELEPHONY) {
+                nodePermissionLauncher.launch(arrayOf(Manifest.permission.READ_SMS))
+            }
+            "messages.send" -> if (BuildConfig.SUPPORTS_RESTRICTED_TELEPHONY) {
+                nodePermissionLauncher.launch(arrayOf(Manifest.permission.SEND_SMS))
+            }
+            "calls.search" -> if (BuildConfig.SUPPORTS_RESTRICTED_TELEPHONY) {
+                nodePermissionLauncher.launch(arrayOf(Manifest.permission.READ_CALL_LOG))
+            }
+            "notifications.relay" -> {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }.onFailure { openAppSettings() }
+            }
+            else -> openAppSettings()
         }
     }
 

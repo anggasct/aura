@@ -310,6 +310,13 @@ data class AttachmentUploadResponse(
 )
 
 @Serializable
+data class ReviewerAssessmentView(
+    val signal: String = "",
+    val summary: String = "",
+    @SerialName("matched_rule_ids") val matchedRuleIds: List<String> = emptyList(),
+)
+
+@Serializable
 data class ApprovalCardView(
     @SerialName("token_id") val tokenId: String,
     @SerialName("approval_id") val approvalId: String = "",
@@ -335,6 +342,7 @@ data class ApprovalCardView(
     @SerialName("resolved_device_label") val resolvedDeviceLabel: String? = null,
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("expires_at") val expiresAt: String = "",
+    @SerialName("reviewer_assessment") val reviewerAssessment: ReviewerAssessmentView? = null,
 )
 
 @Serializable

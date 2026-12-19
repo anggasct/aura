@@ -114,6 +114,23 @@ android {
         }
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("directFoss") {
+            dimension = "distribution"
+            isDefault = true
+            buildConfigField("boolean", "SUPPORTS_RESTRICTED_TELEPHONY", "true")
+        }
+        create("playStore") {
+            dimension = "distribution"
+            buildConfigField("boolean", "SUPPORTS_RESTRICTED_TELEPHONY", "false")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true

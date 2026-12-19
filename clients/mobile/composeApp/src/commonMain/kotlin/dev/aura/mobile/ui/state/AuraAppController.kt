@@ -8,12 +8,17 @@ import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairPollOutcome
 import dev.aura.mobile.domain.PairingCoordinator
 import dev.aura.mobile.domain.PendingPairingRequest
+import dev.aura.mobile.domain.ReviewerCoordinator
 import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.domain.VerifiedPairingServer
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
 import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.network.RealtimeEvent
+import dev.aura.mobile.node.NodeApiPort
+import dev.aura.mobile.node.NodeRuntimeController
+import dev.aura.mobile.node.NoopPlatformNodeExecutor
+import dev.aura.mobile.node.PlatformNodeExecutor
 import dev.aura.mobile.protocol.AnswerClarificationRequest
 import dev.aura.mobile.protocol.AppApiException
 import dev.aura.mobile.protocol.ApprovalCardView
@@ -31,20 +36,39 @@ import dev.aura.mobile.protocol.CommandCatalog
 import dev.aura.mobile.protocol.CommandProgressPayload
 import dev.aura.mobile.protocol.CommandResponsePayload
 import dev.aura.mobile.protocol.FileAttachmentRef
+import dev.aura.mobile.protocol.GovernanceParsers
 import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.NativeSessionId
+import dev.aura.mobile.protocol.NodeArtifactUploadResponse
+import dev.aura.mobile.protocol.NodeCapabilitiesResponse
+import dev.aura.mobile.protocol.NodeCapabilityDisableRequest
+import dev.aura.mobile.protocol.NodeCapabilityDisableResponse
+import dev.aura.mobile.protocol.NodeCapabilityEnableRequest
+import dev.aura.mobile.protocol.NodeCapabilityEnableResponse
+import dev.aura.mobile.protocol.NodeCommandFrame
+import dev.aura.mobile.protocol.NodeCommandResultFrame
+import dev.aura.mobile.protocol.NodeEventAck
+import dev.aura.mobile.protocol.NodeEventBatchResponse
+import dev.aura.mobile.protocol.NodeEventFrame
+import dev.aura.mobile.protocol.NodeForegroundUpdatePayload
+import dev.aura.mobile.protocol.NodeManifestPayload
+import dev.aura.mobile.protocol.NodePolicyUpdatedPayload
+import dev.aura.mobile.protocol.NodeUsageLogEntry
 import dev.aura.mobile.protocol.OperationDataParser
 import dev.aura.mobile.protocol.OperationExecuteOutcome
 import dev.aura.mobile.protocol.OperationPreviewStaleException
 import dev.aura.mobile.protocol.OperationPreviewView
 import dev.aura.mobile.protocol.PersonaSummary
 import dev.aura.mobile.protocol.PushRegistrationRequest
+import dev.aura.mobile.protocol.ReviewerSuggestionItem
 import dev.aura.mobile.protocol.SendMessageOutcome
 import dev.aura.mobile.protocol.SendMessageRequest
 import dev.aura.mobile.protocol.SessionDeletedPayload
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.SessionUpdatedPayload
 import dev.aura.mobile.protocol.SkillListItem
+import dev.aura.mobile.protocol.SmartHomeEntityItem
+import dev.aura.mobile.protocol.canonicalizeJsonElement
 import dev.aura.mobile.protocol.TalkAudioEndPayload
 import dev.aura.mobile.protocol.TalkBackend
 import dev.aura.mobile.protocol.TalkBargeInAction
@@ -82,20 +106,26 @@ import dev.aura.mobile.ui.components.BoundedByteLruCache
 import dev.aura.mobile.ui.components.DEFAULT_IMAGE_CACHE_MAX_BYTES
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 
 enum class AppRoute {
@@ -106,6 +136,9 @@ enum class AppRoute {
     INBOX,
     OPERATIONS,
     INTEGRATIONS,
+    REVIEWER_SAFETY,
+    HEALTH_EVOLUTION,
+    SMART_HOME,
     VOICE,
     SETTINGS,
     DEVICE_CAPABILITIES,
@@ -180,6 +213,11 @@ data class AuraUiState(
     val commandEntriesBySession: Map<String, List<CommandTimelineEntry>> = emptyMap(),
     val operationsHub: OperationsHubState = OperationsHubState(),
     val integrationsHub: IntegrationsHubState = IntegrationsHubState(),
+    val reviewerSafety: ReviewerSafetyState = ReviewerSafetyState(),
+    val pairedDevices: PairedDevicesState = PairedDevicesState(),
+    val showPairedDevicesSheet: Boolean = false,
+    val healthEvolution: HealthEvolutionState = HealthEvolutionState(),
+    val smartHome: SmartHomeState = SmartHomeState(),
     val confirmingOperation: OperationConfirmSheetState? = null,
     val operationDetailSheet: OperationDetailSheetState? = null,
 
@@ -226,6 +264,17 @@ data class AuraUiState(
     val operationsBadgeCount: Int
         get() = operationsHub.badgeCount
 
+    fun hasOperation(operationId: String): Boolean {
+        val cat = commandCatalog ?: return false
+        return cat.groups.any { g -> g.operations.any { it.id == operationId } }
+    }
+
+    val reviewerAvailable: Boolean get() = hasOperation("reviewer.status")
+    val smartHomeAvailable: Boolean get() = hasOperation("home.status")
+    val federationAvailable: Boolean get() = hasOperation("federation.peers-list")
+    val healthEvolutionAvailable: Boolean
+        get() = hasOperation("limitations.list") || hasOperation("improve.status") || hasOperation("evals.list")
+
     val turnRunning: Boolean
         get() = activeSessionId.isNotBlank() && activeSessionId in runningTurnSessionIds
 
@@ -247,6 +296,9 @@ class AuraAppController(
     private val approvalCoordinator: ApprovalCoordinator,
     private val revocationCoordinator: RevocationCoordinator,
     private val operationCoordinator: OperationCoordinator? = null,
+    private val reviewerCoordinator: ReviewerCoordinator? = null,
+    private val platformNodeExecutor: PlatformNodeExecutor = NoopPlatformNodeExecutor(),
+    private val serverPubKeyProvider: () -> ByteArray = { ByteArray(0) },
     private val deviceNameProvider: () -> String = { "Android Device" },
     private val platformName: String = "android",
     private val onOutboundAudioFrame: (BinaryAudioFrame) -> Unit = {},
@@ -275,6 +327,7 @@ class AuraAppController(
         private const val EVENT_PAGE_LIMIT: Int = 100
         private const val MAX_RETAINED_EVENTS: Int = 2_000
         private const val MAX_EVENT_PAGES: Int = 50
+        private val NODE_ISO_REGEX = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z$""")
     }
 
     private val _state = MutableStateFlow(AuraUiState())
@@ -298,6 +351,10 @@ class AuraAppController(
     private var pendingDeepLink: PendingDeepLink? = null
     private var pendingShare: PendingIncomingShare? = null
     private var pairingJob: Job? = null
+    private var smartHomeCanvasRefreshJob: Job? = null
+    private var appInForeground: Boolean = true
+    private var lastNodePermissions: Map<String, String> = emptyMap()
+    private var nodeRuntimeController: NodeRuntimeController? = null
 
     init {
         scope.launch {
@@ -309,6 +366,7 @@ class AuraAppController(
                 }
                 if (conn == RealtimeConnectionState.CONNECTED && prev != RealtimeConnectionState.CONNECTED) {
                     recoverTalkSessionAfterReconnect()
+                    onNodeRealtimeConnected()
                 }
             }
         }
@@ -2523,9 +2581,7 @@ class AuraAppController(
                 handleAudioHubFrame(frame)
             }
             "node" -> {
-                if (frame.type == "node.policy.updated") {
-                    refreshNodeCapabilities()
-                }
+                handleNodeHubFrame(paired, frame)
             }
             "canvas" -> {
                 when (frame.type) {
@@ -2548,6 +2604,9 @@ class AuraAppController(
                                     canvasPanels = nextPanels,
                                     inspectingCanvasPanelId = nextInspecting,
                                 )
+                            }
+                            if (payload.panel.id == "pnl_smarthome_status") {
+                                scheduleSmartHomeCanvasRefresh()
                             }
                         }
                     }
@@ -3562,13 +3621,18 @@ class AuraAppController(
     }
 
     fun openIntegrationsHub(tab: IntegrationsTab = _state.value.integrationsHub.activeTab) {
+        val fedAvail = _state.value.federationAvailable
+        val effectiveTab = if (tab == IntegrationsTab.FEDERATION && !fedAvail) IntegrationsTab.PLUGINS else tab
         _state.update {
             it.copy(
                 route = AppRoute.INTEGRATIONS,
-                integrationsHub = it.integrationsHub.copy(activeTab = tab),
+                integrationsHub = it.integrationsHub.copy(
+                    activeTab = effectiveTab,
+                    federationAvailable = fedAvail,
+                ),
             )
         }
-        refreshIntegrationsHub(tab)
+        refreshIntegrationsHub(effectiveTab)
     }
 
     fun selectIntegrationsTab(tab: IntegrationsTab) {
@@ -3579,7 +3643,15 @@ class AuraAppController(
     fun refreshIntegrationsHub(tab: IntegrationsTab = _state.value.integrationsHub.activeTab) {
         val ops = operationCoordinator ?: return
         scope.launch {
-            _state.update { it.copy(integrationsHub = it.integrationsHub.copy(loading = true, error = null)) }
+            _state.update {
+                it.copy(
+                    integrationsHub = it.integrationsHub.copy(
+                        loading = true,
+                        error = null,
+                        federationAvailable = it.federationAvailable,
+                    ),
+                )
+            }
             try {
                 when (tab) {
                     IntegrationsTab.PLUGINS -> {
@@ -3594,6 +3666,23 @@ class AuraAppController(
                         if (res is OperationExecuteOutcome.Completed) {
                             val servers = OperationDataParser.parseMcpServers(res.result.data)
                             _state.update { it.copy(integrationsHub = it.integrationsHub.copy(mcpServers = servers, loading = false)) }
+                        }
+                    }
+                    IntegrationsTab.FEDERATION -> {
+                        val peersOutcome = ops.execute("federation.peers-list")
+                        val tasksOutcome = ops.execute("federation.tasks-list")
+                        val peers = (peersOutcome as? OperationExecuteOutcome.Completed)
+                            ?.let { GovernanceParsers.parseFederationPeers(it.result.data) } ?: emptyList()
+                        val tasks = (tasksOutcome as? OperationExecuteOutcome.Completed)
+                            ?.let { GovernanceParsers.parseFederationTasks(it.result.data) } ?: emptyList()
+                        _state.update {
+                            it.copy(
+                                integrationsHub = it.integrationsHub.copy(
+                                    federationPeers = peers,
+                                    federationTasks = tasks,
+                                    loading = false,
+                                ),
+                            )
                         }
                     }
                 }
@@ -3907,6 +3996,1209 @@ class AuraAppController(
                 val tab = IntegrationsTab.entries.firstOrNull { it.name == tabName } ?: _state.value.integrationsHub.activeTab
                 refreshIntegrationsHub(tab)
             }
+            target == "reviewer" -> refreshReviewerSafety()
+            target == "paired_devices" -> refreshPairedDevices()
+            target.startsWith("health:") -> {
+                val tabName = target.removePrefix("health:")
+                val tab = HealthEvolutionTab.entries.firstOrNull { it.name == tabName } ?: _state.value.healthEvolution.activeTab
+                refreshHealthEvolution(tab)
+            }
+            target.startsWith("smarthome:") -> {
+                val tabName = target.removePrefix("smarthome:")
+                val tab = SmartHomeTab.entries.firstOrNull { it.name == tabName } ?: _state.value.smartHome.activeTab
+                refreshSmartHome(tab)
+            }
         }
+    }
+
+    fun openReviewerSafety(tab: ReviewerSafetyTab = _state.value.reviewerSafety.activeTab) {
+        val avail = _state.value.reviewerAvailable
+        val effectiveTab = if (avail) tab else ReviewerSafetyTab.SECURITY_BUDGET
+        _state.update {
+            it.copy(
+                route = AppRoute.REVIEWER_SAFETY,
+                reviewerSafety = it.reviewerSafety.copy(
+                    activeTab = effectiveTab,
+                    reviewerAvailable = avail,
+                ),
+            )
+        }
+        refreshReviewerSafety(effectiveTab)
+    }
+
+    fun selectReviewerSafetyTab(tab: ReviewerSafetyTab) {
+        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(activeTab = tab)) }
+        refreshReviewerSafety(tab)
+    }
+
+    fun refreshReviewerSafety(tab: ReviewerSafetyTab = _state.value.reviewerSafety.activeTab) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            val avail = _state.value.reviewerAvailable
+            _state.update {
+                it.copy(
+                    reviewerSafety = it.reviewerSafety.copy(
+                        loading = true,
+                        error = null,
+                        reviewerAvailable = avail,
+                    ),
+                )
+            }
+            try {
+                if (avail) {
+                    val statusOutcome = ops.execute("reviewer.status")
+                    if (statusOutcome is OperationExecuteOutcome.Completed) {
+                        val st = GovernanceParsers.parseReviewerStatus(statusOutcome.result.data)
+                        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(status = st)) }
+                    }
+                }
+                when (tab) {
+                    ReviewerSafetyTab.RULES -> if (avail) {
+                        val filter = _state.value.reviewerSafety
+                        val input = buildJsonObject {
+                            if (filter.ruleEffectFilter != "all") put("effect", filter.ruleEffectFilter)
+                            if (filter.ruleEnabledOnly) put("enabled_only", true)
+                        }
+                        val out = ops.execute("reviewer.rule.list", input = input)
+                        if (out is OperationExecuteOutcome.Completed) {
+                            val rules = GovernanceParsers.parseReviewerRules(out.result.data)
+                            _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(rules = rules, loading = false)) }
+                        }
+                    } else {
+                        loadSecurityAndUsage(ops)
+                    }
+                    ReviewerSafetyTab.SUGGESTIONS -> if (avail) {
+                        val out = ops.execute("reviewer.suggestions")
+                        if (out is OperationExecuteOutcome.Completed) {
+                            val sugs = GovernanceParsers.parseReviewerSuggestions(out.result.data)
+                            _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(suggestions = sugs, loading = false)) }
+                        }
+                    } else {
+                        loadSecurityAndUsage(ops)
+                    }
+                    ReviewerSafetyTab.DECISIONS -> if (avail) {
+                        val decOut = ops.execute("reviewer.decisions", input = buildJsonObject { put("limit", 30) })
+                        val digOut = ops.execute("reviewer.digest.show")
+                        val decisions = (decOut as? OperationExecuteOutcome.Completed)
+                            ?.let { GovernanceParsers.parseReviewerDecisions(it.result.data) } ?: emptyList()
+                        val digest = (digOut as? OperationExecuteOutcome.Completed)
+                            ?.let { GovernanceParsers.parseReviewerDigest(it.result.data) }
+                            ?: _state.value.reviewerSafety.digest
+                        _state.update {
+                            it.copy(reviewerSafety = it.reviewerSafety.copy(decisions = decisions, digest = digest, loading = false))
+                        }
+                    } else {
+                        loadSecurityAndUsage(ops)
+                    }
+                    ReviewerSafetyTab.SECURITY_BUDGET -> loadSecurityAndUsage(ops)
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(reviewerSafety = it.reviewerSafety.copy(loading = false, error = e.message ?: "Failed to load"))
+                }
+            }
+        }
+    }
+
+    private suspend fun loadSecurityAndUsage(ops: OperationCoordinator) {
+        val secOut = ops.execute("security.status")
+        val usageOut = ops.execute("usage.status")
+        val sec = (secOut as? OperationExecuteOutcome.Completed)
+            ?.let { GovernanceParsers.parseSecurityStatus(it.result.data) }
+            ?: _state.value.reviewerSafety.securityStatus
+        val usage = (usageOut as? OperationExecuteOutcome.Completed)
+            ?.let { GovernanceParsers.parseUsageStatus(it.result.data) }
+            ?: _state.value.reviewerSafety.usageStatus
+        _state.update {
+            it.copy(reviewerSafety = it.reviewerSafety.copy(securityStatus = sec, usageStatus = usage, loading = false))
+        }
+    }
+
+    fun pauseReviewer() {
+        val rev = reviewerCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = "pause", error = null)) }
+            try {
+                val res = rev.pause()
+                _state.update {
+                    it.copy(
+                        reviewerSafety = it.reviewerSafety.copy(
+                            busyAction = null,
+                            status = it.reviewerSafety.status.copy(paused = res.paused, pausedAt = res.pausedAt),
+                        ),
+                    )
+                }
+                showToast("Action Reviewer paused")
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = null, error = e.message ?: "Pause failed"))
+                }
+            }
+        }
+    }
+
+    fun resumeReviewerWithBiometric() {
+        val rev = reviewerCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = "resume", error = null)) }
+            try {
+                val res = rev.resumeWithBiometric()
+                _state.update {
+                    it.copy(
+                        reviewerSafety = it.reviewerSafety.copy(
+                            busyAction = null,
+                            status = it.reviewerSafety.status.copy(paused = res.paused, pausedAt = res.pausedAt),
+                        ),
+                    )
+                }
+                showToast("Action Reviewer resumed")
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = null, error = e.message ?: "Biometric resume failed"))
+                }
+            }
+        }
+    }
+
+    fun undoReviewerRule(ruleId: String, reason: String = "") {
+        val rev = reviewerCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = "undo:$ruleId", error = null)) }
+            try {
+                rev.undoRule(ruleId, reason)
+                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = null, selectedRuleDetail = null)) }
+                showToast("Rule disabled")
+                refreshReviewerSafety()
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = null, error = e.message ?: "Undo failed"))
+                }
+            }
+        }
+    }
+
+    fun filterReviewerRulesEffect(effect: String) {
+        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(ruleEffectFilter = effect)) }
+        refreshReviewerSafety(ReviewerSafetyTab.RULES)
+    }
+
+    fun toggleReviewerRulesEnabledOnly(enabledOnly: Boolean) {
+        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(ruleEnabledOnly = enabledOnly)) }
+        refreshReviewerSafety(ReviewerSafetyTab.RULES)
+    }
+
+    fun inspectReviewerRule(ruleId: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            try {
+                val out = ops.execute("reviewer.rule.show", input = buildJsonObject { put("id", ruleId) })
+                if (out is OperationExecuteOutcome.Completed) {
+                    val detail = GovernanceParsers.parseReviewerRuleDetail(out.result.data)
+                    _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(selectedRuleDetail = detail)) }
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to load rule", isError = true)
+            }
+        }
+    }
+
+    fun dismissReviewerRuleDetail() {
+        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(selectedRuleDetail = null)) }
+    }
+
+    fun deleteReviewerRule(ruleId: String) {
+        dismissReviewerRuleDetail()
+        openOperationConfirm(
+            operationId = "reviewer.rule.delete",
+            title = "Delete reviewer rule $ruleId",
+            input = buildJsonObject { put("id", ruleId) },
+            refreshTarget = "reviewer",
+        )
+    }
+
+    fun acceptReviewerSuggestion(suggestion: ReviewerSuggestionItem) {
+        val input = buildJsonObject {
+            put("name", suggestion.draftName.ifBlank { suggestion.id })
+            put("description", "Accepted from suggestion ${suggestion.id}")
+            put("effect", "allow")
+            put("scope", buildJsonObject { })
+            put("limits", buildJsonObject { put("max_approvals_per_day", 10) })
+        }
+        openOperationConfirm(
+            operationId = "reviewer.rule.add",
+            title = "Create rule from suggestion",
+            input = input,
+            refreshTarget = "reviewer",
+        )
+    }
+
+    fun dismissReviewerSuggestion(id: String) {
+        runSimpleHubAction(
+            busyId = "sug:$id",
+            operationId = "reviewer.suggestion.dismiss",
+            input = buildJsonObject { put("id", id) },
+            successToast = "Suggestion dismissed (90-day cooldown)",
+            refreshTarget = "reviewer",
+        )
+    }
+
+    fun sendReviewerDigestNow() {
+        runSimpleHubAction(
+            busyId = "digest_send",
+            operationId = "reviewer.digest.send",
+            successToast = "Digest delivered",
+            refreshTarget = "reviewer",
+        )
+    }
+
+    fun requestApprovalModeChange(targetMode: String) {
+        val current = _state.value.reviewerSafety.securityStatus.approvalMode
+        if (GovernanceParsers.isApprovalModeDowngrade(current, targetMode)) {
+            _state.update {
+                it.copy(
+                    reviewerSafety = it.reviewerSafety.copy(
+                        pendingDowngradePrompt = SecurityDowngradePrompt(
+                            kind = "approval",
+                            currentMode = current,
+                            targetMode = targetMode,
+                            summary = "Lowering approval mode from $current to $targetMode reduces manual confirmation prompts for owner tool calls.",
+                        ),
+                    ),
+                )
+            }
+            return
+        }
+        applySecurityMode("security.approval", targetMode)
+    }
+
+    fun requestSandboxModeChange(targetMode: String) {
+        val current = _state.value.reviewerSafety.securityStatus.sandboxMode
+        if (GovernanceParsers.isSandboxModeDowngrade(current, targetMode)) {
+            _state.update {
+                it.copy(
+                    reviewerSafety = it.reviewerSafety.copy(
+                        pendingDowngradePrompt = SecurityDowngradePrompt(
+                            kind = "sandbox",
+                            currentMode = current,
+                            targetMode = targetMode,
+                            summary = "Disabling sandbox enforcement ($current -> $targetMode) lets owner tool calls execute without container isolation.",
+                        ),
+                    ),
+                )
+            }
+            return
+        }
+        applySecurityMode("security.sandbox", targetMode)
+    }
+
+    fun confirmSecurityDowngrade() {
+        val prompt = _state.value.reviewerSafety.pendingDowngradePrompt ?: return
+        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(pendingDowngradePrompt = null)) }
+        val opId = if (prompt.kind == "sandbox") "security.sandbox" else "security.approval"
+        applySecurityMode(opId, prompt.targetMode)
+    }
+
+    fun dismissSecurityDowngrade() {
+        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(pendingDowngradePrompt = null)) }
+    }
+
+    private fun applySecurityMode(operationId: String, mode: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = operationId, error = null)) }
+            try {
+                val out = ops.execute(operationId, input = buildJsonObject { put("mode", mode) })
+                if (out is OperationExecuteOutcome.Completed) {
+                    val sec = GovernanceParsers.parseSecurityStatus(out.result.data)
+                    _state.update {
+                        it.copy(reviewerSafety = it.reviewerSafety.copy(securityStatus = sec, busyAction = null))
+                    }
+                    showToast("Security mode updated")
+                }
+            } catch (e: AppApiException) {
+                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = null)) }
+                if (e.errorCode == "unlock_proof_required") {
+                    openOperationConfirm(
+                        operationId = operationId,
+                        title = "Confirm $operationId",
+                        input = buildJsonObject { put("mode", mode) },
+                        refreshTarget = "reviewer",
+                    )
+                } else {
+                    showToast(e.message ?: "Failed to update security mode", isError = true)
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = null)) }
+                showToast(e.message ?: "Failed to update security mode", isError = true)
+            }
+        }
+    }
+
+    fun resetSecurityModes() {
+        runSimpleHubAction(
+            busyId = "security.reset",
+            operationId = "security.reset",
+            successToast = "Security modes reset to config defaults",
+            refreshTarget = "reviewer",
+        )
+    }
+
+    fun toggleUsageEntries() {
+        val next = !_state.value.reviewerSafety.showUsageEntries
+        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(showUsageEntries = next)) }
+        if (next && _state.value.reviewerSafety.usageEntries.isEmpty()) {
+            val ops = operationCoordinator ?: return
+            scope.launch {
+                try {
+                    val out = ops.execute("usage.entries", input = buildJsonObject { put("limit", 30) })
+                    if (out is OperationExecuteOutcome.Completed) {
+                        val entries = GovernanceParsers.parseUsageEntries(out.result.data)
+                        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(usageEntries = entries)) }
+                    }
+                } catch (e: Exception) {
+                    showToast(e.message ?: "Failed to load spend entries", isError = true)
+                }
+            }
+        }
+    }
+
+    fun openPairedDevicesSheet() {
+        _state.update { it.copy(showPairedDevicesSheet = true) }
+        refreshPairedDevices()
+    }
+
+    fun dismissPairedDevicesSheet() {
+        _state.update { it.copy(showPairedDevicesSheet = false) }
+    }
+
+    fun refreshPairedDevices() {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(pairedDevices = it.pairedDevices.copy(loading = true, error = null)) }
+            try {
+                val out = ops.execute("devices.list")
+                if (out is OperationExecuteOutcome.Completed) {
+                    val list = GovernanceParsers.parsePairedDevices(out.result.data)
+                    _state.update { it.copy(pairedDevices = it.pairedDevices.copy(devices = list, loading = false)) }
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(pairedDevices = it.pairedDevices.copy(loading = false, error = e.message ?: "Failed to load devices"))
+                }
+            }
+        }
+    }
+
+    fun renamePairedDevice(deviceId: String, newName: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(pairedDevices = it.pairedDevices.copy(busyDeviceId = deviceId)) }
+            try {
+                ops.execute("devices.rename", input = buildJsonObject { put("id", deviceId); put("name", newName) })
+                showToast("Device renamed")
+                refreshPairedDevices()
+            } catch (e: Exception) {
+                showToast(e.message ?: "Rename failed", isError = true)
+            } finally {
+                _state.update { it.copy(pairedDevices = it.pairedDevices.copy(busyDeviceId = null)) }
+            }
+        }
+    }
+
+    fun revokePairedDevice(deviceId: String) {
+        val ops = operationCoordinator ?: return
+        val isSelf = _state.value.paired?.deviceId == deviceId
+        scope.launch {
+            _state.update { it.copy(pairedDevices = it.pairedDevices.copy(busyDeviceId = deviceId)) }
+            try {
+                ops.execute("devices.revoke", input = buildJsonObject { put("id", deviceId) })
+                if (isSelf) {
+                    _state.update { it.copy(showPairedDevicesSheet = false) }
+                    handleRevoked()
+                } else {
+                    showToast("Device revoked")
+                    refreshPairedDevices()
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Revoke failed", isError = true)
+            } finally {
+                _state.update { it.copy(pairedDevices = it.pairedDevices.copy(busyDeviceId = null)) }
+            }
+        }
+    }
+
+    fun grantPairedDeviceCapabilities(deviceId: String, capabilitiesCsv: String) {
+        openOperationConfirm(
+            operationId = "devices.grant",
+            title = "Grant capabilities to $deviceId",
+            input = buildJsonObject {
+                put("id", deviceId)
+                put("capabilities", capabilitiesCsv)
+            },
+            refreshTarget = "paired_devices",
+        )
+    }
+
+    fun addFederationPeer(name: String, cardUrl: String) {
+        runSimpleHubAction(
+            busyId = "fed:$name",
+            operationId = "federation.peers-add",
+            input = buildJsonObject {
+                put("name", name)
+                put("card_url", cardUrl)
+            },
+            successToast = "A2A peer added (quarantined)",
+            refreshTarget = "integrations:${IntegrationsTab.FEDERATION.name}",
+        )
+    }
+
+    fun approveFederationPeer(name: String, scopes: List<String>) {
+        openOperationConfirm(
+            operationId = "federation.peers-approve",
+            title = "Approve A2A peer $name",
+            input = buildJsonObject {
+                put("name", name)
+                put("scopes", buildJsonArray { scopes.forEach { add(JsonPrimitive(it)) } })
+            },
+            refreshTarget = "integrations:${IntegrationsTab.FEDERATION.name}",
+        )
+    }
+
+    fun revokeFederationPeer(name: String) {
+        runSimpleHubAction(
+            busyId = "fed:$name",
+            operationId = "federation.peers-revoke",
+            input = buildJsonObject { put("name", name) },
+            successToast = "A2A peer revoked",
+            refreshTarget = "integrations:${IntegrationsTab.FEDERATION.name}",
+        )
+    }
+
+    fun cancelFederationTask(taskId: String) {
+        runSimpleHubAction(
+            busyId = "fedtask:$taskId",
+            operationId = "federation.tasks-cancel",
+            input = buildJsonObject { put("task_id", taskId) },
+            successToast = "A2A task canceled",
+            refreshTarget = "integrations:${IntegrationsTab.FEDERATION.name}",
+        )
+    }
+
+    fun openHealthEvolution(tab: HealthEvolutionTab = _state.value.healthEvolution.activeTab) {
+        _state.update {
+            it.copy(
+                route = AppRoute.HEALTH_EVOLUTION,
+                healthEvolution = it.healthEvolution.copy(activeTab = tab),
+            )
+        }
+        refreshHealthEvolution(tab)
+    }
+
+    fun selectHealthEvolutionTab(tab: HealthEvolutionTab) {
+        _state.update { it.copy(healthEvolution = it.healthEvolution.copy(activeTab = tab)) }
+        refreshHealthEvolution(tab)
+    }
+
+    fun refreshHealthEvolution(tab: HealthEvolutionTab = _state.value.healthEvolution.activeTab) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(healthEvolution = it.healthEvolution.copy(loading = true, error = null)) }
+            try {
+                when (tab) {
+                    HealthEvolutionTab.LIMITATIONS -> {
+                        val sumOut = ops.execute("limitations.summary")
+                        val listOut = ops.execute(
+                            "limitations.list",
+                            input = buildJsonObject { put("status", _state.value.healthEvolution.limitationStatusFilter) },
+                        )
+                        val summary = (sumOut as? OperationExecuteOutcome.Completed)
+                            ?.let { GovernanceParsers.parseLimitationSummary(it.result.data) }
+                            ?: _state.value.healthEvolution.limitationSummary
+                        val list = (listOut as? OperationExecuteOutcome.Completed)
+                            ?.let { GovernanceParsers.parseLimitations(it.result.data) } ?: emptyList()
+                        _state.update {
+                            it.copy(
+                                healthEvolution = it.healthEvolution.copy(
+                                    limitationSummary = summary,
+                                    limitations = list,
+                                    loading = false,
+                                ),
+                            )
+                        }
+                    }
+                    HealthEvolutionTab.SELF_IMPROVEMENT -> {
+                        val stOut = ops.execute("improve.status")
+                        val listOut = ops.execute("improve.list", input = buildJsonObject { put("status", "all") })
+                        val runsOut = ops.execute("improve.runs", input = buildJsonObject { put("limit", 10) })
+                        val status = (stOut as? OperationExecuteOutcome.Completed)
+                            ?.let { GovernanceParsers.parseImproveStatus(it.result.data) }
+                            ?: _state.value.healthEvolution.improveStatus
+                        val proposals = (listOut as? OperationExecuteOutcome.Completed)
+                            ?.let { GovernanceParsers.parseImproveProposals(it.result.data) } ?: emptyList()
+                        val runs = (runsOut as? OperationExecuteOutcome.Completed)
+                            ?.let { GovernanceParsers.parseImproveRuns(it.result.data) } ?: emptyList()
+                        _state.update {
+                            it.copy(
+                                healthEvolution = it.healthEvolution.copy(
+                                    improveStatus = status,
+                                    improveProposals = proposals,
+                                    improveRuns = runs,
+                                    loading = false,
+                                ),
+                            )
+                        }
+                    }
+                    HealthEvolutionTab.EVALS -> {
+                        val listOut = ops.execute(
+                            "evals.list",
+                            input = buildJsonObject { put("status", _state.value.healthEvolution.evalStatusFilter) },
+                        )
+                        val runsOut = ops.execute("evals.results", input = buildJsonObject { put("limit", 10) })
+                        val cases = (listOut as? OperationExecuteOutcome.Completed)
+                            ?.let { GovernanceParsers.parseEvalCases(it.result.data) } ?: emptyList()
+                        val runs = (runsOut as? OperationExecuteOutcome.Completed)
+                            ?.let { GovernanceParsers.parseEvalRuns(it.result.data) } ?: emptyList()
+                        _state.update {
+                            it.copy(
+                                healthEvolution = it.healthEvolution.copy(
+                                    evalCases = cases,
+                                    evalRuns = runs,
+                                    loading = false,
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(healthEvolution = it.healthEvolution.copy(loading = false, error = e.message ?: "Failed to load"))
+                }
+            }
+        }
+    }
+
+    fun filterLimitationsStatus(status: String) {
+        _state.update { it.copy(healthEvolution = it.healthEvolution.copy(limitationStatusFilter = status)) }
+        refreshHealthEvolution(HealthEvolutionTab.LIMITATIONS)
+    }
+
+    fun inspectLimitation(id: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            try {
+                val out = ops.execute("limitations.show", input = buildJsonObject { put("id", id) })
+                if (out is OperationExecuteOutcome.Completed) {
+                    val detail = GovernanceParsers.parseLimitationDetail(out.result.data)
+                    _state.update { it.copy(healthEvolution = it.healthEvolution.copy(selectedLimitation = detail)) }
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to load limitation", isError = true)
+            }
+        }
+    }
+
+    fun dismissLimitationDetail() {
+        _state.update { it.copy(healthEvolution = it.healthEvolution.copy(selectedLimitation = null)) }
+    }
+
+    fun addLimitation(summary: String, category: String, severity: String) {
+        runSimpleHubAction(
+            busyId = "lim.add",
+            operationId = "limitations.add",
+            input = buildJsonObject {
+                put("summary", summary)
+                put("category", category)
+                put("severity", severity)
+            },
+            successToast = "Limitation logged",
+            refreshTarget = "health:${HealthEvolutionTab.LIMITATIONS.name}",
+        )
+    }
+
+    fun triageLimitation(id: String, status: String, note: String) {
+        dismissLimitationDetail()
+        runSimpleHubAction(
+            busyId = "lim.triage:$id",
+            operationId = "limitations.triage",
+            input = buildJsonObject {
+                put("id", id)
+                put("status", status)
+                if (note.isNotBlank()) put("note", note)
+            },
+            successToast = "Limitation updated",
+            refreshTarget = "health:${HealthEvolutionTab.LIMITATIONS.name}",
+        )
+    }
+
+    fun promoteLimitationToEval(id: String, slug: String) {
+        dismissLimitationDetail()
+        openOperationConfirm(
+            operationId = "limitations.promote-eval",
+            title = "Promote limitation to eval",
+            input = buildJsonObject {
+                put("id", id)
+                put("slug", slug)
+                put("kind", "deterministic")
+                put("spec", buildJsonObject { put("check", "operation_available"); put("operation_id", "limitations.list") })
+            },
+            refreshTarget = "health:${HealthEvolutionTab.LIMITATIONS.name}",
+        )
+    }
+
+    fun inspectImproveProposal(id: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            try {
+                val out = ops.execute("improve.show", input = buildJsonObject { put("id", id) })
+                if (out is OperationExecuteOutcome.Completed) {
+                    val detail = GovernanceParsers.parseImproveProposalDetail(out.result.data)
+                    _state.update { it.copy(healthEvolution = it.healthEvolution.copy(selectedProposal = detail)) }
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to load proposal", isError = true)
+            }
+        }
+    }
+
+    fun dismissProposalDetail() {
+        _state.update { it.copy(healthEvolution = it.healthEvolution.copy(selectedProposal = null)) }
+    }
+
+    fun decideImproveProposal(id: String, decision: String) {
+        dismissProposalDetail()
+        openOperationConfirm(
+            operationId = "improve.decide",
+            title = "${decision.replaceFirstChar { it.uppercase() }} proposal $id",
+            input = buildJsonObject {
+                put("id", id)
+                put("decision", decision)
+            },
+            refreshTarget = "health:${HealthEvolutionTab.SELF_IMPROVEMENT.name}",
+        )
+    }
+
+    fun undoImproveProposal(id: String, reason: String) {
+        dismissProposalDetail()
+        openOperationConfirm(
+            operationId = "improve.undo",
+            title = "Undo improvement $id",
+            input = buildJsonObject {
+                put("id", id)
+                put("reason", reason)
+            },
+            refreshTarget = "health:${HealthEvolutionTab.SELF_IMPROVEMENT.name}",
+        )
+    }
+
+    fun changeImproveZoneLevel(zone: String, level: String) {
+        openOperationConfirm(
+            operationId = "improve.zone",
+            title = "Set $zone autonomy to $level",
+            input = buildJsonObject {
+                put("zone", zone)
+                put("level", level)
+            },
+            refreshTarget = "health:${HealthEvolutionTab.SELF_IMPROVEMENT.name}",
+        )
+    }
+
+    fun controlImproveLoop(action: String) {
+        runSimpleHubAction(
+            busyId = "improve.control:$action",
+            operationId = "improve.control",
+            input = buildJsonObject { put("action", action) },
+            successToast = "Self-improvement loop $action",
+            refreshTarget = "health:${HealthEvolutionTab.SELF_IMPROVEMENT.name}",
+        )
+    }
+
+    fun runImproveCycleNow() {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(healthEvolution = it.healthEvolution.copy(busyAction = "improve.run")) }
+            try {
+                val out = ops.execute("improve.run", input = buildJsonObject { put("mode", "propose") })
+                val notice = when (out) {
+                    is OperationExecuteOutcome.Async -> "Self-improvement cycle running in background"
+                    is OperationExecuteOutcome.Completed -> "Self-improvement cycle completed"
+                }
+                _state.update { it.copy(healthEvolution = it.healthEvolution.copy(asyncNotice = notice, busyAction = null)) }
+                refreshHealthEvolution(HealthEvolutionTab.SELF_IMPROVEMENT)
+            } catch (e: Exception) {
+                _state.update { it.copy(healthEvolution = it.healthEvolution.copy(busyAction = null)) }
+                showToast(e.message ?: "Run failed", isError = true)
+            }
+        }
+    }
+
+    fun filterEvalsStatus(status: String) {
+        _state.update { it.copy(healthEvolution = it.healthEvolution.copy(evalStatusFilter = status)) }
+        refreshHealthEvolution(HealthEvolutionTab.EVALS)
+    }
+
+    fun runEvalsNow(mode: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(healthEvolution = it.healthEvolution.copy(busyAction = "evals.run")) }
+            try {
+                val out = ops.execute("evals.run", input = buildJsonObject { put("mode", mode) })
+                val notice = when (out) {
+                    is OperationExecuteOutcome.Async -> "Benchmark run started in background"
+                    is OperationExecuteOutcome.Completed -> "Benchmark run completed"
+                }
+                _state.update { it.copy(healthEvolution = it.healthEvolution.copy(asyncNotice = notice, busyAction = null)) }
+                refreshHealthEvolution(HealthEvolutionTab.EVALS)
+            } catch (e: Exception) {
+                _state.update { it.copy(healthEvolution = it.healthEvolution.copy(busyAction = null)) }
+                showToast(e.message ?: "Eval run failed", isError = true)
+            }
+        }
+    }
+
+    fun activateEvalCase(id: String) {
+        openOperationConfirm(
+            operationId = "evals.activate",
+            title = "Activate eval $id",
+            input = buildJsonObject { put("id", id) },
+            refreshTarget = "health:${HealthEvolutionTab.EVALS.name}",
+        )
+    }
+
+    fun retireEvalCase(id: String, reason: String) {
+        openOperationConfirm(
+            operationId = "evals.retire",
+            title = "Retire eval $id",
+            input = buildJsonObject {
+                put("id", id)
+                put("reason", reason)
+            },
+            refreshTarget = "health:${HealthEvolutionTab.EVALS.name}",
+        )
+    }
+
+    fun compareEvalRuns(baselineId: String, candidateId: String) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            try {
+                val out = ops.execute(
+                    "evals.compare",
+                    input = buildJsonObject {
+                        put("baseline", baselineId)
+                        put("candidate", candidateId)
+                    },
+                )
+                if (out is OperationExecuteOutcome.Completed) {
+                    val cmp = GovernanceParsers.parseEvalCompare(out.result.data)
+                    _state.update { it.copy(healthEvolution = it.healthEvolution.copy(evalCompare = cmp)) }
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Compare failed", isError = true)
+            }
+        }
+    }
+
+    fun openSmartHome(tab: SmartHomeTab = _state.value.smartHome.activeTab) {
+        _state.update {
+            it.copy(
+                route = AppRoute.SMART_HOME,
+                smartHome = it.smartHome.copy(activeTab = tab),
+            )
+        }
+        refreshSmartHome(tab)
+    }
+
+    fun selectSmartHomeTab(tab: SmartHomeTab) {
+        _state.update { it.copy(smartHome = it.smartHome.copy(activeTab = tab)) }
+        refreshSmartHome(tab)
+    }
+
+    fun refreshSmartHome(tab: SmartHomeTab = _state.value.smartHome.activeTab, silent: Boolean = false) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            if (!silent) {
+                _state.update { it.copy(smartHome = it.smartHome.copy(loading = true, error = null)) }
+            }
+            try {
+                val stOut = ops.execute("home.status")
+                val status = (stOut as? OperationExecuteOutcome.Completed)
+                    ?.let { GovernanceParsers.parseSmartHomeStatus(it.result.data) }
+                    ?: _state.value.smartHome.status
+                val listOut = ops.execute("home.list", input = buildJsonObject { put("include_pending", false) })
+                val entities = (listOut as? OperationExecuteOutcome.Completed)
+                    ?.let { GovernanceParsers.parseSmartHomeEntities(it.result.data) } ?: emptyList()
+
+                var allEntities = _state.value.smartHome.allEntities
+                if (tab == SmartHomeTab.ALLOWLIST || allEntities.isEmpty()) {
+                    val allOut = ops.execute("home.list", input = buildJsonObject { put("include_pending", true) })
+                    allEntities = (allOut as? OperationExecuteOutcome.Completed)
+                        ?.let { GovernanceParsers.parseSmartHomeEntities(it.result.data) } ?: entities
+                }
+                var rules = _state.value.smartHome.rules
+                var overrides = _state.value.smartHome.overrides
+                if (tab == SmartHomeTab.RULES) {
+                    val rulesOut = ops.execute("home.rules-list")
+                    if (rulesOut is OperationExecuteOutcome.Completed) {
+                        val parsed = GovernanceParsers.parseSmartHomeRules(rulesOut.result.data)
+                        rules = parsed.first
+                        overrides = parsed.second
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        smartHome = it.smartHome.copy(
+                            status = status,
+                            entities = entities,
+                            allEntities = allEntities,
+                            rules = rules,
+                            overrides = overrides,
+                            loading = false,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(smartHome = it.smartHome.copy(loading = false, error = e.message ?: "Smart Home unavailable"))
+                }
+            }
+        }
+    }
+
+    fun actuateSmartHomeReversible(entity: SmartHomeEntityItem, service: String, data: Map<String, Any>? = null) {
+        if (!_state.value.smartHome.status.online) {
+            showToast("Home Assistant is offline", isError = true)
+            return
+        }
+        if (entity.isHighHazard) {
+            securityActuateSmartHome(entity, service)
+            return
+        }
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(smartHome = it.smartHome.copy(busyEntityId = entity.entityId)) }
+            try {
+                val input = buildJsonObject {
+                    put("entity_id", entity.entityId)
+                    put("domain", entity.domain)
+                    put("service", service)
+                    if (!data.isNullOrEmpty()) {
+                        put("data", buildJsonObject {
+                            data.forEach { (k, v) ->
+                                when (v) {
+                                    is Number -> put(k, JsonPrimitive(v))
+                                    is Boolean -> put(k, JsonPrimitive(v))
+                                    else -> put(k, JsonPrimitive(v.toString()))
+                                }
+                            }
+                        })
+                    }
+                }
+                val out = ops.execute("home.actuate", input = input)
+                if (out is OperationExecuteOutcome.Completed) {
+                    val result = GovernanceParsers.parseSmartHomeActuateResult(out.result.data)
+                    _state.update {
+                        it.copy(
+                            smartHome = it.smartHome.copy(
+                                recentOverriddenRules = result.overriddenRules,
+                                busyEntityId = null,
+                            ),
+                        )
+                    }
+                    refreshSmartHome(silent = true)
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(smartHome = it.smartHome.copy(busyEntityId = null)) }
+                showToast(e.message ?: "Actuation failed", isError = true)
+            }
+        }
+    }
+
+    fun securityActuateSmartHome(entity: SmartHomeEntityItem, service: String) {
+        if (!_state.value.smartHome.status.online) {
+            showToast("Home Assistant is offline", isError = true)
+            return
+        }
+        openOperationConfirm(
+            operationId = "home.security-actuate",
+            title = "Confirm ${service.replace("_", " ")} on ${entity.friendlyName}",
+            input = buildJsonObject {
+                put("entity_id", entity.entityId)
+                put("domain", entity.domain)
+                put("service", service)
+            },
+            refreshTarget = "smarthome:${SmartHomeTab.CONTROLS.name}",
+        )
+    }
+
+    fun dismissSmartHomeOverriddenBanner() {
+        _state.update { it.copy(smartHome = it.smartHome.copy(recentOverriddenRules = emptyList())) }
+    }
+
+    fun syncSmartHomeDevices() {
+        runSimpleHubAction(
+            busyId = "home.sync",
+            operationId = "home.devices-sync",
+            successToast = "Home Assistant devices synced",
+            refreshTarget = "smarthome:${SmartHomeTab.ALLOWLIST.name}",
+        )
+    }
+
+    fun allowSmartHomeDevice(entityId: String, accessMode: String, hazardClass: String) {
+        val existing = _state.value.smartHome.allEntities.firstOrNull { it.entityId == entityId }
+        val safeHazard = if (existing != null && !GovernanceParsers.isHazardAllowedForFloor(existing.hazardFloor, hazardClass)) {
+            existing.hazardFloor
+        } else {
+            hazardClass
+        }
+        openOperationConfirm(
+            operationId = "home.devices-allow",
+            title = "Allow $entityId ($accessMode)",
+            input = buildJsonObject {
+                put("entity_id", entityId)
+                put("access_mode", accessMode)
+                put("hazard_class", safeHazard)
+            },
+            refreshTarget = "smarthome:${SmartHomeTab.ALLOWLIST.name}",
+        )
+    }
+
+    fun revokeSmartHomeDevice(entityId: String) {
+        runSimpleHubAction(
+            busyId = "home.revoke:$entityId",
+            operationId = "home.devices-revoke",
+            input = buildJsonObject { put("entity_id", entityId) },
+            successToast = "Entity revoked",
+            refreshTarget = "smarthome:${SmartHomeTab.ALLOWLIST.name}",
+        )
+    }
+
+    fun upsertSmartHomeRule(name: String, targetEntityId: String, actionKind: String, enabled: Boolean) {
+        val target = _state.value.smartHome.entities.firstOrNull { it.entityId == targetEntityId }
+        val safeActionKind = if (target?.isHighHazard == true && actionKind == "direct_actuate") {
+            "direct_notify"
+        } else {
+            actionKind
+        }
+        runSimpleHubAction(
+            busyId = "home.rule:$name",
+            operationId = "home.rules-upsert",
+            input = buildJsonObject {
+                put("name", name)
+                put("priority", 10)
+                put("event_kind", "state_changed")
+                put("entity_filter", buildJsonObject { put("entity_ids", buildJsonArray { add(JsonPrimitive(targetEntityId)) }) })
+                put("action_kind", safeActionKind)
+                put("action_config", buildJsonObject { put("target_entity_id", targetEntityId) })
+                put("cooldown_seconds", 60)
+                put("enabled", enabled)
+            },
+            successToast = "Smart Home rule saved",
+            refreshTarget = "smarthome:${SmartHomeTab.RULES.name}",
+        )
+    }
+
+    fun deleteSmartHomeRule(ruleId: String) {
+        openOperationConfirm(
+            operationId = "home.rules-delete",
+            title = "Delete Smart Home rule $ruleId",
+            input = buildJsonObject { put("id", ruleId) },
+            refreshTarget = "smarthome:${SmartHomeTab.RULES.name}",
+        )
+    }
+
+    private fun scheduleSmartHomeCanvasRefresh() {
+        smartHomeCanvasRefreshJob?.cancel()
+        smartHomeCanvasRefreshJob = scope.launch {
+            delay(250L)
+            if (_state.value.route == AppRoute.SMART_HOME || _state.value.smartHomeAvailable) {
+                refreshSmartHome(silent = true)
+            }
+        }
+    }
+
+    private fun ensureNodeRuntime(paired: PairedDeviceState): NodeRuntimeController {
+        val existing = nodeRuntimeController
+        if (existing != null) return existing
+        val port = createNodeApiPort(paired)
+        val created = NodeRuntimeController(
+            api = port,
+            localStore = localStore,
+            deviceId = paired.deviceId,
+            serverPubKey32 = serverPubKeyProvider(),
+            clockEpochMs = nowMs,
+        )
+        nodeRuntimeController = created
+        scope.launch {
+            created.state.collect { nst ->
+                _state.update { st ->
+                    st.copy(
+                        nodeUiState = st.nodeUiState.copy(
+                            visibleUse = nst.visibleUse,
+                            capabilities = if (nst.capabilities.isNotEmpty()) nst.capabilities else st.nodeUiState.capabilities,
+                            errorMessage = nst.errorMessage ?: st.nodeUiState.errorMessage,
+                        ),
+                    )
+                }
+            }
+        }
+        return created
+    }
+
+    private fun createNodeApiPort(paired: PairedDeviceState): NodeApiPort = object : NodeApiPort {
+        override suspend fun getCapabilities(deviceId: String?): NodeCapabilitiesResponse =
+            api.getNodeCapabilities(paired.baseUrl, paired.credential, deviceId)
+
+        override suspend fun enableCapability(
+            capabilityId: String,
+            policy: String?,
+            config: JsonObject?,
+        ): NodeCapabilityEnableResponse = api.enableNodeCapability(
+            paired.baseUrl,
+            paired.credential,
+            capabilityId,
+            NodeCapabilityEnableRequest(policy = policy, config = config),
+        )
+
+        override suspend fun disableCapability(capabilityId: String): NodeCapabilityDisableResponse =
+            api.disableNodeCapability(paired.baseUrl, paired.credential, capabilityId, NodeCapabilityDisableRequest())
+
+        override suspend fun getAudit(deviceId: String?, capability: String?, limit: Int): List<NodeUsageLogEntry> =
+            api.getNodeAudit(paired.baseUrl, paired.credential, deviceId, capability, limit).entries
+
+        override suspend fun uploadArtifact(
+            intentId: String,
+            commandId: String,
+            mediaType: String,
+            bytes: ByteArray,
+        ): NodeArtifactUploadResponse = api.uploadNodeArtifact(
+            paired.baseUrl,
+            paired.credential,
+            intentId,
+            commandId,
+            mediaType,
+            bytes,
+        )
+
+        override suspend fun postEvents(events: List<NodeEventFrame>): NodeEventBatchResponse =
+            api.postNodeEvents(paired.baseUrl, paired.credential, events)
+    }
+
+    internal suspend fun onNodeRealtimeConnected() {
+        val paired = _state.value.paired ?: return
+        val runtime = ensureNodeRuntime(paired)
+        val manifest = platformNodeExecutor.buildManifest(appInForeground)
+        lastNodePermissions = platformNodeExecutor.inspectPermissions()
+        realtime.sendNodeFrame(
+            type = "node.hello",
+            payload = AuraWireJson.encodeToJsonElement(NodeManifestPayload.serializer(), manifest),
+        )
+        runCatching { runtime.flushOfflineEvents() }
+    }
+
+    fun onAppForegroundChanged(foreground: Boolean) {
+        appInForeground = foreground
+        if (_state.value.paired == null) return
+        scope.launch {
+            realtime.sendNodeFrame(
+                type = "node.foreground.update",
+                payload = AuraWireJson.encodeToJsonElement(
+                    NodeForegroundUpdatePayload.serializer(),
+                    NodeForegroundUpdatePayload(appForeground = foreground),
+                ),
+            )
+        }
+    }
+
+    fun refreshNodePermissions() {
+        if (_state.value.paired == null) return
+        val current = platformNodeExecutor.inspectPermissions()
+        if (current != lastNodePermissions) {
+            lastNodePermissions = current
+            val manifest = platformNodeExecutor.buildManifest(appInForeground)
+            scope.launch {
+                realtime.sendNodeFrame(
+                    type = "node.capabilities.update",
+                    payload = AuraWireJson.encodeToJsonElement(NodeManifestPayload.serializer(), manifest),
+                )
+                refreshNodeCapabilities()
+            }
+        }
+    }
+
+    private suspend fun handleNodeHubFrame(paired: PairedDeviceState, frame: HubFrame) {
+        val runtime = ensureNodeRuntime(paired)
+        when (frame.type) {
+            "node.cmd.v1" -> {
+                val cmd = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<NodeCommandFrame>(it) }.getOrNull()
+                } ?: return
+                val canonicalParams = canonicalizeJsonElement(cmd.params)
+                val issuedMs = parseIso8601Millis(cmd.issuedAt) ?: 0L
+                val expiresMs = parseIso8601Millis(cmd.expiresAt) ?: 0L
+                val port = createNodeApiPort(paired)
+                val result = runtime.handleIncomingCommandSuspend(
+                    cmd = cmd,
+                    canonicalParamsJson = canonicalParams,
+                    issuedAtEpochMs = issuedMs,
+                    expiresAtEpochMs = expiresMs,
+                    appForeground = appInForeground,
+                ) { verifiedCmd ->
+                    val remainingMs = (expiresMs - nowMs()).coerceIn(1_000L, 60_000L)
+                    withContext(Dispatchers.Default) {
+                        withTimeoutOrNull(remainingMs) {
+                            platformNodeExecutor.execute(verifiedCmd, port)
+                        } ?: NodeCommandResultFrame(
+                            commandId = verifiedCmd.commandId,
+                            intentId = verifiedCmd.intentId,
+                            status = "timed_out",
+                            errorCode = "lease_expired",
+                            errorMessage = "execution exceeded remaining lease TTL",
+                        )
+                    }
+                }
+                realtime.sendNodeFrame(
+                    type = "node.cmd.result",
+                    payload = AuraWireJson.encodeToJsonElement(NodeCommandResultFrame.serializer(), result),
+                )
+            }
+            "node.policy.updated" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<NodePolicyUpdatedPayload>(it) }.getOrNull()
+                }
+                if (payload != null) {
+                    val drift = runtime.applyPolicyUpdate(payload)
+                    if (drift) {
+                        showToast("Device capability manifest drifted — re-approval required", isError = true)
+                    }
+                }
+                refreshNodeCapabilities()
+            }
+            "node.event.ack" -> {
+                val ack = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<NodeEventAck>(it) }.getOrNull()
+                }
+                if (ack != null && ack.accepted) {
+                    runtime.acknowledgeEvent(ack.dedupeKey)
+                }
+            }
+        }
+    }
+
+    private fun parseIso8601Millis(raw: String): Long? {
+        val m = NODE_ISO_REGEX.matchEntire(raw.trim()) ?: return null
+        val year = m.groupValues[1].toIntOrNull() ?: return null
+        val month = m.groupValues[2].toIntOrNull() ?: return null
+        val day = m.groupValues[3].toIntOrNull() ?: return null
+        val hour = m.groupValues[4].toIntOrNull() ?: return null
+        val minute = m.groupValues[5].toIntOrNull() ?: return null
+        val second = m.groupValues[6].toIntOrNull() ?: return null
+        val frac = m.groupValues[7].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
+        val y = if (month <= 2) year - 1 else year
+        val era = if (y >= 0) y / 400 else (y - 399) / 400
+        val yoe = y - era * 400
+        val doy = (153 * (month + if (month > 2) -3 else 9) + 2) / 5 + day - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        val days = era * 146_097L + doe - 719_468L
+        return ((days * 86_400L) + (hour * 3_600L) + (minute * 60L) + second) * 1_000L + frac
     }
 }
