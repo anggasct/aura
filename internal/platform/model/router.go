@@ -349,6 +349,9 @@ func newAdapter(logger *slog.Logger, name string, spec *Definition, providers ma
 	if resolved.Protocol == "" || spec.Model == "" {
 		return nil, false, nil
 	}
+	if IsImageProtocol(resolved.Protocol) {
+		return nil, false, nil
+	}
 	if spec.Capabilities.EffectiveEgressZone() == EgressZoneLocal {
 		if err := egress.ValidateLocalBaseURL(resolved.BaseURL, spec.Capabilities.AllowLANLocalHTTP); err != nil {
 			return nil, false, newError(ErrorCodeProtocolInvalid, name, "", fmt.Sprintf("invalid local base_url: %v", err))

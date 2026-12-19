@@ -29,6 +29,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - handoff: Inspect, reply to, and release handed-off sessions: list, release (owner), reply (owner)
 - home: Observe and control allowed Home Assistant devices: status, list, actuate?, security-actuate^, rules-list, devices-sync (owner), devices-allow (owner), devices-revoke (owner), rules-upsert (owner), rules-delete (owner)
 - hooks: Inspect and dry-run declarative lifecycle hooks: list (owner), test (owner)
+- images: Generate, edit, and inspect AI-generated image artifacts: generate?, edit?, list, show
 - improve: Inspect and control Aura's measured runtime self-improvement loop: status, list, show, runs, zone (owner), control (owner), run (owner), decide (owner), undo (owner)
 - interpreter: Manage pinned code interpreter runtimes: install (host), list, remove (host)
 - kb: Manage knowledge collections: list, show, check, rebuild (owner), add?, refresh?, remove^, embed^, unembed^, trust (host), untrust (owner), folder add (host), folder list (host), folder sync?, folder remove (host)

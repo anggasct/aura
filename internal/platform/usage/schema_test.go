@@ -58,8 +58,8 @@ func TestUsageConsolidationPoolPreservesReservationsAndEntries(t *testing.T) {
 	}
 
 	var colCount int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('usage_reservation')`).Scan(&colCount); err != nil || colCount != 17 {
-		t.Fatalf("usage_reservation column count = %d (%v), want 17", colCount, err)
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('usage_reservation')`).Scan(&colCount); err != nil || colCount != 18 {
+		t.Fatalf("usage_reservation column count = %d (%v), want 18", colCount, err)
 	}
 	var idxCount int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'usage_reservation' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'`).Scan(&idxCount); err != nil || idxCount != 5 {

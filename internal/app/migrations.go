@@ -47,6 +47,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/delegation"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
+	platformimagegen "github.com/anggasct/aura/internal/platform/imagegen"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -114,6 +115,7 @@ func Schemas() []sqlite.SchemaOwner {
 		telephony.Schema(),
 		avatar.Schema(),
 		meetings.Schema(),
+		platformimagegen.Schema(),
 	}
 }
 

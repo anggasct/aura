@@ -54,6 +54,19 @@ func WithReviewerPoolCaps(dailyMicros, monthlyMicros int64) TurnLedgerOption {
 	}
 }
 
+func WithImageGenPoolCaps(dailyMicros, monthlyMicros, maxPerImage int64, dailyCount, maxPerRequest int) TurnLedgerOption {
+	return func(o *LedgerOptions) {
+		if o.Pools == nil {
+			o.Pools = &PoolCaps{}
+		}
+		o.Pools.ImageGenDailyMicros = dailyMicros
+		o.Pools.ImageGenMonthlyMicros = monthlyMicros
+		o.Pools.ImageGenMaxMicrosPerImage = maxPerImage
+		o.Pools.ImageGenDailyCount = dailyCount
+		o.Pools.ImageGenMaxPerRequest = maxPerRequest
+	}
+}
+
 func NewTurnLedger(cfg *Config, access *principal.Config, db *sql.DB, prices *PriceRegistry, logger *slog.Logger, extra ...TurnLedgerOption) (*Ledger, error) {
 	if cfg == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "usage config must not be nil")

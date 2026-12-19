@@ -92,12 +92,12 @@ func (f *FallbackAdapter) costMicrosFor(definitionID string, u usage.Usage) int6
 	if f.prices != nil {
 		price, err := f.prices.At(definitionID, "USD", time.Now())
 		if err == nil && price != nil {
-			return price.CostMicros(u)
+			return price.CostMicros(&u)
 		}
 	}
 	if def, ok := f.definitions[definitionID]; ok {
 		if price, hasPrice := PriceFromCapabilities(definitionID, &def.Capabilities); hasPrice {
-			return price.CostMicros(u)
+			return price.CostMicros(&u)
 		}
 	}
 	return 0

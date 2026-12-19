@@ -20,6 +20,7 @@ type Price struct {
 	MicrosPerTTSChar         int64
 	MicrosPerVisionFrame     int64
 	MicrosPerTelephonySecond int64
+	MicrosPerImage           int64
 	EffectiveFrom            time.Time
 	EffectiveTo              time.Time
 	Source                   string
@@ -38,6 +39,7 @@ func (p *Price) valid() bool {
 		p.MicrosPerTTSChar >= 0 &&
 		p.MicrosPerVisionFrame >= 0 &&
 		p.MicrosPerTelephonySecond >= 0 &&
+		p.MicrosPerImage >= 0 &&
 		p.MaxReservationRate >= 100
 }
 
@@ -66,7 +68,7 @@ func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
 	if req == nil {
 		return 1
 	}
-	if req.EstimatedAudioSeconds == 0 && req.EstimatedTTSChars == 0 && req.EstimatedVisionFrames == 0 && req.EstimatedTelephonySeconds == 0 {
+	if req.EstimatedAudioSeconds == 0 && req.EstimatedTTSChars == 0 && req.EstimatedVisionFrames == 0 && req.EstimatedTelephonySeconds == 0 && req.EstimatedImages == 0 {
 		return p.ReserveCostMicros(req.KnownInputTokens, req.RequestedMaxOutputTokens)
 	}
 	in := mulChecked(req.KnownInputTokens, p.MicrosPerInputToken)
@@ -75,7 +77,8 @@ func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
 	tts := mulChecked(req.EstimatedTTSChars, p.MicrosPerTTSChar)
 	vision := mulChecked(req.EstimatedVisionFrames, p.MicrosPerVisionFrame)
 	telephony := mulChecked(req.EstimatedTelephonySeconds, p.MicrosPerTelephonySecond)
-	estimate := addChecked(addChecked(addChecked(addChecked(addChecked(in, out), audio), tts), vision), telephony)
+	images := mulChecked(int64(req.EstimatedImages), p.MicrosPerImage)
+	estimate := addChecked(addChecked(addChecked(addChecked(addChecked(addChecked(in, out), audio), tts), vision), telephony), images)
 	if estimate == 0 && req.KnownInputTokens == 0 && req.RequestedMaxOutputTokens == 0 {
 		return 0
 	}
@@ -86,7 +89,10 @@ func (p *Price) ReserveRequestCostMicros(req *ReserveRequest) int64 {
 	return reserved
 }
 
-func (p *Price) CostMicros(usage Usage) int64 {
+func (p *Price) CostMicros(usage *Usage) int64 {
+	if usage == nil {
+		return 0
+	}
 	cacheRate := p.MicrosPerCacheToken
 	if cacheRate == 0 {
 		cacheRate = p.MicrosPerInputToken
@@ -108,6 +114,7 @@ func (p *Price) CostMicros(usage Usage) int64 {
 	total = addChecked(total, mulChecked(usage.TTSCharacters, p.MicrosPerTTSChar))
 	total = addChecked(total, mulChecked(usage.VisionFrames, p.MicrosPerVisionFrame))
 	total = addChecked(total, mulChecked(usage.TelephonySeconds, p.MicrosPerTelephonySecond))
+	total = addChecked(total, mulChecked(usage.GeneratedImages, p.MicrosPerImage))
 	return total
 }
 
@@ -121,10 +128,14 @@ type Usage struct {
 	TTSCharacters    int64
 	VisionFrames     int64
 	TelephonySeconds int64
+	GeneratedImages  int64
 }
 
-func (u Usage) valid() bool {
-	return u.InputTokens >= 0 && u.OutputTokens >= 0 && u.CacheTokens >= 0 && u.CacheWriteTokens >= 0 && u.ReasoningTokens >= 0 && u.AudioSeconds >= 0 && u.TTSCharacters >= 0 && u.VisionFrames >= 0
+func (u *Usage) valid() bool {
+	if u == nil {
+		return false
+	}
+	return u.InputTokens >= 0 && u.OutputTokens >= 0 && u.CacheTokens >= 0 && u.CacheWriteTokens >= 0 && u.ReasoningTokens >= 0 && u.AudioSeconds >= 0 && u.TTSCharacters >= 0 && u.VisionFrames >= 0 && u.TelephonySeconds >= 0 && u.GeneratedImages >= 0
 }
 
 type PriceRegistry struct {
@@ -149,6 +160,29 @@ func (r *PriceRegistry) Put(p *Price) error {
 func (r *PriceRegistry) At(modelDefinitionID, currency string, at time.Time) (*Price, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.atLocked(modelDefinitionID, currency, at), nil
+}
+
+func (r *PriceRegistry) ResolveImagePrice(modelDefinitionID, quality, size, currency string, at time.Time) *Price {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	candidates := make([]string, 0, 4)
+	if quality != "" && size != "" {
+		candidates = append(candidates, "image_gen:"+modelDefinitionID+":"+quality+":"+size)
+	}
+	if quality != "" {
+		candidates = append(candidates, "image_gen:"+modelDefinitionID+":"+quality)
+	}
+	candidates = append(candidates, "image_gen:"+modelDefinitionID, modelDefinitionID)
+	for _, key := range candidates {
+		if p := r.atLocked(key, currency, at); p != nil {
+			return p
+		}
+	}
+	return nil
+}
+
+func (r *PriceRegistry) atLocked(modelDefinitionID, currency string, at time.Time) *Price {
 	var best *Price
 	for i := range r.prices {
 		p := &r.prices[i]
@@ -159,7 +193,7 @@ func (r *PriceRegistry) At(modelDefinitionID, currency string, at time.Time) (*P
 			best = p
 		}
 	}
-	return best, nil
+	return best
 }
 
 func (r *PriceRegistry) All() []Price {

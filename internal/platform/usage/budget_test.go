@@ -88,7 +88,7 @@ func TestBudgetedReservesAndSettles(t *testing.T) {
 	if en.Accounting != accountingReported {
 		t.Errorf("accounting = %q, want reported", en.Accounting)
 	}
-	want := testPrice("primary").CostMicros(Usage{InputTokens: 50, OutputTokens: 100})
+	want := testPrice("primary").CostMicros(&Usage{InputTokens: 50, OutputTokens: 100})
 	if en.CostMicros != want {
 		t.Errorf("cost = %d, want %d", en.CostMicros, want)
 	}
@@ -418,11 +418,11 @@ func TestBudgetedSettlesCacheAndReasoningTokens(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("entries = %d, want 1", len(entries))
 	}
-	want := testPrice("primary").CostMicros(Usage{InputTokens: 50, OutputTokens: 100, CacheTokens: 30, ReasoningTokens: 7})
+	want := testPrice("primary").CostMicros(&Usage{InputTokens: 50, OutputTokens: 100, CacheTokens: 30, ReasoningTokens: 7})
 	if entries[0].CostMicros != want {
 		t.Errorf("cost = %d, want %d (cache/reasoning must be priced, not dropped)", entries[0].CostMicros, want)
 	}
-	if entries[0].CostMicros <= testPrice("primary").CostMicros(Usage{InputTokens: 50, OutputTokens: 100}) {
+	if entries[0].CostMicros <= testPrice("primary").CostMicros(&Usage{InputTokens: 50, OutputTokens: 100}) {
 		t.Errorf("cost = %d, want strictly more than input+output-only cost (cache/reasoning ignored)", entries[0].CostMicros)
 	}
 }
@@ -451,7 +451,7 @@ func TestBudgetedSettlesCacheWriteTokens(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("entries = %d, want 1", len(entries))
 	}
-	want := testPrice("primary").CostMicros(Usage{
+	want := testPrice("primary").CostMicros(&Usage{
 		InputTokens:      50,
 		OutputTokens:     100,
 		CacheTokens:      30,
@@ -609,7 +609,7 @@ func TestBudgetedAttributesSpendToPersona(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	perCall := testPrice("primary").CostMicros(Usage{InputTokens: 50, OutputTokens: 100})
+	perCall := testPrice("primary").CostMicros(&Usage{InputTokens: 50, OutputTokens: 100})
 	want := map[string]int64{"": perCall, "kuma": 2 * perCall, "main": perCall}
 	if len(spends) != len(want) {
 		t.Fatalf("spends = %+v, want %d personas", spends, len(want))

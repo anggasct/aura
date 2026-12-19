@@ -52,11 +52,11 @@ func TestPriceCostDeterministic(t *testing.T) {
 	p := testPrice("primary")
 	u := Usage{InputTokens: 1000, OutputTokens: 500, CacheTokens: 200, ReasoningTokens: 50}
 	want := int64(1000*10 + 500*30 + 200*2 + 50*5)
-	got := p.CostMicros(u)
+	got := p.CostMicros(&u)
 	if got != want {
 		t.Errorf("CostMicros = %d, want %d", got, want)
 	}
-	if got != p.CostMicros(u) {
+	if got != p.CostMicros(&u) {
 		t.Errorf("CostMicros is not deterministic")
 	}
 }
@@ -209,7 +209,7 @@ func TestPriceCostDisjointBucketsAndConservativeFallbacks(t *testing.T) {
 		ReasoningTokens:  40,
 	}
 	wantExplicit := int64(100*30 + 400*3 + 50*38 + 60*150 + 40*150)
-	if got := explicit.CostMicros(u); got != wantExplicit {
+	if got := explicit.CostMicros(&u); got != wantExplicit {
 		t.Fatalf("explicit CostMicros = %d, want %d", got, wantExplicit)
 	}
 
@@ -222,7 +222,7 @@ func TestPriceCostDisjointBucketsAndConservativeFallbacks(t *testing.T) {
 		MaxReservationRate:   100,
 	}
 	wantFallback := int64((100+400+50)*30 + (60+40)*150)
-	if got := fallback.CostMicros(u); got != wantFallback {
+	if got := fallback.CostMicros(&u); got != wantFallback {
 		t.Fatalf("fallback CostMicros = %d, want %d", got, wantFallback)
 	}
 
@@ -273,7 +273,7 @@ func TestPriceCostMicrosSaturatesWithoutOverflow(t *testing.T) {
 		EffectiveFrom:            time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 		MaxReservationRate:       200,
 	}
-	cost := p.CostMicros(Usage{
+	cost := p.CostMicros(&Usage{
 		InputTokens:      10,
 		OutputTokens:     10,
 		CacheTokens:      10,

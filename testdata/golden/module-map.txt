@@ -43,6 +43,7 @@ internal/platform/
   internal/platform/health
   internal/platform/hooks
   internal/platform/hooks/ops (package hooksops)
+  internal/platform/imagegen
   internal/platform/llm
   internal/platform/logging
   internal/platform/model
@@ -128,6 +129,7 @@ internal/modules/
   internal/modules/gittools
   internal/modules/goals
   internal/modules/handoff
+  internal/modules/imagegen
   internal/modules/knowledge
   internal/modules/knowledge/knowledgetest
   internal/modules/limitation

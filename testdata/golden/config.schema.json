@@ -3240,6 +3240,24 @@
                     "x-aura-tier": 1,
                     "x-aura-widget": "toggle"
                   },
+                  "image_generation": {
+                    "type": "boolean",
+                    "x-aura-biometric": "never",
+                    "x-aura-group": "models",
+                    "x-aura-mesh-scope": "global",
+                    "x-aura-reload": "hot",
+                    "x-aura-tier": 1,
+                    "x-aura-widget": "toggle"
+                  },
+                  "image_edit": {
+                    "type": "boolean",
+                    "x-aura-biometric": "never",
+                    "x-aura-group": "models",
+                    "x-aura-mesh-scope": "global",
+                    "x-aura-reload": "hot",
+                    "x-aura-tier": 1,
+                    "x-aura-widget": "toggle"
+                  },
                   "reasoning": {
                     "type": "boolean",
                     "x-aura-biometric": "never",
@@ -3322,6 +3340,15 @@
                     "x-aura-widget": "number"
                   },
                   "micros_per_reasoning_token": {
+                    "type": "integer",
+                    "x-aura-biometric": "never",
+                    "x-aura-group": "models",
+                    "x-aura-mesh-scope": "global",
+                    "x-aura-reload": "hot",
+                    "x-aura-tier": 1,
+                    "x-aura-widget": "number"
+                  },
+                  "micros_per_image": {
                     "type": "integer",
                     "x-aura-biometric": "never",
                     "x-aura-group": "models",
@@ -7141,6 +7168,223 @@
       "x-aura-mesh-scope": "global",
       "x-aura-reload": "hot",
       "x-aura-tier": 1,
+      "x-aura-widget": "section"
+    },
+    "image_generation": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "toggle"
+        },
+        "route": {
+          "type": "object",
+          "properties": {
+            "primary": {
+              "type": "string",
+              "x-aura-biometric": "always",
+              "x-aura-group": "advanced",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-tier": 2,
+              "x-aura-widget": "text"
+            },
+            "fallbacks": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-aura-biometric": "always",
+                "x-aura-group": "advanced",
+                "x-aura-mesh-scope": "node_local",
+                "x-aura-reload": "restart",
+                "x-aura-tier": 2,
+                "x-aura-widget": "text"
+              },
+              "x-aura-biometric": "always",
+              "x-aura-group": "advanced",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-tier": 2,
+              "x-aura-widget": "list"
+            }
+          },
+          "additionalProperties": false,
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "section"
+        },
+        "default_size": {
+          "type": "string",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "text"
+        },
+        "default_quality": {
+          "type": "string",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "text"
+        },
+        "default_count": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "max_images_per_request": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "max_images_per_day": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "max_micros_per_image": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "daily_budget_micros": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "monthly_budget_micros": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "max_output_bytes": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "max_output_pixels": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "max_output_dimension": {
+          "type": "integer",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "number"
+        },
+        "request_timeout": {
+          "type": "string",
+          "pattern": "^[-+]?(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "duration"
+        },
+        "preserve_c2pa": {
+          "type": "boolean",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "toggle"
+        },
+        "store_prompt": {
+          "type": "boolean",
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "toggle"
+        },
+        "comfyui_workflows": {
+          "type": "object",
+          "properties": {
+            "generate_template_file": {
+              "type": "string",
+              "x-aura-biometric": "always",
+              "x-aura-group": "advanced",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-tier": 2,
+              "x-aura-widget": "text"
+            },
+            "edit_template_file": {
+              "type": "string",
+              "x-aura-biometric": "always",
+              "x-aura-group": "advanced",
+              "x-aura-mesh-scope": "node_local",
+              "x-aura-reload": "restart",
+              "x-aura-tier": 2,
+              "x-aura-widget": "text"
+            }
+          },
+          "additionalProperties": false,
+          "x-aura-biometric": "always",
+          "x-aura-group": "advanced",
+          "x-aura-mesh-scope": "node_local",
+          "x-aura-reload": "restart",
+          "x-aura-tier": 2,
+          "x-aura-widget": "section"
+        }
+      },
+      "additionalProperties": false,
+      "x-aura-biometric": "always",
+      "x-aura-group": "advanced",
+      "x-aura-mesh-scope": "node_local",
+      "x-aura-reload": "restart",
+      "x-aura-tier": 2,
       "x-aura-widget": "section"
     },
     "speech": {

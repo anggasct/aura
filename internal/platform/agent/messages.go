@@ -102,6 +102,7 @@ const (
 	MessageCommandSummaryBroadcast     = "command_summary_broadcast"
 	MessageCommandSummaryBrowser       = "command_summary_browser"
 	MessageCommandSummaryCanvas        = "command_summary_canvas"
+	MessageCommandSummaryImages        = "command_summary_images"
 	MessageCommandSummaryCenter        = "command_summary_center"
 	MessageCommandSummaryChildren      = "command_summary_children"
 	MessageCommandSummaryStaff         = "command_summary_staff"
@@ -308,6 +309,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryBroadcast:     "Inspect and send proactive owner notifications",
 		MessageCommandSummaryBrowser:       "Manage pinned headless browser runtime and active session",
 		MessageCommandSummaryCanvas:        "Present, update, list, and dismiss native interactive canvas panels",
+		MessageCommandSummaryImages:        "Generate, edit, list, and inspect AI-generated image artifacts",
 		MessageCommandSummaryCenter:        "Inspect, steer, and cancel Command Center runs",
 		MessageCommandSummaryChildren:      "Inspect and manage durable child agent runs",
 		MessageCommandSummaryStaff:         "Delegate tasks to specialist personas and manage clarifications",
@@ -457,6 +459,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryBroadcast:     "Periksa dan kirim notifikasi proaktif pemilik",
 		MessageCommandSummaryBrowser:       "Kelola runtime browser headless dan sesi aktif",
 		MessageCommandSummaryCanvas:        "Tampilkan, perbarui, lihat, dan tutup panel kanvas interaktif native",
+		MessageCommandSummaryImages:        "Buat, edit, lihat daftar, dan periksa artefak gambar buatan AI",
 		MessageCommandSummaryCenter:        "Periksa, arahkan, dan batalkan run Command Center",
 		MessageCommandSummaryChildren:      "Periksa dan kelola run child agent",
 		MessageCommandSummaryStaff:         "Delegasikan tugas ke persona spesialis dan kelola klarifikasi",

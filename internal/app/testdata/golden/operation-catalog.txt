@@ -153,6 +153,10 @@ home.security-actuate exposure=agent risk=destructive commit=external fresh=true
 home.status exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=true grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_home_status
 hooks.list exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 hooks.test exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+images.edit exposure=agent risk=change commit=external fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=true grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_images_edit
+images.generate exposure=agent risk=change commit=external fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=true grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_images_generate
+images.list exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_images_list
+images.show exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_images_show
 improve.control exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 improve.decide exposure=owner risk=trust_grant commit=transactional fresh=false notice=false sink=false untrusted=false preview=true confirm=preview_with_code network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 improve.list exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_improve_list

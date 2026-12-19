@@ -859,7 +859,7 @@ func (r *SessionRunner) computeCostMicros(definitionID, modelName string, totals
 	if err != nil || price == nil {
 		return 0
 	}
-	return price.CostMicros(totals)
+	return price.CostMicros(&totals)
 }
 
 func (r *SessionRunner) CancelSession(ctx context.Context, sessionID string) error {

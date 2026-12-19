@@ -4748,6 +4748,345 @@
       "untrusted_output": true
     },
     {
+      "key": "aura_images_edit@v1",
+      "name": "aura_images_edit",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Edit or inpaint an existing image artifact\n\nEdits an existing owner image artifact with a text prompt and optional mask/reference images, linking lineage to the parent artifact.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/images.edit/v1",
+        "type": "object",
+        "properties": {
+          "source_artifact_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "source image artifact id to edit"
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "description": "edit instruction prompt"
+          },
+          "mask_artifact_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional inpaint mask artifact id"
+          },
+          "negative_prompt": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "optional elements to avoid"
+          },
+          "size": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "image dimensions WxH (e.g. 1024x1024)"
+          },
+          "quality": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "standard",
+              "high"
+            ],
+            "description": "image quality tier",
+            "default": "standard"
+          },
+          "background": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "opaque",
+              "transparent"
+            ],
+            "description": "background mode"
+          },
+          "count": {
+            "type": "integer",
+            "description": "number of variants to generate (1..4)"
+          },
+          "seed": {
+            "type": "integer",
+            "description": "optional deterministic seed"
+          },
+          "route": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional model definition id override"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional target session id"
+          },
+          "reference_artifact_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "description": "optional reference image artifact ids"
+          }
+        },
+        "required": [
+          "source_artifact_id",
+          "prompt"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "source_artifact_id",
+        "prompt",
+        "mask_artifact_id",
+        "negative_prompt",
+        "size",
+        "quality",
+        "background",
+        "count",
+        "seed",
+        "route",
+        "session_id",
+        "reference_artifact_ids"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "images.edit",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_images_generate@v1",
+      "name": "aura_images_generate",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Generate one or more images from a text prompt\n\nGenerates local owner image artifacts via the configured image generation provider and returns metadata-only image_ref.v1 references.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/images.generate/v1",
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "description": "image generation prompt"
+          },
+          "negative_prompt": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "optional elements to avoid"
+          },
+          "size": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "image dimensions WxH (e.g. 1024x1024)"
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "aspect ratio (e.g. 1:1, 16:9, 9:16, 4:3)"
+          },
+          "quality": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "standard",
+              "high"
+            ],
+            "description": "image quality tier",
+            "default": "standard"
+          },
+          "style": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional visual style hint"
+          },
+          "background": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "opaque",
+              "transparent"
+            ],
+            "description": "background mode"
+          },
+          "count": {
+            "type": "integer",
+            "description": "number of image variants to generate (1..4)"
+          },
+          "seed": {
+            "type": "integer",
+            "description": "optional deterministic generation seed"
+          },
+          "route": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "optional model definition id override"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional target session id"
+          },
+          "reference_artifact_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "description": "optional reference image artifact ids"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "prompt",
+        "negative_prompt",
+        "size",
+        "aspect_ratio",
+        "quality",
+        "style",
+        "background",
+        "count",
+        "seed",
+        "route",
+        "session_id",
+        "reference_artifact_ids"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "images.generate",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_images_list@v1",
+      "name": "aura_images_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List generated image artifacts\n\nLists non-deleted generated images owned by the caller with optional session or parent artifact filtering and cursor pagination.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/images.list/v1",
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional session filter"
+          },
+          "parent_artifact_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional parent artifact filter"
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "pagination cursor"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "maximum items to return (1..50)"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "session_id",
+        "parent_artifact_id",
+        "cursor",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "images.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_images_show@v1",
+      "name": "aura_images_show",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Show provenance and lineage for a generated image\n\nReturns full provenance metadata, ancestor and child lineage, Ed25519 signature verification status, and image_ref.v1 metadata.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/images.show/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "generated image id or artifact id"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "id"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "images.show",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_improve_list@v1",
       "name": "aura_improve_list",
       "version": "v1",
@@ -15464,6 +15803,70 @@
     },
     {
       "tool_name": "aura_home_status",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_images_edit",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_images_generate",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_images_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_images_show",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

@@ -48,6 +48,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
+	imagegenmod "github.com/anggasct/aura/internal/modules/imagegen"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
@@ -89,6 +90,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/hooks"
 	hooksops "github.com/anggasct/aura/internal/platform/hooks/ops"
+	platformimagegen "github.com/anggasct/aura/internal/platform/imagegen"
 	"github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/logging"
 	"github.com/anggasct/aura/internal/platform/model"
@@ -953,6 +955,7 @@ type serverBuild struct {
 	nodesMod                 *nodes.Module
 	nodeTransport            *deferredAppNodeTransport
 	canvasMod                *canvas.Module
+	imageGenMod              *imagegenmod.Module
 	talkMod                  *talk.Module
 	telephonyMod             *telephony.Module
 	avatarMod                *avatar.Module
@@ -1569,6 +1572,13 @@ func (b *build) buildKernel(ctx context.Context) error {
 	ledger, err := usage.NewTurnLedger(
 		&b.cfg.Usage, b.cfg.Access, b.db, b.prices, b.logger,
 		usage.WithReviewerPoolCaps(b.cfg.Reviewer.Budget.DailyCapMicros, b.cfg.Reviewer.Budget.MonthlyCapMicros),
+		usage.WithImageGenPoolCaps(
+			b.cfg.ImageGeneration.DailyBudgetMicros,
+			b.cfg.ImageGeneration.MonthlyBudgetMicros,
+			b.cfg.ImageGeneration.MaxMicrosPerImage,
+			b.cfg.ImageGeneration.MaxImagesPerDay,
+			b.cfg.ImageGeneration.MaxImagesPerRequest,
+		),
 	)
 	if err != nil {
 		return err
@@ -2697,6 +2707,32 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if err := b.registerModule("canvas", s.canvasMod); err != nil {
 		return err
 	}
+	var imgCircuits *model.CircuitManager
+	if b.models != nil {
+		imgCircuits = b.models.Circuits()
+	}
+	imageGenMod, imageGenReady, err := buildImageGenModule(&imageGenModuleWiring{
+		cfg:       cfg,
+		db:        db,
+		hub:       s.appHub,
+		artifacts: b.artifacts,
+		ledger:    b.ledger,
+		identity:  s.appIdentity,
+		circuits:  imgCircuits,
+		now:       b.clock.Now,
+		logger:    logger,
+	})
+	if err != nil {
+		return err
+	}
+	if imageGenReady && imageGenMod != nil {
+		s.imageGenMod = imageGenMod
+		if err := b.registerModule("imagegen", s.imageGenMod); err != nil {
+			return err
+		}
+	} else if err := b.registerModule("imagegen", imagegenmod.UnavailableOperations()); err != nil {
+		return err
+	}
 	s.smarthomeMod, err = buildSmartHomeModule(&smarthomeModuleWiring{
 		cfg:         cfg,
 		db:          db,
@@ -3608,11 +3644,15 @@ func (b *build) buildProbe() error {
 		if s.meetingsMod != nil && operationGroupEnabled(cfg, meetings.GroupName) {
 			meetingsSvc = s.meetingsMod.Service()
 		}
+		var imagesSvc platformimagegen.Service
+		if s.imageGenMod != nil {
+			imagesSvc = s.imageGenMod.Service()
+		}
 		appSrv, appChecks, appErr := buildAppChannel(
 			cfg, b.db, s.appIdentity, s.appStore, b.engine, b.registry, s.appHub,
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
-			s.canvasMod.Service(), s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), meetingsSvc, s.reviewerMod, nodesSvc,
+			s.canvasMod.Service(), imagesSvc, s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), meetingsSvc, s.reviewerMod, nodesSvc,
 			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			b.logger,

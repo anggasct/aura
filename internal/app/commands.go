@@ -41,6 +41,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/goals"
 	"github.com/anggasct/aura/internal/modules/handoff"
+	imagegenmod "github.com/anggasct/aura/internal/modules/imagegen"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
 	"github.com/anggasct/aura/internal/modules/mcp"
@@ -242,6 +243,7 @@ func operationCatalogs() []operation.Catalog {
 		ambient.Catalog(),
 		principalops.GrantsCatalog(),
 		handoff.Catalog(),
+		imagegenmod.Catalog(),
 		hooksops.Catalog(),
 		codeexec.Catalog(),
 		schedule.Catalog(),
@@ -1428,6 +1430,20 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	imageGenOps := imagegenmod.UnavailableOperations()
+	var cliCircuits *model.CircuitManager
+	if a.models != nil {
+		cliCircuits = a.models.Circuits()
+	}
+	if imageGenMod, ok, igErr := buildImageGenModule(&imageGenModuleWiring{
+		cfg:      cfg,
+		db:       a.db,
+		circuits: cliCircuits,
+		now:      time.Now,
+		logger:   a.logger,
+	}); igErr == nil && ok && imageGenMod != nil {
+		imageGenOps, _ = imagegenmod.NewOperations(imageGenMod.Service())
+	}
 	talkMod, err := talk.New(&talk.ModuleDeps{
 		DB:           a.db,
 		SpeechConfig: cfg.Speech,
@@ -1566,6 +1582,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		smarthomeMod.Bindings(),
 		ambientMod.Bindings(),
 		handoffOperations.Bindings(),
+		imageGenOps.Bindings(),
 		interpreterOperations.Bindings(),
 		browserOperations.Bindings(),
 		operations.Bindings(),

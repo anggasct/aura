@@ -303,5 +303,5 @@ func (p *PriceRegistryPricer) PriceUsage(modelDefinitionID string, u usage.Usage
 	if err != nil || price == nil {
 		return 0, errorf(ErrorCodeModelUnpriced, "model %q has no price entry for currency %q", modelDefinitionID, currency)
 	}
-	return price.CostMicros(u), nil
+	return price.CostMicros(&u), nil
 }

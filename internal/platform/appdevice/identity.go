@@ -176,6 +176,28 @@ func (id *ServerIdentity) SignGlobalConfigEnvelope(payload []byte) ([]byte, erro
 	return ed25519.Sign(id.privateKey, payload), nil
 }
 
+func (id *ServerIdentity) SignImageProvenance(payload []byte) ([]byte, error) {
+	if id == nil || len(id.privateKey) != ed25519.PrivateKeySize {
+		return nil, invalidArg("server identity is not initialized")
+	}
+	const domainPrefix = "aura-image-provenance-v1\x00"
+	if !strings.HasPrefix(string(payload), domainPrefix) {
+		return nil, invalidArg("payload does not carry image provenance domain prefix")
+	}
+	return ed25519.Sign(id.privateKey, payload), nil
+}
+
+func VerifyImageProvenance(pub ed25519.PublicKey, payload, sig []byte) bool {
+	const domainPrefix = "aura-image-provenance-v1\x00"
+	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
+		return false
+	}
+	if !strings.HasPrefix(string(payload), domainPrefix) {
+		return false
+	}
+	return ed25519.Verify(pub, payload, sig)
+}
+
 func CanonicalPublicBaseURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

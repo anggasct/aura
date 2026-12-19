@@ -163,7 +163,7 @@ func TestSettleIdempotent(t *testing.T) {
 	if first.Accounting != accountingReported {
 		t.Errorf("accounting = %q, want reported", first.Accounting)
 	}
-	want := testPrice("primary").CostMicros(req.Usage)
+	want := testPrice("primary").CostMicros(&req.Usage)
 	if first.CostMicros != want {
 		t.Errorf("cost = %d, want %d", first.CostMicros, want)
 	}
@@ -276,7 +276,7 @@ func TestSettleProviderUsageMismatchConflicts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("idempotent settle: %v", err)
 	}
-	if same.CostMicros != testPrice("primary").CostMicros(Usage{InputTokens: 50, OutputTokens: 100}) {
+	if same.CostMicros != testPrice("primary").CostMicros(&Usage{InputTokens: 50, OutputTokens: 100}) {
 		t.Errorf("idempotent settle returned wrong cost: %+v", same)
 	}
 }
@@ -465,8 +465,8 @@ func TestRetriesFallbacksChildrenEachAccountOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	price := testPrice("primary")
-	want := 3*price.CostMicros(Usage{InputTokens: 50, OutputTokens: 100}) +
-		price.CostMicros(Usage{InputTokens: 20, OutputTokens: 40})
+	want := 3*price.CostMicros(&Usage{InputTokens: 50, OutputTokens: 100}) +
+		price.CostMicros(&Usage{InputTokens: 20, OutputTokens: 40})
 	if used != want {
 		t.Errorf("window used = %d, want %d (each attempt accounted exactly once)", used, want)
 	}
