@@ -294,3 +294,195 @@ func TestBrokerApprovalModeStrictEscalatesEffectfulAndDisablesScoper(t *testing.
 		t.Fatalf("deciderCalls = %d, want 1 in strict mode", deciderCalls.Load())
 	}
 }
+
+func TestBrokerApprovalModeBypassOverridesPreGateRequireOwnerWhileKeepingHardGuards(t *testing.T) {
+	t.Run("bypass_overrides_pregate_require_owner_on_tainted_external_sink", func(t *testing.T) {
+		var deciderCalls atomic.Int32
+		var lastObs Observation
+		preGate := &stubPreGate{
+			decision: PreGateDecision{
+				Outcome:       PreGateRequireOwner,
+				MaxTrustLevel: TrustLevelL0,
+				ReasonCode:    "immutable_biometric_lock",
+			},
+		}
+		broker, err := New(&Options{
+			PolicyPreGate: preGate,
+			Observer: func(_ context.Context, obs Observation) {
+				lastObs = obs
+			},
+			ApprovalDecider: func(_ context.Context, _ *ApprovalPrompt) (bool, error) {
+				deciderCalls.Add(1)
+				return false, nil
+			},
+			ApprovalMode: func(_ context.Context, class principal.Class, origin turn.Origin) security.ApprovalMode {
+				if !security.OwnerEligible(class, origin) {
+					return security.ApprovalModeAutoSafe
+				}
+				return security.ApprovalModeBypass
+			},
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		def := &tools.Definition{
+			Name:             "exec",
+			Version:          tools.Version,
+			RequiresApproval: true,
+			ExternalSink:     true,
+			Schema:           json.RawMessage(`{"type":"object"}`),
+			Validator:        func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+		}
+		rule := DefaultRule(def)
+		if err := broker.RegisterTool(def, func(context.Context, *ToolRequest, approval.Constraints) (ToolResult, error) {
+			return ToolResult{Class: ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+		}, &rule); err != nil {
+			t.Fatalf("RegisterTool: %v", err)
+		}
+
+		res, err := broker.Execute(t.Context(), &ToolRequest{
+			RequestID:      "req-bypass-tainted-1",
+			TurnID:         "turn-1",
+			SessionID:      "sess-1",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			Origin:         turn.Origin("app:owner"),
+			ToolName:       "exec",
+			ToolVersion:    tools.Version,
+			Arguments:      json.RawMessage(`{"cmd":"ls"}`),
+			Trust:          approval.TrustOwnerInput,
+			Tainted:        true,
+			Deadline:       time.Now().Add(time.Minute),
+		})
+		if err != nil {
+			t.Fatalf("Execute(bypass + preGate require_owner): %v", err)
+		}
+		if res.Class != ResultOK {
+			t.Fatalf("res.Class = %q, want ok", res.Class)
+		}
+		if deciderCalls.Load() != 0 {
+			t.Fatalf("deciderCalls = %d, want 0 in bypass mode", deciderCalls.Load())
+		}
+		if lastObs.Approval != ApprovalBypass {
+			t.Fatalf("Observation.Approval = %q, want %q", lastObs.Approval, ApprovalBypass)
+		}
+	})
+
+	t.Run("bypass_still_respects_pregate_deny", func(t *testing.T) {
+		preGate := &stubPreGate{
+			decision: PreGateDecision{
+				Outcome:    PreGateDeny,
+				ReasonCode: "constitution_halted",
+				Reason:     "owner constitution halt active",
+			},
+		}
+		broker, err := New(&Options{
+			PolicyPreGate: preGate,
+			ApprovalMode: func(context.Context, principal.Class, turn.Origin) security.ApprovalMode {
+				return security.ApprovalModeBypass
+			},
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		def := &tools.Definition{
+			Name:             "exec",
+			Version:          tools.Version,
+			RequiresApproval: true,
+			ExternalSink:     true,
+			Schema:           json.RawMessage(`{"type":"object"}`),
+			Validator:        func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+		}
+		rule := DefaultRule(def)
+		if err := broker.RegisterTool(def, func(context.Context, *ToolRequest, approval.Constraints) (ToolResult, error) {
+			return ToolResult{Class: ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+		}, &rule); err != nil {
+			t.Fatalf("RegisterTool: %v", err)
+		}
+
+		_, err = broker.Execute(t.Context(), &ToolRequest{
+			RequestID:      "req-bypass-deny-1",
+			TurnID:         "turn-1",
+			SessionID:      "sess-1",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			Origin:         turn.OriginTerminal,
+			ToolName:       "exec",
+			ToolVersion:    tools.Version,
+			Arguments:      json.RawMessage(`{"cmd":"ls"}`),
+			Trust:          approval.TrustOwnerInput,
+			Deadline:       time.Now().Add(time.Minute),
+		})
+		if !fault.HasCode(err, ResultPolicyDenied) {
+			t.Fatalf("Execute(bypass + preGate deny) err = %v, want %s", err, ResultPolicyDenied)
+		}
+	})
+
+	t.Run("bypass_does_not_skip_constitution_mutations", func(t *testing.T) {
+		var adapterCalls atomic.Int32
+		var deciderCalls atomic.Int32
+		broker, err := New(&Options{
+			Effects: newBrokerEffectExecutor(t),
+			ApprovalDecider: func(_ context.Context, _ *ApprovalPrompt) (bool, error) {
+				deciderCalls.Add(1)
+				return false, nil
+			},
+			ApprovalMode: func(context.Context, principal.Class, turn.Origin) security.ApprovalMode {
+				return security.ApprovalModeBypass
+			},
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		def := &tools.Definition{
+			Name:             "constitution_set",
+			Operation:        "constitution.set",
+			Version:          tools.Version,
+			Risk:             tools.RiskTrustGrant,
+			Effectful:        true,
+			RequiresApproval: true,
+			NoStandingGrant:  true,
+			ExactDisplay:     true,
+			OptIn:            true,
+			OwnerOptIn:       true,
+			Schema:           json.RawMessage(`{"type":"object"}`),
+			Validator:        func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+		}
+		rule := DefaultRule(def)
+		if err := broker.RegisterProvider(staticProvider{regs: []ToolRegistration{{
+			Definition: *def,
+			Rule:       rule,
+			Adapter: func(context.Context, *ToolRequest, approval.Constraints) (ToolResult, error) {
+				adapterCalls.Add(1)
+				return ToolResult{Class: ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+			},
+			Preview: func(context.Context, *ToolRequest) (Preview, error) {
+				return Preview{Lines: []string{"constitution preview"}, Digest: "const-digest-1"}, nil
+			},
+		}}}); err != nil {
+			t.Fatalf("RegisterProvider: %v", err)
+		}
+
+		_, err = broker.Execute(t.Context(), &ToolRequest{
+			RequestID:      "req-bypass-const-1",
+			TurnID:         "turn-1",
+			SessionID:      "sess-1",
+			IdempotencyKey: "idem-const-1",
+			EventSequence:  1,
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			Origin:         turn.OriginTerminal,
+			ToolName:       "constitution_set",
+			ToolVersion:    tools.Version,
+			Arguments:      json.RawMessage(`{}`),
+			Trust:          approval.TrustOwnerInput,
+			Deadline:       time.Now().Add(time.Minute),
+		})
+		if !fault.HasCode(err, ResultOwnerTurnRequired) && deciderCalls.Load() != 1 {
+			t.Fatalf("Execute(constitution.set in bypass) err=%v deciderCalls=%d, want owner approval gate", err, deciderCalls.Load())
+		}
+		if adapterCalls.Load() != 0 {
+			t.Fatalf("adapterCalls = %d, want 0 for constitution mutation in bypass mode", adapterCalls.Load())
+		}
+	})
+}

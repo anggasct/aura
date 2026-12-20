@@ -916,8 +916,9 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	}
 	class := requestClass(&canonical)
 	mode := b.effectiveApprovalMode(ctx, canonical.PrincipalClass, canonical.Origin)
+	constitutionMutation := strings.HasPrefix(definition.Operation, "constitution.")
 	purchaseRequiresOwner := definition.ActionCategory == tools.ActionCategoryPurchase
-	bypass := mode == security.ApprovalModeBypass && !purchaseRequiresOwner
+	bypass := mode == security.ApprovalModeBypass && !purchaseRequiresOwner && !constitutionMutation
 	strict := mode == security.ApprovalModeStrict
 	var previewLines []string
 	var dynDecision DynamicPolicyDecision
@@ -1101,7 +1102,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			policyOutcome = PolicyOutcomeDeny
 			return ToolResult{}, err
 		}
-	case bypass && decision.Outcome == approval.OutcomeRequireApproval && !preGatePinsOwner:
+	case bypass && decision.Outcome == approval.OutcomeRequireApproval:
 		if definition.Operation == "" {
 			b.mu.RLock()
 			hasPreviewer := b.previewers[definition.Key()] != nil
