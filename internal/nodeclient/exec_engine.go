@@ -659,6 +659,12 @@ func (r *Runner) toolGrepSearch(frame *ExecFrame, ws *WorkspaceConfig) ExecResul
 		return res
 	}
 	defer func() { _ = root.Close() }()
+	if err := verifyResolvedWorkspacePath(ws, root, rel, false); err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
 	type matchItem struct {
 		Path string `json:"path"`
 		Line int    `json:"line"`
@@ -745,6 +751,12 @@ func (r *Runner) toolFindFiles(frame *ExecFrame, ws *WorkspaceConfig) ExecResult
 		return res
 	}
 	defer func() { _ = root.Close() }()
+	if err := verifyResolvedWorkspacePath(ws, root, rel, false); err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
 	pattern := strings.TrimSpace(args.Pattern)
 	var files []string
 	_ = fs.WalkDir(root.FS(), rel, func(p string, d fs.DirEntry, walkErr error) error {
@@ -880,6 +892,21 @@ func (r *Runner) toolGitRead(ctx context.Context, frame *ExecFrame, ws *Workspac
 				res.Status = "workspace_denied"
 				res.ErrorCode = "workspace_path_denied"
 				res.ErrorMessage = err.Error()
+				return res
+			}
+			root, oErr := openWorkspaceRoot(ws)
+			if oErr != nil {
+				res.Status = "workspace_denied"
+				res.ErrorCode = "workspace_path_denied"
+				res.ErrorMessage = oErr.Error()
+				return res
+			}
+			vErr := verifyResolvedWorkspacePath(ws, root, rel, false)
+			_ = root.Close()
+			if vErr != nil {
+				res.Status = "workspace_denied"
+				res.ErrorCode = "workspace_path_denied"
+				res.ErrorMessage = vErr.Error()
 				return res
 			}
 			gitArgs = append(gitArgs, "--", rel)

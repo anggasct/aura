@@ -1031,7 +1031,11 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, preGateErr
 	}
-	preGatePinsOwner := purchaseRequiresOwner || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0 || remoteDecision.RequireApproval || remoteDecision.NoStandingGrant
+	if remoteDecision.Routed && (remoteDecision.RequireApproval || remoteDecision.NoStandingGrant) {
+		preGate.Outcome = PreGateRequireOwner
+		preGate.MaxTrustLevel = TrustLevelL0
+	}
+	preGatePinsOwner := purchaseRequiresOwner || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
 	canScheduleReview := !purchaseRequiresOwner && b.reviewer != nil && canReviewerEvaluateUnattended(&canonical, definition, preGate, strict)
 	if definition.Operation != "" {
 		if bypass {
