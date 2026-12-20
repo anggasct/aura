@@ -68,10 +68,10 @@ Manage host configuration and encrypted vault secrets from the browser without h
 
 Centralized operator console with six tabs:
 
-- **Inbox (`/ops/inbox`):** Resolve pending durable **Approvals** (`approve`, `deny`, `allow_standing`, `allow_scoped`) with WebAuthn Passkey or Ed25519 unlock proofs, and answer **Clarifications**.
+- **Inbox (`/ops/inbox`):** Resolve pending durable **Approvals** (`approve`, `deny`, `allow_standing`, `allow_scoped`) with WebAuthn Passkey or Ed25519 unlock proofs, answer **Clarifications**, and receive native `app:owner` **Broadcasts**.
 - **Nodes (`/ops/nodes`):** Monitor paired desktop/mobile nodes, workspace availability, sandbox posture, and jump directly into a node-targeted chat.
-- **Reviewer (`/ops/reviewer`):** Pause, resume, or undo independent Action Reviewer rules.
-- **Schedules (`/ops/schedules`):** Inspect recurring `cron` jobs and scheduled runs.
+- **Reviewer (`/ops/reviewer`):** Pause, resume, or undo independent [Action Reviewer](/security/constitution-and-governance#independent-action-reviewer-reviewer) rules.
+- **Schedules (`/ops/schedules`):** Inspect recurring `cron` jobs, live run history, and scheduled runs.
 - **Goals (`/ops/goals`):** Track durable owner goals and approval envelopes.
 - **Panic (`/ops/panic`):** Trigger immediate stop/cancel controls during unexpected agent activity.
 

@@ -54,10 +54,11 @@ When `security.sandbox_mode` is `enforce` (default):
 
 Aura spawns a dedicated sandbox child (`__aura-sandbox-child`) that negotiates and enforces kernel containment before exec'ing any tool or runtime:
 
+- **User & Network Namespaces (`UserNS` / `NetNS`):** Isolates unprivileged child processes and enforces network-off execution by default (`AllowNetwork: false` unless explicitly granted).
 - **Landlock LSM:** Restricts filesystem access to explicit read-only runtime roots (`/usr`, `/lib`, `/lib64`, `/bin`, plus profile-specific font/SSL/X11 roots for browser/desktop), scoped workspace paths, isolated run directories, and minimal devices (`/dev/null`, `/dev/urandom`).
 - **seccomp-BPF:** Applies profile-specific syscall filters (`base`, `read_only`, `interpreter`, `browser`, `desktop`).
-- **cgroup v2 & rlimits:** Enforces memory limits, PID ceilings, CPU quotas, file size limits, open file caps, and run-directory byte limits.
-- **Fail-Closed Negotiation:** If required Linux primitives are unavailable under `sandbox_mode: enforce`, execution refuses to run unconfined.
+- **cgroup v2 & rlimits:** Enforces memory limits, PID ceilings, CPU quotas, file size limits, open file caps, close-range file descriptor hygiene, and run-directory byte limits.
+- **Fail-Closed Negotiation:** If required Linux primitives are unavailable under `sandbox_mode: enforce`, execution refuses to run unconfined and `aura status` reports the exact missing kernel primitive.
 
 ### macOS & Windows
 
@@ -66,6 +67,14 @@ macOS and Windows do not provide Linux Landlock/seccomp-BPF. Aura compiles and r
 ## Guardrails: Hooks, Action Reviewer & Panic Kill-Switch
 
 - **Declarative Lifecycle Hooks (`hooks`):** Evaluate `pre_tool_use`, `post_tool_use`, and `stop` rules using `builtin_guard` (path glob denies or forced approvals) or SHA-256-pinned scripts (`aura hooks`).
-- **Independent Action Reviewer (`reviewer`):** Reviews agent actions against configurable safety rules and supports immediate pause/resume and rule undo (`aura reviewer` / `/ops/reviewer`).
+- **Independent Action Reviewer (`reviewer`):** Reviews low-risk agent actions against configurable safety rules, provides advisories on escalated approvals, and supports immediate pause/resume and rule undo (`aura reviewer` / `/ops/reviewer`).
 - **Plugin Quarantine:** External plugins install into quarantine and cannot run until explicitly reviewed and approved (`aura plugin review` + `aura plugin approve`).
 - **Panic Kill-Switch:** Available from the Desktop system tray (`Pause / Panic Kill-Switch`), Web Workspace Operations Hub (`/ops/panic`), and paired node controls—immediately cancels active turns, closes WebSocket streams, halts targeted remote execution (`remote_node_halted`), and stops supervised local daemons.
+
+## Long-Horizon Governance, Privacy & Mesh Security
+
+Explore Aura's extended sovereignty controls:
+
+- **[Owner Constitution, Trust Ladder, Estate & Delegation](/security/constitution-and-governance):** Cryptographically signed Owner Constitution with Emergency Halt, L0–L2 Graduated Trust Ladder, Shamir GF(256) Estate Continuity, Action Reviewer, and RFC 8693 Delegated Agent Identity with signed `aura-receipt.v1` receipts.
+- **[Privacy, Edge Local Intelligence & Ambient Bus](/security/privacy-and-ambient):** `hybrid` / `scrub_cloud` / `local_only` egress modes, pre-egress PII scrubbing, local SLM/NPU edge routing, deterministic ambient spatial node rules, Smart Home allowlists, and biometric-gated single-use virtual card purchases.
+- **[Multi-Node E2EE Mesh & Paired Device Nodes](/guides/multi-node-mesh):** `mesh-envelope.v1` AES-256-GCM causal log replication, X25519 epoch key wrapping, and monotonic single-leader fencing.

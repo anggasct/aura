@@ -56,6 +56,18 @@ Aura Desktop surfaces the host OS's real containment capabilities through `conta
 - **Linux:** `linux-sandbox` (`linux_landlock`) — *"Linux Sandbox — Landlock & Seccomp Containment Active"*
 - **macOS / Windows:** `core-limited` (`host_os_core`) — *"Core Profile — Host-OS Sandbox Limited; Full Landlock Isolation on Linux"*
 
+## Installers & Signed Auto-Updates
+
+Tauri v2 bundles Aura Desktop with `bundle.targets: "all"` and `createUpdaterArtifacts: true`, producing native platform installers and signed updater packages alongside the bundled `aura` sidecar:
+
+| Platform | Native Installer / Package Targets | Security & Update Verification |
+| --- | --- | --- |
+| **Windows** | NSIS (`.exe`) and MSI (`.msi`) | Windows Credential Manager keychain; Minisign updater signature verification |
+| **macOS** | Disk Image (`.dmg`) and App Bundle (`.app`) | macOS Keychain; Minisign updater signature verification |
+| **Linux** | AppImage, Debian (`.deb`), and RPM (`.rpm`) | Linux Secret Service keyring; Minisign updater signature verification; Landlock/seccomp sidecar posture |
+
+Every update checks strictly newer semantic versions over HTTPS and requires explicit operator confirmation before applying.
+
 ## Building Desktop from Source
 
 Prerequisites: Rust toolchain (`stable`), Node.js 22+, and on Linux the WebKitGTK / Tauri system libraries (`libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libgtk-3-dev`, `libssl-dev`, `patchelf`).

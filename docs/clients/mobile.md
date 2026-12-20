@@ -46,7 +46,7 @@ Aura Mobile includes dedicated mobile-native management screens so you can admin
 
 - **Setup Wizard & Onboarding (`SetupWizardScreen`, `OnboardingScreen`):** QR scanner pairing (`AndroidQrScanner`) and first-run server claim.
 - **Zero-YAML Configuration (`ConfigControlScreen`):** Edit models, personas, channels, and advanced config patches with biometric approval.
-- **Operations & Governance (`OperationsHubScreen`, `LiveAgentsScreen`, `ReviewerSafetyScreen`, `FiduciaryCenterScreen`, `SmartHomeScreen`, `PrivacyEdgeScreen`, `HealthEvolutionScreen`):** Manage approvals, active Command Center agents, Action Reviewer rules, Smart Home controls, and privacy/edge settings.
+- **Operations & Governance (`OperationsHubScreen`, `LiveAgentsScreen`, `ReviewerSafetyScreen`, `FiduciaryCenterScreen`, `SmartHomeScreen`, `PrivacyEdgeScreen`, `HealthEvolutionScreen`):** Manage approvals, native `app:owner` broadcast alerts, live cron run history, active Command Center agents, [Action Reviewer](/security/constitution-and-governance#independent-action-reviewer-reviewer) rules, [Owner Constitution & Fiduciary controls](/security/constitution-and-governance), [Smart Home & Privacy/Edge](/security/privacy-and-ambient) settings, and runtime health/evolution.
 - **Mesh & Sync (`MeshSyncScreen`):** Monitor E2EE mesh status, peers, fencing epoch, and trigger syncs.
 
 ## Push Notifications

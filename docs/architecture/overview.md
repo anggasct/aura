@@ -1,16 +1,16 @@
 # System Architecture
 
-Aura is structured as a modular Go monolith compiled into a single binary (`cmd/aura`). Every CLI subcommand, chat channel, HTTP/WebSocket endpoint, and agent tool flows through shared platform primitives backed by one embedded SQLite database.
+Aura is structured as a modular Go monolith compiled into a single binary (`cmd/aura`) with its own **Native Turn Harness** (`internal/platform/llm` + `internal/platform/turn/harness`, zero external agent-framework dependencies). Every CLI subcommand, chat channel, HTTP/WebSocket endpoint, scheduled job, and agent tool flows through shared platform primitives backed by one embedded SQLite database.
 
 ```mermaid
 flowchart LR
-    Clients["Clients & Channels<br/>Web SPA · Desktop · Mobile<br/>Terminal · Discord · Telegram · Slack<br/>Email · Matrix · HTTP/MCP"]
+    Clients["Clients & Channels<br/>Web SPA · Desktop · Mobile<br/>Terminal · Discord · Telegram · Slack<br/>Email · Matrix · HTTP/MCP · Webhooks"]
     Server["Aura Daemon (cmd/aura)"]
-    Engine["Durable Turn Engine<br/>Sessions · Checkpoints · Compaction"]
+    Engine["Native Turn Harness & Durable Engine<br/>Sessions · Checkpoints · Compaction · Workflows"]
     Broker["Single ToolBroker<br/>Trust Labels · Approvals · Hooks<br/>Secret Redaction · Effect Journal"]
-    Sandbox["Containment Layer<br/>Linux: Landlock + seccomp + cgroups v2<br/>macOS/Windows: Core Host-OS Limits"]
+    Sandbox["Containment Layer<br/>Linux: Landlock + seccomp + UserNS + cgroups v2<br/>macOS/Windows: Core Host-OS Limits"]
     Store["SQLite Durable Store + Artifact Blobs<br/>Encrypted Secrets Vault · Mesh Causal Log"]
-    Models["Model Providers & Routes<br/>Anthropic · OpenAI · Gemini · Local/Ollama"]
+    Models["Model Providers & Adaptive Router<br/>Anthropic · OpenAI · Gemini · Local Edge/Ollama"]
 
     Clients --> Server
     Server --> Engine
