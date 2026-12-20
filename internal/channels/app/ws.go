@@ -375,6 +375,13 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 		_ = conn.Close(websocket.StatusNormalClosure, "closed")
 	}(disconnectCtx)
 
+	if authCtx.viaCookie && authCtx.sessionToken != "" && h.store != nil {
+		if _, authErr := h.store.AuthenticateWebSession(r.Context(), authCtx.sessionToken); authErr != nil {
+			_ = conn.Close(WSCloseDeviceRevoked, "web_session_revoked")
+			return
+		}
+	}
+
 	hubEpoch := strings.TrimSpace(r.Header.Get("X-Aura-Hub-Epoch"))
 	if hubEpoch == "" {
 		hubEpoch = strings.TrimSpace(r.URL.Query().Get("hub_epoch"))
