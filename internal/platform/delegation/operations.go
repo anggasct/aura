@@ -110,21 +110,23 @@ func (s *Store) handleGrantIssue(ctx context.Context, call *operation.Call) (ope
 		ttl = parsed
 	}
 	ownerID := cmp.Or(strings.TrimSpace(call.Caller.PrincipalID), principal.OwnerID)
-	grant, err := s.IssueGrant(ctx, &IssueGrantRequest{
-		OwnerID:       ownerID,
-		ParentGrantID: in.ParentGrantID,
-		ActorID:       in.ActorID,
-		Audience:      in.Audience,
-		Scopes:        in.Scopes,
-		TaskID:        in.TaskID,
-		Tainted:       call.Caller.Tainted,
-		TaintSource:   call.Caller.TaintSource,
-		TTL:           ttl,
+	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		grant, err := s.IssueGrant(txCtx, &IssueGrantRequest{
+			OwnerID:       ownerID,
+			ParentGrantID: in.ParentGrantID,
+			ActorID:       in.ActorID,
+			Audience:      in.Audience,
+			Scopes:        in.Scopes,
+			TaskID:        in.TaskID,
+			Tainted:       call.Caller.Tainted,
+			TaintSource:   call.Caller.TaintSource,
+			TTL:           ttl,
+		})
+		if err != nil {
+			return operation.Result{}, err
+		}
+		return operation.JSONResult(grant)
 	})
-	if err != nil {
-		return operation.Result{}, err
-	}
-	return operation.JSONResult(grant)
 }
 
 type revokeInput struct {
@@ -136,11 +138,27 @@ func (s *Store) handleRevoke(ctx context.Context, call *operation.Call) (operati
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
 	}
-	res, err := s.RevokeGrant(ctx, in.GrantID)
+	var (
+		revoked RevokeResult
+		ownerID string
+		applied bool
+	)
+	res, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		var txErr error
+		revoked, ownerID, txErr = s.revokeGrantTx(txCtx, in.GrantID)
+		if txErr != nil {
+			return operation.Result{}, txErr
+		}
+		applied = true
+		return operation.JSONResult(revoked)
+	})
 	if err != nil {
-		return operation.Result{}, err
+		return res, err
 	}
-	return operation.JSONResult(res)
+	if applied {
+		s.notifyRevokedGrants(ctx, ownerID, revoked.GrantID, revoked.RevokedGrantIDs, revoked.RevokedAt)
+	}
+	return res, nil
 }
 
 type receiptsListInput struct {

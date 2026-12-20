@@ -128,9 +128,9 @@ func Catalog() operation.Catalog {
 				Params: []operation.Param{
 					{Name: "halt_event_id", Kind: operation.KindString, Required: true, Summary: "active halt event id"},
 					{Name: "challenge_nonce", Kind: operation.KindString, Required: true, Summary: "challenge nonce from the active halt event"},
-					{Name: "sig_alg", Kind: operation.KindString, Required: true, Summary: "signature algorithm"},
-					{Name: "signer_key_id", Kind: operation.KindString, Required: true, Summary: "owner signer key id"},
-					{Name: "signature_b64", Kind: operation.KindString, Required: true, Summary: "base64 owner signature over resume challenge"},
+					{Name: "sig_alg", Kind: operation.KindString, Summary: "signature algorithm"},
+					{Name: "signer_key_id", Kind: operation.KindString, Summary: "owner signer key id"},
+					{Name: "signature_b64", Kind: operation.KindString, Summary: "base64 owner signature over resume challenge"},
 					{Name: "reason", Kind: operation.KindString, Summary: "optional audit reason"},
 				},
 				Output: recordOutput(
@@ -184,9 +184,9 @@ func Catalog() operation.Catalog {
 						},
 					},
 					{Name: "replay_passed", Kind: operation.KindBoolean, Required: true, Summary: "whether the replay benchmark passed"},
-					{Name: "sig_alg", Kind: operation.KindString, Required: true, Summary: "signature algorithm"},
-					{Name: "signer_key_id", Kind: operation.KindString, Required: true, Summary: "owner signer key id"},
-					{Name: "signature_b64", Kind: operation.KindString, Required: true, Summary: "owner signature bound to active constitution version"},
+					{Name: "sig_alg", Kind: operation.KindString, Summary: "signature algorithm"},
+					{Name: "signer_key_id", Kind: operation.KindString, Summary: "owner signer key id"},
+					{Name: "signature_b64", Kind: operation.KindString, Summary: "owner signature bound to active constitution version"},
 					{Name: "promoted_at", Kind: operation.KindString, Summary: "RFC3339 timestamp included in the signed promotion payload"},
 				},
 				Output: recordOutput(

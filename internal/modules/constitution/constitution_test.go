@@ -19,7 +19,9 @@ import (
 
 	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/platform/delegation"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -857,5 +859,470 @@ func TestConstitutionPreGateAndAnchorFailClosedWhenUninitialized(t *testing.T) {
 	}
 	if err := nilAnchor.UpdateHaltHead(principal.OwnerID, "e1", 1, "halt", "k1"); !constitution.IsCode(err, constitution.ErrorCodeUnavailable) {
 		t.Fatalf("nil anchor UpdateHaltHead err = %v, want constitution_unavailable", err)
+	}
+}
+
+func TestConstitutionBiometricBridgeResumeAndTrustPromote(t *testing.T) {
+	t.Parallel()
+	db := operationtest.OpenDatabase(t, constitution.Schema())
+	clock := &fakeClock{now: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
+	mod, err := constitution.New(&constitution.ModuleDeps{
+		Config:   constitution.Config{Enabled: true, DeadManGraceHours: 72},
+		DataRoot: t.TempDir(),
+		DB:       db,
+		Now:      clock.Now,
+	})
+	if err != nil {
+		t.Fatalf("constitution.New: %v", err)
+	}
+	svc := mod.Service()
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{constitution.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
+	})
+	ctx := t.Context()
+
+	setRes, err := svc.SetConstitution(ctx, principal.OwnerID, &constitution.SetRequest{
+		Document: constitution.OwnerConstitution{
+			FormatVersion:   constitution.DocumentFormatVersion,
+			TrustThresholds: constitution.TrustThresholds{L1MinCleanRuns: 2, L2MinCleanRuns: 4},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SetConstitution: %v", err)
+	}
+	for range 2 {
+		if _, err := svc.RecordRunOutcome(ctx, principal.OwnerID, "memory.read", false); err != nil {
+			t.Fatalf("RecordRunOutcome: %v", err)
+		}
+	}
+
+	haltRes, err := svc.Halt(ctx, principal.OwnerID, &constitution.HaltRequest{Reason: "mobile_panic"})
+	if err != nil {
+		t.Fatalf("Halt: %v", err)
+	}
+	resumeInput, err := json.Marshal(map[string]any{
+		"halt_event_id":   haltRes.EventID,
+		"challenge_nonce": haltRes.ChallengeNonce,
+		"reason":          "owner biometric resume from mobile",
+	})
+	if err != nil {
+		t.Fatalf("marshal resume input: %v", err)
+	}
+
+	appCaller := operation.Caller{
+		Surface:     operation.SurfaceChat,
+		PrincipalID: principal.OwnerID,
+		Class:       principal.ClassOwner,
+		Channel:     "app",
+		Direct:      true,
+	}
+
+	t.Run("unsigned resume fails closed on non-app and unconfirmed callers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			caller operation.Caller
+			digest string
+			code   string
+		}{
+			{
+				name: "cli_unsigned",
+				caller: operation.Caller{
+					Surface:     operation.SurfaceCLI,
+					PrincipalID: principal.OwnerID,
+					Class:       principal.ClassOwner,
+				},
+			},
+			{
+				name: "telegram_unsigned",
+				caller: operation.Caller{
+					Surface:     operation.SurfaceChat,
+					PrincipalID: principal.OwnerID,
+					Class:       principal.ClassOwner,
+					Channel:     "telegram",
+					Direct:      true,
+				},
+			},
+			{
+				name: "http_unsigned",
+				caller: operation.Caller{
+					Surface:     operation.SurfaceChat,
+					PrincipalID: principal.OwnerID,
+					Class:       principal.ClassOwner,
+					Channel:     principal.ChannelHTTP,
+					Direct:      true,
+				},
+			},
+			{
+				name:   "app_unconfirmed_missing_digest_and_code",
+				caller: appCaller,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, invErr := rig.Registry.Invoke(ctx, "constitution.resume", &operation.Call{
+					Caller:        tc.caller,
+					Input:         resumeInput,
+					PreviewDigest: tc.digest,
+					Confirmation:  tc.code,
+				}); invErr == nil {
+					t.Fatalf("Invoke(constitution.resume) succeeded for %s, want fail-closed error", tc.name)
+				}
+				if tc.caller.Channel != "app" {
+					if _, prevErr := rig.Registry.Preview(ctx, "constitution.resume", &operation.Call{
+						Caller: tc.caller,
+						Input:  resumeInput,
+					}); !fault.HasCode(prevErr, constitution.ErrorCodeSignatureInvalid) {
+						t.Fatalf("Preview(constitution.resume) for %s = %v, want constitution_signature_invalid", tc.name, prevErr)
+					}
+				}
+			})
+		}
+
+		if _, directErr := svc.Resume(ctx, principal.OwnerID, &constitution.ResumeRequest{
+			HaltEventID:    haltRes.EventID,
+			ChallengeNonce: haltRes.ChallengeNonce,
+		}); !constitution.IsCode(directErr, constitution.ErrorCodeSignatureInvalid) {
+			t.Fatalf("direct Service.Resume unsigned = %v, want constitution_signature_invalid", directErr)
+		}
+
+		tamperedInput, mErr := json.Marshal(map[string]any{
+			"halt_event_id":   haltRes.EventID,
+			"challenge_nonce": haltRes.ChallengeNonce,
+			"sig_alg":         constitution.SigAlgEd25519,
+			"signer_key_id":   setRes.SignerKeyID,
+			"signature_b64":   base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize)),
+		})
+		if mErr != nil {
+			t.Fatalf("marshal tampered resume: %v", mErr)
+		}
+		tamperedPreview, prevErr := rig.Registry.Preview(ctx, "constitution.resume", &operation.Call{
+			Caller: appCaller,
+			Input:  tamperedInput,
+		})
+		if prevErr != nil {
+			t.Fatalf("Preview(tampered resume): %v", prevErr)
+		}
+		if _, invErr := rig.Registry.Invoke(ctx, "constitution.resume", &operation.Call{
+			Caller:        appCaller,
+			Input:         tamperedInput,
+			PreviewDigest: tamperedPreview.Digest,
+			Confirmation:  tamperedPreview.Code,
+		}); !fault.HasCode(invErr, constitution.ErrorCodeSignatureInvalid) {
+			t.Fatalf("Invoke(tampered resume) = %v, want constitution_signature_invalid", invErr)
+		}
+
+		if halted, hErr := svc.IsHalted(ctx, principal.OwnerID); hErr != nil || !halted {
+			t.Fatalf("IsHalted after rejected resumes = (%v, %v), want (true, nil)", halted, hErr)
+		}
+	})
+
+	t.Run("tainted and standing-grant app callers fail closed on resume", func(t *testing.T) {
+		validPreview, prevErr := rig.Registry.Preview(ctx, "constitution.resume", &operation.Call{
+			Caller: appCaller,
+			Input:  resumeInput,
+		})
+		if prevErr != nil {
+			t.Fatalf("Preview(constitution.resume) baseline: %v", prevErr)
+		}
+		taintedAppCaller := appCaller
+		taintedAppCaller.Tainted = true
+		grantAppCaller := appCaller
+		grantAppCaller.GrantID = "grant-1"
+		for _, tc := range []struct {
+			name   string
+			caller operation.Caller
+		}{
+			{name: "app_tainted", caller: taintedAppCaller},
+			{name: "app_standing_grant", caller: grantAppCaller},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, pErr := rig.Registry.Preview(ctx, "constitution.resume", &operation.Call{
+					Caller: tc.caller,
+					Input:  resumeInput,
+				}); !fault.HasCode(pErr, constitution.ErrorCodeSignatureInvalid) {
+					t.Fatalf("Preview(constitution.resume) for %s = %v, want constitution_signature_invalid", tc.name, pErr)
+				}
+				if _, invErr := rig.Registry.Invoke(ctx, "constitution.resume", &operation.Call{
+					Caller:        tc.caller,
+					Input:         resumeInput,
+					PreviewDigest: validPreview.Digest,
+					Confirmation:  validPreview.Code,
+				}); !fault.HasCode(invErr, constitution.ErrorCodeSignatureInvalid) {
+					t.Fatalf("Invoke(constitution.resume) for %s = %v, want constitution_signature_invalid", tc.name, invErr)
+				}
+			})
+		}
+		if halted, hErr := svc.IsHalted(ctx, principal.OwnerID); hErr != nil || !halted {
+			t.Fatalf("IsHalted after tainted/grant resume attempts = (%v, %v), want (true, nil)", halted, hErr)
+		}
+	})
+
+	t.Run("verified mobile biometric resume succeeds and persists valid signature", func(t *testing.T) {
+		preview, prevErr := rig.Registry.Preview(ctx, "constitution.resume", &operation.Call{
+			Caller: appCaller,
+			Input:  resumeInput,
+		})
+		if prevErr != nil {
+			t.Fatalf("Preview(constitution.resume): %v", prevErr)
+		}
+		if preview.Digest == "" || preview.Code == "" {
+			t.Fatalf("preview missing digest or code: %+v", preview)
+		}
+
+		res, invErr := rig.Registry.Invoke(ctx, "constitution.resume", &operation.Call{
+			Caller:        appCaller,
+			Input:         resumeInput,
+			PreviewDigest: preview.Digest,
+			Confirmation:  preview.Code,
+		})
+		if invErr != nil {
+			t.Fatalf("Invoke(constitution.resume) with verified biometric unlock: %v", invErr)
+		}
+		var out constitution.ResumeResult
+		if uErr := json.Unmarshal(res.Data, &out); uErr != nil {
+			t.Fatalf("unmarshal resume result: %v", uErr)
+		}
+		if out.EventKind != constitution.HaltEventResume || out.HaltEventID != haltRes.EventID || out.SignerKeyID == "" || out.SigAlg == "" {
+			t.Fatalf("unexpected resume result: %+v", out)
+		}
+		if halted, hErr := svc.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
+			t.Fatalf("IsHalted after biometric resume = (%v, %v), want (false, nil)", halted, hErr)
+		}
+		if vErr := svc.VerifyBoot(ctx, principal.OwnerID); vErr != nil {
+			t.Fatalf("VerifyBoot after biometric resume: %v", vErr)
+		}
+	})
+
+	promoteInput, err := json.Marshal(map[string]any{
+		"operation_class": "memory.read",
+		"target_level":    constitution.TrustLevelL1,
+		"replay_passed":   true,
+	})
+	if err != nil {
+		t.Fatalf("marshal trust-promote input: %v", err)
+	}
+
+	t.Run("unsigned trust-promote fails closed on non-app and unconfirmed callers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			caller operation.Caller
+		}{
+			{
+				name: "cli_unsigned",
+				caller: operation.Caller{
+					Surface:     operation.SurfaceCLI,
+					PrincipalID: principal.OwnerID,
+					Class:       principal.ClassOwner,
+				},
+			},
+			{
+				name: "telegram_unsigned",
+				caller: operation.Caller{
+					Surface:     operation.SurfaceChat,
+					PrincipalID: principal.OwnerID,
+					Class:       principal.ClassOwner,
+					Channel:     "telegram",
+					Direct:      true,
+				},
+			},
+			{
+				name:   "app_unconfirmed_missing_preview_digest",
+				caller: appCaller,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, invErr := rig.Registry.Invoke(ctx, "constitution.trust-promote", &operation.Call{
+					Caller: tc.caller,
+					Input:  promoteInput,
+				}); !fault.HasCode(invErr, constitution.ErrorCodeSignatureInvalid) {
+					t.Fatalf("Invoke(constitution.trust-promote) for %s = %v, want constitution_signature_invalid", tc.name, invErr)
+				}
+			})
+		}
+
+		if _, directErr := svc.TrustPromote(ctx, principal.OwnerID, &constitution.TrustPromoteRequest{
+			OperationClass: "memory.read",
+			TargetLevel:    constitution.TrustLevelL1,
+			ReplayPassed:   true,
+		}); !constitution.IsCode(directErr, constitution.ErrorCodeSignatureInvalid) {
+			t.Fatalf("direct Service.TrustPromote unsigned = %v, want constitution_signature_invalid", directErr)
+		}
+
+		tamperedInput, mErr := json.Marshal(map[string]any{
+			"operation_class": "memory.read",
+			"target_level":    constitution.TrustLevelL1,
+			"replay_passed":   true,
+			"sig_alg":         constitution.SigAlgEd25519,
+			"signer_key_id":   setRes.SignerKeyID,
+			"signature_b64":   base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize)),
+		})
+		if mErr != nil {
+			t.Fatalf("marshal tampered trust-promote: %v", mErr)
+		}
+		tamperedPreview, prevErr := rig.Registry.Preview(ctx, "constitution.trust-promote", &operation.Call{
+			Caller: appCaller,
+			Input:  tamperedInput,
+		})
+		if prevErr != nil {
+			t.Fatalf("Preview(tampered trust-promote): %v", prevErr)
+		}
+		if _, invErr := rig.Registry.Invoke(ctx, "constitution.trust-promote", &operation.Call{
+			Caller:        appCaller,
+			Input:         tamperedInput,
+			PreviewDigest: tamperedPreview.Digest,
+		}); !fault.HasCode(invErr, constitution.ErrorCodeSignatureInvalid) {
+			t.Fatalf("Invoke(tampered trust-promote) = %v, want constitution_signature_invalid", invErr)
+		}
+	})
+
+	t.Run("tainted and standing-grant app callers fail closed on trust-promote", func(t *testing.T) {
+		validPreview, prevErr := rig.Registry.Preview(ctx, "constitution.trust-promote", &operation.Call{
+			Caller: appCaller,
+			Input:  promoteInput,
+		})
+		if prevErr != nil {
+			t.Fatalf("Preview(constitution.trust-promote) baseline: %v", prevErr)
+		}
+		taintedAppCaller := appCaller
+		taintedAppCaller.Tainted = true
+		grantAppCaller := appCaller
+		grantAppCaller.GrantID = "grant-1"
+		for _, tc := range []struct {
+			name   string
+			caller operation.Caller
+		}{
+			{name: "app_tainted", caller: taintedAppCaller},
+			{name: "app_standing_grant", caller: grantAppCaller},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, pErr := rig.Registry.Preview(ctx, "constitution.trust-promote", &operation.Call{
+					Caller: tc.caller,
+					Input:  promoteInput,
+				}); !fault.HasCode(pErr, constitution.ErrorCodeSignatureInvalid) {
+					t.Fatalf("Preview(constitution.trust-promote) for %s = %v, want constitution_signature_invalid", tc.name, pErr)
+				}
+				if _, invErr := rig.Registry.Invoke(ctx, "constitution.trust-promote", &operation.Call{
+					Caller:        tc.caller,
+					Input:         promoteInput,
+					PreviewDigest: validPreview.Digest,
+				}); !fault.HasCode(invErr, constitution.ErrorCodeSignatureInvalid) {
+					t.Fatalf("Invoke(constitution.trust-promote) for %s = %v, want constitution_signature_invalid", tc.name, invErr)
+				}
+			})
+		}
+	})
+
+	t.Run("verified mobile biometric trust-promote succeeds and verifies signature", func(t *testing.T) {
+		preview, prevErr := rig.Registry.Preview(ctx, "constitution.trust-promote", &operation.Call{
+			Caller: appCaller,
+			Input:  promoteInput,
+		})
+		if prevErr != nil {
+			t.Fatalf("Preview(constitution.trust-promote): %v", prevErr)
+		}
+		if preview.Digest == "" {
+			t.Fatalf("preview missing digest: %+v", preview)
+		}
+		res, invErr := rig.Registry.Invoke(ctx, "constitution.trust-promote", &operation.Call{
+			Caller:        appCaller,
+			Input:         promoteInput,
+			PreviewDigest: preview.Digest,
+		})
+		if invErr != nil {
+			t.Fatalf("Invoke(constitution.trust-promote) with verified biometric unlock: %v", invErr)
+		}
+		var out constitution.TrustPromoteResult
+		if uErr := json.Unmarshal(res.Data, &out); uErr != nil {
+			t.Fatalf("unmarshal trust promote result: %v", uErr)
+		}
+		if out.Level != constitution.TrustLevelL1 || out.SignerKeyID == "" || out.SigAlg == "" {
+			t.Fatalf("unexpected trust promote result: %+v", out)
+		}
+		rows, statusErr := svc.TrustStatus(ctx, principal.OwnerID)
+		if statusErr != nil || len(rows) != 1 || !rows[0].SignatureValid || rows[0].EffectiveLevel != constitution.TrustLevelL1 {
+			t.Fatalf("TrustStatus = (%+v, %v), want valid L1 row", rows, statusErr)
+		}
+		eff, effErr := svc.EffectiveTrustLevel(ctx, principal.OwnerID, "memory.read", "read", false, false)
+		if effErr != nil || eff != constitution.TrustLevelL1 {
+			t.Fatalf("EffectiveTrustLevel = (%q, %v), want (L1, nil)", eff, effErr)
+		}
+	})
+}
+
+func TestConstitutionSetAndShowRoundTripSpendLimitsAndQuietWindows(t *testing.T) {
+	t.Parallel()
+	db := operationtest.OpenDatabase(t, constitution.Schema())
+	mod, err := constitution.New(&constitution.ModuleDeps{
+		Config:   constitution.Config{Enabled: true, DeadManGraceHours: 72},
+		DataRoot: t.TempDir(),
+		DB:       db,
+	})
+	if err != nil {
+		t.Fatalf("constitution.New: %v", err)
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{constitution.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
+	})
+	caller := operation.Caller{
+		Surface:     operation.SurfaceChat,
+		PrincipalID: principal.OwnerID,
+		Class:       principal.ClassOwner,
+		Channel:     "app",
+		Direct:      true,
+	}
+	setInput := json.RawMessage(`{
+		"document": {
+			"format_version": "constitution.v1",
+			"spend_limits": {
+				"max_tx_usd": 42.5,
+				"max_daily_spend_usd": 175.0
+			},
+			"forbidden_domains": ["evil.example"],
+			"forbidden_recipients": ["blocked@example.com"],
+			"never_cross_circle": true,
+			"quiet_windows": [
+				{"start_hhmm": "22:00", "end_hhmm": "07:00", "timezone": "UTC"}
+			]
+		}
+	}`)
+	preview, err := rig.Registry.Preview(t.Context(), "constitution.set", &operation.Call{
+		Caller: caller,
+		Input:  setInput,
+	})
+	if err != nil {
+		t.Fatalf("Preview(constitution.set): %v", err)
+	}
+	if _, err := rig.Registry.Invoke(t.Context(), "constitution.set", &operation.Call{
+		Caller:        caller,
+		Input:         setInput,
+		PreviewDigest: preview.Digest,
+	}); err != nil {
+		t.Fatalf("Invoke(constitution.set): %v", err)
+	}
+	showRes, err := rig.Registry.Invoke(t.Context(), "constitution.show", &operation.Call{
+		Caller: caller,
+		Input:  json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("Invoke(constitution.show): %v", err)
+	}
+	var shown constitution.ShowResult
+	if err := json.Unmarshal(showRes.Data, &shown); err != nil {
+		t.Fatalf("unmarshal show result: %v", err)
+	}
+	if shown.Document == nil {
+		t.Fatal("shown.Document is nil")
+	}
+	if shown.Document.SpendLimits.MaxTxUSD != 42.5 || shown.Document.SpendLimits.MaxDailySpendUSD != 175.0 {
+		t.Fatalf("spend_limits = %+v, want {42.5 175}", shown.Document.SpendLimits)
+	}
+	if len(shown.Document.QuietWindows) != 1 ||
+		shown.Document.QuietWindows[0].StartHHMM != "22:00" ||
+		shown.Document.QuietWindows[0].EndHHMM != "07:00" ||
+		shown.Document.QuietWindows[0].Timezone != "UTC" {
+		t.Fatalf("quiet_windows = %+v, want 22:00-07:00 UTC", shown.Document.QuietWindows)
 	}
 }
