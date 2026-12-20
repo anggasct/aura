@@ -116,6 +116,29 @@ type TestConnectionResponse struct {
 	Message   string `json:"message,omitempty"`
 }
 
+type DiscoverModelsRequest struct {
+	Provider            string `json:"provider,omitempty"`
+	Protocol            string `json:"protocol,omitempty"`
+	BaseURL             string `json:"base_url,omitempty"`
+	CredentialRef       string `json:"credential_ref,omitempty"`
+	TransientCredential string `json:"transient_credential,omitempty"`
+}
+
+type DiscoveredModel struct {
+	ID            string `json:"id"`
+	DisplayName   string `json:"display_name,omitempty"`
+	ContextTokens int    `json:"context_tokens,omitempty"`
+	OwnedBy       string `json:"owned_by,omitempty"`
+}
+
+type DiscoverModelsResponse struct {
+	OK        bool              `json:"ok"`
+	Models    []DiscoveredModel `json:"models"`
+	LatencyMS int64             `json:"latency_ms"`
+	Status    int               `json:"status,omitempty"`
+	Error     string            `json:"error,omitempty"`
+}
+
 type SystemRestartRequest struct {
 	Reason      string                     `json:"reason,omitempty"`
 	UnlockProof *configcontrol.UnlockProof `json:"unlock_proof,omitempty"`
@@ -140,6 +163,7 @@ type ConfigControl interface {
 	PutSecret(ctx context.Context, dev *appdevice.Device, req SecretWriteRequest) (configcontrol.SecretMeta, error)
 	DeleteSecret(ctx context.Context, dev *appdevice.Device, name string, req SecretDeleteRequest) error
 	TestConnection(ctx context.Context, dev *appdevice.Device, req *TestConnectionRequest) (*TestConnectionResponse, error)
+	DiscoverModels(ctx context.Context, dev *appdevice.Device, req *DiscoverModelsRequest) (*DiscoverModelsResponse, error)
 	Restart(ctx context.Context, dev *appdevice.Device, req SystemRestartRequest) (*SystemRestartResponse, error)
 }
 
@@ -364,6 +388,18 @@ func (h *Handler) routeConfig(w http.ResponseWriter, r *http.Request, dev *appde
 			return
 		}
 		res, err := h.configControl.TestConnection(r.Context(), dev, &req)
+		if err != nil {
+			writeConfigControlError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+
+	case rest == "discover-models" && r.Method == http.MethodPost:
+		var req DiscoverModelsRequest
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
+		res, err := h.configControl.DiscoverModels(r.Context(), dev, &req)
 		if err != nil {
 			writeConfigControlError(w, err)
 			return

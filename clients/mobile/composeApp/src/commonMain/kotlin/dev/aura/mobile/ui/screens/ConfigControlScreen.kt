@@ -57,6 +57,8 @@ import dev.aura.mobile.protocol.ConfigPatchPlan
 import dev.aura.mobile.protocol.ConfigProvenanceEntry
 import dev.aura.mobile.protocol.ConfigRevisionEntry
 import dev.aura.mobile.protocol.ConfigSchemaFieldMeta
+import dev.aura.mobile.protocol.DiscoverModelsRequest
+import dev.aura.mobile.protocol.DiscoveredModel
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.VaultSecretMeta
 import dev.aura.mobile.ui.components.AuraActionButton
@@ -79,6 +81,8 @@ import dev.aura.mobile.ui.state.ConfigDocumentParsers
 import dev.aura.mobile.ui.state.ConfigPatchBuilders
 import dev.aura.mobile.ui.state.ConfigSectionTab
 import dev.aura.mobile.ui.state.ModelDefinitionConfig
+import dev.aura.mobile.ui.state.ModelDiscoveryHelpers
+import dev.aura.mobile.ui.state.ModelDiscoveryUiState
 import dev.aura.mobile.ui.state.ModelProviderConfig
 import dev.aura.mobile.ui.state.SUPPORTED_MODEL_PROTOCOLS
 import dev.aura.mobile.ui.state.VALID_MODEL_ROUTING_ROLES
@@ -105,6 +109,8 @@ fun ConfigControlScreen(
     onPutSecret: (name: String, value: String, meshScope: String) -> Unit,
     onDeleteSecret: (name: String, force: Boolean) -> Unit,
     onTestConnection: (TestConnectionRequest) -> Unit,
+    onDiscoverModels: (DiscoverModelsRequest) -> Unit = {},
+    onClearDiscoveredModels: () -> Unit = {},
     onRollbackToRevision: (targetRevision: Long, reason: String) -> Unit,
     onExportYaml: () -> Unit,
     onImportYaml: (yaml: String, reason: String) -> Unit,
@@ -253,6 +259,8 @@ fun ConfigControlScreen(
                         state = state,
                         onValidateAndPreview = onValidateAndPreview,
                         onTestConnection = onTestConnection,
+                        onDiscoverModels = onDiscoverModels,
+                        onClearDiscoveredModels = onClearDiscoveredModels,
                         onOpenAddSecret = { showAddSecretSheet = true },
                     )
                     ConfigSectionTab.PERSONAS_STAFF -> PersonasStaffSection(
@@ -406,6 +414,8 @@ private fun ModelsBudgetSection(
     state: ConfigControlUiState,
     onValidateAndPreview: (JsonObject, String) -> Unit,
     onTestConnection: (TestConnectionRequest) -> Unit,
+    onDiscoverModels: (DiscoverModelsRequest) -> Unit,
+    onClearDiscoveredModels: () -> Unit,
     onOpenAddSecret: () -> Unit,
 ) {
     val c = LocalAuraColors.current
@@ -521,6 +531,7 @@ private fun ModelsBudgetSection(
             fullWidth = true,
             onClick = {
                 localWarning = null
+                onClearDiscoveredModels()
                 editingModel = null
                 addingModel = true
             },
@@ -551,6 +562,7 @@ private fun ModelsBudgetSection(
                     },
                     onEdit = {
                         localWarning = null
+                        onClearDiscoveredModels()
                         addingModel = false
                         editingModel = def
                     },
@@ -726,6 +738,7 @@ private fun ModelsBudgetSection(
     AuraModalBottomSheet(
         visible = addingModel || editingModel != null,
         onDismiss = {
+            onClearDiscoveredModels()
             addingModel = false
             editingModel = null
         },
@@ -734,9 +747,13 @@ private fun ModelsBudgetSection(
             initial = editingModel,
             configuredProviders = snapshot.providers,
             secrets = state.secrets,
+            discoveryState = state.modelDiscovery,
             onOpenAddSecret = onOpenAddSecret,
             onTestConnection = onTestConnection,
+            onDiscoverModels = onDiscoverModels,
+            onClearDiscoveredModels = onClearDiscoveredModels,
             onCancel = {
+                onClearDiscoveredModels()
                 addingModel = false
                 editingModel = null
             },
@@ -1116,8 +1133,11 @@ private fun ModelEditorSheetContent(
     initial: ModelDefinitionConfig?,
     configuredProviders: List<ModelProviderConfig>,
     secrets: List<VaultSecretMeta>,
+    discoveryState: ModelDiscoveryUiState,
     onOpenAddSecret: () -> Unit,
     onTestConnection: (TestConnectionRequest) -> Unit,
+    onDiscoverModels: (DiscoverModelsRequest) -> Unit,
+    onClearDiscoveredModels: () -> Unit,
     onCancel: () -> Unit,
     onSave: (
         defKey: String,
@@ -1156,6 +1176,7 @@ private fun ModelEditorSheetContent(
     var tokenizer by remember(initial) {
         mutableStateOf(initial?.tokenizer?.ifBlank { "cl100k_base" } ?: "cl100k_base")
     }
+    var discoveryQuery by remember(initial) { mutableStateOf("") }
 
     val inheritedBaseUrl = remember(providerId, configuredProviders) {
         configuredProviders.firstOrNull { it.id == providerId }?.baseUrl
@@ -1212,13 +1233,19 @@ private fun ModelEditorSheetContent(
                         onClick = {
                             standaloneMode = false
                             providerId = id
+                            discoveryQuery = ""
+                            onClearDiscoveredModels()
                         },
                     )
                 }
                 AuraPillChip(
                     label = "Standalone / Local",
                     selected = standaloneMode,
-                    onClick = { standaloneMode = true },
+                    onClick = {
+                        standaloneMode = true
+                        discoveryQuery = ""
+                        onClearDiscoveredModels()
+                    },
                 )
             }
         }
@@ -1233,7 +1260,11 @@ private fun ModelEditorSheetContent(
                         AuraPillChip(
                             label = label,
                             selected = protocol == id,
-                            onClick = { protocol = id },
+                            onClick = {
+                                protocol = id
+                                discoveryQuery = ""
+                                onClearDiscoveredModels()
+                            },
                         )
                     }
                 }
@@ -1259,6 +1290,33 @@ private fun ModelEditorSheetContent(
             onValueChange = { apiKeyRef = it },
             secrets = secrets,
             onOpenAddSecret = onOpenAddSecret,
+        )
+        ModelDiscoveryPickerPanel(
+            discoveryState = discoveryState,
+            selectedModelId = modelId,
+            query = discoveryQuery,
+            onQueryChange = { discoveryQuery = it },
+            canFetch = !discoveryState.loading && (effectiveProbeUrl.isNotBlank() || (!standaloneMode && providerId.isNotBlank()) || standaloneMode),
+            onFetch = {
+                discoveryQuery = ""
+                onDiscoverModels(
+                    ModelDiscoveryHelpers.buildRequest(
+                        standaloneMode = standaloneMode,
+                        providerId = providerId,
+                        protocol = protocol,
+                        baseUrlOverride = baseUrlOverride,
+                        apiKeyRef = apiKeyRef,
+                    ),
+                )
+            },
+            onSelectModel = { picked ->
+                val (nextModelId, nextContextTokens) = ModelDiscoveryHelpers.applySelection(
+                    currentContextTokens = contextTokens,
+                    selected = picked,
+                )
+                modelId = nextModelId
+                contextTokens = nextContextTokens
+            },
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(modifier = Modifier.weight(1f)) {
@@ -1335,6 +1393,147 @@ private fun ModelEditorSheetContent(
                 },
                 modifier = Modifier.weight(1.1f),
             )
+        }
+    }
+}
+
+@Composable
+private fun ModelDiscoveryPickerPanel(
+    discoveryState: ModelDiscoveryUiState,
+    selectedModelId: String,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    canFetch: Boolean,
+    onFetch: () -> Unit,
+    onSelectModel: (DiscoveredModel) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    val response = discoveryState.response
+    val allModels = if (response?.ok == true) response.models else emptyList()
+    val filtered = remember(allModels, query) {
+        ModelDiscoveryHelpers.filterModels(allModels, query)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Sm))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AuraActionButton(
+                label = if (discoveryState.loading) "Fetching..." else "Fetch Models",
+                leadingIcon = AuraIcons.Retry,
+                compact = true,
+                enabled = canFetch,
+                onClick = onFetch,
+            )
+            if (response?.ok == true) {
+                Text(
+                    "${response.models.size} models · ${response.latencyMs}ms",
+                    style = TextStyle(fontFamily = mono, fontSize = 11.sp, color = c.ink3),
+                )
+            }
+        }
+
+        if (!discoveryState.error.isNullOrBlank()) {
+            StatusCard(text = discoveryState.error, isError = true)
+        }
+
+        if (response?.ok == true) {
+            if (allModels.isEmpty()) {
+                Text(
+                    "Provider returned no models.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.ink3,
+                )
+            } else {
+                WizardTextField(
+                    label = "FILTER MODELS",
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = "Search model ID or name...",
+                    useMono = true,
+                )
+                if (filtered.isEmpty()) {
+                    Text(
+                        "No models match \"$query\".",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.ink3,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        filtered.take(25).forEach { item ->
+                            val isSelected = selectedModelId.trim() == item.id
+                            val ctxBadge = ModelDiscoveryHelpers.formatContextTokensBadge(item.contextTokens)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                                    .background(if (isSelected) c.bg else c.surface)
+                                    .border(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) c.ok else c.hairline,
+                                        shape = RoundedCornerShape(AuraRadius.Sm),
+                                    )
+                                    .clickable(role = Role.Button) { onSelectModel(item) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        item.id,
+                                        style = TextStyle(
+                                            fontFamily = mono,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = c.ink,
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sub = listOfNotNull(
+                                        item.displayName?.takeIf { it.isNotBlank() && it != item.id },
+                                        item.ownedBy?.takeIf { it.isNotBlank() },
+                                    ).joinToString(" · ")
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            sub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (ctxBadge != null) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    InspectorBadge(text = ctxBadge, accent = c.ink2)
+                                }
+                            }
+                        }
+                        if (filtered.size > 25) {
+                            Text(
+                                "Showing 25 of ${filtered.size} matches. Refine search to narrow.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.ink3,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

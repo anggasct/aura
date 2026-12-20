@@ -1,6 +1,14 @@
 import { useState } from 'react';
-import type { ConfigDocumentResponse, SecretMeta, TestConnectionResponse } from '../../api/types';
+import type {
+  ConfigDocumentResponse,
+  DiscoveredModel,
+  DiscoverModelsRequest,
+  DiscoverModelsResponse,
+  SecretMeta,
+  TestConnectionResponse,
+} from '../../api/types';
 import { CheckCircleIcon, EditIcon, FingerprintIcon, PlusIcon, TrashIcon } from '../../components/Icons';
+import { ModelDiscoveryPicker } from '../../components/ModelDiscoveryPicker';
 import { PhaseProgress } from '../../components/PhaseProgress';
 
 interface ModelsScreenProps {
@@ -13,28 +21,59 @@ interface ModelsScreenProps {
     baseUrl?: string;
     credentialRef?: string;
   }) => Promise<TestConnectionResponse>;
+  onDiscoverModels?: (params: DiscoverModelsRequest) => Promise<DiscoverModelsResponse>;
 }
+
+const BUILTIN_PROVIDER_OPTIONS = [
+  { id: 'anthropic', label: 'Anthropic' },
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'gemini', label: 'Google Gemini' },
+  { id: 'openrouter', label: 'OpenRouter' },
+  { id: 'ollama', label: 'Local Ollama' },
+];
+
+const PROTOCOL_OPTIONS = [
+  { id: 'openai_chat_compat', label: 'OpenAI Chat Compat' },
+  { id: 'openai_responses', label: 'OpenAI Responses' },
+  { id: 'anthropic_messages', label: 'Anthropic Messages' },
+  { id: 'gemini_native', label: 'Gemini Native' },
+  { id: 'ollama', label: 'Ollama' },
+];
 
 interface ModelDefDraft {
   key: string;
   provider: string;
+  protocol: string;
   model: string;
   baseUrl: string;
   apiKeyRef: string;
+  contextTokens: string;
 }
 
 function defToDraft(key: string, raw: Record<string, unknown>): ModelDefDraft {
-  const isOllama = raw.protocol === 'openai_chat_compat' && !raw.provider;
+  const caps = (raw.capabilities as Record<string, unknown> | undefined) || {};
+  const rawBaseUrl = String(raw.base_url || '');
+  const rawProvider = String(raw.provider || '');
+  const rawProtocol = String(raw.protocol || '');
+  const isOllama =
+    !rawProvider &&
+    rawProtocol === 'openai_chat_compat' &&
+    (caps.egress_zone === 'local' || rawBaseUrl.includes('11434'));
+  const isCustom = !rawProvider && !isOllama && Boolean(rawProtocol);
   return {
     key,
-    provider: isOllama ? 'ollama' : String(raw.provider || 'anthropic'),
+    provider: isOllama ? 'ollama' : isCustom ? 'custom' : rawProvider || 'anthropic',
+    protocol: rawProtocol || 'openai_chat_compat',
     model: String(raw.model || ''),
-    baseUrl: String(raw.base_url || ''),
+    baseUrl: rawBaseUrl,
     apiKeyRef: String(raw.api_key_ref || ''),
+    contextTokens: typeof caps.context_tokens === 'number' && caps.context_tokens > 0 ? String(caps.context_tokens) : '',
   };
 }
 
 function draftToConfigDef(draft: ModelDefDraft): Record<string, unknown> {
+  const ctxTokens = Number.parseInt(draft.contextTokens.trim(), 10);
+  const hasCtx = Number.isFinite(ctxTokens) && ctxTokens > 0;
   if (draft.provider === 'ollama') {
     return {
       protocol: 'openai_chat_compat',
@@ -42,9 +81,18 @@ function draftToConfigDef(draft: ModelDefDraft): Record<string, unknown> {
       base_url: draft.baseUrl.trim() || 'http://127.0.0.1:11434/v1',
       capabilities: {
         egress_zone: 'local',
-        context_tokens: 131072,
+        context_tokens: hasCtx ? ctxTokens : 131072,
         tokenizer: 'heuristic',
       },
+    };
+  }
+  if (draft.provider === 'custom') {
+    return {
+      protocol: draft.protocol === 'ollama' ? 'openai_chat_compat' : draft.protocol || 'openai_chat_compat',
+      model: draft.model.trim(),
+      ...(draft.baseUrl.trim() ? { base_url: draft.baseUrl.trim() } : {}),
+      ...(draft.apiKeyRef.trim() ? { api_key_ref: draft.apiKeyRef.trim() } : {}),
+      ...(hasCtx ? { capabilities: { context_tokens: ctxTokens } } : {}),
     };
   }
   return {
@@ -52,11 +100,13 @@ function draftToConfigDef(draft: ModelDefDraft): Record<string, unknown> {
     model: draft.model.trim(),
     ...(draft.baseUrl.trim() ? { base_url: draft.baseUrl.trim() } : {}),
     ...(draft.apiKeyRef.trim() ? { api_key_ref: draft.apiKeyRef.trim() } : {}),
+    ...(hasCtx ? { capabilities: { context_tokens: ctxTokens } } : {}),
   };
 }
 
-export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection }: ModelsScreenProps) {
+export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection, onDiscoverModels }: ModelsScreenProps) {
   const modelsCfg = (doc.config.models as Record<string, unknown> | undefined) || {};
+  const configuredProviders = (modelsCfg.providers as Record<string, Record<string, unknown>> | undefined) || {};
   const initialDefs = (modelsCfg.definitions as Record<string, Record<string, unknown>> | undefined) || {
     primary: { provider: 'anthropic', model: 'claude-sonnet-4-5' },
   };
@@ -88,10 +138,15 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection }: M
   const [draft, setDraft] = useState<ModelDefDraft>({
     key: '',
     provider: 'anthropic',
+    protocol: 'openai_chat_compat',
     model: 'claude-sonnet-4-5',
     baseUrl: '',
     apiKeyRef: '',
+    contextTokens: '',
   });
+  const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [discoverResult, setDiscoverResult] = useState<DiscoverModelsResponse | null>(null);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
 
   const [dailyCap, setDailyCap] = useState(
     String(typeof usageCfg.daily_budget_micros === 'number' ? usageCfg.daily_budget_micros / 1_000_000 : 10),
@@ -104,25 +159,87 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection }: M
   const [error, setError] = useState<string | null>(null);
 
   const modelKeys = Object.keys(defsMap);
+  const providerOptions = (() => {
+    const seen = new Set<string>();
+    const list: Array<{ id: string; label: string }> = [];
+    for (const id of Object.keys(configuredProviders)) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        list.push({ id, label: `${id} (configured)` });
+      }
+    }
+    for (const p of BUILTIN_PROVIDER_OPTIONS) {
+      if (!seen.has(p.id)) {
+        seen.add(p.id);
+        list.push(p);
+      }
+    }
+    list.push({ id: 'custom', label: 'Custom Protocol / Endpoint' });
+    return list;
+  })();
+
+  const resetDiscovery = () => {
+    setDiscoverResult(null);
+    setDiscoverError(null);
+  };
 
   const startAddModel = () => {
     setError(null);
+    resetDiscovery();
     setAddingNew(true);
     setEditingKey(null);
     setDraft({
       key: '',
       provider: 'openai',
+      protocol: 'openai_chat_compat',
       model: 'gpt-4.1',
       baseUrl: '',
       apiKeyRef: '',
+      contextTokens: '',
     });
   };
 
   const startEditModel = (key: string) => {
     setError(null);
+    resetDiscovery();
     setAddingNew(false);
     setEditingKey(key);
     setDraft({ ...defsMap[key] });
+  };
+
+  const handleDiscoverModels = async () => {
+    if (!onDiscoverModels) return;
+    setDiscoverLoading(true);
+    setDiscoverError(null);
+    try {
+      const req: DiscoverModelsRequest =
+        draft.provider === 'custom'
+          ? {
+              protocol: draft.protocol,
+              base_url: draft.baseUrl.trim() || undefined,
+              credential_ref: draft.apiKeyRef.trim() || undefined,
+            }
+          : {
+              provider: draft.provider,
+              base_url: draft.baseUrl.trim() || undefined,
+              credential_ref: draft.apiKeyRef.trim() || undefined,
+            };
+      const res = await onDiscoverModels(req);
+      setDiscoverResult(res);
+    } catch (err) {
+      setDiscoverResult(null);
+      setDiscoverError(err instanceof Error ? err.message : 'Model discovery failed');
+    } finally {
+      setDiscoverLoading(false);
+    }
+  };
+
+  const handleSelectDiscoveredModel = (m: DiscoveredModel) => {
+    setDraft((prev) => ({
+      ...prev,
+      model: m.id,
+      contextTokens: m.context_tokens && m.context_tokens > 0 ? String(m.context_tokens) : prev.contextTokens,
+    }));
   };
 
   const commitDraftToLocal = () => {
@@ -342,15 +459,40 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection }: M
                   id="model-provider"
                   className="select"
                   value={draft.provider}
-                  onChange={(e) => setDraft((d) => ({ ...d, provider: e.target.value }))}
+                  onChange={(e) => {
+                    resetDiscovery();
+                    setDraft((d) => ({ ...d, provider: e.target.value }));
+                  }}
                 >
-                  <option value="anthropic">Anthropic</option>
-                  <option value="openai">OpenAI</option>
-                  <option value="gemini">Google Gemini</option>
-                  <option value="openrouter">OpenRouter</option>
-                  <option value="ollama">Local Ollama</option>
+                  {providerOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
               </div>
+              {draft.provider === 'custom' && (
+                <div className="field">
+                  <label className="field-label" htmlFor="model-protocol">
+                    Protocol
+                  </label>
+                  <select
+                    id="model-protocol"
+                    className="select"
+                    value={draft.protocol}
+                    onChange={(e) => {
+                      resetDiscovery();
+                      setDraft((d) => ({ ...d, protocol: e.target.value }));
+                    }}
+                  >
+                    {PROTOCOL_OPTIONS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="field">
                 <label className="field-label" htmlFor="model-id">
                   Model Identifier
@@ -360,6 +502,19 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection }: M
                   className="input mono"
                   value={draft.model}
                   onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))}
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="model-context-tokens">
+                  Context Tokens (optional)
+                </label>
+                <input
+                  id="model-context-tokens"
+                  type="number"
+                  className="input mono"
+                  value={draft.contextTokens}
+                  onChange={(e) => setDraft((d) => ({ ...d, contextTokens: e.target.value }))}
+                  placeholder="Auto-filled from Fetch Models"
                 />
               </div>
               <div className="field">
@@ -397,6 +552,18 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection }: M
                 placeholder="Optional custom endpoint URL"
               />
             </div>
+
+            {onDiscoverModels && (
+              <ModelDiscoveryPicker
+                loading={discoverLoading}
+                result={discoverResult}
+                error={discoverError}
+                selectedModelId={draft.model}
+                disabled={phase !== null}
+                onFetch={() => void handleDiscoverModels()}
+                onSelect={handleSelectDiscoveredModel}
+              />
+            )}
 
             <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
               <button

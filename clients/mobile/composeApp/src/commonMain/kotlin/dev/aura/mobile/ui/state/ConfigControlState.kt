@@ -6,6 +6,9 @@ import dev.aura.mobile.protocol.ConfigPatchPlan
 import dev.aura.mobile.protocol.ConfigProvenanceEntry
 import dev.aura.mobile.protocol.ConfigRevisionEntry
 import dev.aura.mobile.protocol.ConfigSchemaFieldMeta
+import dev.aura.mobile.protocol.DiscoverModelsRequest
+import dev.aura.mobile.protocol.DiscoverModelsResponse
+import dev.aura.mobile.protocol.DiscoveredModel
 import dev.aura.mobile.protocol.TestConnectionResponse
 import dev.aura.mobile.protocol.VaultSecretMeta
 import kotlinx.serialization.json.JsonArray
@@ -77,6 +80,73 @@ data class SetupWizardUiState(
     val committedRevision: Long = 0L,
 )
 
+data class ModelDiscoveryUiState(
+    val loading: Boolean = false,
+    val response: DiscoverModelsResponse? = null,
+    val error: String? = null,
+)
+
+object ModelDiscoveryHelpers {
+    fun buildRequest(
+        standaloneMode: Boolean,
+        providerId: String,
+        protocol: String,
+        baseUrlOverride: String,
+        apiKeyRef: String,
+    ): DiscoverModelsRequest {
+        val cleanBaseUrl = baseUrlOverride.trim().ifBlank { null }
+        val cleanCredRef = apiKeyRef.trim().ifBlank { null }
+        return if (standaloneMode) {
+            DiscoverModelsRequest(
+                protocol = protocol.trim().ifBlank { "openai_chat_compat" },
+                baseUrl = cleanBaseUrl ?: "http://127.0.0.1:11434/v1",
+                credentialRef = cleanCredRef,
+            )
+        } else {
+            DiscoverModelsRequest(
+                provider = providerId.trim().ifBlank { null },
+                baseUrl = cleanBaseUrl,
+                credentialRef = cleanCredRef,
+            )
+        }
+    }
+
+    fun filterModels(models: List<DiscoveredModel>, query: String): List<DiscoveredModel> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return models
+        return models.filter { m ->
+            m.id.lowercase().contains(q) ||
+                m.displayName.orEmpty().lowercase().contains(q) ||
+                m.ownedBy.orEmpty().lowercase().contains(q)
+        }
+    }
+
+    fun applySelection(
+        currentContextTokens: String,
+        selected: DiscoveredModel,
+    ): Pair<String, String> {
+        val nextContextTokens = if (selected.contextTokens > 0) {
+            selected.contextTokens.toString()
+        } else {
+            currentContextTokens
+        }
+        return selected.id to nextContextTokens
+    }
+
+    fun formatContextTokensBadge(tokens: Int): String? {
+        if (tokens <= 0) return null
+        if (tokens >= 1_000_000) {
+            val wholeM = tokens / 1_000_000
+            val remainder = (tokens % 1_000_000) / 100_000
+            return if (remainder == 0) "${wholeM}M ctx" else "${wholeM}.${remainder}M ctx"
+        }
+        if (tokens >= 1_000) {
+            return "${(tokens + 500) / 1_000}k ctx"
+        }
+        return "$tokens ctx"
+    }
+}
+
 data class ConfigControlUiState(
     val activeTab: ConfigSectionTab = ConfigSectionTab.MODELS_BUDGET,
     val document: ConfigDocumentResponse? = null,
@@ -88,6 +158,7 @@ data class ConfigControlUiState(
     val pendingPatch: JsonObject? = null,
     val pendingPatchReason: String = "",
     val lastTestConnection: TestConnectionResponse? = null,
+    val modelDiscovery: ModelDiscoveryUiState = ModelDiscoveryUiState(),
     val exportedYaml: String? = null,
     val exportedYamlRevision: Long = 0L,
     val inspectorQuery: String = "",

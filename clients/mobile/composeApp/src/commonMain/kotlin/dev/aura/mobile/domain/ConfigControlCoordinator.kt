@@ -20,6 +20,8 @@ import dev.aura.mobile.protocol.SecretWriteRequest
 import dev.aura.mobile.protocol.SetupClaimRequest
 import dev.aura.mobile.protocol.SystemRestartRequest
 import dev.aura.mobile.protocol.SystemRestartResponse
+import dev.aura.mobile.protocol.DiscoverModelsRequest
+import dev.aura.mobile.protocol.DiscoverModelsResponse
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.TestConnectionResponse
 import dev.aura.mobile.protocol.VaultSecretMeta
@@ -406,6 +408,13 @@ class ConfigControlCoordinator(
             request
         }
         return api.testConfigConnection(paired.baseUrl, paired.credential, signedRequest)
+    }
+
+    suspend fun discoverModels(
+        request: DiscoverModelsRequest,
+    ): DiscoverModelsResponse {
+        val paired = requirePaired()
+        return api.discoverModels(paired.baseUrl, paired.credential, request)
     }
 
     private fun isNonCanonicalProviderUrl(provider: String?, baseUrl: String?): Boolean {

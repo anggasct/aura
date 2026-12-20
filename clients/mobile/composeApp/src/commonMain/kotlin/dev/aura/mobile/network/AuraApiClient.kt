@@ -102,6 +102,8 @@ import dev.aura.mobile.protocol.SetupClaimResponse
 import dev.aura.mobile.protocol.SetupStatusResponse
 import dev.aura.mobile.protocol.SystemRestartRequest
 import dev.aura.mobile.protocol.SystemRestartResponse
+import dev.aura.mobile.protocol.DiscoverModelsRequest
+import dev.aura.mobile.protocol.DiscoverModelsResponse
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.TestConnectionResponse
 import dev.aura.mobile.protocol.VaultSecretMeta
@@ -1176,6 +1178,20 @@ class AuraApiClient(
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)
             setBody(AuraWireJson.encodeToString(TestConnectionRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun discoverModels(
+        baseUrl: String,
+        credential: String,
+        request: DiscoverModelsRequest,
+    ): DiscoverModelsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/config/discover-models"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(DiscoverModelsRequest.serializer(), request))
         }
         return decodeOrThrow(response)
     }

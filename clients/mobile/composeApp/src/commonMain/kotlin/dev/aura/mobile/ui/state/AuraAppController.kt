@@ -122,6 +122,7 @@ import dev.aura.mobile.protocol.TalkVisionSource
 import dev.aura.mobile.protocol.TalkWorkerCancelPayload
 import dev.aura.mobile.protocol.TalkWorkerEntry
 import dev.aura.mobile.protocol.TalkWorkerStatusPayload
+import dev.aura.mobile.protocol.DiscoverModelsRequest
 import dev.aura.mobile.protocol.TranscriptPayload
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.VideoFrameRateLimiter
@@ -7325,6 +7326,55 @@ class AuraAppController(
                 .onFailure { err ->
                     _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Connection probe failed")) }
                 }
+        }
+    }
+
+    fun discoverConfigModels(request: DiscoverModelsRequest) {
+        val coord = configControlCoordinator ?: return
+        scope.launch {
+            _state.update {
+                it.copy(
+                    configControl = it.configControl.copy(
+                        modelDiscovery = ModelDiscoveryUiState(loading = true),
+                    ),
+                )
+            }
+            runCatching { coord.discoverModels(request) }
+                .onSuccess { res ->
+                    _state.update {
+                        it.copy(
+                            configControl = it.configControl.copy(
+                                modelDiscovery = ModelDiscoveryUiState(
+                                    loading = false,
+                                    response = res,
+                                    error = if (res.ok) null else (res.error ?: "Model discovery failed (HTTP ${res.status})"),
+                                ),
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            configControl = it.configControl.copy(
+                                modelDiscovery = ModelDiscoveryUiState(
+                                    loading = false,
+                                    error = err.message ?: "Model discovery failed",
+                                ),
+                            ),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun clearDiscoveredConfigModels() {
+        _state.update {
+            it.copy(
+                configControl = it.configControl.copy(
+                    modelDiscovery = ModelDiscoveryUiState(),
+                ),
+            )
         }
     }
 
