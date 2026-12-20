@@ -19,8 +19,10 @@ The installer:
 - Downloads the release checksum manifest (`SHA256SUMS.txt` or `checksums.txt`) and the matching Linux archive/binary, **failing closed** on any SHA-256 mismatch.
 - Smoke-tests the staged binary (`aura version`) and installs it atomically to `${AURA_BIN_DIR:-$HOME/.local/bin}/aura` (`0755`).
 - Preserves any existing `${AURA_CONFIG:-$HOME/.config/aura/aura.yaml}` (never overwrites config or secrets), or generates a minimal starter config if absent.
-- Writes a hardened user unit at `~/.config/systemd/user/aura.service` with `Delegate=yes` (required for cgroup v2 / Landlock self-leaf sandboxing), `Restart=on-failure`, `RestartSec=3`, `NoNewPrivileges=yes`, and `UMask=0077`.
+- Writes a hardened user unit at `~/.config/systemd/user/aura.service` with `Delegate=yes` (required for cgroup v2 / Landlock self-leaf sandboxing), `Restart=on-failure`, `RestartSec=3`, `UMask=0077`, and `LimitNOFILE=65536`.
 - Reloads `systemd --user`, enables and restarts `aura.service`, and waits for `aura status --probe ready`.
+
+> **Sandbox & AppArmor note (Ubuntu 24.04+):** On hosts with `kernel.apparmor_restrict_unprivileged_userns = 1`, install the AppArmor profile at `deploy/apparmor/aura-browser-launcher` so Aura's unprivileged user-namespace sandboxing (`shellexec`, `code_execute`, browser) can transition cleanly on `execve`. `NoNewPrivileges=yes` is intentionally omitted from the parent `systemd --user` unit because it blocks that AppArmor profile transition; Aura sets `PR_SET_NO_NEW_PRIVS` inside each sandboxed child process *after* entering its user namespace.
 
 ### From a Local Prebuilt Binary
 

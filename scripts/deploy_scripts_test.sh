@@ -204,6 +204,10 @@ EOF
 set -euo pipefail
 while [ "$#" -gt 0 ]; do
 	case "$1" in
+		--)
+			shift
+			break
+			;;
 		-o)
 			shift 2
 			;;
@@ -228,6 +232,10 @@ EOF
 set -euo pipefail
 while [ "$#" -gt 0 ]; do
 	case "$1" in
+		--)
+			shift
+			break
+			;;
 		-o)
 			shift 2
 			;;
@@ -339,9 +347,13 @@ test_install_local_binary_and_idempotency() {
 	local unit_content
 	unit_content="$(cat "${fake_home}/.config/systemd/user/aura.service")"
 	assert_contains "${unit_content}" "Delegate=yes" "unit must enable Delegate=yes"
+	assert_contains "${unit_content}" "UMask=0077" "unit must set UMask=0077"
 	assert_contains "${unit_content}" "Restart=on-failure" "unit must set Restart=on-failure"
 	assert_contains "${unit_content}" "RestartSec=3" "unit must set RestartSec=3"
-	assert_contains "${unit_content}" "ExecStart=${fake_home}/.local/bin/aura server --config ${fake_home}/.config/aura/aura.yaml" "unit ExecStart mismatch"
+	assert_contains "${unit_content}" "ExecStart=\"${fake_home}/.local/bin/aura\" server --config \"${fake_home}/.config/aura/aura.yaml\"" "unit ExecStart mismatch"
+	if printf '%s\n' "${unit_content}" | grep -Fq "NoNewPrivileges"; then
+		fail "unit must NOT set NoNewPrivileges (breaks AppArmor userns transitions on Ubuntu)"
+	fi
 
 	local sc_log
 	sc_log="$(cat "${state_dir}/systemctl.log")"
@@ -623,6 +635,40 @@ test_deploy_smoke_fail_and_no_backup_rollback() {
 	assert_eq "$("${remote_home}/.local/bin/aura" version)" "aura v1.0.0-only" "live binary must remain untouched on smoke failure"
 }
 
+# 9. Input validation / option-injection negative tests
+test_input_validation_negative_cases() {
+	local rc=0
+
+	# Reject option injection in --host
+	rc=0
+	bash "${DEPLOY_SCRIPT}" --host "-oProxyCommand=evil" --dry-run >/dev/null 2>&1 || rc=$?
+	[ "$rc" -ne 0 ] || fail "deploy-station.sh must reject --host starting with '-'"
+
+	# Reject whitespace in --host
+	rc=0
+	bash "${DEPLOY_SCRIPT}" --host "station evil" --dry-run >/dev/null 2>&1 || rc=$?
+	[ "$rc" -ne 0 ] || fail "deploy-station.sh must reject whitespace in --host"
+
+	# Reject shell metacharacters in --capabilities
+	rc=0
+	bash "${DEPLOY_SCRIPT}" --host station --capabilities 'exec-linux;id' --dry-run >/dev/null 2>&1 || rc=$?
+	[ "$rc" -ne 0 ] || fail "deploy-station.sh must reject invalid --capabilities"
+
+	# Reject path traversal in --service
+	rc=0
+	bash "${DEPLOY_SCRIPT}" --host station --service '../evil.service' --dry-run >/dev/null 2>&1 || rc=$?
+	[ "$rc" -ne 0 ] || fail "deploy-station.sh must reject invalid --service"
+
+	# Reject path traversal / slash in install-aura-server.sh --version
+	rc=0
+	AURA_OS=Linux AURA_ARCH=x86_64 bash "${INSTALL_SCRIPT}" --version "../evil" --dry-run >/dev/null 2>&1 || rc=$?
+	[ "$rc" -ne 0 ] || fail "install-aura-server.sh must reject '..' in --version"
+
+	rc=0
+	AURA_OS=Linux AURA_ARCH=x86_64 bash "${INSTALL_SCRIPT}" --version "v1/../../etc" --dry-run >/dev/null 2>&1 || rc=$?
+	[ "$rc" -ne 0 ] || fail "install-aura-server.sh must reject '/' in --version"
+}
+
 run_test "bash -n syntax check" test_syntax
 run_test "install-aura-server.sh --dry-run" test_install_dry_run
 run_test "install-aura-server.sh local install, unit hardening & config preservation" test_install_local_binary_and_idempotency
@@ -631,5 +677,6 @@ run_test "deploy-station.sh happy path, ldflags, SHA-256 mismatch & backup pruni
 run_test "deploy-station.sh automatic rollback on failure & explicit --rollback" test_deploy_auto_rollback_and_manual_rollback
 run_test "deploy-station.sh profile normalization & validation" test_deploy_profile_validation
 run_test "deploy-station.sh staged smoke-test failure & empty rollback fail-closed" test_deploy_smoke_fail_and_no_backup_rollback
+run_test "input validation & option-injection negative cases" test_input_validation_negative_cases
 
 printf 'All %d deploy script test suites passed.\n' "${PASS_COUNT}"

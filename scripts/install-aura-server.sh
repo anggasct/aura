@@ -168,6 +168,15 @@ download_and_verify_release() {
 		log "Resolved latest release tag: ${resolved_tag}"
 	fi
 
+	case "$resolved_tag" in
+		*[[:space:]]*|*[[:cntrl:]]*|*..*|*/*)
+			die "invalid release version tag '${resolved_tag}'"
+			;;
+	esac
+	if ! printf '%s' "$resolved_tag" | grep -Eq '^[A-Za-z0-9._+-]+$'; then
+		die "invalid release version tag '${resolved_tag}'"
+	fi
+
 	local ver_no_v="${resolved_tag#v}"
 	local base_url="${AURA_RELEASE_BASE_URL:-https://github.com/${AURA_REPO}/releases/download/${resolved_tag}}"
 	base_url="${base_url%/}"
@@ -248,12 +257,11 @@ StartLimitBurst=5
 Type=simple
 WorkingDirectory=${state_dir}
 Environment="PATH=${bin_dir}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-ExecStart=${bin_path} server --config ${config_path}
+ExecStart="${bin_path}" server --config "${config_path}"
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=20
 Delegate=yes
-NoNewPrivileges=yes
 UMask=0077
 LimitNOFILE=65536
 
@@ -355,6 +363,24 @@ parse_args() {
 	fi
 	if ! printf '%s' "$AURA_READY_TIMEOUT" | grep -Eq '^[1-9][0-9]*$'; then
 		die "--ready-timeout must be a positive integer"
+	fi
+	case "$AURA_SERVICE_NAME" in
+		*[[:space:]]*|*[[:cntrl:]]*)
+			die "invalid --service name '${AURA_SERVICE_NAME}'"
+			;;
+	esac
+	if ! printf '%s' "$AURA_SERVICE_NAME" | grep -Eq '^[A-Za-z0-9@_.:-]+$'; then
+		die "invalid --service name '${AURA_SERVICE_NAME}'"
+	fi
+	if [ -n "$VERSION" ] && [ "$VERSION" != "latest" ]; then
+		case "$VERSION" in
+			*[[:space:]]*|*[[:cntrl:]]*|*..*|*/*)
+				die "invalid --version tag '${VERSION}'"
+				;;
+		esac
+		if ! printf '%s' "$VERSION" | grep -Eq '^[A-Za-z0-9._+-]+$'; then
+			die "invalid --version tag '${VERSION}'"
+		fi
 	fi
 }
 

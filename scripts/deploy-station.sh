@@ -113,7 +113,7 @@ ssh_run_script() {
 	for arg in "$@"; do
 		arg_str="${arg_str} $(printf '%q' "$arg")"
 	done
-	ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "bash -s --${arg_str}"
+	ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$host" "bash -s --${arg_str}"
 }
 
 detect_remote_platform() {
@@ -332,6 +332,35 @@ parse_args() {
 	done
 
 	PROFILE="$(normalize_profile "$PROFILE")"
+	if [ -z "$HOST" ]; then
+		die "--host must not be empty"
+	fi
+	case "$HOST" in
+		-*|*[[:space:]]*|*[[:cntrl:]]*)
+			die "invalid --host '${HOST}': must not start with '-' or contain whitespace/control characters"
+			;;
+	esac
+	if ! printf '%s' "$HOST" | grep -Eq '^[[:graph:]]+$'; then
+		die "invalid --host '${HOST}': must not contain whitespace or control characters"
+	fi
+	if [ -n "$CAPABILITIES" ]; then
+		case "$CAPABILITIES" in
+			*[[:space:]]*|*[[:cntrl:]]*)
+				die "invalid --capabilities '${CAPABILITIES}': expected comma-separated capability identifiers"
+				;;
+		esac
+		if ! printf '%s' "$CAPABILITIES" | grep -Eq '^[A-Za-z0-9_,.-]+$'; then
+			die "invalid --capabilities '${CAPABILITIES}': expected comma-separated capability identifiers"
+		fi
+	fi
+	case "$SERVICE_NAME" in
+		*[[:space:]]*|*[[:cntrl:]]*)
+			die "invalid --service '${SERVICE_NAME}'"
+			;;
+	esac
+	if ! printf '%s' "$SERVICE_NAME" | grep -Eq '^[A-Za-z0-9@_.:-]+$'; then
+		die "invalid --service '${SERVICE_NAME}'"
+	fi
 	if ! printf '%s' "$READY_TIMEOUT" | grep -Eq '^[1-9][0-9]*$'; then
 		die "--ready-timeout must be a positive integer"
 	fi
@@ -402,7 +431,7 @@ mkdir -p "$1"
 REMOTE_EOF
 
 	log "Uploading staged binary to ${HOST}:${target_bin}.new"
-	scp -o BatchMode=yes -o ConnectTimeout=10 "$deploy_bin" "${HOST}:${target_bin}.new" ||
+	scp -o BatchMode=yes -o ConnectTimeout=10 -- "$deploy_bin" "${HOST}:${target_bin}.new" ||
 		die "failed to upload binary to ${HOST}:${target_bin}.new"
 
 	log "Verifying remote binary, performing atomic swap, and checking readiness..."
