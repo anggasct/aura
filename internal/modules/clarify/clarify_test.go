@@ -410,15 +410,21 @@ func TestBrokerDurableWaitClarificationParkPreemptAndResume(t *testing.T) {
 }
 
 type stubOpener struct {
-	fail bool
-	msg  string
+	fail  bool
+	msg   string
+	calls atomic.Int32
 }
 
-func (s *stubOpener) OpenPrompt(context.Context, *durable.PendingClarification) (deliveryChannel, deliveryMessageID string, err error) {
+func (s *stubOpener) OpenPrompt(_ context.Context, rec *durable.PendingClarification) (deliveryChannel, deliveryMessageID string, err error) {
+	s.calls.Add(1)
 	if s.fail {
 		return "", "", errors.New("telegram api failed")
 	}
-	return "telegram", s.msg, nil
+	ch := "telegram"
+	if rec != nil && rec.Channel != "" {
+		ch = rec.Channel
+	}
+	return ch, s.msg, nil
 }
 
 func TestOpenWaitDeletesOpeningRowOnOpenerFailureAndBridgeOnlyRegistration(t *testing.T) {
@@ -484,4 +490,175 @@ func TestOpenWaitDeletesOpeningRowOnOpenerFailureAndBridgeOnlyRegistration(t *te
 	if err != nil || res.Refused || res.TokenID == "" {
 		t.Fatalf("second OpenWait after cleanup = %+v, %v; want success", res, err)
 	}
+}
+
+func TestIsInteractiveOriginAndOriginAppOpenWait(t *testing.T) {
+	t.Parallel()
+	originCases := []struct {
+		origin turn.Origin
+		want   bool
+	}{
+		{turn.OriginTerminal, true},
+		{turn.OriginHTTP, true},
+		{turn.OriginApp, true},
+		{turn.Origin("app:mobile"), true},
+		{turn.Origin("telegram:main"), true},
+		{turn.Origin("discord:main"), true},
+		{turn.Origin("slack:main"), false},
+		{turn.Origin("matrix:main"), false},
+		{turn.OriginSchedule, false},
+		{turn.OriginWorkflow, false},
+		{turn.OriginChild, false},
+		{turn.OriginProactive, false},
+		{turn.OriginSelfImprove, false},
+		{turn.OriginWebhook, false},
+		{turn.OriginInternal, false},
+		{turn.Origin(""), false},
+	}
+	for _, tc := range originCases {
+		if got := clarify.IsInteractiveOrigin(tc.origin); got != tc.want {
+			t.Errorf("IsInteractiveOrigin(%q) = %t, want %t", tc.origin, got, tc.want)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "origin-app.db")
+	sqlitetest.Seed(t, path, durablesqlite.Schema())
+	db, err := sqlite.Open(t.Context(), path, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := time.Now().UTC()
+	ts := now.Format(time.RFC3339Nano)
+	for _, runKey := range []string{"run-app-no-opener", "run-app-with-opener"} {
+		if _, err := db.ExecContext(t.Context(),
+			`INSERT INTO durable_run (key, handler, payload, state, created_at, updated_at) VALUES (?, 'turn', X'7B7D', 'running', ?, ?)`,
+			runKey, ts, ts); err != nil {
+			t.Fatalf("insert durable_run %s: %v", runKey, err)
+		}
+	}
+
+	store := durablesqlite.NewClarificationStore(db)
+	validArgs := json.RawMessage(`{"questions":[{"prompt":"Which target?","options":[{"label":"mobile","recommended":true},{"label":"desktop"}]}]}`)
+
+	t.Run("OriginApp succeeds without opener", func(t *testing.T) {
+		adapter := clarify.NewAdapter(&clarify.AdapterDeps{
+			Store: store,
+			Clock: durabletest.NewManualClock(now),
+		})
+		res, err := adapter.OpenWait(t.Context(), &toolbroker.DurableWaitOpenRequest{
+			RunKey:     "run-app-no-opener",
+			SignalName: "clrf-app-1",
+			SlotKey:    "call-1",
+			OpenedAt:   now,
+			Request: &toolbroker.ToolRequest{
+				RequestID:      "req-app-1",
+				TurnID:         "run-app-no-opener",
+				SessionID:      "sess-app-1",
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: principal.ClassOwner,
+				Origin:         turn.OriginApp,
+				ToolName:       clarify.ToolName,
+				ToolVersion:    "v1",
+				Arguments:      validArgs,
+			},
+		})
+		if err != nil || res.Refused || res.TokenID == "" {
+			t.Fatalf("OpenWait(OriginApp, no opener) = %+v, %v; want success", res, err)
+		}
+		rec, found, err := store.GetByToken(t.Context(), res.TokenID)
+		if err != nil || !found {
+			t.Fatalf("GetByToken: found=%v err=%v", found, err)
+		}
+		if rec.Channel != durable.ClarificationChannelApp || rec.State != durable.ClarificationStatePending {
+			t.Fatalf("rec = {Channel:%q State:%q}, want channel=app state=pending", rec.Channel, rec.State)
+		}
+	})
+
+	t.Run("OriginApp calls opener when wired", func(t *testing.T) {
+		opener := &stubOpener{msg: ""}
+		adapter := clarify.NewAdapter(&clarify.AdapterDeps{
+			Store:  store,
+			Opener: opener,
+			Clock:  durabletest.NewManualClock(now),
+		})
+		res, err := adapter.OpenWait(t.Context(), &toolbroker.DurableWaitOpenRequest{
+			RunKey:     "run-app-with-opener",
+			SignalName: "clrf-app-2",
+			SlotKey:    "call-1",
+			OpenedAt:   now,
+			Request: &toolbroker.ToolRequest{
+				RequestID:      "req-app-2",
+				TurnID:         "run-app-with-opener",
+				SessionID:      "sess-app-2",
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: principal.ClassOwner,
+				Origin:         turn.OriginApp,
+				ToolName:       clarify.ToolName,
+				ToolVersion:    "v1",
+				Arguments:      validArgs,
+			},
+		})
+		if err != nil || res.Refused || res.TokenID == "" {
+			t.Fatalf("OpenWait(OriginApp, opener) = %+v, %v; want success", res, err)
+		}
+		if opener.calls.Load() != 1 {
+			t.Fatalf("opener calls = %d, want 1", opener.calls.Load())
+		}
+		rec, found, err := store.GetByToken(t.Context(), res.TokenID)
+		if err != nil || !found {
+			t.Fatalf("GetByToken: found=%v err=%v", found, err)
+		}
+		if rec.Channel != durable.ClarificationChannelApp || rec.State != durable.ClarificationStatePending {
+			t.Fatalf("rec = {Channel:%q State:%q}, want channel=app state=pending", rec.Channel, rec.State)
+		}
+	})
+
+	t.Run("OriginApp still rejects unattended and non-owner fail-closed", func(t *testing.T) {
+		adapter := clarify.NewAdapter(&clarify.AdapterDeps{
+			Store: store,
+			Clock: durabletest.NewManualClock(now),
+		})
+		if _, err := adapter.OpenWait(t.Context(), &toolbroker.DurableWaitOpenRequest{
+			RunKey:     "run-app-no-opener",
+			SignalName: "clrf-app-unattended",
+			SlotKey:    "call-2",
+			OpenedAt:   now,
+			Request: &toolbroker.ToolRequest{
+				RequestID:      "req-app-unattended",
+				TurnID:         "run-app-no-opener",
+				SessionID:      "sess-app-3",
+				PrincipalID:    principal.OwnerID,
+				PrincipalClass: principal.ClassOwner,
+				Origin:         turn.OriginApp,
+				Unattended:     true,
+				ToolName:       clarify.ToolName,
+				ToolVersion:    "v1",
+				Arguments:      validArgs,
+			},
+		}); !fault.HasCode(err, toolbroker.ResultCapabilityUnavailable) {
+			t.Fatalf("OriginApp Unattended=true err = %v, want capability_unavailable", err)
+		}
+
+		if _, err := adapter.OpenWait(t.Context(), &toolbroker.DurableWaitOpenRequest{
+			RunKey:     "run-app-no-opener",
+			SignalName: "clrf-app-public",
+			SlotKey:    "call-3",
+			OpenedAt:   now,
+			Request: &toolbroker.ToolRequest{
+				RequestID:      "req-app-public",
+				TurnID:         "run-app-no-opener",
+				SessionID:      "sess-app-4",
+				PrincipalID:    "public-1",
+				PrincipalClass: principal.ClassPublic,
+				Origin:         turn.OriginApp,
+				ToolName:       clarify.ToolName,
+				ToolVersion:    "v1",
+				Arguments:      validArgs,
+			},
+		}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			t.Fatalf("OriginApp ClassPublic err = %v, want policy_denied", err)
+		}
+	})
 }

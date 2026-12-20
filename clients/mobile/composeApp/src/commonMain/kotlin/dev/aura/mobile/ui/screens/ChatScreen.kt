@@ -93,6 +93,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -2646,25 +2647,87 @@ private fun InlineClarificationBlock(
         }
         Text(text = q.prompt, style = MaterialTheme.typography.bodyMedium, color = c.ink)
 
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            q.options.forEach { opt ->
+                val isPicked = opt.label in selected
+                val optionBg = when {
+                    isPicked -> c.primaryBg
+                    opt.recommended -> c.surface2
+                    else -> c.bg
+                }
+                val optionBorder = when {
+                    isPicked -> c.primaryBg
+                    opt.recommended -> c.ok.copy(alpha = 0.45f)
+                    else -> c.hairline
+                }
+                val labelColor = if (isPicked) c.primaryFg else c.ink
+                val descColor = if (isPicked) c.primaryFg.copy(alpha = 0.78f) else c.ink3
+                val badgeBg = if (isPicked) {
+                    c.primaryFg.copy(alpha = 0.16f)
+                } else {
+                    c.ok.copy(alpha = if (c.isDark) 0.2f else 0.14f)
+                }
+                val badgeFg = if (isPicked) c.primaryFg else c.ok
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(optionBg)
+                        .border(1.dp, optionBorder, RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button) {
+                            if (q.multiSelect) {
+                                selected = if (isPicked) selected - opt.label else selected + opt.label
+                            } else {
+                                onSubmitSelected(card, q.id, q.prompt, listOf(opt.label))
+                            }
+                        }
+                        .semantics { this.selected = isPicked }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = opt.label,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = labelColor,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (opt.recommended) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(badgeBg)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "Recommended",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = badgeFg,
+                                )
+                            }
+                        }
+                    }
+                    if (opt.description.isNotBlank()) {
+                        Text(
+                            text = opt.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = descColor,
+                        )
+                    }
+                }
+            }
+        }
+
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            q.options.forEach { opt ->
-                val isPicked = opt.label in selected
-                AuraPillChip(
-                    label = opt.label,
-                    selected = isPicked,
-                    onClick = {
-                        if (q.multiSelect) {
-                            selected = if (isPicked) selected - opt.label else selected + opt.label
-                        } else {
-                            onSubmitSelected(card, q.id, q.prompt, listOf(opt.label))
-                        }
-                    },
-                )
-            }
-
             AuraPillChip(
                 label = "Other…",
                 selected = showOther,

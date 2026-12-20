@@ -148,7 +148,7 @@ func (a *Adapter) OpenWait(ctx context.Context, req *toolbroker.DurableWaitOpenR
 			fault.New(ErrorCodeUnavailable, "interactive clarification channel is unreachable"),
 		)
 	}
-	if binding.Channel != durable.ClarificationChannelHTTP && a.opener == nil {
+	if binding.Channel != durable.ClarificationChannelHTTP && binding.Channel != durable.ClarificationChannelApp && a.opener == nil {
 		return toolbroker.DurableWaitOpenResult{}, fault.Wrap(
 			toolbroker.ResultCapabilityUnavailable,
 			"interactive clarification channel opener is unavailable",
@@ -192,7 +192,7 @@ func (a *Adapter) OpenWait(ctx context.Context, req *toolbroker.DurableWaitOpenR
 		CreatedAt:        now,
 		ExpiresAt:        expiresAt,
 	}
-	if binding.Channel == durable.ClarificationChannelHTTP {
+	if binding.Channel == durable.ClarificationChannelHTTP || (binding.Channel == durable.ClarificationChannelApp && a.opener == nil) {
 		rec.State = durable.ClarificationStatePending
 		rec.DeliveryClosed = true
 	}
@@ -211,7 +211,7 @@ func (a *Adapter) OpenWait(ctx context.Context, req *toolbroker.DurableWaitOpenR
 		return toolbroker.DurableWaitOpenResult{}, err
 	}
 
-	if binding.Channel != durable.ClarificationChannelHTTP {
+	if binding.Channel != durable.ClarificationChannelHTTP && (binding.Channel != durable.ClarificationChannelApp || a.opener != nil) {
 		if err := a.deliverAndMarkPending(ctx, rec); err != nil {
 			return toolbroker.DurableWaitOpenResult{}, err
 		}
@@ -359,6 +359,9 @@ func (a *Adapter) resolveScope(req *toolbroker.ToolRequest) (ScopeBinding, bool)
 	if req.Origin == turn.OriginHTTP {
 		return ScopeBinding{Channel: durable.ClarificationChannelHTTP}, true
 	}
+	if req.Origin == turn.OriginApp || req.Origin.OnChannel(string(turn.OriginApp)) {
+		return ScopeBinding{Channel: durable.ClarificationChannelApp}, true
+	}
 	origin := string(req.Origin)
 	if strings.HasPrefix(origin, "telegram:") {
 		return ScopeBinding{Channel: durable.ClarificationChannelTelegram, AccountName: strings.TrimPrefix(origin, "telegram:")}, true
@@ -370,7 +373,7 @@ func (a *Adapter) resolveScope(req *toolbroker.ToolRequest) (ScopeBinding, bool)
 }
 
 func IsInteractiveOrigin(origin turn.Origin) bool {
-	if origin == turn.OriginTerminal || origin == turn.OriginHTTP {
+	if origin == turn.OriginTerminal || origin == turn.OriginHTTP || origin == turn.OriginApp || origin.OnChannel(string(turn.OriginApp)) {
 		return true
 	}
 	raw := string(origin)
