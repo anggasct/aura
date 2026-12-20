@@ -93,6 +93,7 @@ fun SettingsScreen(
     onRotateCredential: () -> Unit,
     onRequestSignOut: () -> Unit,
     onOpenDevicesAndNodes: () -> Unit = {},
+    onOpenProjects: () -> Unit = {},
     onOpenReviewerSafety: () -> Unit = {},
     onOpenConfigControl: (ConfigSectionTab) -> Unit = {},
     onOpenFiduciaryCenter: () -> Unit = {},
@@ -202,6 +203,19 @@ fun SettingsScreen(
                     badgeText = if (state.configControl.pendingRestart) "Restart" else null,
                     onClick = { onOpenConfigControl(ConfigSectionTab.MODELS_BUDGET) },
                 )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                val activeProjectCount = state.projects.count { !it.archived }
+                val projectSubtitle = if (activeProjectCount > 0) {
+                    "$activeProjectCount active · Instructions, defaults & attached folders"
+                } else {
+                    "Organize chats, standing instructions & attached folders"
+                }
+                SettingsNavigationRow(
+                    icon = AuraIcons.Folder,
+                    title = "Projects",
+                    subtitle = projectSubtitle,
+                    onClick = onOpenProjects,
+                )
             }
 
             SettingsSection("DEVICES, NODES & MESH") {
@@ -209,9 +223,9 @@ fun SettingsScreen(
                 val totalNodes = state.nodeTargets.size
                 val haltedCount = state.nodeTargets.count { it.panicHalted }
                 val devicesSubtitle = when {
-                    haltedCount > 0 -> "$haltedCount halted · Roles, workspaces & capabilities"
-                    totalNodes > 0 -> "$onlineCount/$totalNodes online · Roles, workspaces & capabilities"
-                    else -> "Paired devices, roles, workspaces & capabilities"
+                    haltedCount > 0 -> "$haltedCount halted · Roles, folders & capabilities"
+                    totalNodes > 0 -> "$onlineCount/$totalNodes online · Roles, folders & capabilities"
+                    else -> "Paired devices, roles, folders & capabilities"
                 }
                 SettingsNavigationRow(
                     icon = AuraIcons.Layers,

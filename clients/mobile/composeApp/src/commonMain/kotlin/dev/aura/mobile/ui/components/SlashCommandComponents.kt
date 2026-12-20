@@ -44,16 +44,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.aura.mobile.protocol.ExecutionTarget
 import dev.aura.mobile.protocol.NodeTargetItem
+import dev.aura.mobile.protocol.ProjectSummary
 import dev.aura.mobile.protocol.SkillListItem
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.CommandTimelineEntry
 import dev.aura.mobile.ui.state.DeliveryModeOptions
-import dev.aura.mobile.ui.state.RemoteTargetStatus
+import dev.aura.mobile.ui.state.ProjectTargetStatus
 import dev.aura.mobile.ui.state.SlashSuggestion
 import dev.aura.mobile.ui.state.SlashSuggestionSection
-import dev.aura.mobile.ui.state.resolveComposerTargetState
+import dev.aura.mobile.ui.state.projectAccentColor
+import dev.aura.mobile.ui.state.projectIconVector
+import dev.aura.mobile.ui.state.resolveActiveProjectTargetState
+import dev.aura.mobile.ui.state.sortProjectsForDisplay
 import dev.aura.mobile.ui.theme.AuraIconSize
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.AuraSpacing
@@ -180,7 +183,6 @@ fun SlashAutocompleteSheet(
 }
 
 enum class TurnOverrideKind {
-    EXECUTION_TARGET,
     TIER,
     EFFORT,
     DELIVERY_MODE,
@@ -190,7 +192,6 @@ enum class TurnOverrideKind {
 data class ActiveOverrideChip(
     val kind: TurnOverrideKind,
     val label: String,
-    val targetStatus: RemoteTargetStatus = RemoteTargetStatus.STATION,
 )
 
 private val EffortHintOptions = listOf(
@@ -212,9 +213,7 @@ fun hasActiveTurnOverrides(
     selectedEffortHint: String?,
     selectedSkill: String?,
     deliveryMode: String = DefaultDeliveryMode,
-    executionTarget: ExecutionTarget = ExecutionTarget.Station,
-): Boolean = executionTarget.isRemoteNode ||
-    !selectedTierHint.isNullOrBlank() ||
+): Boolean = !selectedTierHint.isNullOrBlank() ||
     !selectedEffortHint.isNullOrBlank() ||
     !selectedSkill.isNullOrBlank() ||
     isNonDefaultDeliveryMode(deliveryMode)
@@ -224,19 +223,7 @@ fun buildActiveOverrideChips(
     selectedEffortHint: String?,
     selectedSkill: String?,
     deliveryMode: String = DefaultDeliveryMode,
-    executionTarget: ExecutionTarget = ExecutionTarget.Station,
-    nodeTargets: List<NodeTargetItem> = emptyList(),
 ): List<ActiveOverrideChip> = buildList {
-    if (executionTarget.isRemoteNode) {
-        val resolved = resolveComposerTargetState(executionTarget, nodeTargets)
-        add(
-            ActiveOverrideChip(
-                kind = TurnOverrideKind.EXECUTION_TARGET,
-                label = resolved.chipLabel,
-                targetStatus = resolved.status,
-            ),
-        )
-    }
     when (selectedTierHint?.lowercase()) {
         "fast" -> add(ActiveOverrideChip(TurnOverrideKind.TIER, "Fast"))
         "deep" -> add(ActiveOverrideChip(TurnOverrideKind.TIER, "Deep"))
@@ -267,21 +254,15 @@ fun ActiveTurnOverridesStrip(
     modifier: Modifier = Modifier,
     deliveryMode: String = DefaultDeliveryMode,
     onClearDeliveryMode: () -> Unit = {},
-    executionTarget: ExecutionTarget = ExecutionTarget.Station,
-    nodeTargets: List<NodeTargetItem> = emptyList(),
-    onClearExecutionTarget: () -> Unit = {},
 ) {
     val chips = buildActiveOverrideChips(
         selectedTierHint = selectedTierHint,
         selectedEffortHint = selectedEffortHint,
         selectedSkill = selectedSkill,
         deliveryMode = deliveryMode,
-        executionTarget = executionTarget,
-        nodeTargets = nodeTargets,
     )
     if (chips.isEmpty()) return
 
-    val c = LocalAuraColors.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -290,90 +271,27 @@ fun ActiveTurnOverridesStrip(
         horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
     ) {
         chips.forEach { chip ->
-            if (chip.kind == TurnOverrideKind.EXECUTION_TARGET) {
-                val dotColor = when (chip.targetStatus) {
-                    RemoteTargetStatus.ONLINE -> c.ok
-                    RemoteTargetStatus.HALTED -> c.danger
-                    else -> c.warn
-                }
-                val pillBg = when (chip.targetStatus) {
-                    RemoteTargetStatus.ONLINE -> c.surface2
-                    RemoteTargetStatus.HALTED -> c.dangerBg
-                    else -> c.warnBg
-                }
-                val pillBorder = when (chip.targetStatus) {
-                    RemoteTargetStatus.ONLINE -> c.hairlineStrong
-                    RemoteTargetStatus.HALTED -> c.danger.copy(alpha = 0.55f)
-                    else -> c.warn.copy(alpha = 0.55f)
-                }
-                val pillFg = when (chip.targetStatus) {
-                    RemoteTargetStatus.ONLINE -> c.ink
-                    RemoteTargetStatus.HALTED -> c.danger
-                    else -> c.warn
-                }
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = AuraTouchTarget)
-                        .clickable(role = Role.Button, onClick = onClearExecutionTarget)
-                        .semantics { contentDescription = "Clear execution target ${chip.label}" },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .height(28.dp)
-                            .clip(CircleShape)
-                            .background(pillBg)
-                            .border(1.dp, pillBorder, CircleShape)
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(dotColor),
-                        )
-                        Text(
-                            text = chip.label,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = pillFg,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Icon(
-                            imageVector = AuraIcons.Close,
-                            contentDescription = null,
-                            tint = pillFg,
-                            modifier = Modifier.size(AuraIconSize.Xs),
-                        )
-                    }
-                }
-            } else {
-                val onClear = when (chip.kind) {
-                    TurnOverrideKind.EXECUTION_TARGET -> onClearExecutionTarget
-                    TurnOverrideKind.TIER -> onClearTier
-                    TurnOverrideKind.EFFORT -> onClearEffort
-                    TurnOverrideKind.DELIVERY_MODE -> onClearDeliveryMode
-                    TurnOverrideKind.SKILL -> onClearSkill
-                }
-                val leading = when (chip.kind) {
-                    TurnOverrideKind.EXECUTION_TARGET -> AuraIcons.Terminal
-                    TurnOverrideKind.TIER -> AuraIcons.Flash
-                    TurnOverrideKind.EFFORT -> AuraIcons.Gauge
-                    TurnOverrideKind.DELIVERY_MODE -> AuraIcons.Sliders
-                    TurnOverrideKind.SKILL -> AuraIcons.Sparkles
-                }
-                AuraPillChip(
-                    label = chip.label,
-                    selected = true,
-                    compact = true,
-                    leadingIcon = leading,
-                    trailingIcon = AuraIcons.Close,
-                    contentDescription = "Clear ${chip.label}",
-                    onClick = onClear,
-                )
+            val onClear = when (chip.kind) {
+                TurnOverrideKind.TIER -> onClearTier
+                TurnOverrideKind.EFFORT -> onClearEffort
+                TurnOverrideKind.DELIVERY_MODE -> onClearDeliveryMode
+                TurnOverrideKind.SKILL -> onClearSkill
             }
+            val leading = when (chip.kind) {
+                TurnOverrideKind.TIER -> AuraIcons.Flash
+                TurnOverrideKind.EFFORT -> AuraIcons.Gauge
+                TurnOverrideKind.DELIVERY_MODE -> AuraIcons.Sliders
+                TurnOverrideKind.SKILL -> AuraIcons.Sparkles
+            }
+            AuraPillChip(
+                label = chip.label,
+                selected = true,
+                compact = true,
+                leadingIcon = leading,
+                trailingIcon = AuraIcons.Close,
+                contentDescription = "Clear ${chip.label}",
+                onClick = onClear,
+            )
         }
     }
 }
@@ -393,9 +311,11 @@ fun TurnControlsSheetContent(
     onResetAll: () -> Unit,
     deliveryMode: String = DefaultDeliveryMode,
     onSelectDeliveryMode: (String) -> Unit = {},
-    executionTarget: ExecutionTarget = ExecutionTarget.Station,
+    activeProjectId: String? = null,
+    projects: List<ProjectSummary> = emptyList(),
     nodeTargets: List<NodeTargetItem> = emptyList(),
-    onSelectExecutionTarget: (ExecutionTarget) -> Unit = {},
+    onSelectProject: (String?) -> Unit = {},
+    onOpenAddProject: () -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     val hasOverrides = hasActiveTurnOverrides(
@@ -403,20 +323,12 @@ fun TurnControlsSheetContent(
         selectedEffortHint = selectedEffortHint,
         selectedSkill = selectedSkill,
         deliveryMode = deliveryMode,
-        executionTarget = executionTarget,
     )
     val selectedDelivery = DeliveryModeOptions.firstOrNull {
         it.mode.equals(deliveryMode, ignoreCase = true)
     } ?: DeliveryModeOptions.first()
-    val selectableNodes = remember(nodeTargets) {
-        nodeTargets.filter { it.isSelectableRemoteTarget }
-    }
-    val selectedNode = remember(executionTarget, selectableNodes) {
-        if (executionTarget.isRemoteNode) {
-            selectableNodes.firstOrNull { it.deviceId == executionTarget.deviceId }
-        } else {
-            null
-        }
+    val activeProjects = remember(projects) {
+        sortProjectsForDisplay(projects.filter { !it.archived })
     }
 
     Column(
@@ -448,82 +360,72 @@ fun TurnControlsSheetContent(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("EXECUTION TARGET", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-            val stationSelected = !executionTarget.isRemoteNode
-            ExecutionTargetOptionRow(
-                title = "Station (Default)",
-                subtitle = "Primary Station workspace & tools",
-                statusDotColor = c.ok,
-                roleBadge = "Primary",
-                statusLabel = "Ready",
-                selected = stationSelected,
-                onClick = { onSelectExecutionTarget(ExecutionTarget.Station) },
-            )
-            selectableNodes.forEach { node ->
-                val isSelected = executionTarget.isRemoteNode && executionTarget.deviceId == node.deviceId
-                val dotColor = when {
-                    node.panicHalted -> c.danger
-                    node.manifestDrift -> c.warn
-                    node.online -> c.ok
-                    else -> c.ink3
-                }
-                val statusLabel = when {
-                    node.panicHalted -> "Halted"
-                    node.manifestDrift -> "Drift"
-                    node.online -> "Online"
-                    else -> "Offline"
-                }
-                val postureHint = if (node.sandboxPosture.equals("linux_landlock", ignoreCase = true)) {
-                    "Landlock"
-                } else {
-                    "OS Core"
-                }
-                val subtitle = buildString {
-                    append(node.osPlatform.ifBlank { "node" })
-                    append(" · ")
-                    append(postureHint)
-                    val wsCount = node.approvedWorkspaces.size
-                    if (wsCount > 0) {
-                        append(" · $wsCount workspace${if (wsCount == 1) "" else "s"}")
-                    }
-                }
-                ExecutionTargetOptionRow(
-                    title = node.displayName,
-                    subtitle = subtitle,
-                    statusDotColor = dotColor,
-                    roleBadge = node.roleLabel,
-                    statusLabel = statusLabel,
-                    selected = isSelected,
-                    onClick = {
-                        val defaultWs = node.approvedWorkspaces.singleOrNull()?.alias
-                            ?: node.approvedWorkspaces.firstOrNull()?.alias
-                        onSelectExecutionTarget(ExecutionTarget.node(node.deviceId, defaultWs))
-                    },
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("PROJECT", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                AuraPillChip(
+                    label = "New Project",
+                    compact = true,
+                    leadingIcon = AuraIcons.Plus,
+                    onClick = onOpenAddProject,
                 )
             }
-            if (selectedNode != null && selectedNode.approvedWorkspaces.size > 1) {
-                Column(
-                    modifier = Modifier.padding(top = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text("WORKSPACE", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        selectedNode.approvedWorkspaces.forEach { ws ->
-                            val wsSelected = executionTarget.workspaceAlias.equals(ws.alias, ignoreCase = true)
-                            AuraPillChip(
-                                label = ws.alias + if (ws.readOnly) " (RO)" else "",
-                                selected = wsSelected,
-                                compact = true,
-                                onClick = {
-                                    onSelectExecutionTarget(ExecutionTarget.node(selectedNode.deviceId, ws.alias))
-                                },
-                            )
-                        }
+            val isGeneralSelected = activeProjectId.isNullOrBlank()
+            ProjectSelectorOptionRow(
+                title = "General",
+                subtitle = "Unscoped daily chats · No host folders",
+                icon = AuraIcons.Sparkles,
+                iconTint = c.ink2,
+                hostBadge = null,
+                statusDotColor = null,
+                statusLabel = null,
+                selected = isGeneralSelected,
+                onClick = { onSelectProject(null) },
+            )
+            activeProjects.forEach { project ->
+                val isSelected = activeProjectId == project.id
+                val resolved = resolveActiveProjectTargetState(project.id, projects, nodeTargets)
+                val accent = projectAccentColor(project.color, c.isDark) ?: c.ink2
+                val dotColor = when (resolved.status) {
+                    ProjectTargetStatus.NODE_ONLINE -> c.ok
+                    ProjectTargetStatus.NODE_HALTED -> c.danger
+                    ProjectTargetStatus.NODE_OFFLINE, ProjectTargetStatus.NODE_DRIFT -> c.warn
+                    ProjectTargetStatus.STATION_READY -> c.ok
+                    else -> null
+                }
+                val statusLabel = when (resolved.status) {
+                    ProjectTargetStatus.NODE_ONLINE -> "Online"
+                    ProjectTargetStatus.NODE_OFFLINE -> "Offline"
+                    ProjectTargetStatus.NODE_HALTED -> "Halted"
+                    ProjectTargetStatus.NODE_DRIFT -> "Drift"
+                    else -> null
+                }
+                val subtitle = when {
+                    !project.hasFolders -> "0 folders · Instructions & defaults"
+                    project.isNodeHosted -> {
+                        val folderWord = if (project.folders.size == 1) "folder" else "folders"
+                        val host = project.deviceName?.takeIf { it.isNotBlank() } ?: project.deviceId ?: "Remote Node"
+                        "$host · ${project.folders.size} $folderWord"
+                    }
+                    else -> {
+                        val folderWord = if (project.folders.size == 1) "folder" else "folders"
+                        "Station · ${project.folders.size} $folderWord"
                     }
                 }
+                ProjectSelectorOptionRow(
+                    title = project.name.ifBlank { project.slug.ifBlank { project.id } },
+                    subtitle = subtitle,
+                    icon = projectIconVector(project.icon),
+                    iconTint = accent,
+                    hostBadge = project.hostBadgeLabel,
+                    statusDotColor = dotColor,
+                    statusLabel = statusLabel,
+                    selected = isSelected,
+                    onClick = { onSelectProject(project.id) },
+                )
             }
         }
 
@@ -636,12 +538,14 @@ fun TurnControlsSheetContent(
 }
 
 @Composable
-private fun ExecutionTargetOptionRow(
+private fun ProjectSelectorOptionRow(
     title: String,
     subtitle: String,
-    statusDotColor: androidx.compose.ui.graphics.Color,
-    roleBadge: String,
-    statusLabel: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: androidx.compose.ui.graphics.Color,
+    hostBadge: String?,
+    statusDotColor: androidx.compose.ui.graphics.Color?,
+    statusLabel: String?,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -662,11 +566,11 @@ private fun ExecutionTargetOptionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(statusDotColor),
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(AuraIconSize.Sm),
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
@@ -681,15 +585,19 @@ private fun ExecutionTargetOptionRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                Text(
-                    text = roleBadge,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = c.ink2,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(c.bg)
-                        .padding(horizontal = 6.dp, vertical = 1.dp),
-                )
+                if (!hostBadge.isNullOrBlank()) {
+                    Text(
+                        text = hostBadge,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = c.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(c.bg)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
             }
             Text(
                 text = subtitle,
@@ -699,11 +607,24 @@ private fun ExecutionTargetOptionRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = statusLabel,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = statusDotColor,
-        )
+        if (statusDotColor != null && !statusLabel.isNullOrBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(statusDotColor),
+                )
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = statusDotColor,
+                )
+            }
+        }
         if (selected) {
             Icon(
                 imageVector = AuraIcons.Check,

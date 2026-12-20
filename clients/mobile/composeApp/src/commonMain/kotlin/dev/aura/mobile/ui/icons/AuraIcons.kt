@@ -902,4 +902,169 @@ object AuraIcons {
             }
         }
     }
+
+    val Folder: ImageVector by lazy {
+        strokeIcon("Folder") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3f, 7f)
+                curveTo(3f, 5.9f, 3.9f, 5f, 5f, 5f)
+                lineTo(9.5f, 5f)
+                lineTo(11.5f, 7.5f)
+                lineTo(19f, 7.5f)
+                curveTo(20.1f, 7.5f, 21f, 8.4f, 21f, 9.5f)
+                lineTo(21f, 17f)
+                curveTo(21f, 18.1f, 20.1f, 19f, 19f, 19f)
+                lineTo(5f, 19f)
+                curveTo(3.9f, 19f, 3f, 18.1f, 3f, 17f)
+                close()
+            }
+        }
+    }
+
+    val Code: ImageVector by lazy {
+        strokeIcon("Code") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(8f, 8f)
+                lineTo(4f, 12f)
+                lineTo(8f, 16f)
+                moveTo(16f, 8f)
+                lineTo(20f, 12f)
+                lineTo(16f, 16f)
+                moveTo(14f, 5f)
+                lineTo(10f, 19f)
+            }
+        }
+    }
+
+    val Globe: ImageVector by lazy {
+        strokeIcon("Globe") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 3f)
+                arcTo(9f, 9f, 0f, true, true, 11.99f, 3f)
+                moveTo(3f, 12f)
+                lineTo(21f, 12f)
+                moveTo(12f, 3f)
+                curveTo(14.5f, 5.5f, 15.8f, 8.7f, 15.8f, 12f)
+                curveTo(15.8f, 15.3f, 14.5f, 18.5f, 12f, 21f)
+                curveTo(9.5f, 18.5f, 8.2f, 15.3f, 8.2f, 12f)
+                curveTo(8.2f, 8.7f, 9.5f, 5.5f, 12f, 3f)
+            }
+        }
+    }
+
+    val Cpu: ImageVector by lazy {
+        strokeIcon("Cpu") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(8f, 7f)
+                lineTo(16f, 7f)
+                curveTo(16.6f, 7f, 17f, 7.4f, 17f, 8f)
+                lineTo(17f, 16f)
+                curveTo(17f, 16.6f, 16.6f, 17f, 16f, 17f)
+                lineTo(8f, 17f)
+                curveTo(7.4f, 17f, 7f, 16.6f, 7f, 16f)
+                lineTo(7f, 8f)
+                curveTo(7f, 7.4f, 7.4f, 7f, 8f, 7f)
+                close()
+                moveTo(10f, 3f); lineTo(10f, 7f)
+                moveTo(14f, 3f); lineTo(14f, 7f)
+                moveTo(10f, 17f); lineTo(10f, 21f)
+                moveTo(14f, 17f); lineTo(14f, 21f)
+                moveTo(3f, 10f); lineTo(7f, 10f)
+                moveTo(3f, 14f); lineTo(7f, 14f)
+                moveTo(17f, 10f); lineTo(21f, 10f)
+                moveTo(17f, 14f); lineTo(21f, 14f)
+            }
+        }
+    }
+
+    val Book: ImageVector by lazy {
+        strokeIcon("Book") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(5f, 4.5f)
+                curveTo(5f, 3.7f, 5.7f, 3f, 6.5f, 3f)
+                lineTo(19f, 3f)
+                lineTo(19f, 19f)
+                lineTo(6.5f, 19f)
+                curveTo(5.7f, 19f, 5f, 19.7f, 5f, 20.5f)
+                close()
+                moveTo(5f, 18.5f)
+                lineTo(5f, 4.5f)
+                moveTo(19f, 19f)
+                lineTo(19f, 21f)
+                lineTo(6.5f, 21f)
+                curveTo(5.7f, 21f, 5f, 20.3f, 5f, 19.5f)
+            }
+        }
+    }
+
+    val Pin: ImageVector by lazy {
+        strokeIcon("Pin") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(15f, 4f)
+                lineTo(20f, 9f)
+                lineTo(16f, 12f)
+                lineTo(14.5f, 16.5f)
+                lineTo(7.5f, 9.5f)
+                lineTo(12f, 8f)
+                close()
+                moveTo(10.5f, 13.5f)
+                lineTo(4f, 20f)
+            }
+        }
+    }
+
+    val Archive: ImageVector by lazy {
+        strokeIcon("Archive") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3f, 5f)
+                lineTo(21f, 5f)
+                lineTo(21f, 9f)
+                lineTo(3f, 9f)
+                close()
+                moveTo(5f, 9f)
+                lineTo(5f, 18f)
+                curveTo(5f, 19.1f, 5.9f, 20f, 7f, 20f)
+                lineTo(17f, 20f)
+                curveTo(18.1f, 20f, 19f, 19.1f, 19f, 18f)
+                lineTo(19f, 9f)
+                moveTo(10f, 13f)
+                lineTo(14f, 13f)
+            }
+        }
+    }
 }

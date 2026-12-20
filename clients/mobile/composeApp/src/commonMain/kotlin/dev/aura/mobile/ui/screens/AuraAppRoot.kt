@@ -86,6 +86,7 @@ import dev.aura.mobile.protocol.CanvasPanel
 import kotlinx.serialization.json.JsonObject
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.PersonaSummary
+import dev.aura.mobile.protocol.ProjectSummary
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TalkBargeInAction
 import dev.aura.mobile.protocol.TalkPhase
@@ -119,7 +120,10 @@ import dev.aura.mobile.ui.state.filterPersonas
 import dev.aura.mobile.ui.state.monogramLetter
 import dev.aura.mobile.ui.state.orderPersonas
 import dev.aura.mobile.ui.state.panelsForSession
+import dev.aura.mobile.ui.state.projectAccentColor
+import dev.aura.mobile.ui.state.projectIconVector
 import dev.aura.mobile.ui.state.sortCanvasPanels
+import dev.aura.mobile.ui.state.sortProjectsForDisplay
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.AuraTheme
 import dev.aura.mobile.ui.theme.LocalAuraColors
@@ -166,6 +170,7 @@ fun AuraAppRoot(
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var renamingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var actionsSession by remember { mutableStateOf<SessionSummary?>(null) }
+    var movingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var deletingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var lightboxArtifactId by remember { mutableStateOf<String?>(null) }
     var crashReport by remember(initialCrashReport) { mutableStateOf(initialCrashReport) }
@@ -229,8 +234,10 @@ fun AuraAppRoot(
             crashReport != null ||
             state.pendingCascadeDeleteSessionId != null ||
             deletingSession != null ||
+            movingSession != null ||
             actionsSession != null ||
             renamingSession != null ||
+            state.addProjectSheet.visible ||
             showAttachSheet ||
             showSkillSheet ||
             showPersonaSheet ||
@@ -248,6 +255,7 @@ fun AuraAppRoot(
             state.operationsHub.memorySovereign.inspectingPlaybook != null ||
             drawerState.isOpen ||
             state.route == AppRoute.SETTINGS ||
+            state.route == AppRoute.PROJECTS ||
             state.route == AppRoute.CONFIG_CONTROL ||
             state.route == AppRoute.DEVICES_AND_NODES ||
             state.route == AppRoute.SETUP_WIZARD ||
@@ -278,8 +286,10 @@ fun AuraAppRoot(
             }
             state.pendingCascadeDeleteSessionId != null -> controller.dismissCascadeDeletePrompt()
             deletingSession != null -> deletingSession = null
+            movingSession != null -> movingSession = null
             actionsSession != null -> actionsSession = null
             renamingSession != null -> renamingSession = null
+            state.addProjectSheet.visible -> controller.dismissAddProjectSheet()
             showAttachSheet -> showAttachSheet = false
             showSkillSheet -> showSkillSheet = false
             showPersonaSheet -> showPersonaSheet = false
@@ -668,11 +678,42 @@ fun AuraAppRoot(
                                 onRotateCredential = { controller.rotateCredentialNow() },
                                 onRequestSignOut = { showSignOutConfirm = true },
                                 onOpenDevicesAndNodes = { controller.openDevicesAndNodes(returnTo = AppRoute.SETTINGS) },
+                                onOpenProjects = { controller.openProjectsSettings(returnTo = AppRoute.SETTINGS) },
                                 onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.SETTINGS) },
                                 onOpenConfigControl = { tab -> controller.openConfigControl(tab, returnTo = AppRoute.SETTINGS) },
                                 onOpenFiduciaryCenter = { controller.openFiduciaryCenter(returnTo = AppRoute.SETTINGS) },
                                 onOpenPrivacyEdge = { controller.openPrivacyEdge(returnTo = AppRoute.SETTINGS) },
                                 onOpenMeshSync = { controller.openMeshSync(returnTo = AppRoute.SETTINGS) },
+                            )
+                        }
+
+                        AppRoute.PROJECTS -> {
+                            ProjectsSettingsScreen(
+                                projects = state.projects,
+                                managementState = state.projectsManagement,
+                                nodeTargets = state.nodeTargets,
+                                onBack = { controller.navigateBack() },
+                                onRefresh = {
+                                    controller.refreshProjects()
+                                    controller.refreshNodeTargets()
+                                },
+                                onToggleShowArchived = { controller.toggleShowArchivedProjects(it) },
+                                onOpenNewProject = { controller.openAddProjectSheet() },
+                                onEditProject = { controller.openAddProjectSheet(it) },
+                                onTogglePin = { controller.togglePinProject(it) },
+                                onSetArchived = { pid, archived -> controller.setProjectArchived(pid, archived) },
+                                onDeleteProject = { pid -> controller.deleteProject(pid) },
+                                onOpenAddFolder = { pid -> controller.openAddFolderForProject(pid) },
+                                onUpdateManagement = { transform -> controller.updateProjectsManagement(transform) },
+                                onValidateFolderPath = { pid -> controller.validateProjectFolderPath(pid) },
+                                onAddStationFolder = { pid -> controller.addStationFolderToProject(pid) },
+                                onAddNodeFolder = { pid, devId, alias, ro -> controller.addNodeFolderToProject(pid, devId, alias, ro) },
+                                onSetFolderPrimary = { pid, fid -> controller.setProjectFolderPrimary(pid, fid) },
+                                onToggleFolderReadOnly = { pid, folder -> controller.toggleProjectFolderReadOnly(pid, folder) },
+                                onRenameFolder = { pid, fid, alias -> controller.renameProjectFolder(pid, fid, alias) },
+                                onRemoveFolder = { pid, fid -> controller.removeProjectFolder(pid, fid) },
+                                onApproveNodeFolder = { devId, alias -> controller.approveNodeWorkspace(devId, alias) },
+                                onOpenPairNode = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
                             )
                         }
 
@@ -969,6 +1010,15 @@ fun AuraAppRoot(
                                             scope.launch { drawerState.close() }
                                             controller.newSession()
                                         },
+                                        onNewSessionInProject = { pid ->
+                                            scope.launch { drawerState.close() }
+                                            controller.createSessionInProject(pid)
+                                        },
+                                        onOpenAddProject = {
+                                            scope.launch { drawerState.close() }
+                                            controller.openAddProjectSheet()
+                                        },
+                                        onSelectGroupingMode = { controller.setDrawerGroupingMode(it) },
                                         onOpenInbox = {
                                             scope.launch { drawerState.close() }
                                             controller.navigate(AppRoute.INBOX)
@@ -1041,8 +1091,12 @@ fun AuraAppRoot(
                                     onSelectTierHint = { controller.setTierHint(it) },
                                     onSelectEffortHint = { controller.selectEffortHint(it) },
                                     onSelectDeliveryMode = { controller.setDeliveryMode(it) },
-                                    onSelectExecutionTarget = { controller.selectExecutionTarget(it) },
-                                    onCheckNodeTargets = { controller.refreshNodeTargets() },
+                                    onSelectProject = { controller.selectActiveProject(it) },
+                                    onOpenAddProject = { controller.openAddProjectSheet() },
+                                    onCheckProjectStatus = {
+                                        controller.refreshProjects()
+                                        controller.refreshNodeTargets()
+                                    },
                                     onOpenRewind = { controller.openRewindSheet() },
                                     onOpenLiveAgents = { controller.openLiveAgents(returnTo = AppRoute.CHAT) },
                                     onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
@@ -1069,6 +1123,33 @@ fun AuraAppRoot(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 48.dp),
+                )
+            }
+
+            AuraModalBottomSheet(
+                visible = state.addProjectSheet.visible,
+                onDismiss = { controller.dismissAddProjectSheet() },
+            ) {
+                AddProjectSheetContent(
+                    sheet = state.addProjectSheet,
+                    personas = state.personas,
+                    nodeTargets = state.nodeTargets,
+                    onUpdateSheet = { transform -> controller.updateAddProjectSheet(transform) },
+                    onValidateStationPath = { controller.validateDraftStationPath() },
+                    onStageStationFolder = { controller.stageValidatedStationFolder() },
+                    onStageNodeFolder = { devId, alias, ro, posture ->
+                        controller.stageRemoteNodeFolder(devId, alias, ro, posture)
+                    },
+                    onRemoveDraftFolder = { controller.removeDraftFolder(it) },
+                    onToggleDraftFolderReadOnly = { controller.toggleDraftFolderReadOnly(it) },
+                    onSetDraftFolderPrimary = { controller.setDraftFolderPrimary(it) },
+                    onApproveNodeFolder = { devId, alias -> controller.approveNodeWorkspace(devId, alias) },
+                    onOpenPairNode = {
+                        controller.dismissAddProjectSheet()
+                        controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR)
+                    },
+                    onSubmit = { controller.submitAddProjectSheet() },
+                    onDismiss = { controller.dismissAddProjectSheet() },
                 )
             }
 
@@ -1287,6 +1368,10 @@ fun AuraAppRoot(
                 if (session != null) {
                     SessionActionsSheetContent(
                         session = session,
+                        onMoveToProject = {
+                            actionsSession = null
+                            movingSession = session
+                        },
                         onRename = {
                             actionsSession = null
                             renamingSession = session
@@ -1294,6 +1379,27 @@ fun AuraAppRoot(
                         onDelete = {
                             actionsSession = null
                             deletingSession = session
+                        },
+                    )
+                }
+            }
+
+            AuraModalBottomSheet(
+                visible = movingSession != null,
+                onDismiss = { movingSession = null },
+            ) {
+                val session = movingSession
+                if (session != null) {
+                    MoveSessionToProjectSheetContent(
+                        session = session,
+                        projects = state.projects,
+                        onSelectProject = { pid ->
+                            movingSession = null
+                            controller.moveSessionToProject(session.id, pid)
+                        },
+                        onCreateProject = {
+                            movingSession = null
+                            controller.openAddProjectSheet()
                         },
                     )
                 }
@@ -1903,6 +2009,7 @@ private fun AttachSheetContent(
 @Composable
 private fun SessionActionsSheetContent(
     session: SessionSummary,
+    onMoveToProject: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -1921,6 +2028,20 @@ private fun SessionActionsSheetContent(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(bottom = 4.dp),
         )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(AuraRadius.Md))
+                .background(c.surface)
+                .clickable(role = Role.Button, onClick = onMoveToProject)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(AuraIcons.Folder, contentDescription = null, tint = c.ink, modifier = Modifier.size(18.dp))
+            Text("Move to Project…", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1948,6 +2069,104 @@ private fun SessionActionsSheetContent(
         ) {
             Icon(AuraIcons.Trash, contentDescription = null, tint = c.danger, modifier = Modifier.size(18.dp))
             Text("Delete", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
+        }
+    }
+}
+
+@Composable
+private fun MoveSessionToProjectSheetContent(
+    session: SessionSummary,
+    projects: List<ProjectSummary>,
+    onSelectProject: (String?) -> Unit,
+    onCreateProject: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val activeProjects = remember(projects) { sortProjectsForDisplay(projects.filter { !it.archived }) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Move to Project", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            AuraActionButton(
+                label = "New Project",
+                variant = AuraButtonVariant.Subtle,
+                dense = true,
+                onClick = onCreateProject,
+            )
+        }
+        val isGeneral = session.projectId.isNullOrBlank()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(AuraRadius.Md))
+                .background(if (isGeneral) c.surface2 else c.surface)
+                .border(1.dp, if (isGeneral) c.ink else c.hairline, RoundedCornerShape(AuraRadius.Md))
+                .clickable(role = Role.RadioButton) { onSelectProject(null) }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(AuraIcons.Sparkles, contentDescription = null, tint = c.ink2, modifier = Modifier.size(17.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("General", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
+                Text("Unscoped daily chats", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            }
+            if (isGeneral) {
+                Icon(AuraIcons.Check, contentDescription = "Selected", tint = c.ok, modifier = Modifier.size(16.dp))
+            }
+        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 360.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(activeProjects, key = { it.id }) { proj ->
+                val selected = session.projectId == proj.id
+                val accent = projectAccentColor(proj.color, c.isDark) ?: c.ink2
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clip(RoundedCornerShape(AuraRadius.Md))
+                        .background(if (selected) c.surface2 else c.surface)
+                        .border(1.dp, if (selected) c.ink else c.hairline, RoundedCornerShape(AuraRadius.Md))
+                        .clickable(role = Role.RadioButton) { onSelectProject(proj.id) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(projectIconVector(proj.icon), contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = proj.name.ifBlank { proj.slug },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = proj.hostBadgeLabel ?: "0 folders",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (selected) {
+                        Icon(AuraIcons.Check, contentDescription = "Selected", tint = c.ok, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
         }
     }
 }

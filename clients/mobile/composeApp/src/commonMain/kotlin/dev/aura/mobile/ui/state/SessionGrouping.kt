@@ -1,5 +1,6 @@
 package dev.aura.mobile.ui.state
 
+import dev.aura.mobile.protocol.ProjectSummary
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.ui.components.localTimezoneOffsetMillis
 
@@ -31,6 +32,17 @@ fun groupSessionsByDate(
     timezoneOffsetProvider = timezoneOffsetProvider,
 )
 
+enum class SessionDrawerGroupingMode(val label: String) {
+    ALL("All"),
+    BY_PROJECT("By Project"),
+}
+
+const val PROJECT_FILTER_ALL: String = "all"
+const val PROJECT_FILTER_GENERAL: String = "general"
+
+fun defaultDrawerGroupingMode(projects: List<ProjectSummary>): SessionDrawerGroupingMode =
+    if (projects.any { !it.archived }) SessionDrawerGroupingMode.BY_PROJECT else SessionDrawerGroupingMode.ALL
+
 enum class SessionDrawerViewMode(val label: String) {
     ALL("All"),
     ACTIVE("Active"),
@@ -46,7 +58,20 @@ data class DrawerSessionSection(
     val label: String,
     val sessions: List<SessionSummary>,
     val isLiveActive: Boolean = false,
+    val projectId: String? = null,
+    val isGeneral: Boolean = false,
+    val isCollapsible: Boolean = false,
+    val project: ProjectSummary? = null,
 )
+
+fun filterSessionsByProjectFilter(
+    sessions: List<SessionSummary>,
+    selectedProjectFilter: String,
+): List<SessionSummary> = when (selectedProjectFilter) {
+    PROJECT_FILTER_ALL, "" -> sessions
+    PROJECT_FILTER_GENERAL -> sessions.filter { it.projectId.isNullOrBlank() }
+    else -> sessions.filter { it.projectId == selectedProjectFilter }
+}
 
 fun availableDrawerChannels(sessions: List<SessionSummary>): List<Pair<String, String>> {
     val present = linkedSetOf<String>()
@@ -77,8 +102,13 @@ fun buildDrawerSessionSections(
     runningTurnSessionIds: Set<String>,
     pendingActionSessionIds: Set<String>,
     timezoneOffsetProvider: (Long) -> Long = ::localTimezoneOffsetMillis,
+    groupingMode: SessionDrawerGroupingMode = SessionDrawerGroupingMode.ALL,
+    projects: List<ProjectSummary> = emptyList(),
+    selectedProjectFilter: String = PROJECT_FILTER_ALL,
+    includeEmptyProjects: Boolean = false,
 ): List<DrawerSessionSection> {
-    if (sessions.isEmpty()) return emptyList()
+    val scopedSessions = filterSessionsByProjectFilter(sessions, selectedProjectFilter)
+    val activeProjects = sortProjectsForDisplay(projects.filter { !it.archived })
 
     val timestampSelector: (SessionSummary) -> String = when (sortMode) {
         SessionDrawerSortMode.RECENT -> { s -> s.updatedAt.ifBlank { s.createdAt } }
@@ -86,12 +116,13 @@ fun buildDrawerSessionSections(
     }
 
     if (viewMode == SessionDrawerViewMode.ACTIVE) {
+        if (scopedSessions.isEmpty()) return emptyList()
         val activeIds = buildSet {
             addAll(runningTurnSessionIds)
             addAll(pendingActionSessionIds)
             if (activeSessionId.isNotBlank()) add(activeSessionId)
         }
-        val activeSessions = sessions
+        val activeSessions = scopedSessions
             .filter { it.id in activeIds }
             .sortedWith(
                 compareBy<SessionSummary> { session ->
@@ -120,7 +151,7 @@ fun buildDrawerSessionSections(
     }
 
     val livePinnedIds = runningTurnSessionIds + pendingActionSessionIds
-    val (liveSessionsRaw, restSessionsRaw) = sessions.partition { it.id in livePinnedIds }
+    val (liveSessionsRaw, restSessionsRaw) = scopedSessions.partition { it.id in livePinnedIds }
     val sections = mutableListOf<DrawerSessionSection>()
 
     if (liveSessionsRaw.isNotEmpty()) {
@@ -139,6 +170,91 @@ fun buildDrawerSessionSections(
                 isLiveActive = true,
             ),
         )
+    }
+
+    if (groupingMode == SessionDrawerGroupingMode.BY_PROJECT && selectedProjectFilter == PROJECT_FILTER_ALL) {
+        val sessionsByProjectId = restSessionsRaw
+            .filter { !it.projectId.isNullOrBlank() }
+            .groupBy { it.projectId.orEmpty() }
+            .mapValues { (_, list) ->
+                list.sortedWith(
+                    compareByDescending(timestampSelector)
+                        .thenByDescending { it.id },
+                )
+            }
+        val generalSessions = restSessionsRaw
+            .filter { it.projectId.isNullOrBlank() }
+            .sortedWith(
+                compareByDescending(timestampSelector)
+                    .thenByDescending { it.id },
+            )
+
+        val knownIds = activeProjects.map { it.id }.toSet()
+        val orderedProjects = activeProjects.sortedWith(
+            compareByDescending<ProjectSummary> { it.pinned }
+                .thenByDescending { proj ->
+                    val latestFromSessions = sessionsByProjectId[proj.id]?.firstOrNull()?.let(timestampSelector).orEmpty()
+                    val fromProject = proj.lastSessionAt?.takeIf { it.isNotBlank() } ?: proj.updatedAt
+                    maxOf(latestFromSessions, fromProject)
+                }
+                .thenBy { it.name.lowercase() }
+                .thenBy { it.id },
+        )
+
+        orderedProjects.forEach { proj ->
+            val groupSessions = sessionsByProjectId[proj.id].orEmpty()
+            if (groupSessions.isNotEmpty() || includeEmptyProjects) {
+                sections.add(
+                    DrawerSessionSection(
+                        key = "project:${proj.id}",
+                        label = proj.name.ifBlank { proj.slug.ifBlank { proj.id } },
+                        sessions = groupSessions,
+                        isLiveActive = false,
+                        projectId = proj.id,
+                        isGeneral = false,
+                        isCollapsible = true,
+                        project = proj,
+                    ),
+                )
+            }
+        }
+
+        val orphanProjectIds = sessionsByProjectId.keys.filter { it !in knownIds }.sorted()
+        orphanProjectIds.forEach { pid ->
+            val groupSessions = sessionsByProjectId[pid].orEmpty()
+            val sample = groupSessions.firstOrNull()
+            val label = sample?.projectName?.takeIf { it.isNotBlank() }
+                ?: sample?.projectSlug?.takeIf { it.isNotBlank() }
+                ?: pid
+            sections.add(
+                DrawerSessionSection(
+                    key = "project:$pid",
+                    label = label,
+                    sessions = groupSessions,
+                    isLiveActive = false,
+                    projectId = pid,
+                    isGeneral = false,
+                    isCollapsible = true,
+                    project = null,
+                ),
+            )
+        }
+
+        if (generalSessions.isNotEmpty() || includeEmptyProjects) {
+            sections.add(
+                DrawerSessionSection(
+                    key = "project:general",
+                    label = "General",
+                    sessions = generalSessions,
+                    isLiveActive = false,
+                    projectId = null,
+                    isGeneral = true,
+                    isCollapsible = true,
+                    project = null,
+                ),
+            )
+        }
+        return sections
     }
 
     if (restSessionsRaw.isNotEmpty()) {

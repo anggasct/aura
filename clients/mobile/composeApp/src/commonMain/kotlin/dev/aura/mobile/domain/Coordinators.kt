@@ -8,10 +8,10 @@ import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
 import dev.aura.mobile.protocol.AppApiException
 import dev.aura.mobile.protocol.ApprovalCardView
-import dev.aura.mobile.protocol.ExecutionTarget
 import dev.aura.mobile.protocol.NodeResumeRequest
 import dev.aura.mobile.protocol.NodeResumeResponse
 import dev.aura.mobile.protocol.OperationChallengeRequest
+import dev.aura.mobile.protocol.OperationChallengeView
 import dev.aura.mobile.protocol.OperationPreviewRequest
 import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.ResolveApprovalRequest
@@ -183,7 +183,7 @@ class OutboxCoordinator(
         tierHint: String? = null,
         effortHint: String? = null,
         skill: String? = null,
-        executionTarget: ExecutionTarget? = null,
+        projectId: String? = null,
     ): OutboxMessage {
         val key = "msg_${HexCodec.encodeLower(PlatformCrypto.randomBytes(16))}"
         val message = OutboxMessage(
@@ -194,7 +194,7 @@ class OutboxCoordinator(
             tierHint = tierHint,
             effortHint = effortHint,
             skill = skill,
-            executionTarget = executionTarget,
+            projectId = projectId?.trim()?.takeIf { it.isNotEmpty() },
             state = OutboxState.QUEUED,
             attempts = 0,
             createdAtMs = nowMs(),
@@ -223,7 +223,7 @@ class OutboxCoordinator(
                         tierHint = item.tierHint,
                         effortHint = item.effortHint,
                         skill = item.skill,
-                        executionTarget = item.executionTarget,
+                        projectId = item.projectId?.takeIf { it.isNotBlank() },
                     ),
                     idempotencyKey = item.idempotencyKey,
                 )
@@ -235,14 +235,20 @@ class OutboxCoordinator(
                 if (e.isRevokedOrExpired) {
                     throw e
                 }
-                val isRemoteTargetConflict = e.statusCode == 409 && (
-                    e.errorCode == "remote_node_offline" ||
-                        e.errorCode == "remote_node_halted"
+                val isProjectConflict = e.statusCode == 409 && (
+                    e.errorCode == "project_archived" ||
+                        e.errorCode == "project_root_unavailable" ||
+                        e.errorCode == "remote_node_offline" ||
+                        e.errorCode == "remote_node_halted" ||
+                        e.errorCode == "remote_node_manifest_drift"
                     )
                 val terminal = e.statusCode in 400..499 && e.statusCode != 429
-                val errorText = when {
-                    e.errorCode == "remote_node_offline" -> "Target node is offline. Switch to Station or reconnect the node."
-                    e.errorCode == "remote_node_halted" -> "Target node is halted by Panic Kill-Switch. Resume the node or switch to Station."
+                val errorText = when (e.errorCode) {
+                    "project_archived" -> "Project is archived. Unarchive it or switch to General."
+                    "project_root_unavailable" -> "Project folder is unavailable on Station. Check the folder path or switch projects."
+                    "remote_node_offline" -> "Target node is offline. Switch to General or reconnect the node."
+                    "remote_node_halted" -> "Target node is halted by Panic Kill-Switch. Resume the node or switch projects."
+                    "remote_node_manifest_drift" -> "Target node folder configuration drifted. Re-approve folders in Devices & Nodes."
                     else -> e.message
                 }
                 localStore.markOutboxState(
@@ -251,7 +257,7 @@ class OutboxCoordinator(
                     attempts = nextAttempts,
                     lastError = errorText,
                 )
-                if (isRemoteTargetConflict) {
+                if (isProjectConflict) {
                     throw e
                 }
                 if (!terminal) break
@@ -400,6 +406,46 @@ class ApprovalCoordinator(
                 previewDigest = preview.previewDigest,
                 unlockProof = proof,
             ),
+        )
+    }
+
+    suspend fun signStationFolderUnlock(
+        existingChallenge: OperationChallengeView?,
+        requestDigest: String,
+        previewDigest: String,
+        promptTitle: String,
+        promptSubtitle: String,
+    ): UnlockProof {
+        val paired = requireNotNull(credentialStore.load()) { "device not paired" }
+        val challenge = existingChallenge?.takeIf { it.nonce.length >= 32 }
+            ?: api.createOperationChallenge(
+                baseUrl = paired.baseUrl,
+                credential = paired.credential,
+                operationId = "projects.approve_station_folder",
+                request = OperationChallengeRequest(
+                    requestDigest = requestDigest,
+                    previewDigest = previewDigest,
+                ),
+            )
+        require(challenge.nonce.length >= 32) {
+            "station folder unlock challenge missing nonce"
+        }
+        val canonicalBytes = AuraCrypto.buildOperationUnlockMessage(
+            operationId = challenge.operationId.ifBlank { "projects.approve_station_folder" },
+            deviceId = challenge.deviceId.ifBlank { paired.deviceId },
+            requestDigest = challenge.requestDigest.ifBlank { requestDigest },
+            previewDigest = challenge.previewDigest.ifBlank { previewDigest },
+            nonce = challenge.nonce,
+        )
+        val sig = hardwareKeyStore.signApprovalUnlock(
+            canonicalMessage = canonicalBytes,
+            promptTitle = promptTitle,
+            promptSubtitle = promptSubtitle,
+        )
+        return UnlockProof(
+            nonce = challenge.nonce,
+            sigFormat = sig.sigFormat,
+            signatureB64 = sig.signatureB64,
         )
     }
 }

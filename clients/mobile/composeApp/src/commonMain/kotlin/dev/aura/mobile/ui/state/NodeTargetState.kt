@@ -1,7 +1,6 @@
 package dev.aura.mobile.ui.state
 
 import dev.aura.mobile.protocol.ApprovalCardView
-import dev.aura.mobile.protocol.ExecutionTarget
 import dev.aura.mobile.protocol.IssuePairCodeResponse
 import dev.aura.mobile.protocol.NodePresenceChangedPayload
 import dev.aura.mobile.protocol.NodeTargetItem
@@ -16,7 +15,7 @@ enum class AddNodeRoleOption(
     EXECUTOR(
         title = "Executor Node",
         badge = "Lightweight",
-        description = "Zero local LLM or database. Executes authorized remote workspace tasks over an outbound tunnel.",
+        description = "Zero local LLM or database. Executes authorized remote folder tasks over an outbound tunnel.",
         requestedRole = "executor",
         includeMesh = false,
     ),
@@ -54,97 +53,6 @@ enum class DevicesAndNodesTab(val label: String) {
 enum class ActiveNodesTab(val label: String) {
     REMOTE_TARGETS("Remote Targets"),
     SPATIAL_BUS("Spatial Bus"),
-}
-
-enum class RemoteTargetStatus {
-    STATION,
-    ONLINE,
-    OFFLINE,
-    HALTED,
-    DRIFT,
-    UNAPPROVED,
-}
-
-data class ComposerTargetState(
-    val target: ExecutionTarget = ExecutionTarget.Station,
-    val node: NodeTargetItem? = null,
-    val status: RemoteTargetStatus = RemoteTargetStatus.STATION,
-    val sendBlocked: Boolean = false,
-    val chipLabel: String = "",
-    val blockReason: String? = null,
-) {
-    val isRemote: Boolean get() = target.isRemoteNode
-}
-
-fun resolveComposerTargetState(
-    target: ExecutionTarget,
-    nodeTargets: List<NodeTargetItem>,
-): ComposerTargetState {
-    if (!target.isRemoteNode) {
-        return ComposerTargetState(
-            target = ExecutionTarget.Station,
-            node = null,
-            status = RemoteTargetStatus.STATION,
-            sendBlocked = false,
-            chipLabel = "",
-            blockReason = null,
-        )
-    }
-    val deviceId = target.deviceId.orEmpty()
-    val node = nodeTargets.firstOrNull { it.deviceId == deviceId }
-    val name = node?.displayName ?: deviceId
-    val workspace = target.workspaceAlias?.takeIf { it.isNotBlank() }
-        ?: node?.approvedWorkspaces?.singleOrNull()?.alias
-
-    if (node == null || !node.online) {
-        return ComposerTargetState(
-            target = target,
-            node = node,
-            status = RemoteTargetStatus.OFFLINE,
-            sendBlocked = true,
-            chipLabel = "$name · Offline",
-            blockReason = "$name is offline. Remote execution fails closed and will not run on Primary Station.",
-        )
-    }
-    if (node.panicHalted) {
-        return ComposerTargetState(
-            target = target,
-            node = node,
-            status = RemoteTargetStatus.HALTED,
-            sendBlocked = true,
-            chipLabel = "$name · Halted",
-            blockReason = "$name is halted by Panic Kill-Switch. Resume with biometrics or switch to Station.",
-        )
-    }
-    if (node.manifestDrift) {
-        return ComposerTargetState(
-            target = target,
-            node = node,
-            status = RemoteTargetStatus.DRIFT,
-            sendBlocked = true,
-            chipLabel = "$name · Drift",
-            blockReason = "$name workspace configuration changed. Re-approve workspaces in Devices & Nodes.",
-        )
-    }
-    if (!node.remoteExecEnabled) {
-        return ComposerTargetState(
-            target = target,
-            node = node,
-            status = RemoteTargetStatus.UNAPPROVED,
-            sendBlocked = true,
-            chipLabel = "$name · Disabled",
-            blockReason = "Remote execution is disabled on $name.",
-        )
-    }
-    val label = if (!workspace.isNullOrBlank()) "$name · $workspace" else name
-    return ComposerTargetState(
-        target = target,
-        node = node,
-        status = RemoteTargetStatus.ONLINE,
-        sendBlocked = false,
-        chipLabel = label,
-        blockReason = null,
-    )
 }
 
 fun applyNodePresenceChanged(
@@ -271,6 +179,7 @@ private fun formatRoleLabel(raw: String): String = when (raw.trim().lowercase())
 
 enum class SettingsDestinationId {
     SERVER_CONTROL_PLANE,
+    PROJECTS,
     DEVICES_AND_NODES,
     MESH_SYNC,
     REVIEWER_SAFETY,
@@ -281,6 +190,7 @@ enum class SettingsDestinationId {
 
 fun buildSettingsNavigationDestinations(): List<SettingsDestinationId> = listOf(
     SettingsDestinationId.SERVER_CONTROL_PLANE,
+    SettingsDestinationId.PROJECTS,
     SettingsDestinationId.DEVICES_AND_NODES,
     SettingsDestinationId.MESH_SYNC,
     SettingsDestinationId.REVIEWER_SAFETY,
@@ -298,6 +208,7 @@ fun defaultBackRouteFor(route: AppRoute): AppRoute = when (route) {
     AppRoute.HEALTH_EVOLUTION,
     -> AppRoute.WORKSPACE_HUB
 
+    AppRoute.PROJECTS,
     AppRoute.DEVICES_AND_NODES,
     AppRoute.DEVICE_CAPABILITIES,
     AppRoute.MESH_SYNC,
