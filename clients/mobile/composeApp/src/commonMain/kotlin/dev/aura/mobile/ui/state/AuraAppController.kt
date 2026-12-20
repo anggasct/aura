@@ -1554,13 +1554,17 @@ class AuraAppController(
 
     fun approveInspecting(action: String = "approve") {
         val card = _state.value.inspectingApproval ?: return
+        approveInlineApproval(card, action)
+    }
+
+    fun approveInlineApproval(card: ApprovalCardView, action: String = "approve") {
         scope.launch {
             _state.update { it.copy(approvalBusy = true) }
             try {
                 approvalCoordinator.approve(card, action)
                 _state.update {
                     it.copy(
-                        inspectingApproval = null,
+                        inspectingApproval = if (it.inspectingApproval?.tokenId == card.tokenId) null else it.inspectingApproval,
                         approvalBusy = false,
                         approvals = localStore.listApprovals(),
                         toastMessage = "Approved and synced across surfaces",
@@ -1575,13 +1579,17 @@ class AuraAppController(
 
     fun rejectInspecting() {
         val card = _state.value.inspectingApproval ?: return
+        rejectInlineApproval(card)
+    }
+
+    fun rejectInlineApproval(card: ApprovalCardView) {
         scope.launch {
             _state.update { it.copy(approvalBusy = true) }
             try {
                 approvalCoordinator.reject(card)
                 _state.update {
                     it.copy(
-                        inspectingApproval = null,
+                        inspectingApproval = if (it.inspectingApproval?.tokenId == card.tokenId) null else it.inspectingApproval,
                         approvalBusy = false,
                         approvals = localStore.listApprovals(),
                         toastMessage = "Rejected",

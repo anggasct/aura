@@ -8,6 +8,7 @@ import dev.aura.mobile.domain.PairingCoordinator
 import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
+import dev.aura.mobile.protocol.ActivityRunItem
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.HubFrame
@@ -31,6 +32,10 @@ import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.talk.AudioOutputRoute
 import dev.aura.mobile.talk.TalkAudioOwner
 import dev.aura.mobile.talk.resolveDesiredTalkAudioOwner
+import dev.aura.mobile.ui.components.TurnOverrideKind
+import dev.aura.mobile.ui.components.buildActiveOverrideChips
+import dev.aura.mobile.ui.components.hasActiveTurnOverrides
+import dev.aura.mobile.ui.screens.filterActiveSessionApprovals
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
 import dev.aura.mobile.ui.state.formatApprovalBadgeText
@@ -387,6 +392,67 @@ class VisualCraftAndControlsTest {
 
         assertEquals("Destructive action", formatRiskClassLabel("destructive"))
         assertEquals("Permission grant", formatRiskClassLabel("trust_grant"))
+    }
+
+    @Test
+    fun activeSessionApprovalFilterIncludesActiveAndChildSessionsOnly() {
+        val activeCard = ApprovalCardView(
+            tokenId = "tok-active",
+            sessionId = "main/app/sess-1",
+            toolName = "aura_exec",
+            state = "pending",
+        )
+        val childCard = ApprovalCardView(
+            tokenId = "tok-child",
+            sessionId = "child/run-9",
+            toolName = "aura_exec",
+            state = "opening",
+        )
+        val otherSessionCard = ApprovalCardView(
+            tokenId = "tok-other",
+            sessionId = "main/app/sess-2",
+            toolName = "aura_exec",
+            state = "pending",
+        )
+        val resolvedCard = ApprovalCardView(
+            tokenId = "tok-done",
+            sessionId = "main/app/sess-1",
+            toolName = "aura_exec",
+            state = "resolved",
+        )
+        val runs = listOf(
+            ActivityRunItem(
+                id = "run-9",
+                parentSessionId = "main/app/sess-1",
+                childSessionId = "child/run-9",
+            ),
+        )
+
+        val matched = filterActiveSessionApprovals(
+            approvals = listOf(activeCard, childCard, otherSessionCard, resolvedCard),
+            activeSessionId = "main/app/sess-1",
+            runs = runs,
+        )
+        assertEquals(listOf("tok-active", "tok-child"), matched.map { it.tokenId })
+
+        val emptyActive = filterActiveSessionApprovals(
+            approvals = listOf(activeCard, otherSessionCard),
+            activeSessionId = "",
+            runs = runs,
+        )
+        assertTrue(emptyActive.isEmpty())
+    }
+
+    @Test
+    fun turnControlsOverridesTrackDeliveryMode() {
+        assertFalse(hasActiveTurnOverrides(null, null, null, "steer"))
+        assertTrue(hasActiveTurnOverrides(null, null, null, "queue"))
+        assertTrue(hasActiveTurnOverrides(null, null, null, "interrupt"))
+
+        val chips = buildActiveOverrideChips(null, null, null, "queue")
+        assertEquals(1, chips.size)
+        assertEquals(TurnOverrideKind.DELIVERY_MODE, chips.first().kind)
+        assertEquals("Follow-up: Queue", chips.first().label)
     }
 
     private fun createController(

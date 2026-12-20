@@ -929,6 +929,8 @@ fun AuraAppRoot(
                                     onCancelTurn = { controller.cancelActiveTurn() },
                                     onContinueCrossChannel = { controller.continueCrossChannelInApp() },
                                     onInspectApproval = { controller.inspectApproval(it) },
+                                    onApproveInline = { controller.approveInlineApproval(it) },
+                                    onRejectInline = { controller.rejectInlineApproval(it) },
                                     onAnswerClarificationSelected = { card, qid, prompt, labels ->
                                         controller.answerClarificationSelected(card, qid, prompt, labels)
                                     },
