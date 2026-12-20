@@ -309,9 +309,10 @@ class MultiProjectWorkspacesMobileTest {
     fun zeroFolderCreationNeedsZeroBiometricsWhileStationFolderRequiresHardwareProof() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val signedPayloads = mutableListOf<String>()
+        val grantChallengeRequests = mutableListOf<JsonObject>()
         val createRequests = mutableListOf<JsonObject>()
         val reqDigest = "a".repeat(64)
-        val rootDigest = "b".repeat(64)
+        val prevDigest = "b".repeat(64)
         val serverNonce = "c".repeat(32)
 
         val (controller, realtime, _) = createController(
@@ -329,20 +330,29 @@ class MultiProjectWorkspacesMobileTest {
                       "suggested_name": "Aura",
                       "suggested_slug": "aura",
                       "is_git_repo": true,
-                      "sandbox_posture": "linux_landlock",
-                      "request_digest": "$reqDigest",
-                      "root_digest_sha256": "$rootDigest",
-                      "unlock_challenge": {
-                        "nonce": "$serverNonce",
-                        "operation_id": "projects.approve_station_folder",
-                        "device_id": "dev_mobile01",
-                        "request_digest": "$reqDigest",
-                        "preview_digest": "$rootDigest",
-                        "expires_at": "2026-12-20T20:00:00Z"
-                      }
+                      "sandbox_posture": "linux_landlock"
                     }
                     """.trimIndent(),
                 )
+                req.method.value == "POST" && req.url.encodedPath == "/v1/app/projects/station-grant-challenge" -> {
+                    grantChallengeRequests.add(AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject)
+                    respondJson(
+                        """
+                        {
+                          "request_digest": "$reqDigest",
+                          "preview_digest": "$prevDigest",
+                          "unlock_challenge": {
+                            "nonce": "$serverNonce",
+                            "operation_id": "projects.approve_station_folder",
+                            "device_id": "dev_mobile01",
+                            "request_digest": "$reqDigest",
+                            "preview_digest": "$prevDigest",
+                            "expires_at": "2026-12-20T20:00:00Z"
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                }
                 req.method.value == "POST" && req.url.encodedPath == "/v1/app/projects" -> {
                     val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
                     createRequests.add(body)
@@ -372,6 +382,7 @@ class MultiProjectWorkspacesMobileTest {
         controller.submitAddProjectSheet()
         runCurrent()
 
+        assertEquals(0, grantChallengeRequests.size)
         assertEquals(0, signedPayloads.size)
         assertEquals(1, createRequests.size)
         assertNull(createRequests[0]["unlock_proof"])
@@ -396,11 +407,19 @@ class MultiProjectWorkspacesMobileTest {
         controller.submitAddProjectSheet()
         runCurrent()
 
+        assertEquals(1, grantChallengeRequests.size)
+        assertEquals("create_project", grantChallengeRequests.single()["action"]?.jsonPrimitive?.contentOrNull)
+        val grantFolders = grantChallengeRequests.single()["folders"]!!.jsonArray
+        assertEquals(1, grantFolders.size)
+        assertEquals("/srv/repos/aura", grantFolders[0].jsonObject["root_path"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(false, grantFolders[0].jsonObject["read_only"]?.jsonPrimitive?.booleanOrNull)
         assertEquals(1, signedPayloads.size)
         assertEquals(
-            "aura-operation-unlock-v1\u0000projects.approve_station_folder\u0000dev_mobile01\u0000$reqDigest\u0000$rootDigest\u0000$serverNonce",
+            "aura-operation-unlock-v1\u0000projects.approve_station_folder\u0000dev_mobile01\u0000$reqDigest\u0000$prevDigest\u0000$serverNonce",
             signedPayloads.single(),
         )
+        assertEquals(reqDigest, createRequests[1]["request_digest"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(prevDigest, createRequests[1]["preview_digest"]?.jsonPrimitive?.contentOrNull)
         assertNotNull(createRequests[1]["unlock_proof"])
         assertEquals(2, controller.state.value.projects.size)
     }
@@ -411,8 +430,11 @@ class MultiProjectWorkspacesMobileTest {
         val signedPayloads = mutableListOf<String>()
         val patchedSessionBodies = mutableListOf<JsonObject>()
         val folderPatchBodies = mutableListOf<JsonObject>()
-        var validatePathCalledDuringToggle = false
-        var challengeRequestedCount = 0
+        val folderAddBodies = mutableListOf<JsonObject>()
+        val grantChallengeBodies = mutableListOf<JsonObject>()
+        var validatePathCalls = 0
+        val serverReqDigest = "d".repeat(64)
+        val serverPrevDigest = "e".repeat(64)
         val serverNonce = "f".repeat(32)
 
         val (controller, realtime, _) = createController(
@@ -459,31 +481,60 @@ class MultiProjectWorkspacesMobileTest {
                     respondJson("""{"session_id":"engineer/app/s_new","project_id":null,"updated":true}""")
                 }
                 req.url.encodedPath == "/v1/app/projects/validate-path" -> {
-                    validatePathCalledDuringToggle = true
-                    respondJson("""{"error":{"code":"project_folder_overlapping","message":"already attached"}}""", HttpStatusCode.BadRequest)
-                }
-                req.url.encodedPath == "/v1/app/operations/projects.approve_station_folder/challenge" -> {
-                    challengeRequestedCount++
+                    validatePathCalls++
                     val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
-                    val rd = body["request_digest"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val pd = body["preview_digest"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val path = body["root_path"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    respondJson(
+                        """{"valid":true,"canonical_path":"$path","suggested_alias":"docs","sandbox_posture":"linux_landlock"}""",
+                    )
+                }
+                req.method.value == "POST" && req.url.encodedPath == "/v1/app/projects/station-grant-challenge" -> {
+                    val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
+                    grantChallengeBodies.add(body)
                     respondJson(
                         """
                         {
-                          "nonce": "$serverNonce",
-                          "operation_id": "projects.approve_station_folder",
-                          "device_id": "dev_mobile01",
-                          "request_digest": "$rd",
-                          "preview_digest": "$pd",
-                          "expires_at": "2026-12-20T20:00:00Z"
+                          "request_digest": "$serverReqDigest",
+                          "preview_digest": "$serverPrevDigest",
+                          "unlock_challenge": {
+                            "nonce": "$serverNonce",
+                            "operation_id": "projects.approve_station_folder",
+                            "device_id": "dev_mobile01",
+                            "request_digest": "$serverReqDigest",
+                            "preview_digest": "$serverPrevDigest",
+                            "expires_at": "2026-12-20T20:00:00Z"
+                          }
                         }
                         """.trimIndent(),
+                    )
+                }
+                req.method.value == "POST" && req.url.encodedPath == "/v1/app/projects/proj_aura/folders" -> {
+                    val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
+                    folderAddBodies.add(body)
+                    respondJson(
+                        """
+                        {
+                          "project": {
+                            "id": "proj_aura",
+                            "slug": "aura",
+                            "name": "Aura",
+                            "host_kind": "station",
+                            "online": true,
+                            "folders": [
+                              {"id":"fld_code","alias":"code","location":"station","root_path":"/srv/repos/aura","read_only":false,"is_primary":true},
+                              {"id":"fld_docs","alias":"docs","location":"station","root_path":"/srv/obsidian/aura","read_only":true,"is_primary":false}
+                            ]
+                          }
+                        }
+                        """.trimIndent(),
+                        HttpStatusCode.Created,
                     )
                 }
                 req.method.value == "PATCH" && req.url.encodedPath == "/v1/app/projects/proj_aura/folders/fld_code" -> {
                     val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
                     folderPatchBodies.add(body)
                     val ro = body["read_only"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val nextPath = body["root_path"]?.jsonPrimitive?.contentOrNull ?: "/srv/repos/aura"
                     respondJson(
                         """
                         {
@@ -498,7 +549,7 @@ class MultiProjectWorkspacesMobileTest {
                                 "id": "fld_code",
                                 "alias": "code",
                                 "location": "station",
-                                "root_path": "/srv/repos/aura",
+                                "root_path": "$nextPath",
                                 "read_only": $ro,
                                 "is_primary": true
                               }
@@ -536,11 +587,41 @@ class MultiProjectWorkspacesMobileTest {
         val roFolder = controller.state.value.projects.single().folders.single()
         controller.toggleProjectFolderReadOnly("proj_aura", roFolder)
         runCurrent()
-        assertFalse(validatePathCalledDuringToggle)
-        assertEquals(1, challengeRequestedCount)
+        assertEquals(0, validatePathCalls)
+        assertEquals(1, grantChallengeBodies.size)
+        assertEquals("update_folder", grantChallengeBodies.last()["action"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("proj_aura", grantChallengeBodies.last()["project_id"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("fld_code", grantChallengeBodies.last()["folder_id"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(false, grantChallengeBodies.last()["folders"]!!.jsonArray[0].jsonObject["read_only"]?.jsonPrimitive?.booleanOrNull)
         assertEquals(1, signedPayloads.size)
+        assertEquals(serverReqDigest, folderPatchBodies.last()["request_digest"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(serverPrevDigest, folderPatchBodies.last()["preview_digest"]?.jsonPrimitive?.contentOrNull)
         assertNotNull(folderPatchBodies.last()["unlock_proof"])
         assertFalse(controller.state.value.projects.single().folders.single().readOnly)
+
+        val currentCodeFolder = controller.state.value.projects.single().folders.single()
+        controller.updateStationFolderRootPath("proj_aura", currentCodeFolder, "/srv/repos/aura-v2")
+        runCurrent()
+        assertEquals(2, grantChallengeBodies.size)
+        assertEquals("update_folder", grantChallengeBodies.last()["action"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("/srv/repos/aura-v2", grantChallengeBodies.last()["folders"]!!.jsonArray[0].jsonObject["root_path"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("/srv/repos/aura-v2", controller.state.value.projects.single().folders.single().rootPath)
+
+        controller.openAddFolderForProject("proj_aura")
+        controller.updateProjectsManagement { it.copy(folderPathInput = "/srv/obsidian/aura", folderReadOnly = true) }
+        controller.validateProjectFolderPath("proj_aura")
+        runCurrent()
+        assertEquals(1, validatePathCalls)
+        controller.addStationFolderToProject("proj_aura")
+        runCurrent()
+        assertEquals(3, grantChallengeBodies.size)
+        assertEquals("add_folder", grantChallengeBodies.last()["action"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("proj_aura", grantChallengeBodies.last()["project_id"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("/srv/obsidian/aura", grantChallengeBodies.last()["folders"]!!.jsonArray[0].jsonObject["root_path"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, grantChallengeBodies.last()["folders"]!!.jsonArray[0].jsonObject["read_only"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(serverReqDigest, folderAddBodies.single()["request_digest"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(serverPrevDigest, folderAddBodies.single()["preview_digest"]?.jsonPrimitive?.contentOrNull)
+        assertNotNull(folderAddBodies.single()["unlock_proof"])
 
         controller.moveSessionToProject("engineer/app/s_new", null)
         runCurrent()
@@ -571,14 +652,14 @@ class MultiProjectWorkspacesMobileTest {
     }
 
     @Test
-    fun multiFolderStationProjectRequestsFreshBatchChallengeInsteadOfReusingFirstFolder() = runTest(UnconfinedTestDispatcher()) {
+    fun multiFolderStationProjectRequestsAuthoritativeBatchGrantChallenge() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val signedPayloads = mutableListOf<String>()
         val promptSubtitles = mutableListOf<String>()
-        val challengeRequests = mutableListOf<JsonObject>()
+        val grantChallengeRequests = mutableListOf<JsonObject>()
         val createRequests = mutableListOf<JsonObject>()
-        val singleFolderDigest = "1".repeat(64)
-        val singleFolderNonce = "2".repeat(32)
+        val serverBatchReqDigest = "7".repeat(64)
+        val serverBatchPrevDigest = "8".repeat(64)
         val batchNonce = "9".repeat(32)
 
         val (controller, realtime, _) = createController(
@@ -599,34 +680,27 @@ class MultiProjectWorkspacesMobileTest {
                           "canonical_path": "$path",
                           "suggested_alias": "$alias",
                           "suggested_name": "Aura Multi",
-                          "request_digest": "$singleFolderDigest",
-                          "root_digest_sha256": "$singleFolderDigest",
-                          "unlock_challenge": {
-                            "nonce": "$singleFolderNonce",
-                            "operation_id": "projects.approve_station_folder",
-                            "device_id": "dev_mobile01",
-                            "request_digest": "$singleFolderDigest",
-                            "preview_digest": "$singleFolderDigest",
-                            "expires_at": "2026-12-20T20:00:00Z"
-                          }
+                          "sandbox_posture": "linux_landlock"
                         }
                         """.trimIndent(),
                     )
                 }
-                req.url.encodedPath == "/v1/app/operations/projects.approve_station_folder/challenge" -> {
+                req.method.value == "POST" && req.url.encodedPath == "/v1/app/projects/station-grant-challenge" -> {
                     val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
-                    challengeRequests.add(body)
-                    val rd = body["request_digest"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val pd = body["preview_digest"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    grantChallengeRequests.add(body)
                     respondJson(
                         """
                         {
-                          "nonce": "$batchNonce",
-                          "operation_id": "projects.approve_station_folder",
-                          "device_id": "dev_mobile01",
-                          "request_digest": "$rd",
-                          "preview_digest": "$pd",
-                          "expires_at": "2026-12-20T20:00:00Z"
+                          "request_digest": "$serverBatchReqDigest",
+                          "preview_digest": "$serverBatchPrevDigest",
+                          "unlock_challenge": {
+                            "nonce": "$batchNonce",
+                            "operation_id": "projects.approve_station_folder",
+                            "device_id": "dev_mobile01",
+                            "request_digest": "$serverBatchReqDigest",
+                            "preview_digest": "$serverBatchPrevDigest",
+                            "expires_at": "2026-12-20T20:00:00Z"
+                          }
                         }
                         """.trimIndent(),
                     )
@@ -660,16 +734,24 @@ class MultiProjectWorkspacesMobileTest {
         controller.submitAddProjectSheet()
         runCurrent()
 
-        assertEquals(1, challengeRequests.size)
-        val batchDigest = challengeRequests.single()["request_digest"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        assertEquals(64, batchDigest.length)
-        assertTrue(batchDigest != singleFolderDigest)
+        assertEquals(1, grantChallengeRequests.size)
+        assertEquals("create_project", grantChallengeRequests.single()["action"]?.jsonPrimitive?.contentOrNull)
+        val foldersArr = grantChallengeRequests.single()["folders"]!!.jsonArray
+        assertEquals(2, foldersArr.size)
+        assertEquals("/srv/repos/aura", foldersArr[0].jsonObject["root_path"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(false, foldersArr[0].jsonObject["read_only"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals("/srv/obsidian/aura", foldersArr[1].jsonObject["root_path"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, foldersArr[1].jsonObject["read_only"]?.jsonPrimitive?.booleanOrNull)
         assertEquals(1, signedPayloads.size)
-        assertTrue(signedPayloads.single().endsWith("\u0000$batchNonce"))
-        assertFalse(signedPayloads.single().contains(singleFolderNonce))
+        assertEquals(
+            "aura-operation-unlock-v1\u0000projects.approve_station_folder\u0000dev_mobile01\u0000$serverBatchReqDigest\u0000$serverBatchPrevDigest\u0000$batchNonce",
+            signedPayloads.single(),
+        )
         assertTrue(promptSubtitles.single().contains("2 Station folders"))
         assertTrue(promptSubtitles.single().contains("/srv/repos/aura"))
         assertTrue(promptSubtitles.single().contains("/srv/obsidian/aura"))
+        assertEquals(serverBatchReqDigest, createRequests.single()["request_digest"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(serverBatchPrevDigest, createRequests.single()["preview_digest"]?.jsonPrimitive?.contentOrNull)
         assertEquals(batchNonce, createRequests.single()["unlock_proof"]?.jsonObject?.get("nonce")?.jsonPrimitive?.contentOrNull)
     }
 

@@ -91,6 +91,8 @@ import dev.aura.mobile.protocol.ProjectChangedPayload
 import dev.aura.mobile.protocol.ProjectFolderInput
 import dev.aura.mobile.protocol.ProjectFolderSummary
 import dev.aura.mobile.protocol.ProjectSummary
+import dev.aura.mobile.protocol.StationGrantChallengeRequest
+import dev.aura.mobile.protocol.StationGrantFolderSpec
 import dev.aura.mobile.protocol.UpdateProjectFolderRequest
 import dev.aura.mobile.protocol.UpdateProjectRequest
 import dev.aura.mobile.protocol.ValidatePathRequest
@@ -10149,28 +10151,31 @@ class AuraAppController(
                 var previewDigest: String? = null
                 var unlockProof: dev.aura.mobile.protocol.UnlockProof? = null
                 if (stationFolders.isNotEmpty()) {
-                    val batchDigest = HexCodec.encodeLower(
-                        PlatformCrypto.sha256(
-                            stationFolders
-                                .sortedBy { it.rootPath.orEmpty() }
-                                .joinToString("\u0000") { "${it.alias}:${it.rootPath.orEmpty()}:${it.readOnly}" }
-                                .encodeToByteArray(),
+                    val grant = api.requestStationGrantChallenge(
+                        baseUrl = paired.baseUrl,
+                        credential = paired.credential,
+                        request = StationGrantChallengeRequest(
+                            action = "create_project",
+                            folders = stationFolders.map { df ->
+                                StationGrantFolderSpec(
+                                    rootPath = df.rootPath.orEmpty(),
+                                    readOnly = df.readOnly,
+                                )
+                            },
                         ),
                     )
-                    val reqDig = singleStation?.requestDigest?.takeIf { it.isNotBlank() } ?: batchDigest
-                    val prevDig = singleStation?.rootDigestSha256?.takeIf { it.isNotBlank() } ?: batchDigest
                     val promptSubtitle = if (singleStation != null) {
                         singleStation.rootPath ?: cleanName
                     } else {
                         val paths = stationFolders.mapNotNull { it.rootPath?.takeIf { p -> p.isNotBlank() } }
                         "${stationFolders.size} Station folders: ${paths.joinToString(", ")}"
                     }
-                    requestDigest = reqDig
-                    previewDigest = prevDig
+                    requestDigest = grant.requestDigest
+                    previewDigest = grant.previewDigest
                     unlockProof = approvalCoordinator.signStationFolderUnlock(
-                        existingChallenge = singleStation?.unlockChallenge,
-                        requestDigest = reqDig,
-                        previewDigest = prevDig,
+                        existingChallenge = grant.unlockChallenge,
+                        requestDigest = grant.requestDigest,
+                        previewDigest = grant.previewDigest,
                         promptTitle = if (singleStation != null) {
                             "Authorize Station Folder"
                         } else {
@@ -10400,13 +10405,24 @@ class AuraAppController(
         scope.launch {
             _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyProjectId = projectId, error = null)) }
             try {
-                val reqDig = validation.requestDigest?.takeIf { it.isNotBlank() }
-                    ?: HexCodec.encodeLower(PlatformCrypto.sha256("$projectId:$canonical:${pm.folderReadOnly}".encodeToByteArray()))
-                val prevDig = validation.rootDigestSha256?.takeIf { it.isNotBlank() } ?: reqDig
+                val grant = api.requestStationGrantChallenge(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = StationGrantChallengeRequest(
+                        action = "add_folder",
+                        projectId = projectId,
+                        folders = listOf(
+                            StationGrantFolderSpec(
+                                rootPath = canonical,
+                                readOnly = pm.folderReadOnly,
+                            ),
+                        ),
+                    ),
+                )
                 val proof = approvalCoordinator.signStationFolderUnlock(
-                    existingChallenge = validation.unlockChallenge,
-                    requestDigest = reqDig,
-                    previewDigest = prevDig,
+                    existingChallenge = grant.unlockChallenge,
+                    requestDigest = grant.requestDigest,
+                    previewDigest = grant.previewDigest,
                     promptTitle = "Authorize Station Folder",
                     promptSubtitle = canonical,
                 )
@@ -10419,8 +10435,8 @@ class AuraAppController(
                         location = ProjectFolderSummary.LOCATION_STATION,
                         rootPath = canonical,
                         readOnly = pm.folderReadOnly,
-                        requestDigest = reqDig,
-                        previewDigest = prevDig,
+                        requestDigest = grant.requestDigest,
+                        previewDigest = grant.previewDigest,
                         unlockProof = proof,
                     ),
                 ).project
@@ -10528,15 +10544,27 @@ class AuraAppController(
                 var unlockProof: dev.aura.mobile.protocol.UnlockProof? = null
                 if (wideningStation) {
                     val path = folder.rootPath.orEmpty()
-                    val reqDig = HexCodec.encodeLower(
-                        PlatformCrypto.sha256("$projectId:${folder.id}:$path:rw".encodeToByteArray()),
+                    val grant = api.requestStationGrantChallenge(
+                        baseUrl = paired.baseUrl,
+                        credential = paired.credential,
+                        request = StationGrantChallengeRequest(
+                            action = "update_folder",
+                            projectId = projectId,
+                            folderId = folder.id,
+                            folders = listOf(
+                                StationGrantFolderSpec(
+                                    rootPath = path,
+                                    readOnly = false,
+                                ),
+                            ),
+                        ),
                     )
-                    requestDigest = reqDig
-                    previewDigest = reqDig
+                    requestDigest = grant.requestDigest
+                    previewDigest = grant.previewDigest
                     unlockProof = approvalCoordinator.signStationFolderUnlock(
-                        existingChallenge = null,
-                        requestDigest = reqDig,
-                        previewDigest = reqDig,
+                        existingChallenge = grant.unlockChallenge,
+                        requestDigest = grant.requestDigest,
+                        previewDigest = grant.previewDigest,
                         promptTitle = "Enable Write Access",
                         promptSubtitle = path.ifBlank { folder.alias },
                     )
@@ -10564,6 +10592,64 @@ class AuraAppController(
                 throw c
             } catch (e: Exception) {
                 showToast(e.message ?: "Failed to update folder access", isError = true)
+            } finally {
+                _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = null)) }
+            }
+        }
+    }
+
+    fun updateStationFolderRootPath(projectId: String, folder: ProjectFolderSummary, newRootPath: String) {
+        val paired = _state.value.paired ?: return
+        val cleanPath = newRootPath.trim()
+        if (cleanPath.isEmpty()) return
+        scope.launch {
+            _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = folder.id)) }
+            try {
+                val grant = api.requestStationGrantChallenge(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = StationGrantChallengeRequest(
+                        action = "update_folder",
+                        projectId = projectId,
+                        folderId = folder.id,
+                        folders = listOf(
+                            StationGrantFolderSpec(
+                                rootPath = cleanPath,
+                                readOnly = folder.readOnly,
+                            ),
+                        ),
+                    ),
+                )
+                val proof = approvalCoordinator.signStationFolderUnlock(
+                    existingChallenge = grant.unlockChallenge,
+                    requestDigest = grant.requestDigest,
+                    previewDigest = grant.previewDigest,
+                    promptTitle = "Update Station Folder Path",
+                    promptSubtitle = cleanPath,
+                )
+                val updated = api.updateProjectFolder(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    projectId = projectId,
+                    folderId = folder.id,
+                    request = UpdateProjectFolderRequest(
+                        rootPath = cleanPath,
+                        requestDigest = grant.requestDigest,
+                        previewDigest = grant.previewDigest,
+                        unlockProof = proof,
+                    ),
+                ).project
+                _state.update { st ->
+                    st.copy(
+                        projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated),
+                        toastMessage = "Updated folder path",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update folder path", isError = true)
             } finally {
                 _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = null)) }
             }

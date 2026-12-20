@@ -1,5 +1,7 @@
 package dev.aura.mobile.protocol
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -141,6 +143,29 @@ data class ValidatePathResponse(
     @SerialName("unlock_challenge") val unlockChallenge: OperationChallengeView? = null,
     @SerialName("error_code") val errorCode: String? = null,
     val reason: String? = null,
+)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class StationGrantFolderSpec(
+    @SerialName("root_path") val rootPath: String,
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+    @SerialName("read_only") val readOnly: Boolean = false,
+)
+
+@Serializable
+data class StationGrantChallengeRequest(
+    val action: String,
+    @SerialName("project_id") val projectId: String? = null,
+    @SerialName("folder_id") val folderId: String? = null,
+    val folders: List<StationGrantFolderSpec>,
+)
+
+@Serializable
+data class StationGrantChallengeResponse(
+    @SerialName("request_digest") val requestDigest: String = "",
+    @SerialName("preview_digest") val previewDigest: String = "",
+    @SerialName("unlock_challenge") val unlockChallenge: OperationChallengeView? = null,
 )
 
 @Serializable

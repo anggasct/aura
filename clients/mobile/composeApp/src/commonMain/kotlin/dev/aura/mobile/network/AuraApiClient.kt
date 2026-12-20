@@ -107,6 +107,8 @@ import dev.aura.mobile.protocol.SetSessionTitleResponse
 import dev.aura.mobile.protocol.SetupClaimRequest
 import dev.aura.mobile.protocol.SetupClaimResponse
 import dev.aura.mobile.protocol.SetupStatusResponse
+import dev.aura.mobile.protocol.StationGrantChallengeRequest
+import dev.aura.mobile.protocol.StationGrantChallengeResponse
 import dev.aura.mobile.protocol.SystemRestartRequest
 import dev.aura.mobile.protocol.SystemRestartResponse
 import dev.aura.mobile.protocol.DiscoverModelsRequest
@@ -536,6 +538,20 @@ class AuraApiClient(
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)
             setBody(AuraWireJson.encodeToString(ValidatePathRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun requestStationGrantChallenge(
+        baseUrl: String,
+        credential: String,
+        request: StationGrantChallengeRequest,
+    ): StationGrantChallengeResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/projects/station-grant-challenge"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(StationGrantChallengeRequest.serializer(), request))
         }
         return decodeOrThrow(response)
     }
