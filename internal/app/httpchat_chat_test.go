@@ -62,8 +62,7 @@ func writeHTTPChatRuntimeConfig(t *testing.T, budgets string) string {
 	content := `version: 1
 storage:
   path: ` + root + `
-tools:
-  workspace: ` + t.TempDir() + `
+tools: {}
 channels:
   http:
     enabled: true

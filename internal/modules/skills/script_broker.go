@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
@@ -51,6 +52,8 @@ type scriptExecutionMeta struct {
 	Stdin               string
 	Deadline            time.Time
 	Constraints         approval.Constraints
+	ExecutionTarget     *turn.ExecutionTarget
+	Delegation          *turn.DelegationContext
 }
 
 type scriptOutputPayload struct {
@@ -84,7 +87,7 @@ func newSandboxScriptBroker(cfg *ScriptRunnerConfig) (*sandboxScriptBroker, erro
 		return nil, errNilArgument("script runner config")
 	}
 	copied := *cfg
-	if !filepath.IsAbs(copied.Workspace) {
+	if copied.Workspace != "" && !filepath.IsAbs(copied.Workspace) {
 		return nil, Errorf(ErrorCodeInvalidArgument, "script runner workspace must be absolute")
 	}
 	if !filepath.IsAbs(copied.StagingDir) || filepath.Clean(copied.StagingDir) != copied.StagingDir {
@@ -122,7 +125,45 @@ func (b *sandboxScriptBroker) RunScriptTool(ctx context.Context, call *ScriptCal
 	if err != nil {
 		return ScriptResult{}, err
 	}
-	subdir, err := resolveScriptSubdir(b.cfg.Workspace, meta.Cwd)
+	effectiveWS := b.cfg.Workspace
+	workingDirRO := false
+	extraRO := make([]string, 0)
+	extraRW := make([]string, 0)
+	if meta.Delegation != nil && strings.TrimSpace(meta.Delegation.WorkspaceRoot) != "" {
+		effectiveWS = filepath.Clean(strings.TrimSpace(meta.Delegation.WorkspaceRoot))
+	} else if meta.ExecutionTarget != nil {
+		if meta.ExecutionTarget.HasProject() && !meta.ExecutionTarget.HasFolders() {
+			return ScriptResult{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "project has no attached workspace folders"))
+		}
+		if meta.ExecutionTarget.HasFolders() {
+			tmpReq := &toolbroker.ToolRequest{ExecutionTarget: meta.ExecutionTarget}
+			selected, _, fErr := toolbroker.ResolveStationFolder(tmpReq, "", meta.Cwd)
+			if fErr != nil {
+				return ScriptResult{}, fErr
+			}
+			effectiveWS = selected.RootPath
+			workingDirRO = selected.ReadOnly
+			for i := range meta.ExecutionTarget.Folders {
+				f := meta.ExecutionTarget.Folders[i]
+				if f.Location != turn.ExecutionTargetModeStation || f.RootPath == effectiveWS || strings.TrimSpace(f.RootPath) == "" {
+					continue
+				}
+				if f.ReadOnly {
+					extraRO = append(extraRO, f.RootPath)
+				} else {
+					extraRW = append(extraRW, f.RootPath)
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(effectiveWS) == "" {
+		return ScriptResult{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "skill scripts require a project with an attached folder"))
+	}
+	relCwd, rErr := toolbroker.RelativePathInFolder(effectiveWS, meta.Cwd)
+	if rErr != nil {
+		return ScriptResult{}, rErr
+	}
+	subdir, err := resolveScriptSubdir(effectiveWS, relCwd)
 	if err != nil {
 		return ScriptResult{}, err
 	}
@@ -143,18 +184,25 @@ func (b *sandboxScriptBroker) RunScriptTool(ctx context.Context, call *ScriptCal
 	defer cancel()
 
 	maxOutput := max(b.cfg.MaxStdoutBytes, b.cfg.MaxStderrBytes)
-	readOnly := make([]string, 0, 6)
+	readOnly := make([]string, 0, 6+len(extraRO))
 	if call.RunDir != "" {
 		readOnly = append(readOnly, call.RunDir)
 	}
 	readOnly = append(readOnly, existingRuntimeRoots()...)
+	readOnly = append(readOnly, extraRO...)
+	rwPaths := make([]string, 0, 1+len(extraRW))
+	if !workingDirRO {
+		rwPaths = append(rwPaths, effectiveWS)
+	}
+	rwPaths = append(rwPaths, extraRW...)
 	spec := &sandbox.Spec{
-		Profile:        sandbox.ProfileInterpreter,
-		WorkingDir:     b.cfg.Workspace,
-		Subdir:         subdir,
-		ReadOnlyPaths:  readOnly,
-		ReadWritePaths: []string{b.cfg.Workspace},
-		AllowNetwork:   false,
+		Profile:            sandbox.ProfileInterpreter,
+		WorkingDir:         effectiveWS,
+		WorkingDirReadOnly: workingDirRO,
+		Subdir:             subdir,
+		ReadOnlyPaths:      readOnly,
+		ReadWritePaths:     rwPaths,
+		AllowNetwork:       false,
 		AllowEnv: []string{
 			"PATH=" + b.cfg.Path,
 			"GIT_OPTIONAL_LOCKS=0",

@@ -445,7 +445,14 @@ func mustWorkflowStore(t testing.TB, db *sql.DB) *workflow.Store {
 
 func seedRunSession(t *testing.T, db *sql.DB, call *workflow.StepCall) {
 	t.Helper()
-	sess := &turn.Session{ID: workflow.RunSessionID(call.RunID), OwnerID: call.Origin.PrincipalID, AgentID: call.Origin.AgentID}
+	var projectID string
+	if call.Origin.PrincipalClass == string(principal.ClassOwner) {
+		var pid sql.NullString
+		if err := db.QueryRowContext(t.Context(), `SELECT id FROM project WHERE owner_id = ? AND archived = 0 ORDER BY created_at DESC LIMIT 1`, call.Origin.PrincipalID).Scan(&pid); err == nil && pid.Valid {
+			projectID = pid.String
+		}
+	}
+	sess := &turn.Session{ID: workflow.RunSessionID(call.RunID), OwnerID: call.Origin.PrincipalID, AgentID: call.Origin.AgentID, ProjectID: projectID}
 	err := sqlite.RunInTx(t.Context(), db, func(ctx context.Context) error {
 		return turnstore.NewTurnStore(db).CreateSession(ctx, sess)
 	})

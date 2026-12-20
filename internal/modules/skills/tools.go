@@ -215,6 +215,8 @@ func (m *Module) scriptAdapter(ctx context.Context, req *toolbroker.ToolRequest,
 		Stdin:               args.Stdin,
 		Deadline:            req.Deadline,
 		Constraints:         constraints,
+		ExecutionTarget:     req.ExecutionTarget.Clone(),
+		Delegation:          req.Delegation.Clone(),
 	}
 	res, err := m.engine.RunScript(ctx, m.scriptBroker, &activation, args.Script, args.Args, m.scriptStagingDir, meta)
 	if err != nil {

@@ -132,24 +132,28 @@ func (m *JobManager) nudgeOutbox() {
 }
 
 type LaunchJobRequest struct {
-	IdempotencyKey   string
-	SessionID        string
-	TurnID           string
-	AgentID          string
-	OwnerID          string
-	Origin           string
-	ReplyContextJSON json.RawMessage
-	WakeupDepth      int
-	Command          []string
-	Shell            bool
-	Cwd              string
-	WorkDir          string
-	Subdir           string
-	Unconfined       bool
-	Timeout          time.Duration
-	WaitSeconds      int
-	Tainted          bool
-	TaintSource      string
+	IdempotencyKey     string
+	SessionID          string
+	TurnID             string
+	AgentID            string
+	OwnerID            string
+	Origin             string
+	ReplyContextJSON   json.RawMessage
+	WakeupDepth        int
+	Command            []string
+	Shell              bool
+	Cwd                string
+	WorkDir            string
+	Subdir             string
+	Profile            sandbox.Profile
+	WorkingDirReadOnly bool
+	ReadOnlyPaths      []string
+	ReadWritePaths     []string
+	Unconfined         bool
+	Timeout            time.Duration
+	WaitSeconds        int
+	Tainted            bool
+	TaintSource        string
 }
 
 type LaunchJobResult struct {
@@ -273,11 +277,22 @@ func (m *JobManager) Launch(ctx context.Context, req *LaunchJobRequest) (*Launch
 		}
 		starter = m.startUnconfinedProc
 	} else {
+		workDir := req.WorkDir
+		if workDir == "" {
+			workDir = m.workspace
+		}
+		rwPaths := slices.Clone(req.ReadWritePaths)
+		if len(rwPaths) == 0 && !req.WorkingDirReadOnly && req.Profile != sandbox.ProfileReadOnly && workDir != "" {
+			rwPaths = []string{workDir}
+		}
 		spec = &sandbox.Spec{
-			WorkingDir:     m.workspace,
-			Subdir:         req.Subdir,
-			ReadWritePaths: []string{m.workspace},
-			AllowEnv:       slices.Clone(m.environment),
+			Profile:            req.Profile,
+			WorkingDir:         workDir,
+			WorkingDirReadOnly: req.WorkingDirReadOnly,
+			Subdir:             req.Subdir,
+			ReadOnlyPaths:      slices.Clone(req.ReadOnlyPaths),
+			ReadWritePaths:     rwPaths,
+			AllowEnv:           slices.Clone(m.environment),
 			Limits: sandbox.Limits{
 				Timeout:         req.Timeout,
 				MemoryBytes:     m.cfg.MemoryBytes,

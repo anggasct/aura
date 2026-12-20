@@ -76,7 +76,7 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 	switch {
 	case strings.HasPrefix(p, "skills.roots"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "security"}, true
-	case strings.HasPrefix(p, "tools.workspace"), strings.HasPrefix(p, "tools.exec"):
+	case strings.HasPrefix(p, "tools.exec"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "security"}, true
 	case strings.HasPrefix(p, "workflows.definitions_dir"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "tools"}, true

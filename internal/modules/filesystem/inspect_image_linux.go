@@ -24,6 +24,7 @@ import (
 )
 
 type inspectImageArguments struct {
+	Folder     string `json:"folder,omitempty"`
 	Path       string `json:"path"`
 	ArtifactID string `json:"artifact_id"`
 	Detail     string `json:"detail"`
@@ -53,10 +54,19 @@ func inspectImage(ctx context.Context, request *toolbroker.ToolRequest, options 
 	if (args.Path != "") == (args.ArtifactID != "") {
 		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, `exactly one of "path" or "artifact_id" is required`)
 	}
-	unconfined := allowUnconfined(ctx, options.Unconfined, request)
-	if args.Path != "" && !unconfined {
-		if err := validateRelativePath(args.Path); err != nil {
-			return toolbroker.ToolResult{}, err
+	var unconfined bool
+	if args.Path != "" {
+		resolvedOpts, resolvedPath, useUnconfined, rErr := resolveRequestWorkspace(ctx, options, request, args.Folder, args.Path, false)
+		if rErr != nil {
+			return toolbroker.ToolResult{}, rErr
+		}
+		options = resolvedOpts
+		args.Path = resolvedPath
+		unconfined = useUnconfined
+		if !unconfined {
+			if err := validateRelativePath(args.Path); err != nil {
+				return toolbroker.ToolResult{}, err
+			}
 		}
 	}
 	if args.ArtifactID != "" && !isValidArtifactID(args.ArtifactID) {

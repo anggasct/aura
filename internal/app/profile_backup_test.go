@@ -303,8 +303,7 @@ model_routes:
     candidates: [primary]
 storage:
   path: ` + routedDir + `
-tools:
-  workspace: ` + t.TempDir() + `
+tools: {}
 skills:
   roots: [` + routedDir + `]
 context:
@@ -421,8 +420,7 @@ model_routes:
     candidates: [primary]
 storage:
   path: ` + routedDir + `
-tools:
-  workspace: ` + t.TempDir() + `
+tools: {}
 skills:
   roots: [` + routedDir + `]
 context:

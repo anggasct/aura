@@ -56,7 +56,6 @@ models:
   #   default: primary
   #   compression: auxiliary
 
-# Keep storage.path and tools.workspace in separate, non-nested directories.
 storage:
   path: /var/lib/aura/data
   busy_timeout: 5s
@@ -92,7 +91,6 @@ constitution:
   dead_man_grace_hours: 72
 
 tools:
-  workspace: /var/lib/aura/workspace
   exec:
     timeout: 30s
     max_stdout_bytes: 65536

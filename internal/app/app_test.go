@@ -438,8 +438,7 @@ func TestExecAllowOperationsRegisterOnServerAndCommandSurfaces(t *testing.T) {
 		if runtime.GOOS != "linux" {
 			t.Skip("filesystem builtin tools require Linux")
 		}
-		ws := t.TempDir()
-		result := loadCompositionConfig(t, writeChatCompositionConfig(t, fmt.Sprintf("tools:\n  workspace: %s\n", ws)))
+		result := loadCompositionConfig(t, writeChatCompositionConfig(t, "tools: {}\n"))
 		application := buildApp(t, &Options{
 			Surface:   SurfaceServer,
 			Config:    result,

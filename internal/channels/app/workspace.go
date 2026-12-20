@@ -3,6 +3,7 @@ package appchannel
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -21,6 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
@@ -37,6 +39,12 @@ const (
 type WorkspaceCheckpointReader interface {
 	List(ctx context.Context, sessionID string, limit int) ([]workspace.Checkpoint, error)
 	Diff(ctx context.Context, checkpointID string) (workspace.CheckpointDiff, error)
+}
+
+type RemoteWorkspaceReader interface {
+	Tree(ctx context.Context, ownerID, deviceID, workspaceAlias, relPath string, depth int) (json.RawMessage, error)
+	File(ctx context.Context, ownerID, deviceID, workspaceAlias, relPath string) (json.RawMessage, error)
+	Diff(ctx context.Context, ownerID, deviceID, workspaceAlias string) (json.RawMessage, error)
 }
 
 type SecretRedactor interface {
@@ -84,6 +92,8 @@ type workspaceCheckpointItem struct {
 	ID           string    `json:"id"`
 	Kind         string    `json:"kind"`
 	TurnSeq      uint64    `json:"turn_seq"`
+	ProjectID    string    `json:"project_id,omitempty"`
+	FolderID     string    `json:"folder_id,omitempty"`
 	Label        string    `json:"label,omitempty"`
 	FilesChanged int       `json:"files_changed"`
 	DiffStat     string    `json:"diff_stat,omitempty"`
@@ -120,11 +130,11 @@ func (h *Handler) routeWorkspace(w http.ResponseWriter, r *http.Request, dev *ap
 	}
 	switch rest {
 	case "tree":
-		h.handleWorkspaceTree(w, r)
+		h.handleWorkspaceTree(w, r, dev)
 	case "file":
-		h.handleWorkspaceFile(w, r)
+		h.handleWorkspaceFile(w, r, dev)
 	case "diff":
-		h.handleWorkspaceDiff(w, r)
+		h.handleWorkspaceDiff(w, r, dev)
 	case "checkpoints":
 		h.handleWorkspaceCheckpoints(w, r, dev)
 	default:
@@ -215,16 +225,123 @@ func ensureNoSymlinkInPath(root *os.Root, rel string) error {
 	return nil
 }
 
-func (h *Handler) openWorkspaceRoot() (*os.Root, string, error) {
-	wsRoot := strings.TrimSpace(h.workspaceRoot)
-	if wsRoot == "" {
+type resolvedWorkbenchFolder struct {
+	projectID      string
+	folderID       string
+	alias          string
+	location       string
+	rootPath       string
+	deviceID       string
+	workspaceAlias string
+}
+
+func (h *Handler) resolveWorkbenchTarget(ctx context.Context, r *http.Request, dev *appdevice.Device) (target resolvedWorkbenchFolder, status int, code ErrorCode, msg string) {
+	q := r.URL.Query()
+	projectID := strings.TrimSpace(q.Get("project_id"))
+	sessionID := strings.TrimSpace(q.Get("session_id"))
+	folderAlias := strings.TrimSpace(q.Get("folder"))
+
+	if projectID == "" && sessionID != "" && h.sessions != nil {
+		sess, err := h.sessions.Get(ctx, sessionID)
+		if err != nil {
+			if fault.HasCode(err, turnstore.ErrorCodeSessionNotFound) {
+				return resolvedWorkbenchFolder{}, http.StatusNotFound, ErrorCodeNotFound, "session not found"
+			}
+			return resolvedWorkbenchFolder{}, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to load session"
+		}
+		if sess.OwnerID != dev.OwnerID {
+			return resolvedWorkbenchFolder{}, http.StatusForbidden, ErrorCodeForbidden, "session access denied"
+		}
+		projectID = strings.TrimSpace(sess.ProjectID)
+	}
+
+	if projectID == "" {
+		if h.projects == nil && strings.TrimSpace(h.workspaceRoot) != "" {
+			clean := filepath.Clean(strings.TrimSpace(h.workspaceRoot))
+			return resolvedWorkbenchFolder{
+				alias:    filepath.Base(clean),
+				location: workspace.FolderLocationStation,
+				rootPath: clean,
+			}, 0, "", ""
+		}
+		return resolvedWorkbenchFolder{}, http.StatusConflict, ErrorCode("project_no_workspace"), "no workspace folder is attached to this session or project"
+	}
+
+	if h.projects == nil {
+		return resolvedWorkbenchFolder{}, http.StatusServiceUnavailable, ErrorCodeUnavailable, "projects store is unavailable"
+	}
+	proj, err := h.projects.GetProject(ctx, dev.OwnerID, projectID)
+	if err != nil {
+		if fault.HasCode(err, workspace.ErrorCodeProjectNotFound) {
+			return resolvedWorkbenchFolder{}, http.StatusNotFound, ErrorCode(workspace.ErrorCodeProjectNotFound), "project not found"
+		}
+		return resolvedWorkbenchFolder{}, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to load project"
+	}
+	if len(proj.Folders) == 0 {
+		return resolvedWorkbenchFolder{}, http.StatusConflict, ErrorCode("project_no_workspace"), "project has no attached workspace folders"
+	}
+
+	var selected workspace.ProjectFolder
+	found := false
+	if folderAlias != "" {
+		for i := range proj.Folders {
+			if proj.Folders[i].Alias == folderAlias || proj.Folders[i].ID == folderAlias {
+				selected = proj.Folders[i]
+				found = true
+				break
+			}
+		}
+		if !found {
+			return resolvedWorkbenchFolder{}, http.StatusNotFound, ErrorCode(workspace.ErrorCodeProjectFolderNotFound), "project folder not found"
+		}
+	} else {
+		selected, found = proj.PrimaryFolder()
+		if !found {
+			return resolvedWorkbenchFolder{}, http.StatusConflict, ErrorCode("project_no_workspace"), "project has no primary folder"
+		}
+	}
+
+	if selected.Location == workspace.FolderLocationStation {
+		if !selected.OwnerApproved {
+			return resolvedWorkbenchFolder{}, http.StatusConflict, ErrorCode("project_unapproved"), "station folder requires owner approval"
+		}
+		validated, vErr := workspace.ValidateStationFolderPath(selected.RootPath, h.projects.StorageDataRoot(), nil)
+		if vErr != nil || (selected.RootDigestSHA256 != "" && validated.RootDigestSHA256 != selected.RootDigestSHA256) {
+			return resolvedWorkbenchFolder{}, http.StatusConflict, ErrorCode(workspace.ErrorCodeProjectRootUnavailable), "station folder directory is unavailable"
+		}
+		return resolvedWorkbenchFolder{
+			projectID: proj.ID,
+			folderID:  selected.ID,
+			alias:     selected.Alias,
+			location:  workspace.FolderLocationStation,
+			rootPath:  validated.CanonicalPath,
+		}, 0, "", ""
+	}
+
+	return resolvedWorkbenchFolder{
+		projectID:      proj.ID,
+		folderID:       selected.ID,
+		alias:          selected.Alias,
+		location:       workspace.FolderLocationNode,
+		deviceID:       selected.DeviceID,
+		workspaceAlias: selected.WorkspaceAlias,
+	}, 0, "", ""
+}
+
+func openStationWorkspaceRoot(wsRoot, labelFallback string) (*os.Root, string, error) {
+	trimmed := strings.TrimSpace(wsRoot)
+	if trimmed == "" {
 		return nil, "", fault.New(ErrorCodeUnavailable, "workspace root is not configured")
 	}
-	root, err := os.OpenRoot(wsRoot)
+	root, err := os.OpenRoot(trimmed)
 	if err != nil {
 		return nil, "", fault.New(ErrorCodeUnavailable, "workspace root is unavailable")
 	}
-	return root, filepath.Base(filepath.Clean(wsRoot)), nil
+	label := strings.TrimSpace(labelFallback)
+	if label == "" {
+		label = filepath.Base(filepath.Clean(trimmed))
+	}
+	return root, label, nil
 }
 
 func loadIgnoreForDir(root *os.Root, dirRel string, stack *workspace.IgnoreStack) *workspace.IgnoreStack {
@@ -250,7 +367,7 @@ func loadIgnoreForDir(root *os.Root, dirRel string, stack *workspace.IgnoreStack
 	return stack
 }
 
-func (h *Handler) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleWorkspaceTree(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
 	depth := workspaceDefaultTreeDepth
 	if rawDepth := strings.TrimSpace(r.URL.Query().Get("depth")); rawDepth != "" {
 		parsed, err := strconv.Atoi(rawDepth)
@@ -274,7 +391,28 @@ func (h *Handler) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	root, rootLabel, err := h.openWorkspaceRoot()
+	target, status, code, msg := h.resolveWorkbenchTarget(r.Context(), r, dev)
+	if status != 0 {
+		writeAppError(w, status, code, msg)
+		return
+	}
+	if target.location == workspace.FolderLocationNode {
+		if h.remoteWorkspace == nil {
+			writeAppError(w, http.StatusConflict, ErrorCode("remote_node_offline"), "remote node workspace reader is unavailable")
+			return
+		}
+		raw, rErr := h.remoteWorkspace.Tree(r.Context(), dev.OwnerID, target.deviceID, target.workspaceAlias, relPath, depth)
+		if rErr != nil {
+			writeNodeServiceError(w, rErr)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+		return
+	}
+
+	root, rootLabel, err := openStationWorkspaceRoot(target.rootPath, target.alias)
 	if err != nil {
 		writeFaultError(w, err)
 		return
@@ -415,7 +553,7 @@ func isBinaryContent(data []byte, truncated bool) (binary bool, valid []byte) {
 	return false, trimmed
 }
 
-func (h *Handler) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleWorkspaceFile(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
 	rawPath := r.URL.Query().Get("path")
 	if strings.TrimSpace(rawPath) == "" {
 		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "path query parameter is required")
@@ -431,7 +569,32 @@ func (h *Handler) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	root, _, err := h.openWorkspaceRoot()
+	target, status, code, msg := h.resolveWorkbenchTarget(r.Context(), r, dev)
+	if status != 0 {
+		writeAppError(w, status, code, msg)
+		return
+	}
+	if target.location == workspace.FolderLocationNode {
+		if h.remoteWorkspace == nil {
+			writeAppError(w, http.StatusConflict, ErrorCode("remote_node_offline"), "remote node workspace reader is unavailable")
+			return
+		}
+		raw, rErr := h.remoteWorkspace.File(r.Context(), dev.OwnerID, target.deviceID, target.workspaceAlias, relPath)
+		if rErr != nil {
+			writeNodeServiceError(w, rErr)
+			return
+		}
+		var resp workspaceFileResponse
+		if uErr := json.Unmarshal(raw, &resp); uErr != nil {
+			writeAppError(w, http.StatusBadGateway, ErrorCodeUnavailable, "invalid remote workspace file response")
+			return
+		}
+		resp.Content = h.redactWorkspaceText(resp.Content)
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	root, _, err := openStationWorkspaceRoot(target.rootPath, target.alias)
 	if err != nil {
 		writeFaultError(w, err)
 		return
@@ -663,7 +826,7 @@ func parseUnifiedDiffStats(diffText string) []workspaceDiffFileStat {
 	return stats
 }
 
-func (h *Handler) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
 	checkpointID := strings.TrimSpace(r.URL.Query().Get("checkpoint_id"))
 	worktree := strings.TrimSpace(r.URL.Query().Get("worktree"))
 
@@ -712,11 +875,42 @@ func (h *Handler) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wsRoot := strings.TrimSpace(h.workspaceRoot)
-	if wsRoot == "" {
-		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "workspace root is not configured")
+	target, status, code, msg := h.resolveWorkbenchTarget(r.Context(), r, dev)
+	if status != 0 {
+		writeAppError(w, status, code, msg)
 		return
 	}
+	if target.location == workspace.FolderLocationNode {
+		if h.remoteWorkspace == nil {
+			writeAppError(w, http.StatusConflict, ErrorCode("remote_node_offline"), "remote node workspace reader is unavailable")
+			return
+		}
+		raw, rErr := h.remoteWorkspace.Diff(r.Context(), dev.OwnerID, target.deviceID, target.workspaceAlias)
+		if rErr != nil {
+			writeNodeServiceError(w, rErr)
+			return
+		}
+		var resp workspaceDiffResponse
+		if uErr := json.Unmarshal(raw, &resp); uErr != nil {
+			writeAppError(w, http.StatusBadGateway, ErrorCodeUnavailable, "invalid remote workspace diff response")
+			return
+		}
+		resp.Diff = h.redactWorkspaceText(filterDeniedUnifiedDiff(resp.Diff))
+		if len(resp.Files) == 0 && resp.Diff != "" {
+			resp.Files = parseUnifiedDiffStats(resp.Diff)
+		} else if len(resp.Files) > 0 {
+			filteredFiles := make([]workspaceDiffFileStat, 0, len(resp.Files))
+			for _, f := range resp.Files {
+				if !isDeniedWorkspacePath(f.Path) {
+					filteredFiles = append(filteredFiles, f)
+				}
+			}
+			resp.Files = filteredFiles
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	wsRoot := target.rootPath
 
 	if worktree != "" {
 		if !isValidGitRefName(worktree) {
@@ -786,6 +980,26 @@ func (h *Handler) handleWorkspaceCheckpoints(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
+	filterFolderID := ""
+	if strings.TrimSpace(r.URL.Query().Get("project_id")) != "" || strings.TrimSpace(r.URL.Query().Get("folder")) != "" {
+		target, status, code, msg := h.resolveWorkbenchTarget(r.Context(), r, dev)
+		if status != 0 {
+			writeAppError(w, status, code, msg)
+			return
+		}
+		filterFolderID = target.folderID
+	} else if h.projects != nil && h.sessions != nil {
+		if sess, sErr := h.sessions.Get(r.Context(), sessionID); sErr == nil && sess.OwnerID == dev.OwnerID {
+			if strings.TrimSpace(sess.ProjectID) == "" {
+				writeAppError(w, http.StatusConflict, ErrorCode("project_no_workspace"), "no workspace folder is attached to this session or project")
+				return
+			}
+			if proj, pErr := h.projects.GetProject(r.Context(), dev.OwnerID, sess.ProjectID); pErr == nil && len(proj.Folders) == 0 {
+				writeAppError(w, http.StatusConflict, ErrorCode("project_no_workspace"), "project has no attached workspace folders")
+				return
+			}
+		}
+	}
 	list, err := h.workspaceCheckpoints.List(r.Context(), sessionID, workspaceCheckpointLimit)
 	if err != nil {
 		writeFaultError(w, err)
@@ -794,10 +1008,15 @@ func (h *Handler) handleWorkspaceCheckpoints(w http.ResponseWriter, r *http.Requ
 	items := make([]workspaceCheckpointItem, 0, len(list))
 	for i := range list {
 		c := &list[i]
+		if filterFolderID != "" && c.FolderID != "" && c.FolderID != filterFolderID {
+			continue
+		}
 		items = append(items, workspaceCheckpointItem{
 			ID:           c.ID,
 			Kind:         string(c.Kind),
 			TurnSeq:      c.EventSequence,
+			ProjectID:    c.ProjectID,
+			FolderID:     c.FolderID,
 			Label:        c.Label,
 			FilesChanged: c.FileCount,
 			CreatedAt:    c.CreatedAt,

@@ -224,7 +224,6 @@ func newMCPHarnessWithAccess(t *testing.T, servers []mcp.ServerConfig, access fu
 		t.Fatalf("Create session: %v", err)
 	}
 	harness := &mcpHarness{cfg: appconfig.Default(), db: db, report: capabilitytest.All(t), approve: true}
-	harness.cfg.Tools.Workspace = t.TempDir()
 	harness.cfg.Storage.Path = dataRoot
 	harness.cfg.MCP = &mcp.Config{Servers: servers}
 	var policy toolbroker.AccessPolicy

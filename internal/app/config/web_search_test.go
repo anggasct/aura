@@ -9,13 +9,13 @@ import (
 	"github.com/anggasct/aura/internal/modules/search"
 )
 
-const webSearchBase = "version: 1\ntools:\n  workspace: /srv/aura/workspace\n%s\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\nvision: {}\n"
+const webSearchBase = "version: 1\ntools:%s\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\nvision: {}\n"
 
 func webSearchConfig(section string) string {
 	if section == "" {
-		return strings.Replace(webSearchBase, "%s\n", "", 1)
+		return strings.Replace(webSearchBase, "%s", " {}", 1)
 	}
-	return strings.Replace(webSearchBase, "%s", "  web_search:\n"+section, 1)
+	return strings.Replace(webSearchBase, "%s", "\n  web_search:\n"+section, 1)
 }
 
 func loadWebSearch(t *testing.T, section string) (search.Config, error) {
@@ -94,7 +94,7 @@ func TestWebSearchRejectsConfigsThatDoNotFitTheProvider(t *testing.T) {
 		"duckduckgo credential":           {section: "    provider: duckduckgo\n    credential_ref: env://X\n", detail: "must be empty for provider duckduckgo"},
 		"credential without provider":     {section: "    credential_ref: env://AURA_BRAVE_API_KEY\n", detail: "must be empty for provider duckduckgo"},
 		"searxng without endpoint":        {section: "    provider: searxng\n", detail: "tools.web_search.endpoint: config_invalid: must be set"},
-		"non string endpoint":             {section: "    provider: searxng\n    endpoint: 8888\n", detail: "tools.web_search.endpoint (line 6, column 15): config_invalid: expected type 'string', got unconvertible type 'int'"},
+		"non string endpoint":             {section: "    provider: searxng\n    endpoint: 8888\n", detail: "tools.web_search.endpoint (line 5, column 15): config_invalid: expected type 'string', got unconvertible type 'int'"},
 		"brave literal key":               {section: "    provider: brave\n    credential_ref: sk-literal\n", detail: "credential_ref: config_invalid: secret_scope_violation: secret reference must be empty or use the env://, file://, or vault:// scheme"},
 		"brave bare env":                  {section: "    provider: brave\n    credential_ref: env://\n", detail: "credential_ref: config_invalid: secret_scope_violation: env:// secret reference must be a valid environment variable name"},
 		"tavily bare file":                {section: "    provider: tavily\n    credential_ref: file://\n", detail: "credential_ref: config_invalid: secret_scope_violation: file:// secret reference must be an absolute, clean path"},

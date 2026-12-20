@@ -28,6 +28,7 @@ import (
 )
 
 type fileArguments struct {
+	Folder    string `json:"folder,omitempty"`
 	Path      string `json:"path"`
 	StartLine int    `json:"start_line"`
 	EndLine   int    `json:"end_line"`
@@ -38,6 +39,7 @@ type fileArguments struct {
 }
 
 type editArguments struct {
+	Folder      string `json:"folder,omitempty"`
 	Path        string `json:"path"`
 	Target      string `json:"target"`
 	Replacement string `json:"replacement"`
@@ -47,6 +49,7 @@ type editArguments struct {
 }
 
 type dirArguments struct {
+	Folder    string `json:"folder,omitempty"`
 	Path      string `json:"path"`
 	Recursive bool   `json:"recursive"`
 }
@@ -55,6 +58,62 @@ var (
 	sysClose = unix.Close
 	sysFsync = unix.Fsync
 )
+
+func resolveRequestWorkspace(ctx context.Context, base *Options, request *toolbroker.ToolRequest, folderAlias, rawPath string, mutating bool) (resolvedOpts *Options, resolvedPath string, useUnconfined bool, err error) {
+	if base == nil {
+		return nil, "", false, errors.New("filesystem: options must not be nil")
+	}
+	unconfined := allowUnconfined(ctx, base.Unconfined, request)
+	if request != nil && request.Delegation != nil {
+		if delegated := strings.TrimSpace(request.Delegation.WorkspaceRoot); delegated != "" && filepath.IsAbs(delegated) {
+			copied := *base
+			copied.Workspace = filepath.Clean(delegated)
+			rel, rErr := toolbroker.RelativePathInFolder(copied.Workspace, rawPath)
+			if rErr != nil {
+				return nil, "", false, rErr
+			}
+			return &copied, rel, false, nil
+		}
+	}
+	if request != nil && request.ExecutionTarget != nil {
+		if request.ExecutionTarget.HasProject() && !request.ExecutionTarget.HasFolders() {
+			return nil, "", false, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "project has no attached workspace folders"))
+		}
+		if request.ExecutionTarget.HasFolders() {
+			folder, _, fErr := toolbroker.ResolveStationFolder(request, folderAlias, rawPath)
+			if fErr != nil {
+				var np *toolbroker.NotPerformedError
+				if errors.As(fErr, &np) && np.Code == toolbroker.ErrorCodeProjectPathOutsideFolders && unconfined && strings.TrimSpace(folderAlias) == "" && filepath.IsAbs(strings.TrimSpace(rawPath)) {
+					return base, rawPath, true, nil
+				}
+				return nil, "", false, fErr
+			}
+			if mutating && folder.ReadOnly {
+				return nil, "", false, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectReadOnly, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "project folder %q is read-only", folder.Alias))
+			}
+			rel, rErr := toolbroker.RelativePathInFolder(folder.RootPath, rawPath)
+			if rErr != nil {
+				return nil, "", false, rErr
+			}
+			copied := *base
+			copied.Workspace = folder.RootPath
+			return &copied, rel, false, nil
+		}
+	}
+	if strings.TrimSpace(base.Workspace) != "" {
+		if unconfined {
+			return base, rawPath, true, nil
+		}
+		return base, rawPath, false, nil
+	}
+	if unconfined {
+		if !filepath.IsAbs(strings.TrimSpace(rawPath)) {
+			return nil, "", false, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "relative paths require a project with an attached folder"))
+		}
+		return base, rawPath, true, nil
+	}
+	return nil, "", false, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "workspace tools require a project with an attached folder"))
+}
 
 func effectiveOptions(base *Options, request *toolbroker.ToolRequest) *Options {
 	if base == nil || request == nil || request.Delegation == nil {
@@ -116,7 +175,13 @@ func readFile(ctx context.Context, request *toolbroker.ToolRequest, options *Opt
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, err
 	}
-	if allowUnconfined(ctx, options.Unconfined, request) {
+	resolvedOpts, resolvedPath, useUnconfined, err := resolveRequestWorkspace(ctx, options, request, args.Folder, args.Path, false)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	options = resolvedOpts
+	args.Path = resolvedPath
+	if useUnconfined {
 		return readFileUnconfined(ctx, &args, options)
 	}
 	if err := validateRelativePath(args.Path); err != nil {
@@ -339,7 +404,13 @@ func writeFile(ctx context.Context, request *toolbroker.ToolRequest, options *Op
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
 	}
-	if allowUnconfined(ctx, options.Unconfined, request) {
+	resolvedOpts, resolvedPath, useUnconfined, err := resolveRequestWorkspace(ctx, options, request, args.Folder, args.Path, true)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	options = resolvedOpts
+	args.Path = resolvedPath
+	if useUnconfined {
 		return writeFileUnconfined(ctx, request, &args, options)
 	}
 	if err := validateRelativePath(args.Path); err != nil {
@@ -481,7 +552,13 @@ func editFile(ctx context.Context, request *toolbroker.ToolRequest, options *Opt
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
 	}
-	if allowUnconfined(ctx, options.Unconfined, request) {
+	resolvedOpts, resolvedPath, useUnconfined, err := resolveRequestWorkspace(ctx, options, request, args.Folder, args.Path, true)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	options = resolvedOpts
+	args.Path = resolvedPath
+	if useUnconfined {
 		return editFileUnconfined(ctx, request, &args, options)
 	}
 	if err := validateRelativePath(args.Path); err != nil {
@@ -810,7 +887,13 @@ func listDir(ctx context.Context, request *toolbroker.ToolRequest, options *Opti
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, err
 	}
-	if allowUnconfined(ctx, options.Unconfined, request) {
+	resolvedOpts, resolvedPath, useUnconfined, err := resolveRequestWorkspace(ctx, options, request, args.Folder, args.Path, false)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	options = resolvedOpts
+	args.Path = resolvedPath
+	if useUnconfined {
 		return listDirUnconfined(ctx, &args, options)
 	}
 	if err := validateRelativePath(args.Path); err != nil {

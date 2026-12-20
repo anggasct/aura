@@ -11,7 +11,7 @@ func writeContextConfig(t *testing.T, content string) string {
 }
 
 func contextBase() string {
-	return "version: 1\nvision: {}\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n"
+	return "version: 1\nvision: {}\ntools: {}\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n"
 }
 
 func profileSection() string {
@@ -92,7 +92,7 @@ func TestLoad_ContextEnvOverride(t *testing.T) {
 
 func TestLoad_ContextInvalid(t *testing.T) {
 	cases := map[string]string{
-		"missing section":               "version: 1\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\n",
+		"missing section":               "version: 1\ntools: {}\nskills:\n  roots: [/srv/aura/skills]\n",
 		"zero turns":                    contextBase() + "  recent_complete_turns: 0\n",
 		"zero margin":                   contextBase() + "  safety_margin_tokens: 0\n",
 		"ratio zero":                    contextBase() + "  conservative_estimator_ratio: 0.0\n",

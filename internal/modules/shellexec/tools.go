@@ -22,13 +22,13 @@ func ToolDefinition() tools.Definition {
 		Name:                    ToolName,
 		Version:                 tools.Version,
 		Description:             "Run a command in the Linux workspace sandbox. Set background=true (with optional timeout_seconds and wait_seconds) for long-running commands, and use aura_operation_search for exec jobs-list, jobs-status, and jobs-stop.",
-		Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/exec/v1","type":"object","properties":{"command":{"type":"array","items":{"type":"string"},"minItems":1},"shell":{"type":"boolean"},"cwd":{"type":"string","minLength":1},"background":{"type":"boolean"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":86400},"wait_seconds":{"type":"integer","minimum":0,"maximum":15}},"required":["command"],"additionalProperties":false}`),
+		Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/exec/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"command":{"type":"array","items":{"type":"string"},"minItems":1},"shell":{"type":"boolean"},"cwd":{"type":"string","minLength":1},"background":{"type":"boolean"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":86400},"wait_seconds":{"type":"integer","minimum":0,"maximum":15}},"required":["command"],"additionalProperties":false}`),
 		RequiredCapabilities:    []string{"exec-linux"},
 		RequiresApproval:        true,
 		Effectful:               true,
 		ExternalSink:            true,
 		ExactDisplay:            true,
-		Display:                 []string{"cwd", "shell", "background", "timeout_seconds", "wait_seconds", "command"},
+		Display:                 []string{"folder", "cwd", "shell", "background", "timeout_seconds", "wait_seconds", "command"},
 		InvalidatesCacheDomains: []string{"workspace"},
 		Validator:               validateArguments,
 	}
@@ -67,8 +67,14 @@ func validateArguments(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "command", "shell", "cwd", "background", "timeout_seconds", "wait_seconds"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "command", "shell", "cwd", "background", "timeout_seconds", "wait_seconds"); err != nil {
 		return nil, err
+	}
+	if rawFolder, ok := value["folder"]; ok {
+		s, ok := rawFolder.(string)
+		if !ok || s == "" || len(s) > 64 {
+			return nil, errors.New(`argument "folder" must be a non-empty string up to 64 bytes`)
+		}
 	}
 	if err := tools.ValidateStringArray(value, "command", true); err != nil {
 		return nil, err

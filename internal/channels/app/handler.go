@@ -30,6 +30,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 const (
@@ -50,7 +51,7 @@ type SessionStore interface {
 	ForkSession(ctx context.Context, req *turnstore.ForkRequest) (*turnstore.ForkResult, error)
 	SetSessionDeliveryMode(ctx context.Context, sessionID string, mode turn.DeliveryMode) error
 	SetSessionTitle(ctx context.Context, sessionID, title string, manual bool) (updated bool, saved string, err error)
-	SetSessionExecutionTarget(ctx context.Context, sessionID string, target *turn.ExecutionTarget) (*turn.ExecutionTarget, error)
+	SetSessionProject(ctx context.Context, ownerID, sessionID, projectID string) error
 	DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error)
 }
 
@@ -125,6 +126,8 @@ type HandlerOptions struct {
 	SetupControl          SetupControl
 	Purchases             PurchasesService
 	RuntimeMeta           RuntimeMetaProvider
+	Projects              *workspace.ProjectStore
+	RemoteWorkspace       RemoteWorkspaceReader
 	WorkspaceRoot         string
 	WorkspaceCheckpoints  WorkspaceCheckpointReader
 	SecretRedactor        SecretRedactor
@@ -167,6 +170,8 @@ type Handler struct {
 	setupControl          SetupControl
 	purchases             PurchasesService
 	runtimeMeta           RuntimeMetaProvider
+	projects              *workspace.ProjectStore
+	remoteWorkspace       RemoteWorkspaceReader
 	workspaceRoot         string
 	workspaceCheckpoints  WorkspaceCheckpointReader
 	secretRedactor        SecretRedactor
@@ -244,6 +249,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		setupControl:          opts.SetupControl,
 		purchases:             opts.Purchases,
 		runtimeMeta:           opts.RuntimeMeta,
+		projects:              opts.Projects,
+		remoteWorkspace:       opts.RemoteWorkspace,
 		workspaceRoot:         opts.WorkspaceRoot,
 		workspaceCheckpoints:  opts.WorkspaceCheckpoints,
 		secretRedactor:        opts.SecretRedactor,
@@ -406,11 +413,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.routeOperations(w, r, dev, strings.TrimPrefix(path, "/v1/app/operations/"))
 		return
+	case path == "/v1/app/projects":
+		h.routeProjects(w, r, dev, "")
+		return
+	case strings.HasPrefix(path, "/v1/app/projects/"):
+		h.routeProjects(w, r, dev, strings.TrimPrefix(path, "/v1/app/projects/"))
+		return
 	case path == "/v1/app/sessions" && r.Method == http.MethodGet:
 		if !requireCap(w, dev, appdevice.CapabilityChat) {
 			return
 		}
 		h.handleListSessions(w, r, dev)
+		return
+	case path == "/v1/app/sessions" && r.Method == http.MethodPost:
+		if !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleCreateSession(w, r, dev)
 		return
 	case strings.HasPrefix(path, "/v1/app/sessions/"):
 		if !requireCap(w, dev, appdevice.CapabilityChat) {
@@ -884,6 +903,116 @@ func (h *Handler) handleListPersonas(w http.ResponseWriter, r *http.Request, dev
 	})
 }
 
+type sessionListItem struct {
+	turnstore.SessionSummary
+	DeliveryMode         turn.DeliveryMode `json:"delivery_mode"`
+	DeliveryModeOverride turn.DeliveryMode `json:"delivery_mode_override,omitempty"`
+	ProjectSlug          string            `json:"project_slug,omitempty"`
+	ProjectName          string            `json:"project_name,omitempty"`
+	ProjectHostKind      string            `json:"project_host_kind,omitempty"`
+	ProjectFolderCount   int               `json:"project_folder_count,omitempty"`
+}
+
+func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	if h.sessions == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
+		return
+	}
+	if dev == nil || dev.PrincipalClass != string(principal.ClassOwner) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "owner device is required to create sessions")
+		return
+	}
+	var body struct {
+		ProjectID string `json:"project_id,omitempty"`
+		AgentID   string `json:"agent_id,omitempty"`
+		Title     string `json:"title,omitempty"`
+	}
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	projectID := strings.TrimSpace(body.ProjectID)
+	var projMeta *workspace.Project
+	if projectID != "" {
+		if h.projects == nil {
+			writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "projects store is unavailable")
+			return
+		}
+		p, err := h.projects.GetProject(r.Context(), dev.OwnerID, projectID)
+		if err != nil {
+			writeProjectStoreError(w, err)
+			return
+		}
+		if p.Archived {
+			writeAppError(w, http.StatusConflict, ErrorCode(workspace.ErrorCodeProjectArchived), "archived project cannot create new sessions")
+			return
+		}
+		projMeta = &p
+	}
+
+	agentID := strings.TrimSpace(body.AgentID)
+	if agentID == "" && projMeta != nil && strings.TrimSpace(projMeta.DefaultPersonaID) != "" {
+		agentID = strings.TrimSpace(projMeta.DefaultPersonaID)
+	}
+	if agentID == "" {
+		if h.personas != nil && strings.TrimSpace(h.personas.DefaultAgentID()) != "" {
+			agentID = strings.TrimSpace(h.personas.DefaultAgentID())
+		} else {
+			agentID = "main"
+		}
+	}
+	if h.personas != nil && !h.personas.HasAgent(agentID) {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "unknown persona agent_id")
+		return
+	}
+
+	var randBuf [12]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to allocate session id")
+		return
+	}
+	sessionID := "appsess_" + strings.ToLower(idBase32.EncodeToString(randBuf[:]))
+	now := h.clock().UTC()
+	title := turnstore.SanitizeSessionTitle(body.Title)
+	sess := &turn.Session{
+		ID:          sessionID,
+		OwnerID:     dev.OwnerID,
+		AgentID:     agentID,
+		Origin:      string(turn.OriginApp),
+		Title:       title,
+		TitleLocked: title != "",
+		ProjectID:   projectID,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := h.sessions.Create(r.Context(), sess); err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	item := sessionListItem{
+		SessionSummary: turnstore.SessionSummary{
+			ID:          sess.ID,
+			OwnerID:     sess.OwnerID,
+			AgentID:     sess.AgentID,
+			Origin:      sess.Origin,
+			Title:       sess.Title,
+			TitleLocked: sess.TitleLocked,
+			ProjectID:   sess.ProjectID,
+			CreatedAt:   sess.CreatedAt,
+			UpdatedAt:   sess.UpdatedAt,
+		},
+		DeliveryMode: turn.ResolveDeliveryMode(turn.DeliveryModeDefault, h.defaultDeliveryMode),
+	}
+	if projMeta != nil {
+		item.ProjectSlug = projMeta.Slug
+		item.ProjectName = projMeta.Name
+		item.ProjectHostKind = projMeta.HostKind()
+		item.ProjectFolderCount = len(projMeta.Folders)
+	}
+	writeJSON(w, http.StatusCreated, struct {
+		Session sessionListItem `json:"session"`
+	}{Session: item})
+}
+
 func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
 	if h.sessions == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
@@ -900,29 +1029,35 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 		limit = parsed
 	}
 	page, err := h.sessions.ListOwnerSessions(r.Context(), &turnstore.ListSessionsFilter{
-		OwnerID: dev.OwnerID,
-		AgentID: q.Get("agent_id"),
-		Origin:  q.Get("origin"),
-		Cursor:  q.Get("cursor"),
-		Limit:   limit,
+		OwnerID:   dev.OwnerID,
+		AgentID:   q.Get("agent_id"),
+		Origin:    q.Get("origin"),
+		ProjectID: q.Get("project_id"),
+		Cursor:    q.Get("cursor"),
+		Limit:     limit,
 	})
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
-	type sessionListItem struct {
-		turnstore.SessionSummary
-		DeliveryMode         turn.DeliveryMode `json:"delivery_mode"`
-		DeliveryModeOverride turn.DeliveryMode `json:"delivery_mode_override,omitempty"`
-	}
+	projByID := h.projectMetadataByID(r.Context(), dev.OwnerID)
 	items := make([]sessionListItem, len(page.Sessions))
 	for i := range page.Sessions {
 		override := page.Sessions[i].DeliveryMode
-		items[i] = sessionListItem{
+		item := sessionListItem{
 			SessionSummary:       page.Sessions[i],
 			DeliveryMode:         turn.ResolveDeliveryMode(override, h.defaultDeliveryMode),
 			DeliveryModeOverride: override,
 		}
+		if pid := strings.TrimSpace(page.Sessions[i].ProjectID); pid != "" {
+			if proj, ok := projByID[pid]; ok {
+				item.ProjectSlug = proj.Slug
+				item.ProjectName = proj.Name
+				item.ProjectHostKind = proj.HostKind()
+				item.ProjectFolderCount = len(proj.Folders)
+			}
+		}
+		items[i] = item
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Sessions   []sessionListItem `json:"sessions"`
@@ -1299,43 +1434,96 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
 		return
 	}
+	if dev == nil || dev.PrincipalClass != string(principal.ClassOwner) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "owner device is required to update sessions")
+		return
+	}
 	var body struct {
-		ExecutionTarget *turn.ExecutionTarget `json:"execution_target"`
+		ProjectID *string `json:"project_id"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
-	normalized, err := turn.ValidateExecutionTarget(body.ExecutionTarget)
-	if err != nil {
-		writeFaultError(w, err)
+	projectID := ""
+	if body.ProjectID != nil {
+		projectID = strings.TrimSpace(*body.ProjectID)
+	}
+	if len(projectID) > workspace.MaxProjectIDLen {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "project_id exceeds 64 characters")
 		return
+	}
+	if projectID != "" && h.projects != nil {
+		proj, pErr := h.projects.GetProject(r.Context(), dev.OwnerID, projectID)
+		if pErr != nil {
+			writeProjectStoreError(w, pErr)
+			return
+		}
+		if proj.Archived {
+			writeAppError(w, http.StatusConflict, ErrorCode(workspace.ErrorCodeProjectArchived), "project is archived")
+			return
+		}
 	}
 	sess, err := h.ensureOwnerAppSession(r.Context(), sessionID, dev.OwnerID)
 	if err != nil {
 		writeFaultError(w, err)
 		return
 	}
-	saved, err := h.sessions.SetSessionExecutionTarget(r.Context(), sess.ID, normalized)
-	if err != nil {
-		writeFaultError(w, err)
+	if err := h.sessions.SetSessionProject(r.Context(), dev.OwnerID, sess.ID, projectID); err != nil {
+		switch {
+		case fault.HasCode(err, turnstore.ErrorCodeProjectNotFound):
+			writeAppError(w, http.StatusNotFound, ErrorCode(workspace.ErrorCodeProjectNotFound), "project not found")
+		case fault.HasCode(err, turnstore.ErrorCodeProjectArchived):
+			writeAppError(w, http.StatusConflict, ErrorCode(workspace.ErrorCodeProjectArchived), "project is archived")
+		case fault.HasCode(err, turnstore.ErrorCodePolicyDenied):
+			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
+		case fault.HasCode(err, turnstore.ErrorCodeSessionNotFound):
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "session not found")
+		default:
+			writeFaultError(w, err)
+		}
 		return
 	}
+	if h.hub != nil {
+		if raw, mErr := json.Marshal(struct {
+			SessionID string  `json:"session_id"`
+			ProjectID *string `json:"project_id"`
+		}{
+			SessionID: sess.ID,
+			ProjectID: func() *string {
+				if projectID == "" {
+					return nil
+				}
+				return &projectID
+			}(),
+		}); mErr == nil {
+			h.hub.Publish(dev.OwnerID, &turn.HubFrame{
+				Stream:    turn.HubStreamChat,
+				Type:      "session.updated",
+				SessionID: sess.ID,
+				Payload:   raw,
+			})
+		}
+	}
+	var respProjID *string
+	if projectID != "" {
+		respProjID = &projectID
+	}
 	writeJSON(w, http.StatusOK, struct {
-		SessionID       string                `json:"session_id"`
-		ExecutionTarget *turn.ExecutionTarget `json:"execution_target"`
+		SessionID string  `json:"session_id"`
+		ProjectID *string `json:"project_id"`
 	}{
-		SessionID:       sess.ID,
-		ExecutionTarget: saved,
+		SessionID: sess.ID,
+		ProjectID: respProjID,
 	})
 }
 
 type sendMessagePayload struct {
-	Text            string                `json:"text"`
-	AttachmentIDs   []string              `json:"attachment_ids,omitempty"`
-	TierHint        string                `json:"tier_hint,omitempty"`
-	EffortHint      string                `json:"effort_hint,omitempty"`
-	Skill           string                `json:"skill,omitempty"`
-	ExecutionTarget *turn.ExecutionTarget `json:"execution_target,omitempty"`
+	Text          string   `json:"text"`
+	AttachmentIDs []string `json:"attachment_ids,omitempty"`
+	TierHint      string   `json:"tier_hint,omitempty"`
+	EffortHint    string   `json:"effort_hint,omitempty"`
+	Skill         string   `json:"skill,omitempty"`
+	ProjectID     string   `json:"project_id,omitempty"`
 }
 
 type remoteTargetPreflightError struct {
@@ -1401,59 +1589,16 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 	if err != nil {
 		return SubmitResult{}, "", err
 	}
-	var turnTarget *turn.ExecutionTarget
-	if body.ExecutionTarget != nil {
-		validatedTarget, vErr := turn.ValidateExecutionTarget(body.ExecutionTarget)
-		if vErr != nil {
-			return SubmitResult{}, "", vErr
+	effectiveProjectID := cmp.Or(strings.TrimSpace(body.ProjectID), strings.TrimSpace(sess.ProjectID))
+	var effectiveTarget *turn.ExecutionTarget
+	if effectiveProjectID != "" {
+		if len(effectiveProjectID) > workspace.MaxProjectIDLen {
+			return SubmitResult{}, "", invalidArg("project_id exceeds 64 characters")
 		}
-		turnTarget = validatedTarget
-	}
-	effectiveTarget := turn.ResolveExecutionTarget(turnTarget, turnstore.GetSessionExecutionTarget(&sess))
-	if effectiveTarget.IsNode() {
-		if h.nodes == nil {
-			return SubmitResult{}, "", &remoteTargetPreflightError{
-				status:     http.StatusConflict,
-				code:       "remote_node_offline",
-				message:    "remote nodes service is unavailable",
-				deviceID:   effectiveTarget.DeviceID,
-				deviceName: effectiveTarget.DeviceID,
-				reason:     "remote nodes service is unavailable",
-			}
+		if preErr := h.preflightProjectForTurn(ctx, dev, effectiveProjectID); preErr != nil {
+			return SubmitResult{}, "", preErr
 		}
-		preflight, pErr := h.nodes.PreflightTarget(ctx, dev, effectiveTarget.DeviceID, effectiveTarget.WorkspaceAlias)
-		if pErr != nil {
-			code, _ := fault.CodeString(pErr)
-			if code == "" {
-				code = "remote_node_offline"
-			}
-			status := http.StatusConflict
-			if code == "remote_node_capability_disabled" {
-				status = http.StatusForbidden
-			}
-			devID := effectiveTarget.DeviceID
-			devName := effectiveTarget.DeviceID
-			reason := pErr.Error()
-			if preflight != nil {
-				if preflight.DeviceID != "" {
-					devID = preflight.DeviceID
-				}
-				if preflight.DeviceName != "" {
-					devName = preflight.DeviceName
-				}
-				if preflight.Reason != "" {
-					reason = preflight.Reason
-				}
-			}
-			return SubmitResult{}, "", &remoteTargetPreflightError{
-				status:     status,
-				code:       code,
-				message:    pErr.Error(),
-				deviceID:   devID,
-				deviceName: devName,
-				reason:     reason,
-			}
-		}
+		effectiveTarget = &turn.ExecutionTarget{ProjectID: effectiveProjectID}
 	}
 
 	parts := make([]runtimeingress.InputPart, 0, 1+len(body.AttachmentIDs))
@@ -1534,6 +1679,38 @@ func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request, dev 
 	}
 	submitted, resolvedSess, err := h.submitAppMessage(r.Context(), dev, sessionID, r.Header.Get("Idempotency-Key"), &body, resolved)
 	if err != nil {
+		var projPreErr *projectPreflightError
+		if errors.As(err, &projPreErr) {
+			writeJSON(w, projPreErr.status, struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+				ProjectID        string `json:"project_id,omitempty"`
+				ProjectName      string `json:"project_name,omitempty"`
+				HostKind         string `json:"host_kind,omitempty"`
+				DeviceID         string `json:"device_id,omitempty"`
+				DeviceName       string `json:"device_name,omitempty"`
+				Reason           string `json:"reason"`
+				CanSwitchProject bool   `json:"can_switch_project"`
+			}{
+				Error: struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				}{
+					Code:    projPreErr.code,
+					Message: projPreErr.message,
+				},
+				ProjectID:        projPreErr.projectID,
+				ProjectName:      projPreErr.projectName,
+				HostKind:         projPreErr.hostKind,
+				DeviceID:         projPreErr.deviceID,
+				DeviceName:       projPreErr.deviceName,
+				Reason:           projPreErr.reason,
+				CanSwitchProject: projPreErr.canSwitchProject,
+			})
+			return
+		}
 		var preErr *remoteTargetPreflightError
 		if errors.As(err, &preErr) {
 			writeJSON(w, preErr.status, struct {

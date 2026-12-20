@@ -1,13 +1,11 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-const webOnlyBase = "version: 1\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\nvision: {}\n"
+const webOnlyBase = "version: 1\ntools: {}\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\nvision: {}\n"
 
 func TestWebOnlyCapsConfig(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
@@ -21,7 +19,7 @@ func TestWebOnlyCapsConfig(t *testing.T) {
 	})
 	t.Run("the file and the environment", func(t *testing.T) {
 		t.Setenv("AURA_TOOLS_WEB_SEARCH_WEB_ONLY_QUERIES_PER_RUN", "20")
-		content := strings.Replace(webOnlyBase, "tools:\n", "tools:\n  fetch:\n    web_only_fetches_per_run: 3\n", 1)
+		content := strings.Replace(webOnlyBase, "tools: {}\n", "tools:\n  fetch:\n    web_only_fetches_per_run: 3\n", 1)
 		result, err := LoadWithOptions(writeTempConfig(t, content), execLinuxOptions(t))
 		if err != nil {
 			t.Fatalf("LoadWithOptions: %v", err)
@@ -71,7 +69,7 @@ func TestTaintedBudgetsConfig(t *testing.T) {
 	})
 	t.Run("the file and the environment", func(t *testing.T) {
 		t.Setenv("AURA_TOOLS_WEB_SEARCH_TAINTED_QUERIES_PER_TURN", "20")
-		content := strings.Replace(webOnlyBase, "tools:\n", "tools:\n  fetch:\n    tainted_fetches_per_turn: 3\n", 1)
+		content := strings.Replace(webOnlyBase, "tools: {}\n", "tools:\n  fetch:\n    tainted_fetches_per_turn: 3\n", 1)
 		result, err := LoadWithOptions(writeTempConfig(t, content), execLinuxOptions(t))
 		if err != nil {
 			t.Fatalf("LoadWithOptions: %v", err)
@@ -104,43 +102,6 @@ func TestTaintedBudgetsConfig(t *testing.T) {
 			_, err := LoadWithOptions(writeTempConfig(t, webOnlyBase), execLinuxOptions(t))
 			if err == nil || !strings.Contains(err.Error(), "config_invalid") || !strings.Contains(err.Error(), tc.path) {
 				t.Errorf("err = %v, want config_invalid at %s", err, tc.path)
-			}
-		})
-	}
-}
-
-func TestWorkspaceAndDataDirMustNotNest(t *testing.T) {
-	root := t.TempDir()
-	inside := filepath.Join(root, "data", "workspace")
-	if err := os.MkdirAll(inside, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(root, "link-to-data")
-	if err := os.Symlink(filepath.Join(root, "data"), link); err != nil {
-		t.Fatal(err)
-	}
-	sibling := filepath.Join(root, "workspace")
-	cases := map[string]struct {
-		data, workspace string
-		nested          bool
-	}{
-		"the same directory":                                    {filepath.Join(root, "data"), filepath.Join(root, "data"), true},
-		"a workspace inside the data":                           {filepath.Join(root, "data"), inside, true},
-		"a data directory inside the workspace":                 {filepath.Join(root, "data"), root, true},
-		"a workspace reached by a link":                         {filepath.Join(root, "data"), filepath.Join(link, "workspace"), true},
-		"a data directory not yet created inside the workspace": {filepath.Join(root, "new", "data"), filepath.Join(root, "new"), true},
-		"siblings":                         {filepath.Join(root, "data"), sibling, false},
-		"a name that only shares a prefix": {filepath.Join(root, "data"), filepath.Join(root, "data-workspace"), false},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			content := strings.Replace(webOnlyBase, "workspace: /srv/aura/workspace", "workspace: "+tc.workspace, 1) + "storage:\n  path: " + tc.data + "\n"
-			_, err := LoadWithOptions(writeTempConfig(t, content), execLinuxOptions(t))
-			if tc.nested != (err != nil && strings.Contains(err.Error(), "tools.workspace") && strings.Contains(err.Error(), "config_invalid")) {
-				t.Errorf("err = %v, want nested=%t", err, tc.nested)
-			}
-			if !tc.nested && err != nil {
-				t.Errorf("a valid layout was refused: %v", err)
 			}
 		})
 	}

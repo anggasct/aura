@@ -37,7 +37,7 @@ func TestKBRefreshFailsClosedOnWorkspaceFilesWithoutLinux(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store the attachment: %v", err)
 	}
-	workspaceFile := filepath.Join(cfg.Tools.Workspace, "docs", "policy.md")
+	workspaceFile := filepath.Join(t.TempDir(), "docs", "policy.md")
 	if err := os.MkdirAll(filepath.Dir(workspaceFile), 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -135,7 +135,7 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 		"image_generation": {Label: "Image Generation", Help: "Image synthesis routing, quality defaults, daily quotas, and C2PA preservation.", Order: 63},
 		"meetings":         {Label: "Meetings", Help: "Meeting transcription, jurisdiction consent mode, retention, and cost caps.", Order: 64},
 		"telephony":        {Label: "Telephony", Help: "Voice call provider integration, call duration/budget caps, and number blocks.", Order: 65},
-		"tools":            {Label: "Tools", Help: "Workspace path, shell execution, web search, fetch, git, checkpoints, and read cache.", Order: 70},
+		"tools":            {Label: "Tools", Help: "Shell execution, web search, fetch, git, checkpoints, and read cache.", Order: 70},
 		"workflows":        {Label: "Workflows", Help: "Workflow definitions directory, step concurrency, timeouts, and generated limits.", Order: 71},
 		"mcp":              {Label: "MCP Clients", Help: "External Model Context Protocol servers, transports, OAuth/static auth, and circuits.", Order: 72},
 		"mcp_server":       {Label: "MCP Server", Help: "Expose selected Aura operations over MCP stdio or HTTP.", Order: 73},

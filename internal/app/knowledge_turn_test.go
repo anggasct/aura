@@ -116,8 +116,7 @@ models:
         tokenizer: anthropic
 storage:
   path: ` + dataRoot + `
-tools:
-  workspace: ` + t.TempDir() + `
+tools: {}
 memory:
   enabled: true
 agents:

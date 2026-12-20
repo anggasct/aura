@@ -118,6 +118,7 @@ const (
 	MessageCommandSummaryMemory        = "command_summary_memory"
 	MessageCommandSummaryPlugin        = "command_summary_plugin"
 	MessageCommandSummaryProfile       = "command_summary_profile"
+	MessageCommandSummaryProjects      = "command_summary_projects"
 	MessageCommandSummaryPurchases     = "command_summary_purchases"
 	MessageCommandSummarySkills        = "command_summary_skills"
 	MessageCommandSummaryWorkflow      = "command_summary_workflow"
@@ -327,6 +328,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryMemory:        "Inspect and forget projected session memory",
 		MessageCommandSummaryPlugin:        "Install, review and approve plugins",
 		MessageCommandSummaryProfile:       "Inspect and manage the learned owner profile",
+		MessageCommandSummaryProjects:      "Manage owner projects and attached workspace folders",
 		MessageCommandSummaryPurchases:     "Prepare, approve, and reconcile owner purchases",
 		MessageCommandSummarySkills:        "Inspect and review agent skills",
 		MessageCommandSummaryWorkflow:      "Validate and run declarative workflows",
@@ -518,6 +520,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryDevices:       "Pasangkan, periksa, ubah nama, beri izin, dan cabut perangkat aplikasi pihak pertama",
 		MessageCommandSummaryNodes:         "Gunakan kapabilitas perangkat ponsel dan desktop yang terpasang",
 		MessageCommandSummaryImprove:       "Periksa dan kendalikan loop self-improvement runtime terukur Aura",
+		MessageCommandSummaryProjects:      "Kelola proyek pemilik dan folder ruang kerja yang terpasang",
 		MessageCommandSummaryReviewer:      "Kelola aturan dan ringkasan peninjau aksi independen",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",

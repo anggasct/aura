@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,10 +31,6 @@ func githubProposalFixture(t *testing.T) *githubHarness {
 	dir := t.TempDir()
 	cfg := appconfig.Default()
 	cfg.Storage.Path = dir
-	cfg.Tools.Workspace = filepath.Join(dir, "workspace")
-	if err := os.MkdirAll(cfg.Tools.Workspace, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	cfg.Agents = &auraagent.Config{Definitions: []auraagent.Persona{{
 		ID: "ops", Description: "operator", Instructions: "You plan work.", Plugins: []string{"github"}, Tools: []string{"aura_workflow_propose"},
 	}}}

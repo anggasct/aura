@@ -24,7 +24,7 @@ func TestLoad_DiscordLiveVoiceCapabilityGating(t *testing.T) {
 		raw := "version: 1\n" +
 			"capabilities:\n  enabled: [" + enabledCaps + "]\n" +
 			"storage:\n  path: " + filepath.Join(dir, "data") + "\n" +
-			"tools:\n  workspace: " + filepath.Join(dir, "ws") + "\n" +
+			"tools: {}\n" +
 			"skills:\n  roots: [" + filepath.Join(dir, "skills") + "]\n" +
 			"context:\n  recent_complete_turns: 5\n" +
 			"profile: {}\n" +

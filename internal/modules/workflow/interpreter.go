@@ -327,6 +327,7 @@ type ConfiguredStart struct {
 	Input        *RunInput
 	PrincipalID  string
 	Class        principal.Class
+	SessionID    string
 	DurableKey   string
 	Scheduled    bool
 	Tainted      bool
@@ -359,7 +360,7 @@ func (i *Interpreter) StartConfigured(ctx context.Context, start *ConfiguredStar
 	} else if durableKey == "" {
 		durableKey = newID("dur")
 	}
-	origin := &RunOrigin{PrincipalID: start.PrincipalID, PrincipalClass: string(start.Class), Tainted: start.Tainted}
+	origin := &RunOrigin{PrincipalID: start.PrincipalID, PrincipalClass: string(start.Class), SessionID: start.SessionID, Tainted: start.Tainted}
 	return i.start(ctx, &startRequest{
 		definitionID: start.DefinitionID,
 		input:        start.Input,

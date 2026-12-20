@@ -210,6 +210,7 @@ type ChatOptions struct {
 	Diag       io.Writer
 	SessionID  string
 	Persona    string
+	Project    string
 	Plain      bool
 	NoColor    bool
 	Interrupts <-chan os.Signal
@@ -219,6 +220,7 @@ type ChatCommandFlags struct {
 	Plain     bool
 	SessionID string
 	Persona   string
+	Project   string
 }
 
 type StatusCommandFlags struct {
@@ -376,6 +378,7 @@ func RunChat(cmd *cobra.Command, gf *GlobalFlags, flags ChatCommandFlags) error 
 			Diag:       os.Stderr,
 			SessionID:  flags.SessionID,
 			Persona:    flags.Persona,
+			Project:    flags.Project,
 			Plain:      flags.Plain,
 			NoColor:    os.Getenv("NO_COLOR") != "",
 			Interrupts: interruptsFromContext(ctx),
@@ -685,6 +688,7 @@ type toolExecutorInput struct {
 	planReadOnly    func(ctx context.Context, sessionID string) bool
 	delegationStore *delegation.Store
 	checkpoints     *workspace.CheckpointManager
+	projectResolver toolbroker.ProjectResolver
 	leaderGate      durable.LeaderGate
 }
 
@@ -764,47 +768,54 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 		ActionReviewer:           wiring.actionReviewer,
 		PolicyPreGate:            wiring.policyPreGate,
 		RemoteExecutor:           wiring.remoteExecutor,
+		ProjectResolver:          in.projectResolver,
 		SpillPreview:             in.result.Config.Tools.SpillPreview,
 		ObserveOutputOffloaded:   wiring.observeOutputOffloaded,
 	}
 	if in.securityPolicy != nil {
 		brokerOpts.ApprovalMode = in.securityPolicy.ApprovalModeFor
+		brokerOpts.Unconfined = in.securityPolicy.UnconfinedFor
 	}
 	if in.planReadOnly != nil {
 		brokerOpts.PlanningReadOnly = in.planReadOnly
 	}
 	if in.checkpoints != nil && in.checkpoints.Enabled() {
-		wsRoot := strings.TrimSpace(in.result.Config.Tools.Workspace)
-		if wsRoot != "" {
-			turnStore := turnstore.NewTurnStore(in.db)
-			checkpoints := in.checkpoints
-			brokerOpts.BeforeFirstWorkspaceMutation = func(ctx context.Context, req *toolbroker.ToolRequest) error {
-				seq, _, seqErr := turnStore.TurnAcceptedSequence(ctx, req.SessionID, req.TurnID)
-				if seqErr != nil {
-					logger.WarnContext(ctx, "workspace checkpoint turn sequence lookup failed",
-						"component", "workspace",
-						"session_id", req.SessionID,
-						"turn_id", req.TurnID,
-						"error", seqErr,
-					)
-				}
-				if _, capErr := checkpoints.Capture(ctx, &workspace.CaptureCheckpointRequest{
-					SessionID:     req.SessionID,
-					TurnID:        req.TurnID,
-					EventSequence: seq,
-					Kind:          workspace.CheckpointKindPreTurn,
-					WorkspaceRoot: wsRoot,
-					Label:         "before " + req.ToolName,
-				}); capErr != nil {
-					logger.WarnContext(ctx, "workspace pre-turn checkpoint capture failed",
-						"component", "workspace",
-						"session_id", req.SessionID,
-						"turn_id", req.TurnID,
-						"error", capErr,
-					)
-				}
+		turnStore := turnstore.NewTurnStore(in.db)
+		checkpoints := in.checkpoints
+		brokerOpts.BeforeFirstWorkspaceMutation = func(ctx context.Context, req *toolbroker.ToolRequest) error {
+			projectID, folderID, wsRoot := checkpointTargetFromToolRequest(req)
+			if wsRoot == "" {
 				return nil
 			}
+			seq, _, seqErr := turnStore.TurnAcceptedSequence(ctx, req.SessionID, req.TurnID)
+			if seqErr != nil {
+				logger.WarnContext(ctx, "workspace checkpoint turn sequence lookup failed",
+					"component", "workspace",
+					"session_id", req.SessionID,
+					"turn_id", req.TurnID,
+					"error", seqErr,
+				)
+			}
+			if _, capErr := checkpoints.Capture(ctx, &workspace.CaptureCheckpointRequest{
+				SessionID:     req.SessionID,
+				TurnID:        req.TurnID,
+				ProjectID:     projectID,
+				FolderID:      folderID,
+				EventSequence: seq,
+				Kind:          workspace.CheckpointKindPreTurn,
+				WorkspaceRoot: wsRoot,
+				Label:         "before " + req.ToolName,
+			}); capErr != nil {
+				logger.WarnContext(ctx, "workspace pre-turn checkpoint capture failed",
+					"component", "workspace",
+					"session_id", req.SessionID,
+					"turn_id", req.TurnID,
+					"project_id", projectID,
+					"folder_id", folderID,
+					"error", capErr,
+				)
+			}
+			return nil
 		}
 	}
 	broker, err := toolbroker.New(brokerOpts)
@@ -913,6 +924,8 @@ type build struct {
 	microCompactor       harness.MicroCompactor
 	workspaceTracker     *workspace.Tracker
 	checkpoints          *workspace.CheckpointManager
+	projectStore         *workspace.ProjectStore
+	projectResolver      *projectTargetResolver
 	securityPolicy       *security.Policy
 	hooksEngine          *hooks.Engine
 	planMod              *plan.Module
@@ -1547,9 +1560,33 @@ func (b *build) buildKernel(ctx context.Context) error {
 		}
 		b.planMod = planMod
 	}
+	if b.db != nil {
+		dataRoot, _ := storage.ResolveDataRoot(&b.cfg.Storage)
+		ps, psErr := workspace.NewProjectStore(&workspace.ProjectStoreDeps{
+			DB:              b.db,
+			StorageDataRoot: dataRoot,
+			SecretScreen:    resolvedAllSecrets(b.cfg),
+			Clock:           b.clock.Now,
+		})
+		if psErr != nil {
+			return psErr
+		}
+		b.projectStore = ps
+		b.projectResolver = &projectTargetResolver{
+			store:    b.projectStore,
+			sessions: b.sessions,
+			registry: b.registry,
+			nodesSvc: func() *nodes.Service {
+				if b.server != nil && b.server.nodesMod != nil {
+					return b.server.nodesMod.Service()
+				}
+				return nil
+			},
+		}
+	}
 	if b.cfg.Tools != nil {
 		b.workspaceTracker = workspace.NewTracker(
-			b.cfg.Tools.Workspace,
+			"",
 			workspace.NewTaintStore(b.db),
 			b.cfg.Tools.WorkspaceTaintScanEntries,
 			func(ctx context.Context, kind string) {
@@ -1652,7 +1689,8 @@ func (b *build) buildKernel(ctx context.Context) error {
 			result: b.result, db: b.db, artifactRoot: b.artifactRoot, logger: b.logger, wiring: &b.wiring,
 			events: b.liveEvents, clock: b.clock, securityPolicy: b.securityPolicy,
 			planReadOnly: planReadOnly, delegationStore: b.delegationStore, checkpoints: b.checkpoints,
-			leaderGate: leaderGate,
+			projectResolver: b.projectResolver,
+			leaderGate:      leaderGate,
 		})
 		if err != nil {
 			return err
@@ -1753,6 +1791,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 			doomLoopRecorder.RecordEvent(ctx, stage, kind)
 		}),
 		harness.WithMicroCompactObserver(microCompactRecorder),
+		harness.WithProjectResolver(b.projectResolver),
 		ownerContextOption(ctx, b.cfg.Owner, b.logger))
 	return nil
 }
@@ -1774,14 +1813,11 @@ func (r legacyTurnEventReader) ListSessionEventsFrom(ctx context.Context, sessio
 }
 
 func (b *build) registerLegacyTaint() error {
-	db, cfg, logger := b.db, b.cfg, b.logger
+	db, logger := b.db, b.logger
 	if db == nil {
 		return nil
 	}
 	workspaceRoot := ""
-	if cfg != nil && cfg.Tools != nil {
-		workspaceRoot = cfg.Tools.Workspace
-	}
 	return b.group.Add(&lifecycleStage{name: "legacy_taint", start: func(ctx context.Context) error {
 		toolMayTaint := func(name string) bool {
 			if b.broker == nil || name == "" {
@@ -2286,14 +2322,10 @@ func (b *build) buildTurnRuntime() error {
 			channels = b.presenceBridge.WrapChannels(channels)
 		}
 	}
-	hooksWorkspace := ""
-	if b.cfg.Tools != nil {
-		hooksWorkspace = b.cfg.Tools.Workspace
-	}
 	hooksEngine, err := hooks.NewEngine(&hooks.EngineConfig{
 		Config:        b.cfg.Hooks,
 		Scripts:       &skillsScriptSource{engine: b.skillsEngine},
-		WorkspaceRoot: hooksWorkspace,
+		WorkspaceRoot: "",
 		Vault:         resolvedAllSecrets(b.cfg),
 	})
 	if err != nil {
@@ -2401,7 +2433,7 @@ func (b *build) buildSurface(ctx context.Context) error {
 	if b.onServer() {
 		return b.buildServerSurface(ctx)
 	}
-	return b.buildChatSurface()
+	return b.buildChatSurface(ctx)
 }
 
 func (b *build) buildServerSurface(ctx context.Context) error {
@@ -3070,16 +3102,12 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if err := b.registerModule("delegation", s.delegationStore); err != nil {
 		return err
 	}
-	attachmentsWorkspace := ""
-	if cfg.Tools != nil {
-		attachmentsWorkspace = cfg.Tools.Workspace
-	}
 	attachmentsMod, err := buildAttachmentsModule(&attachmentsModuleWiring{
 		db:            db,
 		artifacts:     b.artifacts,
 		artifactRoot:  b.artifactRoot,
 		hub:           s.appHub,
-		workspaceRoot: attachmentsWorkspace,
+		workspaceRoot: "",
 		now:           b.clock.Now,
 		logger:        logger,
 	})
@@ -3329,6 +3357,20 @@ func (b *build) buildOperations() error {
 		return err
 	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(b.db))
+	projectsOperations, err := workspaceops.NewProjectsOperations(&workspaceops.ProjectsOperationsDeps{
+		Store: b.projectStore,
+		NodeChecker: &appProjectNodeChecker{
+			nodesSvc: func() *nodes.Service {
+				if b.server != nil && b.server.nodesMod != nil {
+					return b.server.nodesMod.Service()
+				}
+				return nil
+			},
+		},
+	})
+	if err != nil {
+		return err
+	}
 	agentOperations, err := agentops.NewOperations(&agentops.OperationDeps{
 		Registry:           b.registry,
 		Accounts:           channelAccounts(&b.cfg.Channels),
@@ -3463,6 +3505,7 @@ func (b *build) buildOperations() error {
 		syncOperations.Bindings(),
 		usageOperations.Bindings(),
 		workspaceOperations.Bindings(),
+		projectsOperations.Bindings(),
 	)
 	if b.cfg.Tools == nil {
 		bindings = slices.Concat(bindings, shellexec.NewOperations(b.db, b.clock.Now).Bindings())
@@ -3541,9 +3584,6 @@ func (b *build) operationFiles() *operation.FileDeps {
 
 func operationFileDeps(cfg *appconfig.Config, db *sql.DB, artifactRoot string) *operation.FileDeps {
 	files := &operation.FileDeps{}
-	if cfg.Tools != nil {
-		files.Workspace = cfg.Tools.Workspace
-	}
 	if artifactRoot != "" {
 		files.Artifacts = storage.NewArtifactStore(db, artifactRoot, int64(cfg.Storage.ArtifactQuota))
 	}
@@ -3820,6 +3860,7 @@ func (b *build) buildProbe() error {
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			&appWorkspaceWiring{
 				checkpoints: b.checkpoints,
+				projects:    b.projectStore,
 				profile:     string(b.result.CapabilityReport.Profile()),
 				safeMode:    safeMode,
 				meshMod:     s.meshMod,
@@ -4322,8 +4363,51 @@ func (b *build) fanoutToolObserver(base toolbroker.Observer) toolbroker.Observer
 	}
 }
 
-func (b *build) buildChatSurface() error {
+func (b *build) buildChatSurface(ctx context.Context) error {
 	cfg, chat, opts := b.cfg, b.chat, &b.opts.Chat
+	sessionID := strings.TrimSpace(opts.SessionID)
+	if projectRef := strings.TrimSpace(opts.Project); projectRef != "" {
+		if b.projectStore == nil {
+			return fault.New(workspace.ErrorCodeProjectNotFound, "projects store is unavailable")
+		}
+		proj, pErr := b.projectStore.ResolveProjectRef(ctx, principal.OwnerID, projectRef)
+		if pErr != nil {
+			return pErr
+		}
+		if proj.Archived {
+			return fault.New(workspace.ErrorCodeProjectArchived, fmt.Sprintf("project %q is archived", proj.Slug))
+		}
+		if sessionID == "" {
+			newSessID, idErr := newChatSessionID()
+			if idErr != nil {
+				return idErr
+			}
+			now := b.clock.Now().UTC()
+			if err := b.sessions.Create(ctx, &turn.Session{
+				ID:        newSessID,
+				OwnerID:   principal.OwnerID,
+				AgentID:   chat.agentID,
+				ProjectID: proj.ID,
+				Metadata:  json.RawMessage(`{}`),
+				CreatedAt: now,
+				UpdatedAt: now,
+			}); err != nil {
+				return err
+			}
+			sessionID = newSessID
+		} else {
+			existing, getErr := b.sessions.Get(ctx, sessionID)
+			if getErr != nil {
+				return getErr
+			}
+			if existing.OwnerID != principal.OwnerID {
+				return fmt.Errorf("terminal: session %s is not owned by %s", sessionID, principal.OwnerID)
+			}
+			if err := b.turns.SetSessionProject(ctx, principal.OwnerID, sessionID, proj.ID); err != nil {
+				return err
+			}
+		}
+	}
 	runner, err := terminal.NewRuntimeRunner(b.engine, chat.agentID)
 	if err != nil {
 		return err
@@ -4405,7 +4489,7 @@ func (b *build) buildChatSurface() error {
 		Diag:            opts.Diag,
 		Config:          cfg.Terminal,
 		Principal:       principal.OwnerID,
-		SessionID:       opts.SessionID,
+		SessionID:       sessionID,
 		AgentID:         chat.agentID,
 		Skills:          skillList,
 		Operations:      chatOps,

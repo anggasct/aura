@@ -18,7 +18,8 @@ import (
 )
 
 type multiEditArguments struct {
-	Edits []editArguments `json:"edits"`
+	Folder string          `json:"folder,omitempty"`
+	Edits  []editArguments `json:"edits"`
 }
 
 type stagedConfinedFile struct {
@@ -48,8 +49,26 @@ func multiEdit(ctx context.Context, request *toolbroker.ToolRequest, options *Op
 	if len(args.Edits) == 0 || len(args.Edits) > maxMultiEdits {
 		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "edits must contain between 1 and %d items", maxMultiEdits))
 	}
-	if allowUnconfined(ctx, options.Unconfined, request) {
-		return multiEditUnconfined(ctx, request, &args, options)
+	firstFolder := args.Edits[0].Folder
+	if firstFolder == "" {
+		firstFolder = args.Folder
+	}
+	resolvedOpts, _, useUnconfined, err := resolveRequestWorkspace(ctx, options, request, firstFolder, args.Edits[0].Path, true)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	if useUnconfined {
+		for i := range args.Edits {
+			editFolder := args.Edits[i].Folder
+			if editFolder == "" {
+				editFolder = args.Folder
+			}
+			_, _, _, checkErr := resolveRequestWorkspace(ctx, options, request, editFolder, args.Edits[i].Path, true)
+			if checkErr != nil {
+				return toolbroker.ToolResult{}, checkErr
+			}
+		}
+		return multiEditUnconfined(ctx, request, &args, resolvedOpts)
 	}
 	return multiEditConfined(ctx, request, &args, options)
 }
@@ -99,11 +118,25 @@ func multiEditConfined(ctx context.Context, request *toolbroker.ToolRequest, arg
 	if err := ctx.Err(); err != nil {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed("deadline_exceeded", err)
 	}
-	root, err := workspace.OpenRoot(options.Workspace)
-	if err != nil {
-		return toolbroker.ToolResult{}, notPerformed(ErrorCodeWorkspaceUnavailable, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "workspace is unavailable: %v", err))
+	rootByDir := make(map[string]int, 2)
+	defer func() {
+		for _, fd := range rootByDir {
+			if fd >= 0 {
+				_ = unix.Close(fd)
+			}
+		}
+	}()
+	openRootFor := func(wsDir string) (int, error) {
+		if fd, ok := rootByDir[wsDir]; ok {
+			return fd, nil
+		}
+		fd, err := workspace.OpenRoot(wsDir)
+		if err != nil {
+			return -1, notPerformed(ErrorCodeWorkspaceUnavailable, toolbroker.Errorf(toolbroker.ResultExecutionFailed, "workspace is unavailable: %v", err))
+		}
+		rootByDir[wsDir] = fd
+		return fd, nil
 	}
-	defer func() { _ = unix.Close(root) }()
 
 	needHash, defaultTainted := preModifyTaintState(ctx, options.TaintTracker, request.Tainted)
 
@@ -123,14 +156,30 @@ func multiEditConfined(ctx context.Context, request *toolbroker.ToolRequest, arg
 		if err := ctx.Err(); err != nil {
 			return toolbroker.ToolResult{}, toolbroker.NotPerformed("deadline_exceeded", err)
 		}
-		if err := validateRelativePath(edit.Path); err != nil {
+		editFolder := edit.Folder
+		if editFolder == "" {
+			editFolder = args.Folder
+		}
+		editOpts, resolvedPath, editUnconfined, resErr := resolveRequestWorkspace(ctx, options, request, editFolder, edit.Path, true)
+		if resErr != nil {
+			return toolbroker.ToolResult{}, resErr
+		}
+		if editUnconfined {
+			return toolbroker.ToolResult{}, notPerformed(ErrorCodePathOutsideWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "edits[%d]: cannot mix confined and unconfined edits", i))
+		}
+		if err := validateRelativePath(resolvedPath); err != nil {
 			return toolbroker.ToolResult{}, notPerformed(ErrorCodePathOutsideWorkspace, fmt.Errorf("edits[%d]: %w", i, err))
 		}
-		if err := rejectTrailingSlashOrEmptyBase(edit.Path); err != nil {
+		if err := rejectTrailingSlashOrEmptyBase(resolvedPath); err != nil {
 			return toolbroker.ToolResult{}, notPerformed(ErrorCodeIsDirectory, fmt.Errorf("edits[%d]: %w", i, err))
 		}
-		cleanPath := filepath.ToSlash(filepath.Clean(edit.Path))
-		staged, exists := stagedByPath[cleanPath]
+		root, rootErr := openRootFor(editOpts.Workspace)
+		if rootErr != nil {
+			return toolbroker.ToolResult{}, rootErr
+		}
+		cleanPath := filepath.ToSlash(filepath.Clean(resolvedPath))
+		stageKey := editOpts.Workspace + "\x00" + cleanPath
+		staged, exists := stagedByPath[stageKey]
 		if !exists {
 			parentPath, base := splitParent(cleanPath)
 			parentFD, openErr := workspace.OpenBeneath(root, parentPath, uint64(unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC), 0)
@@ -167,7 +216,7 @@ func multiEditConfined(ctx context.Context, request *toolbroker.ToolRequest, arg
 				content:       target.content,
 				targetTainted: fileTainted,
 			}
-			stagedByPath[cleanPath] = staged
+			stagedByPath[stageKey] = staged
 			order = append(order, staged)
 		}
 

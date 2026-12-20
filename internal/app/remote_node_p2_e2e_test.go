@@ -35,6 +35,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 type stubRemoteTransport struct {
@@ -275,6 +276,7 @@ func setupPairedRemoteNode(
 func TestToolBrokerRemoteTargetRoutingFailClosed(t *testing.T) {
 	db := sqlitetest.OpenMigrated(t,
 		turnstore.Schema(),
+		workspace.Schema(),
 		durablesqlite.Schema(),
 		principal.Schema(),
 		appdevice.Schema(),
@@ -487,6 +489,28 @@ func TestToolBrokerRemoteTargetRoutingFailClosed(t *testing.T) {
 	_ = appStore.OnResolved(t.Context(), ownerRedeem.ApprovalCard, durable.ApprovalDecisionApproved)
 	ownerClaimed, _ := appStore.ClaimPairingStatus(t.Context(), ownerRedeem.Request.ID, ownerRedeem.PollToken)
 
+	projectStore, err := workspace.NewProjectStore(&workspace.ProjectStoreDeps{DB: db})
+	if err != nil {
+		t.Fatalf("NewProjectStore: %v", err)
+	}
+	nodeProj, err := projectStore.CreateProject(t.Context(), &workspace.CreateProjectRequest{
+		OwnerID: principal.OwnerID,
+		Name:    "Remote Repo",
+		Folders: []workspace.AddProjectFolderInput{
+			{
+				Alias:          "repo",
+				Location:       workspace.FolderLocationNode,
+				DeviceID:       deviceID,
+				WorkspaceAlias: "repo",
+				IsPrimary:      true,
+				OwnerApproved:  true,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
 	submitter := &stubTurnSubmitter{}
 	appCfg := appchannel.Default()
 	appCfg.Enabled = true
@@ -498,6 +522,7 @@ func TestToolBrokerRemoteTargetRoutingFailClosed(t *testing.T) {
 		Sessions: &appSessionStoreAdapter{db: db, ss: sessSvc, ts: ts},
 		Turns:    submitter,
 		Nodes:    newAppNodeServiceAdapter(nodesSvc),
+		Projects: projectStore,
 	})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
@@ -518,11 +543,7 @@ func TestToolBrokerRemoteTargetRoutingFailClosed(t *testing.T) {
 	}
 
 	patchBody, err := json.Marshal(map[string]any{
-		"execution_target": map[string]any{
-			"mode":            "node",
-			"device_id":       deviceID,
-			"workspace_alias": "repo",
-		},
+		"project_id": nodeProj.ID,
 	})
 	if err != nil {
 		t.Fatalf("Marshal patch: %v", err)
@@ -550,13 +571,13 @@ func TestToolBrokerRemoteTargetRoutingFailClosed(t *testing.T) {
 		Error struct {
 			Code string `json:"code"`
 		} `json:"error"`
-		DeviceID           string `json:"device_id"`
-		CanSwitchToStation bool   `json:"can_switch_to_station"`
+		DeviceID         string `json:"device_id"`
+		CanSwitchProject bool   `json:"can_switch_project"`
 	}
 	_ = json.NewDecoder(msgResp.Body).Decode(&offlineBody)
 	_ = msgResp.Body.Close()
-	if msgResp.StatusCode != http.StatusConflict || offlineBody.Error.Code != "remote_node_offline" || !offlineBody.CanSwitchToStation {
-		t.Fatalf("expected 409 remote_node_offline with can_switch_to_station, got status=%d body=%+v", msgResp.StatusCode, offlineBody)
+	if msgResp.StatusCode != http.StatusConflict || offlineBody.Error.Code != "remote_node_offline" || !offlineBody.CanSwitchProject {
+		t.Fatalf("expected 409 remote_node_offline with can_switch_project, got status=%d body=%+v", msgResp.StatusCode, offlineBody)
 	}
 
 	transport.mu.Lock()
@@ -576,11 +597,11 @@ func TestToolBrokerRemoteTargetRoutingFailClosed(t *testing.T) {
 		Error struct {
 			Code string `json:"code"`
 		} `json:"error"`
-		CanSwitchToStation bool `json:"can_switch_to_station"`
+		CanSwitchProject bool `json:"can_switch_project"`
 	}
 	_ = json.NewDecoder(msgResp2.Body).Decode(&haltedBody)
 	_ = msgResp2.Body.Close()
-	if msgResp2.StatusCode != http.StatusConflict || haltedBody.Error.Code != "remote_node_halted" || !haltedBody.CanSwitchToStation {
+	if msgResp2.StatusCode != http.StatusConflict || haltedBody.Error.Code != "remote_node_halted" || !haltedBody.CanSwitchProject {
 		t.Fatalf("expected 409 remote_node_halted, got status=%d body=%+v", msgResp2.StatusCode, haltedBody)
 	}
 

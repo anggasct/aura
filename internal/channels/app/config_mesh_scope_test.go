@@ -85,8 +85,8 @@ func TestConfigRevisionMeshScopePartitionAndOwnerSignatureVerification(t *testin
 			patch: map[string]any{"storage": map[string]any{"busy_timeout": "10s"}},
 		},
 		{
-			name:  "tools.workspace",
-			patch: map[string]any{"tools": map[string]any{"workspace": "/tmp/work"}},
+			name:  "project_folder.root_path",
+			patch: map[string]any{"project_folder": map[string]any{"root_path": "/tmp/work"}},
 		},
 		{
 			name:  "capabilities.host",

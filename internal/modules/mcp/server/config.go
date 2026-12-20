@@ -97,6 +97,9 @@ func OperationForbiddenReason(desc *operation.Descriptor) string {
 	if desc.Exposure == operation.ExposureHost {
 		return fmt.Sprintf("operation %q has host exposure and cannot be exposed over mcp", desc.ID)
 	}
+	if strings.HasPrefix(desc.ID, "projects.") && desc.ID != "projects.list" {
+		return fmt.Sprintf("mutating project operation %q cannot be exposed over mcp", desc.ID)
+	}
 	if slices.ContainsFunc(desc.Params, func(p operation.Param) bool { return p.Secret }) {
 		return fmt.Sprintf("operation %q has secret parameters and cannot be exposed over mcp", desc.ID)
 	}

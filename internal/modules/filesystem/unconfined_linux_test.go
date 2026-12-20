@@ -161,4 +161,37 @@ func TestFilesystemUnconfinedOwnerOnlyOutsideWorkspace(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("move_file rejects mixing confined and unconfined paths", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(ws, "local.txt"), []byte("local\n"), 0o600); err != nil {
+			t.Fatalf("write local.txt: %v", err)
+		}
+		projectReq := func(args any) *toolbroker.ToolRequest {
+			req := ownerReq(args)
+			req.ExecutionTarget = &turn.ExecutionTarget{
+				ProjectID: "proj-1",
+				Mode:      turn.ExecutionTargetModeStation,
+				Folders: []turn.ResolvedProjectFolder{{
+					ID:        "fld-1",
+					Alias:     "app",
+					Location:  "station",
+					RootPath:  ws,
+					IsPrimary: true,
+				}},
+			}
+			return req
+		}
+		if _, err := adapters["move_file@v1"](t.Context(), projectReq(map[string]any{
+			"source":      "local.txt",
+			"destination": filepath.Join(outside, "escaped.txt"),
+		}), approval.Constraints{}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			t.Fatalf("move_file(confined -> unconfined) = %v, want %s", err, toolbroker.ResultPolicyDenied)
+		}
+		if _, err := adapters["move_file@v1"](t.Context(), projectReq(map[string]any{
+			"source":      outsideFile,
+			"destination": "imported.txt",
+		}), approval.Constraints{}); !fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			t.Fatalf("move_file(unconfined -> confined) = %v, want %s", err, toolbroker.ResultPolicyDenied)
+		}
+	})
 }

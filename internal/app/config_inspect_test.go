@@ -15,7 +15,6 @@ import (
 
 func writeCanaryInspectConfig(t *testing.T, dataRoot string) (cfgPath string, canaries []string) {
 	t.Helper()
-	workspaceDir := filepath.Join(t.TempDir(), "canary-workspace-secret")
 	cfgPath = filepath.Join(t.TempDir(), "canary-config-path.yaml")
 
 	canaries = []string{
@@ -41,8 +40,7 @@ func writeCanaryInspectConfig(t *testing.T, dataRoot string) (cfgPath string, ca
 		"version: 1",
 		"storage:",
 		"  path: " + dataRoot,
-		"tools:",
-		"  workspace: " + workspaceDir,
+		"tools: {}",
 		"models:",
 		"  definitions:",
 		"    primary:",

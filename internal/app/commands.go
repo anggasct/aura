@@ -288,6 +288,7 @@ func operationCatalogs() []operation.Catalog {
 		voice.Catalog(),
 		workflow.Catalog(),
 		workspaceops.Catalog(),
+		workspaceops.ProjectsCatalog(),
 	}
 }
 
@@ -412,7 +413,8 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			plain, _ := cmd.Flags().GetBool("plain")
 			sessionID, _ := cmd.Flags().GetString("session")
 			persona, _ := cmd.Flags().GetString("persona")
-			return RunChat(cmd, gf, ChatCommandFlags{Plain: plain, SessionID: sessionID, Persona: persona})
+			projectRef, _ := cmd.Flags().GetString("project")
+			return RunChat(cmd, gf, ChatCommandFlags{Plain: plain, SessionID: sessionID, Persona: persona, Project: projectRef})
 		case "aura.status":
 			asJSON, _ := cmd.Flags().GetBool("json")
 			offline, _ := cmd.Flags().GetBool("offline")
@@ -1013,7 +1015,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		var cliCheckpoints *workspace.CheckpointManager
 		var cliTracker *workspace.Tracker
 		if cfg.Tools != nil {
-			cliTracker = workspace.NewTracker(cfg.Tools.Workspace, workspace.NewTaintStore(a.db), cfg.Tools.WorkspaceTaintScanEntries, nil, a.logger)
+			cliTracker = workspace.NewTracker("", workspace.NewTaintStore(a.db), cfg.Tools.WorkspaceTaintScanEntries, nil, a.logger)
 			if cfg.Tools.Checkpoints.Enabled {
 				if dataRoot, dErr := storage.ResolveDataRoot(&cfg.Storage); dErr == nil && strings.TrimSpace(dataRoot) != "" {
 					if chkMgr, chkErr := workspace.NewCheckpointManager(&workspace.CheckpointManagerDeps{
@@ -1130,6 +1132,21 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		}
 	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(a.db))
+	cliProjectDataRoot, _ := storage.ResolveDataRoot(&cfg.Storage)
+	cliProjectStore, err := workspace.NewProjectStore(&workspace.ProjectStoreDeps{
+		DB:              a.db,
+		StorageDataRoot: cliProjectDataRoot,
+		SecretScreen:    secretVault,
+	})
+	if err != nil {
+		return nil, err
+	}
+	projectsOperations, err := workspaceops.NewProjectsOperations(&workspaceops.ProjectsOperationsDeps{
+		Store: cliProjectStore,
+	})
+	if err != nil {
+		return nil, err
+	}
 	agentOperations, err := agentops.NewOperations(&agentops.OperationDeps{
 		Registry:           agentRegistry,
 		Accounts:           channelAccounts(&cfg.Channels),
@@ -1280,14 +1297,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		return nil, err
 	}
 	securityOperations := securityops.NewOperations(securityPolicy)
-	hooksWorkspace := ""
-	if cfg.Tools != nil {
-		hooksWorkspace = cfg.Tools.Workspace
-	}
 	hooksEngine, err := hooks.NewEngine(&hooks.EngineConfig{
 		Config:        cfg.Hooks,
 		Scripts:       &skillsScriptSource{engine: a.skillsEngine, cfg: cfg, db: a.db, logger: a.logger},
-		WorkspaceRoot: hooksWorkspace,
+		WorkspaceRoot: "",
 		Vault:         resolvedAllSecrets(cfg),
 	})
 	if err != nil {
@@ -1376,7 +1389,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	var cliTurnCheckpoints *workspace.CheckpointManager
 	if cfg.Tools != nil && cfg.Tools.Checkpoints.Enabled {
 		if dataRoot, dErr := storage.ResolveDataRoot(&cfg.Storage); dErr == nil && strings.TrimSpace(dataRoot) != "" {
-			cliTracker := workspace.NewTracker(cfg.Tools.Workspace, workspace.NewTaintStore(a.db), cfg.Tools.WorkspaceTaintScanEntries, nil, a.logger)
+			cliTracker := workspace.NewTracker("", workspace.NewTaintStore(a.db), cfg.Tools.WorkspaceTaintScanEntries, nil, a.logger)
 			if chkMgr, chkErr := workspace.NewCheckpointManager(&workspace.CheckpointManagerDeps{
 				DB:                  a.db,
 				DataRoot:            dataRoot,
@@ -1543,14 +1556,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if operationGroupEnabled(cfg, purchases.GroupName) {
 		proactiveMod.RegisterSource(&purchasesProactiveSource{service: purchasesMod.Service()})
 	}
-	attachmentsWorkspace := ""
-	if cfg.Tools != nil {
-		attachmentsWorkspace = cfg.Tools.Workspace
-	}
 	attachmentsMod, err := buildAttachmentsModule(&attachmentsModuleWiring{
 		db:            a.db,
 		artifactRoot:  artifactRoot,
-		workspaceRoot: attachmentsWorkspace,
+		workspaceRoot: "",
 		logger:        a.logger,
 	})
 	if err != nil {
@@ -1665,6 +1674,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		voiceMod.Bindings(),
 		workflowOperations.Bindings(),
 		workspaceOperations.Bindings(),
+		projectsOperations.Bindings(),
 	)
 	reg, err := operation.NewRegistry(operationCatalogs(), bindings, &operation.Deps{
 		DB:        a.db,
@@ -1705,6 +1715,15 @@ func (e *operationRegistryExecutor) ReadResource(ctx context.Context, uri string
 	case mcpserver.ResourceURIBlockMemoryRecent:
 		opID = "memory.search"
 		input = json.RawMessage(`{"query":"recent"}`)
+	case mcpserver.ResourceURIProjects:
+		res, err := e.registry.Invoke(ctx, workspaceops.OpProjectsList, &operation.Call{
+			Caller: *caller,
+			Input:  json.RawMessage(`{"include_archived":true}`),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return sanitizeProjectsResource(res.Data)
 	default:
 		return nil, fault.New(mcpserver.ErrorCodeOperationForbidden, "resource uri is not allowlisted")
 	}
@@ -1852,6 +1871,7 @@ func auraCatalog() operation.Catalog {
 					{Name: "plain", Kind: operation.KindBoolean, Summary: "force non-TTY plain output"},
 					{Name: "session", Kind: operation.KindString, Summary: "resume an existing session"},
 					{Name: "persona", Kind: operation.KindString, Summary: "run turns as this persona (default main; a resumed session keeps its own)"},
+					{Name: "project", Kind: operation.KindString, Summary: "bind the chat session to an owner project by id or slug"},
 				},
 				Output: operation.Output{Kind: operation.OutputText},
 			},

@@ -496,6 +496,14 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	if err != nil {
 		t.Fatalf("meetings.New: %v", err)
 	}
+	projectStore, err := workspace.NewProjectStore(&workspace.ProjectStoreDeps{DB: db})
+	if err != nil {
+		t.Fatalf("workspace.NewProjectStore: %v", err)
+	}
+	projectsOperations, err := workspaceops.NewProjectsOperations(&workspaceops.ProjectsOperationsDeps{Store: projectStore})
+	if err != nil {
+		t.Fatalf("workspaceops.NewProjectsOperations: %v", err)
+	}
 	bindings := slices.Concat(
 		auraBindings(nil, nil, capability.Report{}, nil),
 		agentOps.Bindings(),
@@ -558,6 +566,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		voiceMod.Bindings(),
 		workflow.UnavailableOperations().Bindings(),
 		workspaceOperations.Bindings(),
+		projectsOperations.Bindings(),
 	)
 	confirmer, err := operation.NewConfirmer(t.TempDir())
 	if err != nil {

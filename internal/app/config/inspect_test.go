@@ -98,7 +98,6 @@ func buildCanaryFullConfig(t *testing.T) (*Config, capability.Report, []string) 
 
 	cfg.Storage.Path = "/canary/private/storage/root"
 	cfg.Storage.BackupDirectory = "/canary/private/backup/dir"
-	cfg.Tools.Workspace = "/canary/private/workspace/dir"
 	cfg.Tools.ReadCache = &toolbroker.ReadCacheConfig{Enabled: true}
 	cfg.Workflows.DefinitionsDir = "/canary/private/workflows/dir"
 	cfg.Skills.Roots = []string{"/canary/private/skills/root"}
@@ -409,7 +408,7 @@ func TestInspectFullConfigAllSections(t *testing.T) {
 		t.Errorf("adaptive = %+v, want enabled fast/deep", snap.Models.Adaptive)
 	}
 
-	if snap.Modules == nil || !snap.Modules.BroadcastEnabled || !snap.Modules.InterpreterEnabled || !snap.Modules.ToolsReadCacheEnabled || !snap.Modules.WorkspaceConfigured {
+	if snap.Modules == nil || !snap.Modules.BroadcastEnabled || !snap.Modules.InterpreterEnabled || !snap.Modules.ToolsReadCacheEnabled {
 		t.Fatalf("unexpected modules snapshot: %+v", snap.Modules)
 	}
 	if snap.Modules.KnowledgeContextMode != knowledge.ContextModeOnDemand || snap.Modules.KnowledgeCollectionsCount != 2 {
@@ -461,9 +460,6 @@ func TestInspectMinimalAndNilOptionalSections(t *testing.T) {
 	}
 	if bytes.Contains(raw, []byte("null")) {
 		t.Fatalf("minimal snapshot JSON contains null: %s", raw)
-	}
-	if snap.Modules.WorkspaceConfigured {
-		t.Errorf("workspace_configured = true on nil tools")
 	}
 	if snap.Modules.KnowledgeContextMode != knowledge.ContextModeAuto {
 		t.Errorf("knowledge_context_mode = %q, want auto", snap.Modules.KnowledgeContextMode)

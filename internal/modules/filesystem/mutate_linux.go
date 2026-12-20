@@ -19,10 +19,12 @@ import (
 )
 
 type deleteArguments struct {
-	Path string `json:"path"`
+	Folder string `json:"folder,omitempty"`
+	Path   string `json:"path"`
 }
 
 type moveArguments struct {
+	Folder      string `json:"folder,omitempty"`
 	Source      string `json:"source"`
 	Destination string `json:"destination"`
 	Overwrite   bool   `json:"overwrite"`
@@ -33,7 +35,13 @@ func deleteFile(ctx context.Context, request *toolbroker.ToolRequest, options *O
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
 	}
-	if allowUnconfined(ctx, options.Unconfined, request) {
+	resolvedOpts, resolvedPath, useUnconfined, err := resolveRequestWorkspace(ctx, options, request, args.Folder, args.Path, true)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	options = resolvedOpts
+	args.Path = resolvedPath
+	if useUnconfined {
 		return deleteFileUnconfined(ctx, &args, options)
 	}
 	if err := ctx.Err(); err != nil {
@@ -100,9 +108,28 @@ func moveFile(ctx context.Context, request *toolbroker.ToolRequest, options *Opt
 	if err := decodeArguments(request, &args); err != nil {
 		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, err)
 	}
-	if allowUnconfined(ctx, options.Unconfined, request) {
-		return moveFileUnconfined(ctx, request, &args, options)
+	srcOpts, srcPath, srcUnconfined, err := resolveRequestWorkspace(ctx, options, request, args.Folder, args.Source, true)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
 	}
+	dstOpts, dstPath, dstUnconfined, err := resolveRequestWorkspace(ctx, options, request, args.Folder, args.Destination, true)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	if srcUnconfined != dstUnconfined {
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodePathOutsideWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "move_file cannot mix confined and unconfined paths"))
+	}
+	if srcUnconfined {
+		args.Source = srcPath
+		args.Destination = dstPath
+		return moveFileUnconfined(ctx, request, &args, srcOpts)
+	}
+	if srcOpts.Workspace != dstOpts.Workspace {
+		return toolbroker.ToolResult{}, notPerformed(ErrorCodePathOutsideWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "move_file source and destination must reside in the same project folder"))
+	}
+	options = srcOpts
+	args.Source = srcPath
+	args.Destination = dstPath
 	if err := ctx.Err(); err != nil {
 		return toolbroker.ToolResult{}, notPerformed("deadline_exceeded", err)
 	}

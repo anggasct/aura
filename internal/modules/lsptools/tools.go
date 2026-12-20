@@ -1,10 +1,13 @@
 package lsptools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -19,7 +22,7 @@ func ToolDefinition() tools.Definition {
 		Name:                 LSPQueryToolName,
 		Version:              tools.Version,
 		Description:          "Query a reviewed language server for diagnostics, definition, references, or symbols. Language profile is auto-detected from file extension when omitted. Pass workspace as a subdirectory or (in owner unconfined mode) an absolute project root; omitting workspace with an absolute file path in unconfined mode infers the nearest project root. Read-only.",
-		Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/lsp_query/v1","type":"object","properties":{"operation":{"type":"string","enum":["diagnostics","definition","references","symbols"]},"profile":{"type":"string","minLength":1},"workspace":{"type":"string","minLength":1,"description":"Workspace root directory (relative subdirectory or absolute project root in owner unconfined mode)."},"file":{"type":"string","minLength":1},"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1},"symbol":{"type":"string","maxLength":256},"max_results":{"type":"integer","minimum":1,"maximum":500}},"required":["operation"],"additionalProperties":false}`),
+		Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/lsp_query/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"operation":{"type":"string","enum":["diagnostics","definition","references","symbols"]},"profile":{"type":"string","minLength":1},"workspace":{"type":"string","minLength":1,"description":"Workspace root directory (relative subdirectory or absolute project root in owner unconfined mode)."},"file":{"type":"string","minLength":1},"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1},"symbol":{"type":"string","maxLength":256},"max_results":{"type":"integer","minimum":1,"maximum":500}},"required":["operation"],"additionalProperties":false}`),
 		RequiredCapabilities: []string{"exec-linux", "workspace-read"},
 		UntrustedOutput:      true,
 		Validator:            validateLSPQueryArgs,
@@ -68,6 +71,38 @@ func (p *toolProvider) execute(ctx context.Context, req *toolbroker.ToolRequest,
 	if req.Delegation != nil {
 		q.DelegatedWorkspace = req.Delegation.WorkspaceRoot
 	}
+	if strings.TrimSpace(q.DelegatedWorkspace) == "" {
+		if req.ExecutionTarget != nil {
+			if req.ExecutionTarget.HasProject() && !req.ExecutionTarget.HasFolders() {
+				return toolbroker.ToolResult{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "project has no attached workspace folders"))
+			}
+			if req.ExecutionTarget.HasFolders() {
+				folder, _, fErr := toolbroker.ResolveStationFolder(req, q.Folder, cmp.Or(q.Workspace, q.File))
+				if fErr != nil {
+					return toolbroker.ToolResult{}, fErr
+				}
+				q.DelegatedWorkspace = folder.RootPath
+				if filepath.IsAbs(q.Workspace) {
+					relWS, rErr := toolbroker.RelativePathInFolder(folder.RootPath, q.Workspace)
+					if rErr != nil {
+						return toolbroker.ToolResult{}, rErr
+					}
+					q.Workspace = relWS
+				}
+				if filepath.IsAbs(q.File) {
+					relFile, rErr := toolbroker.RelativePathInFolder(folder.RootPath, q.File)
+					if rErr != nil {
+						return toolbroker.ToolResult{}, rErr
+					}
+					q.File = relFile
+				}
+			} else if strings.TrimSpace(p.manager.workspace) == "" {
+				return toolbroker.ToolResult{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "lsp_query requires a project with an attached folder"))
+			}
+		} else if strings.TrimSpace(p.manager.workspace) == "" {
+			return toolbroker.ToolResult{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "lsp_query requires a project with an attached folder"))
+		}
+	}
 	res, err := p.manager.Query(ctx, &q)
 	if err != nil {
 		return toolbroker.ToolResult{}, mapLSPError(err)
@@ -103,8 +138,16 @@ func validateLSPQueryArgs(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "operation", "profile", "workspace", "file", "line", "column", "symbol", "max_results"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "operation", "profile", "workspace", "file", "line", "column", "symbol", "max_results"); err != nil {
 		return nil, err
+	}
+	if err := validateOptionalNonEmptyStr(value, "folder"); err != nil {
+		return nil, err
+	}
+	if rawFolder, ok := value["folder"]; ok {
+		if s, ok := rawFolder.(string); ok && len(s) > 64 {
+			return nil, errors.New(`argument "folder" must be at most 64 bytes`)
+		}
 	}
 	if err := tools.ValidateString(value, "operation"); err != nil {
 		return nil, err

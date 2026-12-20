@@ -31,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/workspace"
 	"github.com/coder/websocket"
 )
 
@@ -76,8 +77,8 @@ func (s *testSessionStore) SetSessionTitle(ctx context.Context, sessionID, title
 	return s.ts.SetSessionTitle(ctx, sessionID, title, manual)
 }
 
-func (s *testSessionStore) SetSessionExecutionTarget(ctx context.Context, sessionID string, target *turn.ExecutionTarget) (*turn.ExecutionTarget, error) {
-	return s.ts.SetSessionExecutionTarget(ctx, sessionID, target)
+func (s *testSessionStore) SetSessionProject(ctx context.Context, ownerID, sessionID, projectID string) error {
+	return s.ts.SetSessionProject(ctx, ownerID, sessionID, projectID)
 }
 
 func (s *testSessionStore) DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error) {
@@ -178,6 +179,7 @@ type testRig struct {
 	db       *sql.DB
 	identity *appdevice.ServerIdentity
 	store    *appdevice.Store
+	projects *workspace.ProjectStore
 	resolver *durablesqlite.ApprovalResolver
 	hub      *turn.SessionHub
 	turns    *recordingTurns
@@ -201,7 +203,7 @@ func newTestRigWithOptions(t *testing.T, personas appchannel.PersonaLookup, cust
 	ctx := t.Context()
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "app.db")
-	sqlitetest.Seed(t, dbPath, turnstore.Schema(), durablesqlite.Schema(), storage.Schema(), appdevice.Schema())
+	sqlitetest.Seed(t, dbPath, workspace.Schema(), turnstore.Schema(), durablesqlite.Schema(), storage.Schema(), appdevice.Schema())
 	db, err := dbsqlite.Open(ctx, dbPath, dbsqlite.Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -239,10 +241,19 @@ func newTestRigWithOptions(t *testing.T, personas appchannel.PersonaLookup, cust
 	cfg.PublicBaseURL = "https://aura.example.com"
 	cfg.MaxWSPerDevice = 1
 
+	projectStore, err := workspace.NewProjectStore(&workspace.ProjectStoreDeps{
+		DB:              db,
+		StorageDataRoot: tmpDir,
+	})
+	if err != nil {
+		t.Fatalf("NewProjectStore: %v", err)
+	}
+
 	opts := &appchannel.HandlerOptions{
 		Config:           &cfg,
 		Identity:         identity,
 		Store:            store,
+		Projects:         projectStore,
 		Sessions:         &testSessionStore{db: db, ss: turnstore.NewSessionService(db), ts: turnstore.NewTurnStore(db)},
 		Turns:            turns,
 		Personas:         personas,
@@ -271,6 +282,7 @@ func newTestRigWithOptions(t *testing.T, personas appchannel.PersonaLookup, cust
 		db:       db,
 		identity: identity,
 		store:    store,
+		projects: projectStore,
 		resolver: resolver,
 		hub:      hub,
 		turns:    turns,

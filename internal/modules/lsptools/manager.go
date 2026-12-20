@@ -44,6 +44,7 @@ type QueryRequest struct {
 	PrincipalClass     principal.Class `json:"-"`
 	Origin             turn.Origin     `json:"-"`
 	DelegatedWorkspace string          `json:"-"`
+	Folder             string          `json:"folder,omitempty"`
 	Operation          string          `json:"operation"`
 	Profile            string          `json:"profile,omitempty"`
 	Workspace          string          `json:"workspace"`
@@ -230,9 +231,13 @@ func NewManager(ctx context.Context, opts *ManagerOptions) (*Manager, error) {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	wsRoot := strings.TrimSpace(opts.Workspace)
+	if wsRoot != "" {
+		wsRoot = filepath.Clean(wsRoot)
+	}
 	m := &Manager{
 		cfg:               cfg,
-		workspace:         filepath.Clean(opts.Workspace),
+		workspace:         wsRoot,
 		vault:             opts.Vault,
 		starter:           starter,
 		unconfinedStarter: unconfinedStarter,

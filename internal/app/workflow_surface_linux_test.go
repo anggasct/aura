@@ -41,6 +41,8 @@ const (
 	opsPersona              = "ops"
 	lobbyPersona            = "lobby"
 	pluginGitHubCommentTool = "plugin_github_comment"
+	localStubWriteTool      = "code_execute"
+	localStubReadTool       = "kb_search"
 	trustedID               = "discord:111"
 	publicID                = "discord:222"
 	recordedTool            = "record_call"
@@ -51,13 +53,39 @@ func surfacePersonas(cfg *appconfig.Config) {
 	cfg.Agents.Definitions = append(cfg.Agents.Definitions,
 		auraagent.Persona{
 			ID: opsPersona, Description: "d", Instructions: "i", Audience: auraagent.AudienceTrusted,
-			Plugins: []string{"github"}, Tools: []string{"read_file", "write_file"}, PrincipalTools: []string{"write_file", pluginGitHubCommentTool},
+			Plugins: []string{"github"}, Tools: []string{"read_file", "write_file", localStubWriteTool, localStubReadTool}, PrincipalTools: []string{"write_file", localStubWriteTool, pluginGitHubCommentTool},
 		},
 		auraagent.Persona{
 			ID: lobbyPersona, Description: "d", Instructions: "i", Audience: auraagent.AudiencePublic,
-			Plugins: []string{"github"}, Tools: []string{"read_file", "write_file"}, PrincipalTools: []string{"read_file"}, PublicTools: []string{"read_file"},
+			Plugins: []string{"github"}, Knowledge: []string{"notes"}, PublicKnowledge: []string{"notes"}, Tools: []string{"read_file", "write_file", localStubReadTool}, PrincipalTools: []string{"read_file", localStubReadTool}, PublicTools: []string{"read_file", localStubReadTool},
 		},
 	)
+}
+
+func registerLocalStubTools(t *testing.T, rig *surfaceRig) {
+	t.Helper()
+	toolbrokertest.Register(t, rig.executor.Broker(), toolbrokertest.Stub{
+		Name:             localStubWriteTool,
+		RequiresApproval: true,
+		Effectful:        true,
+		Run: func(_ context.Context, req *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+			var in struct {
+				Path    string `json:"path"`
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(req.Arguments, &in)
+			if in.Path != "" {
+				_ = os.WriteFile(filepath.Join(rig.workspace, filepath.Base(in.Path)), []byte(in.Content), 0o600)
+			}
+			return toolbroker.ToolResult{ToolName: localStubWriteTool, ToolVersion: "v1", Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+		},
+	})
+	toolbrokertest.Register(t, rig.executor.Broker(), toolbrokertest.Stub{
+		Name: localStubReadTool,
+		Run: func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+			return toolbroker.ToolResult{ToolName: localStubReadTool, ToolVersion: "v1", Class: toolbroker.ResultOK, Output: json.RawMessage(`{"content":"seed"}`)}, nil
+		},
+	})
 }
 
 type gitHubCommentStub struct {
@@ -239,6 +267,7 @@ func TestWorkflowAttachRule(t *testing.T) {
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
 	rig.pointGitHubAtTheStub(t, stub)
+	registerLocalStubTools(t, rig)
 	if err := os.WriteFile(filepath.Join(rig.workspace, "seed.txt"), []byte("seed"), 0o600); err != nil {
 		t.Fatalf("seed the workspace: %v", err)
 	}
@@ -263,16 +292,16 @@ func TestWorkflowAttachRule(t *testing.T) {
 		{name: "owner installed github_comment", origin: ownerOrigin, kind: workflow.ApprovalInstalled, tool: pluginGitHubCommentTool, want: attached},
 		{name: "owner proposal github_comment", origin: ownerOrigin, kind: workflow.ApprovalProposal, tool: pluginGitHubCommentTool, want: attached},
 		{name: "owner routine github_comment", origin: ownerOrigin, kind: workflow.ApprovalRoutine, tool: pluginGitHubCommentTool, want: attached},
-		{name: "trusted installed write_file in its principal_tools", origin: trustedOrigin, kind: workflow.ApprovalInstalled, tool: "write_file", want: attached},
-		{name: "trusted proposal write_file in its principal_tools", origin: trustedOrigin, kind: workflow.ApprovalProposal, tool: "write_file", want: attached},
-		{name: "trusted routine write_file in its principal_tools", origin: trustedOrigin, kind: workflow.ApprovalRoutine, tool: "write_file", want: attached},
+		{name: "trusted installed write_file in its principal_tools", origin: trustedOrigin, kind: workflow.ApprovalInstalled, tool: localStubWriteTool, want: attached},
+		{name: "trusted proposal write_file in its principal_tools", origin: trustedOrigin, kind: workflow.ApprovalProposal, tool: localStubWriteTool, want: attached},
+		{name: "trusted routine write_file in its principal_tools", origin: trustedOrigin, kind: workflow.ApprovalRoutine, tool: localStubWriteTool, want: attached},
 		{name: "trusted installed github_comment", origin: trustedOrigin, kind: workflow.ApprovalInstalled, tool: pluginGitHubCommentTool, want: card},
 		{name: "trusted proposal github_comment", origin: trustedOrigin, kind: workflow.ApprovalProposal, tool: pluginGitHubCommentTool, want: card},
 		{name: "trusted routine github_comment", origin: trustedOrigin, kind: workflow.ApprovalRoutine, tool: pluginGitHubCommentTool, want: card},
 		{name: "trusted write_file with invalid arguments", origin: trustedOrigin, kind: workflow.ApprovalInstalled, tool: "write_file", args: json.RawMessage(`{"path":""}`), want: refused, wantCode: string(toolbroker.ResultInvalidArgument)},
 		{name: "public installed write_file", origin: publicOrigin, kind: workflow.ApprovalInstalled, tool: "write_file", want: refused, wantWorkflowCode: workflow.ErrorCodeCapabilityExceeded},
-		{name: "public installed read_file", origin: publicOrigin, kind: workflow.ApprovalInstalled, tool: "read_file", args: json.RawMessage(`{"path":"seed.txt"}`), want: plain},
-		{name: "public proposal read_file", origin: publicOrigin, kind: workflow.ApprovalProposal, tool: "read_file", args: json.RawMessage(`{"path":"seed.txt"}`), want: plain},
+		{name: "public installed read_file", origin: publicOrigin, kind: workflow.ApprovalInstalled, tool: localStubReadTool, args: json.RawMessage(`{"path":"seed.txt"}`), want: plain},
+		{name: "public proposal read_file", origin: publicOrigin, kind: workflow.ApprovalProposal, tool: localStubReadTool, args: json.RawMessage(`{"path":"seed.txt"}`), want: plain},
 		{name: "owner class under another principal id", origin: surfaceOrigin{principal: trustedID, class: principal.ClassOwner, agent: opsPersona}, kind: workflow.ApprovalInstalled, tool: pluginGitHubCommentTool, want: card},
 		{name: "owner id under the trusted class", origin: surfaceOrigin{principal: principal.OwnerID, class: principal.ClassTrusted, agent: opsPersona}, kind: workflow.ApprovalInstalled, tool: pluginGitHubCommentTool, want: card},
 		{name: "owner tainted origin installed", origin: ownerOrigin, originTainted: true, kind: workflow.ApprovalInstalled, tool: "write_file", want: card},
@@ -281,7 +310,7 @@ func TestWorkflowAttachRule(t *testing.T) {
 		{name: "owner tainted routine record", origin: ownerOrigin, originTainted: true, approvalTaint: true, kind: workflow.ApprovalRoutine, tool: "write_file", want: card},
 		{name: "owner tainted proposal in its claimed run", origin: ownerOrigin, originTainted: true, approvalTaint: true, kind: workflow.ApprovalProposal, tool: "write_file", claimed: true, want: attached},
 		{name: "owner tainted proposal claimed by another run", origin: ownerOrigin, originTainted: true, approvalTaint: true, kind: workflow.ApprovalProposal, tool: "write_file", want: refused, wantWorkflowCode: workflow.ErrorCodeApprovalSpent},
-		{name: "trusted tainted write_file", origin: trustedOrigin, originTainted: true, kind: workflow.ApprovalInstalled, tool: "write_file", want: card},
+		{name: "trusted tainted write_file", origin: trustedOrigin, originTainted: true, kind: workflow.ApprovalInstalled, tool: localStubWriteTool, want: card},
 	}
 	for index, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -412,8 +441,9 @@ func TestNonOwnerInstalledWriteFileIsAttached(t *testing.T) {
 	t.Parallel()
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
+	registerLocalStubTools(t, rig)
 	call := surfaceCall("run-delegated", trustedOrigin, workflow.ApprovalInstalled)
-	if _, err := rig.runner.Invoke(stepContextFor(t, rig.db, call), "write_file", writeFileArgs(t, "delegated.txt", "by a trusted start")); err != nil {
+	if _, err := rig.runner.Invoke(stepContextFor(t, rig.db, call), localStubWriteTool, writeFileArgs(t, "delegated.txt", "by a trusted start")); err != nil {
 		t.Fatalf("Invoke: %v", err)
 	}
 	if !fileExists(t, rig.workspace, "delegated.txt") {
@@ -430,6 +460,7 @@ func TestDelegatedInstalledGitHubStepAsksTheOwnerPerCall(t *testing.T) {
 	owner := &workflowOwnerCards{}
 	rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
 	rig.pointGitHubAtTheStub(t, stub)
+	registerLocalStubTools(t, rig)
 	wantText, err := rig.runner.Broker().ExactCallText(pluginGitHubCommentTool, commentArgs())
 	if err != nil {
 		t.Fatalf("ExactCallText: %v", err)
@@ -744,7 +775,10 @@ func TestARejectedWorkflowCallIsNotAskedAgain(t *testing.T) {
 	t.Run("an owner who says no is asked once", func(t *testing.T) {
 		owner := &workflowOwnerCards{answer: func(*kitapproval.Prompt) bool { return false }}
 		rig := newSurfaceRig(t, &surfaceRigOptions{configure: surfacePersonas, owner: owner})
-		origin := &workflow.RunOrigin{PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), AgentID: opsPersona, Tainted: true}
+		originSess := "origin-rejected-once"
+		createTestSession(t, rig.db, originSess, principal.OwnerID)
+		seedTestProject(t, rig.db, "", principal.OwnerID, originSess, rig.workspace)
+		origin := &workflow.RunOrigin{PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), AgentID: opsPersona, SessionID: originSess, Tainted: true}
 		steps := driveToolRun(t, rig, "rejected-once", origin, &driveStep{id: "write", tool: "write_file", args: writeFileArgs(t, "no.txt", "no"), retry: 2})
 		write := stepRunOf(t, steps, "write")
 		if write.ErrorCode != string(workflow.ErrorCodeApprovalRejected) || write.Attempt != 1 {
@@ -958,7 +992,10 @@ func TestWorkflowConditionTaintEnforcementOnSurface(t *testing.T) {
 		if err := interpreter.Install(t.Context(), []*workflow.Spec{spec}, deps); err != nil {
 			t.Fatalf("Install: %v", err)
 		}
-		origin := &workflow.RunOrigin{PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), AgentID: opsPersona}
+		originSessID := "origin-" + spec.ID
+		createTestSession(t, rig.db, originSessID, principal.OwnerID)
+		seedTestProject(t, rig.db, "", principal.OwnerID, originSessID, rig.workspace)
+		origin := &workflow.RunOrigin{PrincipalID: principal.OwnerID, PrincipalClass: string(principal.ClassOwner), AgentID: opsPersona, SessionID: originSessID}
 		summary, err := interpreter.Start(t.Context(), spec.ID, nil, origin)
 		if err != nil {
 			t.Fatalf("Start: %v", err)

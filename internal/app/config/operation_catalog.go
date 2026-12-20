@@ -104,6 +104,7 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		voice.Catalog(),
 		workflow.Catalog(),
 		workspaceops.Catalog(),
+		workspaceops.ProjectsCatalog(),
 	}
 	byID := make(map[string]operation.Descriptor, 128)
 	for _, cat := range catalogs {

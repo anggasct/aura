@@ -13297,6 +13297,11 @@
         "$id": "aura://tools/delete_file/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "path": {
             "type": "string",
             "minLength": 1
@@ -13320,6 +13325,7 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
+        "folder",
         "path"
       ],
       "has_validator": false,
@@ -13341,6 +13347,11 @@
         "$id": "aura://tools/edit_file/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "path": {
             "type": "string",
             "minLength": 1
@@ -13384,6 +13395,7 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
+        "folder",
         "path",
         "replace_all",
         "start_line",
@@ -13472,6 +13484,11 @@
         "$id": "aura://tools/exec/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "command": {
             "type": "array",
             "items": {
@@ -13517,6 +13534,7 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
+        "folder",
         "cwd",
         "shell",
         "background",
@@ -13543,6 +13561,11 @@
         "$id": "aura://tools/find_files/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "path": {
             "type": "string",
             "minLength": 1
@@ -13599,6 +13622,11 @@
         "$id": "aura://tools/git_branch/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "repo_path": {
             "type": "string",
             "minLength": 1
@@ -13639,6 +13667,7 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
+        "folder",
         "repo_path",
         "action",
         "name",
@@ -13663,6 +13692,11 @@
         "$id": "aura://tools/git_commit/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "repo_path": {
             "type": "string",
             "minLength": 1
@@ -13704,6 +13738,7 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
+        "folder",
         "repo_path",
         "message",
         "paths",
@@ -13728,6 +13763,11 @@
         "$id": "aura://tools/git_diff/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "repo_path": {
             "type": "string",
             "minLength": 1
@@ -13797,6 +13837,11 @@
         "$id": "aura://tools/git_log/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "repo_path": {
             "type": "string",
             "minLength": 1
@@ -13849,6 +13894,11 @@
         "$id": "aura://tools/git_push/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "repo_path": {
             "type": "string",
             "minLength": 1
@@ -13885,6 +13935,7 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
+        "folder",
         "repo_path",
         "remote",
         "branch",
@@ -13909,6 +13960,11 @@
         "$id": "aura://tools/git_status/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "repo_path": {
             "type": "string",
             "minLength": 1
@@ -13951,6 +14007,11 @@
         "$id": "aura://tools/grep_search/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "path": {
             "type": "string",
             "minLength": 1
@@ -14059,6 +14120,11 @@
         "$id": "aura://tools/inspect_image/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "path": {
             "type": "string",
             "minLength": 1
@@ -14241,6 +14307,11 @@
         "$id": "aura://tools/list_dir/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "path": {
             "type": "string",
             "minLength": 1
@@ -14285,6 +14356,11 @@
         "$id": "aura://tools/lsp_query/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "operation": {
             "type": "string",
             "enum": [
@@ -14439,6 +14515,11 @@
         "$id": "aura://tools/move_file/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "source": {
             "type": "string",
             "minLength": 1
@@ -14470,6 +14551,7 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
+        "folder",
         "source",
         "destination",
         "overwrite"
@@ -14493,6 +14575,11 @@
         "$id": "aura://tools/multi_edit/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "edits": {
             "type": "array",
             "minItems": 1,
@@ -14500,6 +14587,11 @@
             "items": {
               "type": "object",
               "properties": {
+                "folder": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
                 "path": {
                   "type": "string",
                   "minLength": 1
@@ -14550,6 +14642,7 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
+        "folder",
         "edits"
       ],
       "has_validator": false,
@@ -14713,6 +14806,11 @@
         "$id": "aura://tools/read_file/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "path": {
             "type": "string",
             "minLength": 1
@@ -15341,6 +15439,11 @@
         "$id": "aura://tools/write_file/v1",
         "type": "object",
         "properties": {
+          "folder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
           "path": {
             "type": "string",
             "minLength": 1
@@ -15375,6 +15478,7 @@
       "exact_display": true,
       "orchestration": false,
       "display": [
+        "folder",
         "path",
         "overwrite",
         "append",

@@ -22,7 +22,6 @@ func TestBuiltinToolExecutorFailsClosedWithoutLinux(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	cfg := appconfig.Default()
-	cfg.Tools.Workspace = t.TempDir()
 	_, err = newTestToolExecutor(&toolExecutorInput{
 		result:       &appconfig.LoadResult{Config: &cfg, CapabilityReport: capabilitytest.All(t)},
 		db:           db,

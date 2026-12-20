@@ -85,15 +85,11 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 			WorkspaceRoot:     "/tmp/aura/worktrees/ch_1",
 			WorktreeBranch:    "aura/wt/ch_1",
 			ExecutionTarget: &turn.ExecutionTarget{
-				Mode:           turn.ExecutionTargetModeNode,
-				DeviceID:       "dev-laptop-1",
-				WorkspaceAlias: "repo",
+				ProjectID: "proj_child_1",
 			},
 		},
 		ExecutionTarget: &turn.ExecutionTarget{
-			Mode:           turn.ExecutionTargetModeNode,
-			DeviceID:       "dev-laptop-1",
-			WorkspaceAlias: "repo",
+			ProjectID: "proj_1",
 		},
 	}
 }
@@ -109,7 +105,11 @@ func requireEveryFieldSet(t *testing.T, path string, value reflect.Value) {
 	switch value.Kind() {
 	case reflect.Struct:
 		for i := range value.NumField() {
-			requireEveryFieldSet(t, path+"."+value.Type().Field(i).Name, value.Field(i))
+			field := value.Type().Field(i)
+			if field.Tag.Get("json") == "-" {
+				continue
+			}
+			requireEveryFieldSet(t, path+"."+field.Name, value.Field(i))
 		}
 	case reflect.Pointer:
 		if value.IsNil() {

@@ -1,9 +1,6 @@
 package config
 
 import (
-	"path/filepath"
-	"strings"
-
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/gittools"
 	"github.com/anggasct/aura/internal/modules/search"
@@ -31,7 +28,6 @@ const (
 )
 
 type Tools struct {
-	Workspace                 string                         `json:"workspace"`
 	MaxInlineResultBytes      int64                          `json:"max_inline_result_bytes"`
 	WorkspaceTaintScanEntries int                            `json:"workspace_taint_scan_entries"`
 	DeferredDiscovery         bool                           `json:"deferred_discovery"`
@@ -49,7 +45,6 @@ type Tools struct {
 
 func DefaultTools() *Tools {
 	return &Tools{
-		Workspace:                 "/srv/aura/workspace",
 		MaxInlineResultBytes:      65536,
 		WorkspaceTaintScanEntries: DefaultWorkspaceTaintScanEntries,
 		DeferredDiscovery:         DefaultDeferredDiscovery,
@@ -66,12 +61,6 @@ func DefaultTools() *Tools {
 func (t *Tools) Validate() error {
 	if t == nil {
 		return nil
-	}
-	if strings.TrimSpace(t.Workspace) == "" {
-		return configkit.Invalid("workspace", "must not be empty")
-	}
-	if !filepath.IsAbs(t.Workspace) {
-		return configkit.Invalid("workspace", "must be an absolute path")
 	}
 	if t.MaxInlineResultBytes <= 0 {
 		return configkit.Invalid("max_inline_result_bytes", "must be positive")

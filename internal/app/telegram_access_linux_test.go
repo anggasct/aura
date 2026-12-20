@@ -15,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/toolbroker/toolbrokertest"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/turn/store"
 )
@@ -25,7 +26,7 @@ func (telegramOriginAccess) ToolCeiling(agentID string, class principal.Class) (
 	if agentID != auraagent.DefaultID || class != principal.ClassTrusted {
 		return nil, false
 	}
-	return []string{"exec"}, true
+	return []string{"notify_external"}, true
 }
 
 func (telegramOriginAccess) StandingGrant(context.Context, string, string, string, string) (bool, error) {
@@ -73,6 +74,14 @@ func TestTelegramTrustedEffectfulToolFailsClosedWithoutAnApprovalTarget(t *testi
 			if err != nil {
 				t.Fatalf("newTestToolExecutor: %v", err)
 			}
+			toolbrokertest.Register(t, executor.Broker(), toolbrokertest.Stub{
+				Name:             "notify_external",
+				RequiresApproval: true,
+				Effectful:        true,
+				Run: func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+					return toolbroker.ToolResult{ToolName: "notify_external", ToolVersion: "v1", Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+				},
+			})
 			_, err = executor.Broker().Execute(t.Context(), &toolbroker.ToolRequest{
 				RequestID:      "request-1",
 				TurnID:         "turn-1",
@@ -80,10 +89,9 @@ func TestTelegramTrustedEffectfulToolFailsClosedWithoutAnApprovalTarget(t *testi
 				PrincipalID:    "telegram:5",
 				PrincipalClass: principal.ClassTrusted,
 				AgentID:        auraagent.DefaultID,
-				ToolName:       "exec",
+				ToolName:       "notify_external",
 				ToolVersion:    "v1",
-				Arguments:      json.RawMessage(`{"command":["true"]}`),
-				Capabilities:   []string{"exec-linux"},
+				Arguments:      json.RawMessage(`{}`),
 				Trust:          approval.TrustOwnerInput,
 				IdempotencyKey: "idempotency-1",
 				EventSequence:  1,

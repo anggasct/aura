@@ -161,7 +161,6 @@ func TestNewRefusesANilLiveEventsPublisher(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	cfg := appconfig.Default()
-	cfg.Tools.Workspace = t.TempDir()
 	_, executor, _, err := newToolBroker(&toolExecutorInput{
 		result:       &appconfig.LoadResult{Config: &cfg, CapabilityReport: capabilitytest.All(t)},
 		db:           db,

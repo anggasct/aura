@@ -60,10 +60,28 @@ const (
 	ExecutionTargetModeNode    = "node"
 )
 
+type ResolvedProjectFolder struct {
+	ID             string `json:"-"`
+	Alias          string `json:"-"`
+	Location       string `json:"-"`
+	DeviceID       string `json:"-"`
+	RootPath       string `json:"-"`
+	WorkspaceAlias string `json:"-"`
+	ReadOnly       bool   `json:"-"`
+	IsPrimary      bool   `json:"-"`
+	RootDigest     string `json:"-"`
+}
+
 type ExecutionTarget struct {
-	Mode           string `json:"mode"`
-	DeviceID       string `json:"device_id,omitempty"`
-	WorkspaceAlias string `json:"workspace_alias,omitempty"`
+	ProjectID           string                  `json:"project_id,omitempty"`
+	Mode                string                  `json:"-"`
+	DeviceID            string                  `json:"-"`
+	WorkspaceAlias      string                  `json:"-"`
+	ProjectSlug         string                  `json:"-"`
+	ProjectName         string                  `json:"-"`
+	ProjectInstructions string                  `json:"-"`
+	Folders             []ResolvedProjectFolder `json:"-"`
+	TargetDigest        string                  `json:"-"`
 }
 
 func (t *ExecutionTarget) Clone() *ExecutionTarget {
@@ -71,47 +89,80 @@ func (t *ExecutionTarget) Clone() *ExecutionTarget {
 		return nil
 	}
 	cp := *t
+	if len(t.Folders) > 0 {
+		cp.Folders = slices.Clone(t.Folders)
+	}
 	return &cp
+}
+
+func (t *ExecutionTarget) HasProject() bool {
+	return t != nil && strings.TrimSpace(t.ProjectID) != ""
+}
+
+func (t *ExecutionTarget) HasFolders() bool {
+	return t != nil && len(t.Folders) > 0
 }
 
 func (t *ExecutionTarget) IsNode() bool {
 	return t != nil && strings.EqualFold(strings.TrimSpace(t.Mode), ExecutionTargetModeNode)
 }
 
-func ValidateExecutionTarget(t *ExecutionTarget) (*ExecutionTarget, error) {
+func (t *ExecutionTarget) PrimaryFolder() (ResolvedProjectFolder, bool) {
+	if t == nil || len(t.Folders) == 0 {
+		return ResolvedProjectFolder{}, false
+	}
+	for i := range t.Folders {
+		if t.Folders[i].IsPrimary {
+			return t.Folders[i], true
+		}
+	}
+	return t.Folders[0], true
+}
+
+func (t *ExecutionTarget) FolderByAlias(alias string) (ResolvedProjectFolder, bool) {
+	if t == nil || len(t.Folders) == 0 {
+		return ResolvedProjectFolder{}, false
+	}
+	trimmed := strings.TrimSpace(alias)
+	if trimmed == "" {
+		return ResolvedProjectFolder{}, false
+	}
+	for i := range t.Folders {
+		if t.Folders[i].Alias == trimmed {
+			return t.Folders[i], true
+		}
+	}
+	return ResolvedProjectFolder{}, false
+}
+
+func ValidateExecutionTarget(t *ExecutionTarget) (*ExecutionTarget, bool, error) {
 	if t == nil {
-		return &ExecutionTarget{Mode: ExecutionTargetModeStation}, nil
+		return nil, false, nil
 	}
-	mode := strings.ToLower(strings.TrimSpace(t.Mode))
-	if mode == "" || mode == ExecutionTargetModeStation {
-		return &ExecutionTarget{Mode: ExecutionTargetModeStation}, nil
+	projectID := strings.TrimSpace(t.ProjectID)
+	if projectID == "" {
+		return nil, false, nil
 	}
-	if mode != ExecutionTargetModeNode {
-		return nil, invalidArgument("execution_target.mode must be station or node")
+	if len(projectID) > 64 {
+		return nil, false, invalidArgument("execution_target.project_id exceeds 64 characters")
 	}
-	deviceID := strings.TrimSpace(t.DeviceID)
-	if deviceID == "" {
-		return nil, invalidArgument("execution_target.device_id is required when mode is node")
-	}
-	wsAlias := strings.TrimSpace(t.WorkspaceAlias)
-	if len(wsAlias) > 64 {
-		return nil, invalidArgument("execution_target.workspace_alias exceeds 64 characters")
-	}
-	return &ExecutionTarget{
-		Mode:           ExecutionTargetModeNode,
-		DeviceID:       deviceID,
-		WorkspaceAlias: wsAlias,
-	}, nil
+	return &ExecutionTarget{ProjectID: projectID}, true, nil
 }
 
 func ResolveExecutionTarget(turnOverride, sessionDefault *ExecutionTarget) *ExecutionTarget {
+	if turnOverride != nil && strings.TrimSpace(turnOverride.ProjectID) != "" {
+		return turnOverride.Clone()
+	}
+	if sessionDefault != nil && strings.TrimSpace(sessionDefault.ProjectID) != "" {
+		return sessionDefault.Clone()
+	}
 	if turnOverride != nil && strings.TrimSpace(turnOverride.Mode) != "" {
 		return turnOverride.Clone()
 	}
 	if sessionDefault != nil && strings.TrimSpace(sessionDefault.Mode) != "" {
 		return sessionDefault.Clone()
 	}
-	return &ExecutionTarget{Mode: ExecutionTargetModeStation}
+	return nil
 }
 
 type DelegationContext struct {

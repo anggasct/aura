@@ -10,12 +10,32 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 func TestAppPatchSessionSlashedAndNewSessions(t *testing.T) {
 	t.Parallel()
 	rig := newTestRig(t)
+	projectStore := rig.projects
 	_, tok, _ := rig.pairDevice(t, []string{"chat"})
+
+	proj, err := projectStore.CreateProject(t.Context(), &workspace.CreateProjectRequest{
+		OwnerID: principal.OwnerID,
+		Name:    "Aura Core",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	archivedProj, err := projectStore.CreateProject(t.Context(), &workspace.CreateProjectRequest{
+		OwnerID: principal.OwnerID,
+		Name:    "Old Archive",
+	})
+	if err != nil {
+		t.Fatalf("CreateProject archived: %v", err)
+	}
+	if _, err := projectStore.SetProjectArchived(t.Context(), principal.OwnerID, archivedProj.ID, true); err != nil {
+		t.Fatalf("SetProjectArchived: %v", err)
+	}
 
 	existingSlashed := "main/app/aaaaaaaaaaaaaaaaaaaaaaaaaa"
 	newSlashed := "main/app/bbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -78,31 +98,30 @@ func TestAppPatchSessionSlashedAndNewSessions(t *testing.T) {
 		return resp.StatusCode, buf.Bytes()
 	}
 
-	t.Run("existing slashed session sets node target and resets to station", func(t *testing.T) {
-		status, raw := doPatch(t, "/v1/app/sessions/"+existingSlashed, `{"execution_target":{"mode":"node","device_id":"dev_mac_1","workspace_alias":"repo"}}`)
+	t.Run("existing slashed session sets project_id and resets to General", func(t *testing.T) {
+		status, raw := doPatch(t, "/v1/app/sessions/"+existingSlashed, `{"project_id":"`+proj.ID+`"}`)
 		if status != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", status, string(raw))
 		}
 		var out struct {
-			SessionID       string                `json:"session_id"`
-			ExecutionTarget *turn.ExecutionTarget `json:"execution_target"`
+			SessionID string  `json:"session_id"`
+			ProjectID *string `json:"project_id"`
 		}
 		if err := json.Unmarshal(raw, &out); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if out.SessionID != existingSlashed || out.ExecutionTarget == nil || out.ExecutionTarget.Mode != turn.ExecutionTargetModeNode || out.ExecutionTarget.DeviceID != "dev_mac_1" || out.ExecutionTarget.WorkspaceAlias != "repo" {
+		if out.SessionID != existingSlashed || out.ProjectID == nil || *out.ProjectID != proj.ID {
 			t.Fatalf("unexpected response: %+v", out)
 		}
 		stored, err := svc.Get(t.Context(), existingSlashed)
 		if err != nil {
 			t.Fatalf("Get session: %v", err)
 		}
-		storedTarget := turnstore.GetSessionExecutionTarget(&stored)
-		if storedTarget == nil || storedTarget.Mode != turn.ExecutionTargetModeNode || storedTarget.DeviceID != "dev_mac_1" {
-			t.Fatalf("stored execution_target = %+v, want node/dev_mac_1", storedTarget)
+		if stored.ProjectID != proj.ID {
+			t.Fatalf("stored project_id = %q, want %q", stored.ProjectID, proj.ID)
 		}
 
-		status, raw = doPatch(t, "/v1/app/sessions/"+existingSlashed, `{"execution_target":{"mode":"station"}}`)
+		status, raw = doPatch(t, "/v1/app/sessions/"+existingSlashed, `{"project_id":null}`)
 		if status != http.StatusOK {
 			t.Fatalf("reset status = %d, want 200; body=%s", status, string(raw))
 		}
@@ -110,14 +129,13 @@ func TestAppPatchSessionSlashedAndNewSessions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Get session after reset: %v", err)
 		}
-		resetTarget := turnstore.GetSessionExecutionTarget(&stored)
-		if resetTarget != nil && resetTarget.Mode != turn.ExecutionTargetModeStation {
-			t.Fatalf("stored execution_target after reset = %+v, want station/nil", resetTarget)
+		if stored.ProjectID != "" {
+			t.Fatalf("stored project_id after reset = %q, want empty", stored.ProjectID)
 		}
 	})
 
 	t.Run("brand new native slashed session is created for owner", func(t *testing.T) {
-		status, raw := doPatch(t, "/v1/app/sessions/"+newSlashed, `{"execution_target":{"mode":"node","device_id":"dev_win_2"}}`)
+		status, raw := doPatch(t, "/v1/app/sessions/"+newSlashed, `{"project_id":"`+proj.ID+`"}`)
 		if status != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", status, string(raw))
 		}
@@ -125,31 +143,27 @@ func TestAppPatchSessionSlashedAndNewSessions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Get newly created session: %v", err)
 		}
-		if stored.OwnerID != principal.OwnerID || stored.AgentID != "main" {
-			t.Fatalf("stored owner/agent = %q/%q", stored.OwnerID, stored.AgentID)
-		}
-		storedTarget := turnstore.GetSessionExecutionTarget(&stored)
-		if storedTarget == nil || storedTarget.Mode != turn.ExecutionTargetModeNode || storedTarget.DeviceID != "dev_win_2" {
-			t.Fatalf("stored execution_target = %+v, want node/dev_win_2", storedTarget)
+		if stored.OwnerID != principal.OwnerID || stored.AgentID != "main" || stored.ProjectID != proj.ID {
+			t.Fatalf("stored owner/agent/project = %q/%q/%q", stored.OwnerID, stored.AgentID, stored.ProjectID)
 		}
 	})
 
 	t.Run("existing legacy non-slashed session still patches", func(t *testing.T) {
-		status, raw := doPatch(t, "/v1/app/sessions/"+legacyID, `{"execution_target":{"mode":"node","device_id":"dev_legacy"}}`)
+		status, raw := doPatch(t, "/v1/app/sessions/"+legacyID, `{"project_id":"`+proj.ID+`"}`)
 		if status != http.StatusOK {
 			t.Fatalf("status = %d, want 200; body=%s", status, string(raw))
 		}
 	})
 
 	t.Run("cross-owner slashed session is forbidden", func(t *testing.T) {
-		status, _ := doPatch(t, "/v1/app/sessions/"+otherOwnerSlashed, `{"execution_target":{"mode":"node","device_id":"dev_mac_1"}}`)
+		status, _ := doPatch(t, "/v1/app/sessions/"+otherOwnerSlashed, `{"project_id":"`+proj.ID+`"}`)
 		if status != http.StatusForbidden {
 			t.Fatalf("status = %d, want 403", status)
 		}
 	})
 
 	t.Run("reserved internal session is forbidden", func(t *testing.T) {
-		status, _ := doPatch(t, "/v1/app/sessions/wf-run-1", `{"execution_target":{"mode":"node","device_id":"dev_mac_1"}}`)
+		status, _ := doPatch(t, "/v1/app/sessions/wf-run-1", `{"project_id":"`+proj.ID+`"}`)
 		if status != http.StatusForbidden {
 			t.Fatalf("status = %d, want 403", status)
 		}
@@ -157,20 +171,31 @@ func TestAppPatchSessionSlashedAndNewSessions(t *testing.T) {
 
 	t.Run("non-native missing session returns not found", func(t *testing.T) {
 		for _, id := range []string{"missing-session", "main/app/too-short", existingSlashed + "/extra"} {
-			status, _ := doPatch(t, "/v1/app/sessions/"+id, `{"execution_target":{"mode":"node","device_id":"dev_mac_1"}}`)
+			status, _ := doPatch(t, "/v1/app/sessions/"+id, `{"project_id":"`+proj.ID+`"}`)
 			if status != http.StatusNotFound {
 				t.Fatalf("id=%q status = %d, want 404", id, status)
 			}
 		}
 	})
 
-	t.Run("invalid execution_target fails before creating brand-new session", func(t *testing.T) {
-		status, _ := doPatch(t, "/v1/app/sessions/"+invalidPayloadSlashed, `{"execution_target":{"mode":"node"}}`)
-		if status != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", status)
+	t.Run("archived or unknown project fails before creating brand-new session", func(t *testing.T) {
+		status, _ := doPatch(t, "/v1/app/sessions/"+invalidPayloadSlashed, `{"project_id":"`+archivedProj.ID+`"}`)
+		if status != http.StatusConflict {
+			t.Fatalf("archived status = %d, want 409", status)
+		}
+		status, _ = doPatch(t, "/v1/app/sessions/"+invalidPayloadSlashed, `{"project_id":"proj_nonexistent"}`)
+		if status != http.StatusNotFound {
+			t.Fatalf("missing project status = %d, want 404", status)
 		}
 		if _, err := svc.Get(t.Context(), invalidPayloadSlashed); err == nil {
-			t.Fatalf("session %s should not have been created on invalid payload", invalidPayloadSlashed)
+			t.Fatalf("session %s should not have been created on invalid project_id", invalidPayloadSlashed)
+		}
+	})
+
+	t.Run("legacy execution_target payload is rejected", func(t *testing.T) {
+		status, _ := doPatch(t, "/v1/app/sessions/"+existingSlashed, `{"execution_target":{"mode":"node","device_id":"dev_mac_1"}}`)
+		if status != http.StatusBadRequest {
+			t.Fatalf("legacy execution_target status = %d, want 400", status)
 		}
 	})
 
@@ -183,7 +208,7 @@ func TestAppPatchSessionSlashedAndNewSessions(t *testing.T) {
 		if titleStatus != http.StatusOK {
 			t.Fatalf("PATCH /title status = %d, want 200; body=%s", titleStatus, string(titleRaw))
 		}
-		eventsStatus, _ := doPatch(t, "/v1/app/sessions/"+existingSlashed+"/events", `{"execution_target":{"mode":"station"}}`)
+		eventsStatus, _ := doPatch(t, "/v1/app/sessions/"+existingSlashed+"/events", `{"project_id":null}`)
 		if eventsStatus != http.StatusNotFound {
 			t.Fatalf("PATCH /events status = %d, want 404", eventsStatus)
 		}

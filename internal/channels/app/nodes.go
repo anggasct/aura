@@ -223,6 +223,7 @@ func (h *Handler) routeNodeTargetActions(w http.ResponseWriter, r *http.Request,
 			writeNodeServiceError(w, err)
 			return true
 		}
+		h.BroadcastNodePresenceProjects(r.Context(), dev.OwnerID, targetDeviceID)
 		writeRawJSON(w, http.StatusOK, respRaw)
 		return true
 
@@ -285,6 +286,7 @@ func (h *Handler) routeNodeTargetActions(w http.ResponseWriter, r *http.Request,
 			writeNodeServiceError(w, err)
 			return true
 		}
+		h.BroadcastNodePresenceProjects(r.Context(), dev.OwnerID, targetDeviceID)
 		writeRawJSON(w, http.StatusOK, respRaw)
 		return true
 
@@ -302,6 +304,7 @@ func (h *Handler) routeNodeTargetActions(w http.ResponseWriter, r *http.Request,
 				writeNodeServiceError(w, err)
 				return true
 			}
+			h.BroadcastNodePresenceProjects(r.Context(), dev.OwnerID, targetDeviceID)
 			writeRawJSON(w, http.StatusAccepted, respRaw)
 			return true
 		case "disable":
@@ -310,6 +313,7 @@ func (h *Handler) routeNodeTargetActions(w http.ResponseWriter, r *http.Request,
 				writeNodeServiceError(w, err)
 				return true
 			}
+			h.BroadcastNodePresenceProjects(r.Context(), dev.OwnerID, targetDeviceID)
 			writeRawJSON(w, http.StatusOK, respRaw)
 			return true
 		default:

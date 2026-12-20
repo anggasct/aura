@@ -43,7 +43,7 @@ func ToolDefinitions() []tools.Definition {
 			Name:                 ReadFileToolName,
 			Version:              tools.Version,
 			Description:          "Read a file in the workspace with optional start_line, end_line, and max_bytes limits.",
-			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/read_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"max_bytes":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
+			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/read_file/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"path":{"type":"string","minLength":1},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"max_bytes":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
 			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
 			Validator:            validateReadFile,
@@ -52,12 +52,12 @@ func ToolDefinitions() []tools.Definition {
 			Name:                    WriteFileToolName,
 			Version:                 tools.Version,
 			Description:             "Create, overwrite, or append to a file in the workspace. Prefer edit_file for targeted changes to existing files.",
-			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/write_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"overwrite":{"type":"boolean"},"append":{"type":"boolean"}},"required":["path","content"],"additionalProperties":false}`),
+			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/write_file/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"path":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"overwrite":{"type":"boolean"},"append":{"type":"boolean"}},"required":["path","content"],"additionalProperties":false}`),
 			RequiredCapabilities:    []string{"workspace-write"},
 			Effectful:               true,
 			StateChanging:           true,
 			ExactDisplay:            true,
-			Display:                 []string{"path", "overwrite", "append", "content"},
+			Display:                 []string{"folder", "path", "overwrite", "append", "content"},
 			InvalidatesCacheDomains: []string{"workspace"},
 			Validator:               validateWriteFile,
 		},
@@ -65,12 +65,12 @@ func ToolDefinitions() []tools.Definition {
 			Name:                    EditFileToolName,
 			Version:                 tools.Version,
 			Description:             "Replace an exact target substring in a workspace file with replacement, optionally scoped by start_line/end_line or replace_all.",
-			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/edit_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"target":{"type":"string","minLength":1},"replacement":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"replace_all":{"type":"boolean"}},"required":["path","target","replacement"],"additionalProperties":false}`),
+			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/edit_file/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"path":{"type":"string","minLength":1},"target":{"type":"string","minLength":1},"replacement":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"replace_all":{"type":"boolean"}},"required":["path","target","replacement"],"additionalProperties":false}`),
 			RequiredCapabilities:    []string{"workspace-write"},
 			Effectful:               true,
 			StateChanging:           true,
 			ExactDisplay:            true,
-			Display:                 []string{"path", "replace_all", "start_line", "end_line", "target", "replacement"},
+			Display:                 []string{"folder", "path", "replace_all", "start_line", "end_line", "target", "replacement"},
 			InvalidatesCacheDomains: []string{"workspace"},
 			Validator:               validateEditFile,
 		},
@@ -78,12 +78,12 @@ func ToolDefinitions() []tools.Definition {
 			Name:                    MultiEditToolName,
 			Version:                 tools.Version,
 			Description:             "Atomically validate and apply multiple exact text replacements across one or more workspace files in a single call. All edits are verified before any file is written; if any edit fails, zero files are modified.",
-			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/multi_edit/v1","type":"object","properties":{"edits":{"type":"array","minItems":1,"maxItems":50,"items":{"type":"object","properties":{"path":{"type":"string","minLength":1},"target":{"type":"string","minLength":1},"replacement":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"replace_all":{"type":"boolean"}},"required":["path","target","replacement"],"additionalProperties":false}}},"required":["edits"],"additionalProperties":false}`),
+			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/multi_edit/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"edits":{"type":"array","minItems":1,"maxItems":50,"items":{"type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"path":{"type":"string","minLength":1},"target":{"type":"string","minLength":1},"replacement":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"replace_all":{"type":"boolean"}},"required":["path","target","replacement"],"additionalProperties":false}}},"required":["edits"],"additionalProperties":false}`),
 			RequiredCapabilities:    []string{"workspace-write"},
 			Effectful:               true,
 			StateChanging:           true,
 			ExactDisplay:            true,
-			Display:                 []string{"edits"},
+			Display:                 []string{"folder", "edits"},
 			InvalidatesCacheDomains: []string{"workspace"},
 			Validator:               validateMultiEdit,
 		},
@@ -91,13 +91,13 @@ func ToolDefinitions() []tools.Definition {
 			Name:                    DeleteFileToolName,
 			Version:                 tools.Version,
 			Description:             "Delete a single regular file in the workspace. Refuses directories and symlinks.",
-			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/delete_file/v1","type":"object","properties":{"path":{"type":"string","minLength":1}},"required":["path"],"additionalProperties":false}`),
+			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/delete_file/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"path":{"type":"string","minLength":1}},"required":["path"],"additionalProperties":false}`),
 			RequiredCapabilities:    []string{"workspace-write"},
 			RequiresApproval:        true,
 			Effectful:               true,
 			StateChanging:           true,
 			ExactDisplay:            true,
-			Display:                 []string{"path"},
+			Display:                 []string{"folder", "path"},
 			InvalidatesCacheDomains: []string{"workspace"},
 			Validator:               validateDeleteFile,
 		},
@@ -105,12 +105,12 @@ func ToolDefinitions() []tools.Definition {
 			Name:                    MoveFileToolName,
 			Version:                 tools.Version,
 			Description:             "Move or rename a file or directory within the workspace. Refuses overwriting an existing destination unless overwrite is true.",
-			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/move_file/v1","type":"object","properties":{"source":{"type":"string","minLength":1},"destination":{"type":"string","minLength":1},"overwrite":{"type":"boolean"}},"required":["source","destination"],"additionalProperties":false}`),
+			Schema:                  []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/move_file/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"source":{"type":"string","minLength":1},"destination":{"type":"string","minLength":1},"overwrite":{"type":"boolean"}},"required":["source","destination"],"additionalProperties":false}`),
 			RequiredCapabilities:    []string{"workspace-write"},
 			Effectful:               true,
 			StateChanging:           true,
 			ExactDisplay:            true,
-			Display:                 []string{"source", "destination", "overwrite"},
+			Display:                 []string{"folder", "source", "destination", "overwrite"},
 			InvalidatesCacheDomains: []string{"workspace"},
 			Validator:               validateMoveFile,
 		},
@@ -118,7 +118,7 @@ func ToolDefinitions() []tools.Definition {
 			Name:                 ListDirToolName,
 			Version:              tools.Version,
 			Description:          "List entries in a workspace directory, optionally recursively.",
-			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/list_dir/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"recursive":{"type":"boolean"}},"required":["path"],"additionalProperties":false}`),
+			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/list_dir/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"path":{"type":"string","minLength":1},"recursive":{"type":"boolean"}},"required":["path"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
 			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
 			Validator:            validateListDir,
@@ -127,7 +127,7 @@ func ToolDefinitions() []tools.Definition {
 			Name:                 GrepSearchToolName,
 			Version:              tools.Version,
 			Description:          "Search text or regex patterns across workspace files with optional path, glob include, case_sensitive, respect_gitignore (default true), and max_matches filters.",
-			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/grep_search/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"pattern":{"type":"string","minLength":1,"maxLength":512},"regex":{"type":"boolean"},"case_sensitive":{"type":"boolean"},"include":{"type":"string","minLength":1,"maxLength":128},"max_matches":{"type":"integer","minimum":1,"maximum":500},"respect_gitignore":{"type":"boolean"}},"required":["pattern"],"additionalProperties":false}`),
+			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/grep_search/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"path":{"type":"string","minLength":1},"pattern":{"type":"string","minLength":1,"maxLength":512},"regex":{"type":"boolean"},"case_sensitive":{"type":"boolean"},"include":{"type":"string","minLength":1,"maxLength":128},"max_matches":{"type":"integer","minimum":1,"maximum":500},"respect_gitignore":{"type":"boolean"}},"required":["pattern"],"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
 			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
 			Validator:            validateGrepSearch,
@@ -136,7 +136,7 @@ func ToolDefinitions() []tools.Definition {
 			Name:                 FindFilesToolName,
 			Version:              tools.Version,
 			Description:          "Find workspace files by optional path, glob pattern, max_depth, max_results, and respect_gitignore (default true).",
-			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/find_files/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"pattern":{"type":"string","minLength":1,"maxLength":128},"max_depth":{"type":"integer","minimum":0,"maximum":32},"max_results":{"type":"integer","minimum":1,"maximum":500},"respect_gitignore":{"type":"boolean"}},"additionalProperties":false}`),
+			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/find_files/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"path":{"type":"string","minLength":1},"pattern":{"type":"string","minLength":1,"maxLength":128},"max_depth":{"type":"integer","minimum":0,"maximum":32},"max_results":{"type":"integer","minimum":1,"maximum":500},"respect_gitignore":{"type":"boolean"}},"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
 			ReadCache:            &tools.ReadCachePolicy{Cacheable: true, Domain: "workspace", DefaultTTL: 15 * time.Second},
 			Validator:            validateFindFiles,
@@ -145,7 +145,7 @@ func ToolDefinitions() []tools.Definition {
 			Name:                 InspectImageToolName,
 			Version:              tools.Version,
 			Description:          "Inspect a local image file in the workspace or a current-session artifact using vision. Validates format and strips metadata before attaching it to the turn.",
-			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/inspect_image/v1","type":"object","properties":{"path":{"type":"string","minLength":1},"artifact_id":{"type":"string","minLength":1,"maxLength":128},"detail":{"type":"string","enum":["auto","low","high"]}},"additionalProperties":false}`),
+			Schema:               []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/inspect_image/v1","type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":64},"path":{"type":"string","minLength":1},"artifact_id":{"type":"string","minLength":1,"maxLength":128},"detail":{"type":"string","enum":["auto","low","high"]}},"additionalProperties":false}`),
 			RequiredCapabilities: []string{"workspace-read"},
 			UntrustedOutput:      true,
 			Validator:            validateInspectImage,
@@ -203,7 +203,10 @@ func validateReadFile(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "path", "start_line", "end_line", "max_bytes"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "path", "start_line", "end_line", "max_bytes"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "folder", 64); err != nil {
 		return nil, err
 	}
 	if err := tools.ValidateString(value, "path"); err != nil {
@@ -223,7 +226,10 @@ func validateWriteFile(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "path", "content", "overwrite", "append"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "path", "content", "overwrite", "append"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "folder", 64); err != nil {
 		return nil, err
 	}
 	if err := tools.ValidateString(value, "path"); err != nil {
@@ -247,7 +253,10 @@ func validateWriteFile(raw json.RawMessage) (json.RawMessage, error) {
 }
 
 func validateEditEntry(value map[string]any) error {
-	if err := tools.RejectUnknown(value, "path", "target", "replacement", "start_line", "end_line", "replace_all"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "path", "target", "replacement", "start_line", "end_line", "replace_all"); err != nil {
+		return err
+	}
+	if err := validateOptionalNonEmptyString(value, "folder", 64); err != nil {
 		return err
 	}
 	if err := tools.ValidateString(value, "path"); err != nil {
@@ -285,7 +294,10 @@ func validateMultiEdit(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "edits"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "edits"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "folder", 64); err != nil {
 		return nil, err
 	}
 	rawEdits, ok := value["edits"]
@@ -316,7 +328,10 @@ func validateDeleteFile(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "path"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "path"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "folder", 64); err != nil {
 		return nil, err
 	}
 	if err := tools.ValidateString(value, "path"); err != nil {
@@ -330,7 +345,10 @@ func validateMoveFile(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "source", "destination", "overwrite"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "source", "destination", "overwrite"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "folder", 64); err != nil {
 		return nil, err
 	}
 	if err := tools.ValidateString(value, "source"); err != nil {
@@ -350,7 +368,10 @@ func validateListDir(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "path", "recursive"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "path", "recursive"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "folder", 64); err != nil {
 		return nil, err
 	}
 	if err := tools.ValidateString(value, "path"); err != nil {
@@ -367,7 +388,10 @@ func validateGrepSearch(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "path", "pattern", "regex", "case_sensitive", "include", "max_matches", "respect_gitignore"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "path", "pattern", "regex", "case_sensitive", "include", "max_matches", "respect_gitignore"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "folder", 64); err != nil {
 		return nil, err
 	}
 	if err := validateOptionalNonEmptyString(value, "path", 0); err != nil {
@@ -403,7 +427,10 @@ func validateFindFiles(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "path", "pattern", "max_depth", "max_results", "respect_gitignore"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "path", "pattern", "max_depth", "max_results", "respect_gitignore"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "folder", 64); err != nil {
 		return nil, err
 	}
 	if err := validateOptionalNonEmptyString(value, "path", 0); err != nil {
@@ -496,7 +523,10 @@ func validateInspectImage(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "path", "artifact_id", "detail"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "path", "artifact_id", "detail"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalNonEmptyString(value, "folder", 64); err != nil {
 		return nil, err
 	}
 	_, hasPath := value["path"]

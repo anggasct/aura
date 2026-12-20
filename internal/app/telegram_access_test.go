@@ -19,8 +19,7 @@ func writeTelegramAccessConfig(t *testing.T) string {
 	content := `version: 1
 storage:
   path: ` + dataRoot + `
-tools:
-  workspace: ` + t.TempDir() + `
+tools: {}
 owner:
   identities: ["telegram:777"]
 channels:

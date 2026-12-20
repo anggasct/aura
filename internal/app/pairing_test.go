@@ -246,8 +246,7 @@ func writePrincipalCLIConfig(t *testing.T) string {
 	content := `version: 1
 storage:
   path: ` + dataRoot + `
-tools:
-  workspace: ` + t.TempDir() + `
+tools: {}
 owner:
   identities: ["discord:777"]
 channels:
