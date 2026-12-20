@@ -60,15 +60,16 @@ func startProcess(ctx context.Context, spec *Spec, opts ProcessOptions, command 
 		return nil, err
 	}
 	payload, err := json.Marshal(childConfig{
-		Profile:        preparedSpec.Profile,
-		WorkingDir:     preparedSpec.WorkingDir,
-		Subdir:         preparedSpec.Subdir,
-		ReadOnlyPaths:  preparedSpec.ReadOnlyPaths,
-		ReadWritePaths: preparedSpec.ReadWritePaths,
-		AllowEnv:       preparedSpec.AllowEnv,
-		Limits:         preparedSpec.Limits,
-		Command:        resolved,
-		Args:           args,
+		Profile:            preparedSpec.Profile,
+		WorkingDir:         preparedSpec.WorkingDir,
+		WorkingDirReadOnly: preparedSpec.WorkingDirReadOnly,
+		Subdir:             preparedSpec.Subdir,
+		ReadOnlyPaths:      preparedSpec.ReadOnlyPaths,
+		ReadWritePaths:     preparedSpec.ReadWritePaths,
+		AllowEnv:           preparedSpec.AllowEnv,
+		Limits:             preparedSpec.Limits,
+		Command:            resolved,
+		Args:               args,
 	})
 	if err != nil {
 		removeScratch(scratch)

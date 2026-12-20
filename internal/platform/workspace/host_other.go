@@ -15,3 +15,7 @@ func OpenHost(string) (*os.File, error) {
 func OpenHostDir(string) (*os.Root, error) {
 	return nil, fault.New(ErrorCodeUnsupported, "host directories require a Unix platform")
 }
+
+func stationRootIdentity(os.FileInfo) string {
+	return ""
+}

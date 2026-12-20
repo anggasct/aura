@@ -85,7 +85,7 @@ func TestTurnStore_ListOwnerSessionsAndForkOrigin(t *testing.T) {
 		t.Fatalf("latestSeq = %d, want 2", latestSeq)
 	}
 
-	page1, err := ts.ListOwnerSessions(ctx, turnstore.ListSessionsFilter{
+	page1, err := ts.ListOwnerSessions(ctx, &turnstore.ListSessionsFilter{
 		OwnerID: principal.OwnerID,
 		Limit:   2,
 	})
@@ -102,7 +102,7 @@ func TestTurnStore_ListOwnerSessionsAndForkOrigin(t *testing.T) {
 		t.Fatalf("page1[1] = %+v, want ops app session", page1.Sessions[1])
 	}
 
-	page2, err := ts.ListOwnerSessions(ctx, turnstore.ListSessionsFilter{
+	page2, err := ts.ListOwnerSessions(ctx, &turnstore.ListSessionsFilter{
 		OwnerID: principal.OwnerID,
 		Cursor:  page1.NextCursor,
 		Limit:   2,
@@ -117,7 +117,7 @@ func TestTurnStore_ListOwnerSessionsAndForkOrigin(t *testing.T) {
 		t.Fatalf("page2 origins = (%q,%q), want (telegram,discord)", page2.Sessions[0].Origin, page2.Sessions[1].Origin)
 	}
 
-	appOnly, err := ts.ListOwnerSessions(ctx, turnstore.ListSessionsFilter{
+	appOnly, err := ts.ListOwnerSessions(ctx, &turnstore.ListSessionsFilter{
 		OwnerID: principal.OwnerID,
 		Origin:  "app",
 	})

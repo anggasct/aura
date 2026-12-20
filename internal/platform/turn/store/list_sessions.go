@@ -17,16 +17,18 @@ import (
 const (
 	defaultListSessionsLimit = 20
 	maxListSessionsLimit     = 100
+	ProjectFilterNone        = "none"
 
 	internalSessionPredicate = "(s.id GLOB 'wf-*' OR s.id GLOB 'cron:*' OR s.id GLOB 'child:*' OR s.id GLOB 'child/*' OR s.id GLOB 'broadcast:*')"
 )
 
 type ListSessionsFilter struct {
-	OwnerID string
-	AgentID string
-	Origin  string
-	Cursor  string
-	Limit   int
+	OwnerID   string
+	AgentID   string
+	Origin    string
+	ProjectID string
+	Cursor    string
+	Limit     int
 }
 
 type SessionSummary struct {
@@ -37,6 +39,7 @@ type SessionSummary struct {
 	DeliveryMode    turn.DeliveryMode `json:"delivery_mode,omitempty"`
 	Title           string            `json:"title,omitempty"`
 	TitleLocked     bool              `json:"title_locked,omitempty"`
+	ProjectID       string            `json:"project_id,omitempty"`
 	SourceSessionID string            `json:"source_session_id,omitempty"`
 	LastSequence    uint64            `json:"last_sequence"`
 	Tainted         bool              `json:"tainted"`
@@ -79,9 +82,12 @@ func decodeSessionListCursor(cursor string) (sessionListCursor, error) {
 	return c, nil
 }
 
-func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFilter) (ListSessionsPage, error) {
+func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsFilter) (ListSessionsPage, error) {
 	if s == nil || s.db == nil {
 		return ListSessionsPage{}, errNilArgument("db")
+	}
+	if filter == nil {
+		return ListSessionsPage{}, errNilArgument("filter")
 	}
 	ownerID := strings.TrimSpace(filter.OwnerID)
 	if ownerID == "" {
@@ -108,6 +114,14 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 		conds = append(conds, "s.origin = ?")
 		args = append(args, origin)
 	}
+	if projectFilter := strings.TrimSpace(filter.ProjectID); projectFilter != "" {
+		if strings.EqualFold(projectFilter, ProjectFilterNone) {
+			conds = append(conds, "s.project_id IS NULL")
+		} else {
+			conds = append(conds, "s.project_id = ?")
+			args = append(args, projectFilter)
+		}
+	}
 	if cursorRaw := strings.TrimSpace(filter.Cursor); cursorRaw != "" {
 		cur, err := decodeSessionListCursor(cursorRaw)
 		if err != nil {
@@ -126,6 +140,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 			s.delivery_mode,
 			s.title,
 			s.title_locked,
+			s.project_id,
 			s.metadata_json,
 			s.created_at,
 			s.updated_at,
@@ -153,6 +168,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 		var item SessionSummary
 		var deliveryModeRaw, metaRaw, createdRaw, updatedRaw string
 		var titleLocked int
+		var projectID sql.NullString
 		var lastSeqDB int64
 		var tainted int
 		if err := rows.Scan(
@@ -163,6 +179,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 			&deliveryModeRaw,
 			&item.Title,
 			&titleLocked,
+			&projectID,
 			&metaRaw,
 			&createdRaw,
 			&updatedRaw,
@@ -174,6 +191,9 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter ListSessionsFi
 		}
 		item.DeliveryMode = turn.DeliveryMode(deliveryModeRaw)
 		item.TitleLocked = titleLocked != 0
+		if projectID.Valid {
+			item.ProjectID = projectID.String
+		}
 		if len(items) == limit {
 			hasMore = true
 			break

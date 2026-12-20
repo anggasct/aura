@@ -56,7 +56,7 @@ func (s *testSessionStore) ListEventsPage(ctx context.Context, filter turnstore.
 	return s.ts.ListEventsPage(ctx, filter)
 }
 
-func (s *testSessionStore) ListOwnerSessions(ctx context.Context, filter turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error) {
+func (s *testSessionStore) ListOwnerSessions(ctx context.Context, filter *turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error) {
 	return s.ts.ListOwnerSessions(ctx, filter)
 }
 

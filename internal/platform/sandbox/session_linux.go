@@ -53,8 +53,15 @@ func launchSession(ctx context.Context, cgroups *cgroupHost, req *SessionRequest
 		return nil, err
 	}
 	payload, err := json.Marshal(childConfig{
-		Profile: spec.Profile, WorkingDir: spec.WorkingDir, ReadOnlyPaths: spec.ReadOnlyPaths, ReadWritePaths: spec.ReadWritePaths,
-		AllowEnv: spec.AllowEnv, Limits: spec.Limits, Command: resolved, Args: req.Arguments,
+		Profile:            spec.Profile,
+		WorkingDir:         spec.WorkingDir,
+		WorkingDirReadOnly: spec.WorkingDirReadOnly,
+		ReadOnlyPaths:      spec.ReadOnlyPaths,
+		ReadWritePaths:     spec.ReadWritePaths,
+		AllowEnv:           spec.AllowEnv,
+		Limits:             spec.Limits,
+		Command:            resolved,
+		Args:               req.Arguments,
 	})
 	if err != nil {
 		return nil, Errorf(ErrorCodeSandboxInitFailed, "encode child config: %v", err)

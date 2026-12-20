@@ -45,7 +45,7 @@ type SessionStore interface {
 	Get(ctx context.Context, sessionID string) (turn.Session, error)
 	ListEvents(ctx context.Context, sessionID string, afterSequence uint64, limit int) ([]turn.Event, error)
 	ListEventsPage(ctx context.Context, filter turnstore.ListEventsFilter) (turnstore.ListEventsPage, error)
-	ListOwnerSessions(ctx context.Context, filter turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error)
+	ListOwnerSessions(ctx context.Context, filter *turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error)
 	LatestSessionSequence(ctx context.Context, sessionID string) (uint64, error)
 	ForkSession(ctx context.Context, req *turnstore.ForkRequest) (*turnstore.ForkResult, error)
 	SetSessionDeliveryMode(ctx context.Context, sessionID string, mode turn.DeliveryMode) error
@@ -899,7 +899,7 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 		}
 		limit = parsed
 	}
-	page, err := h.sessions.ListOwnerSessions(r.Context(), turnstore.ListSessionsFilter{
+	page, err := h.sessions.ListOwnerSessions(r.Context(), &turnstore.ListSessionsFilter{
 		OwnerID: dev.OwnerID,
 		AgentID: q.Get("agent_id"),
 		Origin:  q.Get("origin"),

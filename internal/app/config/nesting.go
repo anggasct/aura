@@ -4,15 +4,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/storage"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 func ContainsPath(outer, inner string) bool {
-	relative, err := filepath.Rel(resolvedPath(outer), resolvedPath(inner))
-	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+	return workspace.ContainsPath(outer, inner)
 }
 
 func resolvedPath(path string) string {

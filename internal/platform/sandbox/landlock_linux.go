@@ -183,7 +183,7 @@ func applyLandlock(spec *Spec) error {
 		}
 	}
 	workingDirAccess := writeMask
-	if spec.Profile.workingDirReadOnly() {
+	if spec.Profile.workingDirReadOnly() || spec.WorkingDirReadOnly {
 		workingDirAccess = landlockReadMask
 	}
 	if err := addLandlockRule(int(ruleset), spec.WorkingDir, workingDirAccess); err != nil {

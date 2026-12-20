@@ -118,6 +118,16 @@ ALTER TABLE session ADD COLUMN title TEXT NOT NULL DEFAULT '';
 ALTER TABLE session ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0 CHECK (title_locked IN (0, 1));
 `
 
+const sessionProjectStepVersion = 127
+
+const sessionProjectStepSQL = `
+ALTER TABLE session ADD COLUMN project_id TEXT
+    CHECK (project_id IS NULL OR (length(trim(project_id)) BETWEEN 1 AND 64));
+
+CREATE INDEX session_owner_project_updated_idx
+    ON session(owner_id, project_id, updated_at DESC, id DESC);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "turn",
@@ -129,6 +139,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: sessionDeliveryModeStepVersion, SQL: sessionDeliveryModeStepSQL},
 			{Version: turnMessageEventKindStepVersion, SQL: turnMessageEventKindStepSQL},
 			{Version: sessionTitleStepVersion, SQL: sessionTitleStepSQL},
+			{Version: sessionProjectStepVersion, SQL: sessionProjectStepSQL},
 		},
 	}
 }

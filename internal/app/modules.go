@@ -5696,7 +5696,7 @@ func (a *appSessionStoreAdapter) ListEventsPage(ctx context.Context, filter turn
 	return a.ts.ListEventsPage(ctx, filter)
 }
 
-func (a *appSessionStoreAdapter) ListOwnerSessions(ctx context.Context, filter turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error) {
+func (a *appSessionStoreAdapter) ListOwnerSessions(ctx context.Context, filter *turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error) {
 	return a.ts.ListOwnerSessions(ctx, filter)
 }
 

@@ -485,3 +485,102 @@ func TestCheckpointRestoreMaxPerSessionOneAndFileDirTransitions(t *testing.T) {
 		t.Fatalf("non-hex tree_oid err = %v, want workspace_checkpoint_corrupt", err)
 	}
 }
+
+func TestCheckpointMultiFolderPreTurnUniqueness(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openCheckpointTestDB(t)
+	insertTestSession(t, db, "sess-multi")
+	dataRoot := t.TempDir()
+
+	mgr, err := workspace.NewCheckpointManager(&workspace.CheckpointManagerDeps{
+		DB:       db,
+		DataRoot: dataRoot,
+		Config:   workspace.DefaultCheckpointConfig(),
+	})
+	if err != nil {
+		t.Fatalf("NewCheckpointManager: %v", err)
+	}
+
+	folderA := t.TempDir()
+	folderB := t.TempDir()
+	writeTestFile(t, filepath.Join(folderA, "a.txt"), "alpha-v1\n")
+	writeTestFile(t, filepath.Join(folderB, "b.txt"), "beta-v1\n")
+
+	chkA, err := mgr.Capture(ctx, &workspace.CaptureCheckpointRequest{
+		SessionID:     "sess-multi",
+		TurnID:        "turn-multi-1",
+		EventSequence: 5,
+		Kind:          workspace.CheckpointKindPreTurn,
+		WorkspaceRoot: folderA,
+		ProjectID:     "proj_multi",
+		FolderID:      "pfld_a",
+		Label:         "before folder A mutation",
+	})
+	if err != nil {
+		t.Fatalf("Capture folder A: %v", err)
+	}
+
+	chkB, err := mgr.Capture(ctx, &workspace.CaptureCheckpointRequest{
+		SessionID:     "sess-multi",
+		TurnID:        "turn-multi-1",
+		EventSequence: 5,
+		Kind:          workspace.CheckpointKindPreTurn,
+		WorkspaceRoot: folderB,
+		ProjectID:     "proj_multi",
+		FolderID:      "pfld_b",
+		Label:         "before folder B mutation",
+	})
+	if err != nil {
+		t.Fatalf("Capture folder B: %v", err)
+	}
+
+	if chkA.ID == chkB.ID {
+		t.Fatalf("two mutated folders in same turn collided on checkpoint ID %q", chkA.ID)
+	}
+	if chkA.ProjectID != "proj_multi" || chkA.FolderID != "pfld_a" {
+		t.Fatalf("chkA metadata = (%q, %q), want (proj_multi, pfld_a)", chkA.ProjectID, chkA.FolderID)
+	}
+	if chkB.ProjectID != "proj_multi" || chkB.FolderID != "pfld_b" {
+		t.Fatalf("chkB metadata = (%q, %q), want (proj_multi, pfld_b)", chkB.ProjectID, chkB.FolderID)
+	}
+
+	dupA, err := mgr.Capture(ctx, &workspace.CaptureCheckpointRequest{
+		SessionID:     "sess-multi",
+		TurnID:        "turn-multi-1",
+		EventSequence: 5,
+		Kind:          workspace.CheckpointKindPreTurn,
+		WorkspaceRoot: folderA,
+		ProjectID:     "proj_multi",
+		FolderID:      "pfld_a",
+		Label:         "duplicate folder A",
+	})
+	if err != nil {
+		t.Fatalf("Capture duplicate folder A: %v", err)
+	}
+	if dupA.ID != chkA.ID {
+		t.Fatalf("same (session, turn, folder) returned new id %q, want %q", dupA.ID, chkA.ID)
+	}
+
+	byProject, err := mgr.ListByProjectFolder(ctx, "proj_multi", "", 10)
+	if err != nil || len(byProject) != 2 {
+		t.Fatalf("ListByProjectFolder(proj_multi, '') = (%d, %v), want 2", len(byProject), err)
+	}
+	onlyA, err := mgr.ListByProjectFolder(ctx, "proj_multi", "pfld_a", 10)
+	if err != nil || len(onlyA) != 1 || onlyA[0].ID != chkA.ID {
+		t.Fatalf("ListByProjectFolder(proj_multi, pfld_a) = (%+v, %v), want [%s]", onlyA, err, chkA.ID)
+	}
+
+	writeTestFile(t, filepath.Join(folderA, "a.txt"), "alpha-v2\n")
+	res, err := mgr.Restore(ctx, chkA.ID)
+	if err != nil {
+		t.Fatalf("Restore chkA: %v", err)
+	}
+	safety, found, err := mgr.Get(ctx, res.SafetyCheckpointID)
+	if err != nil || !found {
+		t.Fatalf("Get safety checkpoint: found=%v err=%v", found, err)
+	}
+	if safety.ProjectID != "proj_multi" || safety.FolderID != "pfld_a" {
+		t.Fatalf("safety checkpoint lost project/folder metadata: (%q, %q)", safety.ProjectID, safety.FolderID)
+	}
+}

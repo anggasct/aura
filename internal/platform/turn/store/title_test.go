@@ -50,7 +50,7 @@ func TestSetSessionTitleAutoAndManualLockSemantics(t *testing.T) {
 		t.Errorf("session = (%q, locked=%v), want (Custom Owner Title, locked=true)", got.Title, got.TitleLocked)
 	}
 
-	page, err := store.ListOwnerSessions(ctx, ListSessionsFilter{OwnerID: "local-owner", Limit: 10})
+	page, err := store.ListOwnerSessions(ctx, &ListSessionsFilter{OwnerID: "local-owner", Limit: 10})
 	if err != nil {
 		t.Fatalf("ListOwnerSessions: %v", err)
 	}

@@ -15,6 +15,7 @@ type Session struct {
 	DeliveryMode DeliveryMode
 	Title        string
 	TitleLocked  bool
+	ProjectID    string
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 	Metadata     json.RawMessage
