@@ -166,3 +166,27 @@ func TestOriginApp_AuthoredInputOrigin(t *testing.T) {
 		t.Fatal("app:<device> must be an authored input origin")
 	}
 }
+
+func TestSessionHub_ActiveSubscribers(t *testing.T) {
+	t.Parallel()
+	hub := NewSessionHub(SessionHubOptions{})
+	if got := hub.ActiveSubscribers("owner-1"); got != 0 {
+		t.Fatalf("initial ActiveSubscribers = %d, want 0", got)
+	}
+	sub1 := hub.Subscribe(t.Context(), "owner-1", hub.Epoch(), 0)
+	if got := hub.ActiveSubscribers("owner-1"); got != 1 {
+		t.Fatalf("after 1 subscribe ActiveSubscribers = %d, want 1", got)
+	}
+	sub2 := hub.Subscribe(t.Context(), "owner-1", hub.Epoch(), 0)
+	if got := hub.ActiveSubscribers("owner-1"); got != 2 {
+		t.Fatalf("after 2 subscribes ActiveSubscribers = %d, want 2", got)
+	}
+	sub1.Close()
+	if got := hub.ActiveSubscribers("owner-1"); got != 1 {
+		t.Fatalf("after 1 close ActiveSubscribers = %d, want 1", got)
+	}
+	sub2.Close()
+	if got := hub.ActiveSubscribers("owner-1"); got != 0 {
+		t.Fatalf("after all closed ActiveSubscribers = %d, want 0", got)
+	}
+}

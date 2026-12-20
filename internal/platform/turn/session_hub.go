@@ -225,6 +225,19 @@ func (h *SessionHub) Publish(ownerID string, frame *HubFrame) HubFrame {
 	return out
 }
 
+func (h *SessionHub) ActiveSubscribers(ownerID string) int {
+	if h == nil || ownerID == "" {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	state, ok := h.owners[ownerID]
+	if !ok {
+		return 0
+	}
+	return len(state.subs)
+}
+
 func (h *SessionHub) Subscribe(ctx context.Context, ownerID, clientEpoch string, lastWSSeq uint64) *HubSubscription {
 	subCtx, cancel := context.WithCancel(ctx)
 	now := h.clock().UTC()
