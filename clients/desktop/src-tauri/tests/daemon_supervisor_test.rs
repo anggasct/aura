@@ -1,0 +1,249 @@
+use std::fs;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use aura_desktop_lib::daemon::{
+    honest_containment_profile_for_os, perform_loopback_setup_claim, resolve_loopback_bind,
+    verify_sidecar_sha256, BackoffDecision, CrashBackoffTracker, DaemonLifecycleState,
+    DaemonStartRequest, DaemonSupervisor,
+};
+use aura_desktop_lib::error::ErrorCode;
+use aura_desktop_lib::keychain::{KeychainService, MemorySecretStore};
+use sha2::{Digest, Sha256};
+use tempfile::tempdir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn sha256_file_hex(path: &std::path::Path) -> String {
+    let bytes = fs::read(path).unwrap();
+    hex::encode(Sha256::digest(&bytes))
+}
+
+#[test]
+fn sidecar_sha256_verification_fails_closed_on_mismatch() {
+    let dir = tempdir().unwrap();
+    let bin = dir.path().join("aura-sidecar");
+    fs::write(&bin, b"genuine-aura-binary-bytes").unwrap();
+    let good_digest = sha256_file_hex(&bin);
+
+    assert_eq!(
+        verify_sidecar_sha256(&bin, &good_digest).unwrap(),
+        good_digest
+    );
+
+    let wrong_digest = "0".repeat(64);
+    let err = verify_sidecar_sha256(&bin, &wrong_digest).unwrap_err();
+    assert_eq!(err.code, ErrorCode::SidecarHashMismatch);
+
+    let err = verify_sidecar_sha256(&bin, "not-hex").unwrap_err();
+    assert_eq!(err.code, ErrorCode::SidecarInvalid);
+
+    let err = verify_sidecar_sha256(&dir.path().join("missing"), &good_digest).unwrap_err();
+    assert_eq!(err.code, ErrorCode::SidecarInvalid);
+}
+
+#[test]
+fn loopback_bind_rejects_non_loopback_addresses() {
+    assert!(resolve_loopback_bind("0.0.0.0:8285").is_err());
+    assert!(resolve_loopback_bind("192.168.1.50:8285").is_err());
+    let addr = resolve_loopback_bind("127.0.0.1:0").unwrap();
+    assert!(addr.ip().is_loopback());
+    assert_ne!(addr.port(), 0);
+}
+
+#[test]
+fn crash_backoff_transitions_to_safe_mode_after_three_crashes_in_60s() {
+    let mut tracker = CrashBackoffTracker::new();
+    let t0 = Instant::now();
+    assert_eq!(
+        tracker.record_crash(t0),
+        BackoffDecision::RestartAfter(Duration::from_secs(1))
+    );
+    assert_eq!(
+        tracker.record_crash(t0 + Duration::from_secs(10)),
+        BackoffDecision::RestartAfter(Duration::from_secs(2))
+    );
+    assert_eq!(
+        tracker.record_crash(t0 + Duration::from_secs(20)),
+        BackoffDecision::RequireSafeMode
+    );
+}
+
+#[test]
+fn honest_containment_profile_differentiates_linux_vs_macos_windows() {
+    let linux = honest_containment_profile_for_os("linux");
+    assert_eq!(linux.profile, "linux-sandbox");
+    assert!(linux.full_sandbox_isolation);
+
+    let macos = honest_containment_profile_for_os("macos");
+    assert_eq!(macos.profile, "core-limited");
+    assert!(!macos.full_sandbox_isolation);
+    assert!(macos.badge_label.contains("Host-OS Sandbox Limited"));
+
+    let windows = honest_containment_profile_for_os("windows");
+    assert_eq!(windows.profile, "core-limited");
+    assert!(!windows.full_sandbox_isolation);
+}
+
+#[tokio::test]
+async fn loopback_setup_claim_stores_credentials_in_keychain() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let fp = format!("sha256:{}", "a".repeat(64));
+    let fp_clone = fp.clone();
+
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first = req.lines().next().unwrap_or("");
+            let body = if first.starts_with("GET /v1/app/setup/status") {
+                serde_json::json!({
+                    "unclaimed": true,
+                    "server_fingerprint": fp_clone,
+                    "protocol_version": 1
+                })
+                .to_string()
+            } else {
+                serde_json::json!({
+                    "device_id": "dev-local-1",
+                    "owner_id": "owner-1",
+                    "credential": "aura_dev_local_claim_secret",
+                    "capabilities": ["chat", "approvals", "config_admin"],
+                    "server_fingerprint": fp_clone,
+                    "protocol_version": 1
+                })
+                .to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let mem = Arc::new(MemorySecretStore::new());
+    let keychain = KeychainService::new(mem);
+    let claimed = perform_loopback_setup_claim(addr, "local", "setup-tok-1", "Laptop", &keychain)
+        .await
+        .unwrap();
+
+    assert_eq!(claimed.device_id, "dev-local-1");
+    assert_eq!(claimed.server_fingerprint, fp);
+    assert_eq!(
+        keychain.load_bearer_token("local").unwrap().as_str(),
+        "aura_dev_local_claim_secret"
+    );
+    assert_eq!(keychain.load_pinned_fingerprint("local").unwrap(), Some(fp));
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let profile_dir = dir.path().join("profile");
+    let ws1 = dir.path().join("workspace-one");
+    let ws2 = dir.path().join("workspace-two");
+    fs::create_dir_all(&ws1).unwrap();
+    fs::create_dir_all(&ws2).unwrap();
+
+    let script = dir.path().join("fake-aura");
+    fs::write(
+        &script,
+        "#!/bin/sh\nsleep 30 &\nCHILD=$!\ntrap 'kill $CHILD 2>/dev/null; exit 0' TERM INT\nwait $CHILD\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let digest = sha256_file_hex(&script);
+
+    let supervisor = DaemonSupervisor::new(Duration::from_secs(2));
+
+    let bad_start = supervisor
+        .start(DaemonStartRequest {
+            profile_id: "local".to_string(),
+            sidecar_path: script.clone(),
+            expected_sha256: "f".repeat(64),
+            profile_dir: profile_dir.clone(),
+            workspace_root: ws1.clone(),
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            extra_args: vec![],
+            hybrid_mesh: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bad_start.code, ErrorCode::SidecarHashMismatch);
+
+    let started = supervisor
+        .start(DaemonStartRequest {
+            profile_id: "local".to_string(),
+            sidecar_path: script.clone(),
+            expected_sha256: digest.clone(),
+            profile_dir: profile_dir.clone(),
+            workspace_root: ws1.clone(),
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            extra_args: vec![],
+            hybrid_mesh: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(started.state, DaemonLifecycleState::Running);
+    let pid1 = started.pid.unwrap();
+    let cfg1 = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
+    assert!(cfg1.contains(&ws1.to_string_lossy().to_string()));
+    assert!(cfg1.contains("127.0.0.1:"));
+
+    let switched = supervisor.switch_workspace_root(ws2.clone()).await.unwrap();
+    assert_eq!(switched.state, DaemonLifecycleState::Running);
+    let cfg2 = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
+    assert!(cfg2.contains(&ws2.to_string_lossy().to_string()));
+
+    let pid2 = switched.pid.unwrap();
+    assert_ne!(pid1, pid2);
+
+    let stopped = supervisor.stop().await.unwrap();
+    assert_eq!(stopped.state, DaemonLifecycleState::Stopped);
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let pgid_alive = unsafe { libc::kill(-(pid2 as libc::pid_t), 0) };
+    assert_eq!(pgid_alive, -1);
+
+    let now = Instant::now();
+    supervisor.record_crash_at(now).unwrap();
+    supervisor
+        .record_crash_at(now + Duration::from_secs(5))
+        .unwrap();
+    let third = supervisor
+        .record_crash_at(now + Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(third, BackoffDecision::RequireSafeMode);
+
+    let blocked = supervisor
+        .start(DaemonStartRequest {
+            profile_id: "local".to_string(),
+            sidecar_path: script,
+            expected_sha256: digest,
+            profile_dir,
+            workspace_root: ws2,
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            extra_args: vec![],
+            hybrid_mesh: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.code, ErrorCode::DaemonSafeModeRequired);
+
+    let recovered = supervisor.restart_safe_mode().await.unwrap();
+    assert_eq!(recovered.state, DaemonLifecycleState::SafeMode);
+    assert!(recovered.safe_mode);
+    supervisor.stop().await.unwrap();
+}

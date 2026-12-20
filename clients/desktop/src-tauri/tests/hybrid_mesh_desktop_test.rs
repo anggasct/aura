@@ -1,0 +1,154 @@
+use std::fs;
+use std::time::Duration;
+
+use aura_desktop_lib::daemon::{DaemonStartRequest, DaemonSupervisor};
+use aura_desktop_lib::error::ErrorCode;
+use aura_desktop_lib::mesh::{FencingInvariant, HybridMeshConfig, MESH_ENVELOPE_VERSION};
+use sha2::{Digest, Sha256};
+use tempfile::tempdir;
+
+#[test]
+fn hybrid_mesh_standby_enforces_single_leader_fencing_invariant() {
+    let cfg = HybridMeshConfig::new_standby(
+        "https://aura.kirana.dev",
+        "laptop-standby",
+        "mesh-home-1",
+        false,
+    )
+    .unwrap();
+    assert!(cfg.enabled);
+    assert_eq!(cfg.role, "standby");
+    assert_eq!(cfg.envelope_version, MESH_ENVELOPE_VERSION);
+
+    let mut fencing = cfg.fencing_invariant(42).unwrap();
+    assert!(!fencing.can_acquire_leader_lease);
+    assert!(!fencing.can_fire_cron);
+    assert!(!fencing.can_fire_proactive);
+    assert!(!fencing.can_fire_external_effects);
+    fencing.validate_standby().unwrap();
+
+    fencing.advance_epoch(43).unwrap();
+    let regress = fencing.advance_epoch(41).unwrap_err();
+    assert_eq!(regress.code, ErrorCode::MeshFencingViolation);
+
+    let status = cfg.status_summary(43, 0).unwrap();
+    assert!(!status.is_leader);
+    assert_eq!(
+        status.header_label,
+        "Local Standby · Synced with aura.kirana.dev"
+    );
+
+    let yaml = cfg.render_yaml_section().unwrap();
+    assert!(yaml.contains("enabled: true"));
+    assert!(yaml.contains("role: \"standby\""));
+    assert!(yaml.contains("envelope_version: \"mesh-envelope.v1\""));
+    assert!(yaml.contains("allow_leader_lease: false"));
+}
+
+#[test]
+fn hybrid_mesh_rejects_primary_role_and_active_active_effects() {
+    let mut bad_role = HybridMeshConfig::new_standby(
+        "https://aura.kirana.dev",
+        "laptop-standby",
+        "mesh-home-1",
+        false,
+    )
+    .unwrap();
+    bad_role.role = "primary".to_string();
+    assert_eq!(
+        bad_role.validate_standby().unwrap_err().code,
+        ErrorCode::MeshFencingViolation
+    );
+
+    let bad_fencing = FencingInvariant {
+        role: "standby".to_string(),
+        can_acquire_leader_lease: true,
+        can_fire_cron: false,
+        can_fire_proactive: false,
+        can_fire_external_effects: false,
+        fencing_epoch: 1,
+    };
+    assert_eq!(
+        bad_fencing.validate_standby().unwrap_err().code,
+        ErrorCode::MeshFencingViolation
+    );
+
+    let bad_cron = FencingInvariant {
+        role: "standby".to_string(),
+        can_acquire_leader_lease: false,
+        can_fire_cron: true,
+        can_fire_proactive: false,
+        can_fire_external_effects: false,
+        fencing_epoch: 1,
+    };
+    assert_eq!(
+        bad_cron.validate_standby().unwrap_err().code,
+        ErrorCode::MeshFencingViolation
+    );
+
+    let non_https = HybridMeshConfig::new_standby("http://aura.kirana.dev", "laptop", "grp", false)
+        .unwrap_err();
+    assert_eq!(non_https.code, ErrorCode::InvalidArgument);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_supervisor_writes_standby_mesh_config_and_blocks_primary_violation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let profile_dir = dir.path().join("hybrid-profile");
+    let ws = dir.path().join("repo");
+    fs::create_dir_all(&ws).unwrap();
+
+    let script = dir.path().join("fake-aura");
+    fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let digest = hex::encode(Sha256::digest(fs::read(&script).unwrap()));
+
+    let supervisor = DaemonSupervisor::new(Duration::from_secs(2));
+
+    let mut invalid_mesh =
+        HybridMeshConfig::new_standby("https://aura.kirana.dev", "laptop-1", "grp-1", false)
+            .unwrap();
+    invalid_mesh.role = "primary".to_string();
+
+    let err = supervisor
+        .start(DaemonStartRequest {
+            profile_id: "hybrid".to_string(),
+            sidecar_path: script.clone(),
+            expected_sha256: digest.clone(),
+            profile_dir: profile_dir.clone(),
+            workspace_root: ws.clone(),
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            extra_args: vec![],
+            hybrid_mesh: Some(invalid_mesh),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::MeshFencingViolation);
+
+    let valid_mesh =
+        HybridMeshConfig::new_standby("https://aura.kirana.dev", "laptop-1", "grp-1", false)
+            .unwrap();
+    supervisor
+        .start(DaemonStartRequest {
+            profile_id: "hybrid".to_string(),
+            sidecar_path: script,
+            expected_sha256: digest,
+            profile_dir: profile_dir.clone(),
+            workspace_root: ws,
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            extra_args: vec![],
+            hybrid_mesh: Some(valid_mesh),
+        })
+        .await
+        .unwrap();
+
+    let written = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
+    assert!(written.contains("role: \"standby\""));
+    assert!(written.contains("allow_leader_lease: false"));
+    supervisor.stop().await.unwrap();
+}
