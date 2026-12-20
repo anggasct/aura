@@ -62,7 +62,7 @@ func (s *soakSessionStore) ListEventsPage(ctx context.Context, filter turnstore.
 	return s.ts.ListEventsPage(ctx, filter)
 }
 
-func (s *soakSessionStore) ListOwnerSessions(ctx context.Context, filter turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error) {
+func (s *soakSessionStore) ListOwnerSessions(ctx context.Context, filter *turnstore.ListSessionsFilter) (turnstore.ListSessionsPage, error) {
 	return s.ts.ListOwnerSessions(ctx, filter)
 }
 
