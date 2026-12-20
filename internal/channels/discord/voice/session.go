@@ -564,6 +564,14 @@ func (s *Session) endPlayback(id uint64, cancel context.CancelFunc) {
 }
 
 func (s *Session) cancelPlayback() {
+	s.stopPlayback(false)
+}
+
+func (s *Session) bargeInPlayback() {
+	s.stopPlayback(true)
+}
+
+func (s *Session) stopPlayback(bargeIn bool) {
 	s.playbackMu.Lock()
 	s.playbackID++
 	cancel := s.playbackCancel
@@ -571,6 +579,9 @@ func (s *Session) cancelPlayback() {
 	s.isPlaying.Store(false)
 	s.playbackMu.Unlock()
 	if cancel != nil {
+		if bargeIn {
+			s.bargeIns.Add(1)
+		}
 		cancel()
 	}
 	s.flushOutboundQueue()
@@ -824,8 +835,7 @@ func (s *Session) drainReadyJitterFrames() {
 		if speechActive {
 			s.touchActivity()
 			if s.isPlaying.Load() {
-				s.cancelPlayback()
-				s.bargeIns.Add(1)
+				s.bargeInPlayback()
 			}
 		}
 		if finalized && len(finalizedPCM) > 0 {
