@@ -40,7 +40,12 @@ data class WorkflowRunItem(
     val createdAt: String = "",
     val updatedAt: String = "",
     val summary: String = "",
-)
+) {
+    val isWaitingApproval: Boolean
+        get() = waitingApproval ||
+            status.trim().contains("approval", ignoreCase = true) ||
+            status.trim().equals("waiting", ignoreCase = true)
+}
 
 data class WorkflowProposalItem(
     val id: String,
@@ -49,7 +54,14 @@ data class WorkflowProposalItem(
     val status: String = "pending",
     val risk: String = "",
     val createdAt: String = "",
-)
+) {
+    val isPendingDecision: Boolean
+        get() = status.trim().lowercase() in AWAITING_DECISION_STATUSES
+
+    companion object {
+        private val AWAITING_DECISION_STATUSES = setOf("pending", "proposed")
+    }
+}
 
 data class CronJobItem(
     val id: String,

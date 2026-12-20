@@ -21,6 +21,23 @@ enum class OperationsHubTab(val label: String) {
     MEMORY_PROFILE("Memory & Profile"),
 }
 
+enum class WorkflowProposalAction {
+    INSPECT,
+    REJECT,
+    APPROVE,
+}
+
+fun workflowProposalActionsFor(item: WorkflowProposalItem): List<WorkflowProposalAction> =
+    if (item.isPendingDecision) {
+        listOf(
+            WorkflowProposalAction.INSPECT,
+            WorkflowProposalAction.REJECT,
+            WorkflowProposalAction.APPROVE,
+        )
+    } else {
+        listOf(WorkflowProposalAction.INSPECT)
+    }
+
 enum class IntegrationsTab(val label: String) {
     PLUGINS("Plugins"),
     MCP("MCP"),
@@ -44,12 +61,22 @@ data class OperationsHubState(
     val memorySovereign: MemorySovereignState = MemorySovereignState(),
     val busyActionId: String? = null,
 ) {
+    fun tabBadgeCount(tab: OperationsHubTab): Int = when (tab) {
+        OperationsHubTab.HANDOFFS -> handoffs.count {
+            it.state.equals("open", ignoreCase = true) || it.state.isBlank()
+        }
+        OperationsHubTab.WORKFLOWS -> workflowProposals.count { it.isPendingDecision } +
+            workflowRuns.count { it.isWaitingApproval }
+        OperationsHubTab.SCHEDULES -> cronJobs.count { it.tainted }
+        OperationsHubTab.MEMORY_PROFILE -> profileFacts.count {
+            it.conflict || it.status.lowercase() in setOf("candidate", "unverified", "conflict", "pending")
+        }
+    }
+
     val badgeCount: Int
-        get() = handoffs.count { it.state.equals("open", ignoreCase = true) || it.state.isBlank() } +
-            workflowProposals.count { it.status.equals("pending", ignoreCase = true) } +
-            profileFacts.count {
-                it.conflict || it.status.lowercase() in setOf("candidate", "unverified", "conflict", "pending")
-            }
+        get() = tabBadgeCount(OperationsHubTab.HANDOFFS) +
+            tabBadgeCount(OperationsHubTab.WORKFLOWS) +
+            tabBadgeCount(OperationsHubTab.MEMORY_PROFILE)
 }
 
 data class IntegrationsHubState(

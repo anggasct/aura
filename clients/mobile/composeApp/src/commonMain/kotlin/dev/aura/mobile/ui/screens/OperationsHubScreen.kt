@@ -71,6 +71,8 @@ import dev.aura.mobile.ui.state.MemorySovereignSubTab
 import dev.aura.mobile.ui.state.OperationsHubState
 import dev.aura.mobile.ui.state.OperationsHubTab
 import dev.aura.mobile.ui.state.PlaybookStatusFilter
+import dev.aura.mobile.ui.state.WorkflowProposalAction
+import dev.aura.mobile.ui.state.workflowProposalActionsFor
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
@@ -138,15 +140,7 @@ fun OperationsHubScreen(
 
         AuraTabStrip(
             tabs = OperationsHubTab.entries.map { tab ->
-                val count = when (tab) {
-                    OperationsHubTab.HANDOFFS -> state.handoffs.size
-                    OperationsHubTab.WORKFLOWS -> state.workflowProposals.size
-                    OperationsHubTab.SCHEDULES -> state.cronJobs.count { it.tainted }
-                    OperationsHubTab.MEMORY_PROFILE -> state.profileFacts.count {
-                        it.conflict || it.status.lowercase() in setOf("candidate", "unverified", "conflict", "pending")
-                    }
-                }
-                AuraTabItem(id = tab, label = tab.label, badgeCount = count)
+                AuraTabItem(id = tab, label = tab.label, badgeCount = state.tabBadgeCount(tab))
             },
             selected = state.activeTab,
             onSelect = onSelectTab,
@@ -450,6 +444,13 @@ private fun WorkflowProposalCard(
     onReject: () -> Unit,
 ) {
     val c = LocalAuraColors.current
+    val actions = workflowProposalActionsFor(item)
+    val (chipFg, chipBg) = when (item.status.trim().lowercase()) {
+        "approved" -> c.ok to c.surface2
+        "rejected" -> c.danger to c.dangerBg
+        "expired" -> c.ink3 to c.surface2
+        else -> if (item.isPendingDecision) c.warn to c.warnBg else c.ink3 to c.surface2
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -470,15 +471,41 @@ private fun WorkflowProposalCard(
                 color = c.ink,
                 modifier = Modifier.weight(1f),
             )
-            StatusChip(text = item.status, fg = c.warn, bg = c.warnBg)
+            StatusChip(text = item.status, fg = chipFg, bg = chipBg)
         }
         if (item.summary.isNotBlank()) {
             Text(text = item.summary, style = MaterialTheme.typography.bodySmall, color = c.ink2)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AuraActionButton(label = "Inspect", compact = true, fullWidth = true, enabled = !busy, onClick = onShow, modifier = Modifier.weight(1f))
-            AuraActionButton(label = "Reject", compact = true, fullWidth = true, enabled = !busy, onClick = onReject, modifier = Modifier.weight(1f))
-            AuraActionButton(label = "Approve", variant = AuraButtonVariant.Primary, compact = true, fullWidth = true, enabled = !busy, onClick = onApprove, modifier = Modifier.weight(1.2f))
+            for (action in actions) {
+                when (action) {
+                    WorkflowProposalAction.INSPECT -> AuraActionButton(
+                        label = "Inspect",
+                        compact = true,
+                        fullWidth = true,
+                        enabled = !busy,
+                        onClick = onShow,
+                        modifier = Modifier.weight(1f),
+                    )
+                    WorkflowProposalAction.REJECT -> AuraActionButton(
+                        label = "Reject",
+                        compact = true,
+                        fullWidth = true,
+                        enabled = !busy,
+                        onClick = onReject,
+                        modifier = Modifier.weight(1f),
+                    )
+                    WorkflowProposalAction.APPROVE -> AuraActionButton(
+                        label = "Approve",
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
+                        fullWidth = true,
+                        enabled = !busy,
+                        onClick = onApprove,
+                        modifier = Modifier.weight(1.2f),
+                    )
+                }
+            }
         }
     }
 }
@@ -514,8 +541,8 @@ private fun WorkflowRunCard(
             }
             StatusChip(
                 text = item.status.ifBlank { "active" },
-                fg = if (item.waitingApproval) c.warn else c.ok,
-                bg = if (item.waitingApproval) c.warnBg else c.surface2,
+                fg = if (item.isWaitingApproval) c.warn else c.ok,
+                bg = if (item.isWaitingApproval) c.warnBg else c.surface2,
             )
         }
         if (item.currentStep.isNotBlank()) {
@@ -523,7 +550,7 @@ private fun WorkflowRunCard(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AuraActionButton(label = "Inspect", compact = true, fullWidth = true, enabled = !busy, onClick = onInspect, modifier = Modifier.weight(1f))
-            if (item.waitingApproval) {
+            if (item.isWaitingApproval) {
                 AuraActionButton(label = "Approve", variant = AuraButtonVariant.Primary, compact = true, fullWidth = true, enabled = !busy, onClick = onApprove, modifier = Modifier.weight(1f))
             }
             if (isActive) {
