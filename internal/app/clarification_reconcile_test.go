@@ -9,12 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimechannelhost "github.com/anggasct/aura/internal/platform/turn/channelhost"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -132,6 +135,81 @@ func TestResolveClarificationScopeTelegramTopicsAndDiscordThreads(t *testing.T) 
 	}
 	if _, ok := resolveClarificationScope(turn.Origin("discord:main"), json.RawMessage(`{"guild_id":"g1","channel_id":"c1"}`)); ok {
 		t.Fatal("discord without author_id must fail closed")
+	}
+
+	appScope, ok := resolveClarificationScope(turn.OriginApp, nil)
+	if !ok || appScope.Channel != durable.ClarificationChannelApp {
+		t.Fatalf("OriginApp scope = %+v, %v; want channel=app", appScope, ok)
+	}
+}
+
+func TestAskQuestionOriginAppEndToEndWithBridge(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "origin-app-bridge.db")
+	sqlitetest.Seed(t, path, durablesqlite.Schema())
+	db, err := sqlite.Open(t.Context(), path, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := time.Now().UTC()
+	ts := now.Format(time.RFC3339Nano)
+	if _, err := db.ExecContext(t.Context(),
+		`INSERT INTO durable_run (key, handler, payload, state, created_at, updated_at) VALUES ('run-app-e2e', 'turn', X'7B7D', 'running', ?, ?)`,
+		ts, ts); err != nil {
+		t.Fatalf("insert durable_run: %v", err)
+	}
+
+	clock := durabletest.NewManualClock(now)
+	store := durablesqlite.NewClarificationStore(db)
+	bridge := newDurableClarificationBridge(nil)
+	bridge.appEnabled = true
+	bridge.bind(store, nil)
+
+	adapter := clarify.NewAdapter(&clarify.AdapterDeps{
+		Store:         store,
+		Opener:        bridge,
+		Closer:        bridge,
+		Clock:         clock,
+		ScopeResolver: resolveClarificationScope,
+	})
+
+	res, err := adapter.OpenWait(t.Context(), &toolbroker.DurableWaitOpenRequest{
+		RunKey:     "run-app-e2e",
+		SignalName: "clrf-app-e2e",
+		SlotKey:    "call-1",
+		OpenedAt:   now,
+		Request: &toolbroker.ToolRequest{
+			RequestID:      "req-app-e2e",
+			TurnID:         "run-app-e2e",
+			SessionID:      "sess-app-e2e",
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: principal.ClassOwner,
+			Origin:         turn.OriginApp,
+			ToolName:       clarify.ToolName,
+			ToolVersion:    "v1",
+			Arguments:      json.RawMessage(`{"questions":[{"prompt":"Choose layout","options":[{"label":"Compact","description":"Dense rows","recommended":true},{"label":"Cozy"}]}]}`),
+		},
+	})
+	if err != nil || res.Refused || res.TokenID == "" {
+		t.Fatalf("OpenWait(OriginApp) = %+v, %v; want success", res, err)
+	}
+
+	rec, found, err := store.GetByToken(t.Context(), res.TokenID)
+	if err != nil || !found {
+		t.Fatalf("GetByToken: found=%v err=%v", found, err)
+	}
+	if rec.Channel != durable.ClarificationChannelApp || rec.State != durable.ClarificationStatePending {
+		t.Fatalf("rec = {Channel:%q State:%q}, want channel=app state=pending", rec.Channel, rec.State)
+	}
+	deliveries, err := store.ListDeliveries(t.Context(), res.TokenID)
+	if err != nil {
+		t.Fatalf("ListDeliveries: %v", err)
+	}
+	if len(deliveries) != 1 || deliveries[0].Surface != durable.ClarificationChannelApp {
+		t.Fatalf("deliveries = %+v, want single app delivery", deliveries)
 	}
 }
 
