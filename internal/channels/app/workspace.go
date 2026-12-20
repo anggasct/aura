@@ -174,7 +174,7 @@ func isDeniedWorkspacePath(rel string) bool {
 }
 
 func isDeniedWorkspaceSegment(seg string) bool {
-	if seg == ".git" || seg == ".env" || strings.HasPrefix(seg, ".env.") {
+	if seg == ".git" || strings.HasPrefix(seg, ".env") {
 		return true
 	}
 	if seg == "app-identity.key" || seg == "aura.db" || strings.HasPrefix(seg, "aura.db") {
@@ -447,6 +447,24 @@ func (h *Handler) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	preInfo, err := root.Lstat(relPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "workspace file not found")
+			return
+		}
+		writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "workspace path is denied")
+		return
+	}
+	if preInfo.IsDir() {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "path refers to a directory")
+		return
+	}
+	if !preInfo.Mode().IsRegular() {
+		writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "special files are not permitted in workspace inspection")
+		return
+	}
+
 	f, err := root.Open(relPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -465,6 +483,10 @@ func (h *Handler) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if info.IsDir() {
 		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "path refers to a directory")
+		return
+	}
+	if !info.Mode().IsRegular() {
+		writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "special files are not permitted in workspace inspection")
 		return
 	}
 
@@ -517,23 +539,40 @@ func isValidGitRefName(ref string) bool {
 	return true
 }
 
+func trimPartialUTF8(data []byte) []byte {
+	trimmed := data
+	for range 3 {
+		if len(trimmed) == 0 || utf8.Valid(trimmed) {
+			break
+		}
+		trimmed = trimmed[:len(trimmed)-1]
+	}
+	return trimmed
+}
+
 func runBoundedGitOutput(ctx context.Context, dir string, args ...string) (out []byte, truncated bool, err error) {
 	runCtx, cancel := context.WithTimeout(ctx, workspaceGitTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, "git", "-c", "core.hooksPath=/dev/null")
+	cmd := exec.CommandContext(runCtx, "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "diff.external=")
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
+	cmd.Stderr = io.Discard
 	cmd.Args = append(cmd.Args, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, false, err
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return nil, false, err
 	}
 	raw, readErr := io.ReadAll(io.LimitReader(stdout, workspaceMaxDiffBytes+1))
-	_, _ = io.Copy(io.Discard, stdout)
+	if len(raw) > workspaceMaxDiffBytes {
+		raw = trimPartialUTF8(raw[:workspaceMaxDiffBytes])
+		cancel()
+		_ = stdout.Close()
+		_ = cmd.Wait()
+		return raw, true, nil
+	}
 	waitErr := cmd.Wait()
 	if readErr != nil {
 		return nil, false, readErr
@@ -541,11 +580,58 @@ func runBoundedGitOutput(ctx context.Context, dir string, args ...string) (out [
 	if waitErr != nil {
 		return nil, false, waitErr
 	}
-	truncated = len(raw) > workspaceMaxDiffBytes
-	if truncated {
-		raw = raw[:workspaceMaxDiffBytes]
+	return raw, false, nil
+}
+
+func parseDiffHeaderPaths(headerLine string) (pathA, pathB string) {
+	rest := strings.TrimPrefix(headerLine, "diff --git ")
+	fields := strings.Fields(rest)
+	if len(fields) < 2 {
+		return "", ""
 	}
-	return raw, truncated, nil
+	unquote := func(raw, prefix string) string {
+		trimmed := strings.Trim(raw, "\"")
+		return strings.TrimPrefix(trimmed, prefix)
+	}
+	return unquote(fields[0], "a/"), unquote(fields[len(fields)-1], "b/")
+}
+
+func filterDeniedUnifiedDiff(diffText string) string {
+	if diffText == "" {
+		return ""
+	}
+	lines := strings.Split(diffText, "\n")
+	var out []string
+	skip := false
+	for _, line := range lines {
+		if strings.HasPrefix(line, "diff --git ") {
+			pathA, pathB := parseDiffHeaderPaths(line)
+			skip = isDeniedWorkspacePath(pathA) || isDeniedWorkspacePath(pathB)
+		}
+		if !skip {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func filterDeniedDiffStat(stat string) string {
+	if stat == "" {
+		return ""
+	}
+	lines := strings.Split(stat, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		candidate := strings.TrimSpace(line)
+		if idx := strings.Index(candidate, "|"); idx > 0 {
+			p := strings.TrimSpace(candidate[:idx])
+			if isDeniedWorkspacePath(p) {
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }
 
 func parseUnifiedDiffStats(diffText string) []workspaceDiffFileStat {
@@ -595,21 +681,27 @@ func (h *Handler) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
 			writeFaultError(w, err)
 			return
 		}
-		text := diff.DiffStat
+		text := filterDeniedDiffStat(diff.DiffStat)
 		truncated := false
 		if len(text) > workspaceMaxDiffBytes {
-			text = text[:workspaceMaxDiffBytes]
+			text = string(trimPartialUTF8([]byte(text[:workspaceMaxDiffBytes])))
 			truncated = true
 		}
 		files := make([]workspaceDiffFileStat, 0, len(diff.Added)+len(diff.Modified)+len(diff.Deleted))
 		for _, p := range diff.Added {
-			files = append(files, workspaceDiffFileStat{Path: p, Additions: 1})
+			if !isDeniedWorkspacePath(p) {
+				files = append(files, workspaceDiffFileStat{Path: p, Additions: 1})
+			}
 		}
 		for _, p := range diff.Modified {
-			files = append(files, workspaceDiffFileStat{Path: p, Additions: 1, Deletions: 1})
+			if !isDeniedWorkspacePath(p) {
+				files = append(files, workspaceDiffFileStat{Path: p, Additions: 1, Deletions: 1})
+			}
 		}
 		for _, p := range diff.Deleted {
-			files = append(files, workspaceDiffFileStat{Path: p, Deletions: 1})
+			if !isDeniedWorkspacePath(p) {
+				files = append(files, workspaceDiffFileStat{Path: p, Deletions: 1})
+			}
 		}
 		writeJSON(w, http.StatusOK, workspaceDiffResponse{
 			Source:    "checkpoint:" + checkpointID,
@@ -635,12 +727,13 @@ func (h *Handler) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
 			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "worktree branch not found")
 			return
 		}
-		raw, truncated, err := runBoundedGitOutput(r.Context(), wsRoot, "diff", "--no-color", "HEAD..."+worktree)
+		raw, truncated, err := runBoundedGitOutput(r.Context(), wsRoot, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD..."+worktree, "--")
 		if err != nil {
 			writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to compute worktree diff")
 			return
 		}
-		redacted := h.redactWorkspaceText(string(raw))
+		filtered := filterDeniedUnifiedDiff(string(raw))
+		redacted := h.redactWorkspaceText(filtered)
 		writeJSON(w, http.StatusOK, workspaceDiffResponse{
 			Source:    "worktree:" + worktree,
 			Diff:      redacted,
@@ -650,9 +743,9 @@ func (h *Handler) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, truncated, err := runBoundedGitOutput(r.Context(), wsRoot, "diff", "--no-color", "HEAD")
+	raw, truncated, err := runBoundedGitOutput(r.Context(), wsRoot, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--")
 	if err != nil {
-		raw, truncated, err = runBoundedGitOutput(r.Context(), wsRoot, "diff", "--no-color")
+		raw, truncated, err = runBoundedGitOutput(r.Context(), wsRoot, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--")
 		if err != nil {
 			writeJSON(w, http.StatusOK, workspaceDiffResponse{
 				Source: "working_tree",
@@ -662,7 +755,8 @@ func (h *Handler) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	redacted := h.redactWorkspaceText(string(raw))
+	filtered := filterDeniedUnifiedDiff(string(raw))
+	redacted := h.redactWorkspaceText(filtered)
 	writeJSON(w, http.StatusOK, workspaceDiffResponse{
 		Source:    "working_tree",
 		Diff:      redacted,

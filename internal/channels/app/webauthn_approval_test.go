@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -344,5 +345,79 @@ func TestApprovalAndOperationUnlockSupportsWebAuthnPasskeyAndP256(t *testing.T) 
 	}
 	if ops.executed != 2 {
 		t.Fatalf("expected 2 executed operations (WebAuthn + P-256), got %d", ops.executed)
+	}
+
+	edPub, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey Ed25519: %v", err)
+	}
+	edRegOpts, err := ccStore.BeginWebAuthnRegistration(ctx, webDev)
+	if err != nil {
+		t.Fatalf("BeginWebAuthnRegistration EdDSA: %v", err)
+	}
+	edCredID := []byte("web-passkey-cred-eddsa")
+	edCredIDB64 := base64.RawURLEncoding.EncodeToString(edCredID)
+	edRegCD := mustJSON(t, map[string]any{
+		"type":      "webauthn.create",
+		"challenge": edRegOpts.Challenge,
+		"origin":    origin,
+	})
+	edAttObj := buildTestAttestationObject(rpID, 0x01|0x04|0x40, 0, edCredID, buildTestEdDSACOSEKey(edPub))
+	if _, err := ccStore.FinishWebAuthnRegistration(ctx, webDev, &configcontrol.WebAuthnRegistrationFinishRequest{
+		ID:   edCredIDB64,
+		Type: "public-key",
+		Response: configcontrol.WebAuthnRegistrationResponse{
+			ClientDataJSON:    base64.RawURLEncoding.EncodeToString(edRegCD),
+			AttestationObject: base64.RawURLEncoding.EncodeToString(edAttObj),
+		},
+	}); err != nil {
+		t.Fatalf("FinishWebAuthnRegistration EdDSA: %v", err)
+	}
+
+	edOpChalReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/operations/sessions.rewind/challenge", bytes.NewReader(mustJSON(t, map[string]any{
+		"request_digest": ops.requestDigest,
+		"preview_digest": ops.previewDigest,
+	})))
+	edOpChalReq.Header.Set("Authorization", "Bearer "+webToken)
+	edOpChalRec := httptest.NewRecorder()
+	h.ServeHTTP(edOpChalRec, edOpChalReq)
+	if edOpChalRec.Code != http.StatusOK {
+		t.Fatalf("EdDSA operation challenge status = %d", edOpChalRec.Code)
+	}
+	var edOpChal struct {
+		Nonce           string                                `json:"nonce"`
+		WebAuthnOptions *configcontrol.WebAuthnRequestOptions `json:"webauthn_options"`
+	}
+	_ = json.Unmarshal(edOpChalRec.Body.Bytes(), &edOpChal)
+	edAssertCD := mustJSON(t, map[string]any{
+		"type":      "webauthn.get",
+		"challenge": edOpChal.WebAuthnOptions.Challenge,
+		"origin":    origin,
+	})
+	edAssertAD := buildTestAuthData(rpID, 0x01|0x04, 1)
+	edAssertCDHash := sha256.Sum256(edAssertCD)
+	edSigned := append(append([]byte(nil), edAssertAD...), edAssertCDHash[:]...)
+	edSig := ed25519.Sign(edPriv, edSigned)
+	edOpExec := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/operations/sessions.rewind", bytes.NewReader(mustJSON(t, map[string]any{
+		"input":          map[string]any{"target": "chk_1"},
+		"preview_digest": ops.previewDigest,
+		"unlock_proof": map[string]any{
+			"nonce": edOpChal.Nonce,
+			"webauthn": map[string]any{
+				"credential_id":      edCredIDB64,
+				"client_data_json":   base64.RawURLEncoding.EncodeToString(edAssertCD),
+				"authenticator_data": base64.RawURLEncoding.EncodeToString(edAssertAD),
+				"signature":          base64.RawURLEncoding.EncodeToString(edSig),
+			},
+		},
+	})))
+	edOpExec.Header.Set("Authorization", "Bearer "+webToken)
+	edOpRec := httptest.NewRecorder()
+	h.ServeHTTP(edOpRec, edOpExec)
+	if edOpRec.Code != http.StatusOK {
+		t.Fatalf("EdDSA WebAuthn operation execute status = %d body=%s", edOpRec.Code, edOpRec.Body.String())
+	}
+	if ops.executed != 3 {
+		t.Fatalf("expected 3 executed operations (ES256 + P-256 + EdDSA), got %d", ops.executed)
 	}
 }

@@ -102,15 +102,7 @@ func (h *Handler) webSessionUseSecureCookie(r *http.Request) bool {
 			return true
 		}
 	}
-	if r != nil {
-		if r.TLS != nil {
-			return true
-		}
-		if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
-			return true
-		}
-	}
-	return false
+	return r != nil && r.TLS != nil
 }
 
 func (h *Handler) readWebSessionCookie(r *http.Request) (string, bool) {
@@ -199,9 +191,8 @@ func (h *Handler) allowedOrigins() []string {
 	if h != nil && h.cfg != nil {
 		if orig, ok := canonicalOriginFromURL(h.cfg.PublicBaseURL); ok {
 			add(orig)
-			if parsed, err := url.Parse(orig); err == nil && parsed.Scheme == "http" && isLoopbackHost(parsed.Hostname()) {
-				port := parsed.Port()
-				addLoopbackOrigins(add, port)
+			if parsed, err := url.Parse(orig); err == nil && isLoopbackHost(parsed.Hostname()) {
+				addLoopbackOrigins(add, parsed.Scheme, parsed.Port())
 			}
 		}
 		listen := strings.TrimSpace(h.cfg.ListenAddress)
@@ -210,23 +201,27 @@ func (h *Handler) allowedOrigins() []string {
 		}
 		if host, port, err := net.SplitHostPort(listen); err == nil && isLoopbackHost(host) {
 			if port != "" && port != "0" {
-				addLoopbackOrigins(add, port)
+				scheme := "http"
+				if strings.TrimSpace(h.cfg.TLSCertFile) != "" {
+					scheme = "https"
+				}
+				addLoopbackOrigins(add, scheme, port)
 			}
 		}
 	}
 	return origins
 }
 
-func addLoopbackOrigins(add func(string), port string) {
-	if port == "" || port == "80" {
-		add("http://127.0.0.1")
-		add("http://localhost")
-		add("http://[::1]")
+func addLoopbackOrigins(add func(string), scheme, port string) {
+	if port == "" || (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		add(scheme + "://127.0.0.1")
+		add(scheme + "://localhost")
+		add(scheme + "://[::1]")
 		return
 	}
-	add("http://127.0.0.1:" + port)
-	add("http://localhost:" + port)
-	add("http://[::1]:" + port)
+	add(scheme + "://127.0.0.1:" + port)
+	add(scheme + "://localhost:" + port)
+	add(scheme + "://[::1]:" + port)
 }
 
 func (h *Handler) isAllowedOrigin(rawOrigin string) bool {
@@ -332,10 +327,14 @@ func (h *Handler) handleWebAuthLoginBegin(w http.ResponseWriter, r *http.Request
 	}
 	var body webAuthLoginBeginRequest
 	if r.Body != nil {
-		limited := io.LimitReader(r.Body, maxJSONBodyBytes)
-		raw, err := io.ReadAll(limited)
+		defer func() { _ = r.Body.Close() }()
+		raw, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes+1))
 		if err != nil {
 			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "failed to read request body")
+			return
+		}
+		if len(raw) > maxJSONBodyBytes {
+			writeAppError(w, http.StatusRequestEntityTooLarge, ErrorCodePayloadTooLarge, "request body exceeds maximum size")
 			return
 		}
 		if strings.TrimSpace(string(raw)) != "" {

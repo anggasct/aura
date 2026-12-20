@@ -1964,16 +1964,16 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		}
 		s.appIdentity = appIdentity
 	}
-	var webAuthnVerifier appdevice.WebAuthnAssertionVerifier
 	rpID, webAuthnOrigins := configcontrol.ResolveWebAuthnOrigin(cfg.Channels.App.PublicBaseURL, cfg.Channels.App.ListenAddress)
-	if ccStore, ccErr := configcontrol.NewStore(db, configcontrol.StoreOptions{
+	ccStore, ccErr := configcontrol.NewStore(db, configcontrol.StoreOptions{
 		Clock: b.clock.Now,
 		WebAuthn: &configcontrol.WebAuthnOptions{
 			RPID:    rpID,
 			Origins: webAuthnOrigins,
 		},
-	}); ccErr == nil {
-		webAuthnVerifier = ccStore
+	})
+	if ccErr != nil {
+		return toolWiring{}, ccErr
 	}
 	s.appStore = appdevice.NewStore(&appdevice.StoreOptions{
 		DB:                 db,
@@ -1985,7 +1985,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		PairingRequestTTL:  time.Duration(cfg.Channels.App.PairingRequestTTL),
 		DeviceIdleExpiry:   time.Duration(cfg.Channels.App.DeviceIdleExpiry),
 		TokenRotationGrace: time.Duration(cfg.Channels.App.TokenRotationGrace),
-		WebAuthnVerifier:   webAuthnVerifier,
+		WebAuthnVerifier:   ccStore,
 		OnDeviceRevoked: func(deviceID string) {
 			if s.appServer != nil && s.appServer.Handler() != nil {
 				s.appServer.Handler().CloseDeviceConnections(deviceID)

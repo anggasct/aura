@@ -393,10 +393,31 @@ func TestCookieAuthEnforcesOriginSecFetchSiteAndCSRF(t *testing.T) {
 	if bearerRec.Code != http.StatusNoContent {
 		t.Fatalf("Bearer native mutation status = %d, want 204", bearerRec.Code)
 	}
+
+	rotateCookieReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/app/auth/rotate", http.NoBody)
+	rotateCookieReq.AddCookie(cookie)
+	rotateCookieReq.Header.Set("Origin", origin)
+	rotateCookieReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	rotateCookieReq.Header.Set("X-Aura-CSRF", exch.CSRFToken)
+	rotateCookieRec := httptest.NewRecorder()
+	h.ServeHTTP(rotateCookieRec, rotateCookieReq)
+	if rotateCookieRec.Code != http.StatusForbidden {
+		t.Fatalf("cookie POST /v1/app/auth/rotate status = %d, want 403; body=%s", rotateCookieRec.Code, rotateCookieRec.Body.String())
+	}
 }
 
 func TestRealtimeWSRejectsCrossOriginCookieUpgrade(t *testing.T) {
-	_, devStore, _ := openWebAdminTestDB(t)
+	db, _, identity := openWebAdminTestDB(t)
+	var h *appchannel.Handler
+	devStore := appdevice.NewStore(&appdevice.StoreOptions{
+		DB:       db,
+		Identity: identity,
+		OnDeviceRevoked: func(deviceID string) {
+			if h != nil {
+				h.CloseDeviceConnections(deviceID)
+			}
+		},
+	})
 	webDev, webBearer := registerTestWebDevice(t, devStore, appdevice.PlatformWeb, []string{
 		appdevice.CapabilityChat,
 	})
@@ -408,7 +429,6 @@ func TestRealtimeWSRejectsCrossOriginCookieUpgrade(t *testing.T) {
 	cfg := appchannel.Default()
 	cfg.Enabled = true
 
-	var h *appchannel.Handler
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.ServeHTTP(w, r)
 	}))
@@ -425,21 +445,32 @@ func TestRealtimeWSRejectsCrossOriginCookieUpgrade(t *testing.T) {
 		t.Fatalf("NewHandler: %v", err)
 	}
 
-	exchReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/app/web/session", http.NoBody)
-	if err != nil {
-		t.Fatalf("NewRequestWithContext: %v", err)
+	exchangeSession := func() (*http.Cookie, string) {
+		t.Helper()
+		exchReq, reqErr := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/app/web/session", http.NoBody)
+		if reqErr != nil {
+			t.Fatalf("NewRequestWithContext: %v", reqErr)
+		}
+		exchReq.Header.Set("Authorization", "Bearer "+webBearer)
+		exchReq.Header.Set("Origin", srv.URL)
+		exchResp, doErr := http.DefaultClient.Do(exchReq)
+		if doErr != nil {
+			t.Fatalf("exchange request: %v", doErr)
+		}
+		defer func() { _ = exchResp.Body.Close() }()
+		if exchResp.StatusCode != http.StatusOK || len(exchResp.Cookies()) != 1 {
+			t.Fatalf("exchange status=%d cookies=%d", exchResp.StatusCode, len(exchResp.Cookies()))
+		}
+		var payload struct {
+			CSRFToken string `json:"csrf_token"`
+		}
+		if decErr := json.NewDecoder(exchResp.Body).Decode(&payload); decErr != nil {
+			t.Fatalf("decode exchange: %v", decErr)
+		}
+		return exchResp.Cookies()[0], payload.CSRFToken
 	}
-	exchReq.Header.Set("Authorization", "Bearer "+webBearer)
-	exchReq.Header.Set("Origin", srv.URL)
-	exchResp, err := http.DefaultClient.Do(exchReq)
-	if err != nil {
-		t.Fatalf("exchange request: %v", err)
-	}
-	_ = exchResp.Body.Close()
-	if exchResp.StatusCode != http.StatusOK || len(exchResp.Cookies()) != 1 {
-		t.Fatalf("exchange status=%d cookies=%d", exchResp.StatusCode, len(exchResp.Cookies()))
-	}
-	sessionCookie := exchResp.Cookies()[0]
+
+	sessionCookie, csrfToken := exchangeSession()
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/app/realtime"
 
@@ -466,9 +497,48 @@ func TestRealtimeWSRejectsCrossOriginCookieUpgrade(t *testing.T) {
 	sameOriginHdr.Set("Cookie", sessionCookie.String())
 	sameOriginHdr.Set("Origin", srv.URL)
 	sameOriginHdr.Set("Sec-Fetch-Site", "same-origin")
-	webConn, webResp, err := websocket.Dial(t.Context(), wsURL, &websocket.DialOptions{HTTPHeader: sameOriginHdr})
+	logoutConn, logoutResp, err := websocket.Dial(t.Context(), wsURL, &websocket.DialOptions{HTTPHeader: sameOriginHdr})
 	if err != nil {
 		t.Fatalf("same-origin cookie WS dial failed: %v", err)
+	}
+	if logoutResp != nil && logoutResp.Body != nil {
+		_ = logoutResp.Body.Close()
+	}
+
+	logoutReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/app/web/logout", http.NoBody)
+	if err != nil {
+		t.Fatalf("logout request: %v", err)
+	}
+	logoutReq.AddCookie(sessionCookie)
+	logoutReq.Header.Set("Origin", srv.URL)
+	logoutReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	logoutReq.Header.Set("X-Aura-CSRF", csrfToken)
+	logoutHTTPResp, err := http.DefaultClient.Do(logoutReq)
+	if err != nil {
+		t.Fatalf("logout do: %v", err)
+	}
+	_ = logoutHTTPResp.Body.Close()
+	if logoutHTTPResp.StatusCode != http.StatusOK {
+		t.Fatalf("logout status = %d, want 200", logoutHTTPResp.StatusCode)
+	}
+	logoutReadCtx, logoutCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer logoutCancel()
+	var logoutReadErr error
+	for logoutReadErr == nil {
+		_, _, logoutReadErr = logoutConn.Read(logoutReadCtx)
+	}
+	if websocket.CloseStatus(logoutReadErr) != appchannel.WSCloseDeviceRevoked {
+		t.Fatalf("expected close status %d on web logout, got %v (err=%v)", appchannel.WSCloseDeviceRevoked, websocket.CloseStatus(logoutReadErr), logoutReadErr)
+	}
+
+	sessionCookie2, _ := exchangeSession()
+	sameOriginHdr2 := http.Header{}
+	sameOriginHdr2.Set("Cookie", sessionCookie2.String())
+	sameOriginHdr2.Set("Origin", srv.URL)
+	sameOriginHdr2.Set("Sec-Fetch-Site", "same-origin")
+	webConn, webResp, err := websocket.Dial(t.Context(), wsURL, &websocket.DialOptions{HTTPHeader: sameOriginHdr2})
+	if err != nil {
+		t.Fatalf("second same-origin cookie WS dial failed: %v", err)
 	}
 	if webResp != nil && webResp.Body != nil {
 		_ = webResp.Body.Close()
@@ -485,7 +555,9 @@ func TestRealtimeWSRejectsCrossOriginCookieUpgrade(t *testing.T) {
 	}
 	_ = mobileConn.Close(websocket.StatusNormalClosure, "done")
 
-	h.CloseDeviceConnections(webDev.ID)
+	if _, err := devStore.RevokeDevice(t.Context(), webDev.ID); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
 	readCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	var readErr error

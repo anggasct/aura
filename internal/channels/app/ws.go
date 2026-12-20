@@ -305,12 +305,25 @@ func (a *wsAudioState) activeTalk() TalkConnection {
 	return nil
 }
 
+func escapeOriginPatternGlob(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw) + 4)
+	for i := range len(raw) {
+		switch raw[i] {
+		case '\\', '[', ']', '*', '?':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(raw[i])
+	}
+	return b.String()
+}
+
 func (h *Handler) wsOriginPatterns() []string {
 	origins := h.allowedOrigins()
 	patterns := make([]string, 0, len(origins))
 	for _, orig := range origins {
 		if parsed, err := url.Parse(orig); err == nil && parsed.Host != "" {
-			patterns = append(patterns, parsed.Host)
+			patterns = append(patterns, parsed.Scheme+"://"+escapeOriginPatternGlob(parsed.Host))
 		}
 	}
 	return patterns

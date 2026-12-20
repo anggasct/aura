@@ -257,36 +257,38 @@ func (s *Store) VerifyAndConsume(ctx context.Context, req *durable.ApprovalUnloc
 	}
 
 	now := s.nowUTC()
-	if err := s.verifyActiveDeviceSignature(ctx, req.DeviceID, msg, req.Proof, now); err != nil {
-		return err
-	}
+	return dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		if err := s.verifyActiveDeviceSignature(txCtx, req.DeviceID, msg, req.Proof, now); err != nil {
+			return err
+		}
 
-	res, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		UPDATE app_approval_challenge
-		SET consumed_at = ?
-		WHERE nonce = ?
-		  AND token_id = ?
-		  AND device_id = ?
-		  AND arguments_digest = ?
-		  AND preview_digest = ?
-		  AND consumed_at = ''
-		  AND expires_at > ?`,
-		formatUTCNano(now),
-		req.Proof.Nonce, req.TokenID, req.DeviceID,
-		req.ArgumentsDigest, req.PreviewDigest,
-		formatUTCNano(now),
-	)
-	if err != nil {
-		return fmt.Errorf("consume approval challenge: %w", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("approval challenge rows affected: %w", err)
-	}
-	if affected != 1 {
-		return fault.New(ErrorCodeUnlockProofInvalid, "unlock challenge is invalid, expired, or already consumed")
-	}
-	return nil
+		res, err := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE app_approval_challenge
+			SET consumed_at = ?
+			WHERE nonce = ?
+			  AND token_id = ?
+			  AND device_id = ?
+			  AND arguments_digest = ?
+			  AND preview_digest = ?
+			  AND consumed_at = ''
+			  AND expires_at > ?`,
+			formatUTCNano(now),
+			req.Proof.Nonce, req.TokenID, req.DeviceID,
+			req.ArgumentsDigest, req.PreviewDigest,
+			formatUTCNano(now),
+		)
+		if err != nil {
+			return fmt.Errorf("consume approval challenge: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("approval challenge rows affected: %w", err)
+		}
+		if affected != 1 {
+			return fault.New(ErrorCodeUnlockProofInvalid, "unlock challenge is invalid, expired, or already consumed")
+		}
+		return nil
+	})
 }
 
 func (s *Store) verifyActiveDeviceSignature(ctx context.Context, deviceID string, msg []byte, proof *durable.ApprovalUnlockProof, now time.Time) error {

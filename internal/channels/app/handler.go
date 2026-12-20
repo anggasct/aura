@@ -363,7 +363,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.routeWorkspace(w, r, dev, strings.TrimPrefix(path, "/v1/app/workspace/"))
 		return
 	case path == "/v1/app/auth/rotate" && r.Method == http.MethodPost:
-		h.handleRotate(w, r, dev)
+		h.handleRotate(w, r, dev, authCtx)
 		return
 	case path == "/v1/app/device/push" && r.Method == http.MethodPut:
 		if !requireCap(w, dev, appdevice.CapabilityNotifications) {
@@ -696,7 +696,11 @@ func (h *Handler) handlePairStatus(w http.ResponseWriter, r *http.Request, reque
 	writeJSON(w, http.StatusOK, status)
 }
 
-func (h *Handler) handleRotate(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+func (h *Handler) handleRotate(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, authCtx requestAuthContext) {
+	if authCtx.viaCookie {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "credential rotation requires bearer device authentication")
+		return
+	}
 	res, err := h.store.RotateDeviceCredential(r.Context(), dev.ID, r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		writeFaultError(w, err)
@@ -1540,8 +1544,17 @@ func (h *Handler) handleApprovalChallenge(w http.ResponseWriter, r *http.Request
 	}
 	action := durable.ApprovalActionApprove
 	if r.Body != nil {
-		raw, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes))
-		if err == nil && strings.TrimSpace(string(raw)) != "" {
+		defer func() { _ = r.Body.Close() }()
+		raw, readErr := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes+1))
+		if readErr != nil {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "failed to read request body")
+			return
+		}
+		if len(raw) > maxJSONBodyBytes {
+			writeAppError(w, http.StatusRequestEntityTooLarge, ErrorCodePayloadTooLarge, "request body exceeds maximum size")
+			return
+		}
+		if strings.TrimSpace(string(raw)) != "" {
 			var body struct {
 				Action string `json:"action"`
 			}
@@ -1550,7 +1563,13 @@ func (h *Handler) handleApprovalChallenge(w http.ResponseWriter, r *http.Request
 				return
 			}
 			if trimmed := strings.TrimSpace(body.Action); trimmed != "" {
-				action = trimmed
+				switch trimmed {
+				case durable.ApprovalActionApprove, durable.ApprovalActionAllowStanding, durable.ApprovalActionAllowScoped:
+					action = trimmed
+				default:
+					writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "unsupported approval challenge action")
+					return
+				}
 			}
 		}
 	}

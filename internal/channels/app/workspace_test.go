@@ -75,7 +75,7 @@ func TestWorkspaceInspectionJailDenyListBoundsAndVaultRedaction(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsDir, "large.txt"), []byte(strings.Repeat("a", 300*1024)), 0o600); err != nil {
 		t.Fatalf("write large.txt: %v", err)
 	}
-	for _, denied := range []string{".env", ".env.local", "server.key", "cert.pem", "id_rsa", "id_ed25519", "aura.db", "aura.db-wal", "app-identity.key"} {
+	for _, denied := range []string{".env", ".env.local", ".envrc", "server.key", "cert.pem", "id_rsa", "id_ed25519", "aura.db", "aura.db-wal", "app-identity.key"} {
 		if err := os.WriteFile(filepath.Join(wsDir, denied), []byte("secret"), 0o600); err != nil {
 			t.Fatalf("write %s: %v", denied, err)
 		}
@@ -87,10 +87,16 @@ func TestWorkspaceInspectionJailDenyListBoundsAndVaultRedaction(t *testing.T) {
 	runGit(t, wsDir, "init")
 	runGit(t, wsDir, "config", "user.email", "test@aura.local")
 	runGit(t, wsDir, "config", "user.name", "Aura Test")
-	runGit(t, wsDir, "add", "src/main.go")
+	runGit(t, wsDir, "add", "src/main.go", ".env", "server.key")
 	runGit(t, wsDir, "commit", "-m", "init")
 	if err := os.WriteFile(filepath.Join(wsDir, "src", "main.go"), []byte("package main\nconst key = \""+secretVal+"\"\nconst next = 2\n"), 0o600); err != nil {
 		t.Fatalf("modify main.go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".env"), []byte("UNREGISTERED_DB_PASS=super-leaked-env-val\n"), 0o600); err != nil {
+		t.Fatalf("modify .env: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "server.key"), []byte("PRIVATE_KEY_UNREGISTERED_MATERIAL\n"), 0o600); err != nil {
+		t.Fatalf("modify server.key: %v", err)
 	}
 
 	cfg := appchannel.Default()
@@ -154,6 +160,7 @@ func TestWorkspaceInspectionJailDenyListBoundsAndVaultRedaction(t *testing.T) {
 		"escape.txt",
 		".env",
 		".env.local",
+		".envrc",
 		"server.key",
 		"cert.pem",
 		"id_rsa",
@@ -227,6 +234,9 @@ func TestWorkspaceInspectionJailDenyListBoundsAndVaultRedaction(t *testing.T) {
 	}
 	if strings.Contains(diffRec.Body.String(), secretVal) {
 		t.Fatalf("vault secret leaked in workspace diff response")
+	}
+	if strings.Contains(diffRec.Body.String(), "UNREGISTERED_DB_PASS") || strings.Contains(diffRec.Body.String(), "PRIVATE_KEY_UNREGISTERED_MATERIAL") {
+		t.Fatalf("denied secret file diff leaked in workspace diff response: %s", diffRec.Body.String())
 	}
 	if !strings.Contains(diffRec.Body.String(), "const next = 2") {
 		t.Fatalf("expected working tree diff content, got %s", diffRec.Body.String())

@@ -200,4 +200,19 @@ func TestWebSessionIdleAndMaxExpiry(t *testing.T) {
 	if _, err := store.AuthenticateWebSession(ctx, created.SessionToken); !fault.HasCode(err, appdevice.ErrorCodeDeviceIdleExpired) {
 		t.Fatalf("expected idle expired after 13h, got %v", err)
 	}
+
+	createdMax, err := store.CreateWebSession(ctx, webDev.ID, "")
+	if err != nil {
+		t.Fatalf("CreateWebSession(max): %v", err)
+	}
+	for range 16 {
+		clk.Advance(10 * time.Hour)
+		if _, err := store.AuthenticateWebSession(ctx, createdMax.SessionToken); err != nil {
+			t.Fatalf("expected session active before 7d hard cap, got %v", err)
+		}
+	}
+	clk.Advance(10 * time.Hour)
+	if _, err := store.AuthenticateWebSession(ctx, createdMax.SessionToken); !fault.HasCode(err, appdevice.ErrorCodeDeviceIdleExpired) {
+		t.Fatalf("expected 7d hard max expiry to reject session, got %v", err)
+	}
 }
