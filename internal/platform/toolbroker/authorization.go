@@ -65,7 +65,7 @@ type authorizationRecord struct {
 
 func (b *Broker) authorize(ctx context.Context, slot *toolcall.Slot, call *authorization) (authorizationOutcome, error) {
 	scope, ok := durable.TurnScopeFrom(ctx)
-	if b.reviewer != nil && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass {
+	if b.activeReviewer() != nil && call.decision.Outcome == approval.OutcomeRequireApproval && !call.standing && !call.scopedAuto && !call.bypass {
 		tier, eligible := reviewerEligible(call.canonical, call.definition, call.preGate, call.strict)
 		if eligible {
 			eval, reviewErr := b.evaluateReviewer(ctx, scope, slot, call, tier, false)
@@ -162,7 +162,7 @@ func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope,
 	}
 
 	raw, err := scope.Invocation().RunAction(ctx, slot.Action("authorization"), func(actionCtx context.Context) ([]byte, error) {
-		if b.reviewer != nil && (outcome.Approved || outcome.Decision == durable.ApprovalDecisionRejected) {
+		if rev := b.activeReviewer(); rev != nil && (outcome.Approved || outcome.Decision == durable.ApprovalDecisionRejected) {
 			obsPrompt := &ApprovalPrompt{
 				ToolName:      call.canonical.ToolName,
 				ToolVersion:   call.canonical.ToolVersion,
@@ -174,7 +174,7 @@ func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope,
 				FreshApproval: call.definition.FreshApproval,
 				TaintSource:   taintSourceOf(call.canonical),
 			}
-			b.reviewer.ObserveOwnerDecision(actionCtx, obsPrompt, outcome.Approved)
+			rev.ObserveOwnerDecision(actionCtx, obsPrompt, outcome.Approved)
 		}
 		record := authorizationRecord{
 			RequestDigest: call.canonical.RequestDigest,
@@ -305,8 +305,8 @@ func (b *Broker) approvalAnswer(ctx context.Context, call *authorization) (strin
 		}
 		return ApprovalRejected, errorf(ResultPolicyDenied, "tool %q approval failed closed: %s", key, redact([]byte(err.Error()), b.secretValues()))
 	}
-	if b.reviewer != nil {
-		b.reviewer.ObserveOwnerDecision(ctx, prompt, accepted)
+	if rev := b.activeReviewer(); rev != nil {
+		rev.ObserveOwnerDecision(ctx, prompt, accepted)
 	}
 	if !accepted {
 		return ApprovalRejected, errorf(ResultApprovalRequired, "tool %q approval was rejected", key)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -43,19 +44,25 @@ type Deps struct {
 	Logger        *slog.Logger
 }
 
+type runtimeConfig struct {
+	cfg      Config
+	ownerLoc *time.Location
+}
+
 type Module struct {
-	store        *Store
-	cfg          Config
-	ownerLoc     *time.Location
-	models       ModelPort
-	catalog      TargetCatalog
-	budget       BudgetStatusPort
-	digestSender DigestSender
-	installKey   []byte
-	secretsFn    func() []string
-	secretVault  secret.Screen
-	clock        durable.Clock
-	logger       *slog.Logger
+	store         *Store
+	runtimeCfg    atomic.Pointer[runtimeConfig]
+	ownerTimezone string
+	reloadWake    chan struct{}
+	models        ModelPort
+	catalog       TargetCatalog
+	budget        BudgetStatusPort
+	digestSender  DigestSender
+	installKey    []byte
+	secretsFn     func() []string
+	secretVault   secret.Screen
+	clock         durable.Clock
+	logger        *slog.Logger
 
 	cacheMu     sync.RWMutex
 	cacheLoaded bool
@@ -83,24 +90,61 @@ func New(deps *Deps) (*Module, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Module{
-		store:        store,
-		cfg:          cfg,
-		ownerLoc:     cfg.EffectiveLocation(deps.OwnerTimezone),
-		models:       deps.Models,
-		catalog:      deps.Catalog,
-		budget:       deps.Budget,
-		digestSender: deps.DigestSender,
-		installKey:   slices.Clone(deps.InstallKey),
-		secretsFn:    deps.SecretValues,
-		secretVault:  deps.SecretVault,
-		clock:        clock,
-		logger:       logger,
-	}, nil
+	mod := &Module{
+		store:         store,
+		ownerTimezone: deps.OwnerTimezone,
+		reloadWake:    make(chan struct{}, 1),
+		models:        deps.Models,
+		catalog:       deps.Catalog,
+		budget:        deps.Budget,
+		digestSender:  deps.DigestSender,
+		installKey:    slices.Clone(deps.InstallKey),
+		secretsFn:     deps.SecretValues,
+		secretVault:   deps.SecretVault,
+		clock:         clock,
+		logger:        logger,
+	}
+	mod.runtimeCfg.Store(&runtimeConfig{
+		cfg:      cfg,
+		ownerLoc: cfg.EffectiveLocation(deps.OwnerTimezone),
+	})
+	return mod, nil
+}
+
+func (m *Module) currentRuntimeConfig() runtimeConfig {
+	if ptr := m.runtimeCfg.Load(); ptr != nil {
+		return *ptr
+	}
+	def := Default()
+	return runtimeConfig{cfg: def, ownerLoc: time.UTC}
 }
 
 func (m *Module) Config() Config {
-	return m.cfg
+	return m.currentRuntimeConfig().cfg
+}
+
+func (m *Module) ApplyConfig(_ context.Context, next *Config) error {
+	if m == nil {
+		return errf(ErrorCodeInvalidArgument, "reviewer: module is not initialized")
+	}
+	if next == nil {
+		return errf(ErrorCodeInvalidArgument, "reviewer: config must not be nil")
+	}
+	copied := *next
+	if err := copied.Validate(); err != nil {
+		return err
+	}
+	m.runtimeCfg.Store(&runtimeConfig{
+		cfg:      copied,
+		ownerLoc: copied.EffectiveLocation(m.ownerTimezone),
+	})
+	if m.reloadWake != nil {
+		select {
+		case m.reloadWake <- struct{}{}:
+		default:
+		}
+	}
+	return nil
 }
 
 func (m *Module) Store() *Store {
@@ -242,13 +286,14 @@ func (m *Module) Status(ctx context.Context) (StatusSnapshot, error) {
 	if err != nil {
 		return StatusSnapshot{}, err
 	}
+	cfg := m.Config()
 	snap := StatusSnapshot{
-		Enabled:      m.cfg.Enabled,
+		Enabled:      cfg.Enabled,
 		Paused:       st.Paused,
 		PausedAt:     st.PausedAt,
 		ActiveRules:  len(rules),
 		LastDigestAt: st.LastDigestAt,
-		PoolCapMicro: m.cfg.Budget.DailyCapMicros,
+		PoolCapMicro: cfg.Budget.DailyCapMicros,
 	}
 	if m.budget != nil {
 		if pst, pErr := m.budget.PoolStatus(ctx, usage.PoolReviewer); pErr == nil && pst != nil {
@@ -265,37 +310,57 @@ func (m *Module) EraseSession(ctx context.Context, sessionID string) error {
 }
 
 func (m *Module) SweepRetention(ctx context.Context) error {
-	patternDays := max(m.cfg.Suggestions.WindowDays*2, 14)
+	patternDays := max(m.Config().Suggestions.WindowDays*2, 14)
 	return m.store.SweepRetention(ctx, m.clock.Now().UTC(), defaultDecisionRetentionDays, patternDays)
 }
 
 func (m *Module) Run(ctx context.Context) error {
-	if !m.cfg.Enabled || !m.cfg.Digest.Enabled {
-		<-ctx.Done()
-		return nil
+	var ticker *time.Ticker
+	var tickCh <-chan time.Time
+	syncTicker := func() {
+		cfg := m.Config()
+		wantActive := cfg.Enabled && cfg.Digest.Enabled
+		if wantActive && ticker == nil {
+			ticker = time.NewTicker(digestTickInterval)
+			tickCh = ticker.C
+		} else if !wantActive && ticker != nil {
+			ticker.Stop()
+			ticker = nil
+			tickCh = nil
+		}
 	}
-	ticker := time.NewTicker(digestTickInterval)
-	defer ticker.Stop()
+	syncTicker()
+	defer func() {
+		if ticker != nil {
+			ticker.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticker.C:
+		case <-m.reloadWake:
+			syncTicker()
+		case <-tickCh:
 			m.maybeRunScheduledDigest(ctx)
 		}
 	}
 }
 
 func (m *Module) maybeRunScheduledDigest(ctx context.Context) {
-	if m.digestSender == nil || m.cfg.Digest.ScheduleTime == "" {
+	rc := m.currentRuntimeConfig()
+	if !rc.cfg.Enabled || !rc.cfg.Digest.Enabled {
 		return
 	}
-	hour, minute, err := parseClockTime(m.cfg.Digest.ScheduleTime)
+	if m.digestSender == nil || rc.cfg.Digest.ScheduleTime == "" {
+		return
+	}
+	hour, minute, err := parseClockTime(rc.cfg.Digest.ScheduleTime)
 	if err != nil {
 		return
 	}
-	now := m.clock.Now().In(m.ownerLoc)
-	scheduled := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, m.ownerLoc)
+	now := m.clock.Now().In(rc.ownerLoc)
+	scheduled := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, rc.ownerLoc)
 	if now.Before(scheduled) {
 		return
 	}
@@ -304,7 +369,7 @@ func (m *Module) maybeRunScheduledDigest(ctx context.Context) {
 		return
 	}
 	if st.LastDigestAt != "" {
-		if last, pErr := parseTime(st.LastDigestAt); pErr == nil && !last.In(m.ownerLoc).Before(scheduled) {
+		if last, pErr := parseTime(st.LastDigestAt); pErr == nil && !last.In(rc.ownerLoc).Before(scheduled) {
 			return
 		}
 	}

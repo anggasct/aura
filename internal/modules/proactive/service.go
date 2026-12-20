@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -51,7 +52,7 @@ type ServiceDeps struct {
 }
 
 type Service struct {
-	cfg        Config
+	cfg        atomic.Pointer[Config]
 	store      *SQLiteStore
 	notifier   Notifier
 	ownerDest  OwnerDestination
@@ -93,8 +94,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		}
 		srcMap[src.Name()] = src
 	}
-	return &Service{
-		cfg:        deps.Config,
+	svc := &Service{
 		store:      deps.Store,
 		notifier:   deps.Notifier,
 		ownerDest:  deps.OwnerDestination,
@@ -107,7 +107,66 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		logger:     logger,
 		leaderGate: deps.LeaderGate,
 		haltGate:   deps.HaltGate,
-	}, nil
+	}
+	cfgCopy := cloneConfig(&deps.Config)
+	svc.cfg.Store(&cfgCopy)
+	return svc, nil
+}
+
+func cloneConfig(cfg *Config) Config {
+	copied := *cfg
+	copied.BriefTopics = slices.Clone(cfg.BriefTopics)
+	copied.EnabledSources = slices.Clone(cfg.EnabledSources)
+	return copied
+}
+
+func (s *Service) Config() Config {
+	if ptr := s.cfg.Load(); ptr != nil {
+		return cloneConfig(ptr)
+	}
+	return Default()
+}
+
+func (s *Service) loadState(ctx context.Context) (*State, error) {
+	cfg := s.Config()
+	return s.store.LoadState(ctx, &cfg)
+}
+
+func (s *Service) ApplyConfig(ctx context.Context, next *Config) error {
+	if s == nil {
+		return errorf(ErrorCodeInvalidArgument, "proactive service is not initialized")
+	}
+	if next == nil {
+		return errorf(ErrorCodeInvalidArgument, "proactive config must not be nil")
+	}
+	copied := cloneConfig(next)
+	if err := copied.Validate(); err != nil {
+		return err
+	}
+	if s.store != nil {
+		st, err := s.loadState(ctx)
+		if err != nil {
+			return err
+		}
+		intervalSec := int64(time.Duration(copied.CheckInterval).Seconds())
+		if intervalSec < 60 {
+			intervalSec = 1800
+		}
+		st.Enabled = copied.Enabled
+		st.IntervalSeconds = intervalSec
+		st.Timezone = copied.Timezone
+		st.DestinationAlias = copied.DestinationAlias
+		st.MorningBriefTime = copied.MorningBriefTime
+		st.EveningBriefTime = copied.EveningBriefTime
+		st.BriefTopics = slices.Clone(copied.BriefTopics)
+		st.EnabledSources = slices.Clone(copied.EnabledSources)
+		st.UpdatedAt = s.now().UTC()
+		if err := s.store.SaveState(ctx, st); err != nil {
+			return err
+		}
+	}
+	s.cfg.Store(&copied)
+	return nil
 }
 
 func (s *Service) RegisterSource(src Source) {
@@ -139,7 +198,7 @@ type StatusSnapshot struct {
 }
 
 func (s *Service) Status(ctx context.Context) (*StatusSnapshot, error) {
-	st, err := s.store.LoadState(ctx, &s.cfg)
+	st, err := s.loadState(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +257,7 @@ func (s *Service) Configure(ctx context.Context, in *ConfigureInput) (*State, er
 	if in == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "configure input must not be nil")
 	}
-	st, err := s.store.LoadState(ctx, &s.cfg)
+	st, err := s.loadState(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +363,8 @@ func (s *Service) SetBudget(ctx context.Context, dailyMicros, monthlyMicros int6
 	if err := s.budget.SetPoolCap(ctx, usage.PoolProactive, dailyMicros, monthlyMicros); err != nil {
 		return nil, err
 	}
-	if err := s.store.UpdateBudgetPausedWindow(ctx, &s.cfg, "", s.now()); err != nil {
+	cfg := s.Config()
+	if err := s.store.UpdateBudgetPausedWindow(ctx, &cfg, "", s.now()); err != nil {
 		return nil, err
 	}
 	return s.budget.PoolStatus(ctx, usage.PoolProactive)
@@ -629,7 +689,7 @@ func (s *Service) EvaluateConsumerTriggers(ctx context.Context, consumerPrefix s
 	if len(triggers) == 0 {
 		return 0, nil
 	}
-	st, err := s.store.LoadState(ctx, &s.cfg)
+	st, err := s.loadState(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -690,7 +750,7 @@ func (s *Service) Tick(ctx context.Context) error {
 	if _, err := s.store.ExpireDueTriggers(ctx, now); err != nil {
 		return err
 	}
-	st, err := s.store.LoadState(ctx, &s.cfg)
+	st, err := s.loadState(ctx)
 	if err != nil {
 		return err
 	}
@@ -723,7 +783,7 @@ func (s *Service) Tick(ctx context.Context) error {
 		}
 	}
 
-	if retention := time.Duration(s.cfg.LogRetention); retention > 0 {
+	if retention := time.Duration(s.Config().LogRetention); retention > 0 {
 		if _, err := s.store.PruneLogs(ctx, now.Add(-retention)); err != nil && ctx.Err() == nil {
 			s.logger.WarnContext(ctx, "proactive log prune failed", "component", "proactive", "error", err)
 		}
@@ -747,7 +807,7 @@ func (s *Service) RunNow(ctx context.Context, kind string) (*CheckLog, error) {
 		}
 	}
 
-	st, err := s.store.LoadState(ctx, &s.cfg)
+	st, err := s.loadState(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -863,7 +923,8 @@ func (s *Service) runPeriodicLocked(ctx context.Context, st *State, kind string)
 
 	totalNew := len(urgentFindings) + len(regularFindings)
 	if totalNew == 0 {
-		if err := s.store.UpdateLastCheckAt(ctx, &s.cfg, started, s.now()); err != nil {
+		cfg := s.Config()
+		if err := s.store.UpdateLastCheckAt(ctx, &cfg, started, s.now()); err != nil {
 			return nil, err
 		}
 		st.LastCheckAt = started
@@ -922,7 +983,8 @@ func (s *Service) runPeriodicLocked(ctx context.Context, st *State, kind string)
 		notifiedCount += len(regularFindings)
 	}
 
-	if err := s.store.UpdateLastCheckAt(ctx, &s.cfg, started, s.now()); err != nil {
+	cfg := s.Config()
+	if err := s.store.UpdateLastCheckAt(ctx, &cfg, started, s.now()); err != nil {
 		return nil, err
 	}
 	st.LastCheckAt = started
@@ -1011,7 +1073,8 @@ func (s *Service) runBriefLocked(ctx context.Context, st *State, kind string) (*
 		return s.recordCheckLog(ctx, kind, started, OutcomeFailed, inspected, len(obs), 0, "delivery_failed", "")
 	}
 
-	if err := s.store.UpdateBriefDay(ctx, &s.cfg, kind, today, s.now()); err != nil {
+	cfg := s.Config()
+	if err := s.store.UpdateBriefDay(ctx, &cfg, kind, today, s.now()); err != nil {
 		return nil, err
 	}
 	if kind == CheckKindMorningBrief {
@@ -1058,7 +1121,7 @@ func (s *Service) collectSources(ctx context.Context, enabled []string, since, n
 		return nil, names, nil, ctx.Err()
 	}
 
-	threshold := s.cfg.SourceFailureAlertThreshold
+	threshold := s.Config().SourceFailureAlertThreshold
 	if threshold <= 0 {
 		threshold = 3
 	}
@@ -1440,7 +1503,8 @@ func (s *Service) notifyBudgetPausedOnce(ctx context.Context, st *State, windowK
 	if err != nil {
 		return err
 	}
-	if err := s.store.UpdateBudgetPausedWindow(ctx, &s.cfg, windowKey, now); err != nil {
+	cfg := s.Config()
+	if err := s.store.UpdateBudgetPausedWindow(ctx, &cfg, windowKey, now); err != nil {
 		return err
 	}
 	st.BudgetPausedWindow = windowKey

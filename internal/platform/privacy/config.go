@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/configkit"
@@ -144,4 +145,43 @@ func (c Config) EffectiveClasses() []string {
 		}
 	}
 	return out
+}
+
+func clonePrivacyConfig(cfg Config) Config {
+	cfg.Classes = slices.Clone(cfg.Classes)
+	cfg.CustomTerms = slices.Clone(cfg.CustomTerms)
+	return cfg
+}
+
+type LiveConfig struct {
+	current atomic.Pointer[Config]
+}
+
+func NewLiveConfig(initial Config) *LiveConfig {
+	lc := &LiveConfig{}
+	copied := clonePrivacyConfig(initial)
+	lc.current.Store(&copied)
+	return lc
+}
+
+func (l *LiveConfig) Get() Config {
+	if l == nil {
+		return Default()
+	}
+	if ptr := l.current.Load(); ptr != nil {
+		return clonePrivacyConfig(*ptr)
+	}
+	return Default()
+}
+
+func (l *LiveConfig) Apply(next Config) error {
+	if l == nil {
+		return newError(ErrorCodeInvalidArgument, "privacy live config is not initialized")
+	}
+	copied := clonePrivacyConfig(next)
+	if err := copied.Validate(); err != nil {
+		return wrapError(ErrorCodeInvalidArgument, "invalid privacy configuration", err)
+	}
+	l.current.Store(&copied)
+	return nil
 }

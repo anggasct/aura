@@ -79,7 +79,7 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 	case strings.HasPrefix(p, "tools.workspace"), strings.HasPrefix(p, "tools.exec"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "security"}, true
 	case strings.HasPrefix(p, "workflows.definitions_dir"):
-		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "workflows"}, true
+		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "tools"}, true
 	case strings.HasPrefix(p, "channels.http"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
 	case strings.HasPrefix(p, "channels.slack"):
@@ -93,7 +93,24 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 		strings.HasPrefix(p, "channels.app.device_idle_expiry"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "channels"}, true
 	case strings.HasPrefix(p, "channels.app."):
-		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "channels"}, true
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "channels"}, true
+	case strings.HasPrefix(p, "resilience.dependency_circuit"):
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "operations"}, true
+	case p == "self_improvement.enabled",
+		p == "self_improvement.max_proposals_per_cycle",
+		p == "self_improvement.per_proposal_budget_micros",
+		p == "self_improvement.benchmark_gate_enabled",
+		p == "self_improvement.zones",
+		strings.HasPrefix(p, "self_improvement.zones."):
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "self_improvement"}, true
+	case strings.HasPrefix(p, "self_improvement."):
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "self_improvement"}, true
+	case p == "privacy.egress_scrub",
+		p == "privacy.local_ner_enabled",
+		p == "privacy.classes":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "privacy"}, true
+	case strings.HasPrefix(p, "privacy."):
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "privacy"}, true
 	case strings.HasPrefix(p, "canvas.mcp_apps_enabled"):
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "canvas"}, true
 	case strings.HasPrefix(p, "smarthome.base_url"),
@@ -133,38 +150,72 @@ func isSensitiveAgentField(p string) bool {
 	return false
 }
 
+func WiredHotReloadSections() []string {
+	return []string{
+		"agents",
+		"broadcast",
+		"logging",
+		"model_routes",
+		"models",
+		"privacy",
+		"proactive",
+		"resilience",
+		"reviewer",
+		"self_improvement",
+		"usage",
+	}
+}
+
 func sectionMeta(section string) FieldMeta {
 	switch section {
 	case "version", "master_key_ref", "bootstrap_listen", "config_mode", "safe_mode":
 		return FieldMeta{Tier: TierBootstrap, Reload: ReloadBootstrap, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "bootstrap"}
-	case "agents", "bindings", "staff", "children", "command_center":
+	case "agents":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "personas"}
+	case "bindings", "staff", "children", "command_center":
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "personas"}
 	case "models", "model_routes", "usage":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "models"}
 	case "owner", "memory", "profile", "context", "knowledge", "plan", "limitations", "skills":
-		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "cognition"}
-	case "broadcast", "scheduler", "proactive", "goals":
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "cognition"}
+	case "broadcast", "proactive":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "broadcast"}
-	case "reviewer", "self_improvement":
+	case "scheduler", "goals":
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "broadcast"}
+	case "self_improvement":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "self_improvement"}
+	case "reviewer":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "security"}
-	case "vision", "speech", "talk", "meetings", "resilience":
-		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "media"}
-	case "logging", "terminal":
+	case "vision", "speech", "talk", "meetings":
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "media"}
+	case "image_generation":
+		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "media"}
+	case "telephony":
+		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "media"}
+	case "logging":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeNodeLocal, Group: "operations"}
+	case "resilience":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "operations"}
+	case "terminal":
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeNodeLocal, Group: "operations"}
 	case "channels":
-		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "channels"}
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "channels"}
 	case "nodes":
-		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "nodes"}
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "nodes"}
 	case "ambient":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "nodes"}
 	case "canvas":
-		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "canvas"}
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "canvas"}
 	case "smarthome":
-		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "smarthome"}
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "smarthome"}
+	case "privacy":
+		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "privacy"}
+	case "archive":
+		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "privacy"}
 	case "purchases":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "security"}
 	case "tools", "workflows":
-		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "tools"}
+		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "tools"}
 	case "security":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "security"}
 	case "access":
@@ -173,7 +224,7 @@ func sectionMeta(section string) FieldMeta {
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "security"}
 	case "mcp", "mcp_server", "federation", "plugins", "registry":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "extensions"}
-	case "interpreter", "browser", "lsp", "code_mode":
+	case "interpreter", "browser", "desktop", "lsp", "code_mode":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "sandbox"}
 	case "server", "webhook", "health", "telemetry", "sync", "mesh":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "network"}
@@ -192,8 +243,14 @@ func inferWidget(s *jsonschema.Schema) string {
 		if secretRef, ok := s.Extra["x-aura-secret-ref"].(bool); ok && secretRef {
 			return "secret_ref"
 		}
+		if unit, ok := s.Extra["x-aura-unit"].(string); ok && unit == "usd_micros" {
+			return "usd_micros"
+		}
 	}
 	if len(s.Enum) > 0 {
+		if len(s.Enum) <= 4 {
+			return "segmented"
+		}
 		return "select"
 	}
 	switch s.Type {
@@ -202,8 +259,14 @@ func inferWidget(s *jsonschema.Schema) string {
 	case "integer", "number":
 		return "number"
 	case "array":
-		return "list"
+		if s.Items != nil && s.Items.Type == "object" {
+			return "object_list"
+		}
+		return "string_list"
 	case "object":
+		if len(s.Properties) == 0 && s.AdditionalProperties != nil && s.AdditionalProperties.Not == nil {
+			return "kv_map"
+		}
 		return "section"
 	case "string":
 		switch s.Pattern {
@@ -225,8 +288,8 @@ func annotateSchema(root *jsonschema.Schema) {
 	if root == nil {
 		return
 	}
-	var walk func(s *jsonschema.Schema, path string) *jsonschema.Schema
-	walk = func(s *jsonschema.Schema, path string) *jsonschema.Schema {
+	var walk func(s *jsonschema.Schema, metaPath, enrichPath string) *jsonschema.Schema
+	walk = func(s *jsonschema.Schema, metaPath, enrichPath string) *jsonschema.Schema {
 		if s == nil {
 			return nil
 		}
@@ -234,43 +297,55 @@ func annotateSchema(root *jsonschema.Schema) {
 			return s
 		}
 		cp := *s
-		if path != "" {
-			meta := FieldMetaForPath(path)
-			extra := make(map[string]any, len(s.Extra)+6)
+		if len(s.Properties) > 0 {
+			props := make(map[string]*jsonschema.Schema, len(s.Properties))
+			for name, child := range s.Properties {
+				nextMeta := name
+				nextEnrich := name
+				if metaPath != "" {
+					nextMeta = metaPath + "." + name
+				}
+				if enrichPath != "" {
+					nextEnrich = enrichPath + "." + name
+				}
+				props[name] = walk(child, nextMeta, nextEnrich)
+			}
+			cp.Properties = props
+		}
+		if s.AdditionalProperties != nil {
+			nextMeta := "*"
+			nextEnrich := "*"
+			if metaPath != "" {
+				nextMeta = metaPath + ".*"
+			}
+			if enrichPath != "" {
+				nextEnrich = enrichPath + ".*"
+			}
+			cp.AdditionalProperties = walk(s.AdditionalProperties, nextMeta, nextEnrich)
+		}
+		if s.Items != nil {
+			cp.Items = walk(s.Items, metaPath, enrichPath+"[]")
+		}
+		if metaPath != "" {
+			meta := FieldMetaForPath(metaPath)
+			extra := make(map[string]any, len(s.Extra)+12)
 			for k, v := range s.Extra {
 				extra[k] = v
 			}
 			extra["x-aura-tier"] = meta.Tier
 			extra["x-aura-reload"] = meta.Reload
+			extra["x-aura-reload-tier"] = meta.Reload
 			extra["x-aura-biometric"] = meta.Biometric
 			extra["x-aura-mesh-scope"] = meta.MeshScope
 			extra["x-aura-group"] = meta.Group
-			extra["x-aura-widget"] = inferWidget(&cp)
 			cp.Extra = extra
-		}
-		if len(s.Properties) > 0 {
-			props := make(map[string]*jsonschema.Schema, len(s.Properties))
-			for name, child := range s.Properties {
-				next := name
-				if path != "" {
-					next = path + "." + name
-				}
-				props[name] = walk(child, next)
+			enrichSchemaNode(&cp, enrichPath)
+			if _, hasWidget := cp.Extra["x-aura-widget"]; !hasWidget {
+				cp.Extra["x-aura-widget"] = inferWidget(&cp)
 			}
-			cp.Properties = props
-		}
-		if s.AdditionalProperties != nil {
-			next := "*"
-			if path != "" {
-				next = path + ".*"
-			}
-			cp.AdditionalProperties = walk(s.AdditionalProperties, next)
-		}
-		if s.Items != nil {
-			cp.Items = walk(s.Items, path)
 		}
 		return &cp
 	}
-	annotated := walk(root, "")
+	annotated := walk(root, "", "")
 	*root = *annotated
 }

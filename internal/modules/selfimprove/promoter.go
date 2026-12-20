@@ -69,7 +69,7 @@ func (m *Module) openApprovalGate(
 		return nil, err
 	}
 	now := m.now().UTC()
-	ttl := time.Duration(m.cfg.ApprovalTTL)
+	ttl := time.Duration(m.Config().ApprovalTTL)
 	if ttl <= 0 {
 		ttl = defaultApprovalTTL
 	}

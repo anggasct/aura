@@ -199,7 +199,7 @@ func (m *Module) SendDigest(ctx context.Context) (RenderedDigest, error) {
 	if err != nil {
 		return RenderedDigest{}, err
 	}
-	if digest.Empty && !m.cfg.Digest.SendWhenEmpty {
+	if digest.Empty && !m.Config().Digest.SendWhenEmpty {
 		return digest, nil
 	}
 	if m.digestSender != nil {

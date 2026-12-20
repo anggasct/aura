@@ -19,10 +19,14 @@ type CycleRunResult struct {
 }
 
 func (m *Module) Run(ctx context.Context) error {
-	pass := time.Duration(m.cfg.PassInterval)
-	if pass <= 0 {
-		pass = defaultPassInterval
+	currentPass := func() time.Duration {
+		pass := time.Duration(m.Config().PassInterval)
+		if pass <= 0 {
+			return defaultPassInterval
+		}
+		return pass
 	}
+	pass := currentPass()
 	ticker := time.NewTicker(pass)
 	defer ticker.Stop()
 
@@ -30,6 +34,14 @@ func (m *Module) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-m.reloadWake:
+			if nextPass := currentPass(); nextPass != pass {
+				pass = nextPass
+				ticker.Reset(pass)
+			}
+			if err := m.Tick(ctx); err != nil && ctx.Err() == nil {
+				m.logger.WarnContext(ctx, "selfimprove scheduler reload tick failed", "error", err)
+			}
 		case <-ticker.C:
 			if err := m.Tick(ctx); err != nil && ctx.Err() == nil {
 				m.logger.WarnContext(ctx, "selfimprove scheduler tick failed", "error", err)
@@ -128,7 +140,7 @@ func (m *Module) retryDeferredPins(ctx context.Context) error {
 }
 
 func (m *Module) expireOverdueApprovals(ctx context.Context) error {
-	ttl := time.Duration(m.cfg.ApprovalTTL)
+	ttl := time.Duration(m.Config().ApprovalTTL)
 	if ttl <= 0 {
 		ttl = defaultApprovalTTL
 	}
@@ -184,7 +196,8 @@ func (m *Module) RunProposeCycle(
 		}
 		candidates = []LimitationRecord{rec}
 	} else {
-		list, lerr := m.limitations.ListOpenRanked(ctx, m.cfg.MaxProposalsPerCycle*3)
+		maxProposals := m.Config().MaxProposalsPerCycle
+		list, lerr := m.limitations.ListOpenRanked(ctx, maxProposals*3)
 		if lerr != nil {
 			return m.recordCycle(ctx, CycleKindPropose, CycleOutcomeFailed, 0, nil, 0, 0, sanitizeNonEmptyError(lerr))
 		}
@@ -195,9 +208,10 @@ func (m *Module) RunProposeCycle(
 	var promotedCount int
 	var totalCost int64
 	inspected := 0
+	maxProposals := m.Config().MaxProposalsPerCycle
 
 	for i := range candidates {
-		if len(createdIDs) >= m.cfg.MaxProposalsPerCycle {
+		if len(createdIDs) >= maxProposals {
 			break
 		}
 		inspected++

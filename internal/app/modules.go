@@ -2292,9 +2292,20 @@ func (f funcSecretScreen) Contains(text string) bool {
 type privacyModelSource struct {
 	inner         *model.Registry
 	cfg           *appconfig.Config
+	livePrivacy   *privacy.LiveConfig
 	stats         *privacy.Stats
 	scrubObserver privacy.ScrubObserver
 	broker        *toolbroker.Broker
+}
+
+func (s *privacyModelSource) currentPrivacyConfig() privacy.Config {
+	if s.livePrivacy != nil {
+		return s.livePrivacy.Get()
+	}
+	if s.cfg != nil {
+		return s.cfg.Privacy
+	}
+	return privacy.Default()
 }
 
 func (s *privacyModelSource) LLM(ctx context.Context, name string) (aurallm.LLM, error) {
@@ -2302,7 +2313,8 @@ func (s *privacyModelSource) LLM(ctx context.Context, name string) (aurallm.LLM,
 	if err != nil {
 		return nil, err
 	}
-	if s.cfg == nil || !s.cfg.Privacy.EgressScrub {
+	privCfg := s.currentPrivacyConfig()
+	if s.cfg == nil || !privCfg.EgressScrub {
 		return inner, nil
 	}
 	if zone := modelNameEgressZone(s.cfg, name); zone == model.EgressZoneLocal {
@@ -2320,7 +2332,7 @@ func (s *privacyModelSource) LLM(ctx context.Context, name string) (aurallm.LLM,
 	}
 	return privacy.NewScrubbingAdapter(&privacy.ScrubbingAdapterOptions{
 		Inner:        inner,
-		Config:       s.cfg.Privacy,
+		Config:       privCfg,
 		EgressZone:   model.EgressZoneCloud,
 		SecretSource: &strictSecretSource{cfg: s.cfg},
 		EdgeAdapter:  edgeAdapter,
@@ -2352,7 +2364,10 @@ func modelNameEgressZone(cfg *appconfig.Config, name string) string {
 func (b *build) backgroundModels() interface {
 	LLM(ctx context.Context, name string) (aurallm.LLM, error)
 } {
-	if b.models == nil || b.cfg == nil || !b.cfg.Privacy.EgressScrub {
+	if b.models == nil || b.cfg == nil {
+		return b.models
+	}
+	if b.privacyLiveCfg == nil && !b.cfg.Privacy.EgressScrub {
 		return b.models
 	}
 	var obs privacy.ScrubObserver
@@ -2364,6 +2379,7 @@ func (b *build) backgroundModels() interface {
 	return &privacyModelSource{
 		inner:         b.models,
 		cfg:           b.cfg,
+		livePrivacy:   b.privacyLiveCfg,
 		stats:         b.privacyStats,
 		scrubObserver: obs,
 		broker:        b.broker,
@@ -2406,6 +2422,7 @@ func adaptiveModelResolver(
 	logger *slog.Logger,
 	observer func(ctx context.Context, decision model.AdaptiveDecision),
 	effortObserver func(ctx context.Context, decision model.EffortDecision),
+	livePrivacy *privacy.LiveConfig,
 	privacyStats *privacy.Stats,
 	scrubObserver privacy.ScrubObserver,
 	broker *toolbroker.Broker,
@@ -2414,6 +2431,10 @@ func adaptiveModelResolver(
 		return nil
 	}
 	return func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel aurallm.LLM) (aurallm.LLM, error) {
+		privCfg := cfg.Privacy
+		if livePrivacy != nil {
+			privCfg = livePrivacy.Get()
+		}
 		var policy model.AdaptiveConfig
 		if cfg.Models.Adaptive != nil {
 			policy = *cfg.Models.Adaptive
@@ -2447,7 +2468,7 @@ func adaptiveModelResolver(
 			}
 		}
 
-		effectivePrivacy := privacy.ResolveEffectiveMode(cfg.Privacy.EgressScrub, personaPrivacyMode)
+		effectivePrivacy := privacy.ResolveEffectiveMode(privCfg.EgressScrub, personaPrivacyMode)
 		wrapCloud := func(inner aurallm.LLM, routeName string) (aurallm.LLM, error) {
 			if inner == nil {
 				return nil, nil
@@ -2458,7 +2479,7 @@ func adaptiveModelResolver(
 			}
 			return privacy.NewScrubbingAdapter(&privacy.ScrubbingAdapterOptions{
 				Inner:        inner,
-				Config:       cfg.Privacy,
+				Config:       privCfg,
 				PersonaMode:  personaPrivacyMode,
 				EgressZone:   zone,
 				SecretSource: &strictSecretSource{cfg: cfg},
@@ -2499,7 +2520,7 @@ func adaptiveModelResolver(
 					Circuits:          registry.Circuits(),
 					Policy:            policy,
 					PrivacyMode:       personaPrivacyMode,
-					GlobalEgressScrub: cfg.Privacy.EgressScrub,
+					GlobalEgressScrub: privCfg.EgressScrub,
 					Logger:            logger,
 					Observer:          observer,
 					EffortObserver:    effortObserver,
@@ -2552,7 +2573,7 @@ func adaptiveModelResolver(
 			Circuits:          registry.Circuits(),
 			Policy:            policy,
 			PrivacyMode:       personaPrivacyMode,
-			GlobalEgressScrub: cfg.Privacy.EgressScrub,
+			GlobalEgressScrub: privCfg.EgressScrub,
 			Logger:            logger,
 			Observer:          observer,
 			EffortObserver:    effortObserver,
@@ -9313,7 +9334,7 @@ const (
 )
 
 type resilienceAlertBridge struct {
-	enabled     bool
+	enabled     atomic.Bool
 	broadcaster atomic.Pointer[broadcast.Broadcaster]
 	vault       *secret.Vault
 	logger      *slog.Logger
@@ -9321,12 +9342,23 @@ type resilienceAlertBridge struct {
 }
 
 func newResilienceAlertBridge(enabled bool, vault *secret.Vault, recorder *telemetry.ResilienceRecorder, logger *slog.Logger) *resilienceAlertBridge {
-	return &resilienceAlertBridge{
-		enabled:  enabled,
+	b := &resilienceAlertBridge{
 		vault:    vault,
 		logger:   logger,
 		recorder: recorder,
 	}
+	b.enabled.Store(enabled)
+	return b
+}
+
+func (b *resilienceAlertBridge) applyEnabled(enabled bool) {
+	if b != nil {
+		b.enabled.Store(enabled)
+	}
+}
+
+func (b *resilienceAlertBridge) isEnabled() bool {
+	return b != nil && b.enabled.Load()
 }
 
 func (b *resilienceAlertBridge) set(broadcaster *broadcast.Broadcaster) {
@@ -9354,7 +9386,7 @@ func (b *resilienceAlertBridge) NotifyQuarantine(ctx context.Context, event *res
 	kind := string(event.Kind)
 	id := b.redact(event.ID)
 	reason := b.redact(event.Reason)
-	if !b.enabled {
+	if !b.enabled.Load() {
 		b.recorder.RecordQuarantineAlert(ctx, kind, "skipped")
 		return
 	}
@@ -19388,6 +19420,102 @@ func (h modelReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config)
 	})
 }
 
+type selfImprovementReloadHook struct {
+	mod *selfimprove.Module
+}
+
+func (h selfImprovementReloadHook) Name() string { return "self_improvement" }
+
+func (h selfImprovementReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
+	if h.mod == nil || cfg == nil {
+		return nil
+	}
+	next := selfimprove.Default()
+	if cfg.SelfImprovement != nil {
+		next = *cfg.SelfImprovement
+	}
+	return h.mod.ApplyConfig(ctx, &next)
+}
+
+type reviewerReloadHook struct {
+	mod    *reviewer.Module
+	broker *toolbroker.Broker
+}
+
+func (h reviewerReloadHook) Name() string { return "reviewer" }
+
+func (h reviewerReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
+	if cfg == nil {
+		return nil
+	}
+	if h.mod != nil {
+		if err := h.mod.ApplyConfig(ctx, &cfg.Reviewer); err != nil {
+			return err
+		}
+	}
+	if h.broker != nil {
+		if cfg.Reviewer.Enabled && h.mod != nil {
+			h.broker.ApplyActionReviewer(h.mod)
+		} else {
+			h.broker.ApplyActionReviewer(nil)
+		}
+	}
+	return nil
+}
+
+type proactiveReloadHook struct {
+	mod *proactive.Module
+}
+
+func (h proactiveReloadHook) Name() string { return "proactive" }
+
+func (h proactiveReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
+	if h.mod == nil || cfg == nil {
+		return nil
+	}
+	return h.mod.ApplyConfig(ctx, &cfg.Proactive)
+}
+
+type resilienceReloadHook struct {
+	broker *toolbroker.Broker
+	alerts *resilienceAlertBridge
+}
+
+func (h resilienceReloadHook) Name() string { return "resilience" }
+
+func (h resilienceReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
+	if cfg == nil {
+		return nil
+	}
+	resCfg := resilience.Default()
+	if cfg.Resilience != nil {
+		resCfg = *cfg.Resilience
+	}
+	if err := resCfg.Validate(); err != nil {
+		return err
+	}
+	if h.broker != nil {
+		h.broker.ApplyRetryConfig(toolbroker.RetryConfigFromResilience(resCfg.ToolRetry))
+	}
+	if h.alerts != nil {
+		h.alerts.applyEnabled(resCfg.QuarantineAlerts.Enabled)
+	}
+	return nil
+}
+
+type privacyReloadHook struct {
+	live *privacy.LiveConfig
+}
+
+func (h privacyReloadHook) Name() string { return "privacy" }
+
+func (h privacyReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
+	if h.live == nil || cfg == nil {
+		return nil
+	}
+	return h.live.Apply(cfg.Privacy)
+}
+
 type identityEnvelopeSigner struct {
 	identity *appdevice.ServerIdentity
 }
@@ -19400,26 +19528,34 @@ func (s identityEnvelopeSigner) Sign(payload []byte) ([]byte, error) {
 	return s.identity.SignGlobalConfigEnvelope(payload)
 }
 
-func buildConfigControlService(
-	ctx context.Context,
-	cfg *appconfig.Config,
-	configPath string,
-	safeMode bool,
-	db *sql.DB,
-	identity *appdevice.ServerIdentity,
-	logCtrl *logging.Controller,
-	ledger *usage.Ledger,
-	broadcastMod *broadcast.Module,
-	agentReg *auraagent.Registry,
-	modelReg *model.Registry,
-	prices *usage.PriceRegistry,
-	artifactRoot string,
-	securityPolicy *security.Policy,
-	logger *slog.Logger,
-) (*appconfig.ControlService, func(), error) {
-	if db == nil {
+type configControlWiring struct {
+	cfg              *appconfig.Config
+	configPath       string
+	safeMode         bool
+	db               *sql.DB
+	identity         *appdevice.ServerIdentity
+	logCtrl          *logging.Controller
+	ledger           *usage.Ledger
+	broadcastMod     *broadcast.Module
+	agentReg         *auraagent.Registry
+	modelReg         *model.Registry
+	prices           *usage.PriceRegistry
+	artifactRoot     string
+	securityPolicy   *security.Policy
+	selfImproveMod   *selfimprove.Module
+	reviewerMod      *reviewer.Module
+	proactiveMod     *proactive.Module
+	broker           *toolbroker.Broker
+	resilienceAlerts *resilienceAlertBridge
+	privacyLiveCfg   *privacy.LiveConfig
+	logger           *slog.Logger
+}
+
+func buildConfigControlService(ctx context.Context, w *configControlWiring) (*appconfig.ControlService, func(), error) {
+	if w == nil || w.db == nil || w.cfg == nil {
 		return nil, func() {}, nil
 	}
+	cfg := w.cfg
 	rpID, webAuthnOrigins := configcontrol.ResolveWebAuthnOrigin(cfg.Channels.App.PublicBaseURL, cfg.Channels.App.ListenAddress)
 	storeOpts := configcontrol.StoreOptions{
 		WebAuthn: &configcontrol.WebAuthnOptions{
@@ -19427,31 +19563,31 @@ func buildConfigControlService(
 			Origins: webAuthnOrigins,
 		},
 	}
-	if identity != nil {
-		fp := strings.TrimPrefix(identity.Fingerprint(), "sha256:")
+	if w.identity != nil {
+		fp := strings.TrimPrefix(w.identity.Fingerprint(), "sha256:")
 		if len(fp) > 16 {
 			fp = fp[:16]
 		}
 		storeOpts.NodeID = fp
-		storeOpts.EnvelopeSigner = identityEnvelopeSigner{identity: identity}
+		storeOpts.EnvelopeSigner = identityEnvelopeSigner{identity: w.identity}
 	}
-	store, err := configcontrol.NewStore(db, storeOpts)
+	store, err := configcontrol.NewStore(w.db, storeOpts)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !safeMode {
+	if !w.safeMode {
 		_ = store.ClearPendingRestart(ctx)
 	}
 
 	memVault := secret.New()
 	var secretStore *configcontrol.SecretStore
 	cleanup := func() {}
-	if identity != nil {
-		kek, kekErr := secret.ResolveMasterKEKWithDefault(cfg.MasterKeyRef, identity.DeriveSecretVaultKEK)
+	if w.identity != nil {
+		kek, kekErr := secret.ResolveMasterKEKWithDefault(cfg.MasterKeyRef, w.identity.DeriveSecretVaultKEK)
 		if kekErr != nil {
 			return nil, nil, fmt.Errorf("resolve secret vault KEK: %w", kekErr)
 		}
-		ss, ssErr := configcontrol.NewSecretStore(db, configcontrol.SecretStoreOptions{
+		ss, ssErr := configcontrol.NewSecretStore(w.db, configcontrol.SecretStoreOptions{
 			KEK:   kek,
 			Vault: memVault,
 		})
@@ -19469,21 +19605,26 @@ func buildConfigControlService(
 	}
 
 	var bcaster *broadcast.Broadcaster
-	if broadcastMod != nil {
-		bcaster = broadcastMod.Broadcaster()
+	if w.broadcastMod != nil {
+		bcaster = w.broadcastMod.Broadcaster()
 	}
 	coordinator := appconfig.NewReloadCoordinator(
-		loggingReloadHook{ctrl: logCtrl},
-		usageReloadHook{ledger: ledger},
+		loggingReloadHook{ctrl: w.logCtrl},
+		usageReloadHook{ledger: w.ledger},
 		broadcastReloadHook{broadcaster: bcaster},
-		agentReloadHook{registry: agentReg},
-		modelReloadHook{registry: modelReg, db: db, artifactRoot: artifactRoot, prices: prices, logger: logger},
+		agentReloadHook{registry: w.agentReg},
+		modelReloadHook{registry: w.modelReg, db: w.db, artifactRoot: w.artifactRoot, prices: w.prices, logger: w.logger},
+		selfImprovementReloadHook{mod: w.selfImproveMod},
+		reviewerReloadHook{mod: w.reviewerMod, broker: w.broker},
+		proactiveReloadHook{mod: w.proactiveMod},
+		resilienceReloadHook{broker: w.broker, alerts: w.resilienceAlerts},
+		privacyReloadHook{live: w.privacyLiveCfg},
 	)
 
 	var domainOverrides appconfig.DomainOverridesProvider
-	if securityPolicy != nil {
+	if w.securityPolicy != nil {
 		domainOverrides = func(dCtx context.Context) map[string]any {
-			st, stErr := securityPolicy.Status(dCtx)
+			st, stErr := w.securityPolicy.Status(dCtx)
 			if stErr != nil {
 				return nil
 			}
@@ -19514,8 +19655,8 @@ func buildConfigControlService(
 	}
 
 	svc, err := appconfig.NewControlService(&appconfig.ControlServiceOptions{
-		BaseYAMLPath:    configPath,
-		SafeMode:        safeMode,
+		BaseYAMLPath:    w.configPath,
+		SafeMode:        w.safeMode,
 		Store:           store,
 		Secrets:         secretStore,
 		Vault:           memVault,
