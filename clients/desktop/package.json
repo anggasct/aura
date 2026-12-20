@@ -1,0 +1,18 @@
+{
+  "name": "aura-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Thin Tauri v2 Desktop Shell for Aura",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:debug": "tauri build --debug",
+    "tauri": "tauri",
+    "fmt:check": "cargo fmt --check --manifest-path src-tauri/Cargo.toml",
+    "clippy": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}
