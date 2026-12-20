@@ -92,6 +92,8 @@ func isAppBiometricPreviewCaller(call *operation.Call) bool {
 	return call.Caller.Surface == operation.SurfaceChat &&
 		call.Caller.Class == principal.ClassOwner &&
 		call.Caller.Direct &&
+		!call.Caller.Tainted &&
+		strings.TrimSpace(call.Caller.GrantID) == "" &&
 		strings.TrimSpace(call.Caller.Channel) == verifiedAppBiometricChannel
 }
 

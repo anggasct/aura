@@ -1017,6 +1017,47 @@ func TestConstitutionBiometricBridgeResumeAndTrustPromote(t *testing.T) {
 		}
 	})
 
+	t.Run("tainted and standing-grant app callers fail closed on resume", func(t *testing.T) {
+		validPreview, prevErr := rig.Registry.Preview(ctx, "constitution.resume", &operation.Call{
+			Caller: appCaller,
+			Input:  resumeInput,
+		})
+		if prevErr != nil {
+			t.Fatalf("Preview(constitution.resume) baseline: %v", prevErr)
+		}
+		taintedAppCaller := appCaller
+		taintedAppCaller.Tainted = true
+		grantAppCaller := appCaller
+		grantAppCaller.GrantID = "grant-1"
+		for _, tc := range []struct {
+			name   string
+			caller operation.Caller
+		}{
+			{name: "app_tainted", caller: taintedAppCaller},
+			{name: "app_standing_grant", caller: grantAppCaller},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, pErr := rig.Registry.Preview(ctx, "constitution.resume", &operation.Call{
+					Caller: tc.caller,
+					Input:  resumeInput,
+				}); !fault.HasCode(pErr, constitution.ErrorCodeSignatureInvalid) {
+					t.Fatalf("Preview(constitution.resume) for %s = %v, want constitution_signature_invalid", tc.name, pErr)
+				}
+				if _, invErr := rig.Registry.Invoke(ctx, "constitution.resume", &operation.Call{
+					Caller:        tc.caller,
+					Input:         resumeInput,
+					PreviewDigest: validPreview.Digest,
+					Confirmation:  validPreview.Code,
+				}); !fault.HasCode(invErr, constitution.ErrorCodeSignatureInvalid) {
+					t.Fatalf("Invoke(constitution.resume) for %s = %v, want constitution_signature_invalid", tc.name, invErr)
+				}
+			})
+		}
+		if halted, hErr := svc.IsHalted(ctx, principal.OwnerID); hErr != nil || !halted {
+			t.Fatalf("IsHalted after tainted/grant resume attempts = (%v, %v), want (true, nil)", halted, hErr)
+		}
+	})
+
 	t.Run("verified mobile biometric resume succeeds and persists valid signature", func(t *testing.T) {
 		preview, prevErr := rig.Registry.Preview(ctx, "constitution.resume", &operation.Call{
 			Caller: appCaller,
@@ -1132,6 +1173,43 @@ func TestConstitutionBiometricBridgeResumeAndTrustPromote(t *testing.T) {
 			PreviewDigest: tamperedPreview.Digest,
 		}); !fault.HasCode(invErr, constitution.ErrorCodeSignatureInvalid) {
 			t.Fatalf("Invoke(tampered trust-promote) = %v, want constitution_signature_invalid", invErr)
+		}
+	})
+
+	t.Run("tainted and standing-grant app callers fail closed on trust-promote", func(t *testing.T) {
+		validPreview, prevErr := rig.Registry.Preview(ctx, "constitution.trust-promote", &operation.Call{
+			Caller: appCaller,
+			Input:  promoteInput,
+		})
+		if prevErr != nil {
+			t.Fatalf("Preview(constitution.trust-promote) baseline: %v", prevErr)
+		}
+		taintedAppCaller := appCaller
+		taintedAppCaller.Tainted = true
+		grantAppCaller := appCaller
+		grantAppCaller.GrantID = "grant-1"
+		for _, tc := range []struct {
+			name   string
+			caller operation.Caller
+		}{
+			{name: "app_tainted", caller: taintedAppCaller},
+			{name: "app_standing_grant", caller: grantAppCaller},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, pErr := rig.Registry.Preview(ctx, "constitution.trust-promote", &operation.Call{
+					Caller: tc.caller,
+					Input:  promoteInput,
+				}); !fault.HasCode(pErr, constitution.ErrorCodeSignatureInvalid) {
+					t.Fatalf("Preview(constitution.trust-promote) for %s = %v, want constitution_signature_invalid", tc.name, pErr)
+				}
+				if _, invErr := rig.Registry.Invoke(ctx, "constitution.trust-promote", &operation.Call{
+					Caller:        tc.caller,
+					Input:         promoteInput,
+					PreviewDigest: validPreview.Digest,
+				}); !fault.HasCode(invErr, constitution.ErrorCodeSignatureInvalid) {
+					t.Fatalf("Invoke(constitution.trust-promote) for %s = %v, want constitution_signature_invalid", tc.name, invErr)
+				}
+			})
 		}
 	})
 
