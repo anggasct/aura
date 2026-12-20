@@ -25,17 +25,18 @@ const (
 )
 
 type childConfig struct {
-	Profile        Profile  `json:"profile"`
-	WorkingDir     string   `json:"working_dir"`
-	Subdir         string   `json:"subdir,omitempty"`
-	ReadOnlyPaths  []string `json:"read_only_paths"`
-	ReadWritePaths []string `json:"read_write_paths"`
-	AllowEnv       []string `json:"allow_env"`
-	Limits         Limits   `json:"limits"`
-	Command        string   `json:"command"`
-	Args           []string `json:"args"`
-	BrowserProxyFD int      `json:"browser_proxy_fd,omitempty"`
-	KeepFDsEnd     uint     `json:"keep_fds_end,omitempty"`
+	Profile            Profile  `json:"profile"`
+	WorkingDir         string   `json:"working_dir"`
+	WorkingDirReadOnly bool     `json:"working_dir_read_only,omitempty"`
+	Subdir             string   `json:"subdir,omitempty"`
+	ReadOnlyPaths      []string `json:"read_only_paths"`
+	ReadWritePaths     []string `json:"read_write_paths"`
+	AllowEnv           []string `json:"allow_env"`
+	Limits             Limits   `json:"limits"`
+	Command            string   `json:"command"`
+	Args               []string `json:"args"`
+	BrowserProxyFD     int      `json:"browser_proxy_fd,omitempty"`
+	KeepFDsEnd         uint     `json:"keep_fds_end,omitempty"`
 }
 
 func parseChildFDs(args []string) (configFD, errFD int) {
@@ -116,7 +117,13 @@ func setupChild(cfg *childConfig, errFD int) error {
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return fmt.Errorf("set no_new_privs: %w", err)
 	}
-	spec := &Spec{Profile: cfg.Profile, WorkingDir: cfg.WorkingDir, ReadOnlyPaths: cfg.ReadOnlyPaths, ReadWritePaths: cfg.ReadWritePaths}
+	spec := &Spec{
+		Profile:            cfg.Profile,
+		WorkingDir:         cfg.WorkingDir,
+		WorkingDirReadOnly: cfg.WorkingDirReadOnly,
+		ReadOnlyPaths:      cfg.ReadOnlyPaths,
+		ReadWritePaths:     cfg.ReadWritePaths,
+	}
 	if err := spec.Profile.validate(); err != nil {
 		return err
 	}

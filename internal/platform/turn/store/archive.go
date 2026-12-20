@@ -27,6 +27,7 @@ type ArchiveSession struct {
 	DeliveryMode string
 	Title        string
 	TitleLocked  bool
+	ProjectID    string
 	MetadataJSON string
 	CreatedAt    string
 	UpdatedAt    string
@@ -57,7 +58,7 @@ func (s *TurnStore) ListOwnerSessionsForArchive(ctx context.Context, ownerID str
 	}
 	conn := sqlite.Conn(ctx, s.db)
 	rows, err := conn.QueryContext(ctx, `
-		SELECT id, owner_id, agent_id, origin, delivery_mode, title, title_locked, metadata_json, created_at, updated_at
+		SELECT id, owner_id, agent_id, origin, delivery_mode, title, title_locked, project_id, metadata_json, created_at, updated_at
 		FROM session
 		WHERE owner_id = ?
 		ORDER BY created_at ASC, id ASC
@@ -72,13 +73,17 @@ func (s *TurnStore) ListOwnerSessionsForArchive(ctx context.Context, ownerID str
 	for rows.Next() {
 		var rec ArchiveSession
 		var titleLocked int64
+		var projectID sql.NullString
 		if err := rows.Scan(
 			&rec.ID, &rec.OwnerID, &rec.AgentID, &rec.Origin, &rec.DeliveryMode,
-			&rec.Title, &titleLocked, &rec.MetadataJSON, &rec.CreatedAt, &rec.UpdatedAt,
+			&rec.Title, &titleLocked, &projectID, &rec.MetadataJSON, &rec.CreatedAt, &rec.UpdatedAt,
 		); err != nil {
 			return nil, sqlite.Classify(err)
 		}
 		rec.TitleLocked = titleLocked != 0
+		if projectID.Valid {
+			rec.ProjectID = projectID.String
+		}
 		byID[rec.ID] = len(out)
 		out = append(out, rec)
 	}
@@ -174,11 +179,15 @@ func (s *TurnStore) ImportArchiveSession(ctx context.Context, rec *ArchiveSessio
 	if rec.TitleLocked {
 		titleLocked = 1
 	}
+	var projectArg any
+	if trimmed := strings.TrimSpace(rec.ProjectID); trimmed != "" {
+		projectArg = trimmed
+	}
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT OR IGNORE INTO session (
-			id, owner_id, agent_id, origin, delivery_mode, title, title_locked, metadata_json, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, rec.ID, rec.OwnerID, rec.AgentID, rec.Origin, rec.DeliveryMode, rec.Title, titleLocked, rec.MetadataJSON, rec.CreatedAt, rec.UpdatedAt)
+			id, owner_id, agent_id, origin, delivery_mode, title, title_locked, project_id, metadata_json, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, rec.ID, rec.OwnerID, rec.AgentID, rec.Origin, rec.DeliveryMode, rec.Title, titleLocked, projectArg, rec.MetadataJSON, rec.CreatedAt, rec.UpdatedAt)
 	if err != nil {
 		return false, sqlite.Classify(err)
 	}

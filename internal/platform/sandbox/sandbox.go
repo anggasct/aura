@@ -54,15 +54,16 @@ type Limits struct {
 }
 
 type Spec struct {
-	Profile        Profile
-	WorkingDir     string
-	Subdir         string
-	ReadOnlyPaths  []string
-	ReadWritePaths []string
-	AllowEnv       []string
-	AllowNetwork   bool
-	Stdin          []byte
-	Limits         Limits
+	Profile            Profile
+	WorkingDir         string
+	WorkingDirReadOnly bool
+	Subdir             string
+	ReadOnlyPaths      []string
+	ReadWritePaths     []string
+	AllowEnv           []string
+	AllowNetwork       bool
+	Stdin              []byte
+	Limits             Limits
 }
 
 func (s *Spec) validate() error {

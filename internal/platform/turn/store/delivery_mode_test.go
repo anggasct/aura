@@ -40,7 +40,7 @@ func TestTurnStoreDeliveryModePersistenceAndForkInheritance(t *testing.T) {
 		t.Fatalf("Get after set = (%q, %v), want steer", loaded.DeliveryMode, err)
 	}
 
-	page, err := store.ListOwnerSessions(ctx, ListSessionsFilter{OwnerID: "local-owner"})
+	page, err := store.ListOwnerSessions(ctx, &ListSessionsFilter{OwnerID: "local-owner"})
 	if err != nil || len(page.Sessions) != 1 || page.Sessions[0].DeliveryMode != turn.DeliveryModeSteer {
 		t.Fatalf("ListOwnerSessions = (%+v, %v), want steer", page.Sessions, err)
 	}

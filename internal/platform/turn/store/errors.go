@@ -27,6 +27,8 @@ const (
 	ErrorCodeReplayEventInvalid        ErrorCode = "replay_event_invalid"
 	ErrorCodeReplayTooLarge            ErrorCode = "replay_too_large"
 	ErrorCodePolicyDenied              ErrorCode = "policy_denied"
+	ErrorCodeProjectNotFound           ErrorCode = "project_not_found"
+	ErrorCodeProjectArchived           ErrorCode = "project_archived"
 )
 
 func errorf(code ErrorCode, detail string) error {

@@ -8,7 +8,6 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/sqlite"
-	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -35,12 +34,10 @@ func TestEffectReviewerColumnsMigration(t *testing.T) {
 	if err := sqlite.Migrate(ctx, db, pre90); err != nil {
 		t.Fatalf("Migrate pre-90: %v", err)
 	}
-	if err := turnstore.NewSessionService(db).Create(ctx, &turn.Session{
-		ID:        "sess-1",
-		OwnerID:   "owner-1",
-		CreatedAt: time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC),
-		UpdatedAt: time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC),
-	}); err != nil {
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO session (id, owner_id, agent_id, origin, delivery_mode, title, title_locked, metadata_json, created_at, updated_at)
+		VALUES ('sess-1', 'owner-1', 'main', '', '', '', 0, '{}', '2026-06-15T12:00:00Z', '2026-06-15T12:00:00Z')
+	`); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `

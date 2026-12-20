@@ -67,3 +67,14 @@ func OpenHostDir(path string) (*os.Root, error) {
 	}
 	return root, nil
 }
+
+func stationRootIdentity(info os.FileInfo) string {
+	if info == nil {
+		return ""
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+}

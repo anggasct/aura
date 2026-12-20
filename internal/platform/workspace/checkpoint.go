@@ -104,6 +104,8 @@ type Checkpoint struct {
 	EventSequence     uint64         `json:"event_sequence"`
 	Kind              CheckpointKind `json:"kind"`
 	WorkspaceRoot     string         `json:"workspace_root"`
+	ProjectID         string         `json:"project_id,omitempty"`
+	FolderID          string         `json:"folder_id,omitempty"`
 	ShadowRepo        string         `json:"shadow_repo,omitempty"`
 	TreeOID           string         `json:"tree_oid"`
 	GitHeadOID        string         `json:"git_head_oid,omitempty"`
@@ -122,6 +124,8 @@ type CaptureCheckpointRequest struct {
 	EventSequence uint64
 	Kind          CheckpointKind
 	WorkspaceRoot string
+	ProjectID     string
+	FolderID      string
 	Label         string
 }
 
@@ -266,10 +270,18 @@ func (m *CheckpointManager) captureLocked(ctx context.Context, req *CaptureCheck
 	if len(turnID) > 64 {
 		return Checkpoint{}, fault.New(ErrorCodeInvalidArgument, "turn_id exceeds maximum length")
 	}
+	projectID := strings.TrimSpace(req.ProjectID)
+	if len(projectID) > 64 {
+		return Checkpoint{}, fault.New(ErrorCodeInvalidArgument, "project_id exceeds maximum length")
+	}
+	folderID := strings.TrimSpace(req.FolderID)
+	if len(folderID) > 64 {
+		return Checkpoint{}, fault.New(ErrorCodeInvalidArgument, "folder_id exceeds maximum length")
+	}
 	label := truncateUTF8(strings.TrimSpace(req.Label), maxCheckpointLabelLen)
 
 	if req.Kind == CheckpointKindPreTurn && turnID != "" {
-		existing, found, err := m.getPreTurn(ctx, sessionID, turnID)
+		existing, found, err := m.getPreTurn(ctx, sessionID, turnID, folderID)
 		if err != nil {
 			return Checkpoint{}, err
 		}
@@ -306,9 +318,9 @@ func (m *CheckpointManager) captureLocked(ctx context.Context, req *CaptureCheck
 
 	res, err := sqlite.Conn(ctx, m.db).ExecContext(ctx,
 		`INSERT INTO workspace_checkpoint (
-			id, session_id, turn_id, event_sequence, kind, workspace_root, shadow_repo,
+			id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
 			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT DO NOTHING`,
 		id,
 		sessionID,
@@ -316,6 +328,8 @@ func (m *CheckpointManager) captureLocked(ctx context.Context, req *CaptureCheck
 		int64(req.EventSequence),
 		string(req.Kind),
 		canonicalRoot,
+		projectID,
+		folderID,
 		shadowRepo,
 		snap.treeOID,
 		gitHeadOID,
@@ -336,7 +350,7 @@ func (m *CheckpointManager) captureLocked(ctx context.Context, req *CaptureCheck
 	}
 	if affected == 0 && req.Kind == CheckpointKindPreTurn && turnID != "" {
 		_, _ = runGitDirHelper(ctx, shadowRepo, defaultInspectTimeout, "update-ref", "-d", refName)
-		existing, found, err := m.getPreTurn(ctx, sessionID, turnID)
+		existing, found, err := m.getPreTurn(ctx, sessionID, turnID, folderID)
 		if err != nil {
 			return Checkpoint{}, err
 		}
@@ -357,6 +371,8 @@ func (m *CheckpointManager) captureLocked(ctx context.Context, req *CaptureCheck
 		EventSequence:     req.EventSequence,
 		Kind:              req.Kind,
 		WorkspaceRoot:     canonicalRoot,
+		ProjectID:         projectID,
+		FolderID:          folderID,
 		ShadowRepo:        shadowRepo,
 		TreeOID:           snap.treeOID,
 		GitHeadOID:        gitHeadOID,
@@ -379,7 +395,7 @@ func (m *CheckpointManager) Get(ctx context.Context, id string) (Checkpoint, boo
 		return Checkpoint{}, false, fault.New(ErrorCodeInvalidArgument, "checkpoint id must not be empty")
 	}
 	row := sqlite.Conn(ctx, m.db).QueryRowContext(ctx,
-		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, shadow_repo,
+		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
 			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
 		FROM workspace_checkpoint WHERE id = ?`,
 		trimmed,
@@ -412,7 +428,7 @@ func (m *CheckpointManager) List(ctx context.Context, sessionID string, limit in
 		limit = MaxCheckpointMaxPerSession
 	}
 	rows, err := sqlite.Conn(ctx, m.db).QueryContext(ctx,
-		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, shadow_repo,
+		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
 			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
 		FROM workspace_checkpoint
 		WHERE session_id = ?
@@ -436,6 +452,56 @@ func (m *CheckpointManager) List(ctx context.Context, sessionID string, limit in
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("workspace: iterate checkpoints: %w", err)
+	}
+	return out, nil
+}
+
+func (m *CheckpointManager) ListByProjectFolder(ctx context.Context, projectID, folderID string, limit int) ([]Checkpoint, error) {
+	if m == nil || m.db == nil {
+		return nil, fault.New(ErrorCodeCheckpointDisabled, "workspace checkpoints are disabled")
+	}
+	trimmedProject := strings.TrimSpace(projectID)
+	if trimmedProject == "" {
+		return nil, fault.New(ErrorCodeInvalidArgument, "project_id must not be empty")
+	}
+	trimmedFolder := strings.TrimSpace(folderID)
+	if limit < 0 {
+		return nil, fault.New(ErrorCodeInvalidArgument, "limit must not be negative")
+	}
+	if limit == 0 {
+		limit = defaultCheckpointLimit
+	}
+	if limit > MaxCheckpointMaxPerSession {
+		limit = MaxCheckpointMaxPerSession
+	}
+	query := `SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
+			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
+		FROM workspace_checkpoint
+		WHERE project_id = ?`
+	args := []any{trimmedProject}
+	if trimmedFolder != "" {
+		query += ` AND folder_id = ?`
+		args = append(args, trimmedFolder)
+	}
+	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := sqlite.Conn(ctx, m.db).QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("workspace: list project checkpoints: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]Checkpoint, 0)
+	for rows.Next() {
+		chk, scanErr := scanCheckpoint(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, chk)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("workspace: iterate project checkpoints: %w", err)
 	}
 	return out, nil
 }
@@ -468,7 +534,7 @@ func (m *CheckpointManager) ResolveTarget(ctx context.Context, sessionID, target
 		return Checkpoint{}, fault.New(ErrorCodeCheckpointNotFound, "checkpoint index out of range")
 	}
 	row := sqlite.Conn(ctx, m.db).QueryRowContext(ctx,
-		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, shadow_repo,
+		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
 			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
 		FROM workspace_checkpoint
 		WHERE session_id = ? AND turn_id = ?
@@ -593,6 +659,8 @@ func (m *CheckpointManager) Restore(ctx context.Context, checkpointID string) (R
 		EventSequence: safetySeq,
 		Kind:          CheckpointKindPreRewind,
 		WorkspaceRoot: canonicalRoot,
+		ProjectID:     chk.ProjectID,
+		FolderID:      chk.FolderID,
 		Label:         "pre-rewind before " + chk.ID,
 	}, canonicalRoot, true)
 	if err != nil {
@@ -760,14 +828,15 @@ func (m *CheckpointManager) reconcileTaintAfterRestore(ctx context.Context, chk 
 	}
 }
 
-func (m *CheckpointManager) getPreTurn(ctx context.Context, sessionID, turnID string) (Checkpoint, bool, error) {
+func (m *CheckpointManager) getPreTurn(ctx context.Context, sessionID, turnID, folderID string) (Checkpoint, bool, error) {
 	row := sqlite.Conn(ctx, m.db).QueryRowContext(ctx,
-		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, shadow_repo,
+		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
 			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
 		FROM workspace_checkpoint
-		WHERE session_id = ? AND turn_id = ? AND kind = 'pre_turn'`,
+		WHERE session_id = ? AND turn_id = ? AND folder_id = ? AND kind = 'pre_turn'`,
 		sessionID,
 		turnID,
+		folderID,
 	)
 	chk, err := scanCheckpoint(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1314,11 +1383,7 @@ func newCheckpointID() (string, error) {
 	return "chk_" + hex.EncodeToString(raw[:]), nil
 }
 
-type checkpointScanner interface {
-	Scan(dest ...any) error
-}
-
-func scanCheckpoint(s checkpointScanner) (Checkpoint, error) {
+func scanCheckpoint(s rowScanner) (Checkpoint, error) {
 	var chk Checkpoint
 	var seq int64
 	var kind string
@@ -1331,6 +1396,8 @@ func scanCheckpoint(s checkpointScanner) (Checkpoint, error) {
 		&seq,
 		&kind,
 		&chk.WorkspaceRoot,
+		&chk.ProjectID,
+		&chk.FolderID,
 		&chk.ShadowRepo,
 		&chk.TreeOID,
 		&chk.GitHeadOID,
