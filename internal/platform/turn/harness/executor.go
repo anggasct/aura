@@ -467,6 +467,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		}
 		runCtx = withTurnRestriction(runCtx, extra.restriction)
 		extra.plan = x.planOperations(runCtx, &planInput{definition: &definition, req: req, extra: &extra})
+		extra.askQuestionAvailable = askQuestionAvailableForTurn(req, extra.plan)
 		runCtx = withOperationPlan(runCtx, extra.plan)
 		personaEffort, _ := auramodel.ParseEffortLevel(definition.ReasoningEffort)
 		runCtx = auramodel.WithAdaptiveHints(runCtx, &auramodel.AdaptiveHints{
@@ -723,6 +724,7 @@ type turnContext struct {
 	plan                 *operationPlan
 	webOnly              string
 	compactionEnabled    bool
+	askQuestionAvailable bool
 	checkEventsErr       func() error
 	logger               *slog.Logger
 	turnID               string
@@ -1387,7 +1389,44 @@ func assembleSystemInstruction(definition *auraagent.Definition, recallAttached 
 	if extra.compactionEnabled {
 		instruction = strings.TrimSpace(instruction) + "\n\n" + turn.CompactionSummaryCaveat
 	}
-	return appendTurnProtocol(instruction)
+	return appendTurnProtocol(instruction, extra.askQuestionAvailable)
+}
+
+const askQuestionToolName = "ask_question"
+
+func askQuestionAvailableForTurn(req *turn.TurnRequest, plan *operationPlan) bool {
+	if req == nil || req.PrincipalClass != principal.ClassOwner || req.WebOnly {
+		return false
+	}
+	if !isInteractiveAskQuestionOrigin(req.Origin) {
+		return false
+	}
+	return planExposesTool(plan, askQuestionToolName)
+}
+
+func isInteractiveAskQuestionOrigin(origin turn.Origin) bool {
+	if origin == turn.OriginTerminal || origin == turn.OriginHTTP || origin == turn.OriginApp {
+		return true
+	}
+	return origin.OnChannel(string(turn.OriginApp)) ||
+		origin.OnChannel("telegram") ||
+		origin.OnChannel("discord")
+}
+
+func planExposesTool(plan *operationPlan, name string) bool {
+	if plan == nil {
+		return false
+	}
+	if plan.coreNames[name] {
+		return true
+	}
+	for _, t := range plan.core {
+		if t != nil && t.Name() == name {
+			return true
+		}
+	}
+	_, deferred := plan.authorizedDeferred[name]
+	return deferred
 }
 
 func buildAgent(name string, definition *auraagent.Definition, model llm.LLM, tools []Tool, gate BeforeToolCallback, recallAttached bool, ownerContext string, extra *turnContext) (*turnLoop, error) {
