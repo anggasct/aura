@@ -1,0 +1,41 @@
+name: Nightly Soak
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Soak test duration (e.g. 5m, 15m, 30m)'
+        required: false
+        default: '5m'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aura-soak-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run bounded-growth soak and restore drill suite
+        env:
+          AURA_SOAK_DURATION: ${{ github.event.inputs.duration || '5m' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${AURA_SOAK_DURATION}" =~ ^[0-9]+[smh]$ ]]; then
+            echo "::error::Invalid AURA_SOAK_DURATION: expected ^[0-9]+[smh]$"
+            exit 1
+          fi
+          make soak

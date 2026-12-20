@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	sqlDriverName         = "sqlite"
-	defaultBusyTimeoutMS  = 5000
-	busyTimeoutQueryParam = "_busy_timeout"
-	immediateTxlockParam  = "_txlock"
+	sqlDriverName                = "sqlite"
+	defaultBusyTimeoutMS         = 5000
+	DefaultJournalSizeLimitBytes = 64 << 20
+	busyTimeoutQueryParam        = "_busy_timeout"
+	immediateTxlockParam         = "_txlock"
 )
 
 var registerConnectionPolicyOnce sync.Once
@@ -38,6 +39,7 @@ var staticPragmaSet = []struct {
 	{name: "foreign_keys", set: "PRAGMA foreign_keys = ON", want: "1"},
 	{name: "journal_mode", set: "PRAGMA journal_mode = WAL", want: "wal"},
 	{name: "synchronous", set: "PRAGMA synchronous = NORMAL", want: "1"},
+	{name: "journal_size_limit", set: "PRAGMA journal_size_limit = 67108864", want: "67108864"},
 }
 
 type Options struct {
@@ -239,10 +241,10 @@ func verifyConnectionPolicy(conn sqlitedriver.ExecQuerierContext, dsn string) er
 	pragmas = append(pragmas, staticPragmaSet...)
 
 	for _, p := range pragmas {
-		if readOnly && (p.name == "journal_mode" || p.name == "synchronous") {
+		if readOnly && (p.name == "journal_mode" || p.name == "synchronous" || p.name == "journal_size_limit") {
 			continue
 		}
-		if inMemory && p.name == "journal_mode" {
+		if inMemory && (p.name == "journal_mode" || p.name == "journal_size_limit") {
 			continue
 		}
 		if p.name == "journal_mode" {
@@ -259,10 +261,10 @@ func verifyConnectionPolicy(conn sqlitedriver.ExecQuerierContext, dsn string) er
 		}
 	}
 	for _, p := range pragmas {
-		if readOnly && (p.name == "journal_mode" || p.name == "synchronous") {
+		if readOnly && (p.name == "journal_mode" || p.name == "synchronous" || p.name == "journal_size_limit") {
 			continue
 		}
-		if inMemory && p.name == "journal_mode" {
+		if inMemory && (p.name == "journal_mode" || p.name == "journal_size_limit") {
 			continue
 		}
 		got, err := queryPragma(ctx, conn, p.name)

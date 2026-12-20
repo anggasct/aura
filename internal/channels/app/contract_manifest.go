@@ -1,0 +1,880 @@
+package appchannel
+
+import (
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
+	"github.com/anggasct/aura/internal/platform/turn"
+)
+
+type RESTEndpointContract struct {
+	Method         string   `json:"method"`
+	Path           string   `json:"path"`
+	Auth           string   `json:"auth"`
+	RequestFields  []string `json:"request_fields,omitempty"`
+	ResponseFields []string `json:"response_fields,omitempty"`
+}
+
+type WSFramesContract struct {
+	Streams     []string `json:"streams"`
+	ServerTypes []string `json:"server_types"`
+	ClientTypes []string `json:"client_types"`
+}
+
+func jsonStructFields(t reflect.Type) []string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	seen := make(map[string]struct{}, t.NumField())
+	collectJSONStructFields(t, seen)
+	fields := make([]string, 0, len(seen))
+	for name := range seen {
+		fields = append(fields, name)
+	}
+	slices.Sort(fields)
+	return fields
+}
+
+func collectJSONStructFields(t reflect.Type, seen map[string]struct{}) {
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if f.Anonymous && name == "" {
+			ft := f.Type
+			for ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if ft.Kind() == reflect.Struct {
+				collectJSONStructFields(ft, seen)
+			}
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		seen[name] = struct{}{}
+	}
+}
+
+func fieldsOf[T any]() []string {
+	return jsonStructFields(reflect.TypeFor[T]())
+}
+
+func sortedFields(fields ...string) []string {
+	out := slices.Clone(fields)
+	slices.Sort(out)
+	return out
+}
+
+func ContractRESTEndpoints() []RESTEndpointContract {
+	endpoints := []RESTEndpointContract{
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/identity",
+			Auth:           "public",
+			ResponseFields: fieldsOf[appdevice.IdentityProof](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/pair/redeem",
+			Auth:           "public",
+			RequestFields:  sortedFields("code", "device_name", "platform", "pubkey_ed25519", "requested_role"),
+			ResponseFields: sortedFields("approval_token_id", "expires_at", "request_id", "state"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/pair/status/:request_id",
+			Auth:           "public",
+			ResponseFields: sortedFields("capabilities", "device_id", "device_token", "expires_at", "request_id", "role", "state"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/setup/status",
+			Auth:           "public",
+			ResponseFields: sortedFields("claimed", "setup_required"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/setup/claim",
+			Auth:           "setup_token",
+			RequestFields:  sortedFields("device_name", "platform", "pubkey_ed25519", "setup_token"),
+			ResponseFields: sortedFields("capabilities", "csrf_token", "device_id", "device_token", "owner_id", "role"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/web/auth/login/begin",
+			Auth:           "public",
+			ResponseFields: sortedFields("challenge_id", "options"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/web/auth/login/finish",
+			Auth:           "public",
+			RequestFields:  sortedFields("challenge_id", "credential"),
+			ResponseFields: sortedFields("capabilities", "csrf_token", "device_id", "device_name", "expires_at", "owner_id", "principal_class", "role"),
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/telephony/webhook",
+			Auth:   "public",
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/telephony/media",
+			Auth:   "public",
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/realtime",
+			Auth:   "web_session",
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/pair/code",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("include_mesh", "requested_role"),
+			ResponseFields: sortedFields("code", "deep_link", "expires_at", "mesh_url", "public_base_url", "requested_role", "server_fingerprint"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/web/session",
+			Auth:           "web_session",
+			ResponseFields: sortedFields("capabilities", "csrf_token", "device_id", "device_name", "expires_at", "owner_id", "principal_class", "role"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/web/me",
+			Auth:           "web_session",
+			ResponseFields: sortedFields("capabilities", "csrf_token", "device_id", "device_name", "owner_id", "principal_class", "role", "runtime"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/web/logout",
+			Auth:           "web_session",
+			ResponseFields: sortedFields("logged_out"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/auth/rotate",
+			Auth:           "web_session",
+			ResponseFields: sortedFields("device_id", "device_token", "rotated_at"),
+		},
+		{
+			Method:         http.MethodPut,
+			Path:           "/v1/app/device/push",
+			Auth:           "owner_notifications",
+			RequestFields:  sortedFields("endpoint", "platform", "token"),
+			ResponseFields: sortedFields("device_id", "registered"),
+		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/device/push",
+			Auth:           "owner_notifications",
+			ResponseFields: sortedFields("deleted", "device_id"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/personas",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("default_agent_id", "personas"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/commands",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("commands"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/operations/:operation_id/preview",
+			Auth:           "owner_chat",
+			RequestFields:  fieldsOf[operationPreviewPayload](),
+			ResponseFields: fieldsOf[operationPreviewView](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/operations/:operation_id/challenge",
+			Auth:           "owner_approvals",
+			RequestFields:  fieldsOf[operationChallengePayload](),
+			ResponseFields: fieldsOf[operationChallengeResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/operations/:operation_id",
+			Auth:           "owner_chat",
+			RequestFields:  fieldsOf[operationExecutePayload](),
+			ResponseFields: fieldsOf[operationResultView](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/sessions",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("has_more", "next_cursor", "sessions"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/sessions/:session_id/events",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("events", "has_more_before", "latest_seq", "oldest_seq", "session_id"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/sessions/:session_id/continue",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("parent_session_id", "session_id"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/sessions/:session_id/messages",
+			Auth:           "owner_chat",
+			RequestFields:  fieldsOf[sendMessagePayload](),
+			ResponseFields: sortedFields("kind", "session_id", "state", "steer_id", "steered", "turn_id"),
+		},
+		{
+			Method:         http.MethodPatch,
+			Path:           "/v1/app/sessions/:session_id/mode",
+			Auth:           "owner_chat",
+			RequestFields:  sortedFields("mode"),
+			ResponseFields: sortedFields("default_mode", "effective_mode", "session_id", "session_override", "updated"),
+		},
+		{
+			Method:         http.MethodPatch,
+			Path:           "/v1/app/sessions/:session_id/title",
+			Auth:           "owner_chat",
+			RequestFields:  sortedFields("title"),
+			ResponseFields: sortedFields("session_id", "title", "title_locked", "updated"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/sessions/:session_id/cancel",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("cancelled", "session_id"),
+		},
+		{
+			Method:         http.MethodPatch,
+			Path:           "/v1/app/sessions/:session_id",
+			Auth:           "owner_chat",
+			RequestFields:  sortedFields("execution_target"),
+			ResponseFields: sortedFields("execution_target", "session_id"),
+		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/sessions/:session_id",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("deleted", "deleted_session_ids", "session_id"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/attachments",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("artifact_id", "digest", "filename", "media_type", "size_bytes"),
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/attachments/:artifact_id",
+			Auth:   "owner_chat",
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/approvals",
+			Auth:           "owner_approvals",
+			ResponseFields: sortedFields("approvals"),
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/approvals/:token_id",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/approvals/:token_id/challenge",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("action"),
+			ResponseFields: fieldsOf[approvalChallengeResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/approvals/:token_id/resolve",
+			Auth:           "owner_approvals",
+			RequestFields:  fieldsOf[resolveApprovalPayload](),
+			ResponseFields: sortedFields("decision", "degraded", "resolved_at", "token_id"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/clarifications",
+			Auth:           "owner_approvals",
+			ResponseFields: sortedFields("clarifications"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/clarifications/:token_id",
+			Auth:           "owner_approvals",
+			ResponseFields: fieldsOf[clarificationView](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/clarifications/:token_id/answer",
+			Auth:           "owner_approvals",
+			RequestFields:  fieldsOf[answerClarificationPayload](),
+			ResponseFields: sortedFields("resolved", "token_id"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/activity/runs",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("pending_staff_clarifications", "runs"),
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/activity/runs/:kind/:id/trace",
+			Auth:   "owner_chat",
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/canvas/panels",
+			Auth:           "owner_canvas",
+			ResponseFields: sortedFields("panels"),
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/canvas/panels/:panel_id/action",
+			Auth:          "owner_canvas",
+			RequestFields: fieldsOf[CanvasActionInput](),
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/canvas/panels/:panel_id/interact",
+			Auth:          "owner_canvas",
+			RequestFields: fieldsOf[CanvasInteractInput](),
+		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/canvas/panels/:panel_id",
+			Auth:           "owner_canvas",
+			ResponseFields: sortedFields("dismissed", "panel_id"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/images",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("images", "next_cursor"),
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/images/:image_id",
+			Auth:   "owner_chat",
+		},
+		{
+			Method: http.MethodDelete,
+			Path:   "/v1/app/images/:image_id",
+			Auth:   "owner_chat",
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/images/:image_id/edit",
+			Auth:   "owner_chat",
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/images/:image_id/regenerate",
+			Auth:   "owner_chat",
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/purchases",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/purchases/:order_id",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/purchases/:order_id/reconcile",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/reviewer/pause",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/reviewer/resume/challenge",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/reviewer/resume",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/reviewer/rules/:rule_id/undo",
+			Auth:          "owner_approvals",
+			RequestFields: sortedFields("reason"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/node/targets",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("targets"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/node/capabilities",
+			Auth:           "web_session",
+			ResponseFields: sortedFields("capabilities", "device_id"),
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/node/capabilities/:capability_id/enable",
+			Auth:          "web_session",
+			RequestFields: sortedFields("config", "device_id", "policy"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/node/capabilities/:capability_id/disable",
+			Auth:           "web_session",
+			RequestFields:  sortedFields("device_id"),
+			ResponseFields: sortedFields("capability_id", "device_id", "owner_enabled"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/node/audit",
+			Auth:           "web_session",
+			ResponseFields: sortedFields("entries"),
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/node/artifacts",
+			Auth:   "web_session",
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/node/events",
+			Auth:           "web_session",
+			RequestFields:  sortedFields("events"),
+			ResponseFields: sortedFields("results"),
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/node/:device_id/panic",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/node/:device_id/resume",
+			Auth:          "owner_approvals",
+			RequestFields: sortedFields("preview_digest", "request_digest", "unlock_proof"),
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/node/:device_id/workspaces/:alias/approve",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/node/:device_id/workspaces/:alias/disable",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/meetings",
+			Auth:           "web_session",
+			ResponseFields: sortedFields("meetings"),
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/meetings",
+			Auth:   "web_session",
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/meetings/:meeting_id",
+			Auth:   "web_session",
+		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/meetings/:meeting_id",
+			Auth:           "web_session",
+			ResponseFields: sortedFields("erased", "meeting_id"),
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/meetings/:meeting_id/stop",
+			Auth:          "web_session",
+			RequestFields: sortedFields("reason"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/meetings/:meeting_id/objection-disposition",
+			Auth:           "web_session",
+			RequestFields:  sortedFields("disposition"),
+			ResponseFields: sortedFields("disposition", "meeting_id"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/meetings/:meeting_id/transcript",
+			Auth:           "web_session",
+			ResponseFields: sortedFields("segments"),
+		},
+		{
+			Method:        http.MethodPatch,
+			Path:          "/v1/app/meetings/:meeting_id/speakers/:label",
+			Auth:          "web_session",
+			RequestFields: sortedFields("display_name"),
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/meetings/:meeting_id/ask",
+			Auth:          "web_session",
+			RequestFields: sortedFields("question"),
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/meetings/:meeting_id/drafts/:draft_id/send",
+			Auth:   "web_session",
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/desktop/sessions/:session_id/abort",
+			Auth:          "owner_approvals",
+			RequestFields: sortedFields("reason"),
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/desktop/sessions/:session_id/pause",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/desktop/sessions/:session_id/resume",
+			Auth:   "owner_approvals",
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/desktop/sessions/:session_id/input",
+			Auth:           "owner_approvals",
+			RequestFields:  fieldsOf[DesktopInputRelay](),
+			ResponseFields: sortedFields("accepted", "session_id"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/desktop/sessions/:session_id/audit",
+			Auth:           "owner_approvals",
+			ResponseFields: sortedFields("entries", "session_id"),
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/desktop/nodes/:device_id/policy",
+			Auth:          "owner_approvals",
+			RequestFields: fieldsOf[DesktopPolicyRequest](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/desktop/nodes/:device_id/revoke",
+			Auth:           "owner_approvals",
+			ResponseFields: sortedFields("device_id", "revoked"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/avatars/presets",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("presets"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/avatars/profiles",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("profiles"),
+		},
+		{
+			Method: http.MethodPut,
+			Path:   "/v1/app/avatars/profiles/:agent_id",
+			Auth:   "owner_config_admin",
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/avatars/profiles/:agent_id/stylize-image",
+			Auth:   "owner_config_admin",
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/avatars/consents/challenge",
+			Auth:   "owner_config_admin",
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/avatars/consents",
+			Auth:   "owner_config_admin",
+		},
+		{
+			Method: http.MethodDelete,
+			Path:   "/v1/app/avatars/consents/:consent_id",
+			Auth:   "owner_config_admin",
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/workspace/tree",
+			Auth:   "owner_chat",
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/workspace/file",
+			Auth:   "owner_chat",
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/workspace/diff",
+			Auth:   "owner_chat",
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/workspace/checkpoints",
+			Auth:   "owner_chat",
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/config",
+			Auth:           "owner_config_admin",
+			ResponseFields: fieldsOf[ConfigDocumentResponse](),
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/config/schema",
+			Auth:   "owner_config_admin",
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/config/validate",
+			Auth:          "owner_config_admin",
+			RequestFields: fieldsOf[ConfigValidateRequest](),
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/config/challenge",
+			Auth:          "owner_config_admin",
+			RequestFields: fieldsOf[ConfigChallengeRequest](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/config/apply",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[ConfigApplyRequest](),
+			ResponseFields: fieldsOf[ConfigApplyResponse](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/config/revisions",
+			Auth:           "owner_config_admin",
+			ResponseFields: sortedFields("revisions"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/config/rollback",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[ConfigRollbackRequest](),
+			ResponseFields: fieldsOf[ConfigApplyResponse](),
+		},
+		{
+			Method: http.MethodGet,
+			Path:   "/v1/app/config/export",
+			Auth:   "owner_config_admin",
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/config/import",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[ConfigImportRequest](),
+			ResponseFields: fieldsOf[ConfigApplyResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/config/test-connection",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[TestConnectionRequest](),
+			ResponseFields: fieldsOf[TestConnectionResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/config/discover-models",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[DiscoverModelsRequest](),
+			ResponseFields: fieldsOf[DiscoverModelsResponse](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/secrets",
+			Auth:           "owner_config_admin",
+			ResponseFields: sortedFields("secrets"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/secrets",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[SecretWriteRequest](),
+			ResponseFields: fieldsOf[configcontrol.SecretMeta](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/secrets/legacy",
+			Auth:           "owner_config_admin",
+			ResponseFields: fieldsOf[LegacySecretsResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/secrets/migrate",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[SecretMigrateRequest](),
+			ResponseFields: fieldsOf[SecretMigrateResponse](),
+		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/secrets/:name",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[SecretDeleteRequest](),
+			ResponseFields: sortedFields("deleted", "name"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/system/restart",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[SystemRestartRequest](),
+			ResponseFields: fieldsOf[SystemRestartResponse](),
+		},
+		{
+			Method: http.MethodPost,
+			Path:   "/v1/app/webauthn/register/begin",
+			Auth:   "owner_config_admin",
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/webauthn/register/finish",
+			Auth:          "owner_config_admin",
+			RequestFields: fieldsOf[configcontrol.WebAuthnRegistrationFinishRequest](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/webauthn/credentials",
+			Auth:           "owner_config_admin",
+			ResponseFields: sortedFields("credentials"),
+		},
+	}
+
+	slices.SortFunc(endpoints, func(a, b RESTEndpointContract) int {
+		if c := strings.Compare(a.Path, b.Path); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Method, b.Method)
+	})
+	return endpoints
+}
+
+func ContractWSFrames() WSFramesContract {
+	streams := []string{
+		turn.HubStreamActivity,
+		turn.HubStreamApproval,
+		turn.HubStreamAudio,
+		turn.HubStreamCanvas,
+		turn.HubStreamChat,
+		turn.HubStreamDesktop,
+		turn.HubStreamMeeting,
+		turn.HubStreamNode,
+		turn.HubStreamSystem,
+	}
+	slices.Sort(streams)
+
+	serverTypes := []string{
+		turn.HubTypeResumed,
+		turn.HubTypeSyncRequired,
+		wsTypeConfigRestartRequired,
+		wsTypeConfigUpdated,
+		"error",
+		"message.accepted",
+		"pong",
+		"session.deleted",
+	}
+	slices.Sort(serverTypes)
+
+	clientTypes := []string{
+		"approval.resolve",
+		"clarification.answer",
+		"desktop.control.abort",
+		"desktop.control.pause",
+		"desktop.control.resume",
+		"message.send",
+		"ping",
+		"turn.cancel",
+	}
+	slices.Sort(clientTypes)
+
+	return WSFramesContract{
+		Streams:     streams,
+		ServerTypes: serverTypes,
+		ClientTypes: clientTypes,
+	}
+}
+
+func ContractErrorCodes() []string {
+	codes := []string{
+		string(ErrorCodeInvalidArgument),
+		string(ErrorCodeInvalidCursor),
+		string(ErrorCodeUnauthorized),
+		string(ErrorCodeForbidden),
+		string(ErrorCodeCapabilityDenied),
+		string(ErrorCodeNotFound),
+		string(ErrorCodeRateLimited),
+		string(ErrorCodePayloadTooLarge),
+		string(ErrorCodeConflict),
+		string(ErrorCodeUnavailable),
+		string(ErrorCodeConnectionFailed),
+		string(ErrorCodeSkillUnavailable),
+		string(ErrorCodeOperationNotFound),
+		string(ErrorCodeOperationNotExposed),
+		string(ErrorCodePreviewStale),
+		string(ErrorCodeUnlockProofRequired),
+		string(ErrorCodeUnlockProofInvalid),
+		string(ErrorCodeConfirmationRequired),
+		string(ErrorCodeOperationFailed),
+		string(ErrorCodeCSRFOrOriginRejected),
+		string(ErrorCodeWorkspacePathDenied),
+		string(configcontrol.ErrorCodeInvalidArgument),
+		string(configcontrol.ErrorCodeRevisionConflict),
+		string(configcontrol.ErrorCodeRevisionNotFound),
+		string(configcontrol.ErrorCodeFieldLocked),
+		string(configcontrol.ErrorCodeTier3Bootstrap),
+		string(configcontrol.ErrorCodeUnlockRequired),
+		string(configcontrol.ErrorCodeUnlockInvalid),
+		string(configcontrol.ErrorCodeSecretNotFound),
+		string(configcontrol.ErrorCodeSecretInUse),
+		string(configcontrol.ErrorCodeFileSecretRefForbidden),
+		string(configcontrol.ErrorCodeLegacySecretNotFound),
+		string(configcontrol.ErrorCodeLegacySecretChanged),
+		string(configcontrol.ErrorCodeLegacySecretStillReferenced),
+		string(configcontrol.ErrorCodeMeshScopeViolation),
+		string(configcontrol.ErrorCodeEnvelopeInvalid),
+		string(configcontrol.ErrorCodeWebAuthnInvalid),
+		string(configcontrol.ErrorCodeSetupAlreadyClaimed),
+		string(configcontrol.ErrorCodeSetupTokenInvalid),
+		string(configcontrol.ErrorCodeSetupTokenExpired),
+		string(configcontrol.ErrorCodeUnavailable),
+	}
+	slices.Sort(codes)
+	return slices.Compact(codes)
+}

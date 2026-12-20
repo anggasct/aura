@@ -3385,11 +3385,17 @@ func (b *build) buildOperations() error {
 	if err != nil {
 		return err
 	}
+	var storageIdentity *appdevice.ServerIdentity
+	if b.server != nil {
+		storageIdentity = b.server.appIdentity
+	}
+	storageDBPath, _, _, _ := storage.ResolvePaths(&b.cfg.Storage)
 	storageOperations := storageops.NewOperations(&storageops.OperationDeps{
-		Logger:     b.logger,
-		Config:     &b.cfg.Storage,
-		DB:         b.db,
-		Migrations: Migrations(),
+		Logger:        b.logger,
+		Config:        &b.cfg.Storage,
+		DB:            b.db,
+		Migrations:    Migrations(),
+		VaultVerifier: buildRestoreVaultVerifier(b.cfg, storageDBPath, storageIdentity),
 	})
 	var hasActiveTurn func(ctx context.Context, sessionID string) (bool, error)
 	if b.engine != nil {
@@ -4144,6 +4150,31 @@ func (b *build) registerSweeps() error {
 	})); err != nil {
 		return err
 	}
+	dbPath, resolvedArtifactRoot, backupDir, pathErr := storage.ResolvePaths(&cfg.Storage)
+	if pathErr == nil {
+		var identity *appdevice.ServerIdentity
+		if b.server != nil {
+			identity = b.server.appIdentity
+		}
+		hygieneRunner, hygieneErr := storage.NewHygieneRunner(&storage.HygieneOptions{
+			DB:                   db,
+			DBPath:               dbPath,
+			ArtifactRoot:         resolvedArtifactRoot,
+			BackupDir:            backupDir,
+			VaultVerifier:        buildRestoreVaultVerifier(cfg, dbPath, identity),
+			Logger:               logger,
+			CheckpointInterval:   storage.DefaultWALCheckpointInterval,
+			RestoreDrillInterval: storage.DefaultRestoreDrillInterval,
+		})
+		if hygieneErr != nil {
+			return hygieneErr
+		}
+		if err := b.group.Add(server.Background("storage_hygiene", func(ctx context.Context) {
+			_ = hygieneRunner.Run(ctx)
+		})); err != nil {
+			return err
+		}
+	}
 	if err := b.registerRunRetention(); err != nil {
 		return err
 	}
@@ -4495,7 +4526,22 @@ func buildProbeServer(cfg *appconfig.Config, db *sql.DB, capabilities []health.C
 	if cfg == nil {
 		return nil, errors.New("probe listener requires configuration")
 	}
-	registry, err := buildHealthRegistryWithDB(cfg, db, capabilities, sandboxSupport(sandbox.Negotiate), defaultProcessProbe, extra...)
+	allExtra := make([]health.RegisteredCheck, 0, len(extra)+1)
+	allExtra = append(allExtra, extra...)
+	if dbPath, _, _, pathErr := storage.ResolvePaths(&cfg.Storage); pathErr == nil {
+		allExtra = append(allExtra, health.RegisteredCheck{
+			ID: health.ComponentWAL,
+			Checker: health.NewWALChecker(health.WALCheckerOptions{
+				SizeBytes: func(context.Context) (int64, error) {
+					return sqlite.WALSizeBytes(dbPath)
+				},
+			}),
+			Timeout:     time.Duration(cfg.Health.CheckTimeout),
+			Scope:       health.ScopeDaemon,
+			Remediation: health.RemediationRepairStorage,
+		})
+	}
+	registry, err := buildHealthRegistryWithDB(cfg, db, capabilities, sandboxSupport(sandbox.Negotiate), defaultProcessProbe, allExtra...)
 	if err != nil {
 		return nil, err
 	}
@@ -4630,8 +4676,13 @@ func buildHealthRegistryWithDB(cfg *appconfig.Config, db *sql.DB, capabilities [
 			Remediation: health.RemediationRunMigrations,
 		},
 		health.RegisteredCheck{
-			ID:          "backup",
-			Checker:     health.BackupChecker{LastBackup: func(context.Context) (time.Time, error) { return health.LastBackupTime(backupDir) }, MaxAge: time.Duration(cfg.Health.BackupMaxAge)},
+			ID: "backup",
+			Checker: health.BackupChecker{
+				LastBackup:              func(context.Context) (time.Time, error) { return health.LastBackupTime(backupDir) },
+				MaxAge:                  time.Duration(cfg.Health.BackupMaxAge),
+				LastRestoreVerification: func(context.Context) (time.Time, error) { return health.LastRestoreDrillTime(backupDir) },
+				RestoreMaxAge:           time.Duration(cfg.Health.RestoreVerificationMaxAge),
+			},
 			Timeout:     checkTimeout,
 			Remediation: health.RemediationRestoreBackup,
 		},

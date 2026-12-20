@@ -6,11 +6,13 @@ on:
     paths:
       - 'clients/desktop/**'
       - 'web/workspace/**'
+      - 'testdata/golden/app-contracts.json'
       - '.github/workflows/desktop.yml'
   pull_request:
     paths:
       - 'clients/desktop/**'
       - 'web/workspace/**'
+      - 'testdata/golden/app-contracts.json'
       - '.github/workflows/desktop.yml'
   workflow_dispatch:
 
@@ -80,11 +82,12 @@ jobs:
       - name: Run Rust test suite
         run: cargo test --manifest-path clients/desktop/src-tauri/Cargo.toml
 
-      - name: Build web workspace
+      - name: Build and test web workspace
         run: |
           set -euo pipefail
           npm --prefix web/workspace ci
           npm --prefix web/workspace run build
+          npm --prefix web/workspace test
 
       - name: Cross-compile Aura sidecar (Linux, Windows, macOS)
         run: |

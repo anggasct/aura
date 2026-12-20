@@ -86,7 +86,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"sessions":     {"compact", "export", "fork", "mode", "replay", "rewind", "transcript"},
 		"skills":       {"accept", "create", "disable", "doctor", "install", "list", "reject", "review", "search", "show", "validate"},
 		"staff":        {"answer", "cancel", "list", "specialists"},
-		"storage":      {"backup", "gc", "reconcile", "restore", "upgrade", "verify"},
+		"storage":      {"backup", "checkpoint", "drill", "gc", "reconcile", "restore", "upgrade", "verify"},
 		"sync":         {"doctor", "run", "status"},
 		"talk":         {"configure", "sessions", "status"},
 		"telephony":    {"call-outbound", "call-owner", "calls", "configure", "hangup", "status", "takeover", "transcript"},

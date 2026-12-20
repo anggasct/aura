@@ -2,7 +2,9 @@ package health
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"time"
 )
 
@@ -20,6 +22,7 @@ const (
 	ComponentCapability  = "capability"
 	ComponentSandbox     = "sandbox"
 	ComponentBackup      = "backup"
+	ComponentWAL         = "sqlite_wal"
 	ComponentProvider    = "provider"
 	ComponentEffectJob   = "effect_job"
 	ComponentDurableHost = "durable_host"
@@ -214,9 +217,12 @@ func (c StorageChecker) Check(ctx context.Context) []Finding {
 }
 
 type BackupChecker struct {
-	LastBackup func(ctx context.Context) (time.Time, error)
-	MaxAge     time.Duration
-	Now        func() time.Time
+	LastBackup                 func(ctx context.Context) (time.Time, error)
+	MaxAge                     time.Duration
+	LastRestoreVerification    func(ctx context.Context) (time.Time, error)
+	RestoreMaxAge              time.Duration
+	RequireRestoreVerification bool
+	Now                        func() time.Time
 }
 
 func (c BackupChecker) Check(ctx context.Context) []Finding {
@@ -231,6 +237,19 @@ func (c BackupChecker) Check(ctx context.Context) []Finding {
 	}
 	if now.Sub(at) > c.MaxAge {
 		return []Finding{{Component: ComponentBackup, Code: "backup_stale", Status: StatusDegraded, Detail: fmt.Sprintf("backup older than %s", c.MaxAge), CheckedAt: now}}
+	}
+	if c.LastRestoreVerification != nil && c.RestoreMaxAge > 0 {
+		verifiedAt, verifyErr := c.LastRestoreVerification(ctx)
+		switch {
+		case errors.Is(verifyErr, fs.ErrNotExist):
+			if c.RequireRestoreVerification {
+				return []Finding{{Component: ComponentBackup, Code: "restore_verification_missing", Status: StatusDegraded, Detail: "no verified restore drill recorded", CheckedAt: now}}
+			}
+		case verifyErr != nil:
+			return []Finding{{Component: ComponentBackup, Code: "restore_verification_invalid", Status: StatusDegraded, Detail: "restore drill record is invalid", CheckedAt: now}}
+		case now.Sub(verifiedAt) > c.RestoreMaxAge:
+			return []Finding{{Component: ComponentBackup, Code: "restore_verification_stale", Status: StatusDegraded, Detail: fmt.Sprintf("restore verification older than %s", c.RestoreMaxAge), CheckedAt: now}}
+		}
 	}
 	return []Finding{{Component: ComponentBackup, Code: "ok", Status: StatusUp, Detail: "backup current", CheckedAt: now}}
 }

@@ -58,7 +58,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?, mode (owner), rewind (owner)
 - skills: Inspect and review agent skills: accept^, create?, disable?, doctor, install (owner), list, reject?, review, search, show, validate
 - staff: Delegate tasks to specialist personas and manage clarifications: specialists, delegate?, list, cancel?, answer
-- storage: SQLite storage, backup, and reconciliation operations: backup (host), gc (host), reconcile, restore (host), upgrade (host), verify (host)
+- storage: SQLite storage, backup, and reconciliation operations: backup (host), checkpoint (host), drill (host), gc (host), reconcile, restore (host), upgrade (host), verify (host)
 - sync: Synchronize reviewed text assets with a Git remote: doctor, run?, status
 - talk: Manage realtime Talk Mode preferences and active voice sessions: status (owner), configure (owner), sessions (owner)
 - telephony: Manage two-direction voice telephony calls, disclosure policies, and live call controls: status (owner), configure (owner), call-owner?, call-outbound^, calls (owner), transcript (owner), hangup (owner), takeover (owner)
