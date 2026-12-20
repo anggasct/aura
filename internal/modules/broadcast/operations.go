@@ -353,6 +353,8 @@ type statusRow struct {
 	Effect      string `json:"effect,omitempty"`
 	Age         string `json:"age"`
 	Content     string `json:"content,omitempty"`
+	CreatedAt   string `json:"created_at,omitempty"`
+	Tainted     bool   `json:"tainted,omitempty"`
 }
 
 func parseStateFilter(raw string) ([]string, error) {
@@ -403,6 +405,8 @@ func (o *Operations) status(ctx context.Context, call *operation.Call) (operatio
 			Attempts:    item.AttemptCount,
 			Effect:      item.EffectID,
 			Age:         now.Sub(item.CreatedAt.UTC()).Round(time.Second).String(),
+			CreatedAt:   item.CreatedAt.UTC().Format(time.RFC3339),
+			Tainted:     item.Tainted,
 		}
 		if in.ShowContent {
 			row.Content = item.ContentJSON

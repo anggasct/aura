@@ -2439,7 +2439,14 @@ func (b *build) buildBroadcast() error {
 	if err != nil {
 		return err
 	}
-	senders := buildBroadcastSenders(cfg, s.channels, broadcastEffects, b.sessions)
+	senders := buildBroadcastSenders(cfg, s.channels, broadcastEffects, b.sessions, &appBroadcastDeps{
+		hub: s.appHub,
+		push: func() *appdevice.PushDispatcher {
+			return s.appPush
+		},
+		now:    b.clock.Now,
+		logger: logger,
+	})
 	broadcastRecorder, err := telemetry.NewBroadcastRecorder(b.meters())
 	if err != nil {
 		return err
@@ -2526,6 +2533,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		WebTools:   webToolsOfPersona(func() (*auraagent.Registry, error) { return b.registry, nil }),
 		Owner:      &cfg.Broadcast,
 		LeaderGate: leaderGate,
+		RunOutputs: &cronRunOutputReader{broadcasts: s.broadcastMod.Store(), sessions: b.sessions},
 	})
 	if err != nil {
 		return err

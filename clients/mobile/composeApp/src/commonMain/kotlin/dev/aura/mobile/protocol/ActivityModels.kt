@@ -245,6 +245,18 @@ data class ActivityStaffClarificationPayload(
     val state: String = "pending",
 )
 
+@Serializable
+data class BroadcastDeliveredPayload(
+    val id: String = "",
+    val producer: String = "",
+    val priority: String = "info",
+    @SerialName("destination_alias") val destinationAlias: String = "",
+    @SerialName("origin_key") val originKey: String = "",
+    val text: String = "",
+    val tainted: Boolean = false,
+    @SerialName("delivered_at") val deliveredAt: String = "",
+)
+
 @Immutable
 @Serializable
 data class ChildDiffOutput(

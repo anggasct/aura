@@ -21,6 +21,11 @@ enum class OperationsHubTab(val label: String) {
     MEMORY_PROFILE("Memory & Profile"),
 }
 
+enum class InboxTab(val label: String) {
+    APPROVALS("Approvals"),
+    UPDATES("Updates"),
+}
+
 enum class WorkflowProposalAction {
     INSPECT,
     REJECT,
@@ -53,7 +58,9 @@ data class OperationsHubState(
     val workflowProposals: List<WorkflowProposalItem> = emptyList(),
     val cronJobs: List<CronJobItem> = emptyList(),
     val cronRunsByJobId: Map<String, List<CronRunItem>> = emptyMap(),
+    val expandedCronJobIds: Set<String> = emptySet(),
     val loadingCronRunsJobId: String? = null,
+    val pollingCronJobId: String? = null,
     val memoryQuery: String = "",
     val memoryEntries: List<MemoryEntryItem> = emptyList(),
     val memorySearching: Boolean = false,
@@ -61,6 +68,12 @@ data class OperationsHubState(
     val memorySovereign: MemorySovereignState = MemorySovereignState(),
     val busyActionId: String? = null,
 ) {
+    fun hasContentForActiveTab(): Boolean = when (activeTab) {
+        OperationsHubTab.HANDOFFS -> handoffs.isNotEmpty()
+        OperationsHubTab.WORKFLOWS -> workflowRuns.isNotEmpty() || workflowProposals.isNotEmpty()
+        OperationsHubTab.SCHEDULES -> cronJobs.isNotEmpty()
+        OperationsHubTab.MEMORY_PROFILE -> memoryEntries.isNotEmpty() || profileFacts.isNotEmpty()
+    }
     fun tabBadgeCount(tab: OperationsHubTab): Int = when (tab) {
         OperationsHubTab.HANDOFFS -> handoffs.count {
             it.state.equals("open", ignoreCase = true) || it.state.isBlank()

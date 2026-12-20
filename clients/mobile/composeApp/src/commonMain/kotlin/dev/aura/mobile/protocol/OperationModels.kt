@@ -1,5 +1,7 @@
 package dev.aura.mobile.protocol
 
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -84,6 +86,27 @@ data class CronRunItem(
     val finishedAt: String = "",
     val summary: String = "",
     val error: String = "",
+) {
+    val isInFlight: Boolean
+        get() = status.trim().lowercase() in IN_FLIGHT_STATUSES
+
+    companion object {
+        private val IN_FLIGHT_STATUSES = setOf("", "fired", "running", "pending", "queued")
+    }
+}
+
+@Immutable
+data class BroadcastInboxItem(
+    val id: String,
+    val producer: String = "",
+    val priority: String = "info",
+    val destination: String = "",
+    val state: String = "succeeded",
+    val text: String = "",
+    val tainted: Boolean = false,
+    val createdAt: String = "",
+    val age: String = "",
+    val unread: Boolean = false,
 )
 
 data class MemoryEntryItem(
@@ -234,6 +257,55 @@ object OperationDataParser {
                 error = obj.str("error", "error_code").orEmpty(),
             )
         }
+
+    fun parseTriggeredCronOccurrenceId(data: JsonElement?): String? =
+        (data as? JsonObject)?.str("occurrence", "occurrence_id", "run_id")
+
+    fun parseBroadcastItems(data: JsonElement?): List<BroadcastInboxItem> =
+        extractArray(data, "rows", "items", "broadcasts").mapNotNull { obj ->
+            val id = obj.str("id", "item_id") ?: return@mapNotNull null
+            val rawContent = obj.str("content", "text", "message").orEmpty()
+            BroadcastInboxItem(
+                id = id,
+                producer = obj.str("producer").orEmpty(),
+                priority = obj.str("priority") ?: "info",
+                destination = obj.str("destination", "destination_alias").orEmpty(),
+                state = obj.str("state", "status") ?: "succeeded",
+                text = extractBroadcastText(rawContent),
+                tainted = obj.bool("tainted") ?: false,
+                createdAt = obj.str("created_at", "delivered_at", "not_before").orEmpty(),
+                age = obj.str("age").orEmpty(),
+            )
+        }
+
+    fun extractBroadcastText(rawContent: String): String {
+        val trimmed = rawContent.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = runCatching { Json.parseToJsonElement(trimmed) }.getOrNull() ?: return trimmed
+        return renderBroadcastElement(parsed).ifBlank { trimmed }
+    }
+
+    private fun renderBroadcastElement(element: JsonElement): String = when (element) {
+        is JsonPrimitive -> element.contentOrNull.orEmpty().trim()
+        is JsonObject -> {
+            val direct = (element["text"] as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!direct.isNullOrEmpty()) {
+                direct
+            } else {
+                val parts = element["items"] as? JsonArray
+                if (parts != null) {
+                    parts.mapNotNull { part ->
+                        val partObj = part as? JsonObject ?: return@mapNotNull null
+                        val inner = partObj["content"] ?: return@mapNotNull null
+                        renderBroadcastElement(inner).takeIf { it.isNotBlank() }
+                    }.joinToString("\n---\n")
+                } else {
+                    ""
+                }
+            }
+        }
+        else -> ""
+    }
 
     fun parseMemoryEntries(data: JsonElement?): List<MemoryEntryItem> =
         extractArray(data, "rows", "entries", "memories", "results", "hits", "items").mapNotNull { obj ->

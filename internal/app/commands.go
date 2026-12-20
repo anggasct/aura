@@ -635,6 +635,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	broadcastStoreForSchedule, err := broadcast.NewSQLiteStore(a.db)
+	if err != nil {
+		return nil, err
+	}
 	operations, err := schedule.NewOperations(&schedule.OperationDeps{
 		Config:  cfg.Scheduler,
 		Store:   jobs,
@@ -646,6 +650,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		WebTools:   webToolsOfPersona(func() (*auraagent.Registry, error) { return buildAgentRegistry(cfg) }),
 		Owner:      &cfg.Broadcast,
 		TriggerPin: &skillsScriptSource{engine: a.skillsEngine, cfg: cfg, db: a.db, logger: a.logger},
+		RunOutputs: &cronRunOutputReader{broadcasts: broadcastStoreForSchedule, sessions: turnstore.NewSessionService(a.db)},
 	})
 	if err != nil {
 		return nil, err

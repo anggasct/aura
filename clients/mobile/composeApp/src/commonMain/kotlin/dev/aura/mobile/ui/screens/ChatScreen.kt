@@ -482,10 +482,10 @@ fun ChatScreen(
                 )
                 AuraIconAction(
                     icon = AuraIcons.Shield,
-                    contentDescription = "Approvals",
+                    contentDescription = "Inbox",
                     tint = c.ink2,
                     iconSize = 20.dp,
-                    badgeCount = state.openApprovalsCount,
+                    badgeCount = state.inboxBadgeCount,
                     onClick = onOpenInbox,
                 )
             },

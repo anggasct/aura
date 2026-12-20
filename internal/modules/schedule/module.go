@@ -31,6 +31,7 @@ type ModuleDeps struct {
 	WebTools        WebToolsOffered
 	Owner           OwnerDestination
 	LeaderGate      durable.LeaderGate
+	RunOutputs      RunOutputReader
 }
 
 type Module struct {
@@ -90,7 +91,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 	operations, err := NewOperations(&OperationDeps{
 		Config: deps.Config, Store: store, Service: service, Starter: deps.Starter,
 		WorkflowChecker: deps.WorkflowChecker, WebTools: deps.WebTools, Owner: deps.Owner,
-		TriggerPin: deps.TriggerPin,
+		TriggerPin: deps.TriggerPin, RunOutputs: deps.RunOutputs,
 	})
 	if err != nil {
 		return nil, err

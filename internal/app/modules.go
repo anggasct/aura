@@ -6059,6 +6059,9 @@ func (f *broadcastFallbackNotifier) NotifyOwnerFallback(ctx context.Context, eve
 	if dest == "" {
 		dest = "default"
 	}
+	if route, resolveErr := f.broadcaster.Resolve(dest); resolveErr == nil && route.Source == appchannel.CommandChannel {
+		return nil
+	}
 	mappedPriority := broadcast.PriorityInfo
 	switch priority {
 	case appdevice.PushPriorityUrgent:
@@ -7893,7 +7896,88 @@ func (s *telegramBroadcastSender) Send(ctx context.Context, req *broadcast.SendR
 	return outcome, nil
 }
 
-func buildBroadcastSenders(cfg *appconfig.Config, adapters []runtimechannelhost.ChannelPort, effects *effect.Executor, sessions turnstore.SessionService) map[string]broadcast.Sender {
+type appBroadcastDeps struct {
+	hub    *turn.SessionHub
+	push   func() *appdevice.PushDispatcher
+	now    func() time.Time
+	logger *slog.Logger
+}
+
+type appBroadcastSender struct {
+	hub    *turn.SessionHub
+	push   func() *appdevice.PushDispatcher
+	now    func() time.Time
+	logger *slog.Logger
+}
+
+func (s *appBroadcastSender) Send(ctx context.Context, req *broadcast.SendRequest) (broadcast.SendOutcome, error) {
+	if s == nil || s.hub == nil {
+		return broadcast.SendOutcome{}, broadcast.Errorf(broadcast.ErrorCodeChannelUnknown, "app broadcast hub is not wired")
+	}
+	if req == nil || strings.TrimSpace(req.Text) == "" {
+		return broadcast.SendOutcome{}, broadcast.Errorf(broadcast.ErrorCodeInvalidArgument, "app broadcast send request is not valid")
+	}
+	if req.Route.Instance != "" && req.Route.Instance != "owner" {
+		return broadcast.SendOutcome{}, broadcast.Errorf(broadcast.ErrorCodeInvalidArgument, "app broadcast route instance must be empty or owner")
+	}
+	if err := ctx.Err(); err != nil {
+		return broadcast.SendOutcome{}, err
+	}
+	nowFn := s.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	deliveredAt := nowFn().UTC()
+	itemID := cmp.Or(strings.TrimSpace(req.ItemID), strings.TrimSpace(req.IdempotencyKey))
+	priority := cmp.Or(strings.TrimSpace(req.Priority), broadcast.PriorityInfo)
+	producer := cmp.Or(strings.TrimSpace(req.Producer), "broadcast")
+	payload := appchannel.BroadcastDeliveredPayload{
+		ID:               itemID,
+		Producer:         producer,
+		Priority:         priority,
+		DestinationAlias: strings.TrimSpace(req.DestinationAlias),
+		OriginKey:        strings.TrimSpace(req.OriginKey),
+		Text:             req.Text,
+		Tainted:          req.Tainted,
+		DeliveredAt:      deliveredAt,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return broadcast.SendOutcome{}, fmt.Errorf("encode app broadcast payload: %w", err)
+	}
+	s.hub.Publish(principal.OwnerID, &turn.HubFrame{
+		Stream:  turn.HubStreamActivity,
+		Type:    appchannel.ActivityFrameBroadcastDelivered,
+		Payload: raw,
+	})
+	if s.push != nil {
+		if dispatcher := s.push(); dispatcher != nil {
+			pushPriority := appdevice.PushPriorityNormal
+			switch priority {
+			case broadcast.PriorityUrgent:
+				pushPriority = appdevice.PushPriorityUrgent
+			case broadcast.PriorityWarning:
+				pushPriority = appdevice.PushPriorityTimeSensitive
+			}
+			refID := cmp.Or(itemID, strings.TrimSpace(req.OriginKey), strings.TrimSpace(req.IdempotencyKey))
+			if refID != "" {
+				if pushErr := dispatcher.EnqueueForOwnerDirect(
+					ctx,
+					principal.OwnerID,
+					appdevice.PushEventProactiveAlert,
+					refID,
+					pushPriority,
+					"broadcast:"+refID,
+				); pushErr != nil && s.logger != nil {
+					s.logger.WarnContext(ctx, "app broadcast push enqueue failed", "component", "broadcast", "error", pushErr)
+				}
+			}
+		}
+	}
+	return broadcast.SendOutcome{Succeeded: true}, nil
+}
+
+func buildBroadcastSenders(cfg *appconfig.Config, adapters []runtimechannelhost.ChannelPort, effects *effect.Executor, sessions turnstore.SessionService, appDeps *appBroadcastDeps) map[string]broadcast.Sender {
 	senders := map[string]broadcast.Sender{}
 	tgAdapters := map[string]*telegram.Adapter{}
 	for _, adapter := range adapters {
@@ -7915,6 +7999,14 @@ func buildBroadcastSenders(cfg *appconfig.Config, adapters []runtimechannelhost.
 			owner:    cfg.Owner,
 			effects:  effects,
 			sessions: sessions,
+		}
+	}
+	if cfg != nil && cfg.Channels.App.Enabled && appDeps != nil && appDeps.hub != nil {
+		senders[appchannel.CommandChannel] = &appBroadcastSender{
+			hub:    appDeps.hub,
+			push:   appDeps.push,
+			now:    appDeps.now,
+			logger: appDeps.logger,
 		}
 	}
 	return senders
@@ -8002,6 +8094,8 @@ func (c cliBroadcastChannels) Registered(source string) bool {
 		return false
 	}
 	switch source {
+	case appchannel.CommandChannel:
+		return c.channels.App.Enabled
 	case "discord":
 		return c.channels.Discord.Enabled && len(c.channels.Discord.Accounts) > 0
 	case telegram.ProviderName:
@@ -9656,6 +9750,74 @@ func ensureCronSession(ctx context.Context, sessions turnstore.SessionService, s
 		return nil
 	}
 	return err
+}
+
+type cronRunOutputReader struct {
+	broadcasts *broadcast.SQLiteStore
+	sessions   turnstore.SessionService
+}
+
+const maxCronTurnFallbackLookups = 20
+
+func (r *cronRunOutputReader) LookupRunOutputs(ctx context.Context, occurrences []schedule.Occurrence) (map[string]string, error) {
+	if r == nil {
+		return nil, schedule.Errorf(schedule.ErrorCodeInvalidArgument, "cron run output reader must not be nil")
+	}
+	if len(occurrences) == 0 {
+		return map[string]string{}, nil
+	}
+	outputs := make(map[string]string, len(occurrences))
+	if r.broadcasts != nil {
+		keys := make([]string, 0, len(occurrences))
+		for i := range occurrences {
+			keys = append(keys, "cron:"+occurrences[i].ID)
+		}
+		byKey, err := r.broadcasts.LookupTextByKeys(ctx, "cron", keys)
+		if err != nil {
+			return nil, err
+		}
+		for i := range occurrences {
+			if text := byKey["cron:"+occurrences[i].ID]; text != "" {
+				outputs[occurrences[i].ID] = text
+			}
+		}
+	}
+	if r.sessions == nil {
+		return outputs, nil
+	}
+	fallbackLookups := 0
+	for i := range occurrences {
+		occ := &occurrences[i]
+		if outputs[occ.ID] != "" || occ.TurnID == "" || occ.State == schedule.OccurrenceFired {
+			continue
+		}
+		if fallbackLookups >= maxCronTurnFallbackLookups {
+			break
+		}
+		fallbackLookups++
+		events, err := r.sessions.ListEvents(ctx, schedule.SessionKey(occ.JobID, occ.ScheduledForUTC), 0, 200)
+		if err != nil {
+			continue
+		}
+		stream := make([]terminal.Event, 0, len(events))
+		for j := range events {
+			if events[j].TurnID == occ.TurnID {
+				stream = append(stream, terminal.Event{
+					Kind:    events[j].Kind,
+					Author:  events[j].Author,
+					TurnID:  events[j].TurnID,
+					Payload: events[j].Payload,
+				})
+			}
+		}
+		if len(stream) == 0 {
+			continue
+		}
+		if rendered, _, _ := (terminal.PlainRenderer{}).RenderTurn(stream); strings.TrimSpace(rendered) != "" {
+			outputs[occ.ID] = strings.TrimSpace(rendered)
+		}
+	}
+	return outputs, nil
 }
 
 type cronNotifier struct {

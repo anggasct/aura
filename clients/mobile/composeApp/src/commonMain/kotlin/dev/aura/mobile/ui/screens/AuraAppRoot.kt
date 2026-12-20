@@ -417,6 +417,12 @@ fun AuraAppRoot(
                                 onInspect = { controller.inspectApproval(it) },
                                 showReviewerAction = state.reviewerAvailable || state.hasOperation("security.status"),
                                 onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.INBOX) },
+                                activeTab = state.inboxTab,
+                                broadcastItems = state.broadcastInbox,
+                                broadcastLoading = state.broadcastInboxLoading,
+                                onSelectTab = { controller.selectInboxTab(it) },
+                                onRefreshBroadcasts = { controller.refreshBroadcastInbox() },
+                                onContinueBroadcastInChat = { controller.continueInChatFromBroadcast(it) },
                             )
                         }
 
@@ -522,6 +528,8 @@ fun AuraAppRoot(
                                 onApproveWorkflowProposal = { controller.approveWorkflowProposal(it) },
                                 onRejectWorkflowProposal = { controller.rejectWorkflowProposal(it) },
                                 onLoadCronRuns = { controller.loadCronRuns(it) },
+                                onToggleCronJobExpanded = { controller.toggleCronJobExpanded(it) },
+                                onContinueCronRunInChat = { job, run -> controller.continueInChatFromCronRun(job, run) },
                                 onPauseCronJob = { controller.pauseCronJob(it) },
                                 onResumeCronJob = { controller.resumeCronJob(it) },
                                 onRunCronJobNow = { controller.runCronJobNow(it) },

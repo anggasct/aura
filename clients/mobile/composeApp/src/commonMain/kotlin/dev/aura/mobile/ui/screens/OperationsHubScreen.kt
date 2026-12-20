@@ -65,6 +65,7 @@ import dev.aura.mobile.ui.components.AuraTabItem
 import dev.aura.mobile.ui.components.AuraTabStrip
 import dev.aura.mobile.ui.components.AuraTextField
 import dev.aura.mobile.ui.components.AuraTopBar
+import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.MemorySovereignSubTab
@@ -92,6 +93,8 @@ fun OperationsHubScreen(
     onApproveWorkflowProposal: (String) -> Unit,
     onRejectWorkflowProposal: (String) -> Unit,
     onLoadCronRuns: (String) -> Unit,
+    onToggleCronJobExpanded: (String) -> Unit = onLoadCronRuns,
+    onContinueCronRunInChat: (CronJobItem, CronRunItem) -> Unit = { _, _ -> },
     onPauseCronJob: (String) -> Unit,
     onResumeCronJob: (String) -> Unit,
     onRunCronJobNow: (String) -> Unit,
@@ -165,7 +168,16 @@ fun OperationsHubScreen(
             }
         }
 
-        if (state.loading) {
+        val showFullSkeleton = state.loading && !state.hasContentForActiveTab()
+        if (state.loading && !showFullSkeleton) {
+            IndeterminateProgressBar(
+                trackColor = c.surface2,
+                fillColor = c.primaryBg,
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+            )
+        }
+
+        if (showFullSkeleton) {
             HubLoadingSkeleton()
         } else {
             when (state.activeTab) {
@@ -189,9 +201,12 @@ fun OperationsHubScreen(
                 OperationsHubTab.SCHEDULES -> SchedulesTabContent(
                     jobs = state.cronJobs,
                     runsByJobId = state.cronRunsByJobId,
+                    expandedJobIds = state.expandedCronJobIds,
                     loadingJobId = state.loadingCronRunsJobId,
+                    pollingJobId = state.pollingCronJobId,
                     busyId = state.busyActionId,
-                    onLoadRuns = onLoadCronRuns,
+                    onToggleExpand = onToggleCronJobExpanded,
+                    onContinueInChat = onContinueCronRunInChat,
                     onPause = onPauseCronJob,
                     onResume = onResumeCronJob,
                     onRunNow = onRunCronJobNow,
@@ -564,9 +579,12 @@ private fun WorkflowRunCard(
 private fun SchedulesTabContent(
     jobs: List<CronJobItem>,
     runsByJobId: Map<String, List<CronRunItem>>,
+    expandedJobIds: Set<String>,
     loadingJobId: String?,
+    pollingJobId: String?,
     busyId: String?,
-    onLoadRuns: (String) -> Unit,
+    onToggleExpand: (String) -> Unit,
+    onContinueInChat: (CronJobItem, CronRunItem) -> Unit,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
     onRunNow: (String) -> Unit,
@@ -588,9 +606,12 @@ private fun SchedulesTabContent(
             CronJobCard(
                 job = job,
                 runs = runsByJobId[job.id],
+                expanded = job.id in expandedJobIds,
                 loadingRuns = loadingJobId == job.id,
+                pollingRuns = pollingJobId == job.id,
                 busy = busyId == "cron:${job.id}",
-                onLoadRuns = { onLoadRuns(job.id) },
+                onToggleExpand = { onToggleExpand(job.id) },
+                onContinueInChat = { run -> onContinueInChat(job, run) },
                 onPause = { onPause(job.id) },
                 onResume = { onResume(job.id) },
                 onRunNow = { onRunNow(job.id) },
@@ -604,9 +625,12 @@ private fun SchedulesTabContent(
 private fun CronJobCard(
     job: CronJobItem,
     runs: List<CronRunItem>?,
+    expanded: Boolean,
     loadingRuns: Boolean,
+    pollingRuns: Boolean,
     busy: Boolean,
-    onLoadRuns: () -> Unit,
+    onToggleExpand: () -> Unit,
+    onContinueInChat: (CronRunItem) -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRunNow: () -> Unit,
@@ -614,7 +638,7 @@ private fun CronJobCard(
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
-    var expanded by remember(job.id) { mutableStateOf(false) }
+    var expandedRunId by remember(job.id) { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -662,7 +686,7 @@ private fun CronJobCard(
             } else {
                 AuraActionButton(label = "Pause", compact = true, fullWidth = true, enabled = !busy, onClick = onPause, modifier = Modifier.weight(1f))
             }
-            AuraActionButton(label = "Run Now", compact = true, fullWidth = true, enabled = !busy, onClick = onRunNow, modifier = Modifier.weight(1f))
+            AuraActionButton(label = if (busy) "Starting…" else "Run Now", compact = true, fullWidth = true, enabled = !busy, onClick = onRunNow, modifier = Modifier.weight(1f))
             if (job.tainted) {
                 AuraActionButton(label = "Confirm", variant = AuraButtonVariant.Primary, compact = true, fullWidth = true, enabled = !busy, onClick = onConfirm, modifier = Modifier.weight(1f))
             }
@@ -673,10 +697,7 @@ private fun CronJobCard(
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(AuraRadius.Sm))
-                .clickable(role = Role.Button) {
-                    expanded = !expanded
-                    if (expanded && runs == null) onLoadRuns()
-                }
+                .clickable(role = Role.Button, onClick = onToggleExpand)
                 .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -691,29 +712,99 @@ private fun CronJobCard(
         }
 
         AnimatedVisibility(visible = expanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 HorizontalDivider(color = c.hairline)
-                if (loadingRuns) {
+                if (pollingRuns) {
+                    Text(
+                        text = "Updating latest run…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.primaryBg,
+                    )
+                }
+                if (loadingRuns && runs == null) {
                     Text("Loading runs…", style = MaterialTheme.typography.bodySmall, color = c.ink3)
                 } else if (runs.isNullOrEmpty()) {
                     Text("No recent runs recorded.", style = MaterialTheme.typography.bodySmall, color = c.ink3)
                 } else {
                     for (run in runs.take(8)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                        val isRunExpanded = expandedRunId == run.id
+                        val normalizedStatus = run.status.trim().lowercase()
+                        val statusColor = when {
+                            run.error.isNotBlank() || normalizedStatus in setOf("failed", "script_failed", "expired") -> c.danger
+                            run.isInFlight -> c.warn
+                            normalizedStatus in setOf("cancelled", "skipped_overlap") -> c.ink3
+                            else -> c.ok
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(AuraRadius.Sm))
+                                .background(c.bg)
+                                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+                                .clickable(role = Role.Button) {
+                                    expandedRunId = if (isRunExpanded) null else run.id
+                                }
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = run.startedAt.ifBlank { run.id },
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                                color = c.ink2,
-                            )
-                            Text(
-                                text = run.status.ifBlank { "done" },
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (run.error.isNotBlank()) c.danger else c.ok,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = run.startedAt.ifBlank { run.id },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                    color = c.ink2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                StatusChip(
+                                    text = run.status.ifBlank { "done" },
+                                    fg = statusColor,
+                                    bg = c.surface2,
+                                )
+                            }
+                            if (run.error.isNotBlank()) {
+                                Text(
+                                    text = run.error,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                    color = c.danger,
+                                )
+                            }
+                            if (run.summary.isNotBlank()) {
+                                Text(
+                                    text = run.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.ink,
+                                    maxLines = if (isRunExpanded) Int.MAX_VALUE else 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (isRunExpanded || run.summary.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (run.summary.isNotBlank()) {
+                                        Text(
+                                            text = if (isRunExpanded) "Tap to collapse" else "Tap to expand output",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.ink3,
+                                        )
+                                    } else {
+                                        Spacer(modifier = Modifier.size(1.dp))
+                                    }
+                                    AuraActionButton(
+                                        label = "Continue in Chat",
+                                        variant = AuraButtonVariant.Secondary,
+                                        dense = true,
+                                        onClick = { onContinueInChat(run) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
