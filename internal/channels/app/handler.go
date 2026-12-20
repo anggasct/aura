@@ -301,7 +301,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !isReservedAPIRoute(path) && h.serveWebAdminSPA(w, r) {
+	if !isReservedAPIRoute(path) && h.serveWebWorkspaceSPA(w, r) {
 		return
 	}
 

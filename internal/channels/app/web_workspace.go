@@ -5,15 +5,15 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 
-	webadmin "github.com/anggasct/aura/web/admin"
+	webworkspace "github.com/anggasct/aura/web/workspace"
 )
 
 const (
-	webAdminCSP                   = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'"
-	webAdminReferrerPolicy        = "no-referrer"
+	webWorkspaceReferrerPolicy    = "no-referrer"
 	WebWorkspaceCSP               = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; worker-src 'self' blob:; child-src 'none'; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
 	WebWorkspacePermissionsPolicy = "camera=(self), microphone=(self), geolocation=(), payment=(), usb=()"
 )
@@ -21,7 +21,7 @@ const (
 func SetWebWorkspaceSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", WebWorkspaceCSP)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Referrer-Policy", webAdminReferrerPolicy)
+	w.Header().Set("Referrer-Policy", webWorkspaceReferrerPolicy)
 	w.Header().Set("Permissions-Policy", WebWorkspacePermissionsPolicy)
 }
 
@@ -32,13 +32,22 @@ func isReservedAPIRoute(reqPath string) bool {
 		strings.HasPrefix(reqPath, "/ws/")
 }
 
-func setWebAdminSecurityHeaders(w http.ResponseWriter) {
-	w.Header().Set("Content-Security-Policy", webAdminCSP)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Referrer-Policy", webAdminReferrerPolicy)
+func legacyAdminRedirectTarget(cleanedPath, rawQuery string) (string, bool) {
+	if cleanedPath != "/admin" && !strings.HasPrefix(cleanedPath, "/admin/") {
+		return "", false
+	}
+	suffix := strings.TrimPrefix(cleanedPath, "/admin")
+	if strings.HasPrefix(suffix, "//") {
+		suffix = "/" + strings.TrimLeft(suffix, "/")
+	}
+	dest := url.URL{
+		Path:     "/settings" + suffix,
+		RawQuery: rawQuery,
+	}
+	return dest.RequestURI(), true
 }
 
-func (h *Handler) serveWebAdminSPA(w http.ResponseWriter, r *http.Request) bool {
+func (h *Handler) serveWebWorkspaceSPA(w http.ResponseWriter, r *http.Request) bool {
 	if isReservedAPIRoute(r.URL.Path) {
 		return false
 	}
@@ -46,12 +55,20 @@ func (h *Handler) serveWebAdminSPA(w http.ResponseWriter, r *http.Request) bool 
 		return false
 	}
 
-	distFS, err := webadmin.DistFS()
+	cleaned := path.Clean("/" + r.URL.Path)
+	if target, ok := legacyAdminRedirectTarget(cleaned, r.URL.RawQuery); ok {
+		SetWebWorkspaceSecurityHeaders(w)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Location", target)
+		w.WriteHeader(http.StatusPermanentRedirect)
+		return true
+	}
+
+	distFS, err := webworkspace.DistFS()
 	if err != nil {
 		return false
 	}
 
-	cleaned := path.Clean("/" + r.URL.Path)
 	rel := strings.TrimPrefix(cleaned, "/")
 	if rel == "" {
 		rel = "index.html"
@@ -63,7 +80,7 @@ func (h *Handler) serveWebAdminSPA(w http.ResponseWriter, r *http.Request) bool 
 			return true
 		}
 		if path.Ext(rel) != "" {
-			setWebAdminSecurityHeaders(w)
+			SetWebWorkspaceSecurityHeaders(w)
 			http.NotFound(w, r)
 			return true
 		}
@@ -76,7 +93,7 @@ func (h *Handler) serveWebAdminSPA(w http.ResponseWriter, r *http.Request) bool 
 func serveEmbeddedAsset(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string, immutable bool) {
 	f, err := fsys.Open(name)
 	if err != nil {
-		setWebAdminSecurityHeaders(w)
+		SetWebWorkspaceSecurityHeaders(w)
 		http.NotFound(w, r)
 		return
 	}
@@ -84,12 +101,12 @@ func serveEmbeddedAsset(w http.ResponseWriter, r *http.Request, fsys fs.FS, name
 
 	data, err := io.ReadAll(f)
 	if err != nil {
-		setWebAdminSecurityHeaders(w)
+		SetWebWorkspaceSecurityHeaders(w)
 		http.Error(w, "failed to read asset", http.StatusInternalServerError)
 		return
 	}
 
-	setWebAdminSecurityHeaders(w)
+	SetWebWorkspaceSecurityHeaders(w)
 	if immutable {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
@@ -123,8 +140,12 @@ func embeddedContentType(ext string) string {
 		return "application/json; charset=utf-8"
 	case ".png":
 		return "image/png"
+	case ".webp":
+		return "image/webp"
 	case ".ico":
 		return "image/x-icon"
+	case ".wasm":
+		return "application/wasm"
 	default:
 		return mime.TypeByExtension(ext)
 	}
