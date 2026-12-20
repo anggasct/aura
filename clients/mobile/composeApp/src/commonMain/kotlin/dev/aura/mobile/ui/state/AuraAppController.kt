@@ -827,7 +827,7 @@ class AuraAppController(
                 activeSessionId = newSession,
                 activeSessionOrigin = "app",
                 activeSessionTainted = false,
-                activeExecutionTarget = ExecutionTarget.Station,
+                activeProjectId = null,
                 events = emptyList(),
                 outbox = emptyList(),
                 streamingBuffer = "",
