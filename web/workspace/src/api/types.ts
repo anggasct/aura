@@ -160,6 +160,29 @@ export interface TestConnectionResponse {
   message?: string;
 }
 
+export interface DiscoverModelsRequest {
+  provider?: string;
+  protocol?: string;
+  base_url?: string;
+  credential_ref?: string;
+  transient_credential?: string;
+}
+
+export interface DiscoveredModel {
+  id: string;
+  display_name?: string;
+  context_tokens?: number;
+  owned_by?: string;
+}
+
+export interface DiscoverModelsResponse {
+  ok: boolean;
+  models: DiscoveredModel[];
+  latency_ms: number;
+  status?: number;
+  error?: string;
+}
+
 export interface SetupStatusResponse {
   unclaimed: boolean;
   server_fingerprint?: string;

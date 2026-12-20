@@ -265,6 +265,32 @@ data class TestConnectionResponse(
 )
 
 @Serializable
+data class DiscoverModelsRequest(
+    val provider: String? = null,
+    val protocol: String? = null,
+    @SerialName("base_url") val baseUrl: String? = null,
+    @SerialName("credential_ref") val credentialRef: String? = null,
+    @SerialName("transient_credential") val transientCredential: String? = null,
+)
+
+@Serializable
+data class DiscoveredModel(
+    val id: String = "",
+    @SerialName("display_name") val displayName: String? = null,
+    @SerialName("context_tokens") val contextTokens: Int = 0,
+    @SerialName("owned_by") val ownedBy: String? = null,
+)
+
+@Serializable
+data class DiscoverModelsResponse(
+    val ok: Boolean = false,
+    val models: List<DiscoveredModel> = emptyList(),
+    @SerialName("latency_ms") val latencyMs: Long = 0,
+    val status: Int = 0,
+    val error: String? = null,
+)
+
+@Serializable
 data class SystemRestartRequest(
     val reason: String? = null,
     @SerialName("unlock_proof") val unlockProof: ConfigUnlockProof? = null,

@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react';
 import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
-import type { SetupStatusResponse, TestConnectionResponse } from '../../api/types';
+import type {
+  DiscoveredModel,
+  DiscoverModelsResponse,
+  SetupStatusResponse,
+  TestConnectionResponse,
+} from '../../api/types';
 import { AuraBrandMark, CheckCircleIcon, FingerprintIcon, ShieldLockIcon } from '../../components/Icons';
+import { ModelDiscoveryPicker } from '../../components/ModelDiscoveryPicker';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import { canonicalJson, generateAndStoreDeviceKey, sha256Hex } from '../../platform/crypto';
 import { createWebAuthnCredential, isWebAuthnSupported } from '../../platform/webauthn';
@@ -30,8 +36,12 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
 
   const [provider, setProvider] = useState('anthropic');
   const [modelName, setModelName] = useState('claude-sonnet-4-5');
+  const [contextTokens, setContextTokens] = useState<number | null>(null);
   const [apiKey, setApiKey] = useState('');
   const [probeResult, setProbeResult] = useState<TestConnectionResponse | null>(null);
+  const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [discoverResult, setDiscoverResult] = useState<DiscoverModelsResponse | null>(null);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
 
   const [personaName, setPersonaName] = useState('Aura');
   const [personaSoul, setPersonaSoul] = useState('You are Aura, a calm, direct personal AI assistant.');
@@ -116,6 +126,30 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
     }
   };
 
+  const handleFetchModels = async () => {
+    setDiscoverLoading(true);
+    setDiscoverError(null);
+    try {
+      const res = await client.discoverModels({
+        provider,
+        transient_credential: apiKey.trim() || undefined,
+      });
+      setDiscoverResult(res);
+    } catch (err) {
+      setDiscoverResult(null);
+      setDiscoverError(err instanceof Error ? err.message : 'Model discovery failed');
+    } finally {
+      setDiscoverLoading(false);
+    }
+  };
+
+  const handleSelectDiscoveredModel = (m: DiscoveredModel) => {
+    setModelName(m.id);
+    if (m.context_tokens && m.context_tokens > 0) {
+      setContextTokens(m.context_tokens);
+    }
+  };
+
   const handleFinishSetup = async () => {
     setError(null);
     setPhase('Validating → Applying initial configuration → Reloading subsystems');
@@ -172,7 +206,7 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
               base_url: 'http://127.0.0.1:11434/v1',
               capabilities: {
                 egress_zone: 'local',
-                context_tokens: 131072,
+                context_tokens: contextTokens && contextTokens > 0 ? contextTokens : 131072,
                 tokenizer: 'heuristic',
               },
             }
@@ -180,6 +214,7 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
               provider: preset.id,
               model: modelName.trim() || preset.defaultModel,
               ...(apiKeyRef ? { api_key_ref: apiKeyRef } : {}),
+              ...(contextTokens && contextTokens > 0 ? { capabilities: { context_tokens: contextTokens } } : {}),
             };
 
       const patch: Record<string, unknown> = {
@@ -365,6 +400,9 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
                   onChange={(e) => {
                     const next = PROVIDER_PRESETS.find((p) => p.id === e.target.value);
                     setProvider(e.target.value);
+                    setContextTokens(null);
+                    setDiscoverResult(null);
+                    setDiscoverError(null);
                     if (next) setModelName(next.defaultModel);
                   }}
                 >
@@ -401,6 +439,15 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
                 autoComplete="off"
               />
             </div>
+            <ModelDiscoveryPicker
+              loading={discoverLoading}
+              result={discoverResult}
+              error={discoverError}
+              selectedModelId={modelName}
+              disabled={phase !== null}
+              onFetch={() => void handleFetchModels()}
+              onSelect={handleSelectDiscoveredModel}
+            />
             {probeResult && (
               <div className={`banner ${probeResult.ok ? 'banner-success' : 'banner-danger'}`}>
                 <span>

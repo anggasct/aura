@@ -449,6 +449,7 @@ export function SettingsHub({
               secrets={secrets}
               onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
               onTestConnection={(params) => client.testConnection(params)}
+              onDiscoverModels={(params) => client.discoverModels(params)}
             />
           )}
           {section === 'personas' && (

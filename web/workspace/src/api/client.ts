@@ -15,6 +15,8 @@ import type {
   ConfigDocumentResponse,
   ConfigRevision,
   DeliveryMode,
+  DiscoverModelsRequest,
+  DiscoverModelsResponse,
   ExecutionTarget,
   IdentityProofResponse,
   JsonSchemaNode,
@@ -776,6 +778,19 @@ export class AuraWorkspaceClient {
         transient_credential: params.transientCredential,
         allow_private_endpoint: params.allowPrivateEndpoint,
         unlock_proof: params.unlockProof,
+      }),
+    });
+  }
+
+  async discoverModels(params: DiscoverModelsRequest): Promise<DiscoverModelsResponse> {
+    return this.bridge.request<DiscoverModelsResponse>('/v1/app/config/discover-models', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: params.provider || undefined,
+        protocol: params.protocol || undefined,
+        base_url: params.base_url || undefined,
+        credential_ref: params.credential_ref || undefined,
+        transient_credential: params.transient_credential || undefined,
       }),
     });
   }

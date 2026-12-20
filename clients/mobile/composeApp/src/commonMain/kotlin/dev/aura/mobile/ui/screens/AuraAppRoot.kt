@@ -717,6 +717,8 @@ fun AuraAppRoot(
                                 onPutSecret = { name, value, scope -> controller.putVaultSecret(name, value, scope) },
                                 onDeleteSecret = { name, force -> controller.deleteVaultSecret(name, force) },
                                 onTestConnection = { req -> controller.testConfigConnection(req) },
+                                onDiscoverModels = { req -> controller.discoverConfigModels(req) },
+                                onClearDiscoveredModels = { controller.clearDiscoveredConfigModels() },
                                 onRollbackToRevision = { rev, reason -> controller.rollbackConfigToRevision(rev, reason) },
                                 onExportYaml = { controller.exportConfigYaml() },
                                 onImportYaml = { yaml, reason -> controller.importConfigYaml(yaml, reason) },

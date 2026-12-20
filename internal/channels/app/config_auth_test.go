@@ -18,14 +18,17 @@ import (
 )
 
 type testConfigControl struct {
-	schema         []byte
-	applyErr       error
-	applyResp      *appchannel.ConfigApplyResponse
-	secretErr      error
-	restartErr     error
-	restartCalled  bool
-	lastApplyDevID string
-	lastSecretName string
+	schema          []byte
+	applyErr        error
+	applyResp       *appchannel.ConfigApplyResponse
+	discoverErr     error
+	discoverResp    *appchannel.DiscoverModelsResponse
+	lastDiscoverReq *appchannel.DiscoverModelsRequest
+	secretErr       error
+	restartErr      error
+	restartCalled   bool
+	lastApplyDevID  string
+	lastSecretName  string
 }
 
 func (c *testConfigControl) Schema(context.Context) ([]byte, error) {
@@ -115,6 +118,22 @@ func (c *testConfigControl) DeleteSecret(_ context.Context, _ *appdevice.Device,
 
 func (c *testConfigControl) TestConnection(context.Context, *appdevice.Device, *appchannel.TestConnectionRequest) (*appchannel.TestConnectionResponse, error) {
 	return &appchannel.TestConnectionResponse{OK: true, Status: 200, LatencyMS: 5}, nil
+}
+
+func (c *testConfigControl) DiscoverModels(_ context.Context, _ *appdevice.Device, req *appchannel.DiscoverModelsRequest) (*appchannel.DiscoverModelsResponse, error) {
+	c.lastDiscoverReq = req
+	if c.discoverErr != nil {
+		return nil, c.discoverErr
+	}
+	if c.discoverResp != nil {
+		return c.discoverResp, nil
+	}
+	return &appchannel.DiscoverModelsResponse{
+		OK:        true,
+		Models:    []appchannel.DiscoveredModel{{ID: "gpt-4.1", DisplayName: "GPT-4.1", ContextTokens: 128000}},
+		LatencyMS: 12,
+		Status:    200,
+	}, nil
 }
 
 func (c *testConfigControl) Restart(_ context.Context, _ *appdevice.Device, _ appchannel.SystemRestartRequest) (*appchannel.SystemRestartResponse, error) {
