@@ -82,6 +82,14 @@ func (d *PushDispatcher) wake() {
 }
 
 func (d *PushDispatcher) EnqueueForOwner(ctx context.Context, ownerID, eventType, refID, priority, collapseKey string) error {
+	return d.enqueueForOwner(ctx, ownerID, eventType, refID, priority, collapseKey, true)
+}
+
+func (d *PushDispatcher) EnqueueForOwnerDirect(ctx context.Context, ownerID, eventType, refID, priority, collapseKey string) error {
+	return d.enqueueForOwner(ctx, ownerID, eventType, refID, priority, collapseKey, false)
+}
+
+func (d *PushDispatcher) enqueueForOwner(ctx context.Context, ownerID, eventType, refID, priority, collapseKey string, allowFallback bool) error {
 	if d == nil || d.db == nil || d.store == nil {
 		return invalidArg("push dispatcher requires a database and store")
 	}
@@ -106,7 +114,7 @@ func (d *PushDispatcher) EnqueueForOwner(ctx context.Context, ownerID, eventType
 		}
 	}
 	if len(targets) == 0 {
-		if d.fallback != nil {
+		if allowFallback && d.fallback != nil {
 			return d.fallback.NotifyOwnerFallback(ctx, eventType, refID, priority)
 		}
 		return nil

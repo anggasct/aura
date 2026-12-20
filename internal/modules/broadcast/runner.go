@@ -21,11 +21,16 @@ const (
 const HandlerName = "broadcast"
 
 type SendRequest struct {
-	Route          Route  `json:"route"`
-	Text           string `json:"text"`
-	SessionID      string `json:"session_id"`
-	IdempotencyKey string `json:"idempotency_key"`
-	Tainted        bool   `json:"tainted,omitempty"`
+	Route            Route  `json:"route"`
+	Text             string `json:"text"`
+	SessionID        string `json:"session_id"`
+	IdempotencyKey   string `json:"idempotency_key"`
+	Tainted          bool   `json:"tainted,omitempty"`
+	ItemID           string `json:"item_id,omitempty"`
+	Producer         string `json:"producer,omitempty"`
+	Priority         string `json:"priority,omitempty"`
+	DestinationAlias string `json:"destination_alias,omitempty"`
+	OriginKey        string `json:"origin_key,omitempty"`
 }
 
 type SendOutcome struct {
@@ -485,11 +490,16 @@ func (r *Runner) deliverOne(ctx context.Context, inv durable.Invocation, item *I
 			return err
 		}
 		outcome, sendErr := r.journaledSend(ctx, inv, sender, &SendRequest{
-			Route:          Route{Source: source, Instance: instance},
-			Text:           text,
-			SessionID:      sessionID,
-			IdempotencyKey: "bcst:" + keyBase + ":a" + strconv.Itoa(attempt),
-			Tainted:        tainted,
+			Route:            Route{Source: source, Instance: instance},
+			Text:             text,
+			SessionID:        sessionID,
+			IdempotencyKey:   "bcst:" + keyBase + ":a" + strconv.Itoa(attempt),
+			Tainted:          tainted,
+			ItemID:           item.ID,
+			Producer:         item.Producer,
+			Priority:         item.Priority,
+			DestinationAlias: item.DestinationAlias,
+			OriginKey:        item.IdempotencyKey,
 		}, keyBase, attempt)
 		if err := ctx.Err(); err != nil {
 			return err
@@ -541,11 +551,17 @@ func (r *Runner) fallbackOrFail(ctx context.Context, inv durable.Invocation, ite
 		return r.settleObserved(ctx, item, StateFailed, intentID, now, attempts, ResultFailed)
 	}
 	r.observe(ctx, &Observation{Priority: item.Priority, State: item.State, Result: ResultFallback, Attempts: attempts})
-	outcome, sendErr := r.journaledSend(ctx, inv, fallbackSender, &SendRequest{Route: Route{Source: source, Instance: instance},
-		Text:           text,
-		SessionID:      sessionID,
-		IdempotencyKey: "bcst:" + keyBase + ":fb",
-		Tainted:        item.Tainted,
+	outcome, sendErr := r.journaledSend(ctx, inv, fallbackSender, &SendRequest{
+		Route:            Route{Source: source, Instance: instance},
+		Text:             text,
+		SessionID:        sessionID,
+		IdempotencyKey:   "bcst:" + keyBase + ":fb",
+		Tainted:          item.Tainted,
+		ItemID:           item.ID,
+		Producer:         item.Producer,
+		Priority:         item.Priority,
+		DestinationAlias: item.DestinationAlias,
+		OriginKey:        item.IdempotencyKey,
 	}, keyBase, 0)
 	if err := ctx.Err(); err != nil {
 		return err

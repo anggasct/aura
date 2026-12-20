@@ -40,6 +40,8 @@ import dev.aura.mobile.protocol.ApprovalSettledPayload
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.BinaryAudioFrame
 import dev.aura.mobile.protocol.BinaryVideoFrame
+import dev.aura.mobile.protocol.BroadcastDeliveredPayload
+import dev.aura.mobile.protocol.BroadcastInboxItem
 import dev.aura.mobile.protocol.CanvasActionRequest
 import dev.aura.mobile.protocol.CanvasInteractRequest
 import dev.aura.mobile.protocol.CanvasInteractionRecordedPayload
@@ -55,6 +57,8 @@ import dev.aura.mobile.protocol.CommandProgressPayload
 import dev.aura.mobile.protocol.CommandResponsePayload
 import dev.aura.mobile.protocol.ConfigSchemaFetchResult
 import dev.aura.mobile.protocol.ConfigSchemaParser
+import dev.aura.mobile.protocol.CronJobItem
+import dev.aura.mobile.protocol.CronRunItem
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.WsConfigRestartRequiredPayload
 import dev.aura.mobile.protocol.WsConfigUpdatedPayload
@@ -277,6 +281,9 @@ data class AuraUiState(
     val skillsLoading: Boolean = false,
     val commandEntriesBySession: Map<String, List<CommandTimelineEntry>> = emptyMap(),
     val operationsHub: OperationsHubState = OperationsHubState(),
+    val inboxTab: InboxTab = InboxTab.APPROVALS,
+    val broadcastInbox: List<BroadcastInboxItem> = emptyList(),
+    val broadcastInboxLoading: Boolean = false,
     val integrationsHub: IntegrationsHubState = IntegrationsHubState(),
     val reviewerSafety: ReviewerSafetyState = ReviewerSafetyState(),
     val pairedDevices: PairedDevicesState = PairedDevicesState(),
@@ -310,6 +317,12 @@ data class AuraUiState(
 ) {
     val openApprovalsCount: Int
         get() = approvals.count { it.state == "opening" || it.state == "pending" }
+
+    val unreadBroadcastCount: Int
+        get() = broadcastInbox.count { it.unread }
+
+    val inboxBadgeCount: Int
+        get() = openApprovalsCount + unreadBroadcastCount
 
     val activeCanvasCount: Int
         get() {
@@ -405,6 +418,8 @@ class AuraAppController(
     private val signEdgeTriagePayload: suspend (ByteArray) -> Pair<String, String> = { payload ->
         "ed25519" to PlatformCrypto.base64Encode(PlatformCrypto.sha256(payload))
     },
+    private val cronPollIntervalMs: Long = DEFAULT_CRON_POLL_INTERVAL_MS,
+    private val cronPollMaxDurationMs: Long = DEFAULT_CRON_POLL_MAX_DURATION_MS,
 ) {
     private val pinnedReceiptSigners = mutableMapOf<String, Pair<String, ByteArray>>()
     private val edgeSlmCoordinator = EdgeSlmCoordinator(
@@ -428,6 +443,10 @@ class AuraAppController(
         private const val SESSION_PAGE_LIMIT: Int = 50
         private const val MAX_RETAINED_EVENTS: Int = 2_000
         private const val MAX_EVENT_PAGES: Int = 50
+        private const val DEFAULT_CRON_POLL_INTERVAL_MS: Long = 2_000L
+        private const val DEFAULT_CRON_POLL_MAX_DURATION_MS: Long = 30_000L
+        private const val MAX_BROADCAST_INBOX_ITEMS: Int = 100
+        private const val MAX_CHAT_SEED_BODY_CHARS: Int = 3_000
         private val NODE_ISO_REGEX = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z$""")
     }
 
@@ -455,6 +474,7 @@ class AuraAppController(
     private var pendingShare: PendingIncomingShare? = null
     private var pairingJob: Job? = null
     private var smartHomeCanvasRefreshJob: Job? = null
+    private var cronRunPollJob: Job? = null
     private var appInForeground: Boolean = true
     private var lastNodePermissions: Map<String, String> = emptyMap()
     private var nodeRuntimeController: NodeRuntimeController? = null
@@ -627,21 +647,180 @@ class AuraAppController(
     }
 
     fun navigate(route: AppRoute, returnTo: AppRoute? = null) {
+        if (route != AppRoute.OPERATIONS) {
+            stopCronRunPolling()
+        }
         _state.update { st ->
             st.copy(
                 route = route,
                 routeBackParents = updatedBackParents(st.routeBackParents, route, returnTo),
             )
         }
+        if (route == AppRoute.INBOX) {
+            refreshBroadcastInbox()
+        }
     }
 
     fun navigateBack() {
         val st = _state.value
         val target = resolveBackRoute(st.route, st.routeBackParents[st.route])
+        if (target != AppRoute.OPERATIONS) {
+            stopCronRunPolling()
+        }
         _state.update {
             it.copy(
                 route = target,
                 routeBackParents = it.routeBackParents - st.route,
+            )
+        }
+        if (target == AppRoute.INBOX) {
+            refreshBroadcastInbox()
+        }
+    }
+
+    fun openInbox(tab: InboxTab = InboxTab.APPROVALS, returnTo: AppRoute? = null) {
+        stopCronRunPolling()
+        _state.update { st ->
+            val items = if (tab == InboxTab.UPDATES) st.broadcastInbox.map { it.copy(unread = false) } else st.broadcastInbox
+            st.copy(
+                route = AppRoute.INBOX,
+                inboxTab = tab,
+                broadcastInbox = items,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.INBOX, returnTo),
+            )
+        }
+        refreshBroadcastInbox()
+    }
+
+    fun selectInboxTab(tab: InboxTab) {
+        _state.update { st ->
+            val items = if (tab == InboxTab.UPDATES) st.broadcastInbox.map { it.copy(unread = false) } else st.broadcastInbox
+            st.copy(inboxTab = tab, broadcastInbox = items)
+        }
+        if (tab == InboxTab.UPDATES) {
+            refreshBroadcastInbox()
+        }
+    }
+
+    fun refreshBroadcastInbox() {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(broadcastInboxLoading = true) }
+            try {
+                when (
+                    val res = ops.execute(
+                        operationId = "broadcast.status",
+                        input = buildJsonObject {
+                            put("state", "succeeded")
+                            put("show_content", true)
+                            put("limit", 50)
+                        },
+                    )
+                ) {
+                    is OperationExecuteOutcome.Completed -> {
+                        val fetched = OperationDataParser.parseBroadcastItems(res.result.data)
+                        _state.update { st ->
+                            val viewingUpdates = st.route == AppRoute.INBOX && st.inboxTab == InboxTab.UPDATES
+                            val existingById = st.broadcastInbox.associateBy { it.id }
+                            val merged = LinkedHashMap<String, BroadcastInboxItem>()
+                            for (item in fetched) {
+                                val prev = existingById[item.id]
+                                merged[item.id] = item.copy(
+                                    unread = if (viewingUpdates) false else (prev?.unread ?: false),
+                                )
+                            }
+                            for (existing in st.broadcastInbox) {
+                                if (existing.id !in merged) {
+                                    merged[existing.id] = if (viewingUpdates) existing.copy(unread = false) else existing
+                                }
+                            }
+                            st.copy(broadcastInbox = merged.values.take(MAX_BROADCAST_INBOX_ITEMS))
+                        }
+                    }
+                    is OperationExecuteOutcome.Async -> Unit
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Unit
+            } finally {
+                _state.update { it.copy(broadcastInboxLoading = false) }
+            }
+        }
+    }
+
+    fun continueInChatFromCronRun(job: CronJobItem, run: CronRunItem) {
+        val label = job.name.ifBlank { job.id }
+        val whenText = run.startedAt.ifBlank { run.finishedAt }.ifBlank { run.id }
+        val body = buildString {
+            append("Follow up on scheduled job \"")
+            append(label)
+            append("\" (")
+            append(run.status.ifBlank { "completed" })
+            if (whenText.isNotBlank()) {
+                append(", ")
+                append(whenText)
+            }
+            append("):\n")
+            if (run.summary.isNotBlank()) {
+                append(run.summary.trim().take(MAX_CHAT_SEED_BODY_CHARS))
+            } else if (run.error.isNotBlank()) {
+                append("Error: ")
+                append(run.error.trim())
+            } else {
+                append("Please review this scheduled run and summarize any follow-up actions.")
+            }
+        }
+        openChatSeededWithContext(draft = body, toast = "Loaded run into new chat")
+    }
+
+    fun continueInChatFromBroadcast(item: BroadcastInboxItem) {
+        val source = when {
+            item.producer.equals("cron", ignoreCase = true) -> "scheduled update"
+            item.producer.isNotBlank() -> item.producer
+            else -> "update"
+        }
+        val body = buildString {
+            append("Follow up on Aura ")
+            append(source)
+            if (item.createdAt.isNotBlank()) {
+                append(" (")
+                append(item.createdAt)
+                append(")")
+            }
+            append(":\n")
+            if (item.text.isNotBlank()) {
+                append(item.text.trim().take(MAX_CHAT_SEED_BODY_CHARS))
+            } else {
+                append("Please help me review this notification.")
+            }
+        }
+        openChatSeededWithContext(draft = body, toast = "Loaded update into new chat")
+    }
+
+    private fun openChatSeededWithContext(draft: String, toast: String) {
+        stopCronRunPolling()
+        val cleanPersona = _state.value.activePersona.trim().ifEmpty { "main" }
+        val newSession = NativeSessionId.generate(cleanPersona)
+        _state.update { st ->
+            val nextDrafts = LinkedHashMap<String, String>(st.sessionDrafts)
+            nextDrafts[newSession] = draft
+            st.copy(
+                route = AppRoute.CHAT,
+                activePersona = cleanPersona,
+                activeSessionId = newSession,
+                activeSessionOrigin = "app",
+                activeSessionTainted = false,
+                activeExecutionTarget = ExecutionTarget.Station,
+                events = emptyList(),
+                outbox = emptyList(),
+                streamingBuffer = "",
+                streamRefreshError = null,
+                loadingSessionId = null,
+                activeToolSteps = emptyList(),
+                sessionDrafts = nextDrafts,
+                toastMessage = toast,
+                toastIsError = false,
             )
         }
     }
@@ -1829,12 +2008,20 @@ class AuraAppController(
                 "estate_checkin_challenge" -> {
                     openFiduciaryCenter(FiduciaryTab.ESTATE, openCheckinSheet = true)
                 }
-                "clarification", "turn_completed", "proactive_alert" -> {
+                "clarification", "turn_completed" -> {
                     val target = _state.value.sessions.firstOrNull { it.id == deepLink.refId }
                     if (target != null) {
                         openSession(target)
                     } else {
                         _state.update { it.copy(route = AppRoute.CHAT) }
+                    }
+                }
+                "proactive_alert" -> {
+                    val target = _state.value.sessions.firstOrNull { it.id == deepLink.refId }
+                    if (target != null) {
+                        openSession(target)
+                    } else {
+                        openInbox(tab = InboxTab.UPDATES)
                     }
                 }
             }
@@ -2465,6 +2652,7 @@ class AuraAppController(
             pendingShare = null
             pairingJob?.cancel()
             pairingJob = null
+            stopCronRunPolling()
             lastBackgroundedAtMs = null
             _talkMicRmsFlow.value = 0f
             _talkPlaybackRmsFlow.value = 0f
@@ -4269,6 +4457,9 @@ class AuraAppController(
     }
 
     fun selectOperationsTab(tab: OperationsHubTab) {
+        if (tab != OperationsHubTab.SCHEDULES) {
+            stopCronRunPolling()
+        }
         _state.update { it.copy(operationsHub = it.operationsHub.copy(activeTab = tab)) }
         refreshOperationsHub(tab)
     }
@@ -4318,7 +4509,19 @@ class AuraAppController(
                         when (val res = ops.execute("cron.list")) {
                             is OperationExecuteOutcome.Completed -> {
                                 val jobs = OperationDataParser.parseCronJobs(res.result.data)
-                                _state.update { it.copy(operationsHub = it.operationsHub.copy(cronJobs = jobs)) }
+                                val validIds = jobs.map { it.id }.toSet()
+                                val expandedIds = _state.value.operationsHub.expandedCronJobIds.intersect(validIds)
+                                _state.update {
+                                    it.copy(
+                                        operationsHub = it.operationsHub.copy(
+                                            cronJobs = jobs,
+                                            expandedCronJobIds = expandedIds,
+                                        ),
+                                    )
+                                }
+                                for (expandedJobId in expandedIds) {
+                                    fetchCronRunsSnapshot(ops, expandedJobId)
+                                }
                             }
                             is OperationExecuteOutcome.Async -> {
                                 showToast(asyncOutcomeMessage(res, "Schedule list request queued in background"))
@@ -4463,6 +4666,27 @@ class AuraAppController(
         )
     }
 
+    fun toggleCronJobExpanded(jobId: String) {
+        val trimmed = jobId.trim()
+        if (trimmed.isEmpty()) return
+        var expanding = false
+        _state.update { st ->
+            val current = st.operationsHub.expandedCronJobIds
+            val next = if (trimmed in current) {
+                current - trimmed
+            } else {
+                expanding = true
+                current + trimmed
+            }
+            st.copy(operationsHub = st.operationsHub.copy(expandedCronJobIds = next))
+        }
+        if (expanding) {
+            loadCronRuns(trimmed)
+        } else if (_state.value.operationsHub.pollingCronJobId == trimmed) {
+            stopCronRunPolling()
+        }
+    }
+
     fun loadCronRuns(jobId: String) {
         val ops = operationCoordinator ?: return
         scope.launch {
@@ -4486,7 +4710,105 @@ class AuraAppController(
             } catch (e: Exception) {
                 showToast(e.message ?: "Failed to load run history", isError = true)
             } finally {
-                _state.update { it.copy(operationsHub = it.operationsHub.copy(loadingCronRunsJobId = null)) }
+                _state.update { st ->
+                    if (st.operationsHub.loadingCronRunsJobId == jobId) {
+                        st.copy(operationsHub = st.operationsHub.copy(loadingCronRunsJobId = null))
+                    } else {
+                        st
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchCronRunsSnapshot(ops: OperationCoordinator, jobId: String): List<CronRunItem>? {
+        return when (val res = ops.execute("cron.runs", input = buildJsonObject { put("id", jobId) })) {
+            is OperationExecuteOutcome.Completed -> {
+                val runs = OperationDataParser.parseCronRuns(res.result.data)
+                _state.update { st ->
+                    val next = LinkedHashMap(st.operationsHub.cronRunsByJobId)
+                    next[jobId] = runs
+                    st.copy(operationsHub = st.operationsHub.copy(cronRunsByJobId = next))
+                }
+                runs
+            }
+            is OperationExecuteOutcome.Async -> null
+        }
+    }
+
+    private fun stopCronRunPolling() {
+        cronRunPollJob?.cancel()
+        cronRunPollJob = null
+        _state.update { st ->
+            if (st.operationsHub.pollingCronJobId != null) {
+                st.copy(operationsHub = st.operationsHub.copy(pollingCronJobId = null))
+            } else {
+                st
+            }
+        }
+    }
+
+    private fun startCronRunPolling(
+        jobId: String,
+        triggeredOccurrenceId: String?,
+        previousRunIds: Set<String>,
+    ) {
+        val ops = operationCoordinator ?: return
+        cronRunPollJob?.cancel()
+        cronRunPollJob = scope.launch {
+            _state.update { it.copy(operationsHub = it.operationsHub.copy(pollingCronJobId = jobId)) }
+            try {
+                val intervalMs = cronPollIntervalMs.coerceAtLeast(1L)
+                val maxAttempts = (cronPollMaxDurationMs / intervalMs).coerceAtLeast(1L).toInt()
+                for (attempt in 0..maxAttempts) {
+                    val snap = _state.value
+                    if (
+                        snap.route != AppRoute.OPERATIONS ||
+                        snap.operationsHub.activeTab != OperationsHubTab.SCHEDULES ||
+                        jobId !in snap.operationsHub.expandedCronJobIds
+                    ) {
+                        break
+                    }
+                    val runs = try {
+                        fetchCronRunsSnapshot(ops, jobId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val targetRun = when {
+                        runs == null -> null
+                        !triggeredOccurrenceId.isNullOrBlank() -> runs.firstOrNull { it.id == triggeredOccurrenceId }
+                        else -> runs.firstOrNull { it.id !in previousRunIds } ?: runs.firstOrNull()
+                    }
+                    if (targetRun != null && !targetRun.isInFlight) {
+                        try {
+                            val listRes = ops.execute("cron.list")
+                            if (listRes is OperationExecuteOutcome.Completed) {
+                                val jobs = OperationDataParser.parseCronJobs(listRes.result.data)
+                                _state.update { st ->
+                                    st.copy(operationsHub = st.operationsHub.copy(cronJobs = jobs))
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            Unit
+                        }
+                        break
+                    }
+                    if (attempt < maxAttempts) {
+                        delay(intervalMs)
+                    }
+                }
+            } finally {
+                _state.update { st ->
+                    if (st.operationsHub.pollingCronJobId == jobId) {
+                        st.copy(operationsHub = st.operationsHub.copy(pollingCronJobId = null))
+                    } else {
+                        st
+                    }
+                }
             }
         }
     }
@@ -4512,13 +4834,46 @@ class AuraAppController(
     }
 
     fun runCronJobNow(jobId: String) {
-        runSimpleHubAction(
-            busyId = "cron:$jobId",
-            operationId = "cron.run-now",
-            input = buildJsonObject { put("id", jobId) },
-            successToast = "Schedule triggered",
-            refreshTarget = "operations:${OperationsHubTab.SCHEDULES.name}",
-        )
+        val ops = operationCoordinator ?: return
+        val previousRunIds = _state.value.operationsHub.cronRunsByJobId[jobId]?.map { it.id }?.toSet().orEmpty()
+        scope.launch {
+            _state.update {
+                it.copy(
+                    operationsHub = it.operationsHub.copy(
+                        busyActionId = "cron:$jobId",
+                        expandedCronJobIds = it.operationsHub.expandedCronJobIds + jobId,
+                    ),
+                )
+            }
+            var triggeredOccurrenceId: String? = null
+            var triggered = false
+            try {
+                val res = ops.execute(
+                    operationId = "cron.run-now",
+                    input = buildJsonObject { put("id", jobId) },
+                )
+                if (res is OperationExecuteOutcome.Completed) {
+                    triggeredOccurrenceId = OperationDataParser.parseTriggeredCronOccurrenceId(res.result.data)
+                }
+                triggered = true
+                showToast("Schedule triggered")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(e.message ?: "Action failed", isError = true)
+            } finally {
+                _state.update {
+                    it.copy(operationsHub = it.operationsHub.copy(busyActionId = null))
+                }
+            }
+            if (triggered) {
+                startCronRunPolling(
+                    jobId = jobId,
+                    triggeredOccurrenceId = triggeredOccurrenceId,
+                    previousRunIds = previousRunIds,
+                )
+            }
+        }
     }
 
     fun confirmCronJob(jobId: String) {
@@ -6558,6 +6913,58 @@ class AuraAppController(
                     )
                 }
                 persistActivityCache()
+            }
+            "broadcast.delivered" -> {
+                val payload = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<BroadcastDeliveredPayload>(it) }.getOrNull()
+                } ?: return
+                if (payload.id.isBlank() && payload.text.isBlank()) return
+                val itemId = payload.id.ifBlank { "bcst_live_${nowMs()}" }
+                _state.update { st ->
+                    val viewingUpdates = st.route == AppRoute.INBOX && st.inboxTab == InboxTab.UPDATES
+                    val incoming = BroadcastInboxItem(
+                        id = itemId,
+                        producer = payload.producer,
+                        priority = payload.priority.ifBlank { "info" },
+                        destination = payload.destinationAlias,
+                        state = "succeeded",
+                        text = payload.text,
+                        tainted = payload.tainted,
+                        createdAt = payload.deliveredAt,
+                        unread = !viewingUpdates,
+                    )
+                    val next = listOf(incoming) + st.broadcastInbox.filterNot { it.id == itemId }
+                    val notice = if (payload.producer.equals("cron", ignoreCase = true)) {
+                        "Scheduled update delivered to Inbox"
+                    } else {
+                        "New Aura update in Inbox"
+                    }
+                    st.copy(
+                        broadcastInbox = next.take(MAX_BROADCAST_INBOX_ITEMS),
+                        toastMessage = notice,
+                        toastIsError = false,
+                    )
+                }
+                if (
+                    payload.producer.equals("cron", ignoreCase = true) &&
+                    _state.value.route == AppRoute.OPERATIONS &&
+                    _state.value.operationsHub.activeTab == OperationsHubTab.SCHEDULES
+                ) {
+                    val ops = operationCoordinator
+                    if (ops != null) {
+                        for (expandedJobId in _state.value.operationsHub.expandedCronJobIds) {
+                            scope.launch {
+                                try {
+                                    fetchCronRunsSnapshot(ops, expandedJobId)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    Unit
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

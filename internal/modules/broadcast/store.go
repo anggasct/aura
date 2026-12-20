@@ -1026,3 +1026,51 @@ func (s *SQLiteStore) referencedEffectIDsBatch(ctx context.Context, batch []stri
 	}
 	return nil
 }
+
+func (s *SQLiteStore) LookupTextByKeys(ctx context.Context, producer string, keys []string) (map[string]string, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "broadcast store must not be nil")
+	}
+	if strings.TrimSpace(producer) == "" {
+		return nil, fault.New(ErrorCodeInvalidArgument, "broadcast producer must not be empty")
+	}
+	out := make(map[string]string, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	for start := 0; start < len(keys); start += digestMemberBatchSize {
+		end := min(start+digestMemberBatchSize, len(keys))
+		if err := s.lookupTextByKeysBatch(ctx, producer, keys[start:end], out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) lookupTextByKeysBatch(ctx context.Context, producer string, batch []string, out map[string]string) error {
+	encoded, err := json.Marshal(batch)
+	if err != nil {
+		return fmt.Errorf("broadcast lookup by keys: encode batch: %w", err)
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT idempotency_key, content_json FROM broadcast_item WHERE producer = ? AND idempotency_key IN (SELECT value FROM json_each(?))`,
+		producer, string(encoded),
+	)
+	if err != nil {
+		return fault.Wrap(ErrorCodeUnavailable, "read broadcast texts", sqlite.Classify(err))
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var key, contentJSON string
+		if err := rows.Scan(&key, &contentJSON); err != nil {
+			return fault.Wrap(ErrorCodeUnavailable, "read broadcast texts", sqlite.Classify(err))
+		}
+		if rendered := strings.TrimSpace(RenderText(contentJSON)); rendered != "" {
+			out[key] = rendered
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fault.Wrap(ErrorCodeUnavailable, "read broadcast texts", sqlite.Classify(err))
+	}
+	return nil
+}

@@ -30,6 +30,10 @@ type TriggerPinResolver interface {
 	ResolveTriggerPin(ctx context.Context, skillID, script string) (sha256Hex string, err error)
 }
 
+type RunOutputReader interface {
+	LookupRunOutputs(ctx context.Context, occurrences []Occurrence) (map[string]string, error)
+}
+
 type OperationDeps struct {
 	Config          Config
 	Store           *SQLiteStore
@@ -39,6 +43,7 @@ type OperationDeps struct {
 	WebTools        WebToolsOffered
 	Owner           OwnerDestination
 	TriggerPin      TriggerPinResolver
+	RunOutputs      RunOutputReader
 	Now             func() time.Time
 }
 
@@ -51,6 +56,7 @@ type Operations struct {
 	webTools   WebToolsOffered
 	owner      OwnerDestination
 	triggerPin TriggerPinResolver
+	runOutputs RunOutputReader
 	now        func() time.Time
 }
 
@@ -67,7 +73,8 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	}
 	return &Operations{
 		config: deps.Config, store: deps.Store, service: deps.Service, starter: deps.Starter,
-		workflow: deps.WorkflowChecker, webTools: deps.WebTools, owner: deps.Owner, triggerPin: deps.TriggerPin, now: now,
+		workflow: deps.WorkflowChecker, webTools: deps.WebTools, owner: deps.Owner,
+		triggerPin: deps.TriggerPin, runOutputs: deps.RunOutputs, now: now,
 	}, nil
 }
 
@@ -548,6 +555,8 @@ type listedRun struct {
 	State        string `json:"state"`
 	Turn         string `json:"turn"`
 	Error        string `json:"error"`
+	Summary      string `json:"summary,omitempty"`
+	FinishedAt   string `json:"finished_at,omitempty"`
 }
 
 func (o *Operations) runs(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -562,12 +571,26 @@ func (o *Operations) runs(ctx context.Context, call *operation.Call) (operation.
 	if err != nil {
 		return operation.Result{}, err
 	}
+	var outputs map[string]string
+	if call.Caller.Surface != operation.SurfaceAgent && o.runOutputs != nil && len(items) > 0 {
+		outputs, err = o.runOutputs.LookupRunOutputs(ctx, items)
+		if err != nil {
+			return operation.Result{}, err
+		}
+	}
 	rows := make([]listedRun, 0, len(items))
 	for i := range items {
-		rows = append(rows, listedRun{
+		row := listedRun{
 			ID: items[i].ID, ScheduledFor: items[i].ScheduledForUTC.Format(time.RFC3339),
 			State: items[i].State, Turn: items[i].TurnID, Error: items[i].SafeErrorCode,
-		})
+		}
+		if items[i].State != OccurrenceFired && !items[i].UpdatedAt.IsZero() {
+			row.FinishedAt = items[i].UpdatedAt.UTC().Format(time.RFC3339)
+		}
+		if outputs != nil {
+			row.Summary = outputs[items[i].ID]
+		}
+		rows = append(rows, row)
 	}
 	if err := ctx.Err(); err != nil {
 		return operation.Result{}, err

@@ -1031,3 +1031,35 @@ func TestReferencedEffectIDsReturnsReferencedIDsAcrossBatches(t *testing.T) {
 		t.Fatalf("ReferencedEffectIDs = %v, want {eff-first:true, eff-batched-last:true}", got)
 	}
 }
+
+func TestBroadcastStore_LookupTextByKeys(t *testing.T) {
+	_, s := mustNewSQLiteStore(t)
+	ctx := t.Context()
+
+	item1 := testBroadcastItem("bcst-look-1", "cron", "cron:occ-1")
+	item1.ContentJSON = `{"text":"Daily brief complete"}`
+	if _, _, err := s.Insert(ctx, item1); err != nil {
+		t.Fatalf("insert item1: %v", err)
+	}
+	item2 := testBroadcastItem("bcst-look-2", "other", "cron:occ-1")
+	item2.ContentJSON = `{"text":"Wrong producer"}`
+	if _, _, err := s.Insert(ctx, item2); err != nil {
+		t.Fatalf("insert item2: %v", err)
+	}
+
+	got, err := s.LookupTextByKeys(ctx, "cron", []string{"cron:occ-1", "cron:missing"})
+	if err != nil {
+		t.Fatalf("LookupTextByKeys: %v", err)
+	}
+	if len(got) != 1 || got["cron:occ-1"] != "Daily brief complete" {
+		t.Fatalf("LookupTextByKeys = %+v, want cron:occ-1 text only", got)
+	}
+
+	empty, err := s.LookupTextByKeys(ctx, "cron", nil)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty LookupTextByKeys = (%+v, %v), want empty map", empty, err)
+	}
+	if _, err := s.LookupTextByKeys(ctx, "", []string{"cron:occ-1"}); err == nil {
+		t.Fatal("blank producer accepted")
+	}
+}

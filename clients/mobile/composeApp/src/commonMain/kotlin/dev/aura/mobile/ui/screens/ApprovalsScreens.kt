@@ -42,18 +42,24 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.BroadcastInboxItem
 import dev.aura.mobile.protocol.ReviewerAssessmentView
 import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
 import dev.aura.mobile.ui.components.AuraActionButton
 import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraIconAction
 import dev.aura.mobile.ui.components.AuraPillChip
+import dev.aura.mobile.ui.components.AuraTabItem
+import dev.aura.mobile.ui.components.AuraTabStrip
 import dev.aura.mobile.ui.components.AuraTopBar
+import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ApprovalTargetMetadata
+import dev.aura.mobile.ui.state.InboxTab
 import dev.aura.mobile.ui.state.formatRiskClassLabel
 import dev.aura.mobile.ui.state.formatToolDisplayName
 import dev.aura.mobile.ui.state.parseApprovalTargetMetadata
@@ -68,10 +74,18 @@ fun ApprovalsInboxScreen(
     onInspect: (String) -> Unit,
     showReviewerAction: Boolean = false,
     onOpenReviewerSafety: () -> Unit = {},
+    activeTab: InboxTab = InboxTab.APPROVALS,
+    broadcastItems: List<BroadcastInboxItem> = emptyList(),
+    broadcastLoading: Boolean = false,
+    onSelectTab: (InboxTab) -> Unit = {},
+    onRefreshBroadcasts: () -> Unit = {},
+    onContinueBroadcastInChat: (BroadcastInboxItem) -> Unit = {},
 ) {
     val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
     val pending = approvals.filter { it.state == "opening" || it.state == "pending" }
     val settled = approvals.filterNot { it.state == "opening" || it.state == "pending" }
+    val unreadBroadcasts = broadcastItems.count { it.unread }
 
     Column(
         modifier = Modifier
@@ -80,9 +94,18 @@ fun ApprovalsInboxScreen(
             .navigationBarsPadding(),
     ) {
         AuraTopBar(
-            title = "Approvals",
+            title = "Inbox",
             onNavigateBack = onBack,
+            showBottomDivider = false,
             actions = {
+                if (activeTab == InboxTab.UPDATES) {
+                    AuraIconAction(
+                        icon = AuraIcons.Retry,
+                        contentDescription = "Refresh updates",
+                        onClick = onRefreshBroadcasts,
+                        tint = c.ink2,
+                    )
+                }
                 if (showReviewerAction) {
                     AuraIconAction(
                         icon = AuraIcons.Shield,
@@ -94,66 +117,222 @@ fun ApprovalsInboxScreen(
             },
         )
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item {
-                Text("Pending", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-            }
-            if (pending.isEmpty()) {
-                item {
-                    Text("No open approvals.", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
-                }
-            } else {
-                items(items = pending, key = { it.tokenId }) { card ->
-                    InlineApprovalBlock(card = card, onClick = { onInspect(card.tokenId) })
+        AuraTabStrip(
+            tabs = listOf(
+                AuraTabItem(id = InboxTab.APPROVALS, label = InboxTab.APPROVALS.label, badgeCount = pending.size),
+                AuraTabItem(id = InboxTab.UPDATES, label = InboxTab.UPDATES.label, badgeCount = unreadBroadcasts),
+            ),
+            selected = activeTab,
+            onSelect = onSelectTab,
+        )
+
+        HorizontalDivider(color = c.hairline)
+
+        if (activeTab == InboxTab.UPDATES && broadcastLoading) {
+            IndeterminateProgressBar(
+                trackColor = c.surface2,
+                fillColor = c.primaryBg,
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+            )
+        }
+
+        when (activeTab) {
+            InboxTab.APPROVALS -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    item {
+                        Text("Pending", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                    }
+                    if (pending.isEmpty()) {
+                        item {
+                            Text("No open approvals.", style = MaterialTheme.typography.bodyMedium, color = c.ink3)
+                        }
+                    } else {
+                        items(items = pending, key = { it.tokenId }) { card ->
+                            InlineApprovalBlock(card = card, onClick = { onInspect(card.tokenId) })
+                        }
+                    }
+
+                    if (settled.isNotEmpty()) {
+                        item {
+                            Text(
+                                "Settled",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.ink3,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                        items(items = settled, key = { "settled:${it.tokenId}" }) { card ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(role = Role.Button) { onInspect(card.tokenId) },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .padding(vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = formatToolDisplayName(card.toolName.ifBlank { card.kind }),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = c.ink,
+                                        )
+                                        Text(
+                                            text = "${card.decision ?: card.state} · ${card.resolvedSurface ?: "host"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.ink3,
+                                        )
+                                    }
+                                    Text(
+                                        text = (card.decision ?: card.state).replaceFirstChar { it.uppercase() },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (card.decision == "rejected") c.danger else c.ok,
+                                    )
+                                }
+                                HorizontalDivider(color = c.hairline)
+                            }
+                        }
+                    }
                 }
             }
 
-            if (settled.isNotEmpty()) {
-                item {
-                    Text(
-                        "Settled",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = c.ink3,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-                items(items = settled, key = { "settled:${it.tokenId}" }) { card ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(role = Role.Button) { onInspect(card.tokenId) },
+            InboxTab.UPDATES -> {
+                if (broadcastItems.isEmpty() && !broadcastLoading) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(32.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .padding(vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = formatToolDisplayName(card.toolName.ifBlank { card.kind }),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = c.ink,
-                                )
-                                Text(
-                                    text = "${card.decision ?: card.state} · ${card.resolvedSurface ?: "host"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.ink3,
-                                )
-                            }
+                            Text("No updates yet", style = MaterialTheme.typography.titleSmall, color = c.ink)
                             Text(
-                                text = (card.decision ?: card.state).replaceFirstChar { it.uppercase() },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (card.decision == "rejected") c.danger else c.ok,
+                                text = "Scheduled briefs and proactive Aura broadcasts sent to the app channel will appear here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.ink3,
+                                textAlign = TextAlign.Center,
                             )
                         }
-                        HorizontalDivider(color = c.hairline)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(items = broadcastItems, key = { "bcst:${it.id}" }) { item ->
+                            var expanded by remember(item.id) { mutableStateOf(false) }
+                            val producerLabel = when {
+                                item.producer.equals("cron", ignoreCase = true) -> "Schedule"
+                                item.producer.startsWith("agent-notice", ignoreCase = true) -> "Agent Notice"
+                                item.producer.isNotBlank() -> item.producer.replaceFirstChar { it.uppercase() }
+                                else -> "Update"
+                            }
+                            val priorityColor = when (item.priority.lowercase()) {
+                                "urgent" -> c.danger
+                                "warning" -> c.warn
+                                else -> c.ok
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(AuraRadius.Lg))
+                                    .background(c.surface)
+                                    .border(
+                                        1.dp,
+                                        if (item.tainted) c.warn.copy(alpha = 0.5f) else c.hairline,
+                                        RoundedCornerShape(AuraRadius.Lg),
+                                    )
+                                    .clickable(role = Role.Button) { expanded = !expanded }
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = producerLabel,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = c.ink,
+                                        )
+                                        Text(
+                                            text = item.priority.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                            color = priorityColor,
+                                        )
+                                    }
+                                    Text(
+                                        text = item.createdAt.ifBlank { item.age },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                                        color = c.ink3,
+                                    )
+                                }
+                                if (item.tainted) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(AuraRadius.Sm))
+                                            .background(c.warnBg)
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            AuraIcons.AlertTriangle,
+                                            contentDescription = null,
+                                            tint = c.warn,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = "Includes external untrusted content",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.ink2,
+                                        )
+                                    }
+                                }
+                                if (item.text.isNotBlank()) {
+                                    Text(
+                                        text = sanitizeUntrustedDisplay(item.text),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = c.ink,
+                                        maxLines = if (expanded) Int.MAX_VALUE else 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (expanded) "Tap to collapse" else "Tap to inspect full update",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.ink3,
+                                    )
+                                    AuraActionButton(
+                                        label = "Continue in Chat",
+                                        variant = AuraButtonVariant.Primary,
+                                        dense = true,
+                                        onClick = { onContinueBroadcastInChat(item) },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

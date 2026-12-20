@@ -263,6 +263,12 @@ func broadcastDestinationProblems(bc *broadcastpkg.Config, channels *Channels, o
 			}
 			field := fmt.Sprintf("%s[%s]", prefix, alias)
 			switch source {
+			case "app":
+				if !channels.App.Enabled {
+					problems = append(problems, configkit.Invalid(field, "requires channels.app.enabled"))
+				} else if instance != "" && instance != "owner" {
+					problems = append(problems, configkit.Invalid(field, "app broadcast route instance must be empty or \"owner\""))
+				}
 			case "telegram":
 				if _, err := telegram.ResolveBroadcastTarget(&channels.Telegram, owner, instance); err != nil {
 					problems = append(problems, configkit.Invalid(field, err.Error()))
@@ -274,7 +280,7 @@ func broadcastDestinationProblems(bc *broadcastpkg.Config, channels *Channels, o
 					problems = append(problems, configkit.Invalid(field, "discord broadcast route instance must be a numeric channel id"))
 				}
 			default:
-				problems = append(problems, configkit.Invalid(field, "unsupported broadcast channel; supported channels are discord and telegram"))
+				problems = append(problems, configkit.Invalid(field, "unsupported broadcast channel; supported channels are app, discord, and telegram"))
 			}
 		}
 	}

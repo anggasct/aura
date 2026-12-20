@@ -15,6 +15,7 @@ const (
 	ActivityFrameCenterSnapshot     = "activity.center.snapshot"
 	ActivityFrameCenterMessage      = "activity.center.message"
 	ActivityFrameStaffClarification = "activity.staff.clarification"
+	ActivityFrameBroadcastDelivered = "broadcast.delivered"
 
 	defaultActivityCoalesceWindow = 250 * time.Millisecond
 )
@@ -87,6 +88,17 @@ type ActivityStaffClarificationPayload struct {
 	ContextSummary  string    `json:"context_summary,omitempty"`
 	ExpiresAt       time.Time `json:"expires_at"`
 	State           string    `json:"state"`
+}
+
+type BroadcastDeliveredPayload struct {
+	ID               string    `json:"id"`
+	Producer         string    `json:"producer"`
+	Priority         string    `json:"priority"`
+	DestinationAlias string    `json:"destination_alias"`
+	OriginKey        string    `json:"origin_key,omitempty"`
+	Text             string    `json:"text"`
+	Tainted          bool      `json:"tainted,omitempty"`
+	DeliveredAt      time.Time `json:"delivered_at"`
 }
 
 type coalescedActivityEntry struct {

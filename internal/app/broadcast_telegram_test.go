@@ -166,7 +166,7 @@ func TestTelegramBroadcastSenderDeliverNamedNumericMultiAccountAndTaint(t *testi
 	a1 := newTestTelegramAdapter(t, &cfg.Channels.Telegram, &cfg.Channels.Telegram.Accounts[0], "tok-primary", effects, transport)
 	a2 := newTestTelegramAdapter(t, &cfg.Channels.Telegram, &cfg.Channels.Telegram.Accounts[1], "tok-secondary", effects, transport)
 
-	senders := buildBroadcastSenders(cfg, []runtimechannelhost.ChannelPort{a1, a2}, effects, sessions)
+	senders := buildBroadcastSenders(cfg, []runtimechannelhost.ChannelPort{a1, a2}, effects, sessions, nil)
 	sender, ok := senders["telegram"]
 	if !ok {
 		t.Fatal("buildBroadcastSenders did not wire telegram sender")
@@ -242,7 +242,7 @@ func TestTelegramBroadcastSenderMultiChunkPartialFailureReturnsAmbiguous(t *test
 	}
 	cfg := &appconfig.Config{Channels: appconfig.Channels{Telegram: tgCfg}}
 	adapter := newTestTelegramAdapter(t, &cfg.Channels.Telegram, &cfg.Channels.Telegram.Accounts[0], "tok-chunk", effects, transport)
-	senders := buildBroadcastSenders(cfg, []runtimechannelhost.ChannelPort{adapter}, effects, sessions)
+	senders := buildBroadcastSenders(cfg, []runtimechannelhost.ChannelPort{adapter}, effects, sessions, nil)
 
 	longText := strings.Repeat("digest line item\n", 350)
 	if len(telegram.SplitMessage(longText)) < 2 {

@@ -343,6 +343,36 @@ func TestPushDispatcher_QuietHoursSupersedeUnregisteredAndFallback(t *testing.T)
 	}
 }
 
+func TestPushDispatcherEnqueueForOwnerDirectSkipsFallbackWhenNoPushDevices(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openAppDeviceDB(t)
+	id, err := appdevice.LoadOrCreateIdentity(t.TempDir())
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
+	now := time.Date(2026, 9, 20, 12, 0, 0, 0, time.UTC)
+	store := appdevice.NewStore(&appdevice.StoreOptions{
+		DB:       db,
+		Identity: id,
+		Clock:    func() time.Time { return now },
+	})
+	fb := &recordingFallback{}
+	dispatcher := appdevice.NewPushDispatcher(&appdevice.PushDispatcherOptions{
+		DB:       db,
+		Store:    store,
+		Fallback: fb,
+		Clock:    func() time.Time { return now },
+	})
+
+	if err := dispatcher.EnqueueForOwnerDirect(ctx, principal.OwnerID, appdevice.PushEventProactiveAlert, "bcst_1", appdevice.PushPriorityNormal, "broadcast:bcst_1"); err != nil {
+		t.Fatalf("EnqueueForOwnerDirect: %v", err)
+	}
+	if len(fb.events) != 0 {
+		t.Fatalf("EnqueueForOwnerDirect triggered fallback = %v, want none", fb.events)
+	}
+}
+
 type pushSenderFunc func(ctx context.Context, dev *appdevice.Device, payload *appdevice.PushWakeupPayload) error
 
 func (f pushSenderFunc) Send(ctx context.Context, dev *appdevice.Device, payload *appdevice.PushWakeupPayload) error {

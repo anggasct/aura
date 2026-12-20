@@ -338,3 +338,51 @@ broadcast:
 		})
 	}
 }
+
+func TestLoad_BroadcastAppChannelRoutes(t *testing.T) {
+	const enabledApp = `channels:
+  app:
+    enabled: true
+    public_base_url: http://127.0.0.1:8285
+`
+	t.Run("accepts app and app:owner when channels.app.enabled is true", func(t *testing.T) {
+		path := writeBroadcastConfig(t, "version: 1\n"+enabledApp+`broadcast:
+  owner_destination: default
+  destinations:
+    default: app
+    mobile: app:owner
+  fallback:
+    default: app:owner
+`)
+		res, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if res.Config.Broadcast.Destinations["default"] != "app" || res.Config.Broadcast.Destinations["mobile"] != "app:owner" {
+			t.Fatalf("destinations = %+v", res.Config.Broadcast.Destinations)
+		}
+	})
+
+	t.Run("rejects app destination when channels.app.enabled is false", func(t *testing.T) {
+		path := writeBroadcastConfig(t, `version: 1
+broadcast:
+  destinations:
+    default: app
+`)
+		_, err := Load(path)
+		if err == nil || !strings.Contains(err.Error(), "broadcast.destinations[default]") {
+			t.Fatalf("Load() err = %v, want broadcast.destinations[default] failure", err)
+		}
+	})
+
+	t.Run("rejects unsupported app route instance", func(t *testing.T) {
+		path := writeBroadcastConfig(t, "version: 1\n"+enabledApp+`broadcast:
+  destinations:
+    default: app:stranger
+`)
+		_, err := Load(path)
+		if err == nil || !strings.Contains(err.Error(), "broadcast.destinations[default]") {
+			t.Fatalf("Load() err = %v, want broadcast.destinations[default] failure", err)
+		}
+	})
+}

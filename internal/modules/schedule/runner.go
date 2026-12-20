@@ -821,8 +821,12 @@ func turnKey(jobID string, fire time.Time) string {
 	return "cron:" + jobID + ":" + fire.UTC().Format(layout)
 }
 
-func sessionKey(jobID string, fire time.Time) string {
+func SessionKey(jobID string, fire time.Time) string {
 	return "cron:" + jobID + ":" + fire.UTC().Format(sessionFireLayout)
+}
+
+func sessionKey(jobID string, fire time.Time) string {
+	return SessionKey(jobID, fire)
 }
 
 func isManual(instant time.Time) bool {
