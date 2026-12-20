@@ -189,18 +189,23 @@ type SyncResult struct {
 }
 
 type StatusSnapshot struct {
-	Enabled        bool   `json:"enabled"`
-	NodeID         string `json:"node_id"`
-	NodeName       string `json:"node_name"`
-	Role           string `json:"role"`
-	RelayGroupID   string `json:"relay_group_id"`
-	ActivePeers    int    `json:"active_peers"`
-	CurrentEpoch   int64  `json:"current_key_epoch"`
-	LeaderNodeID   string `json:"leader_node_id"`
-	FencingEpoch   int64  `json:"fencing_epoch"`
-	IsActiveLeader bool   `json:"is_active_leader"`
-	CausalEntries  int    `json:"causal_entries"`
-	PendingEntries int    `json:"pending_entries"`
+	Enabled              bool   `json:"enabled"`
+	NodeID               string `json:"node_id"`
+	NodeName             string `json:"node_name"`
+	Role                 string `json:"role"`
+	RelayGroupID         string `json:"relay_group_id"`
+	ActivePeers          int    `json:"active_peers"`
+	CurrentEpoch         int64  `json:"current_key_epoch"`
+	CryptoSuite          string `json:"crypto_suite,omitempty"`
+	LeaderNodeID         string `json:"leader_node_id"`
+	FencingEpoch         int64  `json:"fencing_epoch"`
+	LeaseExpiresAt       string `json:"lease_expires_at,omitempty"`
+	IsActiveLeader       bool   `json:"is_active_leader"`
+	CausalEntries        int    `json:"causal_entries"`
+	PendingEntries       int    `json:"pending_entries"`
+	RelayConfigured      bool   `json:"relay_configured"`
+	RelayReachable       bool   `json:"relay_reachable"`
+	WithholdingSuspected bool   `json:"withholding_suspected"`
 }
 
 type ServiceDeps struct {
@@ -243,6 +248,8 @@ type Service struct {
 	lastRelaySeq int64
 	gapFirstSeen map[string]time.Time
 	seenMaxSeq   map[string]int64
+	relayChecked bool
+	relayLastOK  bool
 }
 
 var _ durable.LeaderGate = (*Service)(nil)
@@ -935,8 +942,10 @@ func (s *Service) AppendLocal(ctx context.Context, ownerID string, req *AppendRe
 		return nil, nil, err
 	}
 	if s.relay != nil {
-		if _, err := s.relay.Push(ctx, s.relayGroupID, s.relayAuthKey, env); err != nil {
-			return nil, nil, err
+		_, pushErr := s.relay.Push(ctx, s.relayGroupID, s.relayAuthKey, env)
+		s.recordRelayReachability(pushErr == nil)
+		if pushErr != nil {
+			return nil, nil, pushErr
 		}
 	}
 	return entry, env, nil
@@ -1327,6 +1336,7 @@ func (s *Service) SyncNow(ctx context.Context, ownerID string) (*SyncResult, err
 		since := s.lastRelaySeq
 		s.mu.Unlock()
 		frames, err := s.relay.Pull(ctx, s.relayGroupID, s.relayAuthKey, since, 512)
+		s.recordRelayReachability(err == nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1435,20 +1445,63 @@ func (s *Service) ListPeers(ctx context.Context, ownerID string) ([]Peer, error)
 	return s.store.ListPeers(ctx, ownerID)
 }
 
+func (s *Service) recordRelayReachability(ok bool) {
+	s.mu.Lock()
+	s.relayChecked = true
+	s.relayLastOK = ok
+	s.mu.Unlock()
+}
+
+func (s *Service) nextKeyEpoch(ctx context.Context, ownerID string) (int64, error) {
+	latest, err := s.store.LatestKeyEpoch(ctx, ownerID)
+	if err != nil {
+		if fault.HasCode(err, ErrorCodeNotFound) {
+			return 1, nil
+		}
+		return 0, err
+	}
+	return latest.Epoch + 1, nil
+}
+
+func (s *Service) signOwnerPayload(sigAlg string, payload []byte) (resolvedAlg, sigB64 string, err error) {
+	if len(s.ownerPriv) == 0 {
+		return "", "", errorf(ErrorCodeVerificationFailed, "owner root private key is not available on this node")
+	}
+	resolvedAlg = strings.TrimSpace(sigAlg)
+	if resolvedAlg == "" {
+		resolvedAlg = s.identity.OwnerSigAlg
+	}
+	suite, err := s.crypto.SigningSuite(resolvedAlg)
+	if err != nil {
+		return "", "", err
+	}
+	sig, err := suite.Sign(s.ownerPriv, payload)
+	if err != nil {
+		return "", "", err
+	}
+	return resolvedAlg, base64.StdEncoding.EncodeToString(sig), nil
+}
+
 func (s *Service) Status(ctx context.Context, ownerID string) (*StatusSnapshot, error) {
 	activePeers, err := s.store.ListActivePeers(ctx, ownerID)
 	if err != nil {
 		return nil, err
 	}
 	var currentEpoch int64
+	cryptoSuite := CryptoSuiteX25519AES256GCM
 	if ke, err := s.store.LatestKeyEpoch(ctx, ownerID); err == nil {
 		currentEpoch = ke.Epoch
+		if strings.TrimSpace(ke.CryptoSuite) != "" {
+			cryptoSuite = ke.CryptoSuite
+		}
 	}
 	var leaderNodeID string
 	var fencingEpoch int64
+	var leaseExpiresAt string
 	if lease, err := s.store.GetLeaderLease(ctx, ownerID); err == nil {
 		leaderNodeID = lease.LeaderNodeID
 		fencingEpoch = lease.FencingEpoch
+		leaseExpiresAt = lease.LeaseExpiresAt
 	}
 	_, isActive, _ := s.LeaderFencingEpoch(ctx)
 	entries, err := s.store.ListCausalEntries(ctx, ownerID)
@@ -1459,18 +1512,28 @@ func (s *Service) Status(ctx context.Context, ownerID string) (*StatusSnapshot, 
 	if err != nil {
 		return nil, err
 	}
+	relayConfigured := strings.TrimSpace(s.cfg.RelayURL) != "" || s.relay != nil
+	s.mu.Lock()
+	relayReachable := relayConfigured && s.relayChecked && s.relayLastOK
+	s.mu.Unlock()
+	withholdingSuspected := fault.HasCode(s.DetectWithholding(ctx, ownerID), ErrorCodeRelayWithholding)
 	return &StatusSnapshot{
-		Enabled:        s.cfg.Enabled,
-		NodeID:         s.identity.NodeID,
-		NodeName:       s.cfg.NodeName,
-		Role:           s.cfg.Role,
-		RelayGroupID:   s.relayGroupID,
-		ActivePeers:    len(activePeers),
-		CurrentEpoch:   currentEpoch,
-		LeaderNodeID:   leaderNodeID,
-		FencingEpoch:   fencingEpoch,
-		IsActiveLeader: isActive && s.cfg.Enabled,
-		CausalEntries:  len(entries),
-		PendingEntries: pending,
+		Enabled:              s.cfg.Enabled,
+		NodeID:               s.identity.NodeID,
+		NodeName:             s.cfg.NodeName,
+		Role:                 s.cfg.Role,
+		RelayGroupID:         s.relayGroupID,
+		ActivePeers:          len(activePeers),
+		CurrentEpoch:         currentEpoch,
+		CryptoSuite:          cryptoSuite,
+		LeaderNodeID:         leaderNodeID,
+		FencingEpoch:         fencingEpoch,
+		LeaseExpiresAt:       leaseExpiresAt,
+		IsActiveLeader:       isActive && s.cfg.Enabled,
+		CausalEntries:        len(entries),
+		PendingEntries:       pending,
+		RelayConfigured:      relayConfigured,
+		RelayReachable:       relayReachable,
+		WithholdingSuspected: withholdingSuspected,
 	}, nil
 }

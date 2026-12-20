@@ -14,6 +14,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/trigger"
 )
 
+const nodeOnlineWindow = 5 * time.Minute
+
 type ServiceDeps struct {
 	Config                Config
 	Store                 *SQLiteStore
@@ -160,6 +162,20 @@ func (s *Service) GetNode(ctx context.Context, nodeID string) (NodeRecord, error
 
 func (s *Service) ListNodes(ctx context.Context, filter *NodeListFilter) ([]NodeRecord, error) {
 	return s.store.ListNodes(ctx, filter)
+}
+
+func (s *Service) NodeOnline(ctx context.Context, node *NodeRecord) bool {
+	if node == nil || node.Status != NodeStatusActive {
+		return false
+	}
+	if s.dispatcher != nil {
+		return s.dispatcher.IsReachable(ctx, node.ID)
+	}
+	if node.LastSeenAt.IsZero() {
+		return false
+	}
+	age := s.now().UTC().Sub(node.LastSeenAt.UTC())
+	return age <= nodeOnlineWindow && age >= -time.Duration(s.cfg.MaxClockSkew)
 }
 
 func (s *Service) UpsertRule(ctx context.Context, rule *RuleRecord) (RuleRecord, error) {

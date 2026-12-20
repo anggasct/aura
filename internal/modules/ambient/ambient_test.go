@@ -1476,3 +1476,269 @@ func (*reconcileStubDispatcher) Dispatch(context.Context, *DispatchCommand) (*Di
 func (d *reconcileStubDispatcher) QueryActuatorState(context.Context, string, string) (*DispatchResult, error) {
 	return d.res, nil
 }
+
+func TestAmbientNodesListExposesActuatorsOnlineAndStatus(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+	db := openAmbientTestDB(t)
+	disp := &fakeDispatcher{
+		reachable: map[string]bool{"node-active": true},
+		now:       func() time.Time { return now },
+	}
+	mod, err := New(&ModuleDeps{
+		Config:     Default(),
+		DB:         db,
+		Dispatcher: disp,
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("ambient.New: %v", err)
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
+	})
+	reg := rig.Registry
+	ownerCaller := operation.Caller{
+		Surface:     operation.SurfaceChat,
+		Channel:     "app",
+		Class:       principal.ClassOwner,
+		PrincipalID: principal.OwnerID,
+		Direct:      true,
+	}
+
+	activePub, _, _ := ed25519.GenerateKey(rand.Reader)
+	activeNode, err := mod.Service().RegisterNode(ctx, &NodeRecord{
+		ID:        "node-active",
+		OwnerID:   principal.OwnerID,
+		Name:      "Living Room Hub",
+		NodeClass: NodeClassSmartHome,
+		PubKeyAlg: PubKeyAlgEd25519,
+		PubKeyB64: base64.StdEncoding.EncodeToString(activePub),
+		Capabilities: NodeCapabilities{
+			Actuators: []ActuatorDescriptor{
+				{
+					ID:                  "living_light",
+					HazardClass:         HazardReversibleEnv,
+					OSPermissionGranted: true,
+					ActionSchema:        json.RawMessage(`{"actions":["on","off","toggle"]}`),
+				},
+				{
+					ID:                  "front_lock",
+					HazardClass:         HazardSecurityCritical,
+					OSPermissionGranted: true,
+					ActionSchema:        json.RawMessage(`{"properties":{"action":{"enum":["lock","unlock"]}}}`),
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode active: %v", err)
+	}
+	if _, err := mod.Service().ApproveNode(ctx, principal.OwnerID, activeNode.ID, activeNode.CapabilitiesSHA256); err != nil {
+		t.Fatalf("ApproveNode: %v", err)
+	}
+
+	pendingPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	if _, err := mod.Service().RegisterNode(ctx, &NodeRecord{
+		ID:        "node-pending",
+		OwnerID:   principal.OwnerID,
+		Name:      "Pending Wearable",
+		NodeClass: NodeClassWearable,
+		PubKeyAlg: PubKeyAlgEd25519,
+		PubKeyB64: base64.StdEncoding.EncodeToString(pendingPub),
+	}); err != nil {
+		t.Fatalf("RegisterNode pending: %v", err)
+	}
+
+	revokedPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	revokedNode, err := mod.Service().RegisterNode(ctx, &NodeRecord{
+		ID:        "node-revoked",
+		OwnerID:   principal.OwnerID,
+		Name:      "Old Sensor",
+		NodeClass: NodeClassMobile,
+		PubKeyAlg: PubKeyAlgEd25519,
+		PubKeyB64: base64.StdEncoding.EncodeToString(revokedPub),
+	})
+	if err != nil {
+		t.Fatalf("RegisterNode revoked: %v", err)
+	}
+	if _, err := mod.Service().RevokeNode(ctx, principal.OwnerID, revokedNode.ID); err != nil {
+		t.Fatalf("RevokeNode: %v", err)
+	}
+
+	res, err := reg.Invoke(ctx, operationAmbientNodesList, &operation.Call{
+		Caller: ownerCaller,
+		Input:  json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("ambient.nodes-list: %v", err)
+	}
+	var out struct {
+		Rows []struct {
+			ID                  string   `json:"id"`
+			Status              string   `json:"status"`
+			Online              bool     `json:"online"`
+			OSPermissionGranted bool     `json:"os_permission_granted"`
+			HazardClasses       []string `json:"hazard_classes"`
+			Actuators           []struct {
+				ID                  string   `json:"id"`
+				ActuatorID          string   `json:"actuator_id"`
+				HazardClass         string   `json:"hazard_class"`
+				OSPermissionGranted bool     `json:"os_permission_granted"`
+				SupportedActions    []string `json:"supported_actions"`
+			} `json:"actuators"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(res.Data, &out); err != nil {
+		t.Fatalf("unmarshal nodes-list: %v", err)
+	}
+	if len(out.Rows) != 3 {
+		t.Fatalf("expected 3 nodes, got %d", len(out.Rows))
+	}
+	byID := make(map[string]int, len(out.Rows))
+	for i := range out.Rows {
+		byID[out.Rows[i].ID] = i
+	}
+	activeRow := out.Rows[byID["node-active"]]
+	if activeRow.Status != string(NodeStatusActive) || !activeRow.Online || !activeRow.OSPermissionGranted {
+		t.Fatalf("unexpected active row state: %+v", activeRow)
+	}
+	if len(activeRow.Actuators) != 2 {
+		t.Fatalf("expected 2 actuators, got %+v", activeRow.Actuators)
+	}
+	actByID := make(map[string][]string, len(activeRow.Actuators))
+	for _, a := range activeRow.Actuators {
+		actByID[a.ActuatorID] = a.SupportedActions
+	}
+	if len(actByID["living_light"]) != 3 || len(actByID["front_lock"]) != 2 {
+		t.Fatalf("unexpected actuator actions: %+v", activeRow.Actuators)
+	}
+	if len(activeRow.HazardClasses) != 2 {
+		t.Fatalf("expected 2 hazard classes, got %+v", activeRow.HazardClasses)
+	}
+	pendingRow := out.Rows[byID["node-pending"]]
+	if pendingRow.Status != string(NodeStatusPending) || pendingRow.Online {
+		t.Fatalf("pending node must be pending & offline: %+v", pendingRow)
+	}
+	revokedRow := out.Rows[byID["node-revoked"]]
+	if revokedRow.Status != string(NodeStatusRevoked) || revokedRow.Online {
+		t.Fatalf("revoked node must be revoked & offline: %+v", revokedRow)
+	}
+}
+
+func TestAmbientRulesUpsertAndListSchemaContract(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
+	db := openAmbientTestDB(t)
+	mod, err := New(&ModuleDeps{
+		Config: Default(),
+		DB:     db,
+		Now:    func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("ambient.New: %v", err)
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
+	})
+	reg := rig.Registry
+	mustJSON := func(v any) json.RawMessage {
+		raw, mErr := json.Marshal(v)
+		if mErr != nil {
+			t.Fatalf("json.Marshal: %v", mErr)
+		}
+		return raw
+	}
+	ownerCaller := operation.Caller{
+		Surface:     operation.SurfaceChat,
+		Channel:     "app",
+		Class:       principal.ClassOwner,
+		PrincipalID: principal.OwnerID,
+		Direct:      true,
+	}
+
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	if _, err := mod.Service().RegisterNode(ctx, &NodeRecord{
+		ID:        "smart-hub",
+		OwnerID:   principal.OwnerID,
+		Name:      "Smart Hub",
+		NodeClass: NodeClassSmartHome,
+		PubKeyAlg: PubKeyAlgEd25519,
+		PubKeyB64: base64.StdEncoding.EncodeToString(pub),
+		Capabilities: NodeCapabilities{
+			Actuators: []ActuatorDescriptor{
+				{ID: "living_light", HazardClass: HazardReversibleEnv, OSPermissionGranted: true},
+				{ID: "front_lock", HazardClass: HazardSecurityCritical, OSPermissionGranted: true},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("RegisterNode: %v", err)
+	}
+
+	validInput := mustJSON(map[string]any{
+		"name":             "Evening Lights",
+		"event_kind":       "presence.arrive",
+		"action_kind":      "direct_actuate",
+		"node_filter":      map[string]any{"node_ids": []string{"phone-1"}},
+		"action_config":    map[string]any{"target_node_id": "smart-hub", "actuator_id": "living_light", "action": "on"},
+		"cooldown_seconds": 30,
+		"enabled":          true,
+	})
+	if _, err := reg.Invoke(ctx, operationAmbientRulesUpsert, &operation.Call{
+		Caller:         ownerCaller,
+		Input:          validInput,
+		IdempotencyKey: "rule-direct-actuate-ok",
+		RequestDigest:  operation.Digest(validInput),
+	}); err != nil {
+		t.Fatalf("ambient.rules-upsert valid direct_actuate: %v", err)
+	}
+
+	rulesRes, err := reg.Invoke(ctx, operationAmbientRulesList, &operation.Call{
+		Caller: ownerCaller,
+		Input:  json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("ambient.rules-list: %v", err)
+	}
+	var listed struct {
+		Rows []struct {
+			Name         string           `json:"name"`
+			EventKind    string           `json:"event_kind"`
+			ActionKind   string           `json:"action_kind"`
+			TargetNodeID string           `json:"target_node_id"`
+			ActuatorID   string           `json:"actuator_id"`
+			Action       string           `json:"action"`
+			NodeFilter   NodeFilter       `json:"node_filter"`
+			ActionConfig RuleActionConfig `json:"action_config"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(rulesRes.Data, &listed); err != nil || len(listed.Rows) != 1 {
+		t.Fatalf("unmarshal rules-list: err=%v rows=%d", err, len(listed.Rows))
+	}
+	r := listed.Rows[0]
+	if r.EventKind != "presence.arrive" || r.TargetNodeID != "smart-hub" || r.ActuatorID != "living_light" || r.Action != "on" {
+		t.Fatalf("unexpected listed rule: %+v", r)
+	}
+	if len(r.NodeFilter.NodeIDs) != 1 || r.NodeFilter.NodeIDs[0] != "phone-1" {
+		t.Fatalf("unexpected node_filter: %+v", r.NodeFilter)
+	}
+
+	critInput := mustJSON(map[string]any{
+		"name":          "Blocked Lock Rule",
+		"event_kind":    "presence.arrive",
+		"action_kind":   "direct_actuate",
+		"action_config": map[string]any{"target_node_id": "smart-hub", "actuator_id": "front_lock", "action": "unlock"},
+	})
+	if _, err := reg.Invoke(ctx, operationAmbientRulesUpsert, &operation.Call{
+		Caller:         ownerCaller,
+		Input:          critInput,
+		IdempotencyKey: "rule-direct-actuate-crit",
+		RequestDigest:  operation.Digest(critInput),
+	}); !fault.HasCode(err, ErrorCodeHazardClassMismatch) {
+		t.Fatalf("expected hazard_class_mismatch for critical direct_actuate rule, got %v", err)
+	}
+}

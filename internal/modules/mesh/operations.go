@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -111,14 +112,17 @@ func (o *Operations) peersList(ctx context.Context, call *operation.Call) (opera
 	rows := make([]map[string]any, 0, len(peers))
 	for i := range peers {
 		rows = append(rows, map[string]any{
-			"node_id":      peers[i].NodeID,
-			"name":         peers[i].Name,
-			"role":         peers[i].Role,
-			"sig_alg":      peers[i].SigAlg,
-			"kem_alg":      peers[i].KEMAlg,
-			"status":       peers[i].Status,
-			"endpoint":     peers[i].Endpoint,
-			"last_sync_at": peers[i].LastSyncAt,
+			"node_id":            peers[i].NodeID,
+			"name":               peers[i].Name,
+			"role":               peers[i].Role,
+			"sig_alg":            peers[i].SigAlg,
+			"pubkey_sig_b64":     peers[i].PubKeySigB64,
+			"kem_alg":            peers[i].KEMAlg,
+			"pubkey_kem_b64":     peers[i].PubKeyKEMB64,
+			"pubkey_fingerprint": sha256Hex([]byte(peers[i].PubKeySigB64)),
+			"status":             peers[i].Status,
+			"endpoint":           peers[i].Endpoint,
+			"last_sync_at":       peers[i].LastSyncAt,
 		})
 	}
 	return operation.JSONResult(map[string]any{"rows": rows})
@@ -165,14 +169,31 @@ func (o *Operations) peersApprove(ctx context.Context, call *operation.Call) (op
 	return res, nil
 }
 
+func verifiedAppOwnerUnlock(call *operation.Call) bool {
+	if call == nil {
+		return false
+	}
+	return call.Caller.Surface == operation.SurfaceChat &&
+		call.Caller.Channel == "app" &&
+		call.Caller.Class == principal.ClassOwner &&
+		call.Caller.Direct &&
+		!call.Caller.Tainted &&
+		call.Caller.GrantID == "" &&
+		strings.TrimSpace(call.PreviewDigest) != ""
+}
+
 func (o *Operations) previewPeersRevoke(ctx context.Context, call *operation.Call) (operation.Preview, error) {
 	var in RevokePeerRequest
 	ownerID, err := o.ready(call, &in)
 	if err != nil {
 		return operation.Preview{}, err
 	}
-	if _, err := o.service.Store().GetPeer(ctx, ownerID, in.NodeID); err != nil {
+	peer, err := o.service.Store().GetPeer(ctx, ownerID, in.NodeID)
+	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
+	}
+	if peer.Status == PeerStatusRevoked {
+		return operation.Preview{}, moduleFailure(errorf(ErrorCodePeerRevoked, "peer %q is already revoked", in.NodeID))
 	}
 	return operation.Preview{
 		Lines:  []string{fmt.Sprintf("would revoke mesh peer %s and rotate group key epoch", in.NodeID)},
@@ -185,6 +206,24 @@ func (o *Operations) peersRevoke(ctx context.Context, call *operation.Call) (ope
 	ownerID, err := o.ready(call, &in)
 	if err != nil {
 		return operation.Result{}, err
+	}
+	if strings.TrimSpace(in.OwnerSigB64) == "" && verifiedAppOwnerUnlock(call) {
+		createdAt := strings.TrimSpace(in.CreatedAt)
+		if createdAt == "" {
+			createdAt = o.service.now().UTC().Format(time.RFC3339Nano)
+		}
+		nextEpoch, epochErr := o.service.nextKeyEpoch(ctx, ownerID)
+		if epochErr != nil {
+			return operation.Result{}, externalFailure(epochErr)
+		}
+		msg := CanonicalRevokePayload(ownerID, in.NodeID, nextEpoch, createdAt)
+		sigAlg, sigB64, signErr := o.service.signOwnerPayload(in.OwnerSigAlg, msg)
+		if signErr != nil {
+			return operation.Result{}, externalFailure(signErr)
+		}
+		in.OwnerSigAlg = sigAlg
+		in.OwnerSigB64 = sigB64
+		in.CreatedAt = createdAt
 	}
 	res, err := o.service.RevokePeer(ctx, ownerID, &in)
 	if err != nil {
@@ -211,6 +250,13 @@ func (o *Operations) previewFailover(ctx context.Context, call *operation.Call) 
 	if err != nil {
 		return operation.Preview{}, err
 	}
+	target, err := o.service.Store().GetPeer(ctx, ownerID, in.TargetNodeID)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	if target.Status != PeerStatusActive {
+		return operation.Preview{}, moduleFailure(errorf(ErrorCodePeerRevoked, "cannot failover to non-active peer %q", in.TargetNodeID))
+	}
 	resolvedEpoch, err := o.service.ResolveFailoverEpoch(ctx, ownerID, in.FencingEpoch)
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
@@ -226,6 +272,25 @@ func (o *Operations) failover(ctx context.Context, call *operation.Call) (operat
 	ownerID, err := o.ready(call, &in)
 	if err != nil {
 		return operation.Result{}, err
+	}
+	if strings.TrimSpace(in.OwnerSigB64) == "" && verifiedAppOwnerUnlock(call) {
+		epoch, epochErr := o.service.ResolveFailoverEpoch(ctx, ownerID, in.FencingEpoch)
+		if epochErr != nil {
+			return operation.Result{}, externalFailure(epochErr)
+		}
+		expiresAt := strings.TrimSpace(in.LeaseExpires)
+		if expiresAt == "" {
+			expiresAt = o.service.now().UTC().Add(time.Duration(o.service.cfg.LeaderLeaseTTL)).Format(time.RFC3339Nano)
+		}
+		msg := CanonicalLeasePayload(ownerID, in.TargetNodeID, epoch, expiresAt)
+		sigAlg, sigB64, signErr := o.service.signOwnerPayload(in.OwnerSigAlg, msg)
+		if signErr != nil {
+			return operation.Result{}, externalFailure(signErr)
+		}
+		in.FencingEpoch = epoch
+		in.LeaseExpires = expiresAt
+		in.OwnerSigAlg = sigAlg
+		in.OwnerSigB64 = sigB64
 	}
 	lease, err := o.service.Failover(ctx, ownerID, &in)
 	if err != nil {

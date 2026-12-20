@@ -2,6 +2,7 @@ package mesh_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
@@ -19,6 +20,8 @@ import (
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -55,6 +58,7 @@ func openMeshTestDB(t *testing.T) *sql.DB {
 		turnstore.Schema(),
 		durablesqlite.Schema(),
 		effect.Schema(),
+		operation.Schema(),
 		mesh.Schema(),
 	)
 	if err != nil {
@@ -821,4 +825,412 @@ func TestMeshAndEffectEpochMigrationAndCatalogGolden(t *testing.T) {
 		t.Fatalf("expected 6 mesh operation descriptors, got %d", len(cat.Descriptors))
 	}
 	var _ durable.LeaderGate = (*mesh.Service)(nil)
+}
+
+func newMeshOperationRegistry(t *testing.T, mod *mesh.Module, db *sql.DB) *operation.Registry {
+	t.Helper()
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{mesh.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
+	})
+	return rig.Registry
+}
+
+type failingRelayClient struct{}
+
+func (*failingRelayClient) Push(context.Context, string, []byte, *mesh.Envelope) (int64, error) {
+	return 0, fault.New(mesh.ErrorCodeUnavailable, "relay down")
+}
+func (*failingRelayClient) Pull(context.Context, string, []byte, int64, int) ([]mesh.RelayFrame, error) {
+	return nil, fault.New(mesh.ErrorCodeUnavailable, "relay down")
+}
+func (*failingRelayClient) PushBlob(context.Context, string, []byte, string, []byte) error {
+	return fault.New(mesh.ErrorCodeUnavailable, "relay down")
+}
+func (*failingRelayClient) PullBlob(context.Context, string, []byte, string) ([]byte, error) {
+	return nil, fault.New(mesh.ErrorCodeUnavailable, "relay down")
+}
+func (*failingRelayClient) AcquireCASLease(context.Context, string, []byte, *mesh.LeaderLease) error {
+	return fault.New(mesh.ErrorCodeUnavailable, "relay down")
+}
+
+func TestMeshOperationsStatusPeersApproveAndFailClosedOwnerUnlock(t *testing.T) {
+	ctx := t.Context()
+	clk := newTestClock(time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC))
+	relay := mesh.NewBlindRelay(mesh.DefaultMaxFrameBytes, 1024, clk.Now)
+	nodes, _, _ := newMeshCluster(t, []string{"primary", "standby", "laptop"}, relay, clk)
+	reg := newMeshOperationRegistry(t, nodes[0].mod, nodes[0].db)
+
+	appOwner := operation.Caller{
+		Surface:     operation.SurfaceChat,
+		Channel:     "app",
+		Class:       principal.ClassOwner,
+		PrincipalID: principal.OwnerID,
+		Direct:      true,
+	}
+
+	statusBefore, err := reg.Invoke(ctx, "mesh.status", &operation.Call{
+		Caller: appOwner,
+		Input:  json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("mesh.status before sync: %v", err)
+	}
+	var snapBefore mesh.StatusSnapshot
+	if err := json.Unmarshal(statusBefore.Data, &snapBefore); err != nil {
+		t.Fatalf("unmarshal mesh.status: %v", err)
+	}
+	if !snapBefore.Enabled || snapBefore.CurrentEpoch != 1 || !snapBefore.RelayConfigured || snapBefore.RelayReachable {
+		t.Fatalf("unexpected status before sync: %+v", snapBefore)
+	}
+
+	if _, err := reg.Invoke(ctx, "mesh.sync-now", &operation.Call{
+		Caller: appOwner,
+		Input:  json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("mesh.sync-now: %v", err)
+	}
+	statusAfter, err := reg.Invoke(ctx, "mesh.status", &operation.Call{
+		Caller: appOwner,
+		Input:  json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("mesh.status after sync: %v", err)
+	}
+	var snapAfter mesh.StatusSnapshot
+	if err := json.Unmarshal(statusAfter.Data, &snapAfter); err != nil {
+		t.Fatalf("unmarshal mesh.status after sync: %v", err)
+	}
+	if !snapAfter.RelayReachable || snapAfter.CryptoSuite == "" {
+		t.Fatalf("expected relay_reachable=true and crypto_suite set after sync, got %+v", snapAfter)
+	}
+
+	pendingID, err := mesh.GenerateNodeIdentity(principal.OwnerID, "pending-tablet", mesh.NewDefaultCryptoRegistry())
+	if err != nil {
+		t.Fatalf("GenerateNodeIdentity pending: %v", err)
+	}
+	if err := nodes[0].svc.Store().UpsertPeer(ctx, &mesh.Peer{
+		NodeID:       pendingID.NodeID,
+		OwnerID:      principal.OwnerID,
+		Name:         "Tablet",
+		Role:         mesh.RoleStandby,
+		SigAlg:       pendingID.SigAlg,
+		PubKeySigB64: pendingID.SigPubB64,
+		KEMAlg:       pendingID.KEMAlg,
+		PubKeyKEMB64: pendingID.KEMPubB64,
+		Status:       mesh.PeerStatusPending,
+	}); err != nil {
+		t.Fatalf("UpsertPeer pending: %v", err)
+	}
+
+	listRes, err := reg.Invoke(ctx, "mesh.peers-list", &operation.Call{
+		Caller: appOwner,
+		Input:  json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("mesh.peers-list: %v", err)
+	}
+	var listed struct {
+		Rows []struct {
+			NodeID            string `json:"node_id"`
+			Name              string `json:"name"`
+			Role              string `json:"role"`
+			SigAlg            string `json:"sig_alg"`
+			PubKeySigB64      string `json:"pubkey_sig_b64"`
+			KEMAlg            string `json:"kem_alg"`
+			PubKeyKEMB64      string `json:"pubkey_kem_b64"`
+			PubKeyFingerprint string `json:"pubkey_fingerprint"`
+			Status            string `json:"status"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(listRes.Data, &listed); err != nil {
+		t.Fatalf("unmarshal peers-list: %v", err)
+	}
+	var foundPending bool
+	for _, row := range listed.Rows {
+		if row.NodeID != pendingID.NodeID {
+			continue
+		}
+		foundPending = true
+		if row.PubKeySigB64 != pendingID.SigPubB64 || row.PubKeyKEMB64 != pendingID.KEMPubB64 || row.PubKeyFingerprint == "" {
+			t.Fatalf("peers-list must expose peer public keys and fingerprint: %+v", row)
+		}
+		approvePayload, err := json.Marshal(map[string]any{
+			"node_id":        row.NodeID,
+			"name":           row.Name,
+			"role":           row.Role,
+			"sig_alg":        row.SigAlg,
+			"pubkey_sig_b64": row.PubKeySigB64,
+			"kem_alg":        row.KEMAlg,
+			"pubkey_kem_b64": row.PubKeyKEMB64,
+		})
+		if err != nil {
+			t.Fatalf("marshal approve payload: %v", err)
+		}
+		if _, err := reg.Invoke(ctx, "mesh.peers-approve", &operation.Call{
+			Caller:         appOwner,
+			Input:          approvePayload,
+			IdempotencyKey: "approve-pending-tablet",
+			RequestDigest:  operation.Digest(approvePayload),
+		}); err != nil {
+			t.Fatalf("mesh.peers-approve from peers-list row: %v", err)
+		}
+	}
+	if !foundPending {
+		t.Fatalf("pending peer %q not found in mesh.peers-list", pendingID.NodeID)
+	}
+	if got := nodes[0].svc.PeerStatus(ctx, principal.OwnerID, pendingID.NodeID); got != mesh.PeerStatusActive {
+		t.Fatalf("expected pending peer to become active, got %q", got)
+	}
+
+	mustJSON := func(v any) json.RawMessage {
+		raw, mErr := json.Marshal(v)
+		if mErr != nil {
+			t.Fatalf("json.Marshal: %v", mErr)
+		}
+		return raw
+	}
+	revokeInput := mustJSON(map[string]any{"node_id": nodes[2].id.NodeID})
+	failoverInput := mustJSON(map[string]any{"target_node_id": nodes[1].id.NodeID})
+	forgedRevokeInput := mustJSON(map[string]any{
+		"node_id":       nodes[2].id.NodeID,
+		"owner_sig_b64": base64.StdEncoding.EncodeToString(make([]byte, 64)),
+		"created_at":    clk.Now().Format(time.RFC3339Nano),
+	})
+	forgedFailoverInput := mustJSON(map[string]any{
+		"target_node_id": nodes[1].id.NodeID,
+		"owner_sig_b64":  base64.StdEncoding.EncodeToString(make([]byte, 64)),
+	})
+
+	unverifiedCases := []struct {
+		name          string
+		caller        operation.Caller
+		previewDigest string
+		revokeIn      json.RawMessage
+		failoverIn    json.RawMessage
+		wantMeshCode  mesh.ErrorCode
+		wantOpCode    operation.ErrorCode
+	}{
+		{
+			name:          "cli_unsigned",
+			caller:        operation.Caller{Surface: operation.SurfaceCLI, Class: principal.ClassOwner, PrincipalID: principal.OwnerID},
+			previewDigest: "cli-preview-digest",
+			revokeIn:      revokeInput,
+			failoverIn:    failoverInput,
+			wantMeshCode:  mesh.ErrorCodeVerificationFailed,
+		},
+		{
+			name:          "discord_channel_unsigned",
+			caller:        operation.Caller{Surface: operation.SurfaceChat, Channel: "discord", Class: principal.ClassOwner, PrincipalID: principal.OwnerID, Direct: true},
+			previewDigest: "chat-preview-digest",
+			revokeIn:      revokeInput,
+			failoverIn:    failoverInput,
+			wantMeshCode:  mesh.ErrorCodeVerificationFailed,
+		},
+		{
+			name:          "app_missing_preview_digest",
+			caller:        appOwner,
+			previewDigest: "",
+			revokeIn:      revokeInput,
+			failoverIn:    failoverInput,
+			wantMeshCode:  mesh.ErrorCodeVerificationFailed,
+		},
+		{
+			name:          "app_tainted",
+			caller:        operation.Caller{Surface: operation.SurfaceChat, Channel: "app", Class: principal.ClassOwner, PrincipalID: principal.OwnerID, Direct: true, Tainted: true},
+			previewDigest: "tainted-preview-digest",
+			revokeIn:      revokeInput,
+			failoverIn:    failoverInput,
+			wantMeshCode:  mesh.ErrorCodeVerificationFailed,
+		},
+		{
+			name:          "app_standing_grant",
+			caller:        operation.Caller{Surface: operation.SurfaceChat, Channel: "app", Class: principal.ClassOwner, PrincipalID: principal.OwnerID, Direct: true, GrantID: "grant-1"},
+			previewDigest: "grant-preview-digest",
+			revokeIn:      revokeInput,
+			failoverIn:    failoverInput,
+			wantMeshCode:  mesh.ErrorCodeVerificationFailed,
+		},
+		{
+			name:          "app_non_direct",
+			caller:        operation.Caller{Surface: operation.SurfaceChat, Channel: "app", Class: principal.ClassOwner, PrincipalID: principal.OwnerID, Direct: false},
+			previewDigest: "group-preview-digest",
+			revokeIn:      revokeInput,
+			failoverIn:    failoverInput,
+			wantOpCode:    operation.ErrorCodeDenied,
+		},
+		{
+			name:          "app_non_owner",
+			caller:        operation.Caller{Surface: operation.SurfaceChat, Channel: "app", Class: principal.ClassTrusted, PrincipalID: "trusted-1", Direct: true},
+			previewDigest: "trusted-preview-digest",
+			revokeIn:      revokeInput,
+			failoverIn:    failoverInput,
+			wantOpCode:    operation.ErrorCodeDenied,
+		},
+		{
+			name:          "app_forged_explicit_sig",
+			caller:        appOwner,
+			previewDigest: "verified-preview-digest",
+			revokeIn:      forgedRevokeInput,
+			failoverIn:    forgedFailoverInput,
+			wantMeshCode:  mesh.ErrorCodeVerificationFailed,
+		},
+	}
+
+	assertWantedErr := func(t *testing.T, err error, wantMesh mesh.ErrorCode, wantOp operation.ErrorCode) {
+		t.Helper()
+		if wantOp != "" {
+			if !fault.HasCode(err, wantOp) {
+				t.Fatalf("expected %s, got %v", wantOp, err)
+			}
+			return
+		}
+		if !fault.HasCode(err, wantMesh) {
+			t.Fatalf("expected %s, got %v", wantMesh, err)
+		}
+	}
+
+	for _, tc := range unverifiedCases {
+		t.Run("revoke_"+tc.name, func(t *testing.T) {
+			_, err := reg.Invoke(ctx, "mesh.peers-revoke", &operation.Call{
+				Caller:        tc.caller,
+				Input:         tc.revokeIn,
+				PreviewDigest: tc.previewDigest,
+			})
+			assertWantedErr(t, err, tc.wantMeshCode, tc.wantOpCode)
+		})
+		t.Run("failover_"+tc.name, func(t *testing.T) {
+			_, err := reg.Invoke(ctx, "mesh.failover", &operation.Call{
+				Caller:        tc.caller,
+				Input:         tc.failoverIn,
+				PreviewDigest: tc.previewDigest,
+			})
+			assertWantedErr(t, err, tc.wantMeshCode, tc.wantOpCode)
+		})
+	}
+
+	prevRevoke, err := reg.Preview(ctx, "mesh.peers-revoke", &operation.Call{
+		Caller: appOwner,
+		Input:  revokeInput,
+	})
+	if err != nil || prevRevoke.Digest == "" {
+		t.Fatalf("preview mesh.peers-revoke failed: prev=%+v err=%v", prevRevoke, err)
+	}
+	revokeRes, err := reg.Invoke(ctx, "mesh.peers-revoke", &operation.Call{
+		Caller:        appOwner,
+		Input:         revokeInput,
+		PreviewDigest: prevRevoke.Digest,
+	})
+	if err != nil {
+		t.Fatalf("verified app unlock mesh.peers-revoke failed: %v", err)
+	}
+	var revOut mesh.RevokePeerResult
+	if err := json.Unmarshal(revokeRes.Data, &revOut); err != nil {
+		t.Fatalf("unmarshal revoke result: %v", err)
+	}
+	if revOut.RevokedNodeID != nodes[2].id.NodeID || revOut.NewKeyEpoch != 2 {
+		t.Fatalf("unexpected revoke result: %+v", revOut)
+	}
+	if _, err := reg.Preview(ctx, "mesh.peers-revoke", &operation.Call{
+		Caller: appOwner,
+		Input:  revokeInput,
+	}); !fault.HasCode(err, mesh.ErrorCodePeerRevoked) {
+		t.Fatalf("previewing revoke on already-revoked peer must fail with mesh_peer_revoked, got %v", err)
+	}
+
+	revokedFailoverIn := mustJSON(map[string]any{"target_node_id": nodes[2].id.NodeID})
+	if _, err := reg.Preview(ctx, "mesh.failover", &operation.Call{
+		Caller: appOwner,
+		Input:  revokedFailoverIn,
+	}); !fault.HasCode(err, mesh.ErrorCodePeerRevoked) {
+		t.Fatalf("previewing failover to revoked peer must fail with mesh_peer_revoked, got %v", err)
+	}
+
+	prevFailover, err := reg.Preview(ctx, "mesh.failover", &operation.Call{
+		Caller: appOwner,
+		Input:  failoverInput,
+	})
+	if err != nil || prevFailover.Digest == "" {
+		t.Fatalf("preview mesh.failover failed: prev=%+v err=%v", prevFailover, err)
+	}
+	failoverRes, err := reg.Invoke(ctx, "mesh.failover", &operation.Call{
+		Caller:        appOwner,
+		Input:         failoverInput,
+		PreviewDigest: prevFailover.Digest,
+	})
+	if err != nil {
+		t.Fatalf("verified app unlock mesh.failover failed: %v", err)
+	}
+	var foOut struct {
+		LeaderNodeID string `json:"leader_node_id"`
+		FencingEpoch int64  `json:"fencing_epoch"`
+	}
+	if err := json.Unmarshal(failoverRes.Data, &foOut); err != nil {
+		t.Fatalf("unmarshal failover result: %v", err)
+	}
+	if foOut.LeaderNodeID != nodes[1].id.NodeID || foOut.FencingEpoch != 1 {
+		t.Fatalf("unexpected failover result: %+v", foOut)
+	}
+
+	noPrivID := *nodes[0].id
+	noPrivID.OwnerSigPrivB64 = ""
+	noPrivDB := openMeshTestDB(t)
+	noPrivCfg := mesh.Default()
+	noPrivCfg.Enabled = true
+	noPrivMod, err := mesh.New(&mesh.ModuleDeps{
+		Config:   noPrivCfg,
+		DB:       noPrivDB,
+		Identity: &noPrivID,
+		Relay:    &failingRelayClient{},
+		Now:      clk.Now,
+		NowMono:  clk.NowMono,
+	})
+	if err != nil {
+		t.Fatalf("mesh.New noPriv: %v", err)
+	}
+	if _, err := noPrivMod.Service().ApprovePeer(ctx, principal.OwnerID, &mesh.ApprovePeerRequest{
+		NodeID:       nodes[1].id.NodeID,
+		Name:         "standby",
+		Role:         mesh.RoleStandby,
+		SigAlg:       nodes[1].id.SigAlg,
+		PubKeySigB64: nodes[1].id.SigPubB64,
+		KEMAlg:       nodes[1].id.KEMAlg,
+		PubKeyKEMB64: nodes[1].id.KEMPubB64,
+	}); err != nil {
+		t.Fatalf("ApprovePeer noPriv: %v", err)
+	}
+	noPrivReg := newMeshOperationRegistry(t, noPrivMod, noPrivDB)
+	if _, err := noPrivReg.Invoke(ctx, "mesh.peers-revoke", &operation.Call{
+		Caller:        appOwner,
+		Input:         failoverInput,
+		PreviewDigest: "verified-preview-digest",
+	}); !fault.HasCode(err, operation.ErrorCodeInputInvalid) {
+		t.Fatalf("expected operation_input_invalid when node_id missing, got %v", err)
+	}
+	noPrivRevokeIn := mustJSON(map[string]any{"node_id": nodes[1].id.NodeID})
+	if _, err := noPrivReg.Invoke(ctx, "mesh.peers-revoke", &operation.Call{
+		Caller:        appOwner,
+		Input:         noPrivRevokeIn,
+		PreviewDigest: "verified-preview-digest",
+	}); !fault.HasCode(err, mesh.ErrorCodeVerificationFailed) {
+		t.Fatalf("node without owner private key must fail closed on unsigned app revoke, got %v", err)
+	}
+	if _, err := noPrivReg.Invoke(ctx, "mesh.failover", &operation.Call{
+		Caller:        appOwner,
+		Input:         failoverInput,
+		PreviewDigest: "verified-preview-digest",
+	}); !fault.HasCode(err, mesh.ErrorCodeVerificationFailed) {
+		t.Fatalf("node without owner private key must fail closed on unsigned app failover, got %v", err)
+	}
+	if _, err := noPrivMod.Service().SyncNow(ctx, principal.OwnerID); err == nil {
+		t.Fatalf("expected failing relay SyncNow to return error")
+	}
+	failedSnap, err := noPrivMod.Service().Status(ctx, principal.OwnerID)
+	if err != nil {
+		t.Fatalf("Status after failed sync: %v", err)
+	}
+	if !failedSnap.RelayConfigured || failedSnap.RelayReachable {
+		t.Fatalf("expected relay_configured=true and relay_reachable=false after relay error, got %+v", failedSnap)
+	}
 }

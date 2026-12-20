@@ -36,6 +36,26 @@ import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
+data class MeshPeerActionPolicy(
+    val canApprove: Boolean,
+    val canFailover: Boolean,
+    val canRevoke: Boolean,
+    val isRevoked: Boolean,
+)
+
+fun meshPeerAllowedActions(peer: MeshPeerItem, isLeader: Boolean): MeshPeerActionPolicy {
+    val normalizedStatus = peer.status.lowercase()
+    val isRevoked = normalizedStatus == "revoked"
+    val isPending = normalizedStatus == "pending"
+    val isActive = normalizedStatus == "active" || normalizedStatus == "approved"
+    return MeshPeerActionPolicy(
+        canApprove = isPending,
+        canFailover = isActive && peer.role == "standby" && !isLeader,
+        canRevoke = !isRevoked && peer.role != "mobile_edge",
+        isRevoked = isRevoked,
+    )
+}
+
 @Composable
 fun MeshSyncScreen(
     state: MeshSyncState,
@@ -60,7 +80,7 @@ fun MeshSyncScreen(
     ) {
         AuraTopBar(
             title = "Mesh & Sync",
-            subtitle = "Role: mobile_edge · Epoch ${s.keyEpoch}",
+            subtitle = "Role: ${s.localRole.ifBlank { "mobile_edge" }} · Epoch ${s.keyEpoch}",
             onNavigateBack = onBack,
             actions = {
                 AuraIconAction(
@@ -147,7 +167,14 @@ fun MeshSyncScreen(
                         color = if (state.transportMode == MeshTransportMode.BLIND_RELAY_STANDBY) c.warn else c.ink2,
                     )
                     Text(
-                        text = "Blind relay: ${if (s.relayReachable) "Reachable" else if (s.relayConfigured) "Configured" else "Not configured"}",
+                        text = "Blind relay: ${
+                            when {
+                                !s.enabled -> "Disabled"
+                                s.relayReachable -> "Reachable"
+                                s.relayConfigured -> "Configured"
+                                else -> "Not configured"
+                            }
+                        }",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.ink3,
                     )
@@ -208,12 +235,36 @@ private fun MeshPeerCard(
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
+    val actions = meshPeerAllowedActions(peer, isLeader)
+    val badgeText = when {
+        actions.isRevoked -> "Revoked"
+        isLeader -> "Leader"
+        actions.canApprove -> "Pending"
+        else -> peer.status.replaceFirstChar { it.uppercase() }
+    }
+    val badgeBg = when {
+        actions.isRevoked -> c.dangerBg
+        isLeader -> c.ok.copy(alpha = 0.14f)
+        actions.canApprove -> c.warnBg
+        else -> c.surface2
+    }
+    val badgeColor = when {
+        actions.isRevoked -> c.danger
+        isLeader -> c.ok
+        actions.canApprove -> c.warn
+        else -> c.ink2
+    }
+    val borderColor = when {
+        actions.isRevoked -> c.danger.copy(alpha = 0.35f)
+        isLeader -> c.ok.copy(alpha = 0.5f)
+        else -> c.hairline
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(AuraRadius.Lg))
             .background(c.surface)
-            .border(1.dp, if (isLeader) c.ok.copy(alpha = 0.5f) else c.hairline, RoundedCornerShape(AuraRadius.Lg))
+            .border(1.dp, borderColor, RoundedCornerShape(AuraRadius.Lg))
             .padding(AuraSpacing.Md),
         verticalArrangement = Arrangement.spacedBy(AuraSpacing.Xs),
     ) {
@@ -239,40 +290,48 @@ private fun MeshPeerCard(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(if (isLeader) c.ok.copy(alpha = 0.14f) else c.surface2)
+                    .background(badgeBg)
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
                 Text(
-                    text = if (isLeader) "Leader" else peer.status,
+                    text = badgeText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isLeader) c.ok else c.ink2,
+                    color = badgeColor,
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
-            if (peer.status != "approved" && peer.status != "active") {
-                AuraActionButton(
-                    label = "Approve Peer",
-                    onClick = onApprove,
-                    variant = AuraButtonVariant.Primary,
-                    compact = true,
-                )
-            }
-            if (peer.role == "standby" && !isLeader) {
-                AuraActionButton(
-                    label = "Failover",
-                    onClick = onFailover,
-                    variant = AuraButtonVariant.Secondary,
-                    compact = true,
-                )
-            }
-            if (peer.role != "mobile_edge") {
-                AuraActionButton(
-                    label = "Revoke & Rotate",
-                    onClick = onRevoke,
-                    variant = AuraButtonVariant.Destructive,
-                    compact = true,
-                )
+        if (actions.isRevoked) {
+            Text(
+                text = "Revoked · excluded from current key epoch",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.danger,
+            )
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+                if (actions.canApprove) {
+                    AuraActionButton(
+                        label = "Approve Peer",
+                        onClick = onApprove,
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
+                    )
+                }
+                if (actions.canFailover) {
+                    AuraActionButton(
+                        label = "Failover",
+                        onClick = onFailover,
+                        variant = AuraButtonVariant.Secondary,
+                        compact = true,
+                    )
+                }
+                if (actions.canRevoke) {
+                    AuraActionButton(
+                        label = "Revoke & Rotate",
+                        onClick = onRevoke,
+                        variant = AuraButtonVariant.Destructive,
+                        compact = true,
+                    )
+                }
             }
         }
     }
