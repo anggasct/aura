@@ -165,7 +165,7 @@ fun MeshSyncScreen(
                             modifier = Modifier.weight(1f),
                         )
                         AuraActionButton(
-                            label = "+ Pair Mesh Node",
+                            label = "Pair Mesh Node",
                             onClick = onPairMeshNode,
                             variant = AuraButtonVariant.Primary,
                             fullWidth = true,

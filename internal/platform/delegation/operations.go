@@ -61,7 +61,10 @@ func (s *Store) handleGrantsList(ctx context.Context, call *operation.Call) (ope
 	if err != nil {
 		return operation.Result{}, err
 	}
-	return operation.JSONResult(grants)
+	if grants == nil {
+		grants = []Grant{}
+	}
+	return operation.JSONResult(map[string]any{"rows": grants})
 }
 
 type grantIssueInput struct {
@@ -161,7 +164,10 @@ func (s *Store) handleReceiptsList(ctx context.Context, call *operation.Call) (o
 	if err != nil {
 		return operation.Result{}, err
 	}
-	return operation.JSONResult(receipts)
+	if receipts == nil {
+		receipts = []ActionReceipt{}
+	}
+	return operation.JSONResult(map[string]any{"rows": receipts})
 }
 
 type receiptVerifyInput struct {

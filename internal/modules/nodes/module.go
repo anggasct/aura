@@ -428,7 +428,7 @@ func (m *Module) handleAudit(ctx context.Context, call *operation.Call) (operati
 	if logs == nil {
 		logs = []UsageLogRecord{}
 	}
-	return marshalResult(logs)
+	return marshalResult(map[string]any{"rows": logs})
 }
 
 func (m *Module) handleList(ctx context.Context, call *operation.Call) (operation.Result, error) {

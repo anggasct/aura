@@ -233,7 +233,10 @@ func (o *Operations) handleCalls(ctx context.Context, call *operation.Call) (ope
 	if err != nil {
 		return operation.Result{}, err
 	}
-	return operation.JSONResult(list)
+	if list == nil {
+		list = []CallRecord{}
+	}
+	return operation.JSONResult(map[string]any{"rows": list})
 }
 
 func (o *Operations) handleTranscript(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -247,7 +250,10 @@ func (o *Operations) handleTranscript(ctx context.Context, call *operation.Call)
 	if err != nil {
 		return operation.Result{}, err
 	}
-	return operation.JSONResult(turns)
+	if turns == nil {
+		turns = []TranscriptTurn{}
+	}
+	return operation.JSONResult(map[string]any{"rows": turns})
 }
 
 func (o *Operations) handleHangup(ctx context.Context, call *operation.Call) (operation.Result, error) {
