@@ -220,17 +220,18 @@ var treeDeniedPosixRoots = []string{
 	"/libx32",
 	"/run",
 	"/var/run",
-	"/System",
-	"/Library",
+	"/system",
+	"/library",
 	"/private/etc",
 }
 
 func isDeniedPosixSystemPath(posix string) bool {
-	if _, ok := exactDeniedPosixRoots[posix]; ok {
+	lower := strings.ToLower(posix)
+	if _, ok := exactDeniedPosixRoots[lower]; ok {
 		return true
 	}
 	for _, root := range treeDeniedPosixRoots {
-		if posix == root || strings.HasPrefix(posix, root+"/") {
+		if lower == root || strings.HasPrefix(lower, root+"/") {
 			return true
 		}
 	}
@@ -270,11 +271,11 @@ func isExactHomeDir(candidate string) bool {
 	}
 	for _, home := range homes {
 		cleanHome := filepath.Clean(home)
-		if cleanedCandidate == cleanHome {
+		if strings.EqualFold(cleanedCandidate, cleanHome) {
 			return true
 		}
 		if resolvedHome, err := filepath.EvalSymlinks(cleanHome); err == nil {
-			if cleanedCandidate == filepath.Clean(resolvedHome) {
+			if strings.EqualFold(cleanedCandidate, filepath.Clean(resolvedHome)) {
 				return true
 			}
 		}

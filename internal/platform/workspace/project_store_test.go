@@ -55,9 +55,13 @@ func TestValidateStationFolderPathSecurity(t *testing.T) {
 	}
 
 	fakeHome := filepath.Join(base, "home")
+	fakeHomeUpper := filepath.Join(base, "HOME")
 	homeSub := filepath.Join(fakeHome, "work", "proj")
 	if err := os.MkdirAll(homeSub, 0o700); err != nil {
 		t.Fatalf("mkdir homeSub: %v", err)
+	}
+	if err := os.MkdirAll(fakeHomeUpper, 0o700); err != nil {
+		t.Fatalf("mkdir fakeHomeUpper: %v", err)
 	}
 	t.Setenv("HOME", fakeHome)
 
@@ -153,12 +157,17 @@ func TestValidateStationFolderPathSecurity(t *testing.T) {
 		{name: "lib64", path: "/lib64", wantCode: workspace.ErrorCodeProjectPathDenied},
 		{name: "run", path: "/run", wantCode: workspace.ErrorCodeProjectPathDenied},
 		{name: "macos System", path: "/System", wantCode: workspace.ErrorCodeProjectPathDenied},
+		{name: "macos system lowercase", path: "/system", wantCode: workspace.ErrorCodeProjectPathDenied},
 		{name: "macos Library", path: "/Library", wantCode: workspace.ErrorCodeProjectPathDenied},
+		{name: "macos library lowercase", path: "/library", wantCode: workspace.ErrorCodeProjectPathDenied},
 		{name: "macos private etc", path: "/private/etc", wantCode: workspace.ErrorCodeProjectPathDenied},
+		{name: "macos private ETC mixed case", path: "/private/ETC", wantCode: workspace.ErrorCodeProjectPathDenied},
+		{name: "macos PRIVATE mixed case", path: "/PRIVATE", wantCode: workspace.ErrorCodeProjectPathDenied},
 		{name: "windows drive root", path: `C:\`, wantCode: workspace.ErrorCodeProjectPathDenied},
 		{name: "windows dir", path: `C:\Windows`, wantCode: workspace.ErrorCodeProjectPathDenied},
 		{name: "windows program files", path: `C:\Program Files\App`, wantCode: workspace.ErrorCodeProjectPathDenied},
 		{name: "exact HOME", path: fakeHome, wantCode: workspace.ErrorCodeProjectPathDenied},
+		{name: "case-folded HOME", path: fakeHomeUpper, wantCode: workspace.ErrorCodeProjectPathDenied},
 	}
 
 	for _, dir := range secretDirs {
@@ -399,6 +408,33 @@ func TestProjectStoreCRUDInvariantsAndAtomicDelete(t *testing.T) {
 		}
 		if len(proj.Folders) != 0 || proj.HostKind() != workspace.ProjectHostKindNone {
 			t.Fatalf("expected clean 0-folder project after removing last folder, got %+v", proj)
+		}
+
+		proj, readded, err := store.AddFolder(ctx, &workspace.AddProjectFolderRequest{
+			OwnerID:   "owner-1",
+			ProjectID: proj.ID,
+			Folder: workspace.AddProjectFolderInput{
+				Alias:         "docs",
+				Location:      workspace.FolderLocationStation,
+				RootPath:      docsDir,
+				ReadOnly:      true,
+				OwnerApproved: true,
+			},
+		})
+		if err != nil {
+			t.Fatalf("AddFolder before archive: %v", err)
+		}
+		if _, err := store.SetProjectArchived(ctx, "owner-1", proj.ID, true); err != nil {
+			t.Fatalf("SetProjectArchived: %v", err)
+		}
+		widen := false
+		if _, _, err := store.UpdateFolder(ctx, &workspace.UpdateProjectFolderRequest{
+			OwnerID:   "owner-1",
+			ProjectID: proj.ID,
+			FolderID:  readded.ID,
+			ReadOnly:  &widen,
+		}); !fault.HasCode(err, workspace.ErrorCodeProjectArchived) {
+			t.Fatalf("UpdateFolder on archived project = %v, want %s", err, workspace.ErrorCodeProjectArchived)
 		}
 	})
 

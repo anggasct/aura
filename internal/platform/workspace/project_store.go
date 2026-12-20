@@ -739,6 +739,9 @@ func (s *ProjectStore) UpdateFolder(ctx context.Context, req *UpdateProjectFolde
 		if err != nil {
 			return err
 		}
+		if proj.Archived {
+			return fault.New(ErrorCodeProjectArchived, "archived project folders cannot be modified")
+		}
 
 		targetIdx := -1
 		for i := range proj.Folders {
@@ -830,8 +833,8 @@ func (s *ProjectStore) UpdateFolder(ctx context.Context, req *UpdateProjectFolde
 		if isPrimary && !target.IsPrimary {
 			if _, clearErr := conn.ExecContext(
 				txCtx,
-				`UPDATE project_folder SET is_primary = 0, updated_at = ? WHERE project_id = ? AND is_primary = 1`,
-				nowRaw, projectID,
+				`UPDATE project_folder SET is_primary = 0, updated_at = ? WHERE project_id = ? AND owner_id = ? AND is_primary = 1`,
+				nowRaw, projectID, ownerID,
 			); clearErr != nil {
 				return sqlite.Classify(fmt.Errorf("workspace: clear previous primary folder: %w", clearErr))
 			}
@@ -916,14 +919,14 @@ func (s *ProjectStore) RemoveFolder(ctx context.Context, ownerID, projectID, fol
 			var nextID string
 			qErr := conn.QueryRowContext(
 				txCtx,
-				`SELECT id FROM project_folder WHERE project_id = ? ORDER BY sort_order ASC, id ASC LIMIT 1`,
-				projID,
+				`SELECT id FROM project_folder WHERE project_id = ? AND owner_id = ? ORDER BY sort_order ASC, id ASC LIMIT 1`,
+				projID, owner,
 			).Scan(&nextID)
 			if qErr == nil && nextID != "" {
 				if _, promErr := conn.ExecContext(
 					txCtx,
-					`UPDATE project_folder SET is_primary = 1, updated_at = ? WHERE id = ?`,
-					nowRaw, nextID,
+					`UPDATE project_folder SET is_primary = 1, updated_at = ? WHERE id = ? AND project_id = ? AND owner_id = ?`,
+					nowRaw, nextID, projID, owner,
 				); promErr != nil {
 					return sqlite.Classify(fmt.Errorf("workspace: promote next primary folder: %w", promErr))
 				}
@@ -1091,8 +1094,8 @@ func (s *ProjectStore) insertFolderInTx(
 	} else if isPrimary {
 		if _, err := conn.ExecContext(
 			ctx,
-			`UPDATE project_folder SET is_primary = 0, updated_at = ? WHERE project_id = ? AND is_primary = 1`,
-			nowRaw, projectID,
+			`UPDATE project_folder SET is_primary = 0, updated_at = ? WHERE project_id = ? AND owner_id = ? AND is_primary = 1`,
+			nowRaw, projectID, ownerID,
 		); err != nil {
 			return ProjectFolder{}, sqlite.Classify(fmt.Errorf("workspace: swap primary folder: %w", err))
 		}
