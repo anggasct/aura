@@ -7,12 +7,13 @@ import type {
   ClarificationItem,
   CommandCatalogResponse,
   DeliveryMode,
-  ExecutionTarget,
   HubFrame,
   NodePresenceChangedPayload,
   NodeTarget,
   OperationPreviewResponse,
   PersonaSummary,
+  ProjectChangedPayload,
+  ProjectView,
   SessionEvent,
   SessionListItem,
   SettingsSection,
@@ -20,10 +21,15 @@ import type {
   WorkspaceCheckpoint,
   WorkspaceNav,
 } from './api/types';
+import { AddProjectModal } from './components/AddProjectModal';
 import {
   ActivityIcon,
+  ArrowRightLeftIcon,
   AuraBrandMark,
+  ChevronDownIcon,
+  ChevronRightIcon,
   EditIcon,
+  FolderPlusIcon,
   GitBranchIcon,
   InboxIcon,
   LayoutIcon,
@@ -32,6 +38,7 @@ import {
   MicIcon,
   MoonIcon,
   PanelRightIcon,
+  PinIcon,
   PlusIcon,
   ServerNodeIcon,
   SettingsIcon,
@@ -39,6 +46,7 @@ import {
   SidebarIcon,
   SunIcon,
   TrashIcon,
+  XIcon,
 } from './components/Icons';
 import { PasskeyModal } from './components/PasskeyModal';
 import { CardSkeleton } from './components/PhaseProgress';
@@ -49,6 +57,14 @@ import { SetupWizard } from './features/auth/SetupWizard';
 import { ChatWorkspace, type ChatTimelineItem } from './features/chat/ChatWorkspace';
 import type { ComposerSubmitPayload } from './features/chat/Composer';
 import type { OpsTab } from './features/ops/OperationsHubScreen';
+import {
+  ProjectGlyph,
+  formatProjectHostBadge,
+  formatProjectPillSubtitle,
+  getProjectAvailability,
+  groupSessionsByProject,
+  sortProjects,
+} from './features/projects/projectUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from './platform/ws';
@@ -114,6 +130,7 @@ function parsePath(pathname: string): {
   if (clean.startsWith('/settings')) {
     const sub = clean.replace(/^\/settings\/?/, '').split('/')[0] as SettingsSection;
     const validSettings: SettingsSection[] = [
+      'projects',
       'models',
       'personas',
       'nodes',
@@ -271,7 +288,22 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [clarifications, setClarifications] = useState<ClarificationItem[]>([]);
   const [canvasPanels, setCanvasPanels] = useState<CanvasPanel[]>([]);
   const [nodeTargets, setNodeTargets] = useState<NodeTarget[]>([]);
-  const [executionTarget, setExecutionTarget] = useState<ExecutionTarget>({ mode: 'station' });
+  const [projects, setProjects] = useState<ProjectView[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [sessionViewPref, setSessionViewPref] = useState<'all' | 'by_project' | null>(() => {
+    try {
+      const saved = typeof window !== 'undefined' ? window.localStorage?.getItem('aura.sidebar.session_view') : null;
+      return saved === 'all' || saved === 'by_project' ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const [projectFilter, setProjectFilter] = useState<string>('all');
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [movingSessionId, setMovingSessionId] = useState<string | null>(null);
+  const [addProjectOpen, setAddProjectOpen] = useState(false);
+  const [addProjectInitialNodeId, setAddProjectInitialNodeId] = useState<string | undefined>(undefined);
+  const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
   const [latestActivityFrame, setLatestActivityFrame] = useState<HubFrame | null>(null);
 
   const [talkOpen, setTalkOpen] = useState(false);
@@ -345,8 +377,13 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     return () => window.removeEventListener('popstate', onPopState);
   }, [loadSessionEvents]);
 
+  const refreshProjectsList = useCallback(async () => {
+    const res = await client.listProjects(true).catch(() => ({ projects: [], general_session_count: 0 }));
+    setProjects(res.projects || []);
+  }, [client]);
+
   const loadWorkspaceData = useCallback(async () => {
-    const [personaRes, sessRes, appList, clarList, cmdCatalog, panelList, targetList] = await Promise.all([
+    const [personaRes, sessRes, appList, clarList, cmdCatalog, panelList, targetList, projRes] = await Promise.all([
       client.listPersonas().catch(() => ({ default_agent_id: 'main', personas: [] })),
       client.listSessions({ limit: 50 }).catch(() => ({ sessions: [], has_more: false })),
       client.listApprovals().catch(() => []),
@@ -354,6 +391,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       client.getCommandCatalog().catch(() => ({ commands: [], groups: [] })),
       client.listCanvasPanels().catch(() => []),
       client.listNodeTargets().catch(() => []),
+      client.listProjects(true).catch(() => ({ projects: [], general_session_count: 0 })),
     ]);
     setDefaultAgentId(personaRes.default_agent_id || 'main');
     setPersonas(personaRes.personas || []);
@@ -363,19 +401,20 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     setCatalog(cmdCatalog);
     setCanvasPanels(panelList);
     setNodeTargets(targetList);
+    setProjects(projRes.projects || []);
 
     if (!activeSessionRef.current) {
       const firstSession = sessRes.sessions?.[0];
       const firstId = firstSession?.id || generateNativeSessionId(personaRes.default_agent_id || 'main');
       setActiveSessionId(firstId);
-      setExecutionTarget(firstSession?.execution_target || { mode: 'station' });
+      setActiveProjectId(firstSession?.project_id || null);
       if (firstSession?.id) {
         await loadSessionEvents(firstId);
       }
     } else {
       const currentSession = sessRes.sessions?.find((s) => s.id === activeSessionRef.current);
-      if (currentSession?.execution_target) {
-        setExecutionTarget(currentSession.execution_target);
+      if (currentSession) {
+        setActiveProjectId(currentSession.project_id || null);
       }
       await loadSessionEvents(activeSessionRef.current);
     }
@@ -429,6 +468,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         void client.listClarifications().then(setClarifications).catch(() => undefined);
         void client.listCanvasPanels().then(setCanvasPanels).catch(() => undefined);
         void client.listNodeTargets().then(setNodeTargets).catch(() => undefined);
+        void refreshProjectsList();
       },
       onAudio: (audioFrame) => {
         setInboundAudioFrame(audioFrame);
@@ -558,6 +598,55 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }
         } else if (frame.stream === 'activity') {
           setLatestActivityFrame(frame);
+        } else if (frame.stream === 'system' && frame.type === 'project.changed') {
+          const changed = payload as unknown as ProjectChangedPayload;
+          if (changed.project_id) {
+            if (changed.action === 'deleted') {
+              setProjects((prev) => prev.filter((p) => p.id !== changed.project_id));
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.project_id === changed.project_id
+                    ? {
+                        ...s,
+                        project_id: null,
+                        project_slug: undefined,
+                        project_name: undefined,
+                        project_host_kind: undefined,
+                        project_folder_count: undefined,
+                      }
+                    : s,
+                ),
+              );
+              setActiveProjectId((curr) => (curr === changed.project_id ? null : curr));
+              setProjectFilter((curr) => (curr === changed.project_id ? 'all' : curr));
+            } else if (changed.project) {
+              const nextProject = changed.project;
+              setProjects((prev) => {
+                const idx = prev.findIndex((p) => p.id === nextProject.id);
+                if (idx >= 0) {
+                  const copy = [...prev];
+                  copy[idx] = nextProject;
+                  return copy;
+                }
+                return [nextProject, ...prev];
+              });
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.project_id === nextProject.id
+                    ? {
+                        ...s,
+                        project_slug: nextProject.slug,
+                        project_name: nextProject.name,
+                        project_host_kind: nextProject.host_kind,
+                        project_folder_count: nextProject.folders.length,
+                      }
+                    : s,
+                ),
+              );
+            } else {
+              void refreshProjectsList();
+            }
+          }
         } else if (frame.stream === 'system' && frame.type === 'node.presence.changed') {
           const presence = payload as unknown as NodePresenceChangedPayload;
           if (presence.device_id) {
@@ -595,6 +684,22 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 },
               ];
             });
+            setProjects((prev) =>
+              prev.map((p) =>
+                p.host_kind === 'node' && p.device_id === presence.device_id
+                  ? {
+                      ...p,
+                      online: presence.online && !presence.panic_halted,
+                      manifest_drift: presence.manifest_drift ?? p.manifest_drift,
+                      folders: p.folders.map((f) => ({
+                        ...f,
+                        online: presence.online && !presence.panic_halted,
+                        manifest_drift: presence.manifest_drift ?? f.manifest_drift,
+                      })),
+                    }
+                  : p,
+              ),
+            );
           }
         } else if (frame.stream === 'audio') {
           if (frame.type === 'transcript' || frame.type === 'talk.transcript') {
@@ -618,30 +723,72 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       transport.close();
       transportRef.current = null;
     };
-  }, [me, client, loadSessionEvents, navigate]);
+  }, [me, client, loadSessionEvents, navigate, refreshProjectsList]);
+
+  const activeProjects = useMemo(
+    () => sortProjects(projects.filter((p) => !p.archived)),
+    [projects],
+  );
+  const effectiveSessionView: 'all' | 'by_project' =
+    sessionViewPref ?? (activeProjects.length >= 1 ? 'by_project' : 'all');
+
+  const handleSetSessionView = (mode: 'all' | 'by_project') => {
+    setSessionViewPref(mode);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage?.setItem('aura.sidebar.session_view', mode);
+      }
+    } catch {
+      return;
+    }
+  };
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
+  const resolvedProjectId = activeSession ? (activeSession.project_id ?? null) : activeProjectId;
+  const activeProject = useMemo(
+    () => (resolvedProjectId ? projects.find((p) => p.id === resolvedProjectId) || null : null),
+    [projects, resolvedProjectId],
+  );
+  const activeProjectAvailability = useMemo(
+    () => getProjectAvailability(activeProject, nodeTargets),
+    [activeProject, nodeTargets],
+  );
   const activePersona =
-    personas.find((p) => p.id === (activeSession?.agent_id || defaultAgentId)) ||
+    personas.find((p) => p.id === (activeSession?.agent_id || activeProject?.default_persona_id || defaultAgentId)) ||
     personas[0] || { id: defaultAgentId, name: 'Aura', is_default: true };
 
   const filteredSessions = useMemo(() => {
     const q = sessionSearch.trim().toLowerCase();
     return sessions.filter((s) => {
       if (personaFilter && s.agent_id !== personaFilter) return false;
+      if (projectFilter === 'general' && s.project_id) return false;
+      if (projectFilter !== 'all' && projectFilter !== 'general' && s.project_id !== projectFilter) return false;
       if (!q) return true;
       return (
         (s.title || '').toLowerCase().includes(q) ||
         (s.preview || '').toLowerCase().includes(q) ||
+        (s.project_name || '').toLowerCase().includes(q) ||
         s.id.toLowerCase().includes(q)
       );
     });
-  }, [sessions, personaFilter, sessionSearch]);
+  }, [sessions, personaFilter, projectFilter, sessionSearch]);
+
+  const groupedSessions = useMemo(
+    () => groupSessionsByProject(filteredSessions, projects),
+    [filteredSessions, projects],
+  );
+
+  const openAddProjectModal = (initialNodeId?: string) => {
+    setAddProjectInitialNodeId(initialNodeId);
+    setAddProjectOpen(true);
+    setProjectSwitcherOpen(false);
+  };
 
   const handleSelectSession = async (sid: string) => {
     setActiveSessionId(sid);
     const chosen = sessions.find((s) => s.id === sid);
-    setExecutionTarget(chosen?.execution_target || { mode: 'station' });
+    setActiveProjectId(chosen?.project_id || null);
+    setProjectSwitcherOpen(false);
     setNav('chat');
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', `/chat/${encodeURIComponent(sid)}`);
@@ -649,11 +796,46 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     await loadSessionEvents(sid);
   };
 
-  const handleNewChat = () => {
-    const agent = personaFilter || defaultAgentId || 'main';
+  const handleNewChat = async (explicitProjectId?: string | null) => {
+    const targetProjectId =
+      explicitProjectId !== undefined
+        ? explicitProjectId
+        : projectFilter !== 'all' && projectFilter !== 'general'
+          ? projectFilter
+          : null;
+    const targetProject = targetProjectId ? projects.find((p) => p.id === targetProjectId) || null : null;
+    const agent = targetProject?.default_persona_id || personaFilter || defaultAgentId || 'main';
+    setProjectSwitcherOpen(false);
+
+    if (targetProjectId) {
+      try {
+        const res = await client.createSession({
+          project_id: targetProjectId,
+          agent_id: agent,
+        });
+        const created = res.session;
+        setSessions((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
+        setActiveSessionId(created.id);
+        setActiveProjectId(created.project_id || targetProjectId);
+        setTimeline([]);
+        setLatestSeq(0);
+        setNav('chat');
+        if (typeof window !== 'undefined') {
+          window.history.pushState({}, '', `/chat/${encodeURIComponent(created.id)}`);
+        }
+        return;
+      } catch (err) {
+        setGlobalNotice({
+          kind: 'danger',
+          text: err instanceof Error ? err.message : 'Failed to create session in project',
+        });
+        return;
+      }
+    }
+
     const nextId = generateNativeSessionId(agent);
     setActiveSessionId(nextId);
-    setExecutionTarget({ mode: 'station' });
+    setActiveProjectId(null);
     setTimeline([]);
     setLatestSeq(0);
     setNav('chat');
@@ -662,25 +844,66 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     }
   };
 
-  const handleChangeExecutionTarget = async (target: ExecutionTarget) => {
-    setExecutionTarget(target);
-    if (!activeSessionId) return;
+  const handleChangeSessionProject = async (sid: string, nextProjectId: string | null) => {
+    const targetProject = nextProjectId ? projects.find((p) => p.id === nextProjectId) || null : null;
+    const previousActiveProjectId = activeProjectId;
+    const previousSession = sessions.find((s) => s.id === sid);
+    if (sid === activeSessionId) {
+      setActiveProjectId(nextProjectId);
+    }
+    setProjectSwitcherOpen(false);
+    setMovingSessionId(null);
+    if (!previousSession) return;
     setSessions((prev) =>
-      prev.map((s) => (s.id === activeSessionId ? { ...s, execution_target: target } : s)),
+      prev.map((s) =>
+        s.id === sid
+          ? {
+              ...s,
+              project_id: nextProjectId,
+              project_slug: targetProject?.slug,
+              project_name: targetProject?.name,
+              project_host_kind: targetProject?.host_kind,
+              project_folder_count: targetProject?.folders.length,
+            }
+          : s,
+      ),
     );
-    await client.updateSessionTarget(activeSessionId, target).catch(() => undefined);
+    try {
+      await client.updateSessionProject(sid, nextProjectId);
+    } catch (err) {
+      if (sid === activeSessionId) {
+        setActiveProjectId(previousActiveProjectId);
+      }
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sid
+            ? {
+                ...s,
+                project_id: previousSession.project_id,
+                project_slug: previousSession.project_slug,
+                project_name: previousSession.project_name,
+                project_host_kind: previousSession.project_host_kind,
+                project_folder_count: previousSession.project_folder_count,
+              }
+            : s,
+        ),
+      );
+      setGlobalNotice({
+        kind: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to update session project',
+      });
+    }
   };
 
   const handleChatOnNode = (node: NodeTarget) => {
-    const enabledWorkspaces = (node.workspaces || []).filter((w) => w.owner_enabled);
-    const workspaceAlias = enabledWorkspaces.length === 1 ? enabledWorkspaces[0].workspace_alias : undefined;
-    const nextTarget: ExecutionTarget = {
-      mode: 'node',
-      device_id: node.device_id,
-      workspace_alias: workspaceAlias,
-    };
-    void handleChangeExecutionTarget(nextTarget);
-    navigate('/chat');
+    const existing = activeProjects.find(
+      (p) => p.host_kind === 'node' && p.device_id === node.device_id,
+    );
+    if (existing) {
+      void handleNewChat(existing.id);
+      return;
+    }
+    openAddProjectModal(node.device_id);
   };
 
   const handleRenameSession = async (sid: string) => {
@@ -706,7 +929,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       if (remaining[0]) {
         await handleSelectSession(remaining[0].id);
       } else {
-        handleNewChat();
+        await handleNewChat(null);
       }
     }
   };
@@ -730,7 +953,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         tier_hint: payload.tierHint || undefined,
         effort_hint: payload.effortHint || undefined,
         skill: payload.skill || undefined,
-        execution_target: payload.executionTarget,
+        project_id: payload.projectId || undefined,
       });
       if (res.kind === 'command') {
         setActiveTurnSessionId(null);
@@ -749,24 +972,43 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     } catch (err) {
       setActiveTurnSessionId(null);
       setTimeline((prev) => prev.filter((item) => item.id !== localId));
-      if (
-        err instanceof AuraApiError &&
-        err.status === 409 &&
-        payload.executionTarget.mode === 'node' &&
-        (err.code === 'remote_node_offline' || err.code === 'remote_node_halted')
-      ) {
-        const targetId = payload.executionTarget.device_id;
-        setNodeTargets((prev) =>
-          prev.map((n) =>
-            n.device_id === targetId
-              ? {
-                  ...n,
-                  online: err.code === 'remote_node_offline' ? false : n.online,
-                  panic_halted: err.code === 'remote_node_halted' ? true : n.panic_halted,
-                }
-              : n,
-          ),
-        );
+      if (err instanceof AuraApiError && err.status === 409 && payload.projectId) {
+        const failedProject = projects.find((p) => p.id === payload.projectId);
+        if (err.code === 'project_archived') {
+          setProjects((prev) =>
+            prev.map((p) => (p.id === payload.projectId ? { ...p, archived: true } : p)),
+          );
+        } else if (
+          err.code === 'remote_node_offline' ||
+          err.code === 'remote_node_halted' ||
+          err.code === 'remote_node_manifest_drift'
+        ) {
+          setProjects((prev) =>
+            prev.map((p) =>
+              p.id === payload.projectId
+                ? {
+                    ...p,
+                    online: err.code === 'remote_node_offline' || err.code === 'remote_node_halted' ? false : p.online,
+                    manifest_drift: err.code === 'remote_node_manifest_drift' ? true : p.manifest_drift,
+                  }
+                : p,
+            ),
+          );
+          if (failedProject?.device_id) {
+            setNodeTargets((prev) =>
+              prev.map((n) =>
+                n.device_id === failedProject.device_id
+                  ? {
+                      ...n,
+                      online: err.code === 'remote_node_offline' ? false : n.online,
+                      panic_halted: err.code === 'remote_node_halted' ? true : n.panic_halted,
+                      manifest_drift: err.code === 'remote_node_manifest_drift' ? true : n.manifest_drift,
+                    }
+                  : n,
+              ),
+            );
+          }
+        }
       }
       throw err;
     }
@@ -951,6 +1193,88 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     .filter(Boolean)
     .join(' ');
 
+  const movingSession = movingSessionId ? sessions.find((s) => s.id === movingSessionId) || null : null;
+
+  const renderSessionRow = (s: SessionListItem, showProjectTag: boolean) => (
+    <div
+      key={s.id}
+      className={`session-row ${s.id === activeSessionId ? 'active' : ''}`}
+      data-testid={`session-item-${s.id}`}
+    >
+      {renamingSessionId === s.id ? (
+        <input
+          className="input input-sm"
+          aria-label="Rename session title"
+          value={renameDraft}
+          autoFocus
+          onChange={(e) => setRenameDraft(e.target.value)}
+          onBlur={() => void handleRenameSession(s.id)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void handleRenameSession(s.id);
+            if (e.key === 'Escape') setRenamingSessionId(null);
+          }}
+        />
+      ) : (
+        <>
+          <button type="button" className="session-row-btn" onClick={() => void handleSelectSession(s.id)}>
+            <span className="session-row-title">{s.title || s.preview || 'Untitled Session'}</span>
+            <span className="session-row-meta mono">
+              <span>{s.agent_id}</span>
+              {showProjectTag && (s.project_name || s.project_id) && (
+                <span className="badge" style={{ padding: '0 6px', fontSize: 10.5 }}>
+                  {s.project_name || projects.find((p) => p.id === s.project_id)?.name || 'Project'}
+                </span>
+              )}
+            </span>
+          </button>
+          <div className="session-row-actions">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              style={{ minWidth: 26, minHeight: 26 }}
+              aria-label={`Move ${s.title || s.id} to project`}
+              title="Move to Project…"
+              data-testid={`move-session-btn-${s.id}`}
+              onClick={() => setMovingSessionId(s.id)}
+            >
+              <ArrowRightLeftIcon size={13} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              style={{ minWidth: 26, minHeight: 26 }}
+              aria-label={`Rename ${s.title || s.id}`}
+              onClick={() => {
+                setRenamingSessionId(s.id);
+                setRenameDraft(s.title || '');
+              }}
+            >
+              <EditIcon size={13} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              style={{ minWidth: 26, minHeight: 26 }}
+              aria-label={`Fork ${s.title || s.id}`}
+              onClick={() => void handleForkSession(s.id)}
+            >
+              <GitBranchIcon size={13} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              style={{ minWidth: 26, minHeight: 26 }}
+              aria-label={`Delete ${s.title || s.id}`}
+              onClick={() => void handleDeleteSession(s.id)}
+            >
+              <TrashIcon size={13} />
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+
   return (
     <div className={shellClasses} data-testid="workspace-shell">
       <aside className="left-rail" aria-label="Workspace Navigation">
@@ -1028,10 +1352,25 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         {!railCollapsed && (
           <div className="sessions-pane" aria-label="Session history">
             <div className="sessions-controls">
-              <div className="row-actions" style={{ justifyContent: 'space-between' }}>
-                <button type="button" className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={handleNewChat}>
+              <div className="row-actions" style={{ justifyContent: 'space-between', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={() => void handleNewChat()}
+                >
                   <PlusIcon size={14} />
                   <span>New Chat</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-label="New Project"
+                  data-testid="sidebar-new-project-btn"
+                  onClick={() => openAddProjectModal()}
+                >
+                  <FolderPlusIcon size={14} />
+                  <span>Project</span>
                 </button>
               </div>
               <input
@@ -1041,6 +1380,81 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 value={sessionSearch}
                 onChange={(e) => setSessionSearch(e.target.value)}
               />
+              <div className="row-actions" style={{ justifyContent: 'space-between', gap: 6 }}>
+                <div
+                  className="segmented"
+                  role="group"
+                  aria-label="Session grouping mode"
+                  data-testid="sidebar-view-toggle"
+                  style={{ width: '100%' }}
+                >
+                  <button
+                    type="button"
+                    className="segmented-btn"
+                    style={{ flex: 1, height: 28 }}
+                    aria-pressed={effectiveSessionView === 'all'}
+                    onClick={() => handleSetSessionView('all')}
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    className="segmented-btn"
+                    style={{ flex: 1, height: 28 }}
+                    aria-pressed={effectiveSessionView === 'by_project'}
+                    onClick={() => handleSetSessionView('by_project')}
+                  >
+                    By Project
+                  </button>
+                </div>
+              </div>
+
+              <div className="project-chips-strip" role="tablist" aria-label="Filter sessions by project" data-testid="project-filter-chips">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={projectFilter === 'all'}
+                  className={`project-chip ${projectFilter === 'all' ? 'active' : ''}`}
+                  data-testid="project-chip-all"
+                  onClick={() => setProjectFilter('all')}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={projectFilter === 'general'}
+                  className={`project-chip ${projectFilter === 'general' ? 'active' : ''}`}
+                  data-testid="project-chip-general"
+                  onClick={() => setProjectFilter('general')}
+                >
+                  General
+                </button>
+                {activeProjects.map((proj) => (
+                  <button
+                    key={proj.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={projectFilter === proj.id}
+                    className={`project-chip ${projectFilter === proj.id ? 'active' : ''}`}
+                    data-testid={`project-chip-${proj.id}`}
+                    onClick={() => setProjectFilter(proj.id)}
+                  >
+                    <ProjectGlyph icon={proj.icon} color={proj.color} size={12} />
+                    <span>{proj.name}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="project-chip"
+                  aria-label="Create New Project"
+                  data-testid="project-filter-add-chip"
+                  onClick={() => openAddProjectModal()}
+                >
+                  <PlusIcon size={12} />
+                </button>
+              </div>
+
               {personas.length > 1 && (
                 <select
                   className="select select-sm"
@@ -1059,69 +1473,106 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             </div>
 
             <div className="sessions-list" data-testid="sessions-list">
-              {filteredSessions.map((s) => (
-                <div
-                  key={s.id}
-                  className={`session-row ${s.id === activeSessionId ? 'active' : ''}`}
-                  data-testid={`session-item-${s.id}`}
-                >
-                  {renamingSessionId === s.id ? (
-                    <input
-                      className="input input-sm"
-                      aria-label="Rename session title"
-                      value={renameDraft}
-                      autoFocus
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onBlur={() => void handleRenameSession(s.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') void handleRenameSession(s.id);
-                        if (e.key === 'Escape') setRenamingSessionId(null);
-                      }}
-                    />
-                  ) : (
-                    <>
-                      <button type="button" className="session-row-btn" onClick={() => void handleSelectSession(s.id)}>
-                        <span className="session-row-title">{s.title || s.preview || 'Untitled Session'}</span>
-                        <span className="session-row-meta mono">
-                          <span>{s.agent_id}</span>
+              {effectiveSessionView === 'by_project' && projectFilter === 'all' ? (
+                <>
+                  {groupedSessions.projectGroups.map(({ project, sessions: groupSessions }) => {
+                    const isCollapsed = Boolean(collapsedGroups[project.id]);
+                    const hostBadge = formatProjectHostBadge(project);
+                    const avail = getProjectAvailability(project, nodeTargets);
+                    return (
+                      <div key={project.id} className="project-group" data-testid={`project-group-${project.id}`}>
+                        <div className="project-group-header">
+                          <button
+                            type="button"
+                            className="project-group-toggle"
+                            aria-expanded={!isCollapsed}
+                            onClick={() =>
+                              setCollapsedGroups((prev) => ({ ...prev, [project.id]: !prev[project.id] }))
+                            }
+                          >
+                            {isCollapsed ? <ChevronRightIcon size={13} /> : <ChevronDownIcon size={13} />}
+                            {project.host_kind === 'node' && (
+                              <span
+                                className={`status-dot ${
+                                  avail.reason === 'ok'
+                                    ? 'online'
+                                    : avail.reason === 'halted' || avail.reason === 'drift'
+                                      ? 'danger'
+                                      : ''
+                                }`}
+                              />
+                            )}
+                            <ProjectGlyph icon={project.icon} color={project.color} size={14} />
+                            <span className="project-group-name">{project.name}</span>
+                            {project.pinned && <PinIcon size={11} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />}
+                            <span className="badge mono" style={{ padding: '0 6px', fontSize: 10.5 }}>
+                              {groupSessions.length}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon"
+                            style={{ minWidth: 26, minHeight: 26 }}
+                            aria-label={`New chat in ${project.name}`}
+                            title={`New chat in ${project.name}`}
+                            data-testid={`new-chat-in-project-${project.id}`}
+                            onClick={() => void handleNewChat(project.id)}
+                          >
+                            <PlusIcon size={13} />
+                          </button>
+                        </div>
+                        {!isCollapsed && hostBadge && (
+                          <div className="field-hint mono" style={{ padding: '0 8px 2px 24px', fontSize: 11 }}>
+                            {hostBadge}
+                          </div>
+                        )}
+                        {!isCollapsed &&
+                          (groupSessions.length === 0 ? (
+                            <div className="field-hint" style={{ padding: '2px 8px 4px 24px', fontSize: 11.5 }}>
+                              No chats yet
+                            </div>
+                          ) : (
+                            groupSessions.map((s) => renderSessionRow(s, false))
+                          ))}
+                      </div>
+                    );
+                  })}
+
+                  <div className="project-group" data-testid="project-group-general">
+                    <div className="project-group-header">
+                      <button
+                        type="button"
+                        className="project-group-toggle"
+                        aria-expanded={!collapsedGroups.general}
+                        onClick={() =>
+                          setCollapsedGroups((prev) => ({ ...prev, general: !prev.general }))
+                        }
+                      >
+                        {collapsedGroups.general ? <ChevronRightIcon size={13} /> : <ChevronDownIcon size={13} />}
+                        <MessageSquareIcon size={13} />
+                        <span className="project-group-name">General</span>
+                        <span className="badge mono" style={{ padding: '0 6px', fontSize: 10.5 }}>
+                          {groupedSessions.generalSessions.length}
                         </span>
                       </button>
-                      <div className="session-row-actions">
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-icon"
-                          style={{ minWidth: 26, minHeight: 26 }}
-                          aria-label={`Rename ${s.title || s.id}`}
-                          onClick={() => {
-                            setRenamingSessionId(s.id);
-                            setRenameDraft(s.title || '');
-                          }}
-                        >
-                          <EditIcon size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-icon"
-                          style={{ minWidth: 26, minHeight: 26 }}
-                          aria-label={`Fork ${s.title || s.id}`}
-                          onClick={() => void handleForkSession(s.id)}
-                        >
-                          <GitBranchIcon size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-icon"
-                          style={{ minWidth: 26, minHeight: 26 }}
-                          aria-label={`Delete ${s.title || s.id}`}
-                          onClick={() => void handleDeleteSession(s.id)}
-                        >
-                          <TrashIcon size={13} />
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              ))}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        style={{ minWidth: 26, minHeight: 26 }}
+                        aria-label="New General chat"
+                        title="New General chat"
+                        onClick={() => void handleNewChat(null)}
+                      >
+                        <PlusIcon size={13} />
+                      </button>
+                    </div>
+                    {!collapsedGroups.general &&
+                      groupedSessions.generalSessions.map((s) => renderSessionRow(s, false))}
+                  </div>
+                </>
+              ) : (
+                filteredSessions.map((s) => renderSessionRow(s, true))
+              )}
             </div>
           </div>
         )}
@@ -1180,6 +1631,133 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                       ? 'Operations Hub'
                       : 'Control Plane Settings'}
             </strong>
+            {nav === 'chat' && (
+              <div className="project-pill-wrap">
+                <button
+                  type="button"
+                  className={`active-project-pill ${activeProjectAvailability.blocked ? 'blocked' : ''}`}
+                  aria-haspopup="menu"
+                  aria-expanded={projectSwitcherOpen}
+                  data-testid="active-project-pill"
+                  onClick={() => setProjectSwitcherOpen((v) => !v)}
+                >
+                  {activeProject ? (
+                    <>
+                      {activeProject.host_kind === 'node' && (
+                        <span
+                          className={`status-dot ${
+                            activeProjectAvailability.reason === 'ok'
+                              ? 'online'
+                              : activeProjectAvailability.reason === 'halted' ||
+                                  activeProjectAvailability.reason === 'drift'
+                                ? 'danger'
+                                : ''
+                          }`}
+                        />
+                      )}
+                      <ProjectGlyph icon={activeProject.icon} color={activeProject.color} size={14} />
+                      <span>{activeProject.name}</span>
+                      {formatProjectPillSubtitle(activeProject) && (
+                        <span className="field-hint mono" style={{ fontSize: 11.5 }}>
+                          · {formatProjectPillSubtitle(activeProject)}
+                        </span>
+                      )}
+                      {activeProjectAvailability.blocked && (
+                        <span className="badge badge-danger">{activeProjectAvailability.label}</span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <MessageSquareIcon size={13} />
+                      <span>General</span>
+                    </>
+                  )}
+                  <ChevronDownIcon size={13} />
+                </button>
+
+                {projectSwitcherOpen && (
+                  <div
+                    className="project-switcher-popover"
+                    role="menu"
+                    aria-label="Switch active project"
+                    data-testid="project-switcher-popover"
+                  >
+                    <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+                      <span className="field-label">Active Project</span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        style={{ minWidth: 26, minHeight: 26 }}
+                        aria-label="Close project switcher"
+                        onClick={() => setProjectSwitcherOpen(false)}
+                      >
+                        <XIcon size={14} />
+                      </button>
+                    </div>
+                    <div className="target-picker-list">
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={activeProject === null}
+                        className={`target-picker-item ${activeProject === null ? 'selected' : ''}`}
+                        onClick={() => void handleChangeSessionProject(activeSessionId, null)}
+                      >
+                        <span className="row-actions" style={{ gap: 6 }}>
+                          <MessageSquareIcon size={14} />
+                          <span>General</span>
+                        </span>
+                        <span className="badge mono">No Folder</span>
+                      </button>
+                      {activeProjects.map((proj) => {
+                        const subtitle = formatProjectPillSubtitle(proj);
+                        const avail = getProjectAvailability(proj, nodeTargets);
+                        return (
+                          <button
+                            key={proj.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={activeProject?.id === proj.id}
+                            className={`target-picker-item ${activeProject?.id === proj.id ? 'selected' : ''}`}
+                            onClick={() => void handleChangeSessionProject(activeSessionId, proj.id)}
+                          >
+                            <span className="row-actions" style={{ gap: 6, minWidth: 0 }}>
+                              {proj.host_kind === 'node' && (
+                                <span className={`status-dot ${avail.reason === 'ok' ? 'online' : 'danger'}`} />
+                              )}
+                              <ProjectGlyph icon={proj.icon} color={proj.color} size={14} />
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {proj.name}
+                              </span>
+                            </span>
+                            {subtitle && <span className="badge mono">{subtitle}</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="row-actions" style={{ justifyContent: 'space-between', paddingTop: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => openAddProjectModal()}
+                      >
+                        <PlusIcon size={13} />
+                        <span>New Project</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          setProjectSwitcherOpen(false);
+                          navigate('/settings/projects');
+                        }}
+                      >
+                        Manage Projects
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             {me.safe_mode && <span className="badge badge-danger">SAFE MODE</span>}
             {me.mesh_status?.enabled && (
               <span className="badge badge-global mono">
@@ -1222,9 +1800,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             turnActive={activeTurnSessionId === activeSessionId && activeSessionId !== ''}
             deliveryMode={activeSession?.delivery_mode || 'queue'}
             catalog={catalog}
+            projects={projects}
+            activeProject={activeProject}
             nodeTargets={nodeTargets}
-            executionTarget={executionTarget}
-            onChangeExecutionTarget={handleChangeExecutionTarget}
+            onChangeProject={(projectId) => handleChangeSessionProject(activeSessionId, projectId)}
+            onOpenNewProject={() => openAddProjectModal()}
             onCheckNode={() => navigate('/ops/nodes')}
             approvals={approvals}
             clarifications={clarifications}
@@ -1304,8 +1884,13 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                   <SettingsHub
                     client={client}
                     initialSection={settingsSection}
+                    deviceId={me.device_id}
                     meshStatus={me.mesh_status}
+                    personas={personas}
                     nodeTargets={nodeTargets}
+                    projects={projects}
+                    onProjectsChanged={refreshProjectsList}
+                    onOpenNewProject={() => openAddProjectModal()}
                     onTargetsUpdated={setNodeTargets}
                     onSectionChange={(sec) => {
                       setSettingsSection(sec);
@@ -1349,10 +1934,13 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 <CodingWorkbench
                   client={client}
                   sessionId={activeSessionId}
+                  activeProject={activeProject}
                   initialTab={workbenchTab}
                   initialWorktreeBranch={workbenchWorktree}
                   toolLogs={toolLogs}
                   onConfirmRewind={handleConfirmRewind}
+                  onAttachFolder={() => navigate('/settings/projects')}
+                  onCreateProject={() => openAddProjectModal()}
                 />
               )}
               {drawerTab === 'canvas' && (
@@ -1381,6 +1969,88 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             </Suspense>
           </div>
         </aside>
+      )}
+
+      <AddProjectModal
+        open={addProjectOpen}
+        client={client}
+        deviceId={me.device_id}
+        personas={personas}
+        nodeTargets={nodeTargets}
+        initialNodeDeviceId={addProjectInitialNodeId}
+        onCreated={(created) => {
+          setProjects((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+          setGlobalNotice({ kind: 'success', text: `Created project "${created.name}".` });
+        }}
+        onOpenPairNode={() => {
+          setAddProjectOpen(false);
+          navigate('/settings/nodes');
+        }}
+        onClose={() => {
+          setAddProjectOpen(false);
+          setAddProjectInitialNodeId(undefined);
+        }}
+      />
+
+      {movingSession && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="move-session-modal-title"
+          data-testid="move-session-modal"
+        >
+          <div className="modal-panel" style={{ maxWidth: 420 }}>
+            <div className="card-header">
+              <div>
+                <h2 id="move-session-modal-title" className="card-title">
+                  Move to Project
+                </h2>
+                <p className="card-subtitle">
+                  Reassign <strong>{movingSession.title || movingSession.id}</strong> to another project or General.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                aria-label="Close move modal"
+                onClick={() => setMovingSessionId(null)}
+              >
+                <XIcon size={16} />
+              </button>
+            </div>
+            <div className="target-picker-list">
+              <button
+                type="button"
+                className={`target-picker-item ${!movingSession.project_id ? 'selected' : ''}`}
+                data-testid="move-target-general"
+                onClick={() => void handleChangeSessionProject(movingSession.id, null)}
+              >
+                <span className="row-actions" style={{ gap: 6 }}>
+                  <MessageSquareIcon size={14} />
+                  <span>General (No Project)</span>
+                </span>
+              </button>
+              {activeProjects.map((proj) => (
+                <button
+                  key={proj.id}
+                  type="button"
+                  className={`target-picker-item ${movingSession.project_id === proj.id ? 'selected' : ''}`}
+                  data-testid={`move-target-${proj.id}`}
+                  onClick={() => void handleChangeSessionProject(movingSession.id, proj.id)}
+                >
+                  <span className="row-actions" style={{ gap: 6 }}>
+                    <ProjectGlyph icon={proj.icon} color={proj.color} size={14} />
+                    <span>{proj.name}</span>
+                  </span>
+                  {formatProjectHostBadge(proj) && (
+                    <span className="badge mono">{formatProjectHostBadge(proj)}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
 
       <PasskeyModal

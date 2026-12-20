@@ -16,18 +16,25 @@ export interface MockCall {
 }
 
 export class MockRuntimeBridge implements RuntimeBridge {
-  readonly mode = 'web' as const;
+  readonly mode: 'web' | 'tauri';
   private csrfToken: string | null = 'csrf_test_token';
   readonly calls: MockCall[] = [];
   readonly sentFrames: Array<Omit<HubFrame, 'ws_seq' | 'hub_epoch'>> = [];
   readonly sentBinary: Uint8Array[] = [];
   listeners: RealtimeListeners | null = null;
+  pickWorkspaceFolder?: () => Promise<string | null>;
   private readonly routes: (path: string, method: string, body: unknown, headers: Record<string, string>) => unknown;
 
   constructor(
     routes: (path: string, method: string, body: unknown, headers: Record<string, string>) => unknown,
+    opts?: {
+      mode?: 'web' | 'tauri';
+      pickWorkspaceFolder?: () => Promise<string | null>;
+    },
   ) {
     this.routes = routes;
+    this.mode = opts?.mode || 'web';
+    this.pickWorkspaceFolder = opts?.pickWorkspaceFolder;
   }
 
   getCsrfToken(): string | null {

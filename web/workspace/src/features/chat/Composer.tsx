@@ -3,20 +3,27 @@ import type {
   AttachmentUploadResponse,
   CommandCatalogResponse,
   DeliveryMode,
-  ExecutionTarget,
   NodeTarget,
+  ProjectView,
 } from '../../api/types';
 import {
   AlertTriangleIcon,
   HistoryIcon,
+  MessageSquareIcon,
   MicIcon,
   PaperclipIcon,
+  PlusIcon,
   SendIcon,
-  ServerNodeIcon,
   SlidersIcon,
   StopCircleIcon,
   XIcon,
 } from '../../components/Icons';
+import {
+  ProjectGlyph,
+  formatProjectHostBadge,
+  getProjectAvailability,
+  sortProjects,
+} from '../projects/projectUtils';
 
 export interface ComposerSubmitPayload {
   text: string;
@@ -24,7 +31,7 @@ export interface ComposerSubmitPayload {
   effortHint: '' | 'low' | 'medium' | 'high';
   skill: string;
   attachmentIds: string[];
-  executionTarget: ExecutionTarget;
+  projectId: string | null;
 }
 
 interface ComposerProps {
@@ -32,9 +39,11 @@ interface ComposerProps {
   turnActive: boolean;
   deliveryMode: DeliveryMode;
   catalog: CommandCatalogResponse;
+  projects: ProjectView[];
+  activeProject: ProjectView | null;
   nodeTargets: NodeTarget[];
-  executionTarget: ExecutionTarget;
-  onChangeExecutionTarget: (target: ExecutionTarget) => Promise<void> | void;
+  onChangeProject: (projectId: string | null) => Promise<void> | void;
+  onOpenNewProject: () => void;
   onCheckNode: (deviceId: string) => void;
   onChangeDeliveryMode: (mode: DeliveryMode) => Promise<void>;
   onUploadAttachment: (file: File) => Promise<AttachmentUploadResponse>;
@@ -44,25 +53,15 @@ interface ComposerProps {
   onToggleTalk: () => void;
 }
 
-function formatRoleLabel(role: NodeTarget['device_role']): string {
-  if (role === 'executor') return 'Executor';
-  if (role === 'standalone') return 'Standalone';
-  return 'Companion';
-}
-
-function getNodeAvailability(node: NodeTarget | undefined): 'online' | 'offline' | 'halted' {
-  if (!node) return 'offline';
-  if (node.panic_halted) return 'halted';
-  return node.online ? 'online' : 'offline';
-}
-
 export function Composer({
   turnActive,
   deliveryMode,
   catalog,
+  projects,
+  activeProject,
   nodeTargets,
-  executionTarget,
-  onChangeExecutionTarget,
+  onChangeProject,
+  onOpenNewProject,
   onCheckNode,
   onChangeDeliveryMode,
   onUploadAttachment,
@@ -83,26 +82,17 @@ export function Composer({
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const remoteCapableNodes = useMemo(
-    () =>
-      nodeTargets.filter(
-        (n) => n.remote_exec_enabled || n.device_role === 'executor' || n.device_role === 'standalone',
-      ),
-    [nodeTargets],
+  const activeProjects = useMemo(
+    () => sortProjects(projects.filter((p) => !p.archived)),
+    [projects],
   );
 
-  const selectedNode = useMemo(() => {
-    if (executionTarget.mode !== 'node') return undefined;
-    return nodeTargets.find((n) => n.device_id === executionTarget.device_id);
-  }, [executionTarget, nodeTargets]);
-
-  const selectedNodeState = executionTarget.mode === 'node' ? getNodeAvailability(selectedNode) : 'online';
-  const remoteTargetBlocked = executionTarget.mode === 'node' && selectedNodeState !== 'online';
-
-  const selectedNodeWorkspaces = useMemo(
-    () => (selectedNode?.workspaces || []).filter((w) => w.owner_enabled),
-    [selectedNode],
+  const projectAvailability = useMemo(
+    () => getProjectAvailability(activeProject, nodeTargets),
+    [activeProject, nodeTargets],
   );
+
+  const projectBlocked = projectAvailability.blocked;
 
   const slashSuggestions = useMemo(() => {
     if (!text.startsWith('/') || text.includes('\n')) return [];
@@ -128,18 +118,7 @@ export function Composer({
       .slice(0, 8);
   }, [text, catalog]);
 
-  const hasRemoteTarget = executionTarget.mode === 'node';
-  const hasOverrides = Boolean(tierHint || effortHint || skill.trim() || attachments.length > 0 || hasRemoteTarget);
-
-  const selectNodeTarget = (node: NodeTarget) => {
-    const enabledWorkspaces = (node.workspaces || []).filter((w) => w.owner_enabled);
-    const defaultAlias = enabledWorkspaces.length === 1 ? enabledWorkspaces[0].workspace_alias : undefined;
-    void onChangeExecutionTarget({
-      mode: 'node',
-      device_id: node.device_id,
-      workspace_alias: defaultAlias,
-    });
-  };
+  const hasOverrides = Boolean(tierHint || effortHint || skill.trim() || attachments.length > 0);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -158,7 +137,7 @@ export function Composer({
   };
 
   const handleSend = async () => {
-    if (remoteTargetBlocked) return;
+    if (projectBlocked) return;
     if ((!text.trim() && attachments.length === 0) || sending) return;
     setError(null);
     setSending(true);
@@ -168,7 +147,7 @@ export function Composer({
       effortHint,
       skill: skill.trim(),
       attachmentIds: attachments.map((a) => a.primary_artifact_id),
-      executionTarget,
+      projectId: activeProject?.id || null,
     };
     try {
       await onSubmit(payload);
@@ -207,9 +186,6 @@ export function Composer({
     }
   };
 
-  const targetDisplayName =
-    executionTarget.mode === 'node' ? selectedNode?.name || executionTarget.device_id : 'Station';
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, position: 'relative' }}>
       {error && (
@@ -221,34 +197,43 @@ export function Composer({
         </div>
       )}
 
-      {remoteTargetBlocked && executionTarget.mode === 'node' && (
+      {projectBlocked && activeProject && (
         <div
-          className={`banner ${selectedNodeState === 'halted' ? 'banner-danger' : ''}`}
+          className={`banner ${projectAvailability.reason === 'halted' || projectAvailability.reason === 'drift' ? 'banner-danger' : ''}`}
           role="alert"
-          data-testid="remote-target-unavailable-banner"
+          data-testid="project-unavailable-banner"
         >
           <div className="row-actions">
             <AlertTriangleIcon size={16} />
             <span>
-              <strong>{targetDisplayName}</strong> is {selectedNodeState === 'halted' ? 'panic-halted' : 'offline'}.
-              Remote execution is blocked fail-closed and will not fall back to Station.
+              <strong>{activeProject.name}</strong> is{' '}
+              {projectAvailability.reason === 'archived'
+                ? 'archived'
+                : projectAvailability.reason === 'halted'
+                  ? 'panic-halted'
+                  : projectAvailability.reason === 'drift'
+                    ? 'experiencing manifest drift'
+                    : 'offline'}
+              . Execution is blocked fail-closed with no fallback.
             </span>
           </div>
           <div className="row-actions">
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => void onChangeExecutionTarget({ mode: 'station' })}
+              onClick={() => void onChangeProject(null)}
             >
-              Switch to Station
+              Switch to General
             </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onCheckNode(executionTarget.device_id)}
-            >
-              Check Node
-            </button>
+            {activeProject.host_kind === 'node' && activeProject.device_id && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onCheckNode(activeProject.device_id!)}
+              >
+                Check Node
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -287,86 +272,89 @@ export function Composer({
             </button>
           </div>
 
-          <div className="field" data-testid="tune-execution-target">
-            <span className="field-label">Execution Target</span>
-            <div className="target-picker-list" role="radiogroup" aria-label="Execution Target">
+          <div className="field" data-testid="tune-project-picker">
+            <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+              <span className="field-label">Project</span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ minHeight: 24, padding: '0 6px' }}
+                onClick={() => {
+                  setTuneOpen(false);
+                  onOpenNewProject();
+                }}
+              >
+                <PlusIcon size={12} />
+                <span>New Project</span>
+              </button>
+            </div>
+            <div className="target-picker-list" role="radiogroup" aria-label="Project">
               <button
                 type="button"
                 role="radio"
-                aria-checked={executionTarget.mode === 'station'}
-                className={`target-picker-item ${executionTarget.mode === 'station' ? 'selected' : ''}`}
-                data-testid="target-option-station"
-                onClick={() => void onChangeExecutionTarget({ mode: 'station' })}
+                aria-checked={activeProject === null}
+                className={`target-picker-item ${activeProject === null ? 'selected' : ''}`}
+                data-testid="project-option-general"
+                onClick={() => void onChangeProject(null)}
               >
-                <span className="row-actions">
-                  <span className="status-dot online" />
-                  <span>Station (Default)</span>
+                <span className="row-actions" style={{ gap: 6 }}>
+                  <MessageSquareIcon size={14} />
+                  <span>General</span>
                 </span>
-                <span className="badge mono">Primary</span>
+                <span className="badge mono">No Folder</span>
               </button>
 
-              {remoteCapableNodes.map((node) => {
-                const isSelected =
-                  executionTarget.mode === 'node' && executionTarget.device_id === node.device_id;
-                const avail = getNodeAvailability(node);
-                const dotClass = avail === 'online' ? 'online' : avail === 'halted' ? 'danger' : '';
+              {activeProjects.map((project) => {
+                const isSelected = activeProject?.id === project.id;
+                const avail = getProjectAvailability(project, nodeTargets);
+                const hostBadge = formatProjectHostBadge(project);
                 return (
                   <button
-                    key={node.device_id}
+                    key={project.id}
                     type="button"
                     role="radio"
                     aria-checked={isSelected}
                     className={`target-picker-item ${isSelected ? 'selected' : ''}`}
-                    data-testid={`target-option-${node.device_id}`}
-                    onClick={() => selectNodeTarget(node)}
+                    data-testid={`project-option-${project.id}`}
+                    onClick={() => void onChangeProject(project.id)}
                   >
-                    <span className="row-actions" style={{ minWidth: 0 }}>
-                      <span className={`status-dot ${dotClass}`} />
+                    <span className="row-actions" style={{ minWidth: 0, gap: 6 }}>
+                      {project.host_kind === 'node' && (
+                        <span
+                          className={`status-dot ${
+                            avail.reason === 'ok'
+                              ? 'online'
+                              : avail.reason === 'halted' || avail.reason === 'drift'
+                                ? 'danger'
+                                : ''
+                          }`}
+                        />
+                      )}
+                      <ProjectGlyph icon={project.icon} color={project.color} size={14} />
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {node.name}
+                        {project.name}
                       </span>
                     </span>
                     <span className="row-actions" style={{ gap: 4 }}>
-                      <span className="badge badge-node mono">{formatRoleLabel(node.device_role)}</span>
-                      <span
-                        className={`badge mono ${
-                          avail === 'online' ? 'badge-success' : avail === 'halted' ? 'badge-danger' : ''
-                        }`}
-                      >
-                        {avail === 'online' ? 'Online' : avail === 'halted' ? 'Halted' : 'Offline'}
-                      </span>
+                      {hostBadge && <span className="badge mono">{hostBadge}</span>}
+                      {project.host_kind === 'node' && (
+                        <span
+                          className={`badge mono ${
+                            avail.reason === 'ok'
+                              ? 'badge-success'
+                              : avail.reason === 'halted' || avail.reason === 'drift'
+                                ? 'badge-danger'
+                                : ''
+                          }`}
+                        >
+                          {avail.label}
+                        </span>
+                      )}
                     </span>
                   </button>
                 );
               })}
             </div>
-
-            {executionTarget.mode === 'node' && selectedNodeWorkspaces.length > 0 && (
-              <div className="field" style={{ marginTop: 6 }}>
-                <label className="field-label" htmlFor="tune-workspace-select">
-                  Target Workspace
-                </label>
-                <select
-                  id="tune-workspace-select"
-                  className="select select-sm mono"
-                  value={executionTarget.workspace_alias || ''}
-                  onChange={(e) =>
-                    void onChangeExecutionTarget({
-                      mode: 'node',
-                      device_id: executionTarget.device_id,
-                      workspace_alias: e.target.value || undefined,
-                    })
-                  }
-                >
-                  {selectedNodeWorkspaces.length > 1 && <option value="">Select workspace...</option>}
-                  {selectedNodeWorkspaces.map((ws) => (
-                    <option key={ws.workspace_alias} value={ws.workspace_alias}>
-                      {ws.workspace_alias} ({ws.label}){ws.read_only ? ' [RO]' : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
           </div>
 
           <div className="field">
@@ -465,7 +453,6 @@ export function Composer({
                 setTierHint('');
                 setEffortHint('');
                 setSkill('');
-                void onChangeExecutionTarget({ mode: 'station' });
               }}
             >
               Reset
@@ -501,45 +488,6 @@ export function Composer({
 
       {hasOverrides && (
         <div className="override-chips-row" data-testid="active-override-chips">
-          {executionTarget.mode === 'node' && (
-            <span
-              className={`override-chip ${
-                selectedNodeState === 'halted'
-                  ? 'override-chip-danger'
-                  : selectedNodeState === 'offline'
-                    ? 'override-chip-warn'
-                    : ''
-              }`}
-              data-testid="active-target-pill"
-            >
-              <span
-                className={`status-dot ${
-                  selectedNodeState === 'online'
-                    ? 'online'
-                    : selectedNodeState === 'halted'
-                      ? 'danger'
-                      : 'warn'
-                }`}
-              />
-              <ServerNodeIcon size={12} />
-              <span>
-                {targetDisplayName}
-                {executionTarget.workspace_alias ? ` · ${executionTarget.workspace_alias}` : ''}
-                {selectedNodeState === 'offline'
-                  ? ' · Offline'
-                  : selectedNodeState === 'halted'
-                    ? ' · Halted'
-                    : ''}
-              </span>
-              <button
-                type="button"
-                aria-label="Reset execution target to Station"
-                onClick={() => void onChangeExecutionTarget({ mode: 'station' })}
-              >
-                <XIcon size={12} />
-              </button>
-            </span>
-          )}
           {tierHint && (
             <span className="override-chip">
               <span>Speed: {tierHint}</span>
@@ -604,8 +552,8 @@ export function Composer({
           rows={1}
           aria-label="Message Aura"
           placeholder={
-            executionTarget.mode === 'node'
-              ? `Message Aura on ${targetDisplayName}...`
+            activeProject
+              ? `Message Aura in ${activeProject.name}...`
               : 'Message Aura or type / for commands...'
           }
           value={text}
@@ -640,7 +588,7 @@ export function Composer({
           type="button"
           className="btn btn-primary btn-icon"
           aria-label="Send message"
-          disabled={sending || remoteTargetBlocked || (!text.trim() && attachments.length === 0)}
+          disabled={sending || projectBlocked || (!text.trim() && attachments.length === 0)}
           onClick={() => void handleSend()}
         >
           <SendIcon size={16} />

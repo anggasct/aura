@@ -311,9 +311,152 @@ export type DeviceRole = 'companion' | 'executor' | 'standalone';
 
 export type SandboxPosture = 'linux_landlock' | 'host_os_core';
 
-export type ExecutionTarget =
-  | { mode: 'station' }
-  | { mode: 'node'; device_id: string; workspace_alias?: string };
+export type ProjectHostKind = 'none' | 'station' | 'node';
+
+export type ProjectFolderLocation = 'station' | 'node';
+
+export type ProjectColor = '' | 'cobalt' | 'emerald' | 'amber' | 'violet' | 'rose' | 'slate';
+
+export type ProjectIcon = '' | 'folder' | 'code' | 'terminal' | 'globe' | 'cpu' | 'book' | 'layers';
+
+export interface ProjectFolderView {
+  id: string;
+  alias: string;
+  location: ProjectFolderLocation;
+  device_id?: string;
+  root_path?: string;
+  workspace_alias?: string;
+  read_only: boolean;
+  is_primary: boolean;
+  sandbox_posture: SandboxPosture;
+  online: boolean;
+  manifest_drift: boolean;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectView {
+  id: string;
+  slug: string;
+  name: string;
+  instructions: string;
+  default_persona_id?: string;
+  default_model_route?: string;
+  color: ProjectColor;
+  icon: ProjectIcon;
+  pinned: boolean;
+  archived: boolean;
+  host_kind: ProjectHostKind;
+  device_id?: string;
+  device_name?: string;
+  online: boolean;
+  manifest_drift: boolean;
+  folders: ProjectFolderView[];
+  session_count: number;
+  last_session_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListProjectsResponse {
+  projects: ProjectView[];
+  general_session_count: number;
+}
+
+export type StationGrantAction = 'create_project' | 'add_folder' | 'update_folder';
+
+export interface StationGrantFolderTarget {
+  root_path: string;
+  read_only?: boolean;
+}
+
+export interface StationGrantChallengeRequest {
+  action: StationGrantAction;
+  project_id?: string;
+  folder_id?: string;
+  folders?: StationGrantFolderTarget[];
+}
+
+export interface StationGrantChallengeResponse {
+  request_digest: string;
+  preview_digest: string;
+  unlock_challenge: OperationUnlockChallenge;
+}
+
+export interface ValidatePathResponse {
+  valid: boolean;
+  canonical_path?: string;
+  suggested_alias?: string;
+  suggested_name?: string;
+  suggested_slug?: string;
+  is_git_repo: boolean;
+  sandbox_posture?: SandboxPosture;
+  request_digest?: string;
+  root_digest_sha256?: string;
+  unlock_challenge?: OperationChallenge;
+  error_code?: string;
+  reason?: string;
+}
+
+export interface ProjectFolderInput {
+  alias?: string;
+  location: ProjectFolderLocation;
+  root_path?: string;
+  device_id?: string;
+  workspace_alias?: string;
+  read_only?: boolean;
+  is_primary?: boolean;
+}
+
+export interface AddFolderInput extends ProjectFolderInput {
+  request_digest?: string;
+  preview_digest?: string;
+  unlock_proof?: UnlockProof;
+}
+
+export interface CreateProjectInput {
+  name: string;
+  slug?: string;
+  instructions?: string;
+  default_persona_id?: string;
+  default_model_route?: string;
+  color?: ProjectColor;
+  icon?: ProjectIcon;
+  pinned?: boolean;
+  folders?: ProjectFolderInput[];
+  request_digest?: string;
+  preview_digest?: string;
+  unlock_proof?: UnlockProof;
+}
+
+export interface UpdateProjectInput {
+  name?: string;
+  slug?: string;
+  instructions?: string;
+  default_persona_id?: string;
+  default_model_route?: string;
+  color?: ProjectColor;
+  icon?: ProjectIcon;
+  pinned?: boolean;
+}
+
+export interface UpdateFolderInput {
+  alias?: string;
+  root_path?: string;
+  read_only?: boolean;
+  is_primary?: boolean;
+  sort_order?: number;
+  request_digest?: string;
+  preview_digest?: string;
+  unlock_proof?: UnlockProof;
+}
+
+export interface ProjectChangedPayload {
+  action: 'created' | 'updated' | 'archived' | 'deleted' | 'folders_changed';
+  project_id: string;
+  project?: ProjectView;
+}
 
 export interface NodeWorkspaceInfo {
   workspace_alias: string;
@@ -400,7 +543,11 @@ export interface SessionListItem {
   updated_at: string;
   delivery_mode: DeliveryMode;
   delivery_mode_override?: DeliveryMode | '';
-  execution_target?: ExecutionTarget;
+  project_id?: string | null;
+  project_slug?: string;
+  project_name?: string;
+  project_host_kind?: ProjectHostKind;
+  project_folder_count?: number;
 }
 
 export interface SessionEvent {
@@ -439,7 +586,7 @@ export interface SendMessageRequest {
   tier_hint?: '' | 'fast' | 'deep';
   effort_hint?: '' | 'low' | 'medium' | 'high';
   skill?: string;
-  execution_target?: ExecutionTarget;
+  project_id?: string;
 }
 
 export interface SendMessageResponse {
@@ -879,6 +1026,9 @@ export interface WorkspaceCheckpoint {
   label?: string;
   files_changed?: number;
   diff_stat?: string;
+  project_id?: string;
+  folder_id?: string;
+  folder_alias?: string;
   created_at: string;
 }
 
@@ -891,6 +1041,8 @@ export interface OperationChallenge {
   expires_at: string;
   webauthn_options?: WebAuthnRequestOptions;
 }
+
+export type OperationUnlockChallenge = OperationChallenge;
 
 export interface OperationPreviewResponse {
   operation_id: string;
@@ -955,6 +1107,7 @@ export interface DesktopProfile {
 export type WorkspaceNav = 'chat' | 'agents' | 'canvas' | 'inbox' | 'ops' | 'settings';
 
 export type SettingsSection =
+  | 'projects'
   | 'models'
   | 'personas'
   | 'nodes'

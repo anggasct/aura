@@ -90,13 +90,13 @@ export function NodesSettingsScreen({
       const res = await client.approveNodeWorkspace(deviceId, alias);
       onNotice?.({
         kind: 'success',
-        text: `Workspace approval card opened (${res.approval_token_id || alias}). Confirm it in Approvals Inbox.`,
+        text: `Shared folder approval card opened (${res.approval_token_id || alias}). Confirm it in Approvals Inbox.`,
       });
       await refreshTargets();
     } catch (err) {
       onNotice?.({
         kind: 'danger',
-        text: err instanceof Error ? err.message : 'Failed to request workspace approval',
+        text: err instanceof Error ? err.message : 'Failed to request shared folder approval',
       });
     } finally {
       setBusyKey(null);
@@ -107,12 +107,12 @@ export function NodesSettingsScreen({
     setBusyKey(`${deviceId}:${alias}`);
     try {
       await client.disableNodeWorkspace(deviceId, alias);
-      onNotice?.({ kind: 'success', text: `Disabled workspace ${alias} on ${deviceId}.` });
+      onNotice?.({ kind: 'success', text: `Disabled shared folder ${alias} on ${deviceId}.` });
       await refreshTargets();
     } catch (err) {
       onNotice?.({
         kind: 'danger',
-        text: err instanceof Error ? err.message : 'Failed to disable workspace',
+        text: err instanceof Error ? err.message : 'Failed to disable shared folder',
       });
     } finally {
       setBusyKey(null);
@@ -239,7 +239,7 @@ export function NodesSettingsScreen({
                       <table className="table">
                         <thead>
                           <tr>
-                            <th>Workspace</th>
+                            <th>Shared Folder</th>
                             <th>Root Path</th>
                             <th>Access</th>
                             <th>Status</th>
@@ -307,7 +307,7 @@ export function NodesSettingsScreen({
         <div className="card" data-testid="desktop-role-switcher">
           <div className="card-header">
             <div>
-              <h2 className="card-title">This Desktop&apos;s Role &amp; Workspace Allowlist</h2>
+              <h2 className="card-title">This Desktop&apos;s Role &amp; Shared Folders</h2>
               <p className="card-subtitle">
                 Configure whether this machine runs as a lightweight Executor Node (zero local LLM/DB) or Standalone +
                 E2EE Mesh Standby.
@@ -363,7 +363,7 @@ export function NodesSettingsScreen({
           </div>
 
           <div className="field">
-            <span className="field-label">Approved Workspace Allowlist</span>
+            <span className="field-label">Approved Shared Folders</span>
             {workspacesDraft.map((ws) => (
               <div key={ws.alias} className="row-actions" style={{ justifyContent: 'space-between' }}>
                 <span className="mono" style={{ fontSize: 12.5 }}>
@@ -372,7 +372,7 @@ export function NodesSettingsScreen({
                 <button
                   type="button"
                   className="btn btn-ghost btn-icon"
-                  aria-label={`Remove workspace ${ws.alias}`}
+                  aria-label={`Remove shared folder ${ws.alias}`}
                   onClick={() => setWorkspacesDraft((prev) => prev.filter((w) => w.alias !== ws.alias))}
                 >
                   <TrashIcon size={14} />
@@ -396,7 +396,7 @@ export function NodesSettingsScreen({
               />
               <input
                 className="input input-sm mono"
-                placeholder="/path/to/workspace"
+                placeholder="/path/to/folder"
                 value={newPath}
                 onChange={(e) => setNewPath(e.target.value)}
               />

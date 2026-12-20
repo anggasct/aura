@@ -13,8 +13,9 @@ interface TrustedApprovalOverlayProps {
 }
 
 interface ParsedApprovalMeta {
+  project?: string;
   targetNode?: string;
-  workspace?: string;
+  folder?: string;
   containment?: SandboxPosture | string;
   role?: string;
   meshNodeId?: string;
@@ -41,7 +42,8 @@ function parseApprovalMeta(card: ApprovalCard): ParsedApprovalMeta {
           .join(' ')
       : extractLineValue(text, 'Target Node');
 
-  const workspace =
+  const project = extractLineValue(text, 'Project');
+  const folder =
     card.workspace_alias || card.workspace_root_path
       ? [
           card.workspace_alias,
@@ -49,7 +51,7 @@ function parseApprovalMeta(card: ApprovalCard): ParsedApprovalMeta {
         ]
           .filter(Boolean)
           .join(' ')
-      : extractLineValue(text, 'Workspace');
+      : extractLineValue(text, 'Folder') || extractLineValue(text, 'Workspace');
 
   const containment = card.sandbox_posture || extractLineValue(text, 'Containment');
   const role = card.requested_role || extractLineValue(text, 'Role');
@@ -57,7 +59,7 @@ function parseApprovalMeta(card: ApprovalCard): ParsedApprovalMeta {
   const meshSigFp = card.mesh_sig_fingerprint || extractLineValue(text, 'Mesh Sig Key');
   const meshKemFp = card.mesh_kem_fingerprint || extractLineValue(text, 'Mesh KEM Key');
 
-  return { targetNode, workspace, containment, role, meshNodeId, meshSigFp, meshKemFp };
+  return { project, targetNode, folder, containment, role, meshNodeId, meshSigFp, meshKemFp };
 }
 
 function formatContainmentLabel(posture: string): { label: string; isLandlock: boolean } {
@@ -131,7 +133,13 @@ export function TrustedApprovalOverlay({
       {approvals.map((card) => {
         const meta = parseApprovalMeta(card);
         const hasTargetMeta = Boolean(
-          meta.targetNode || meta.workspace || meta.containment || meta.role || meta.meshSigFp || meta.meshKemFp,
+          meta.project ||
+            meta.targetNode ||
+            meta.folder ||
+            meta.containment ||
+            meta.role ||
+            meta.meshSigFp ||
+            meta.meshKemFp,
         );
         const containmentInfo = meta.containment ? formatContainmentLabel(meta.containment) : null;
 
@@ -161,6 +169,14 @@ export function TrustedApprovalOverlay({
 
             {hasTargetMeta && (
               <div className="approval-meta-strip" data-testid={`approval-meta-${card.token_id}`}>
+                {meta.project && (
+                  <div className="approval-meta-row">
+                    <span className="approval-meta-label">Project</span>
+                    <strong className="mono" style={{ fontSize: 12.5 }}>
+                      {meta.project}
+                    </strong>
+                  </div>
+                )}
                 {meta.targetNode && (
                   <div className="approval-meta-row">
                     <span className="approval-meta-label">Target Node</span>
@@ -170,11 +186,11 @@ export function TrustedApprovalOverlay({
                     </span>
                   </div>
                 )}
-                {meta.workspace && (
+                {meta.folder && (
                   <div className="approval-meta-row">
-                    <span className="approval-meta-label">Workspace</span>
+                    <span className="approval-meta-label">Folder</span>
                     <code className="mono" style={{ fontSize: 12.5 }}>
-                      {meta.workspace}
+                      {meta.folder}
                     </code>
                   </div>
                 )}

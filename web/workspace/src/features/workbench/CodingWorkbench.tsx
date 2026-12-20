@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
 import type {
   OperationPreviewResponse,
+  ProjectFolderView,
+  ProjectView,
   WorkspaceCheckpoint,
   WorkspaceDiffResponse,
   WorkspaceFileResponse,
@@ -9,8 +11,11 @@ import type {
 } from '../../api/types';
 import { DiffViewer } from '../../components/DiffViewer';
 import {
+  ChevronDownIcon,
+  ChevronRightIcon,
   FileCodeIcon,
   FolderIcon,
+  FolderPlusIcon,
   GitBranchIcon,
   HistoryIcon,
   RefreshIcon,
@@ -18,32 +23,47 @@ import {
 } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import type { ChatTimelineItem } from '../chat/ChatWorkspace';
+import { sortProjectFolders } from '../projects/projectUtils';
 
 export type WorkbenchTab = 'files' | 'diff' | 'checkpoints' | 'logs';
 
 interface CodingWorkbenchProps {
   client: AuraWorkspaceClient;
   sessionId: string;
+  activeProject?: ProjectView | null;
   initialTab?: WorkbenchTab;
   initialWorktreeBranch?: string;
   toolLogs: ChatTimelineItem[];
   onConfirmRewind: (checkpoint: WorkspaceCheckpoint, preview: OperationPreviewResponse) => Promise<void>;
+  onAttachFolder?: () => void;
+  onCreateProject?: () => void;
+}
+
+interface FolderTreeState {
+  path: string;
+  tree: WorkspaceTreeResponse | null;
+  loading: boolean;
 }
 
 export function CodingWorkbench({
   client,
   sessionId,
+  activeProject = null,
   initialTab = 'files',
   initialWorktreeBranch = '',
   toolLogs,
   onConfirmRewind,
+  onAttachFolder,
+  onCreateProject,
 }: CodingWorkbenchProps) {
   const [tab, setTab] = useState<WorkbenchTab>(initialTab);
-  const [currentPath, setCurrentPath] = useState('');
-  const [tree, setTree] = useState<WorkspaceTreeResponse | null>(null);
-  const [selectedFile, setSelectedFile] = useState<WorkspaceFileResponse | null>(null);
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [folderTrees, setFolderTrees] = useState<Record<string, FolderTreeState>>({});
+  const [selectedFile, setSelectedFile] = useState<{ folderAlias: string; file: WorkspaceFileResponse } | null>(null);
+  const [diffFolder, setDiffFolder] = useState('');
   const [diff, setDiff] = useState<WorkspaceDiffResponse | null>(null);
   const [diffWorktree, setDiffWorktree] = useState(initialWorktreeBranch);
+  const [checkpointsFolder, setCheckpointsFolder] = useState('');
   const [checkpoints, setCheckpoints] = useState<WorkspaceCheckpoint[]>([]);
   const [rewindPreview, setRewindPreview] = useState<{
     checkpoint: WorkspaceCheckpoint;
@@ -51,6 +71,13 @@ export function CodingWorkbench({
   } | null>(null);
   const [phase, setPhase] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const folders = useMemo(
+    () => (activeProject ? sortProjectFolders(activeProject.folders) : []),
+    [activeProject],
+  );
+  const hasFolders = Boolean(activeProject && folders.length > 0);
+  const primaryAlias = folders[0]?.alias || '';
 
   useEffect(() => {
     setTab(initialTab);
@@ -63,29 +90,69 @@ export function CodingWorkbench({
     }
   }, [initialWorktreeBranch]);
 
-  const loadTree = useCallback(
-    async (path: string) => {
+  useEffect(() => {
+    setFolderTrees({});
+    setSelectedFile(null);
+    setDiff(null);
+    setCheckpoints([]);
+    setError(null);
+    if (primaryAlias) {
+      setExpandedFolders({ [primaryAlias]: true });
+      setDiffFolder(primaryAlias);
+      setCheckpointsFolder('');
+    } else {
+      setExpandedFolders({});
+      setDiffFolder('');
+      setCheckpointsFolder('');
+    }
+  }, [activeProject?.id, primaryAlias]);
+
+  const loadFolderTree = useCallback(
+    async (folderAlias: string, path: string) => {
+      if (!activeProject) return;
       setError(null);
-      setPhase('Loading workspace tree');
+      setFolderTrees((prev) => ({
+        ...prev,
+        [folderAlias]: {
+          path,
+          tree: prev[folderAlias]?.tree || null,
+          loading: true,
+        },
+      }));
       try {
-        const res = await client.getWorkspaceTree(path, 3);
-        setTree(res);
-        setCurrentPath(path);
+        const res = await client.getWorkspaceTree(path, 3, {
+          projectId: activeProject.id,
+          folder: folderAlias,
+        });
+        setFolderTrees((prev) => ({
+          ...prev,
+          [folderAlias]: { path, tree: res, loading: false },
+        }));
       } catch (err) {
+        setFolderTrees((prev) => ({
+          ...prev,
+          [folderAlias]: {
+            path,
+            tree: prev[folderAlias]?.tree || null,
+            loading: false,
+          },
+        }));
         setError(err instanceof Error ? err.message : 'Failed to list workspace files');
-      } finally {
-        setPhase(null);
       }
     },
-    [client],
+    [client, activeProject],
   );
 
-  const loadFile = async (path: string) => {
+  const loadFile = async (folderAlias: string, path: string) => {
+    if (!activeProject) return;
     setError(null);
-    setPhase(`Reading ${path}`);
+    setPhase(`Reading ${folderAlias}/${path}`);
     try {
-      const res = await client.getWorkspaceFile(path);
-      setSelectedFile(res);
+      const res = await client.getWorkspaceFile(path, {
+        projectId: activeProject.id,
+        folder: folderAlias,
+      });
+      setSelectedFile({ folderAlias, file: res });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to inspect file');
     } finally {
@@ -94,11 +161,17 @@ export function CodingWorkbench({
   };
 
   const loadDiff = useCallback(
-    async (opts?: { checkpointId?: string; worktree?: string }) => {
+    async (folderAlias: string, opts?: { checkpointId?: string; worktree?: string }) => {
+      if (!activeProject || !folderAlias) return;
       setError(null);
-      setPhase('Loading unified workspace diff');
+      setPhase(`Loading diff for ${folderAlias}`);
       try {
-        const res = await client.getWorkspaceDiff(opts);
+        const res = await client.getWorkspaceDiff({
+          projectId: activeProject.id,
+          folder: folderAlias,
+          checkpointId: opts?.checkpointId,
+          worktree: opts?.worktree,
+        });
         setDiff(res);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to load workspace diff');
@@ -106,32 +179,62 @@ export function CodingWorkbench({
         setPhase(null);
       }
     },
-    [client],
+    [client, activeProject],
   );
 
-  const loadCheckpoints = useCallback(async () => {
-    if (!sessionId) return;
-    setError(null);
-    setPhase('Loading session checkpoints');
-    try {
-      const list = await client.listWorkspaceCheckpoints(sessionId);
-      setCheckpoints(list);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load checkpoints');
-    } finally {
-      setPhase(null);
-    }
-  }, [client, sessionId]);
+  const loadCheckpoints = useCallback(
+    async (folderAlias?: string) => {
+      if (!sessionId || !activeProject) return;
+      setError(null);
+      setPhase('Loading session checkpoints');
+      try {
+        const list = await client.listWorkspaceCheckpoints(sessionId, {
+          projectId: activeProject.id,
+          folder: folderAlias || undefined,
+        });
+        setCheckpoints(list);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load checkpoints');
+      } finally {
+        setPhase(null);
+      }
+    },
+    [client, sessionId, activeProject],
+  );
 
   useEffect(() => {
-    if (tab === 'files' && !tree) {
-      void loadTree('');
+    if (!hasFolders || !activeProject) return;
+    if (tab === 'files' && primaryAlias && !folderTrees[primaryAlias]) {
+      void loadFolderTree(primaryAlias, '');
     } else if (tab === 'diff') {
-      void loadDiff(diffWorktree ? { worktree: diffWorktree } : undefined);
+      const targetFolder = diffFolder || primaryAlias;
+      if (targetFolder) {
+        void loadDiff(targetFolder, diffWorktree ? { worktree: diffWorktree } : undefined);
+      }
     } else if (tab === 'checkpoints') {
-      void loadCheckpoints();
+      void loadCheckpoints(checkpointsFolder || undefined);
     }
-  }, [tab, tree, diffWorktree, loadTree, loadDiff, loadCheckpoints]);
+  }, [
+    hasFolders,
+    activeProject,
+    tab,
+    primaryAlias,
+    folderTrees,
+    diffFolder,
+    diffWorktree,
+    checkpointsFolder,
+    loadFolderTree,
+    loadDiff,
+    loadCheckpoints,
+  ]);
+
+  const handleToggleFolderRoot = (folder: ProjectFolderView) => {
+    const nextExpanded = !expandedFolders[folder.alias];
+    setExpandedFolders((prev) => ({ ...prev, [folder.alias]: nextExpanded }));
+    if (nextExpanded && !folderTrees[folder.alias]) {
+      void loadFolderTree(folder.alias, '');
+    }
+  };
 
   const handlePreviewRewind = async (cp: WorkspaceCheckpoint) => {
     setError(null);
@@ -181,68 +284,166 @@ export function CodingWorkbench({
         </div>
       )}
 
-      {tab === 'files' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div className="row-actions" style={{ justifyContent: 'space-between' }}>
-            <span className="mono field-hint">
-              {tree?.root_label || 'workspace'}/{currentPath}
-            </span>
-            <div className="row-actions">
-              {currentPath && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    const parent = currentPath.split('/').slice(0, -1).join('/');
-                    void loadTree(parent);
-                  }}
-                >
-                  Up
-                </button>
-              )}
-              <button type="button" className="btn btn-ghost btn-icon" aria-label="Refresh files" onClick={() => void loadTree(currentPath)}>
-                <RefreshIcon size={14} />
-              </button>
-            </div>
+      {!hasFolders && tab !== 'logs' ? (
+        <div className="workbench-empty-card" data-testid="workbench-empty-state">
+          <div className="row-actions">
+            <FolderPlusIcon size={18} />
+            <strong style={{ fontSize: 14 }}>
+              {activeProject ? `${activeProject.name} has no attached folders` : 'General Chat (No Project Folder)'}
+            </strong>
           </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            {(tree?.entries || []).map((entry) => (
+          <p className="card-subtitle" style={{ margin: 0 }}>
+            {activeProject
+              ? 'Attach a folder to this project to inspect files & diffs, or keep it folder-free for non-coding work.'
+              : 'General chats stay isolated from host files. Switch to a Project or create one with attached folders to use Coding Workbench.'}
+          </p>
+          <div className="row-actions">
+            {activeProject && onAttachFolder && (
               <button
-                key={entry.path}
                 type="button"
-                className={`tree-row ${selectedFile?.path === entry.path ? 'selected' : ''}`}
-                onClick={() => {
-                  if (entry.kind === 'dir') {
-                    void loadTree(entry.path);
-                  } else {
-                    void loadFile(entry.path);
-                  }
-                }}
+                className="btn btn-primary btn-sm"
+                data-testid="workbench-attach-folder-cta"
+                onClick={onAttachFolder}
               >
-                {entry.kind === 'dir' ? <FolderIcon size={15} /> : <FileCodeIcon size={15} />}
-                <span className="mono">{entry.name}</span>
+                <FolderPlusIcon size={14} />
+                <span>Attach Folder</span>
               </button>
-            ))}
+            )}
+            {!activeProject && onCreateProject && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                data-testid="workbench-create-project-cta"
+                onClick={onCreateProject}
+              >
+                <FolderPlusIcon size={14} />
+                <span>+ New Project</span>
+              </button>
+            )}
           </div>
+        </div>
+      ) : null}
+
+      {hasFolders && tab === 'files' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} data-testid="workbench-multi-root-tree">
+          {folders.map((folder) => {
+            const isExpanded = Boolean(expandedFolders[folder.alias]);
+            const state = folderTrees[folder.alias];
+            const currentPath = state?.path || '';
+            const entries = state?.tree?.entries || [];
+
+            return (
+              <div
+                key={folder.id}
+                className="workbench-root-section"
+                data-testid={`workbench-folder-root-${folder.alias}`}
+              >
+                <div className="workbench-root-header">
+                  <button
+                    type="button"
+                    className="workbench-root-toggle"
+                    aria-expanded={isExpanded}
+                    onClick={() => handleToggleFolderRoot(folder)}
+                  >
+                    {isExpanded ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
+                    <FolderIcon size={14} />
+                    <span className="mono">{folder.alias}</span>
+                    {folder.is_primary && <span className="badge badge-accent">Primary</span>}
+                    <span className={`badge mono ${folder.read_only ? '' : 'badge-success'}`}>
+                      {folder.read_only ? 'RO' : 'RW'}
+                    </span>
+                  </button>
+                  <div className="row-actions" style={{ gap: 4 }}>
+                    {isExpanded && currentPath && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          const parent = currentPath.split('/').slice(0, -1).join('/');
+                          void loadFolderTree(folder.alias, parent);
+                        }}
+                      >
+                        Up
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon"
+                      style={{ minWidth: 26, minHeight: 26 }}
+                      aria-label={`Refresh ${folder.alias}`}
+                      onClick={() => {
+                        setExpandedFolders((prev) => ({ ...prev, [folder.alias]: true }));
+                        void loadFolderTree(folder.alias, currentPath);
+                      }}
+                    >
+                      <RefreshIcon size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {isExpanded && (
+                  <div className="workbench-root-body">
+                    {currentPath && (
+                      <span className="mono field-hint" style={{ padding: '0 6px' }}>
+                        {folder.alias}/{currentPath}
+                      </span>
+                    )}
+                    {state?.loading ? (
+                      <span className="field-hint" style={{ padding: '4px 6px' }}>
+                        Loading…
+                      </span>
+                    ) : entries.length === 0 ? (
+                      <span className="field-hint" style={{ padding: '4px 6px' }}>
+                        Empty directory
+                      </span>
+                    ) : (
+                      entries.map((entry) => (
+                        <button
+                          key={`${folder.alias}:${entry.path}`}
+                          type="button"
+                          className={`tree-row ${
+                            selectedFile?.folderAlias === folder.alias && selectedFile.file.path === entry.path
+                              ? 'selected'
+                              : ''
+                          }`}
+                          onClick={() => {
+                            if (entry.kind === 'dir') {
+                              void loadFolderTree(folder.alias, entry.path);
+                            } else {
+                              void loadFile(folder.alias, entry.path);
+                            }
+                          }}
+                        >
+                          {entry.kind === 'dir' ? <FolderIcon size={15} /> : <FileCodeIcon size={15} />}
+                          <span className="mono">{entry.name}</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
 
           {selectedFile && (
             <div className="code-block" data-testid="workbench-file-viewer">
               <div className="code-block-header">
-                <span className="mono">{selectedFile.path}</span>
+                <span className="mono">
+                  {selectedFile.folderAlias}/{selectedFile.file.path}
+                </span>
                 <div className="row-actions">
                   <span className="badge badge-accent">Vault Redacted</span>
-                  {selectedFile.truncated && <span className="badge badge-warn">Truncated</span>}
+                  {selectedFile.file.truncated && <span className="badge badge-warn">Truncated</span>}
                 </div>
               </div>
-              {selectedFile.binary ? (
+              {selectedFile.file.binary ? (
                 <div style={{ padding: 12 }} className="field-hint mono">
-                  Binary file ({selectedFile.mime_hint || 'application/octet-stream'}, {selectedFile.size_bytes} bytes)
-                  — preview disabled.
+                  Binary file ({selectedFile.file.mime_hint || 'application/octet-stream'}, {selectedFile.file.size_bytes}{' '}
+                  bytes) — preview disabled.
                 </div>
               ) : (
                 <pre>
-                  <code>{selectedFile.content || ''}</code>
+                  <code>{selectedFile.file.content || ''}</code>
                 </pre>
               )}
             </div>
@@ -250,20 +451,40 @@ export function CodingWorkbench({
         </div>
       )}
 
-      {tab === 'diff' && (
+      {hasFolders && tab === 'diff' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} data-testid="workbench-diff-tab">
           <div className="row-actions">
+            <select
+              className="select select-sm mono"
+              aria-label="Diff folder"
+              data-testid="workbench-diff-folder-select"
+              value={diffFolder || primaryAlias}
+              onChange={(e) => setDiffFolder(e.target.value)}
+              style={{ maxWidth: 160 }}
+            >
+              {folders.map((f) => (
+                <option key={f.id} value={f.alias}>
+                  {f.alias} [{f.read_only ? 'RO' : 'RW'}]
+                </option>
+              ))}
+            </select>
             <input
               className="input input-sm mono"
               aria-label="Worktree branch filter"
-              placeholder="Working tree (or enter worktree branch)"
+              placeholder="Working tree (or worktree branch)"
               value={diffWorktree}
               onChange={(e) => setDiffWorktree(e.target.value)}
+              style={{ flex: 1 }}
             />
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => void loadDiff(diffWorktree.trim() ? { worktree: diffWorktree.trim() } : undefined)}
+              onClick={() =>
+                void loadDiff(
+                  diffFolder || primaryAlias,
+                  diffWorktree.trim() ? { worktree: diffWorktree.trim() } : undefined,
+                )
+              }
             >
               <GitBranchIcon size={14} />
               <span>Load Diff</span>
@@ -278,14 +499,35 @@ export function CodingWorkbench({
         </div>
       )}
 
-      {tab === 'checkpoints' && (
+      {hasFolders && tab === 'checkpoints' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }} data-testid="workbench-checkpoints-tab">
           <div className="row-actions" style={{ justifyContent: 'space-between' }}>
             <strong style={{ fontSize: 13.5 }}>Visual /rewind Timeline</strong>
-            <button type="button" className="btn btn-sm" onClick={() => void loadCheckpoints()}>
-              <RefreshIcon size={14} />
-              <span>Refresh</span>
-            </button>
+            <div className="row-actions" style={{ gap: 6 }}>
+              <select
+                className="select select-sm mono"
+                aria-label="Checkpoints folder"
+                data-testid="workbench-checkpoints-folder-select"
+                value={checkpointsFolder}
+                onChange={(e) => setCheckpointsFolder(e.target.value)}
+                style={{ maxWidth: 150 }}
+              >
+                <option value="">All Folders</option>
+                {folders.map((f) => (
+                  <option key={f.id} value={f.alias}>
+                    {f.alias}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void loadCheckpoints(checkpointsFolder || undefined)}
+              >
+                <RefreshIcon size={14} />
+                <span>Refresh</span>
+              </button>
+            </div>
           </div>
 
           {checkpoints.length === 0 ? (
@@ -298,6 +540,7 @@ export function CodingWorkbench({
                     <HistoryIcon size={15} />
                     <strong className="mono">{cp.id}</strong>
                     <span className="badge">{cp.kind}</span>
+                    {cp.folder_alias && <span className="badge badge-accent mono">{cp.folder_alias}</span>}
                   </div>
                   <button type="button" className="btn btn-sm" onClick={() => void handlePreviewRewind(cp)}>
                     Preview Rewind

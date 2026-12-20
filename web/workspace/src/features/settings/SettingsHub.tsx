@@ -7,6 +7,8 @@ import type {
   JsonSchemaNode,
   MeshStatusSummary,
   NodeTarget,
+  PersonaSummary,
+  ProjectView,
   SecretMeta,
   SettingsSection,
   WebAuthnCredentialInfo,
@@ -16,6 +18,7 @@ import {
   ClockBellIcon,
   CpuIcon,
   FingerprintIcon,
+  FolderIcon,
   GlobeIcon,
   HistoryIcon,
   KeyVaultIcon,
@@ -37,6 +40,7 @@ import { MeshSettingsScreen } from './MeshSettingsScreen';
 import { ModelsScreen } from './ModelsScreen';
 import { NodesSettingsScreen } from './NodesSettingsScreen';
 import { PersonasScreen } from './PersonasScreen';
+import { ProjectsSettingsScreen } from './ProjectsSettingsScreen';
 import { RevisionsScreen } from './RevisionsScreen';
 import { SecretsScreen } from './SecretsScreen';
 import { SecurityScreen } from './SecurityScreen';
@@ -44,8 +48,13 @@ import { SecurityScreen } from './SecurityScreen';
 interface SettingsHubProps {
   client: AuraWorkspaceClient;
   initialSection?: SettingsSection;
+  deviceId?: string;
   meshStatus?: MeshStatusSummary;
+  personas?: PersonaSummary[];
   nodeTargets?: NodeTarget[];
+  projects?: ProjectView[];
+  onProjectsChanged?: () => Promise<void>;
+  onOpenNewProject?: () => void;
   onTargetsUpdated?: (targets: NodeTarget[]) => void;
   onSectionChange?: (section: SettingsSection) => void;
 }
@@ -59,6 +68,7 @@ interface PendingPasskeyAction {
 }
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
+  { id: 'projects', label: 'Projects' },
   { id: 'models', label: 'Models & Budget' },
   { id: 'personas', label: 'Personas & Staff' },
   { id: 'nodes', label: 'Devices & Nodes' },
@@ -73,6 +83,8 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
 
 function SectionIcon({ id }: { id: SettingsSection }) {
   switch (id) {
+    case 'projects':
+      return <FolderIcon size={15} />;
     case 'models':
       return <CpuIcon size={15} />;
     case 'personas':
@@ -99,8 +111,13 @@ function SectionIcon({ id }: { id: SettingsSection }) {
 export function SettingsHub({
   client,
   initialSection = 'models',
+  deviceId = '',
   meshStatus,
+  personas = [],
   nodeTargets,
+  projects = [],
+  onProjectsChanged,
+  onOpenNewProject,
   onTargetsUpdated,
   onSectionChange,
 }: SettingsHubProps) {
@@ -424,7 +441,19 @@ export function SettingsHub({
         </div>
       )}
 
-      {section === 'nodes' ? (
+      {section === 'projects' ? (
+        <ProjectsSettingsScreen
+          client={client}
+          deviceId={deviceId}
+          personas={personas}
+          nodeTargets={nodeTargets || []}
+          projects={projects}
+          onProjectsChanged={onProjectsChanged || (async () => undefined)}
+          onOpenNewProject={onOpenNewProject || (() => undefined)}
+          onOpenPairNode={() => selectSection('nodes')}
+          onNotice={setNotice}
+        />
+      ) : section === 'nodes' ? (
         <NodesSettingsScreen
           client={client}
           initialTargets={nodeTargets}

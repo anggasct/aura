@@ -12,6 +12,7 @@ use crate::AppState;
 pub const TRAY_ID: &str = "aura-tray";
 pub const TRAY_MENU_SUMMON: &str = "tray_summon";
 pub const TRAY_MENU_PROFILES: &str = "tray_profiles";
+pub const TRAY_MENU_PROFILES_LABEL: &str = "Profiles & Projects";
 pub const TRAY_MENU_PANIC: &str = "tray_panic_kill_switch";
 pub const TRAY_MENU_DIAGNOSTICS: &str = "tray_diagnostics";
 pub const TRAY_MENU_QUIT: &str = "tray_quit";
@@ -97,7 +98,7 @@ impl TrayController {
 pub fn setup_system_tray(app: &App) -> Result<(), tauri::Error> {
     let summon = MenuItemBuilder::with_id(TRAY_MENU_SUMMON, "Summon Aura").build(app)?;
     let profiles =
-        MenuItemBuilder::with_id(TRAY_MENU_PROFILES, "Profiles & Workspaces").build(app)?;
+        MenuItemBuilder::with_id(TRAY_MENU_PROFILES, TRAY_MENU_PROFILES_LABEL).build(app)?;
     let panic =
         MenuItemBuilder::with_id(TRAY_MENU_PANIC, "Pause / Panic Kill-Switch").build(app)?;
     let diagnostics = MenuItemBuilder::with_id(TRAY_MENU_DIAGNOSTICS, "Diagnostics").build(app)?;
@@ -164,4 +165,23 @@ pub fn setup_system_tray(app: &App) -> Result<(), tauri::Error> {
         .build(app)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_profiles_menu_uses_canonical_projects_label() {
+        assert_eq!(TRAY_MENU_PROFILES_LABEL, "Profiles & Projects");
+    }
+
+    #[test]
+    fn tray_controller_updates_and_formats_snapshots() {
+        let ctrl = TrayController::new();
+        assert_eq!(ctrl.current().unwrap().state, TrayState::Idle);
+        let snap = ctrl.update(TrayState::Active, Some("aura")).unwrap();
+        assert_eq!(snap.badge, "active");
+        assert_eq!(snap.tooltip, "Aura — Active Turn (aura)");
+    }
 }
