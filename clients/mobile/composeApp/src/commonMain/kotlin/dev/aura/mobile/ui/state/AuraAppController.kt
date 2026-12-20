@@ -615,14 +615,22 @@ class AuraAppController(
         flushPendingShare()
     }
 
+    private fun updatedBackParents(
+        current: Map<AppRoute, AppRoute>,
+        route: AppRoute,
+        returnTo: AppRoute?,
+    ): Map<AppRoute, AppRoute> = if (returnTo != null && returnTo != route) {
+        current + (route to returnTo)
+    } else {
+        current - route
+    }
+
     fun navigate(route: AppRoute, returnTo: AppRoute? = null) {
         _state.update { st ->
-            val nextParents = if (returnTo != null) {
-                st.routeBackParents + (route to returnTo)
-            } else {
-                st.routeBackParents - route
-            }
-            st.copy(route = route, routeBackParents = nextParents)
+            st.copy(
+                route = route,
+                routeBackParents = updatedBackParents(st.routeBackParents, route, returnTo),
+            )
         }
     }
 
@@ -933,7 +941,7 @@ class AuraAppController(
                                 text = clean,
                                 tierHint = tierHint,
                                 effortHint = effortHint,
-                                executionTarget = executionTarget.takeIf { it.isRemoteNode },
+                                executionTarget = executionTarget,
                             ),
                             idempotencyKey = key,
                         )
@@ -970,7 +978,7 @@ class AuraAppController(
                 tierHint = tierHint,
                 effortHint = effortHint,
                 skill = pinnedSkill,
-                executionTarget = executionTarget.takeIf { it.isRemoteNode },
+                executionTarget = executionTarget,
             )
             val isOnline = _state.value.connectionState != RealtimeConnectionState.DISCONNECTED
             _state.update {
@@ -4904,14 +4912,9 @@ class AuraAppController(
         val avail = _state.value.reviewerAvailable
         val effectiveTab = if (avail) tab else ReviewerSafetyTab.SECURITY_BUDGET
         _state.update { st ->
-            val nextParents = if (returnTo != null) {
-                st.routeBackParents + (AppRoute.REVIEWER_SAFETY to returnTo)
-            } else {
-                st.routeBackParents - AppRoute.REVIEWER_SAFETY
-            }
             st.copy(
                 route = AppRoute.REVIEWER_SAFETY,
-                routeBackParents = nextParents,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.REVIEWER_SAFETY, returnTo),
                 reviewerSafety = st.reviewerSafety.copy(
                     activeTab = effectiveTab,
                     reviewerAvailable = avail,
@@ -6313,8 +6316,10 @@ class AuraAppController(
 
     fun openLiveAgents(returnTo: AppRoute? = null) {
         _state.update { st ->
-            val nextParents = if (returnTo != null) st.routeBackParents + (AppRoute.LIVE_AGENTS to returnTo) else st.routeBackParents - AppRoute.LIVE_AGENTS
-            st.copy(route = AppRoute.LIVE_AGENTS, routeBackParents = nextParents)
+            st.copy(
+                route = AppRoute.LIVE_AGENTS,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.LIVE_AGENTS, returnTo),
+            )
         }
         refreshActivityRuns()
     }
@@ -7652,14 +7657,9 @@ class AuraAppController(
         returnTo: AppRoute? = null,
     ) {
         _state.update { st ->
-            val nextParents = if (returnTo != null) {
-                st.routeBackParents + (AppRoute.FIDUCIARY_CENTER to returnTo)
-            } else {
-                st.routeBackParents - AppRoute.FIDUCIARY_CENTER
-            }
             st.copy(
                 route = AppRoute.FIDUCIARY_CENTER,
-                routeBackParents = nextParents,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.FIDUCIARY_CENTER, returnTo),
                 fiduciaryCenter = st.fiduciaryCenter.copy(
                     activeTab = tab,
                     showEstateCheckinSheet = openCheckinSheet || st.fiduciaryCenter.showEstateCheckinSheet,
@@ -8223,10 +8223,9 @@ class AuraAppController(
 
     fun openMeshSync(returnTo: AppRoute? = AppRoute.SETTINGS) {
         _state.update { st ->
-            val nextParents = if (returnTo != null) st.routeBackParents + (AppRoute.MESH_SYNC to returnTo) else st.routeBackParents - AppRoute.MESH_SYNC
             st.copy(
                 route = AppRoute.MESH_SYNC,
-                routeBackParents = nextParents,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.MESH_SYNC, returnTo),
                 meshSync = st.meshSync.copy(meshAvailable = st.meshAvailable),
             )
         }
@@ -8310,14 +8309,9 @@ class AuraAppController(
         returnTo: AppRoute? = AppRoute.SETTINGS,
     ) {
         _state.update { st ->
-            val nextParents = if (returnTo != null) {
-                st.routeBackParents + (AppRoute.DEVICES_AND_NODES to returnTo)
-            } else {
-                st.routeBackParents - AppRoute.DEVICES_AND_NODES
-            }
             st.copy(
                 route = AppRoute.DEVICES_AND_NODES,
-                routeBackParents = nextParents,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.DEVICES_AND_NODES, returnTo),
                 devicesAndNodesTab = tab,
             )
         }
@@ -8346,14 +8340,9 @@ class AuraAppController(
         returnTo: AppRoute? = AppRoute.WORKSPACE_HUB,
     ) {
         _state.update { st ->
-            val nextParents = if (returnTo != null) {
-                st.routeBackParents + (AppRoute.ACTIVE_NODES to returnTo)
-            } else {
-                st.routeBackParents - AppRoute.ACTIVE_NODES
-            }
             st.copy(
                 route = AppRoute.ACTIVE_NODES,
-                routeBackParents = nextParents,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.ACTIVE_NODES, returnTo),
                 activeNodesTab = tab,
             )
         }
@@ -8423,13 +8412,23 @@ class AuraAppController(
         val sessionId = _state.value.activeSessionId
         if (sessionId.isBlank() || _state.value.isReadOnlyCrossChannel) return
         scope.launch {
-            runCatching {
+            try {
                 api.patchSessionExecutionTarget(
                     baseUrl = paired.baseUrl,
                     credential = paired.credential,
                     sessionId = sessionId,
                     executionTarget = normalized,
                 )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                showToast(e.message.ifBlank { "Failed to persist execution target" }, isError = true)
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to persist execution target", isError = true)
             }
         }
     }
@@ -8457,13 +8456,23 @@ class AuraAppController(
         }
         val paired = _state.value.paired ?: return
         scope.launch {
-            runCatching {
+            try {
                 api.patchSessionExecutionTarget(
                     baseUrl = paired.baseUrl,
                     credential = paired.credential,
                     sessionId = sessionId,
                     executionTarget = target,
                 )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                showToast(e.message.ifBlank { "Failed to persist execution target" }, isError = true)
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to persist execution target", isError = true)
             }
         }
     }

@@ -328,10 +328,14 @@ fun AuraAppRoot(
                             controller.openFiduciaryCenter(
                                 tab = dev.aura.mobile.ui.state.FiduciaryTab.ESTATE,
                                 openCheckinSheet = true,
-                                returnTo = state.route,
+                                returnTo = state.route.takeIf { it != AppRoute.FIDUCIARY_CENTER },
                             )
                         },
-                        onOpenMesh = { controller.openMeshSync(returnTo = state.route) },
+                        onOpenMesh = {
+                            controller.openMeshSync(
+                                returnTo = state.route.takeIf { it != AppRoute.MESH_SYNC },
+                            )
+                        },
                     )
                     AnimatedContent(
                         targetState = state.route,

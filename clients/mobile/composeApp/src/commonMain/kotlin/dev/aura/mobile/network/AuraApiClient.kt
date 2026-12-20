@@ -127,6 +127,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 
@@ -466,8 +467,8 @@ class AuraApiClient(
         sessionId: String,
         executionTarget: ExecutionTarget,
     ): PatchSessionResponse {
-        require(sessionId.isNotBlank()) { "invalid session_id" }
-        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$sessionId"
+        val encodedSession = encodeSafeSessionPath(sessionId)
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$encodedSession"
         val response = httpClient.patch(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)
@@ -732,9 +733,9 @@ class AuraApiClient(
         deviceId: String,
         workspaceAlias: String,
     ): NodeWorkspaceApproveResponse {
-        require(deviceId.isNotBlank() && '/' !in deviceId) { "invalid device_id" }
-        require(workspaceAlias.isNotBlank() && '/' !in workspaceAlias) { "invalid workspace_alias" }
-        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$deviceId/workspaces/$workspaceAlias/approve"
+        val safeDeviceId = requireSafePathSegment(deviceId, "device_id")
+        val safeAlias = requireSafePathSegment(workspaceAlias, "workspace_alias")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$safeDeviceId/workspaces/$safeAlias/approve"
         val response = httpClient.post(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
         }
@@ -747,9 +748,9 @@ class AuraApiClient(
         deviceId: String,
         workspaceAlias: String,
     ): NodeWorkspaceDisableResponse {
-        require(deviceId.isNotBlank() && '/' !in deviceId) { "invalid device_id" }
-        require(workspaceAlias.isNotBlank() && '/' !in workspaceAlias) { "invalid workspace_alias" }
-        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$deviceId/workspaces/$workspaceAlias/disable"
+        val safeDeviceId = requireSafePathSegment(deviceId, "device_id")
+        val safeAlias = requireSafePathSegment(workspaceAlias, "workspace_alias")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$safeDeviceId/workspaces/$safeAlias/disable"
         val response = httpClient.post(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
         }
@@ -761,8 +762,8 @@ class AuraApiClient(
         credential: String,
         deviceId: String,
     ): NodePanicResponse {
-        require(deviceId.isNotBlank() && '/' !in deviceId) { "invalid device_id" }
-        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$deviceId/panic"
+        val safeDeviceId = requireSafePathSegment(deviceId, "device_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$safeDeviceId/panic"
         val response = httpClient.post(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
         }
@@ -773,10 +774,10 @@ class AuraApiClient(
         baseUrl: String,
         credential: String,
         deviceId: String,
-        request: NodeResumeRequest = NodeResumeRequest(),
+        request: NodeResumeRequest,
     ): NodeResumeResponse {
-        require(deviceId.isNotBlank() && '/' !in deviceId) { "invalid device_id" }
-        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$deviceId/resume"
+        val safeDeviceId = requireSafePathSegment(deviceId, "device_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$safeDeviceId/resume"
         val response = httpClient.post(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)
@@ -1191,6 +1192,42 @@ class AuraApiClient(
             setBody(AuraWireJson.encodeToString(SystemRestartRequest.serializer(), request))
         }
         return decodeOrThrow(response)
+    }
+
+    private fun requireSafePathSegment(raw: String, label: String): String {
+        require(raw.isNotEmpty() && raw.length <= 128) { "invalid $label" }
+        require(raw != "." && raw != "..") { "invalid $label" }
+        for (ch in raw) {
+            require(
+                ch.code > 0x20 &&
+                    ch.code != 0x7F &&
+                    ch != '/' &&
+                    ch != '\\' &&
+                    ch != '?' &&
+                    ch != '#' &&
+                    ch != '%',
+            ) { "invalid $label" }
+        }
+        return raw.encodeURLPathPart()
+    }
+
+    private fun encodeSafeSessionPath(raw: String): String {
+        require(raw.isNotEmpty() && raw.length <= 256) { "invalid session_id" }
+        for (ch in raw) {
+            require(
+                ch.code > 0x20 &&
+                    ch.code != 0x7F &&
+                    ch != '\\' &&
+                    ch != '?' &&
+                    ch != '#' &&
+                    ch != '%',
+            ) { "invalid session_id" }
+        }
+        val segments = raw.split('/')
+        require(segments.isNotEmpty() && segments.all { it.isNotEmpty() && it != "." && it != ".." }) {
+            "invalid session_id"
+        }
+        return segments.joinToString("/") { it.encodeURLPathPart() }
     }
 
     private suspend inline fun <reified T> decodeOrThrow(response: HttpResponse): T {

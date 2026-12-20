@@ -316,4 +316,4 @@ fun defaultBackRouteFor(route: AppRoute): AppRoute = when (route) {
 fun resolveBackRoute(
     route: AppRoute,
     recordedParent: AppRoute? = null,
-): AppRoute = recordedParent ?: defaultBackRouteFor(route)
+): AppRoute = recordedParent?.takeIf { it != route } ?: defaultBackRouteFor(route)

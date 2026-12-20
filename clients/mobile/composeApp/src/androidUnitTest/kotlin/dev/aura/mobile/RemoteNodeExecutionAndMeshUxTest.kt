@@ -1,5 +1,9 @@
 package dev.aura.mobile
 
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
 import dev.aura.mobile.domain.ApprovalCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairingCoordinator
@@ -14,11 +18,13 @@ import dev.aura.mobile.protocol.ExecutionTarget
 import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.IssuePairCodeRequest
 import dev.aura.mobile.protocol.NodePresenceChangedPayload
+import dev.aura.mobile.protocol.NodeResumeRequest
 import dev.aura.mobile.protocol.NodeTargetItem
 import dev.aura.mobile.protocol.NodeWorkspaceSummary
 import dev.aura.mobile.protocol.PairedDeviceItem
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TurnEvent
+import dev.aura.mobile.protocol.UnlockProof
 import dev.aura.mobile.security.DevicePublicKey
 import dev.aura.mobile.security.HardwareKeyStore
 import dev.aura.mobile.security.PairedDeviceState
@@ -27,6 +33,7 @@ import dev.aura.mobile.security.UnlockSignature
 import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
+import dev.aura.mobile.ui.components.IsoQrEncoder
 import dev.aura.mobile.ui.components.TurnOverrideKind
 import dev.aura.mobile.ui.components.buildActiveOverrideChips
 import dev.aura.mobile.ui.components.encodeQrMatrix
@@ -150,6 +157,8 @@ class RemoteNodeExecutionAndMeshUxTest {
         assertEquals(AppRoute.CHAT, resolveBackRoute(AppRoute.LIVE_AGENTS, AppRoute.CHAT))
         assertEquals(AppRoute.WORKSPACE_HUB, resolveBackRoute(AppRoute.LIVE_AGENTS, AppRoute.WORKSPACE_HUB))
         assertEquals(AppRoute.SETTINGS, resolveBackRoute(AppRoute.MESH_SYNC, null))
+        assertEquals(AppRoute.SETTINGS, resolveBackRoute(AppRoute.MESH_SYNC, AppRoute.MESH_SYNC))
+        assertEquals(AppRoute.SETTINGS, resolveBackRoute(AppRoute.FIDUCIARY_CENTER, AppRoute.FIDUCIARY_CENTER))
     }
 
     @Test
@@ -283,6 +292,19 @@ class RemoteNodeExecutionAndMeshUxTest {
         assertNotNull(qrMatrix)
         assertTrue(qrMatrix!!.size >= 21)
 
+        val isoMatrix = IsoQrEncoder.encode(execIssued.uri)
+        assertNotNull(isoMatrix)
+        val scale = 4
+        val w = isoMatrix!!.size * scale
+        val pixels = IntArray(w * w)
+        for (y in 0 until w) {
+            for (x in 0 until w) {
+                pixels[y * w + x] = if (isoMatrix.get(x / scale, y / scale)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+            }
+        }
+        val decoded = MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(RGBLuminanceSource(w, w, pixels))))
+        assertEquals(execIssued.uri, decoded.text)
+
         controller.openAddNodeWizard(AddNodeRoleOption.STANDALONE_MESH)
         assertEquals(AddNodeRoleOption.STANDALONE_MESH, controller.state.value.addNodeWizard.selectedRole)
         controller.issueNodePairCode()
@@ -302,9 +324,19 @@ class RemoteNodeExecutionAndMeshUxTest {
         val patchedBodies = mutableListOf<String>()
         val sentMessageBodies = mutableListOf<String>()
         val calledPaths = mutableListOf<String>()
+        val signedPayloads = mutableListOf<String>()
+        val resumeBodies = mutableListOf<JsonObject>()
         var forceOfflineConflict = false
+        var failResumePreview = false
+        val reqDigest = "1".repeat(64)
+        val prevDigest = "2".repeat(64)
+        val serverNonce = "a".repeat(32)
 
-        val (controller, realtime, _) = createController(backgroundScope, dispatcher) { req ->
+        val (controller, realtime, _) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+            onSign = { bytes -> signedPayloads.add(bytes.decodeToString()) },
+        ) { req ->
             calledPaths.add("${req.method.value} ${req.url.encodedPath}")
             when {
                 req.url.encodedPath == "/v1/app/node/targets" -> respondJson(
@@ -363,12 +395,43 @@ class RemoteNodeExecutionAndMeshUxTest {
                         respondJson("""{"kind":"turn","turn_id":"t1","session_id":"main/app/abc","state":"accepted"}""")
                     }
                 }
+                req.url.encodedPath == "/v1/app/operations/nodes.resume/preview" -> {
+                    if (failResumePreview) {
+                        respondJson("""{"error":{"code":"forbidden","message":"preview denied"}}""", HttpStatusCode.Forbidden)
+                    } else {
+                        respondJson(
+                            """
+                            {
+                              "operation_id": "nodes.resume",
+                              "request_digest": "$reqDigest",
+                              "preview_digest": "$prevDigest",
+                              "unlock_required": true,
+                              "risk": "trust_grant"
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                }
+                req.url.encodedPath == "/v1/app/operations/nodes.resume/challenge" -> {
+                    respondJson(
+                        """
+                        {
+                          "nonce": "$serverNonce",
+                          "operation_id": "nodes.resume",
+                          "device_id": "dev_mobile01",
+                          "request_digest": "$reqDigest",
+                          "preview_digest": "$prevDigest",
+                          "expires_at": "2026-12-20T12:05:00Z"
+                        }
+                        """.trimIndent(),
+                    )
+                }
                 req.url.encodedPath == "/v1/app/node/dev_linuxbox1/panic" -> {
                     respondJson("""{"device_id":"dev_linuxbox1","panic_halted":true}""")
                 }
                 req.url.encodedPath == "/v1/app/node/dev_linuxbox1/resume" -> {
                     val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
-                    assertNotNull(body["unlock_proof"])
+                    resumeBodies.add(body)
                     respondJson("""{"device_id":"dev_linuxbox1","panic_halted":false}""")
                 }
                 req.url.encodedPath == "/v1/app/node/dev_linuxbox1/workspaces/notes/approve" -> {
@@ -450,15 +513,34 @@ class RemoteNodeExecutionAndMeshUxTest {
         controller.sendMessage("Hits 409 offline")
         runCurrent()
         assertTrue(controller.state.value.toastIsError)
+        forceOfflineConflict = false
 
         controller.panicHaltNode("dev_linuxbox1")
         runCurrent()
         assertTrue(calledPaths.contains("POST /v1/app/node/dev_linuxbox1/panic"))
         assertTrue(controller.state.value.nodeTargets[0].panicHalted)
 
+        failResumePreview = true
         controller.resumeNodeTarget("dev_linuxbox1")
         runCurrent()
+        assertTrue(resumeBodies.isEmpty())
+        assertTrue(controller.state.value.nodeTargets[0].panicHalted)
+        assertTrue(controller.state.value.toastIsError)
+
+        failResumePreview = false
+        controller.resumeNodeTarget("dev_linuxbox1")
+        runCurrent()
+        assertTrue(calledPaths.contains("POST /v1/app/operations/nodes.resume/preview"))
+        assertTrue(calledPaths.contains("POST /v1/app/operations/nodes.resume/challenge"))
         assertTrue(calledPaths.contains("POST /v1/app/node/dev_linuxbox1/resume"))
+        assertEquals(1, resumeBodies.size)
+        assertEquals(reqDigest, resumeBodies[0]["request_digest"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(prevDigest, resumeBodies[0]["preview_digest"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(serverNonce, resumeBodies[0]["unlock_proof"]?.jsonObject?.get("nonce")?.jsonPrimitive?.contentOrNull)
+        assertEquals(
+            "aura-operation-unlock-v1\u0000nodes.resume\u0000dev_mobile01\u0000$reqDigest\u0000$prevDigest\u0000$serverNonce",
+            signedPayloads.last(),
+        )
         assertFalse(controller.state.value.nodeTargets[0].panicHalted)
 
         controller.approveNodeWorkspace("dev_linuxbox1", "notes")
@@ -473,6 +555,70 @@ class RemoteNodeExecutionAndMeshUxTest {
         runCurrent()
         assertEquals(ExecutionTarget.Station, controller.state.value.activeExecutionTarget)
         assertFalse(resolveComposerTargetState(controller.state.value.activeExecutionTarget, controller.state.value.nodeTargets).sendBlocked)
+
+        controller.sendMessage("Back on station explicitly")
+        runCurrent()
+        val stationMsgJson = AuraWireJson.parseToJsonElement(sentMessageBodies.last()).jsonObject
+        val stationTargetObj = stationMsgJson["execution_target"]?.jsonObject
+        assertNotNull(stationTargetObj)
+        assertEquals("station", stationTargetObj!!["mode"]?.jsonPrimitive?.contentOrNull)
+    }
+
+    @Test
+    fun apiClientRejectsPathTraversalAndQueryInjectionFailClosed() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        var networkCalled = false
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler {
+                    networkCalled = true
+                    respondJson("{}")
+                }
+            },
+        )
+        val api = AuraApiClient(engine)
+        val badSegments = listOf("", ".", "..", "../etc", "id/panic", "id\\x", "id?a=1", "id#frag", "id%2f1", "id with space")
+        for (bad in badSegments) {
+            var panicked = false
+            try {
+                api.panicNode("https://aura.example.com", "cred", bad)
+            } catch (_: IllegalArgumentException) {
+                panicked = true
+            }
+            assertTrue("panicNode must reject '$bad'", panicked)
+
+            var wsRejected = false
+            try {
+                api.approveNodeWorkspace("https://aura.example.com", "cred", "dev_ok", bad)
+            } catch (_: IllegalArgumentException) {
+                wsRejected = true
+            }
+            assertTrue("approveNodeWorkspace must reject '$bad'", wsRejected)
+        }
+        val badSessions = listOf("", "main/../secret", "main/app/id?x=1", "main/app/id#h", "main/app/id%2f1", "main//app")
+        for (bad in badSessions) {
+            var rejected = false
+            try {
+                api.patchSessionExecutionTarget("https://aura.example.com", "cred", bad, ExecutionTarget.Station)
+            } catch (_: IllegalArgumentException) {
+                rejected = true
+            }
+            assertTrue("patchSessionExecutionTarget must reject '$bad'", rejected)
+        }
+        val dummyResume = NodeResumeRequest(
+            requestDigest = "1".repeat(64),
+            previewDigest = "2".repeat(64),
+            unlockProof = UnlockProof("a".repeat(32), "ecdsa_p256_der", "BBBB"),
+        )
+        var resumeRejected = false
+        try {
+            api.resumeNode("https://aura.example.com", "cred", "../admin", dummyResume)
+        } catch (_: IllegalArgumentException) {
+            resumeRejected = true
+        }
+        assertTrue(resumeRejected)
+        assertFalse(networkCalled)
     }
 
     @Test
@@ -585,6 +731,7 @@ class RemoteNodeExecutionAndMeshUxTest {
     private fun createController(
         scope: CoroutineScope,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        onSign: (ByteArray) -> Unit = {},
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> io.ktor.client.request.HttpResponseData,
     ): Triple<AuraAppController, AuraRealtimeClient, InMemoryStore> {
         val engine = MockEngine(
@@ -606,7 +753,7 @@ class RemoteNodeExecutionAndMeshUxTest {
                 publicKeyAlg = "ecdsa_p256",
             ),
         )
-        val hw = FakeHardwareKeyStore()
+        val hw = FakeHardwareKeyStore(onSign)
         val controller = AuraAppController(
             scope = scope,
             api = api,
@@ -643,7 +790,9 @@ class RemoteNodeExecutionAndMeshUxTest {
         headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
     )
 
-    private class FakeHardwareKeyStore : HardwareKeyStore {
+    private class FakeHardwareKeyStore(
+        private val onSign: (ByteArray) -> Unit = {},
+    ) : HardwareKeyStore {
         override suspend fun ensureUnlockKeyPair(): DevicePublicKey =
             DevicePublicKey("ecdsa_p256", "AAAA")
 
@@ -651,7 +800,10 @@ class RemoteNodeExecutionAndMeshUxTest {
             canonicalMessage: ByteArray,
             promptTitle: String,
             promptSubtitle: String,
-        ): UnlockSignature = UnlockSignature("ecdsa_p256_der", "BBBB")
+        ): UnlockSignature {
+            onSign(canonicalMessage)
+            return UnlockSignature("ecdsa_p256_der", "BBBB")
+        }
 
         override suspend fun deleteUnlockKey() = Unit
     }

@@ -2,6 +2,8 @@ package dev.aura.mobile.protocol
 
 import dev.aura.mobile.crypto.PlatformCrypto
 import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -181,8 +183,10 @@ data class ContinueSessionResponse(
     @SerialName("created_at") val createdAt: String,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ExecutionTarget(
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     val mode: String = MODE_STATION,
     @SerialName("device_id") val deviceId: String? = null,
     @SerialName("workspace_alias") val workspaceAlias: String? = null,

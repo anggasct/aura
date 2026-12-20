@@ -338,7 +338,9 @@ data class NodePanicResponse(
 
 @Serializable
 data class NodeResumeRequest(
-    @SerialName("unlock_proof") val unlockProof: UnlockProof? = null,
+    @SerialName("request_digest") val requestDigest: String,
+    @SerialName("preview_digest") val previewDigest: String,
+    @SerialName("unlock_proof") val unlockProof: UnlockProof,
 )
 
 @Serializable

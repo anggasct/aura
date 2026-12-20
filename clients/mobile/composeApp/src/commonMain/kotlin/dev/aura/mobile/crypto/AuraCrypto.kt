@@ -63,7 +63,6 @@ object AuraCrypto {
     private const val APPROVAL_UNLOCK_PREFIX = "aura-approval-unlock-v1"
     private const val OPERATION_UNLOCK_PREFIX = "aura-operation-unlock-v1"
     private const val REVIEWER_RESUME_PREFIX = "aura-reviewer-resume-v1"
-    private const val NODE_RESUME_PREFIX = "aura-node-resume-v1"
     const val CONFIG_APPLY_DOMAIN = "aura-config-apply-v1"
     private val VALID_UNLOCK_ACTIONS = setOf("approve", "allow_standing", "allow_scoped")
 
@@ -207,22 +206,6 @@ object AuraCrypto {
         return joinNullDelimited(
             listOf(
                 REVIEWER_RESUME_PREFIX.encodeToByteArray(),
-                deviceId.encodeToByteArray(),
-                nonce.encodeToByteArray(),
-            ),
-        )
-    }
-
-    fun buildNodeResumeMessage(
-        deviceId: String,
-        nonce: String,
-    ): ByteArray {
-        require(deviceId.isNotEmpty() && '\u0000' !in deviceId) { "invalid device_id" }
-        require(nonce.isNotEmpty() && '\u0000' !in nonce) { "invalid challenge nonce" }
-
-        return joinNullDelimited(
-            listOf(
-                NODE_RESUME_PREFIX.encodeToByteArray(),
                 deviceId.encodeToByteArray(),
                 nonce.encodeToByteArray(),
             ),

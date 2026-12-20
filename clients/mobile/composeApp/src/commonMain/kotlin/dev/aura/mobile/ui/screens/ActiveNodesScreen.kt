@@ -136,6 +136,7 @@ fun ActiveNodesScreen(
                 onRevokeNode = onRevokeAmbientNode,
                 onActuateNode = onActuateAmbientNode,
                 onUpsertRule = onUpsertAmbientRule,
+                showTopBar = false,
                 modifier = Modifier.weight(1f),
             )
         } else {
