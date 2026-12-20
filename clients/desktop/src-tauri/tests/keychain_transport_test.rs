@@ -26,6 +26,8 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio_tungstenite::accept_hdr_async;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 
 struct FixedPrompter(bool);
@@ -250,6 +252,7 @@ async fn keychain_zero_leak_pairing_and_proxied_api_request() {
                 path: "/v1/app/web/me".to_string(),
                 headers: spoof_headers,
                 body: None,
+                body_base64: None,
                 skip_identity_cache: false,
             },
         )
@@ -269,6 +272,7 @@ async fn keychain_zero_leak_pairing_and_proxied_api_request() {
                 path: "/v1/app/web/me?token=leak".to_string(),
                 headers: HashMap::new(),
                 body: None,
+                body_base64: None,
                 skip_identity_cache: false,
             },
         )
@@ -354,6 +358,10 @@ fn canonical_unlock_challenge_signing_requires_user_presence() {
             base_revision: 7,
             payload_sha256: digest,
         },
+        UnlockChallenge::ReviewerResume {
+            device_id: "dev-1".to_string(),
+            nonce,
+        },
     ];
 
     let deny = FixedPrompter(false);
@@ -401,6 +409,7 @@ fn capabilities_default_json_enforces_least_privilege() {
 struct RecordingSink {
     texts: Mutex<Vec<String>>,
     binaries: Mutex<Vec<Vec<u8>>>,
+    closed_reasons: Mutex<Vec<String>>,
     notify: Notify,
 }
 
@@ -415,7 +424,8 @@ impl WsFrameSink for RecordingSink {
         self.notify.notify_waiters();
     }
 
-    fn on_closed(&self, _connection_id: &str, _reason: String) {
+    fn on_closed(&self, _connection_id: &str, reason: String) {
+        self.closed_reasons.lock().unwrap().push(reason);
         self.notify.notify_waiters();
     }
 }
@@ -513,6 +523,7 @@ async fn multiplexed_ws_attaches_keychain_bearer_and_relays_text_and_binary() {
     let sink = Arc::new(RecordingSink {
         texts: Mutex::new(Vec::new()),
         binaries: Mutex::new(Vec::new()),
+        closed_reasons: Mutex::new(Vec::new()),
         notify: Notify::new(),
     });
 
@@ -557,5 +568,286 @@ async fn multiplexed_ws_attaches_keychain_bearer_and_relays_text_and_binary() {
 
     ws.close("conn-1").await.unwrap();
     assert_eq!(ws.active_count(), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn proxied_api_request_decodes_body_base64_matching_sha256() {
+    let mem_store = Arc::new(MemorySecretStore::new());
+    let keychain = KeychainService::new(mem_store);
+    let transport = TransportService::new(keychain.clone()).unwrap();
+
+    let server_key = SigningKey::generate(&mut OsRng);
+    let fp = format!(
+        "sha256:{}",
+        hex::encode(Sha256::digest(server_key.verifying_key().to_bytes()))
+    );
+    let token = "aura_dev_upload_secret";
+    let raw_bytes: Vec<u8> = vec![
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x80, 0xfe, 0x01, 0x02,
+    ];
+    let expected_sha = hex::encode(Sha256::digest(&raw_bytes));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let base_url_clone = base_url.clone();
+    let expected_sha_clone = expected_sha.clone();
+
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                let n = socket.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let header_end = pos + 4;
+                    let header_str = String::from_utf8_lossy(&req_buf[..header_end]).to_string();
+                    let content_len = header_str
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            if k.eq_ignore_ascii_case("content-length") {
+                                v.trim().parse::<usize>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    while req_buf.len() < header_end + content_len {
+                        let more = socket.read(&mut tmp).await.unwrap();
+                        if more == 0 {
+                            break;
+                        }
+                        req_buf.extend_from_slice(&tmp[..more]);
+                    }
+                    let first_line = header_str.lines().next().unwrap_or("");
+                    let parts: Vec<&str> = first_line.split_whitespace().collect();
+                    let method = parts.first().copied().unwrap_or("");
+                    let target = parts.get(1).copied().unwrap_or("");
+                    let end = (header_end + content_len).min(req_buf.len());
+                    let body_slice = &req_buf[header_end..end];
+
+                    let (status, resp_body) =
+                        if method == "GET" && target.starts_with("/v1/app/identity?nonce=") {
+                            let nonce = target.trim_start_matches("/v1/app/identity?nonce=");
+                            let proof = sign_identity_proof(&server_key, nonce, &base_url_clone);
+                            ("200 OK", serde_json::to_string(&proof).unwrap())
+                        } else if method == "POST" && target == "/v1/app/attachments" {
+                            let got_sha = hex::encode(Sha256::digest(body_slice));
+                            if got_sha == expected_sha_clone {
+                                (
+                                    "200 OK",
+                                    serde_json::json!({
+                                        "sha256": got_sha,
+                                        "size": body_slice.len()
+                                    })
+                                    .to_string(),
+                                )
+                            } else {
+                                (
+                                    "400 Bad Request",
+                                    serde_json::json!({
+                                        "error": {
+                                            "code": "sha256_mismatch",
+                                            "message": "content sha256 mismatch"
+                                        }
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                        } else {
+                            ("404 Not Found", r#"{"error":"not_found"}"#.to_string())
+                        };
+
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                    break;
+                }
+            }
+        }
+    });
+
+    keychain.store_bearer_token("binprof", token).unwrap();
+    keychain.store_pinned_fingerprint("binprof", &fp).unwrap();
+
+    let dir = tempdir().unwrap();
+    let profiles = ProfileStore::open(dir.path()).unwrap();
+    let profile = profiles
+        .upsert(ProfileUpsertInput {
+            id: "binprof".to_string(),
+            name: "Binary Upload".to_string(),
+            mode: ConnectionMode::Local,
+            base_url,
+            workspace_path: None,
+            mesh_remote_url: None,
+            device_id: Some("dev-bin".to_string()),
+            pinned_fingerprint: Some(fp),
+        })
+        .unwrap();
+
+    let invalid_err = transport
+        .api_request(
+            &profile,
+            ApiRequestInput {
+                profile_id: "binprof".to_string(),
+                method: "POST".to_string(),
+                path: "/v1/app/attachments".to_string(),
+                headers: HashMap::new(),
+                body: None,
+                body_base64: Some("not!valid!base64".to_string()),
+                skip_identity_cache: false,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(invalid_err.code, ErrorCode::InvalidArgument);
+
+    let mut headers = HashMap::new();
+    headers.insert("Content-Type".to_string(), "image/png".to_string());
+    headers.insert("X-Aura-Content-SHA256".to_string(), expected_sha.clone());
+    let resp = transport
+        .api_request(
+            &profile,
+            ApiRequestInput {
+                profile_id: "binprof".to_string(),
+                method: "POST".to_string(),
+                path: "/v1/app/attachments".to_string(),
+                headers,
+                body: None,
+                body_base64: Some(BASE64.encode(&raw_bytes)),
+                skip_identity_cache: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert!(resp.body.contains(&expected_sha));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn ws_close_code_4001_emits_device_revoked_reason() {
+    let mem_store = Arc::new(MemorySecretStore::new());
+    let keychain = KeychainService::new(mem_store);
+    let transport = TransportService::new(keychain.clone()).unwrap();
+    let ws = WsManager::new(keychain.clone());
+
+    let server_key = SigningKey::generate(&mut OsRng);
+    let fp = format!(
+        "sha256:{}",
+        hex::encode(Sha256::digest(server_key.verifying_key().to_bytes()))
+    );
+    let token = "aura_dev_ws_revoke";
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let base_url_clone = base_url.clone();
+
+    let server = tokio::spawn(async move {
+        let (mut id_sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = id_sock.read(&mut buf).await.unwrap();
+        let req_text = String::from_utf8_lossy(&buf[..n]);
+        let target = req_text
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        let nonce = target.trim_start_matches("/v1/app/identity?nonce=");
+        let proof = sign_identity_proof(&server_key, nonce, &base_url_clone);
+        let body = serde_json::to_string(&proof).unwrap();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        id_sock.write_all(resp.as_bytes()).await.unwrap();
+        let _ = id_sock.shutdown().await;
+
+        let (ws_sock, _) = listener.accept().await.unwrap();
+        let mut ws_stream = accept_hdr_async(ws_sock, |req: &Request, resp: Response| {
+            assert_eq!(
+                req.uri().path_and_query().map(|pq| pq.as_str()),
+                Some("/v1/app/realtime?hub_epoch=epoch-1&last_ws_seq=9")
+            );
+            Ok(resp)
+        })
+        .await
+        .unwrap();
+
+        ws_stream
+            .send(Message::Close(Some(CloseFrame {
+                code: CloseCode::from(4001u16),
+                reason: String::from("device_revoked").into(),
+            })))
+            .await
+            .unwrap();
+    });
+
+    keychain.store_bearer_token("wsrev", token).unwrap();
+    keychain.store_pinned_fingerprint("wsrev", &fp).unwrap();
+
+    let dir = tempdir().unwrap();
+    let profiles = ProfileStore::open(dir.path()).unwrap();
+    let profile = profiles
+        .upsert(ProfileUpsertInput {
+            id: "wsrev".to_string(),
+            name: "WS Revoke".to_string(),
+            mode: ConnectionMode::Local,
+            base_url,
+            workspace_path: None,
+            mesh_remote_url: None,
+            device_id: Some("dev-rev".to_string()),
+            pinned_fingerprint: Some(fp),
+        })
+        .unwrap();
+
+    let sink = Arc::new(RecordingSink {
+        texts: Mutex::new(Vec::new()),
+        binaries: Mutex::new(Vec::new()),
+        closed_reasons: Mutex::new(Vec::new()),
+        notify: Notify::new(),
+    });
+
+    ws.connect(
+        "conn-rev",
+        &profile,
+        &transport,
+        "/v1/app/realtime?hub_epoch=epoch-1&last_ws_seq=9",
+        sink.clone(),
+    )
+    .await
+    .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if !sink.closed_reasons.lock().unwrap().is_empty() {
+                break;
+            }
+            sink.notify.notified().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        sink.closed_reasons.lock().unwrap().as_slice(),
+        &["device_revoked".to_string()]
+    );
     server.abort();
 }

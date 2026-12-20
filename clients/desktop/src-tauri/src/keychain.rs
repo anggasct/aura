@@ -14,6 +14,7 @@ const KEYRING_SERVICE: &str = "dev.kirana.aura.desktop";
 const APPROVAL_UNLOCK_PREFIX: &str = "aura-approval-unlock-v1";
 const OPERATION_UNLOCK_PREFIX: &str = "aura-operation-unlock-v1";
 const CONFIG_APPLY_PREFIX: &str = "aura-config-apply-v1";
+const REVIEWER_RESUME_PREFIX: &str = "aura-reviewer-resume-v1";
 
 pub trait SecretStore: Send + Sync {
     fn get(&self, account: &str) -> Result<Option<Zeroizing<String>>, DesktopError>;
@@ -155,6 +156,8 @@ pub enum UnlockChallenge {
         base_revision: i64,
         payload_sha256: String,
     },
+    #[serde(rename = "aura-reviewer-resume-v1")]
+    ReviewerResume { device_id: String, nonce: String },
 }
 
 pub trait UserPresencePrompter: Send + Sync {
@@ -193,6 +196,9 @@ pub fn format_unlock_confirmation_summary(challenge: &UnlockChallenge) -> String
             format!(
                 "Confirm Aura configuration change\nBase revision: {base_revision}\nDigest: {prefix}..."
             )
+        }
+        UnlockChallenge::ReviewerResume { device_id, .. } => {
+            format!("Confirm Aura action reviewer resume\nDevice: {device_id}")
         }
     }
 }
@@ -316,7 +322,8 @@ impl KeychainService {
         let nonce = match challenge {
             UnlockChallenge::Approval { nonce, .. }
             | UnlockChallenge::Operation { nonce, .. }
-            | UnlockChallenge::ConfigApply { nonce, .. } => nonce.clone(),
+            | UnlockChallenge::ConfigApply { nonce, .. }
+            | UnlockChallenge::ReviewerResume { nonce, .. } => nonce.clone(),
         };
         Ok(UnlockSignature {
             nonce,
@@ -483,6 +490,17 @@ pub fn build_unlock_message(challenge: &UnlockChallenge) -> Result<Vec<u8>, Desk
                 ],
             )
         }
+        UnlockChallenge::ReviewerResume { device_id, nonce } => {
+            if device_id.trim().is_empty() || nonce.len() < 32 {
+                return Err(DesktopError::invalid_argument(
+                    "reviewer resume unlock challenge fields are incomplete",
+                ));
+            }
+            join_nul_fields(
+                REVIEWER_RESUME_PREFIX,
+                &[device_id.as_str(), nonce.as_str()],
+            )
+        }
     }
 }
 
@@ -502,4 +520,72 @@ fn join_nul_fields(prefix: &str, fields: &[&str]) -> Result<Vec<u8>, DesktopErro
         out.extend_from_slice(field.as_bytes());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use ed25519_dalek::{Signature, VerifyingKey};
+
+    use super::*;
+
+    struct AllowPrompter;
+
+    impl UserPresencePrompter for AllowPrompter {
+        fn confirm(&self, _summary: &str) -> Result<bool, DesktopError> {
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn reviewer_resume_unlock_challenge_deserializes_and_signs_canonical_payload() {
+        let json = r#"{
+            "domain": "aura-reviewer-resume-v1",
+            "device_id": "dev-42",
+            "nonce": "0123456789abcdef0123456789abcdef"
+        }"#;
+        let challenge: UnlockChallenge = serde_json::from_str(json).unwrap();
+        let msg = build_unlock_message(&challenge).unwrap();
+        assert_eq!(
+            msg,
+            b"aura-reviewer-resume-v1\x00dev-42\x000123456789abcdef0123456789abcdef"
+        );
+
+        let keychain = KeychainService::new(Arc::new(MemorySecretStore::new()));
+        let pub_b64 = keychain
+            .generate_or_load_ed25519_pubkey("reviewer")
+            .unwrap();
+        let pub_bytes: [u8; 32] = BASE64.decode(&pub_b64).unwrap().try_into().unwrap();
+        let vk = VerifyingKey::from_bytes(&pub_bytes).unwrap();
+
+        let signed = keychain
+            .sign_unlock_challenge_with_prompter("reviewer", &challenge, &AllowPrompter)
+            .unwrap();
+        assert_eq!(signed.nonce, "0123456789abcdef0123456789abcdef");
+        assert_eq!(signed.sig_format, "ed25519");
+        let sig_bytes: [u8; 64] = BASE64
+            .decode(&signed.signature_b64)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let sig = Signature::from_bytes(&sig_bytes);
+        vk.verify_strict(&msg, &sig).unwrap();
+
+        let short_nonce = UnlockChallenge::ReviewerResume {
+            device_id: "dev-42".to_string(),
+            nonce: "short".to_string(),
+        };
+        assert_eq!(
+            build_unlock_message(&short_nonce).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+
+        let empty_device = UnlockChallenge::ReviewerResume {
+            device_id: "   ".to_string(),
+            nonce: "0123456789abcdef0123456789abcdef".to_string(),
+        };
+        assert_eq!(
+            build_unlock_message(&empty_device).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+    }
 }

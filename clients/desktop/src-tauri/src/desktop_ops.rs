@@ -303,6 +303,19 @@ pub fn validate_path_within_workspaces(
     Ok(canonical)
 }
 
+pub fn format_windows_explorer_target(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        if let Some(unc) = rest.strip_prefix(r"UNC\") {
+            return format!(r"\\{unc}");
+        }
+        if let Some(unc) = rest.strip_prefix(r"unc\") {
+            return format!(r"\\{unc}");
+        }
+        return rest.to_string();
+    }
+    raw.to_string()
+}
+
 pub fn reveal_path_in_os(path: &Path, allowed_roots: &[PathBuf]) -> Result<(), DesktopError> {
     let canonical = validate_path_within_workspaces(path, allowed_roots)?;
     let path_str = canonical.to_string_lossy();
@@ -312,31 +325,70 @@ pub fn reveal_path_in_os(path: &Path, allowed_roots: &[PathBuf]) -> Result<(), D
         ));
     }
 
-    #[cfg(target_os = "macos")]
-    let status = Command::new("open")
-        .arg("-R")
-        .arg("--")
-        .arg(&canonical)
-        .status();
     #[cfg(target_os = "windows")]
-    let status = Command::new("explorer")
-        .arg(format!("/select,{}", canonical.display()))
-        .status();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let status = {
-        let target = if canonical.is_dir() {
-            canonical.as_path()
-        } else {
-            canonical.parent().unwrap_or(canonical.as_path())
-        };
-        Command::new("xdg-open").arg("--").arg(target).status()
-    };
+    {
+        let target = format_windows_explorer_target(&path_str);
+        Command::new("explorer")
+            .arg(format!("/select,{target}"))
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| {
+                DesktopError::new(
+                    ErrorCode::Internal,
+                    "failed to reveal path in OS file manager",
+                )
+            })
+    }
 
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        _ => Err(DesktopError::new(
-            ErrorCode::Internal,
-            "failed to reveal path in OS file manager",
-        )),
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[cfg(target_os = "macos")]
+        let status = Command::new("open")
+            .arg("-R")
+            .arg("--")
+            .arg(&canonical)
+            .status();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let status = {
+            let target = if canonical.is_dir() {
+                canonical.as_path()
+            } else {
+                canonical.parent().unwrap_or(canonical.as_path())
+            };
+            Command::new("xdg-open").arg("--").arg(target).status()
+        };
+
+        match status {
+            Ok(s) if s.success() => Ok(()),
+            _ => Err(DesktopError::new(
+                ErrorCode::Internal,
+                "failed to reveal path in OS file manager",
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_windows_explorer_target_strips_verbatim_prefixes() {
+        assert_eq!(
+            format_windows_explorer_target(r"\\?\C:\Users\alice\repo\main.rs"),
+            r"C:\Users\alice\repo\main.rs"
+        );
+        assert_eq!(
+            format_windows_explorer_target(r"\\?\UNC\fileserver\share\repo\main.rs"),
+            r"\\fileserver\share\repo\main.rs"
+        );
+        assert_eq!(
+            format_windows_explorer_target(r"\\?\unc\fileserver\share\file.txt"),
+            r"\\fileserver\share\file.txt"
+        );
+        assert_eq!(
+            format_windows_explorer_target(r"C:\Users\alice\repo\main.rs"),
+            r"C:\Users\alice\repo\main.rs"
+        );
     }
 }

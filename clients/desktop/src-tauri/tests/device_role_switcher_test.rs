@@ -382,8 +382,16 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
     let ws_dir = dir.path().join("work");
     fs::create_dir_all(&ws_dir).unwrap();
 
+    let env_log = dir.path().join("node_env.log");
     let script = dir.path().join("fake-aura-server");
-    fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s' \"$AURA_NODE_CONFIG_PATH\" > \"{}\"\nsleep 30\n",
+            env_log.display()
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let digest = hex::encode(Sha256::digest(fs::read(&script).unwrap()));
 
@@ -434,8 +442,12 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
 
     let aura_yaml = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
     assert!(aura_yaml.contains("role: \"standby\""));
-    assert!(aura_yaml.contains("device_role: \"standalone\""));
-    assert!(aura_yaml.contains("remote_exec_enabled: false"));
+    assert!(!aura_yaml.contains("\nnode:"));
+    assert!(!aura_yaml.contains("device_role:"));
+    assert!(!aura_yaml.contains("remote_exec_enabled:"));
+    assert!(!profile_dir.join("node.yaml").exists());
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(fs::read_to_string(&env_log).unwrap(), "");
 
     let opt_in_mesh =
         HybridMeshConfig::new_standby("https://aura.kirana.dev", "ws-1", "grp-1", false).unwrap();
@@ -460,13 +472,32 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
         .await
         .unwrap();
     assert!(opt_in.remote_exec_enabled);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        fs::read_to_string(&env_log).unwrap(),
+        profile_dir.join("node.yaml").to_string_lossy()
+    );
+    let node_yaml = fs::read_to_string(profile_dir.join("node.yaml")).unwrap();
+    assert!(node_yaml.contains("role: \"standalone\""));
+    assert!(node_yaml.contains("remote_exec_enabled: true"));
+    assert!(node_yaml.contains("alias: \"work\""));
+    let node_mode = fs::metadata(profile_dir.join("node.yaml"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(node_mode, 0o600);
 
     let safe_restarted = supervisor.restart_safe_mode().await.unwrap();
     assert_eq!(safe_restarted.device_role, DeviceRole::StandaloneMesh);
     assert!(safe_restarted.remote_exec_enabled);
     let safe_yaml = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
-    assert!(safe_yaml.contains("remote_exec_enabled: true"));
-    assert!(safe_yaml.contains("alias: \"work\""));
+    assert!(!safe_yaml.contains("\nnode:"));
+    assert!(!safe_yaml.contains("remote_exec_enabled:"));
+    let safe_node_yaml = fs::read_to_string(profile_dir.join("node.yaml")).unwrap();
+    assert!(safe_node_yaml.contains("role: \"standalone\""));
+    assert!(safe_node_yaml.contains("remote_exec_enabled: true"));
+    assert!(safe_node_yaml.contains("alias: \"work\""));
 
     supervisor.stop().await.unwrap();
 }

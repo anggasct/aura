@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
@@ -31,6 +32,7 @@ const IDENTITY_CHALLENGE_PREFIX: &str = "aura-app-identity-v1";
 const MAX_API_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_CONTROL_JSON_BYTES: usize = 64 * 1024;
 const WS_OUTBOUND_CHANNEL_CAP: usize = 256;
+const WS_CLOSE_DEVICE_REVOKED: u16 = 4001;
 const IDENTITY_CACHE_TTL: Duration = Duration::from_secs(300);
 
 const ED25519_SMALL_ORDER_POINTS: [[u8; 32]; 8] = [
@@ -163,7 +165,32 @@ pub struct ApiRequestInput {
     #[serde(default)]
     pub body: Option<String>,
     #[serde(default)]
+    pub body_base64: Option<String>,
+    #[serde(default)]
     pub skip_identity_cache: bool,
+}
+
+pub fn decode_api_request_body(
+    body: Option<String>,
+    body_base64: Option<String>,
+) -> Result<Option<Vec<u8>>, DesktopError> {
+    match (body, body_base64) {
+        (Some(_), Some(_)) => Err(DesktopError::invalid_argument(
+            "API request cannot specify both body and body_base64",
+        )),
+        (None, Some(encoded)) => BASE64.decode(encoded.trim()).map(Some).map_err(|_| {
+            DesktopError::invalid_argument("API request body_base64 is not valid base64")
+        }),
+        (Some(text), None) => Ok(Some(text.into_bytes())),
+        (None, None) => Ok(None),
+    }
+}
+
+pub fn classify_ws_close_reason(frame: Option<&CloseFrame>) -> &'static str {
+    match frame {
+        Some(f) if u16::from(f.code) == WS_CLOSE_DEVICE_REVOKED => "device_revoked",
+        _ => "closed",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -647,6 +674,7 @@ impl TransportService {
                 path: format!("/v1/app/node/{trimmed_id}/panic"),
                 headers,
                 body: Some(body),
+                body_base64: None,
                 skip_identity_cache: false,
             },
         )
@@ -661,6 +689,7 @@ impl TransportService {
         validate_relative_api_path(&input.path)?;
         let method = Method::from_bytes(input.method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| DesktopError::invalid_argument("invalid HTTP method"))?;
+        let request_body = decode_api_request_body(input.body, input.body_base64)?;
         let pinned = self.resolve_authoritative_fingerprint(profile)?;
 
         self.ensure_identity_verified(
@@ -689,8 +718,8 @@ impl TransportService {
         headers.insert(AUTHORIZATION, auth_val);
 
         let mut req_builder = self.client.request(method, &url).headers(headers);
-        if let Some(body) = input.body {
-            req_builder = req_builder.body(body);
+        if let Some(bytes) = request_body {
+            req_builder = req_builder.body(bytes);
         }
 
         let mut resp = req_builder.send().await.map_err(|_| {
@@ -899,7 +928,12 @@ impl WsManager {
                             Some(Ok(Message::Binary(bin))) => {
                                 sink.on_binary(&conn_id, bin.to_vec());
                             }
-                            Some(Ok(Message::Close(_))) | None => {
+                            Some(Ok(Message::Close(frame))) => {
+                                let reason = classify_ws_close_reason(frame.as_ref());
+                                sink.on_closed(&conn_id, reason.to_string());
+                                break;
+                            }
+                            None => {
                                 sink.on_closed(&conn_id, "closed".to_string());
                                 break;
                             }
@@ -1057,4 +1091,58 @@ pub fn build_ws_url(base_url: &str, path: &str) -> Result<String, DesktopError> 
         ));
     }
     Ok(joined.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    use super::*;
+
+    #[test]
+    fn decode_api_request_body_decodes_base64_preserving_exact_sha256() {
+        let raw = vec![
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0xed,
+        ];
+        let encoded = BASE64.encode(&raw);
+        let decoded = decode_api_request_body(None, Some(encoded)).unwrap();
+        let decoded = decoded.unwrap();
+        assert_eq!(decoded, raw);
+        assert_eq!(
+            hex::encode(Sha256::digest(&decoded)),
+            hex::encode(Sha256::digest(&raw))
+        );
+    }
+
+    #[test]
+    fn decode_api_request_body_rejects_invalid_base64_and_conflicting_bodies() {
+        let bad = Some("!!!invalid-base64!!!".to_string());
+        let invalid = decode_api_request_body(None, bad).unwrap_err();
+        assert_eq!(invalid.code, ErrorCode::InvalidArgument);
+
+        let text = Some("hello".to_string());
+        let encoded = Some(BASE64.encode(b"world"));
+        let conflict = decode_api_request_body(text, encoded).unwrap_err();
+        assert_eq!(conflict.code, ErrorCode::InvalidArgument);
+
+        let plain = decode_api_request_body(Some("hello".to_string()), None).unwrap();
+        assert_eq!(plain, Some(b"hello".to_vec()));
+        assert_eq!(decode_api_request_body(None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn classify_ws_close_reason_maps_4001_to_device_revoked() {
+        let revoked = CloseFrame {
+            code: CloseCode::from(4001u16),
+            reason: String::from("revoked").into(),
+        };
+        assert_eq!(classify_ws_close_reason(Some(&revoked)), "device_revoked");
+
+        let normal = CloseFrame {
+            code: CloseCode::Normal,
+            reason: String::from("done").into(),
+        };
+        assert_eq!(classify_ws_close_reason(Some(&normal)), "closed");
+        assert_eq!(classify_ws_close_reason(None), "closed");
+    }
 }

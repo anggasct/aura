@@ -40,6 +40,69 @@ export class AuraApiError extends Error {
   }
 }
 
+export class DesktopBridgeError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'DesktopBridgeError';
+    this.code = code;
+  }
+}
+
+export function normalizeDesktopInvokeError(err: unknown): Error {
+  if (err instanceof Error) {
+    return err;
+  }
+  if (typeof err === 'string' && err.trim().length > 0) {
+    return new DesktopBridgeError('desktop_error', err);
+  }
+  if (typeof err === 'object' && err !== null) {
+    const record = err as Record<string, unknown>;
+    const code =
+      typeof record.code === 'string' && record.code.trim().length > 0
+        ? record.code
+        : 'desktop_error';
+    const message =
+      typeof record.message === 'string' && record.message.trim().length > 0
+        ? record.message
+        : typeof record.error === 'string' && record.error.trim().length > 0
+          ? record.error
+          : `Desktop command failed (${code})`;
+    return new DesktopBridgeError(code, message);
+  }
+  return new DesktopBridgeError('desktop_error', 'Desktop command failed');
+}
+
+async function parseApiErrorResponse(resp: {
+  status: number;
+  json: <T>() => Promise<T>;
+}): Promise<AuraApiError> {
+  let code = 'request_failed';
+  let message = `Request failed (${resp.status})`;
+  let details: Record<string, unknown> | undefined;
+  try {
+    const body = await resp.json<
+      Record<string, unknown> & {
+        error?: { code?: string; message?: string } | string;
+        code?: string;
+        message?: string;
+      }
+    >();
+    details = body;
+    if (typeof body.error === 'object' && body.error) {
+      code = body.error.code || code;
+      message = body.error.message || message;
+    } else {
+      code = body.code || code;
+      message = body.message || (typeof body.error === 'string' ? body.error : message);
+    }
+  } catch {
+    message = `HTTP ${resp.status}`;
+  }
+  return new AuraApiError(resp.status, code, message, details);
+}
+
 export interface BridgeRequestOptions {
   method?: string;
   headers?: Record<string, string>;
@@ -135,27 +198,7 @@ export class WebRuntimeBridge implements RuntimeBridge {
   async request<T>(path: string, options: BridgeRequestOptions = {}): Promise<T> {
     const resp = await this.requestRaw(path, options);
     if (resp.status < 200 || resp.status >= 300) {
-      let code = 'request_failed';
-      let message = `Request failed (${resp.status})`;
-      let details: Record<string, unknown> | undefined;
-      try {
-        const body = (await resp.json()) as Record<string, unknown> & {
-          error?: { code?: string; message?: string } | string;
-          code?: string;
-          message?: string;
-        };
-        details = body;
-        if (typeof body.error === 'object' && body.error) {
-          code = body.error.code || code;
-          message = body.error.message || message;
-        } else {
-          code = body.code || code;
-          message = body.message || (typeof body.error === 'string' ? body.error : message);
-        }
-      } catch {
-        message = `HTTP ${resp.status}`;
-      }
-      throw new AuraApiError(resp.status, code, message, details);
+      throw await parseApiErrorResponse(resp);
     }
     if (resp.status === 204) {
       return undefined as T;
@@ -267,9 +310,17 @@ export class TauriRuntimeBridge implements RuntimeBridge {
     this.csrfToken = token;
   }
 
+  private async invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+    try {
+      return await this.internals.invoke<T>(cmd, args);
+    } catch (err) {
+      throw normalizeDesktopInvokeError(err);
+    }
+  }
+
   private async resolveActiveProfileId(): Promise<string> {
     if (this.activeProfileId) return this.activeProfileId;
-    const snap = await this.internals.invoke<ProfilesSnapshot>('profiles_list');
+    const snap = await this.invoke<ProfilesSnapshot>('profiles_list');
     const resolved = snap?.active_profile_id || snap?.profiles?.[0]?.id || 'default';
     this.activeProfileId = resolved;
     return resolved;
@@ -282,14 +333,19 @@ export class TauriRuntimeBridge implements RuntimeBridge {
     const profileId = await this.resolveActiveProfileId();
     const method = (options.method || 'GET').toUpperCase();
     let body: string | null = null;
+    let bodyBase64: string | null = null;
     if (typeof options.body === 'string') {
       body = options.body;
     } else if (options.body instanceof Uint8Array) {
-      body = bytesToBase64(options.body);
+      bodyBase64 = bytesToBase64(options.body);
     } else if (options.body instanceof ArrayBuffer) {
-      body = bytesToBase64(options.body);
+      bodyBase64 = bytesToBase64(options.body);
+    } else if (ArrayBuffer.isView(options.body)) {
+      bodyBase64 = bytesToBase64(
+        new Uint8Array(options.body.buffer, options.body.byteOffset, options.body.byteLength),
+      );
     }
-    const res = await this.internals.invoke<{
+    const res = await this.invoke<{
       status: number;
       headers?: Record<string, string>;
       body: string;
@@ -300,6 +356,7 @@ export class TauriRuntimeBridge implements RuntimeBridge {
         path,
         headers: options.headers || {},
         body,
+        body_base64: bodyBase64,
       },
     });
     const headers = new Headers(res.headers || {});
@@ -314,20 +371,7 @@ export class TauriRuntimeBridge implements RuntimeBridge {
   async request<T>(path: string, options: BridgeRequestOptions = {}): Promise<T> {
     const resp = await this.requestRaw(path, options);
     if (resp.status < 200 || resp.status >= 300) {
-      let code = 'request_failed';
-      let message = `HTTP ${resp.status}`;
-      try {
-        const parsed = await resp.json<{
-          error?: { code?: string; message?: string };
-          code?: string;
-          message?: string;
-        }>();
-        code = parsed.error?.code || parsed.code || code;
-        message = parsed.error?.message || parsed.message || message;
-      } catch {
-        message = `HTTP ${resp.status}`;
-      }
-      throw new AuraApiError(resp.status, code, message);
+      throw await parseApiErrorResponse(resp);
     }
     if (resp.status === 204) {
       return undefined as T;
@@ -337,17 +381,92 @@ export class TauriRuntimeBridge implements RuntimeBridge {
 
   connectRealtime(listeners: RealtimeListeners): RealtimeTransport {
     const connectionId = `ws_${generateRandomHex(8)}`;
+    let closed = false;
     let hubEpoch = '';
     let lastWSSeq = 0;
+    let retryAttempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let connectSeq = 0;
     const unlisteners: Array<() => void> = [];
+
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const registerUnlisten = (unlisten: () => void) => {
+      if (closed) {
+        unlisten();
+      } else {
+        unlisteners.push(unlisten);
+      }
+    };
+
+    const buildRealtimePath = () => {
+      const params = new URLSearchParams();
+      if (hubEpoch) params.set('hub_epoch', hubEpoch);
+      if (lastWSSeq > 0) params.set('last_ws_seq', String(lastWSSeq));
+      const query = params.toString();
+      return `/v1/app/realtime${query ? `?${query}` : ''}`;
+    };
+
+    const connect = async () => {
+      if (closed) return;
+      const attemptSeq = ++connectSeq;
+      listeners.onStatusChange?.(retryAttempt > 0 ? 'reconnecting' : 'connecting');
+      let didConnect = false;
+      try {
+        const profileId = await this.resolveActiveProfileId();
+        if (closed || attemptSeq !== connectSeq) return;
+        await this.invoke<void>('ws_connect', {
+          connectionId,
+          profileId,
+          path: buildRealtimePath(),
+        });
+        didConnect = true;
+      } catch {
+        if (closed || attemptSeq !== connectSeq) return;
+        scheduleReconnect();
+        return;
+      }
+      if (closed) {
+        if (didConnect) {
+          void this.invoke('ws_close', { connectionId }).catch(() => undefined);
+        }
+        return;
+      }
+      if (attemptSeq !== connectSeq) return;
+      retryAttempt = 0;
+      listeners.onStatusChange?.('connected');
+    };
+
+    const scheduleReconnect = () => {
+      if (closed || retryTimer !== null) return;
+      retryAttempt += 1;
+      const delayMs = Math.min(15000, 400 * Math.pow(2, Math.min(retryAttempt, 5)));
+      listeners.onStatusChange?.('reconnecting');
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void connect();
+      }, delayMs);
+    };
 
     const handleTextPayload = (payload: { connection_id?: string; text?: string } | string) => {
       const text = typeof payload === 'string' ? payload : payload.text || '';
       if (typeof payload !== 'string' && payload.connection_id && payload.connection_id !== connectionId) return;
       try {
         const frame = JSON.parse(text) as HubFrame;
-        if (frame.hub_epoch) hubEpoch = frame.hub_epoch;
-        if (typeof frame.ws_seq === 'number' && frame.ws_seq > lastWSSeq) lastWSSeq = frame.ws_seq;
+        if (frame.hub_epoch) {
+          if (hubEpoch && frame.hub_epoch !== hubEpoch) {
+            lastWSSeq = 0;
+          }
+          hubEpoch = frame.hub_epoch;
+        }
+        if (typeof frame.ws_seq === 'number' && frame.ws_seq > lastWSSeq) {
+          lastWSSeq = frame.ws_seq;
+        }
         if (frame.type === 'sync.required') listeners.onSyncRequired?.(frame);
         listeners.onFrame(frame);
       } catch {
@@ -366,31 +485,37 @@ export class TauriRuntimeBridge implements RuntimeBridge {
 
     const handleClosedPayload = (payload: { connection_id?: string; reason?: string }) => {
       if (payload.connection_id && payload.connection_id !== connectionId) return;
-      listeners.onStatusChange?.(payload.reason === 'device_revoked' ? 'revoked' : 'closed');
+      if (closed) return;
+      if (payload.reason === 'device_revoked') {
+        closed = true;
+        clearRetryTimer();
+        listeners.onStatusChange?.('revoked');
+        return;
+      }
+      scheduleReconnect();
     };
 
     const tauriEvents = getTauriEventApi();
     if (tauriEvents?.listen) {
       void tauriEvents
         .listen<{ connection_id: string; text: string }>('aura://ws-text', (e) => handleTextPayload(e.payload))
-        .then((u) => unlisteners.push(u));
+        .then(registerUnlisten);
       void tauriEvents
         .listen<{ connection_id: string; bytes: number[] }>('aura://ws-binary', (e) => handleBinaryPayload(e.payload))
-        .then((u) => unlisteners.push(u));
+        .then(registerUnlisten);
       void tauriEvents
         .listen<{ connection_id: string; reason: string }>('aura://ws-closed', (e) => handleClosedPayload(e.payload))
-        .then((u) => unlisteners.push(u));
+        .then(registerUnlisten);
     } else if (typeof this.internals.transformCallback === 'function') {
       const registerNative = <T,>(event: string, fn: (payload: T) => void) => {
         const handlerId = this.internals.transformCallback!((evt) => {
           const wrapped = evt as { payload?: T };
-          fn((wrapped?.payload !== undefined ? wrapped.payload : (evt as T)));
+          fn(wrapped?.payload !== undefined ? wrapped.payload : (evt as T));
         }, false);
-        void this.internals
-          .invoke<number>('plugin:event|listen', { event, target: { kind: 'Any' }, handler: handlerId })
+        void this.invoke<number>('plugin:event|listen', { event, target: { kind: 'Any' }, handler: handlerId })
           .then((eventId) => {
-            unlisteners.push(() => {
-              void this.internals.invoke('plugin:event|unlisten', { event, eventId });
+            registerUnlisten(() => {
+              void this.invoke('plugin:event|unlisten', { event, eventId }).catch(() => undefined);
             });
           })
           .catch(() => undefined);
@@ -412,31 +537,23 @@ export class TauriRuntimeBridge implements RuntimeBridge {
       window.removeEventListener('aura://ws-closed', onDomClosed);
     });
 
-    listeners.onStatusChange?.('connecting');
-    void this.resolveActiveProfileId()
-      .then((profileId) =>
-        this.internals.invoke('ws_connect', {
-          connectionId,
-          profileId,
-          path: '/v1/app/realtime',
-        }),
-      )
-      .then(() => listeners.onStatusChange?.('connected'))
-      .catch(() => listeners.onStatusChange?.('reconnecting'));
+    void connect();
 
     return {
       sendFrame: (frame) => {
-        void this.internals.invoke('ws_send_text', { connectionId, text: JSON.stringify(frame) });
+        void this.invoke('ws_send_text', { connectionId, text: JSON.stringify(frame) }).catch(() => undefined);
       },
       sendBinary: (data) => {
-        void this.internals.invoke('ws_send_binary', { connectionId, bytes: Array.from(data) });
+        void this.invoke('ws_send_binary', { connectionId, bytes: Array.from(data) }).catch(() => undefined);
       },
       close: () => {
+        closed = true;
+        clearRetryTimer();
         for (const unlisten of unlisteners) {
           unlisten();
         }
         unlisteners.length = 0;
-        void this.internals.invoke('ws_close', { connectionId });
+        void this.invoke('ws_close', { connectionId }).catch(() => undefined);
         listeners.onStatusChange?.('closed');
       },
       getResumeState: () => ({ hubEpoch, lastWSSeq }),
@@ -463,6 +580,12 @@ export class TauriRuntimeBridge implements RuntimeBridge {
         preview_digest: req.previewDigest || '',
         nonce: req.nonce,
       };
+    } else if (req.domain === 'reviewer_resume') {
+      challenge = {
+        domain: 'aura-reviewer-resume-v1',
+        device_id: req.deviceId,
+        nonce: req.nonce,
+      };
     } else {
       challenge = {
         domain: 'aura-approval-unlock-v1',
@@ -474,7 +597,7 @@ export class TauriRuntimeBridge implements RuntimeBridge {
         action: req.action || 'approve',
       };
     }
-    const sig = await this.internals.invoke<{ nonce: string; sig_format: string; signature_b64: string }>(
+    const sig = await this.invoke<{ nonce: string; sig_format: string; signature_b64: string }>(
       'sign_unlock_challenge',
       { profileId, challenge },
     );
@@ -495,35 +618,33 @@ export class TauriRuntimeBridge implements RuntimeBridge {
   }
 
   notify(title: string, body: string, deepLink?: string) {
-    void this.internals
-      .invoke('notify_operator', {
-        request: { title, body, deep_link_route: deepLink || '/' },
-      })
-      .catch(() => undefined);
+    void this.invoke('notify_operator', {
+      request: { title, body, deep_link_route: deepLink || '/' },
+    }).catch(() => undefined);
   }
 
   listProfiles = async (): Promise<DesktopProfile[]> => {
-    const snap = await this.internals.invoke<ProfilesSnapshot>('profiles_list');
+    const snap = await this.invoke<ProfilesSnapshot>('profiles_list');
     this.activeProfileId = snap.active_profile_id || snap.profiles?.[0]?.id || null;
     return snap.profiles || [];
   };
 
   switchProfile = async (profileId: string): Promise<void> => {
-    await this.internals.invoke('profile_switch', { profileId });
+    await this.invoke('profile_switch', { profileId });
     this.activeProfileId = profileId;
   };
 
-  pickWorkspaceFolder = () => this.internals.invoke<string | null>('workspace_pick_folder');
+  pickWorkspaceFolder = () => this.invoke<string | null>('workspace_pick_folder');
 
   triggerPanicKillSwitch = async (): Promise<void> => {
-    await this.internals.invoke('panic_kill_switch', {
+    await this.invoke('panic_kill_switch', {
       request: { reason: 'operator_panic', stop_local_daemon: false },
     });
   };
 
   getDeviceRoleConfig = async (profileId?: string): Promise<DesktopDeviceRoleSnapshot> => {
     const resolved = profileId || (await this.resolveActiveProfileId());
-    return this.internals.invoke<DesktopDeviceRoleSnapshot>('device_role_get', { profileId: resolved });
+    return this.invoke<DesktopDeviceRoleSnapshot>('device_role_get', { profileId: resolved });
   };
 
   updateDeviceRoleConfig = async (input: {
@@ -534,7 +655,7 @@ export class TauriRuntimeBridge implements RuntimeBridge {
     primary_station_url?: string;
   }): Promise<DesktopDeviceRoleSnapshot> => {
     const resolved = input.profile_id || (await this.resolveActiveProfileId());
-    return this.internals.invoke<DesktopDeviceRoleSnapshot>('device_role_update', {
+    return this.invoke<DesktopDeviceRoleSnapshot>('device_role_update', {
       input: { ...input, profile_id: resolved },
     });
   };
