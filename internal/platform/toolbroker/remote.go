@@ -46,7 +46,9 @@ func IsRemoteRoutableTool(def *tools.Definition) bool {
 		"exec", "code_execute":
 		return true
 	}
-	if strings.HasPrefix(name, "browser_") || strings.HasPrefix(name, "desktop_") {
+	if strings.HasPrefix(name, "browser_") || strings.HasPrefix(name, "desktop_") ||
+		strings.HasPrefix(name, "aura_browser_") || strings.HasPrefix(name, "aura_desktop_") ||
+		strings.HasPrefix(def.Operation, "browser.") || strings.HasPrefix(def.Operation, "desktop.") {
 		return true
 	}
 	return false

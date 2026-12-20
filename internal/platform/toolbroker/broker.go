@@ -768,6 +768,9 @@ func (b *Broker) Evaluate(ctx context.Context, request *ToolRequest) (approval.P
 	if err != nil {
 		return approval.PolicyDecision{}, err
 	}
+	if err := b.bindRemoteTargetForGrant(ctx, &canonical); err != nil {
+		return approval.PolicyDecision{}, err
+	}
 	return b.engine.Evaluate(ctx, toApprovalRequest(&canonical, b.PolicyVersion()))
 }
 
@@ -1028,7 +1031,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, preGateErr
 	}
-	preGatePinsOwner := purchaseRequiresOwner || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
+	preGatePinsOwner := purchaseRequiresOwner || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0 || remoteDecision.RequireApproval || remoteDecision.NoStandingGrant
 	canScheduleReview := !purchaseRequiresOwner && b.reviewer != nil && canReviewerEvaluateUnattended(&canonical, definition, preGate, strict)
 	if definition.Operation != "" {
 		if bypass {
@@ -1053,6 +1056,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				return ToolResult{}, dynErr
 			}
 		}
+		prevPreviewDigest := canonical.PreviewDigest
 		admitted, err := b.admitOperation(ctx, slot, &operationCall{canonical: &canonical, definition: definition})
 		if err != nil {
 			policyOutcome = PolicyOutcomeDeny
@@ -1065,7 +1069,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		if len(dynDecision.PreviewLines) > 0 {
 			previewLines = append(previewLines, dynDecision.PreviewLines...)
 		}
-		if remoteDecision.Routed {
+		if remoteDecision.Routed && canonical.PreviewDigest != prevPreviewDigest {
 			canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.RemoteTargetDigest)
 			if dErr := b.digestRequest(&canonical); dErr != nil {
 				policyOutcome = PolicyOutcomeDeny
@@ -1202,6 +1206,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			hasPreviewer := b.previewers[definition.Key()] != nil
 			b.mu.RUnlock()
 			if hasPreviewer {
+				prevPreviewDigest := canonical.PreviewDigest
 				admitted, err := b.admitOperation(ctx, slot, &operationCall{canonical: &canonical, definition: definition})
 				if err != nil {
 					policyOutcome = PolicyOutcomeDeny
@@ -1214,7 +1219,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				if len(dynDecision.PreviewLines) > 0 {
 					previewLines = append(previewLines, dynDecision.PreviewLines...)
 				}
-				if remoteDecision.Routed {
+				if remoteDecision.Routed && canonical.PreviewDigest != prevPreviewDigest {
 					canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.RemoteTargetDigest)
 					if dErr := b.digestRequest(&canonical); dErr != nil {
 						policyOutcome = PolicyOutcomeDeny
@@ -1267,6 +1272,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			hasPreviewer := b.previewers[definition.Key()] != nil
 			b.mu.RUnlock()
 			if hasPreviewer {
+				prevPreviewDigest := canonical.PreviewDigest
 				admitted, err := b.admitOperation(ctx, slot, &operationCall{canonical: &canonical, definition: definition})
 				if err != nil {
 					policyOutcome = PolicyOutcomeDeny
@@ -1279,7 +1285,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				if len(dynDecision.PreviewLines) > 0 {
 					previewLines = append(previewLines, dynDecision.PreviewLines...)
 				}
-				if remoteDecision.Routed {
+				if remoteDecision.Routed && canonical.PreviewDigest != prevPreviewDigest {
 					canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.RemoteTargetDigest)
 					if dErr := b.digestRequest(&canonical); dErr != nil {
 						policyOutcome = PolicyOutcomeDeny
@@ -1392,8 +1398,8 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		definition:         definition,
 		constraints:        decision.Constraints,
 		adapter:            effectiveAdapter,
-		effectful:          definition.Effectful || remoteDecision.Routed,
-		externalDispatch:   definition.ExternalDispatch || remoteDecision.Routed,
+		effectful:          definition.Effectful || (remoteDecision.Routed && b.effects != nil),
+		externalDispatch:   definition.ExternalDispatch || (remoteDecision.Routed && b.effects != nil),
 		disableEffectRetry: disableRetry,
 		stateChanging:      definition.StateChanging,
 		idempotentEffect:   definition.IdempotentEffect && !remoteDecision.Routed,

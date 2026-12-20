@@ -230,6 +230,7 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 		ReplyContext:        s.outerReq.ReplyContext,
 		WakeupDepth:         s.outerReq.WakeupDepth,
 		Delegation:          s.outerReq.Delegation.Clone(),
+		ExecutionTarget:     s.outerReq.ExecutionTarget.Clone(),
 		Knowledge:           slices.Clone(s.outerReq.Knowledge),
 		EventInvocation:     s.outerReq.EventInvocation,
 		EventBranch:         s.outerReq.EventBranch,

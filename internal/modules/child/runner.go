@@ -961,6 +961,7 @@ type childProjection struct {
 	allowedDomains         []string
 	denyDestructive        bool
 	denyTrustGrant         bool
+	executionTarget        *turn.ExecutionTarget
 	parentTainted          bool
 	parentTaintSource      string
 	workspaceRoot          string
@@ -999,6 +1000,7 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 			AllowedTools:      projection.grantNames(),
 			WorkspaceRoot:     projection.workspaceRoot,
 			WorktreeBranch:    projection.worktreeBranch,
+			ExecutionTarget:   projection.executionTarget.Clone(),
 		}
 	}
 	effectiveTask := task
@@ -1006,22 +1008,23 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 		effectiveTask = fmt.Sprintf("[isolated_git_worktree path=%q branch=%q]\n%s", projection.workspaceRoot, projection.worktreeBranch, task)
 	}
 	return &turn.TurnRequest{
-		TurnID:         turnID,
-		SessionID:      sessionID,
-		PrincipalID:    projection.ownerID,
-		PrincipalClass: principal.ClassForPrincipal(projection.ownerID),
-		Origin:         turn.OriginChild,
-		Parts:          []runtimeingress.InputPart{{Text: effectiveTask}},
-		ReplyContext:   replyCtx,
-		IdempotencyKey: turnID,
-		Deadline:       deadline,
-		Budget:         turn.Budget{MaxTokens: remainingTokens, MaxTools: projection.maxTools},
-		BudgetPool:     projection.budgetPool,
-		BudgetScopeKey: projection.budgetScopeKey,
-		AgentID:        projection.agentID,
-		Knowledge:      slices.Clone(projection.knowledge),
-		InputTainted:   projection.parentTainted,
-		Delegation:     delegation,
+		TurnID:          turnID,
+		SessionID:       sessionID,
+		PrincipalID:     projection.ownerID,
+		PrincipalClass:  principal.ClassForPrincipal(projection.ownerID),
+		Origin:          turn.OriginChild,
+		Parts:           []runtimeingress.InputPart{{Text: effectiveTask}},
+		ReplyContext:    replyCtx,
+		IdempotencyKey:  turnID,
+		Deadline:        deadline,
+		Budget:          turn.Budget{MaxTokens: remainingTokens, MaxTools: projection.maxTools},
+		BudgetPool:      projection.budgetPool,
+		BudgetScopeKey:  projection.budgetScopeKey,
+		AgentID:         projection.agentID,
+		Knowledge:       slices.Clone(projection.knowledge),
+		InputTainted:    projection.parentTainted,
+		Delegation:      delegation,
+		ExecutionTarget: projection.executionTarget.Clone(),
 		ToolRestriction: &turn.ToolRestriction{
 			Allowed:           projection.grantNames(),
 			AllowedRecipients: slices.Clone(projection.allowedRecipients),
@@ -1189,6 +1192,7 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 		projection.allowedDomains = slices.Clone(budget.AllowedDomains)
 		projection.denyDestructive = budget.DenyDestructive
 		projection.denyTrustGrant = budget.DenyTrustGrant
+		projection.executionTarget = budget.ExecutionTarget.Clone()
 	}
 	if r.personas != nil && hasKnowledgeGrant(projection.grants) {
 		class := principal.ClassForPrincipal(projection.ownerID)

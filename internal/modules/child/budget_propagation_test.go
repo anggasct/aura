@@ -121,6 +121,11 @@ func TestChildBudgetAndToolRestrictionSurviveDurableBoundary(t *testing.T) {
 			AllowedDomains:    []string{"docs.example.com"},
 			DenyDestructive:   true,
 			DenyTrustGrant:    true,
+			ExecutionTarget: &turn.ExecutionTarget{
+				Mode:           turn.ExecutionTargetModeNode,
+				DeviceID:       "dev-laptop-9",
+				WorkspaceAlias: "repo",
+			},
 		},
 	}, now)
 	if err != nil || !created {
@@ -151,5 +156,11 @@ func TestChildBudgetAndToolRestrictionSurviveDurableBoundary(t *testing.T) {
 		!got.ToolRestriction.DenyDestructive ||
 		!got.ToolRestriction.DenyTrustGrant {
 		t.Fatalf("child turn ToolRestriction = %+v", got.ToolRestriction)
+	}
+	if got.ExecutionTarget == nil || got.ExecutionTarget.Mode != turn.ExecutionTargetModeNode || got.ExecutionTarget.DeviceID != "dev-laptop-9" || got.ExecutionTarget.WorkspaceAlias != "repo" {
+		t.Fatalf("child turn ExecutionTarget = %+v, want node/dev-laptop-9/repo", got.ExecutionTarget)
+	}
+	if got.Delegation == nil || got.Delegation.ExecutionTarget == nil || got.Delegation.ExecutionTarget.DeviceID != "dev-laptop-9" {
+		t.Fatalf("child turn Delegation.ExecutionTarget = %+v, want dev-laptop-9", got.Delegation)
 	}
 }

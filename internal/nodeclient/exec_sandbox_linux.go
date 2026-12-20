@@ -43,7 +43,7 @@ func runPlatformExec(
 		WorkingDir:     wsPath,
 		ReadOnlyPaths:  linuxRuntimeReadOnlyPaths(),
 		ReadWritePaths: rwPaths,
-		AllowEnv:       []string{"PATH", "HOME", "LANG", "LC_ALL"},
+		AllowEnv:       sanitizedHostEnv(),
 		Limits: sandbox.Limits{
 			MemoryBytes:    512 << 20,
 			CPUTime:        timeout,
@@ -57,16 +57,26 @@ func runPlatformExec(
 	}
 	res, sErr := sandbox.Run(ctx, spec, command, args...)
 	if sErr == nil {
-		return processExecResult{
+		out := processExecResult{
 			stdout:    res.Stdout,
 			stderr:    res.Stderr,
 			exitCode:  res.ExitCode,
 			timedOut:  res.TimedOut,
 			truncated: res.Truncated,
 			posture:   SandboxPostureLinuxLandlock,
-		}, nil
+		}
+		if res.Terminated && !res.TimedOut {
+			return out, context.Canceled
+		}
+		return out, nil
+	}
+	if ctx.Err() != nil {
+		return processExecResult{exitCode: -1, posture: SandboxPostureLinuxLandlock}, ctx.Err()
 	}
 	if fault.HasCode(sErr, sandbox.ErrorCodeSandboxUnavailable) {
+		if readOnly {
+			return processExecResult{exitCode: -1, posture: SandboxPostureHostOSCore}, newErr(ErrorCodePermissionDenied, "remote.exec on read-only workspace requires Linux Landlock sandbox")
+		}
 		out, hErr := runHostProcessExec(ctx, wsPath, timeout, command, args, registerKill)
 		out.posture = SandboxPostureHostOSCore
 		return out, hErr

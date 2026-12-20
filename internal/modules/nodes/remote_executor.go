@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -24,7 +25,8 @@ type PreflightResult struct {
 }
 
 func RemoteCapabilityForTool(toolName string) string {
-	switch strings.TrimSpace(toolName) {
+	trimmed := strings.TrimSpace(toolName)
+	switch trimmed {
 	case "read_file", "list_dir", "grep_search", "find_files", "inspect_image",
 		"git_status", "git_diff", "git_log", "lsp_query":
 		return CapRemoteWorkspaceRead
@@ -34,7 +36,21 @@ func RemoteCapabilityForTool(toolName string) string {
 	case "exec", "code_execute":
 		return CapRemoteExec
 	}
-	if strings.HasPrefix(toolName, "browser_") || strings.HasPrefix(toolName, "desktop_") {
+	if strings.HasPrefix(trimmed, "browser_") || strings.HasPrefix(trimmed, "desktop_") ||
+		strings.HasPrefix(trimmed, "aura_browser_") || strings.HasPrefix(trimmed, "aura_desktop_") {
+		return CapRemoteBrowserDesktop
+	}
+	return ""
+}
+
+func RemoteCapabilityForDefinition(def *tools.Definition) string {
+	if def == nil {
+		return ""
+	}
+	if capID := RemoteCapabilityForTool(def.Name); capID != "" {
+		return capID
+	}
+	if strings.HasPrefix(def.Operation, "browser.") || strings.HasPrefix(def.Operation, "desktop.") {
 		return CapRemoteBrowserDesktop
 	}
 	return ""
@@ -83,25 +99,26 @@ func (s *Service) PreflightTarget(ctx context.Context, ownerID, deviceID, worksp
 	}
 	if wsAlias := strings.TrimSpace(workspaceAlias); wsAlias != "" {
 		workspaces, wErr := s.store.ListWorkspaces(ctx, node.DeviceID)
-		if wErr == nil {
-			matched := false
-			for i := range workspaces {
-				ws := &workspaces[i]
-				if ws.WorkspaceAlias == wsAlias {
-					if ws.ManifestDrift || (node.ExecutionManifestSHA256 != "" && ws.ManifestSHA256 != node.ExecutionManifestSHA256) {
-						return &PreflightResult{DeviceID: node.DeviceID, DeviceName: name, Reason: "workspace manifest drifted"},
-							errorf(ErrorCodeRemoteNodeManifestDrift, "workspace %q manifest drifted on device %q", wsAlias, node.DeviceID)
-					}
-					if ws.OwnerEnabled {
-						matched = true
-					}
-					break
+		if wErr != nil {
+			return &PreflightResult{DeviceID: node.DeviceID, DeviceName: name, Reason: "workspace lookup failed"}, wErr
+		}
+		matched := false
+		for i := range workspaces {
+			ws := &workspaces[i]
+			if ws.WorkspaceAlias == wsAlias {
+				if ws.ManifestDrift || node.ExecutionManifestSHA256 == "" || ws.ManifestSHA256 != node.ExecutionManifestSHA256 {
+					return &PreflightResult{DeviceID: node.DeviceID, DeviceName: name, Reason: "workspace manifest drifted"},
+						errorf(ErrorCodeRemoteNodeManifestDrift, "workspace %q manifest drifted on device %q", wsAlias, node.DeviceID)
 				}
+				if ws.OwnerEnabled {
+					matched = true
+				}
+				break
 			}
-			if !matched {
-				return &PreflightResult{DeviceID: node.DeviceID, DeviceName: name, Reason: "workspace is not approved"},
-					errorf(ErrorCodeRemoteWorkspaceUnapproved, "workspace %q is not approved on device %q", wsAlias, node.DeviceID)
-			}
+		}
+		if !matched {
+			return &PreflightResult{DeviceID: node.DeviceID, DeviceName: name, Reason: "workspace is not approved"},
+				errorf(ErrorCodeRemoteWorkspaceUnapproved, "workspace %q is not approved on device %q", wsAlias, node.DeviceID)
 		}
 	}
 	return &PreflightResult{DeviceID: node.DeviceID, DeviceName: name}, nil
@@ -122,20 +139,17 @@ func (e *serviceRemoteExecutor) EvaluateTarget(ctx context.Context, req *toolbro
 	if req == nil || !req.ExecutionTarget.IsNode() || !toolbroker.IsRemoteRoutableTool(def) {
 		return toolbroker.RemoteTargetDecision{Routed: false}, nil
 	}
-	capID := RemoteCapabilityForTool(def.Name)
+	capID := RemoteCapabilityForDefinition(def)
 	if capID == "" {
 		return toolbroker.RemoteTargetDecision{Routed: false}, nil
 	}
-	if req.PrincipalClass != "" && req.PrincipalClass != principal.ClassOwner {
-		return toolbroker.RemoteTargetDecision{}, operation.NotPerformed(ErrorCodeToolTierDenied, newErr(ErrorCodeToolTierDenied, "remote node execution is restricted to owner principals"))
+	if req.PrincipalClass != principal.ClassOwner || strings.TrimSpace(req.PrincipalID) == "" {
+		return toolbroker.RemoteTargetDecision{}, operation.NotPerformed(ErrorCodeToolTierDenied, newErr(ErrorCodeToolTierDenied, "remote node execution is restricted to authenticated owner principals"))
 	}
 	if err := e.svc.checkPersonaOwnerAudience(req.AgentID); err != nil {
 		return toolbroker.RemoteTargetDecision{}, operation.NotPerformed(ErrorCodeToolTierDenied, newErr(ErrorCodeToolTierDenied, err.Error()))
 	}
 	ownerID := strings.TrimSpace(req.PrincipalID)
-	if ownerID == "" {
-		ownerID = principal.OwnerID
-	}
 	if e.svc.haltGate != nil {
 		halted, hErr := e.svc.haltGate.IsHalted(ctx, ownerID)
 		if hErr != nil || halted {
@@ -172,11 +186,17 @@ func (e *serviceRemoteExecutor) EvaluateTarget(ctx context.Context, req *toolbro
 	if !capFound || !capRec.OSSupported || capRec.OSPermission != OSPermGranted {
 		return toolbroker.RemoteTargetDecision{}, operation.NotPerformed(ErrorCodeRemoteNodeCapabilityDisabled, errorf(ErrorCodeRemoteNodeCapabilityDisabled, "capability %q is unavailable on node %q", capID, node.DeviceID))
 	}
-	if capRec.ManifestDrift || (node.ExecutionManifestSHA256 != "" && capRec.ManifestSHA256 != node.ExecutionManifestSHA256) {
+	if node.ExecutionManifestSHA256 == "" || capRec.ManifestDrift || capRec.ManifestSHA256 != node.ExecutionManifestSHA256 {
 		return toolbroker.RemoteTargetDecision{}, operation.NotPerformed(ErrorCodeRemoteNodeManifestDrift, errorf(ErrorCodeRemoteNodeManifestDrift, "execution manifest drifted on node %q; re-approval required", node.DeviceID))
 	}
 	if !capRec.OwnerEnabled {
 		return toolbroker.RemoteTargetDecision{}, operation.NotPerformed(ErrorCodeRemoteNodeCapabilityDisabled, errorf(ErrorCodeRemoteNodeCapabilityDisabled, "capability %q is disabled on node %q", capID, node.DeviceID))
+	}
+	if !ValidPolicy(capRec.Policy) {
+		return toolbroker.RemoteTargetDecision{}, operation.NotPerformed(ErrorCodeRemoteNodeCapabilityDisabled, errorf(ErrorCodeRemoteNodeCapabilityDisabled, "capability %q has invalid policy on node %q", capID, node.DeviceID))
+	}
+	if capRec.Policy == PolicyWhileInUse && !node.AppForeground {
+		return toolbroker.RemoteTargetDecision{}, operation.NotPerformed(ErrorCodeNodeNotInUse, errorf(ErrorCodeNodeNotInUse, "node %q app is not currently in use", node.DeviceID))
 	}
 
 	var resolvedWS *WorkspaceRecord
@@ -253,8 +273,8 @@ func (e *serviceRemoteExecutor) EvaluateTarget(ctx context.Context, req *toolbro
 	previewLines = append(previewLines, "Containment: "+posture)
 
 	spec, _ := LookupCapability(capID)
-	requireApproval := capRec.Policy == PolicyAskEachTime || capID == CapRemoteBrowserDesktop
 	highRiskExec := capID == CapRemoteExec && isHighRiskRemoteExecArgs(req.Arguments)
+	requireApproval := capRec.Policy == PolicyAskEachTime || capID == CapRemoteBrowserDesktop || highRiskExec || req.Tainted
 	noStandingGrant := capRec.Policy == PolicyAskEachTime || capID == CapRemoteBrowserDesktop || highRiskExec || req.Tainted
 	exactDisplay := noStandingGrant || requireApproval
 
@@ -277,17 +297,13 @@ func (e *serviceRemoteExecutor) EvaluateTarget(ctx context.Context, req *toolbro
 	}, nil
 }
 
+var highRiskExecPattern = regexp.MustCompile(`(?i)(?:^|[\s;&|("'` + "`" + `])(?:rm\s+-[a-z]*[rf]|mkfs\b|dd\s+if=|curl\b|wget\b|nc\b|ncat\b|ssh\b|scp\b|sftp\b|chmod\b|chown\b|sudo\b|su\b)`)
+
 func isHighRiskRemoteExecArgs(raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return false
 	}
-	lower := strings.ToLower(string(raw))
-	for _, token := range []string{"rm -rf", "mkfs", "dd if=", "curl ", "wget ", "nc ", "ssh ", "scp ", "chmod ", "chown ", "sudo "} {
-		if strings.Contains(lower, token) {
-			return true
-		}
-	}
-	return false
+	return highRiskExecPattern.Match(raw)
 }
 
 func (e *serviceRemoteExecutor) ExecuteRemote(

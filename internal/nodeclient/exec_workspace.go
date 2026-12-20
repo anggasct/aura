@@ -18,12 +18,14 @@ func isDeniedSecretPath(relPath string) bool {
 		return false
 	}
 	lower := strings.ToLower(cleaned)
-	if lower == ".git/config" || strings.HasSuffix(lower, "/.git/config") {
+	if lower == ".git/config" || strings.HasSuffix(lower, "/.git/config") ||
+		lower == ".git/hooks" || strings.HasPrefix(lower, ".git/hooks/") ||
+		strings.Contains(lower, "/.git/hooks/") || strings.HasSuffix(lower, "/.git/hooks") {
 		return true
 	}
 	parts := strings.Split(lower, "/")
 	for i, seg := range parts {
-		if seg == ".git" && i+1 < len(parts) && parts[i+1] == "config" {
+		if seg == ".git" && i+1 < len(parts) && (parts[i+1] == "config" || parts[i+1] == "hooks") {
 			return true
 		}
 		if isDeniedSecretBasename(seg) {
@@ -31,6 +33,44 @@ func isDeniedSecretPath(relPath string) bool {
 		}
 	}
 	return false
+}
+
+func isDeniedWritePath(relPath string) bool {
+	if isDeniedSecretPath(relPath) {
+		return true
+	}
+	cleaned := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
+	cleaned = strings.TrimPrefix(cleaned, "./")
+	cleaned = path.Clean(cleaned)
+	lower := strings.ToLower(cleaned)
+	return lower == ".git" || strings.HasPrefix(lower, ".git/") || strings.Contains(lower, "/.git/")
+}
+
+func sanitizedHostEnv() []string {
+	keys := []string{"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if v, ok := os.LookupEnv(k); ok && v != "" {
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
+}
+
+func validateGitRefArg(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", newErr(ErrorCodeInvalidArgument, "git argument must not be empty")
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return "", newErr(ErrorCodePermissionDenied, "git argument must not start with '-'")
+	}
+	for _, r := range trimmed {
+		if r == 0 || r < 0x20 || r == 0x7f || r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			return "", newErr(ErrorCodePermissionDenied, "git argument contains disallowed characters")
+		}
+	}
+	return trimmed, nil
 }
 
 func isDeniedSecretBasename(base string) bool {
@@ -96,6 +136,50 @@ func openWorkspaceRoot(ws *WorkspaceConfig) (*os.Root, error) {
 		return nil, wrapErr(ErrorCodePermissionDenied, "open workspace root", err)
 	}
 	return root, nil
+}
+
+func verifyResolvedWorkspacePath(ws *WorkspaceConfig, root *os.Root, rel string, forWrite bool) error {
+	if forWrite && isDeniedWritePath(rel) {
+		return errorf(ErrorCodePermissionDenied, "write access to %q is denied", rel)
+	}
+	if ws == nil || root == nil || rel == "." {
+		return nil
+	}
+	parts := strings.Split(rel, "/")
+	cur := ""
+	for i, seg := range parts {
+		if i == 0 {
+			cur = seg
+		} else {
+			cur = cur + "/" + seg
+		}
+		info, err := root.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) && forWrite {
+				continue
+			}
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return errorf(ErrorCodePermissionDenied, "symlink component %q is denied inside workspace", cur)
+		}
+	}
+	canonicalWS, err := filepath.EvalSymlinks(filepath.Clean(ws.Path))
+	if err != nil {
+		canonicalWS = filepath.Clean(ws.Path)
+	}
+	joined := filepath.Join(canonicalWS, filepath.FromSlash(rel))
+	if resolved, evalErr := filepath.EvalSymlinks(joined); evalErr == nil {
+		relResolved, relErr := filepath.Rel(canonicalWS, resolved)
+		if relErr != nil || relResolved == ".." || strings.HasPrefix(relResolved, ".."+string(filepath.Separator)) {
+			return newErr(ErrorCodePermissionDenied, "resolved path escapes workspace root")
+		}
+		relSlash := filepath.ToSlash(relResolved)
+		if isDeniedSecretPath(relSlash) || (forWrite && isDeniedWritePath(relSlash)) {
+			return errorf(ErrorCodePermissionDenied, "resolved target %q is denied", relSlash)
+		}
+	}
+	return nil
 }
 
 func screenOutput(raw string) string {

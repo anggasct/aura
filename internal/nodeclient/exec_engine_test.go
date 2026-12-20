@@ -73,6 +73,9 @@ func TestNodeExecutorContainmentDriftAndPanicAbort(t *testing.T) {
 		if err := os.Symlink(outsideSecret, filepath.Join(wsDir, "escape.txt")); err != nil {
 			t.Fatalf("Symlink: %v", err)
 		}
+		if err := os.Symlink(filepath.Join(wsDir, ".env"), filepath.Join(wsDir, "safe_link.txt")); err != nil {
+			t.Fatalf("Symlink in-workspace secret: %v", err)
+		}
 	}
 
 	roDir := t.TempDir()
@@ -183,7 +186,7 @@ func TestNodeExecutorContainmentDriftAndPanicAbort(t *testing.T) {
 			"aura.db-wal",
 		}
 		if runtime.GOOS != "windows" {
-			deniedPaths = append(deniedPaths, "escape.txt")
+			deniedPaths = append(deniedPaths, "escape.txt", "safe_link.txt")
 		}
 		for i, p := range deniedPaths {
 			args, _ := json.Marshal(map[string]string{"path": p})
@@ -234,6 +237,51 @@ func TestNodeExecutorContainmentDriftAndPanicAbort(t *testing.T) {
 		})
 		if res := runner.HandleExec(t.Context(), noVis, nil); res.Status != "denied" || res.ErrorCode != "visible_indicator_required" {
 			t.Fatalf("browser_desktop without visible_indicator expected denied/visible_indicator_required, got %+v", res)
+		}
+
+		nonImage := signTestExecFrame(t, priv, &ExecFrame{
+			IntentID:       "int_non_img",
+			CommandID:      "cmd_non_img",
+			DeviceID:       "dev-exec-1",
+			CapabilityID:   CapRemoteWorkspaceRead,
+			ToolName:       "inspect_image",
+			WorkspaceAlias: "main",
+			Args:           json.RawMessage(`{"path":"hello.txt"}`),
+			IssuedAt:       now.Format(time.RFC3339Nano),
+			ExpiresAt:      now.Add(30 * time.Second).Format(time.RFC3339Nano),
+		})
+		if res := runner.HandleExec(t.Context(), nonImage, nil); res.Status != "workspace_denied" {
+			t.Fatalf("inspect_image on non-image text file expected workspace_denied, got %+v", res)
+		}
+
+		gitHookWrite := signTestExecFrame(t, priv, &ExecFrame{
+			IntentID:       "int_git_hook",
+			CommandID:      "cmd_git_hook",
+			DeviceID:       "dev-exec-1",
+			CapabilityID:   CapRemoteWorkspaceWrite,
+			ToolName:       "write_file",
+			WorkspaceAlias: "main",
+			Args:           json.RawMessage(`{"path":".git/hooks/pre-commit","content":"#!/bin/sh\necho pwn"}`),
+			IssuedAt:       now.Format(time.RFC3339Nano),
+			ExpiresAt:      now.Add(30 * time.Second).Format(time.RFC3339Nano),
+		})
+		if res := runner.HandleExec(t.Context(), gitHookWrite, nil); res.Status != "workspace_denied" {
+			t.Fatalf("writing .git/hooks/pre-commit expected workspace_denied, got %+v", res)
+		}
+
+		gitOptInject := signTestExecFrame(t, priv, &ExecFrame{
+			IntentID:       "int_git_push_opt",
+			CommandID:      "cmd_git_push_opt",
+			DeviceID:       "dev-exec-1",
+			CapabilityID:   CapRemoteWorkspaceWrite,
+			ToolName:       "git_push",
+			WorkspaceAlias: "main",
+			Args:           json.RawMessage(`{"remote":"--exec=sh -c id","branch":"main"}`),
+			IssuedAt:       now.Format(time.RFC3339Nano),
+			ExpiresAt:      now.Add(30 * time.Second).Format(time.RFC3339Nano),
+		})
+		if res := runner.HandleExec(t.Context(), gitOptInject, nil); res.Status != "workspace_denied" {
+			t.Fatalf("git_push option injection expected workspace_denied, got %+v", res)
 		}
 	})
 

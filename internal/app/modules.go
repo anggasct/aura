@@ -20803,7 +20803,7 @@ func buildStandaloneNodeRunner(cfg *appconfig.Config, nodeCfg *nodeclient.NodeCo
 	if nodeCfg == nil || nodeCfg.Role != appdevice.RoleStandalone || !nodeCfg.RemoteExecEnabled {
 		return nil, false, nil
 	}
-	if cfg != nil && cfg.Mesh.Enabled && cfg.Mesh.Role != "" && cfg.Mesh.Role != mesh.RoleStandby {
+	if cfg != nil && cfg.Mesh.Enabled && cfg.Mesh.Role != mesh.RoleStandby {
 		return nil, false, errors.New("standalone remote execution tunnel requires mesh.role to be standby to preserve single-leader fencing")
 	}
 	if creds == nil || strings.TrimSpace(creds.ServerURL) == "" || strings.TrimSpace(creds.BearerToken) == "" {

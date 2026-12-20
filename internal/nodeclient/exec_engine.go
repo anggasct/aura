@@ -77,6 +77,7 @@ func runHostProcessExec(
 
 	cmd := exec.CommandContext(runCtx, command, args...) //nolint:gosec // authorized signed remote exec scoped to approved workspace root
 	cmd.Dir = filepath.Clean(wsPath)
+	cmd.Env = sanitizedHostEnv()
 	configureExecProcessGroup(cmd)
 	var outBuf, errBuf execOutputBuffer
 	outBuf.limit = MaxTotalOutputBytes
@@ -435,7 +436,8 @@ func (r *Runner) execBrowserDesktop(ctx context.Context, frame *ExecFrame) ExecR
 		res.ErrorMessage = "remote.browser_desktop requires visible_indicator=true"
 		return res
 	}
-	if !strings.HasPrefix(frame.ToolName, "browser_") && !strings.HasPrefix(frame.ToolName, "desktop_") {
+	if !strings.HasPrefix(frame.ToolName, "browser_") && !strings.HasPrefix(frame.ToolName, "desktop_") &&
+		!strings.HasPrefix(frame.ToolName, "aura_browser_") && !strings.HasPrefix(frame.ToolName, "aura_desktop_") {
 		res.Status = "denied"
 		res.ErrorCode = string(ErrorCodeActionNotFound)
 		res.ErrorMessage = fmt.Sprintf("tool %q is not permitted under %s", frame.ToolName, frame.CapabilityID)
@@ -494,6 +496,12 @@ func (r *Runner) toolReadFile(frame *ExecFrame, ws *WorkspaceConfig) ExecResultF
 		return res
 	}
 	defer func() { _ = root.Close() }()
+	if err := verifyResolvedWorkspacePath(ws, root, rel, false); err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
 	f, err := root.Open(rel)
 	if err != nil {
 		res.Status = "workspace_denied"
@@ -563,6 +571,12 @@ func (r *Runner) toolListDir(frame *ExecFrame, ws *WorkspaceConfig) ExecResultFr
 		return res
 	}
 	defer func() { _ = root.Close() }()
+	if err := verifyResolvedWorkspacePath(ws, root, rel, false); err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
 	entries, err := fs.ReadDir(root.FS(), rel)
 	if err != nil {
 		res.Status = "workspace_denied"
@@ -796,14 +810,40 @@ func (r *Runner) toolInspectImage(frame *ExecFrame, ws *WorkspaceConfig) ExecRes
 		return res
 	}
 	defer func() { _ = root.Close() }()
-	raw, err := root.ReadFile(rel)
+	if err := verifyResolvedWorkspacePath(ws, root, rel, false); err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
+	imgFile, err := root.Open(rel)
 	if err != nil {
 		res.Status = "workspace_denied"
 		res.ErrorCode = "workspace_path_denied"
 		res.ErrorMessage = err.Error()
 		return res
 	}
+	defer func() { _ = imgFile.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(imgFile, MaxTotalOutputBytes+1))
+	if err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
+	if len(raw) > MaxTotalOutputBytes {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = "image exceeds maximum allowed size"
+		return res
+	}
 	mediaType := http.DetectContentType(raw)
+	if !strings.HasPrefix(mediaType, "image/") {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = fmt.Sprintf("file %q is not a supported image (%s)", rel, mediaType)
+		return res
+	}
 	payload := map[string]any{
 		"path":            rel,
 		"media_type":      mediaType,
@@ -820,17 +860,17 @@ func (r *Runner) toolInspectImage(frame *ExecFrame, ws *WorkspaceConfig) ExecRes
 
 func (r *Runner) toolGitRead(ctx context.Context, frame *ExecFrame, ws *WorkspaceConfig, emit func(ExecStreamFrame)) ExecResultFrame {
 	res := ExecResultFrame{CommandID: frame.CommandID, IntentID: frame.IntentID, WorkspaceTainted: true, Untrusted: true}
-	var gitArgs []string
+	gitArgs := []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}
 	switch frame.ToolName {
 	case "git_status":
-		gitArgs = []string{"status", "--porcelain=v1", "-b"}
+		gitArgs = append(gitArgs, "status", "--porcelain=v1", "-b")
 	case "git_diff":
 		var args struct {
 			Staged bool   `json:"staged"`
 			Path   string `json:"path"`
 		}
 		_ = json.Unmarshal(frame.Args, &args)
-		gitArgs = []string{"diff"}
+		gitArgs = append(gitArgs, "diff", "--no-ext-diff", "--no-textconv")
 		if args.Staged {
 			gitArgs = append(gitArgs, "--staged")
 		}
@@ -853,7 +893,7 @@ func (r *Runner) toolGitRead(ctx context.Context, frame *ExecFrame, ws *Workspac
 		if limit <= 0 || limit > 100 {
 			limit = 20
 		}
-		gitArgs = []string{"log", fmt.Sprintf("-n%d", limit), "--oneline"}
+		gitArgs = append(gitArgs, "log", fmt.Sprintf("-n%d", limit), "--oneline")
 	}
 	registerKill := func(fn func()) { r.registerActiveKill(frame.CommandID, fn) }
 	defer r.unregisterActiveKill(frame.CommandID)
@@ -932,6 +972,12 @@ func (r *Runner) toolWriteFile(frame *ExecFrame, ws *WorkspaceConfig) ExecResult
 		return res
 	}
 	defer func() { _ = root.Close() }()
+	if err := verifyResolvedWorkspacePath(ws, root, rel, true); err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
 	if dir := path.Dir(rel); dir != "." && dir != "" {
 		if err := root.MkdirAll(dir, 0o755); err != nil {
 			res.Status = "workspace_denied"
@@ -997,6 +1043,12 @@ func (r *Runner) toolEditFile(frame *ExecFrame, ws *WorkspaceConfig) ExecResultF
 		return res
 	}
 	defer func() { _ = root.Close() }()
+	if err := verifyResolvedWorkspacePath(ws, root, rel, true); err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
 	raw, err := root.ReadFile(rel)
 	if err != nil {
 		res.Status = "workspace_denied"
@@ -1059,6 +1111,12 @@ func (r *Runner) toolMultiEdit(frame *ExecFrame, ws *WorkspaceConfig) ExecResult
 		return res
 	}
 	defer func() { _ = root.Close() }()
+	if err := verifyResolvedWorkspacePath(ws, root, rel, true); err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
 	raw, err := root.ReadFile(rel)
 	if err != nil {
 		res.Status = "workspace_denied"
@@ -1123,6 +1181,12 @@ func (r *Runner) toolDeleteFile(frame *ExecFrame, ws *WorkspaceConfig) ExecResul
 		return res
 	}
 	defer func() { _ = root.Close() }()
+	if err := verifyResolvedWorkspacePath(ws, root, rel, true); err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
 	if err := root.Remove(rel); err != nil {
 		res.Status = "workspace_denied"
 		res.ErrorCode = "workspace_path_denied"
@@ -1182,6 +1246,18 @@ func (r *Runner) toolMoveFile(frame *ExecFrame, ws *WorkspaceConfig) ExecResultF
 		return res
 	}
 	defer func() { _ = root.Close() }()
+	if err := verifyResolvedWorkspacePath(ws, root, srcRel, true); err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
+	if err := verifyResolvedWorkspacePath(ws, root, dstRel, true); err != nil {
+		res.Status = "workspace_denied"
+		res.ErrorCode = "workspace_path_denied"
+		res.ErrorMessage = err.Error()
+		return res
+	}
 	if dir := path.Dir(dstRel); dir != "." && dir != "" {
 		if err := root.MkdirAll(dir, 0o755); err != nil {
 			res.Status = "workspace_denied"
@@ -1207,7 +1283,7 @@ func (r *Runner) toolMoveFile(frame *ExecFrame, ws *WorkspaceConfig) ExecResultF
 
 func (r *Runner) toolGitWrite(ctx context.Context, frame *ExecFrame, ws *WorkspaceConfig, emit func(ExecStreamFrame)) ExecResultFrame {
 	res := ExecResultFrame{CommandID: frame.CommandID, IntentID: frame.IntentID, WorkspaceTainted: true, Untrusted: true}
-	var gitArgs []string
+	gitArgs := []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}
 	switch frame.ToolName {
 	case "git_branch":
 		var args struct {
@@ -1217,11 +1293,25 @@ func (r *Runner) toolGitWrite(ctx context.Context, frame *ExecFrame, ws *Workspa
 		_ = json.Unmarshal(frame.Args, &args)
 		switch {
 		case strings.TrimSpace(args.Name) == "":
-			gitArgs = []string{"branch", "--list"}
+			gitArgs = append(gitArgs, "branch", "--list")
 		case args.Create:
-			gitArgs = []string{"checkout", "-b", strings.TrimSpace(args.Name)}
+			name, vErr := validateGitRefArg(args.Name)
+			if vErr != nil {
+				res.Status = "workspace_denied"
+				res.ErrorCode = "workspace_path_denied"
+				res.ErrorMessage = vErr.Error()
+				return res
+			}
+			gitArgs = append(gitArgs, "checkout", "-b", name, "--")
 		default:
-			gitArgs = []string{"checkout", strings.TrimSpace(args.Name)}
+			name, vErr := validateGitRefArg(args.Name)
+			if vErr != nil {
+				res.Status = "workspace_denied"
+				res.ErrorCode = "workspace_path_denied"
+				res.ErrorMessage = vErr.Error()
+				return res
+			}
+			gitArgs = append(gitArgs, "checkout", name, "--")
 		}
 	case "git_commit":
 		var args struct {
@@ -1234,19 +1324,33 @@ func (r *Runner) toolGitWrite(ctx context.Context, frame *ExecFrame, ws *Workspa
 			res.ErrorMessage = "commit message is required"
 			return res
 		}
-		gitArgs = []string{"commit", "-m", args.Message}
+		gitArgs = append(gitArgs, "commit", "-m", args.Message)
 	case "git_push":
 		var args struct {
 			Remote string `json:"remote"`
 			Branch string `json:"branch"`
 		}
 		_ = json.Unmarshal(frame.Args, &args)
-		gitArgs = []string{"push"}
+		gitArgs = append(gitArgs, "push", "--receive-pack=git-receive-pack", "--")
 		if strings.TrimSpace(args.Remote) != "" {
-			gitArgs = append(gitArgs, strings.TrimSpace(args.Remote))
+			remote, vErr := validateGitRefArg(args.Remote)
+			if vErr != nil {
+				res.Status = "workspace_denied"
+				res.ErrorCode = "workspace_path_denied"
+				res.ErrorMessage = vErr.Error()
+				return res
+			}
+			gitArgs = append(gitArgs, remote)
 		}
 		if strings.TrimSpace(args.Branch) != "" {
-			gitArgs = append(gitArgs, strings.TrimSpace(args.Branch))
+			branch, vErr := validateGitRefArg(args.Branch)
+			if vErr != nil {
+				res.Status = "workspace_denied"
+				res.ErrorCode = "workspace_path_denied"
+				res.ErrorMessage = vErr.Error()
+				return res
+			}
+			gitArgs = append(gitArgs, branch)
 		}
 	}
 	registerKill := func(fn func()) { r.registerActiveKill(frame.CommandID, fn) }

@@ -329,12 +329,18 @@ func TestToolBrokerRemoteTargetRoutingFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("toolbroker.New: %v", err)
 	}
-	registerTool := func(name string, stationCounter *atomic.Int32) {
+	registerTool := func(name, opID string, stationCounter *atomic.Int32) {
 		def := &tools.Definition{
 			Name:      name,
 			Version:   "v1",
+			Operation: opID,
 			Schema:    json.RawMessage(`{"type":"object"}`),
 			Validator: func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+		}
+		if opID != "" {
+			def.Risk = tools.RiskRead
+			def.OptIn = true
+			def.OwnerOptIn = true
 		}
 		if err := broker.RegisterTool(def, func(_ context.Context, _ *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
 			stationCounter.Add(1)
@@ -343,9 +349,10 @@ func TestToolBrokerRemoteTargetRoutingFailClosed(t *testing.T) {
 			t.Fatalf("RegisterTool(%s): %v", name, err)
 		}
 	}
-	registerTool("read_file", &stationToolCalls)
-	registerTool("edit_file", &stationToolCalls)
-	registerTool("memory_recall", &stationBrainCalls)
+	registerTool("read_file", "", &stationToolCalls)
+	registerTool("edit_file", "", &stationToolCalls)
+	registerTool("aura_desktop_screenshot", "desktop.screenshot", &stationToolCalls)
+	registerTool("memory_recall", "", &stationBrainCalls)
 
 	res, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
 		RequestID:      "req-1",
@@ -444,6 +451,22 @@ func TestToolBrokerRemoteTargetRoutingFailClosed(t *testing.T) {
 		ExecutionTarget: &turn.ExecutionTarget{Mode: turn.ExecutionTargetModeNode, DeviceID: deviceID},
 	}); err == nil || !fault.HasCode(err, nodes.ErrorCodeRemoteNodeOffline) {
 		t.Fatalf("offline node expected remote_node_offline, got %v", err)
+	}
+	if _, err := broker.Execute(t.Context(), &toolbroker.ToolRequest{
+		RequestID:       "req-offline-desktop",
+		TurnID:          "turn-1",
+		SessionID:       "sess-1",
+		PrincipalID:     principal.OwnerID,
+		PrincipalClass:  principal.ClassOwner,
+		Origin:          turn.OriginApp,
+		AgentID:         "main",
+		ToolName:        "aura_desktop_screenshot",
+		ToolVersion:     "v1",
+		Trust:           approval.TrustOwnerInput,
+		Arguments:       json.RawMessage(`{}`),
+		ExecutionTarget: &turn.ExecutionTarget{Mode: turn.ExecutionTargetModeNode, DeviceID: deviceID},
+	}); err == nil || !fault.HasCode(err, nodes.ErrorCodeRemoteNodeOffline) {
+		t.Fatalf("offline node aura_desktop_screenshot expected remote_node_offline, got %v", err)
 	}
 	if stationToolCalls.Load() != 0 {
 		t.Fatalf("offline node must NEVER fall back to Station, got %d station calls", stationToolCalls.Load())
@@ -568,6 +591,10 @@ func TestToolBrokerRemoteTargetRoutingFailClosed(t *testing.T) {
 		primaryCfg := &config.Config{Mesh: mesh.Config{Enabled: true, Role: mesh.RolePrimary}}
 		if _, _, err := buildStandaloneNodeRunner(primaryCfg, nodeCfg, creds); err == nil {
 			t.Fatal("expected standalone embedded tunnel to fail closed when mesh.role=primary")
+		}
+		unsetRoleCfg := &config.Config{Mesh: mesh.Config{Enabled: true, Role: ""}}
+		if _, _, err := buildStandaloneNodeRunner(unsetRoleCfg, nodeCfg, creds); err == nil {
+			t.Fatal("expected standalone embedded tunnel to fail closed when mesh.role is unset")
 		}
 		standbyCfg := &config.Config{Mesh: mesh.Config{Enabled: true, Role: mesh.RoleStandby}}
 		runner, ok, err := buildStandaloneNodeRunner(standbyCfg, nodeCfg, creds)
