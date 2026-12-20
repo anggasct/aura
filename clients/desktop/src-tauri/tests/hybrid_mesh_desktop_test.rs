@@ -1,10 +1,15 @@
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use aura_desktop_lib::daemon::{DaemonStartRequest, DaemonSupervisor};
 use aura_desktop_lib::error::ErrorCode;
 use aura_desktop_lib::mesh::{FencingInvariant, HybridMeshConfig, MESH_ENVELOPE_VERSION};
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use tempfile::tempdir;
 
 #[test]

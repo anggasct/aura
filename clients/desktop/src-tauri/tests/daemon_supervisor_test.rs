@@ -4,9 +4,10 @@ use std::time::{Duration, Instant};
 
 use aura_desktop_lib::daemon::{
     honest_containment_profile_for_os, perform_loopback_setup_claim, resolve_loopback_bind,
-    verify_sidecar_sha256, BackoffDecision, CrashBackoffTracker, DaemonLifecycleState,
-    DaemonStartRequest, DaemonSupervisor,
+    verify_sidecar_sha256, BackoffDecision, CrashBackoffTracker,
 };
+#[cfg(unix)]
+use aura_desktop_lib::daemon::{DaemonLifecycleState, DaemonStartRequest, DaemonSupervisor};
 use aura_desktop_lib::error::ErrorCode;
 use aura_desktop_lib::keychain::{KeychainService, MemorySecretStore};
 use aura_desktop_lib::transport::IdentityProof;
