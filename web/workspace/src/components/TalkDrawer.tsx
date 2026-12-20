@@ -7,6 +7,7 @@ export interface TalkTranscriptEntry {
   id: string;
   role: 'user' | 'assistant' | 'system';
   text: string;
+  kind?: 'transcript' | 'error' | 'terminated';
 }
 
 interface TalkDrawerProps {
@@ -31,12 +32,28 @@ export function TalkDrawer({
   const [level, setLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const engineRef = useRef<TalkAudioEngine | null>(null);
+  const lastControlIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (inboundAudioFrame && engineRef.current && active) {
       engineRef.current.playOutboundPCM16(inboundAudioFrame.pcm16);
     }
   }, [inboundAudioFrame, active]);
+
+  useEffect(() => {
+    const latestControl = [...transcripts]
+      .reverse()
+      .find((entry) => entry.kind === 'error' || entry.kind === 'terminated');
+    if (!latestControl || latestControl.id === lastControlIdRef.current) {
+      return;
+    }
+    lastControlIdRef.current = latestControl.id;
+    engineRef.current?.stop();
+    engineRef.current = null;
+    setActive(false);
+    setLevel(0);
+    setError(latestControl.text);
+  }, [transcripts]);
 
   useEffect(() => {
     return () => {
@@ -46,6 +63,8 @@ export function TalkDrawer({
   }, []);
 
   if (!open) return null;
+
+  const visibleTranscripts = transcripts.filter((entry) => entry.kind !== 'error' && entry.kind !== 'terminated');
 
   const handleStart = async () => {
     setError(null);
@@ -133,9 +152,9 @@ export function TalkDrawer({
         </div>
       )}
 
-      {transcripts.length > 0 && (
+      {visibleTranscripts.length > 0 && (
         <div style={{ maxHeight: 140, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
-          {transcripts.slice(-6).map((t) => (
+          {visibleTranscripts.slice(-6).map((t) => (
             <div key={t.id} style={{ fontSize: 13 }}>
               <strong style={{ textTransform: 'capitalize' }}>{t.role}: </strong>
               <span>{t.text}</span>

@@ -2,6 +2,8 @@ import { useState } from 'react';
 import type { ApprovalCard, ClarificationItem, SandboxPosture } from '../api/types';
 import { AlertTriangleIcon, FingerprintIcon, ServerNodeIcon, ShieldLockIcon } from './Icons';
 
+export const CLARIFICATION_MULTI_DONE_SENTINEL = '__aura_clarification_done__';
+
 interface TrustedApprovalOverlayProps {
   approvals: ApprovalCard[];
   clarifications: ClarificationItem[];
@@ -101,13 +103,16 @@ export function TrustedApprovalOverlay({
   };
 
   const runClarification = async (item: ClarificationItem, selected?: string) => {
-    const text = (selected ?? answers[item.token_id] ?? '').trim();
-    if (!text) return;
+    const isMultiDone = selected === CLARIFICATION_MULTI_DONE_SENTINEL;
+    const text = isMultiDone ? '' : (selected ?? answers[item.token_id] ?? '').trim();
+    if (!isMultiDone && !text) return;
     setError(null);
     setBusyId(item.token_id);
     try {
       await onAnswerClarification(item, text, selected);
-      setAnswers((prev) => ({ ...prev, [item.token_id]: '' }));
+      if (!selected) {
+        setAnswers((prev) => ({ ...prev, [item.token_id]: '' }));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit clarification answer');
     } finally {
@@ -288,6 +293,10 @@ export function TrustedApprovalOverlay({
 
       {clarifications.map((item) => {
         const q = item.questions?.[item.current_index] || item.questions?.[0];
+        const draftEntry = q?.id
+          ? (item.draft_answers?.[q.id] as { selected?: string[] } | undefined)
+          : undefined;
+        const selectedLabels = Array.isArray(draftEntry?.selected) ? draftEntry.selected : [];
         return (
           <div
             key={item.token_id}
@@ -305,18 +314,22 @@ export function TrustedApprovalOverlay({
                 </span>
               </span>
             </div>
-            <div style={{ fontWeight: 600, fontSize: 14 }}>{q?.question || 'Input required'}</div>
+            <div style={{ fontWeight: 600, fontSize: 14 }}>{q?.prompt || q?.question || 'Input required'}</div>
             {q?.context && <div className="field-hint">{q.context}</div>}
             {q?.options && q.options.length > 0 && (
               <div className="row-actions">
                 {q.options.map((opt, idx) => {
                   const label = typeof opt === 'string' ? opt : opt.label;
                   const val = typeof opt === 'string' ? opt : opt.value || opt.label;
+                  const description = typeof opt === 'string' ? undefined : opt.description;
+                  const isSelected = Boolean(q.multi_select && selectedLabels.includes(label));
                   return (
                     <button
                       key={`${idx}-${label}`}
                       type="button"
-                      className="btn btn-sm"
+                      className={`btn btn-sm ${isSelected ? 'btn-primary' : ''}`}
+                      aria-pressed={q.multi_select ? isSelected : undefined}
+                      title={description}
                       disabled={busyId === item.token_id}
                       onClick={() => void runClarification(item, val)}
                     >
@@ -324,6 +337,16 @@ export function TrustedApprovalOverlay({
                     </button>
                   );
                 })}
+                {q.multi_select && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busyId === item.token_id || selectedLabels.length === 0}
+                    onClick={() => void runClarification(item, CLARIFICATION_MULTI_DONE_SENTINEL)}
+                  >
+                    Done
+                  </button>
+                )}
               </div>
             )}
             <div className="row-actions">

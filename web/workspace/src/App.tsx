@@ -10,6 +10,7 @@ import type {
   HubFrame,
   NodePresenceChangedPayload,
   NodeTarget,
+  OperationChallenge,
   OperationPreviewResponse,
   PersonaSummary,
   ProjectChangedPayload,
@@ -17,6 +18,8 @@ import type {
   SessionEvent,
   SessionListItem,
   SettingsSection,
+  UnlockProof,
+  WebAuthnRequestOptions,
   WebMeResponse,
   WorkspaceCheckpoint,
   WorkspaceNav,
@@ -51,6 +54,7 @@ import {
 import { PasskeyModal } from './components/PasskeyModal';
 import { CardSkeleton } from './components/PhaseProgress';
 import type { TalkTranscriptEntry } from './components/TalkDrawer';
+import { CLARIFICATION_MULTI_DONE_SENTINEL } from './components/TrustedApprovalOverlay';
 import { LoginScreen } from './features/auth/LoginScreen';
 import { PairScreen } from './features/auth/PairScreen';
 import { SetupWizard } from './features/auth/SetupWizard';
@@ -159,20 +163,65 @@ function parsePath(pathname: string): {
   };
 }
 
+const MAX_SETTLED_CACHE_SIZE = 200;
+const TERMINAL_CLARIFICATION_STATES = new Set(['answered', 'free_text', 'cancelled', 'expired']);
+
+function recordBoundedToken(cache: Set<string>, tokenId: string) {
+  if (!tokenId) return;
+  cache.add(tokenId);
+  if (cache.size > MAX_SETTLED_CACHE_SIZE) {
+    const oldest = cache.values().next().value;
+    if (oldest !== undefined) {
+      cache.delete(oldest);
+    }
+  }
+}
+
+interface TurnContentPart {
+  text?: string;
+  thought?: boolean;
+  functionCall?: {
+    id?: string;
+    name?: string;
+    args?: Record<string, unknown>;
+  };
+  functionResponse?: {
+    id?: string;
+    name?: string;
+    response?: Record<string, unknown>;
+  };
+}
+
+function formatTurnFailure(payload?: Record<string, unknown>): string {
+  if (!payload || typeof payload !== 'object') return 'Turn failed.';
+  const detail =
+    (typeof payload.detail === 'string' && payload.detail.trim()) ||
+    (typeof payload.error === 'string' && payload.error.trim()) ||
+    (typeof payload.message === 'string' && payload.message.trim()) ||
+    '';
+  const code = typeof payload.code === 'string' ? payload.code.trim() : '';
+  if (detail && code && !detail.includes(code)) {
+    return `${detail} (${code})`;
+  }
+  return detail || (code ? `Turn failed (${code}).` : 'Turn failed.');
+}
+
 function extractEventText(payload?: Record<string, unknown>, directText?: string): string {
   if (directText) return directText;
   if (!payload || typeof payload !== 'object') return '';
   if (typeof payload.text === 'string' && payload.text) return payload.text;
-  const content = payload.content as { parts?: Array<{ text?: string }> } | undefined;
+  const content = payload.content as { parts?: TurnContentPart[] } | undefined;
   if (content && Array.isArray(content.parts)) {
     const joined = content.parts
+      .filter((p) => !p?.thought)
       .map((p) => (typeof p?.text === 'string' ? p.text : ''))
       .filter(Boolean)
       .join('\n');
     if (joined) return joined;
   }
   if (Array.isArray(payload.parts)) {
-    const joined = (payload.parts as Array<{ text?: string }>)
+    const joined = (payload.parts as TurnContentPart[])
+      .filter((p) => !p?.thought)
       .map((p) => (typeof p?.text === 'string' ? p.text : ''))
       .filter(Boolean)
       .join('\n');
@@ -182,6 +231,133 @@ function extractEventText(payload?: Record<string, unknown>, directText?: string
   if (typeof payload.output === 'string' && payload.output) return payload.output;
   if (typeof payload.error === 'string' && payload.error) return payload.error;
   return '';
+}
+
+function extractTurnMessageItems(params: {
+  seq: number;
+  turnId?: string;
+  createdAt?: string;
+  author: string;
+  payload?: Record<string, unknown>;
+  directText?: string;
+  fallbackId: string;
+}): ChatTimelineItem[] {
+  const { seq, turnId, createdAt, author, payload, directText, fallbackId } = params;
+  const items: ChatTimelineItem[] = [];
+  const content = payload?.content as { role?: unknown; parts?: TurnContentPart[] } | undefined;
+  const parts: TurnContentPart[] = Array.isArray(content?.parts)
+    ? content.parts
+    : Array.isArray(payload?.parts)
+      ? (payload.parts as TurnContentPart[])
+      : [];
+  const contentRole = typeof content?.role === 'string' ? content.role.toLowerCase() : '';
+  const effectiveRole = author || contentRole;
+  const sequence = seq > 0 ? seq : undefined;
+
+  const text = extractEventText(payload, directText);
+  if (text) {
+    items.push({
+      id: seq > 0 ? `ev-${seq}` : fallbackId,
+      role: effectiveRole === 'user' ? 'user' : 'assistant',
+      content: text,
+      sequence,
+      turnId,
+      createdAt,
+    });
+  }
+
+  parts.forEach((part, idx) => {
+    if (part?.functionCall) {
+      const fc = part.functionCall;
+      const toolName = fc.name || 'tool_call';
+      const argsContent =
+        fc.args && Object.keys(fc.args).length > 0 ? JSON.stringify(fc.args, null, 2) : `Called ${toolName}`;
+      items.push({
+        id: seq > 0 ? `ev-${seq}-tool-${idx}` : `${fallbackId}-tool-${idx}`,
+        role: 'tool',
+        toolName,
+        content: argsContent,
+        isError: false,
+        sequence,
+        turnId,
+        createdAt,
+      });
+    }
+    if (part?.functionResponse) {
+      const fr = part.functionResponse;
+      const toolName = fr.name || 'tool_response';
+      const resp = fr.response || {};
+      const errText = typeof resp.error === 'string' && resp.error.trim() ? resp.error : '';
+      const isError = Boolean(errText || resp.is_error);
+      const respContent =
+        errText ||
+        (typeof resp.output === 'string'
+          ? resp.output
+          : typeof resp.result === 'string'
+            ? resp.result
+            : JSON.stringify(resp, null, 2));
+      items.push({
+        id: seq > 0 ? `ev-${seq}-tool-${idx}` : `${fallbackId}-tool-${idx}`,
+        role: 'tool',
+        toolName,
+        content: respContent,
+        isError,
+        sequence,
+        turnId,
+        createdAt,
+      });
+    }
+  });
+
+  return items;
+}
+
+function mergeTimelineItems(
+  prev: ChatTimelineItem[],
+  incoming: ChatTimelineItem[],
+  clearStreamTurnId?: string,
+): ChatTimelineItem[] {
+  const next = clearStreamTurnId ? prev.filter((i) => i.id !== `stream-${clearStreamTurnId}`) : [...prev];
+  for (const item of incoming) {
+    const existingIdx = next.findIndex((i) => i.id === item.id);
+    if (existingIdx >= 0) {
+      next[existingIdx] = item;
+      continue;
+    }
+    if (item.role === 'user' && item.id.startsWith('ev-')) {
+      const localIdx = next.findIndex(
+        (i) => i.role === 'user' && i.id.startsWith('local-') && i.content === item.content,
+      );
+      if (localIdx >= 0) {
+        next[localIdx] = item;
+        continue;
+      }
+    }
+    next.push(item);
+  }
+  return next;
+}
+
+function upsertCommandTimelineItem(
+  prev: ChatTimelineItem[],
+  id: string,
+  content: string,
+  opts?: { isError?: boolean; removeProgressId?: string },
+): ChatTimelineItem[] {
+  const base = opts?.removeProgressId ? prev.filter((i) => i.id !== opts.removeProgressId) : [...prev];
+  const item: ChatTimelineItem = {
+    id,
+    role: 'system',
+    content,
+    isError: opts?.isError,
+  };
+  const idx = base.findIndex((i) => i.id === id);
+  if (idx >= 0) {
+    base[idx] = item;
+    return base;
+  }
+  base.push(item);
+  return base;
 }
 
 function mapSessionEventsToTimeline(events: SessionEvent[]): ChatTimelineItem[] {
@@ -200,7 +376,20 @@ function mapSessionEventsToTimeline(events: SessionEvent[]): ChatTimelineItem[] 
         : '';
     const effectiveRole = author || contentRole;
 
-    if (kind === 'user.message' || (kind === 'turn.message' && effectiveRole === 'user') || (!kind && effectiveRole === 'user')) {
+    if (kind === 'turn.message') {
+      if (Boolean(payload?.partial)) continue;
+      out.push(
+        ...extractTurnMessageItems({
+          seq,
+          turnId,
+          createdAt,
+          author,
+          payload,
+          directText: ev.text,
+          fallbackId: `ev-${seq}`,
+        }),
+      );
+    } else if (kind === 'user.message' || (!kind && effectiveRole === 'user')) {
       if (!text) continue;
       out.push({
         id: `ev-${seq}`,
@@ -210,16 +399,22 @@ function mapSessionEventsToTimeline(events: SessionEvent[]): ChatTimelineItem[] 
         turnId,
         createdAt,
       });
-    } else if (
-      kind === 'assistant.message' ||
-      kind === 'message.completed' ||
-      (kind === 'turn.message' && (effectiveRole === 'assistant' || effectiveRole === 'model' || effectiveRole !== 'user'))
-    ) {
+    } else if (kind === 'assistant.message' || kind === 'message.completed') {
       if (!text) continue;
       out.push({
         id: `ev-${seq}`,
         role: 'assistant',
         content: text,
+        sequence: seq,
+        turnId,
+        createdAt,
+      });
+    } else if (kind === 'turn.failed') {
+      out.push({
+        id: `ev-${seq}`,
+        role: 'system',
+        content: formatTurnFailure(payload),
+        isError: true,
         sequence: seq,
         turnId,
         createdAt,
@@ -317,6 +512,86 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   activeSessionRef.current = activeSessionId;
   const latestSeqRef = useRef(latestSeq);
   latestSeqRef.current = latestSeq;
+  const meRef = useRef<WebMeResponse | null>(me);
+  meRef.current = me;
+  const settledApprovalsRef = useRef<Set<string>>(new Set());
+  const settledClarificationsRef = useRef<Set<string>>(new Set());
+  const handledCommandModalsRef = useRef<Set<string>>(new Set());
+
+  const openCommandConfirmationModal = useCallback(
+    (
+      opId: string,
+      sessionIdForOp: string,
+      opts: {
+        unlockRequired?: boolean;
+        requestDigest?: string;
+        previewDigest?: string;
+        operationInput?: unknown;
+        lines?: string[];
+      },
+    ) => {
+      setTrustedModal({
+        title: `Confirm Operation: ${opId}`,
+        description: opts.unlockRequired
+          ? 'Hardware Passkey or device key verification is required to execute this operation.'
+          : 'Review the operation preview and confirm execution.',
+        domainLabel: 'aura-operation-unlock-v1',
+        previewLines: opts.lines,
+        confirmLabel: opts.unlockRequired ? 'Unlock & Execute' : 'Confirm & Execute',
+        execute: async () => {
+          let requestDigest = opts.requestDigest || '';
+          let previewDigest = opts.previewDigest || '';
+          let input = opts.operationInput;
+          let unlockChallenge: OperationChallenge | undefined;
+          let webauthnOptions: WebAuthnRequestOptions | undefined;
+
+          if (!previewDigest || (opts.unlockRequired && !requestDigest)) {
+            const preview = await client.previewOperation(opId, input ?? {}, sessionIdForOp);
+            requestDigest = preview.request_digest;
+            previewDigest = preview.preview_digest;
+            input = preview.input;
+            unlockChallenge = preview.unlock_challenge;
+            webauthnOptions = preview.webauthn_options;
+          }
+
+          let unlockProof: UnlockProof | undefined;
+          if (opts.unlockRequired) {
+            const challenge =
+              unlockChallenge || (await client.challengeOperation(opId, requestDigest, previewDigest));
+            unlockProof = await client.bridge.signUnlockChallenge({
+              domain: 'operation',
+              nonce: challenge.nonce,
+              deviceId: challenge.device_id || meRef.current?.device_id || '',
+              operationId: opId,
+              requestDigest,
+              previewDigest,
+              webauthnOptions: challenge.webauthn_options || webauthnOptions,
+            });
+          }
+
+          const execRes = await client.executeOperation(opId, {
+            input,
+            session_id: sessionIdForOp,
+            preview_digest: previewDigest || undefined,
+            ...(unlockProof ? { unlock_proof: unlockProof } : {}),
+          });
+          setTrustedModal(null);
+          if (execRes.lines && execRes.lines.length > 0) {
+            setTimeline((prev) => [
+              ...prev,
+              {
+                id: `op-res-${opId}-${Date.now()}`,
+                role: 'system',
+                content: execRes.lines.join('\n'),
+              },
+            ]);
+          }
+          setGlobalNotice({ kind: 'success', text: `Executed operation ${opId}.` });
+        },
+      });
+    },
+    [client],
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -487,7 +762,20 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             setSessions((prev) => prev.filter((s) => s.id !== sid));
             return;
           }
+          if (
+            frame.type === 'turn.completed' ||
+            frame.type === 'turn.failed' ||
+            frame.type === 'turn.cancelled' ||
+            frame.type === 'command.result'
+          ) {
+            setActiveTurnSessionId((curr) => (!sid || curr === sid ? null : curr));
+          }
           if (sid && sid !== activeSessionRef.current) return;
+
+          if (typeof frame.session_seq === 'number' && frame.session_seq > latestSeqRef.current) {
+            latestSeqRef.current = frame.session_seq;
+            setLatestSeq(frame.session_seq);
+          }
 
           if (frame.type === 'turn.accepted' || frame.type === 'turn.started' || frame.type === 'model.started') {
             setActiveTurnSessionId(sid);
@@ -505,81 +793,239 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               }
               return [...prev, { id: streamId, role: 'assistant', content: delta, turnId, streaming: true }];
             });
+          } else if (frame.type === 'turn.message') {
+            const turnId = frame.turn_id || '';
+            if (Boolean(payload.partial)) {
+              const partialText = extractEventText(payload);
+              if (partialText) {
+                const streamTurnId = turnId || 'stream';
+                setTimeline((prev) => {
+                  const streamId = `stream-${streamTurnId}`;
+                  const idx = prev.findIndex((i) => i.id === streamId);
+                  if (idx >= 0) {
+                    const next = [...prev];
+                    next[idx] = { ...next[idx], content: partialText, streaming: true };
+                    return next;
+                  }
+                  return [
+                    ...prev,
+                    { id: streamId, role: 'assistant', content: partialText, turnId: streamTurnId, streaming: true },
+                  ];
+                });
+              }
+            } else {
+              const seq = typeof frame.session_seq === 'number' ? frame.session_seq : 0;
+              const items = extractTurnMessageItems({
+                seq,
+                turnId: turnId || undefined,
+                author: '',
+                payload,
+                fallbackId: `ev-live-${frame.ws_seq || Date.now()}`,
+              });
+              if (items.length > 0) {
+                const clearTurn = items.some((i) => i.role === 'assistant') ? turnId : undefined;
+                setTimeline((prev) => mergeTimelineItems(prev, items, clearTurn));
+              }
+            }
           } else if (frame.type === 'message.completed' || frame.type === 'assistant.message') {
             const text = extractEventText(payload);
             const turnId = frame.turn_id || '';
-            setTimeline((prev) => {
-              const withoutStream = prev.filter((i) => i.id !== `stream-${turnId}`);
-              return [
-                ...withoutStream,
-                {
-                  id: `msg-${frame.session_seq || Date.now()}`,
-                  role: 'assistant',
-                  content: text,
-                  turnId,
-                  sequence: frame.session_seq,
-                },
-              ];
-            });
+            if (text) {
+              const itemId =
+                typeof frame.session_seq === 'number' && frame.session_seq > 0
+                  ? `ev-${frame.session_seq}`
+                  : `ev-live-${frame.ws_seq || Date.now()}`;
+              setTimeline((prev) =>
+                mergeTimelineItems(
+                  prev,
+                  [
+                    {
+                      id: itemId,
+                      role: 'assistant',
+                      content: text,
+                      turnId: turnId || undefined,
+                      sequence: frame.session_seq,
+                    },
+                  ],
+                  turnId || undefined,
+                ),
+              );
+            }
           } else if (
             frame.type === 'tool.requested' ||
             frame.type === 'tool.started' ||
             frame.type === 'tool.completed' ||
             frame.type === 'tool.failed'
           ) {
-            setTimeline((prev) => [
-              ...prev,
-              {
-                id: `tool-${frame.ws_seq || Date.now()}-${Math.random()}`,
-                role: 'tool',
-                toolName: String(payload.tool_name || frame.type),
-                content: extractEventText(payload) || frame.type,
-                isError: frame.type === 'tool.failed' || Boolean(payload.is_error),
-              },
-            ]);
-          } else if (frame.type === 'command.result' || frame.type === 'command.progress') {
+            const toolId =
+              typeof frame.session_seq === 'number' && frame.session_seq > 0
+                ? `ev-${frame.session_seq}`
+                : `tool-${frame.ws_seq || Date.now()}-${Math.random()}`;
+            setTimeline((prev) =>
+              mergeTimelineItems(prev, [
+                {
+                  id: toolId,
+                  role: 'tool',
+                  toolName: String(payload.tool_name || frame.type),
+                  content: extractEventText(payload) || frame.type,
+                  isError: frame.type === 'tool.failed' || Boolean(payload.is_error),
+                  sequence: frame.session_seq,
+                  turnId: frame.turn_id,
+                },
+              ]),
+            );
+          } else if (frame.type === 'command.progress') {
+            const commandId = typeof payload.command_id === 'string' ? payload.command_id : '';
+            const progressId = commandId ? `cmd-progress-${commandId}` : `cmd-progress-${frame.ws_seq || Date.now()}`;
+            const finalId = commandId ? `cmd-${commandId}` : '';
+            const msg = typeof payload.message === 'string' && payload.message ? payload.message : 'Running command...';
+            setTimeline((prev) => {
+              if (finalId && prev.some((i) => i.id === finalId)) return prev;
+              return upsertCommandTimelineItem(prev, progressId, msg);
+            });
+          } else if (frame.type === 'command.result') {
+            const commandId = typeof payload.command_id === 'string' ? payload.command_id : '';
+            const cmdId = commandId ? `cmd-${commandId}` : `cmd-${frame.ws_seq || Date.now()}`;
             const lines = Array.isArray(payload.lines)
               ? (payload.lines as string[]).join('\n')
               : String(payload.message || '');
-            setTimeline((prev) => [
-              ...prev,
-              {
-                id: `cmd-${frame.ws_seq || Date.now()}`,
-                role: 'system',
-                content: lines || frame.type,
-              },
-            ]);
-          } else if (frame.type === 'turn.completed' || frame.type === 'turn.failed' || frame.type === 'turn.cancelled') {
-            setActiveTurnSessionId(null);
-            setTimeline((prev) => prev.map((i) => (i.streaming ? { ...i, streaming: false } : i)));
-            if (typeof frame.session_seq === 'number' && frame.session_seq > latestSeqRef.current) {
-              setLatestSeq(frame.session_seq);
+            setTimeline((prev) =>
+              upsertCommandTimelineItem(prev, cmdId, lines || frame.type, {
+                isError: Boolean(payload.diagnostic),
+                removeProgressId: commandId ? `cmd-progress-${commandId}` : undefined,
+              }),
+            );
+            if (payload.confirmation_required && typeof payload.operation_id === 'string') {
+              const alreadyHandled = commandId && handledCommandModalsRef.current.has(commandId);
+              if (!alreadyHandled) {
+                if (commandId) {
+                  recordBoundedToken(handledCommandModalsRef.current, commandId);
+                }
+                openCommandConfirmationModal(payload.operation_id, sid || activeSessionRef.current, {
+                  unlockRequired: Boolean(payload.unlock_required),
+                  requestDigest: typeof payload.request_digest === 'string' ? payload.request_digest : undefined,
+                  previewDigest: typeof payload.preview_digest === 'string' ? payload.preview_digest : undefined,
+                  operationInput: payload.operation_input,
+                  lines: Array.isArray(payload.lines) ? (payload.lines as string[]) : undefined,
+                });
+              }
             }
+          } else if (frame.type === 'turn.completed' || frame.type === 'turn.failed' || frame.type === 'turn.cancelled') {
+            setTimeline((prev) => {
+              const settled = prev.map((i) => (i.streaming ? { ...i, streaming: false } : i));
+              if (frame.type !== 'turn.failed') return settled;
+              const failId =
+                typeof frame.session_seq === 'number' && frame.session_seq > 0
+                  ? `ev-${frame.session_seq}`
+                  : `turn-failed-${frame.turn_id || frame.ws_seq || Date.now()}`;
+              return mergeTimelineItems(settled, [
+                {
+                  id: failId,
+                  role: 'system',
+                  content: formatTurnFailure(payload),
+                  isError: true,
+                  turnId: frame.turn_id,
+                  sequence: frame.session_seq,
+                },
+              ]);
+            });
           }
         } else if (frame.stream === 'approval') {
           if (frame.type === 'approval.opened' || frame.type === 'approval.created' || frame.type === 'approval.updated') {
-            const card = payload as unknown as ApprovalCard;
-            if (card.token_id) {
-              setApprovals((prev) => {
-                const rest = prev.filter((a) => a.token_id !== card.token_id);
-                return card.state === 'pending' || card.state === 'opening' || !card.state ? [card, ...rest] : rest;
-              });
-              client.bridge.notify('Aura Approval Required', `${card.tool_name}: ${card.card_text}`);
+            const tokenId = String(payload.token_id || '');
+            if (tokenId) {
+              void (async () => {
+                let hydrated: ApprovalCard | null = null;
+                try {
+                  const fetched = await client.getApproval(tokenId);
+                  if (fetched && fetched.token_id) {
+                    hydrated = fetched;
+                  }
+                } catch {
+                  hydrated = null;
+                }
+                if (!hydrated) {
+                  try {
+                    const list = await client.listApprovals();
+                    hydrated = list.find((a) => a.token_id === tokenId) || null;
+                  } catch {
+                    hydrated = null;
+                  }
+                }
+                if (!hydrated && typeof payload.card_text === 'string' && payload.card_text) {
+                  hydrated = {
+                    ...(payload as unknown as ApprovalCard),
+                    session_id: String(payload.session_id || frame.session_id || ''),
+                  };
+                }
+                if (!hydrated || settledApprovalsRef.current.has(tokenId)) {
+                  return;
+                }
+                const card = hydrated;
+                const isOpen = card.state === 'pending' || card.state === 'opening' || !card.state;
+                setApprovals((prev) => {
+                  const rest = prev.filter((a) => a.token_id !== card.token_id);
+                  return isOpen ? [card, ...rest] : rest;
+                });
+                if (isOpen) {
+                  client.bridge.notify(
+                    'Aura Approval Required',
+                    card.card_text ? `${card.tool_name}: ${card.card_text}` : card.tool_name,
+                  );
+                }
+              })();
             }
           } else if (frame.type === 'approval.settled' || frame.type === 'approval.resolved') {
             const tokenId = String(payload.token_id || '');
+            recordBoundedToken(settledApprovalsRef.current, tokenId);
             setApprovals((prev) => prev.filter((a) => a.token_id !== tokenId));
           } else if (
             frame.type === 'clarification.opened' ||
             frame.type === 'clarification.created' ||
             frame.type === 'clarification.updated'
           ) {
-            const item = payload as unknown as ClarificationItem;
-            if (item.token_id) {
-              setClarifications((prev) => [item, ...prev.filter((c) => c.token_id !== item.token_id)]);
+            const tokenId = String(payload.token_id || '');
+            if (tokenId) {
+              void (async () => {
+                let hydrated: ClarificationItem | null = null;
+                try {
+                  const fetched = await client.getClarification(tokenId);
+                  if (fetched && fetched.token_id) {
+                    hydrated = fetched;
+                  }
+                } catch {
+                  hydrated = null;
+                }
+                if (!hydrated) {
+                  try {
+                    const list = await client.listClarifications();
+                    hydrated = list.find((c) => c.token_id === tokenId) || null;
+                  } catch {
+                    hydrated = null;
+                  }
+                }
+                if (!hydrated && Array.isArray(payload.questions) && payload.questions.length > 0) {
+                  hydrated = {
+                    ...(payload as unknown as ClarificationItem),
+                    session_id: String(payload.session_id || frame.session_id || ''),
+                  };
+                }
+                if (!hydrated || settledClarificationsRef.current.has(tokenId)) {
+                  return;
+                }
+                const item = hydrated;
+                setClarifications((prev) => {
+                  const rest = prev.filter((c) => c.token_id !== item.token_id);
+                  if (item.state && TERMINAL_CLARIFICATION_STATES.has(item.state)) {
+                    return rest;
+                  }
+                  return [item, ...rest];
+                });
+              })();
             }
           } else if (frame.type === 'clarification.settled' || frame.type === 'clarification.resolved') {
             const tokenId = String(payload.token_id || '');
+            recordBoundedToken(settledClarificationsRef.current, tokenId);
             setClarifications((prev) => prev.filter((c) => c.token_id !== tokenId));
           }
         } else if (frame.stream === 'canvas') {
@@ -711,9 +1157,34 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                   id: `tr-${Date.now()}-${Math.random()}`,
                   role: payload.role === 'assistant' ? 'assistant' : 'user',
                   text,
+                  kind: 'transcript',
                 },
               ]);
             }
+          } else if (frame.type === 'talk.error') {
+            const msg = String(payload.message || payload.code || 'Talk Mode error');
+            setTalkTranscripts((prev) => [
+              ...prev,
+              {
+                id: `talk-err-${frame.ws_seq || Date.now()}-${Math.random()}`,
+                role: 'system',
+                text: msg,
+                kind: 'error',
+              },
+            ]);
+          } else if (frame.type === 'talk.terminated') {
+            const reason = String(payload.reason || '').replace(/_/g, ' ');
+            const detail = String(payload.message || '');
+            const msg = detail || (reason ? `Talk session ended: ${reason}` : 'Talk session ended.');
+            setTalkTranscripts((prev) => [
+              ...prev,
+              {
+                id: `talk-term-${frame.ws_seq || Date.now()}-${Math.random()}`,
+                role: 'system',
+                text: msg,
+                kind: 'terminated',
+              },
+            ]);
           }
         }
       },
@@ -723,7 +1194,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       transport.close();
       transportRef.current = null;
     };
-  }, [me, client, loadSessionEvents, navigate, refreshProjectsList]);
+  }, [me, client, loadSessionEvents, navigate, openCommandConfirmationModal, refreshProjectsList]);
 
   const activeProjects = useMemo(
     () => sortProjects(projects.filter((p) => !p.archived)),
@@ -956,13 +1427,43 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         project_id: payload.projectId || undefined,
       });
       if (res.kind === 'command') {
-        setActiveTurnSessionId(null);
-        setTimeline((prev) => [
-          ...prev,
-          { id: `cmd-res-${Date.now()}`, role: 'system', content: (res.lines || []).join('\n') },
-        ]);
-        if (res.switch_session_id) {
+        setActiveTurnSessionId((curr) => (curr === sid ? null : curr));
+        const cmdId = res.command_id ? `cmd-${res.command_id}` : `cmd-res-${Date.now()}`;
+        setTimeline((prev) =>
+          upsertCommandTimelineItem(prev, cmdId, (res.lines || []).join('\n'), {
+            isError: Boolean(res.diagnostic),
+            removeProgressId: res.command_id ? `cmd-progress-${res.command_id}` : undefined,
+          }),
+        );
+        if (res.confirmation_required && res.operation_id) {
+          const alreadyHandled = res.command_id && handledCommandModalsRef.current.has(res.command_id);
+          if (!alreadyHandled) {
+            if (res.command_id) {
+              recordBoundedToken(handledCommandModalsRef.current, res.command_id);
+            }
+            openCommandConfirmationModal(res.operation_id, res.session_id || sid, {
+              unlockRequired: Boolean(res.unlock_required),
+              requestDigest: res.request_digest,
+              previewDigest: res.preview_digest,
+              operationInput: res.operation_input,
+              lines: res.lines,
+            });
+          }
+        }
+        if (res.switch_session_id && res.switch_session_id !== activeSessionRef.current) {
           await handleSelectSession(res.switch_session_id);
+        }
+      } else if (res.kind === 'command_async' || res.kind === 'operation_async') {
+        setActiveTurnSessionId((curr) => (curr === sid ? null : curr));
+        if (res.command_id) {
+          const finalId = `cmd-${res.command_id}`;
+          const progressId = `cmd-progress-${res.command_id}`;
+          const label = res.command ? `/${res.command}` : res.operation_id || 'command';
+          setTimeline((prev) =>
+            prev.some((i) => i.id === finalId)
+              ? prev
+              : upsertCommandTimelineItem(prev, progressId, `Running ${label}...`),
+          );
         }
       }
       if (!sessions.some((s) => s.id === sid)) {
@@ -1024,6 +1525,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         arguments_digest: card.arguments_digest,
         preview_digest: card.preview_digest,
       });
+      recordBoundedToken(settledApprovalsRef.current, card.token_id);
       setApprovals((prev) => prev.filter((a) => a.token_id !== card.token_id));
       return;
     }
@@ -1044,12 +1546,69 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       preview_digest: card.preview_digest,
       unlock_proof: proof,
     });
+    recordBoundedToken(settledApprovalsRef.current, card.token_id);
     setApprovals((prev) => prev.filter((a) => a.token_id !== card.token_id));
   };
 
-  const handleAnswerClarification = async (item: ClarificationItem, freeText: string) => {
-    await client.answerClarification(item.token_id, { free_text: freeText, status: 'answered' });
-    setClarifications((prev) => prev.filter((c) => c.token_id !== item.token_id));
+  const handleAnswerClarification = async (
+    item: ClarificationItem,
+    freeText: string,
+    selectedOption?: string,
+  ) => {
+    const questions = item.questions || [];
+    const questionIndex =
+      typeof item.current_index === 'number' &&
+      item.current_index >= 0 &&
+      item.current_index < questions.length
+        ? item.current_index
+        : 0;
+    const currentQuestion = questions[questionIndex];
+
+    let body: Parameters<AuraWorkspaceClient['answerClarification']>[1];
+    if (item.kind === 'staff') {
+      body = { status: 'free_text', free_text: freeText };
+    } else if (selectedOption === CLARIFICATION_MULTI_DONE_SENTINEL) {
+      body = { op: 'done', question_index: questionIndex };
+    } else if (selectedOption !== undefined) {
+      const optionIndex = (currentQuestion?.options || []).findIndex((opt) => {
+        const label = typeof opt === 'string' ? opt : opt.label;
+        const val = typeof opt === 'string' ? opt : opt.value || opt.label;
+        return val === selectedOption || label === selectedOption;
+      });
+      if (optionIndex >= 0) {
+        body = {
+          op: currentQuestion?.multi_select ? 'toggle' : 'select',
+          question_index: questionIndex,
+          option_index: optionIndex,
+        };
+      } else if (currentQuestion && questions.length <= 1) {
+        body = {
+          status: 'answered',
+          answers: [
+            {
+              id: currentQuestion.id || 'q1',
+              prompt: currentQuestion.prompt || currentQuestion.question || '',
+              selected: [selectedOption],
+              other_text: '',
+            },
+          ],
+        };
+      } else {
+        body = { status: 'free_text', free_text: freeText };
+      }
+    } else {
+      body = { status: 'free_text', free_text: freeText };
+    }
+
+    const res = await client.answerClarification(item.token_id, body);
+    if (res.terminal === true) {
+      recordBoundedToken(settledClarificationsRef.current, item.token_id);
+      setClarifications((prev) => prev.filter((c) => c.token_id !== item.token_id));
+    } else if (res.clarification) {
+      setClarifications((prev) =>
+        prev.map((c) => (c.token_id === item.token_id ? res.clarification : c)),
+      );
+    }
   };
 
   const handleConfirmRewind = async (checkpoint: WorkspaceCheckpoint, preview: OperationPreviewResponse) => {

@@ -695,12 +695,28 @@ export interface ApprovalChallengeResponse {
   webauthn_options?: WebAuthnRequestOptions;
 }
 
+export interface ClarificationOption {
+  label: string;
+  value?: string;
+  description?: string;
+  recommended?: boolean;
+}
+
 export interface ClarificationQuestion {
   id?: string;
-  question: string;
+  prompt?: string;
+  question?: string;
   context?: string;
-  options?: Array<{ label: string; value?: string; description?: string } | string>;
+  multi_select?: boolean;
+  options?: Array<ClarificationOption | string>;
   allow_other?: boolean;
+}
+
+export interface ClarificationAnswerInput {
+  id: string;
+  prompt: string;
+  selected: string[];
+  other_text?: string;
 }
 
 export interface ClarificationItem {

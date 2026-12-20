@@ -475,12 +475,18 @@ export class AuraWorkspaceClient {
     return res.clarifications || [];
   }
 
+  async getClarification(tokenId: string): Promise<ClarificationItem> {
+    return this.bridge.request<ClarificationItem>(`/v1/app/clarifications/${encodeURIComponent(tokenId)}`, {
+      method: 'GET',
+    });
+  }
+
   async answerClarification(
     tokenId: string,
     payload: {
       status?: string;
       free_text?: string;
-      answers?: Array<{ question_id?: string; selected?: string[]; other_text?: string }>;
+      answers?: Array<{ id: string; prompt: string; selected: string[]; other_text?: string }>;
       op?: string;
       question_index?: number;
       option_index?: number;
