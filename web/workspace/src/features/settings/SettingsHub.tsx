@@ -5,6 +5,8 @@ import type {
   ConfigRevision,
   FieldDiff,
   JsonSchemaNode,
+  MeshStatusSummary,
+  NodeTarget,
   SecretMeta,
   SettingsSection,
   WebAuthnCredentialInfo,
@@ -14,10 +16,12 @@ import {
   ClockBellIcon,
   CpuIcon,
   FingerprintIcon,
+  GlobeIcon,
   HistoryIcon,
   KeyVaultIcon,
   RadioIcon,
   RefreshIcon,
+  ServerNodeIcon,
   ShieldLockIcon,
   SlidersIcon,
   UsersIcon,
@@ -29,7 +33,9 @@ import { createWebAuthnCredential } from '../../platform/webauthn';
 import { AdvancedInspectorScreen } from './AdvancedInspectorScreen';
 import { BroadcastScreen } from './BroadcastScreen';
 import { ChannelsScreen } from './ChannelsScreen';
+import { MeshSettingsScreen } from './MeshSettingsScreen';
 import { ModelsScreen } from './ModelsScreen';
+import { NodesSettingsScreen } from './NodesSettingsScreen';
 import { PersonasScreen } from './PersonasScreen';
 import { RevisionsScreen } from './RevisionsScreen';
 import { SecretsScreen } from './SecretsScreen';
@@ -38,6 +44,9 @@ import { SecurityScreen } from './SecurityScreen';
 interface SettingsHubProps {
   client: AuraWorkspaceClient;
   initialSection?: SettingsSection;
+  meshStatus?: MeshStatusSummary;
+  nodeTargets?: NodeTarget[];
+  onTargetsUpdated?: (targets: NodeTarget[]) => void;
   onSectionChange?: (section: SettingsSection) => void;
 }
 
@@ -52,6 +61,8 @@ interface PendingPasskeyAction {
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'models', label: 'Models & Budget' },
   { id: 'personas', label: 'Personas & Staff' },
+  { id: 'nodes', label: 'Devices & Nodes' },
+  { id: 'mesh', label: 'Mesh & Sync' },
   { id: 'secrets', label: 'Secrets Vault' },
   { id: 'channels', label: 'Channels' },
   { id: 'security', label: 'Security & Approvals' },
@@ -66,6 +77,10 @@ function SectionIcon({ id }: { id: SettingsSection }) {
       return <CpuIcon size={15} />;
     case 'personas':
       return <UsersIcon size={15} />;
+    case 'nodes':
+      return <ServerNodeIcon size={15} />;
+    case 'mesh':
+      return <GlobeIcon size={15} />;
     case 'secrets':
       return <KeyVaultIcon size={15} />;
     case 'channels':
@@ -81,7 +96,14 @@ function SectionIcon({ id }: { id: SettingsSection }) {
   }
 }
 
-export function SettingsHub({ client, initialSection = 'models', onSectionChange }: SettingsHubProps) {
+export function SettingsHub({
+  client,
+  initialSection = 'models',
+  meshStatus,
+  nodeTargets,
+  onTargetsUpdated,
+  onSectionChange,
+}: SettingsHubProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [doc, setDoc] = useState<ConfigDocumentResponse | null>(null);
   const [schema, setSchema] = useState<JsonSchemaNode | null>(null);
@@ -402,7 +424,21 @@ export function SettingsHub({ client, initialSection = 'models', onSectionChange
         </div>
       )}
 
-      {loading && !doc ? (
+      {section === 'nodes' ? (
+        <NodesSettingsScreen
+          client={client}
+          initialTargets={nodeTargets}
+          onTargetsUpdated={onTargetsUpdated}
+          onNotice={setNotice}
+        />
+      ) : section === 'mesh' ? (
+        <MeshSettingsScreen
+          client={client}
+          meshStatus={meshStatus}
+          initialTargets={nodeTargets}
+          onTargetsUpdated={onTargetsUpdated}
+        />
+      ) : loading && !doc ? (
         <CardSkeleton label="Loading Control Plane" />
       ) : doc ? (
         <>

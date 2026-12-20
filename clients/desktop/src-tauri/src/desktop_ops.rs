@@ -1,12 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::DaemonSupervisor;
 use crate::error::{DesktopError, ErrorCode};
-use crate::transport::WsManager;
+use crate::profiles::DesktopProfile;
+use crate::transport::{TransportService, WsManager};
 
 pub const DEFAULT_HOTKEY_MACOS: &str = "Cmd+Shift+Space";
 pub const DEFAULT_HOTKEY_OTHER: &str = "Ctrl+Shift+Space";
@@ -154,12 +156,25 @@ pub struct PanicKillSwitchReport {
     pub notified_ws_connections: usize,
     pub cancelled_sessions: Vec<String>,
     pub local_daemon_stopped: bool,
+    pub remote_panic_dispatched: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_panic_device_id: Option<String>,
 }
 
 pub async fn execute_panic_kill_switch(
     req: PanicKillSwitchRequest,
     ws: &WsManager,
     daemon: &DaemonSupervisor,
+) -> Result<PanicKillSwitchReport, DesktopError> {
+    execute_panic_kill_switch_with_station(req, ws, daemon, None, None).await
+}
+
+pub async fn execute_panic_kill_switch_with_station(
+    req: PanicKillSwitchRequest,
+    ws: &WsManager,
+    daemon: &DaemonSupervisor,
+    active_profile: Option<&DesktopProfile>,
+    transport: Option<&TransportService>,
 ) -> Result<PanicKillSwitchReport, DesktopError> {
     let reason = req
         .reason
@@ -210,17 +225,44 @@ pub async fn execute_panic_kill_switch(
         cancelled.push(trimmed.to_string());
     }
 
-    let mut daemon_stopped = false;
-    if req.stop_local_daemon {
-        daemon.stop().await?;
-        daemon_stopped = true;
-    }
+    let remote_panic_fut = async {
+        if let (Some(profile), Some(tx)) = (active_profile, transport) {
+            if let Some(ref dev_id) = profile.device_id {
+                if let Ok(Ok(resp)) = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    tx.dispatch_node_panic(profile, dev_id, reason),
+                )
+                .await
+                {
+                    if (200..300).contains(&resp.status) {
+                        return (true, Some(dev_id.clone()));
+                    }
+                }
+            }
+        }
+        (false, None)
+    };
+
+    let stop_local_fut = async {
+        if req.stop_local_daemon {
+            daemon.stop().await?;
+            Ok::<bool, DesktopError>(true)
+        } else {
+            Ok::<bool, DesktopError>(false)
+        }
+    };
+
+    let (stop_res, (remote_panic_dispatched, remote_panic_device_id)) =
+        tokio::join!(stop_local_fut, remote_panic_fut);
+    let daemon_stopped = stop_res?;
 
     Ok(PanicKillSwitchReport {
         abort_event: "desktop.control.abort".to_string(),
         notified_ws_connections: notified,
         cancelled_sessions: cancelled,
         local_daemon_stopped: daemon_stopped,
+        remote_panic_dispatched,
+        remote_panic_device_id,
     })
 }
 

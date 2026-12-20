@@ -17,6 +17,10 @@ use tokio::task::JoinHandle;
 use crate::error::{DesktopError, ErrorCode};
 use crate::keychain::KeychainService;
 use crate::mesh::HybridMeshConfig;
+use crate::profiles::{
+    canonicalize_base_url, is_loopback_url, validate_workspace_allowlist, DeviceRole,
+    WorkspaceAllowlistEntry,
+};
 use crate::transport::{
     desktop_platform_name, generate_identity_nonce_hex, read_bounded_json,
     verify_server_identity_proof, IdentityProof, MAX_CONTROL_JSON_BYTES,
@@ -30,6 +34,7 @@ const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainmentProfileInfo {
     pub profile: String,
+    pub sandbox_posture: String,
     pub os: String,
     pub full_sandbox_isolation: bool,
     pub badge_label: String,
@@ -39,6 +44,7 @@ pub fn honest_containment_profile_for_os(os: &str) -> ContainmentProfileInfo {
     if os.eq_ignore_ascii_case("linux") {
         ContainmentProfileInfo {
             profile: "linux-sandbox".to_string(),
+            sandbox_posture: "linux_landlock".to_string(),
             os: "linux".to_string(),
             full_sandbox_isolation: true,
             badge_label: "Linux Sandbox — Landlock & Seccomp Containment Active".to_string(),
@@ -46,6 +52,7 @@ pub fn honest_containment_profile_for_os(os: &str) -> ContainmentProfileInfo {
     } else {
         ContainmentProfileInfo {
             profile: "core-limited".to_string(),
+            sandbox_posture: "host_os_core".to_string(),
             os: os.to_ascii_lowercase(),
             full_sandbox_isolation: false,
             badge_label: "Core Profile — Host-OS Sandbox Limited; Full Landlock Isolation on Linux"
@@ -65,6 +72,23 @@ pub enum DaemonLifecycleState {
     Running,
     SafeMode,
     SafeModeRequired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonRuntimeMode {
+    None,
+    LocalServer,
+    ExecutorTunnel,
+}
+
+pub fn ensure_role_allows_local_server(role: DeviceRole) -> Result<(), DesktopError> {
+    if role == DeviceRole::ExecutorNode {
+        return Err(DesktopError::invalid_argument(
+            "executor_node role runs outbound tunnel only and must never spawn local aura server",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +160,37 @@ pub struct DaemonStartRequest {
     pub hybrid_mesh: Option<HybridMeshConfig>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExecutorTunnelStartIpcRequest {
+    pub profile_id: String,
+    pub primary_station_url: String,
+    pub workspaces: Vec<WorkspaceAllowlistEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExecutorTunnelStartRequest {
+    pub profile_id: String,
+    pub sidecar_path: PathBuf,
+    pub expected_sha256: String,
+    pub profile_dir: PathBuf,
+    pub primary_station_url: String,
+    pub workspaces: Vec<WorkspaceAllowlistEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StandaloneMeshStartRequest {
+    pub profile_id: String,
+    pub sidecar_path: PathBuf,
+    pub expected_sha256: String,
+    pub profile_dir: PathBuf,
+    pub workspace_root: PathBuf,
+    pub bind_address: String,
+    pub safe_mode: bool,
+    pub hybrid_mesh: HybridMeshConfig,
+    pub remote_exec_enabled: bool,
+    pub workspaces: Vec<WorkspaceAllowlistEntry>,
+}
+
 fn default_loopback_bind() -> String {
     "127.0.0.1:0".to_string()
 }
@@ -143,6 +198,10 @@ fn default_loopback_bind() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonStatus {
     pub state: DaemonLifecycleState,
+    pub runtime_mode: DaemonRuntimeMode,
+    pub device_role: DeviceRole,
+    pub local_server_running: bool,
+    pub remote_exec_enabled: bool,
     pub pid: Option<u32>,
     pub bind_address: Option<String>,
     pub workspace_root: Option<String>,
@@ -262,6 +321,24 @@ pub fn write_local_daemon_config(
     workspace_root: &Path,
     hybrid_mesh: Option<&HybridMeshConfig>,
 ) -> Result<PathBuf, DesktopError> {
+    write_standalone_daemon_config(
+        profile_dir,
+        bind_addr,
+        workspace_root,
+        hybrid_mesh,
+        false,
+        &[],
+    )
+}
+
+pub fn write_standalone_daemon_config(
+    profile_dir: &Path,
+    bind_addr: SocketAddr,
+    workspace_root: &Path,
+    hybrid_mesh: Option<&HybridMeshConfig>,
+    remote_exec_enabled: bool,
+    workspaces: &[WorkspaceAllowlistEntry],
+) -> Result<PathBuf, DesktopError> {
     fs::create_dir_all(profile_dir).map_err(|_| {
         DesktopError::new(
             ErrorCode::DaemonFailed,
@@ -274,6 +351,12 @@ pub fn write_local_daemon_config(
         let _ = fs::set_permissions(profile_dir, fs::Permissions::from_mode(0o700));
     }
 
+    let validated_workspaces = if workspaces.is_empty() {
+        Vec::new()
+    } else {
+        validate_workspace_allowlist(workspaces)?
+    };
+
     let ws_json = serde_json::to_string(&workspace_root.to_string_lossy().as_ref())
         .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode workspace path"))?;
     let mut yaml = format!(
@@ -281,11 +364,86 @@ pub fn write_local_daemon_config(
     );
     if let Some(mesh) = hybrid_mesh {
         yaml.push_str(&mesh.render_yaml_section()?);
+        yaml.push_str(&format!(
+            "node:\n  device_role: \"standalone\"\n  remote_exec_enabled: {remote_exec_enabled}\n"
+        ));
+        if remote_exec_enabled && !validated_workspaces.is_empty() {
+            yaml.push_str("  workspaces:\n");
+            for entry in &validated_workspaces {
+                let alias_j = serde_json::to_string(&entry.alias).map_err(|_| {
+                    DesktopError::new(ErrorCode::Internal, "failed to encode workspace alias")
+                })?;
+                let label_j = serde_json::to_string(&entry.label).map_err(|_| {
+                    DesktopError::new(ErrorCode::Internal, "failed to encode workspace label")
+                })?;
+                let path_j = serde_json::to_string(&entry.path).map_err(|_| {
+                    DesktopError::new(ErrorCode::Internal, "failed to encode workspace path")
+                })?;
+                yaml.push_str(&format!(
+                    "    - alias: {alias_j}\n      label: {label_j}\n      path: {path_j}\n      read_only: {}\n",
+                    entry.read_only
+                ));
+            }
+        }
     }
 
-    let config_path = profile_dir.join("aura.yaml");
-    let tmp_path = profile_dir.join(format!(
-        "aura.yaml.tmp-{}",
+    write_atomic_private_file(profile_dir, "aura.yaml", yaml.as_bytes())
+}
+
+pub fn write_executor_node_config(
+    profile_dir: &Path,
+    primary_station_url: &str,
+    workspaces: &[WorkspaceAllowlistEntry],
+) -> Result<PathBuf, DesktopError> {
+    let allow_loopback = is_loopback_url(primary_station_url)?;
+    let canonical_url = canonicalize_base_url(primary_station_url, allow_loopback)?;
+    let validated = validate_workspace_allowlist(workspaces)?;
+    if validated.is_empty() {
+        return Err(DesktopError::invalid_argument(
+            "executor_node role requires at least one validated workspace allowlist entry",
+        ));
+    }
+    fs::create_dir_all(profile_dir).map_err(|_| {
+        DesktopError::new(
+            ErrorCode::DaemonFailed,
+            "failed to create profile directory",
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(profile_dir, fs::Permissions::from_mode(0o700));
+    }
+
+    let url_json = serde_json::to_string(&canonical_url)
+        .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode station url"))?;
+    let posture = honest_containment_profile().sandbox_posture;
+    let mut yaml = format!(
+        "version: 1\nrole: \"executor\"\nprimary_station_url: {url_json}\nsandbox_posture: \"{posture}\"\nworkspaces:\n"
+    );
+    for entry in &validated {
+        let alias_j = serde_json::to_string(&entry.alias)
+            .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode alias"))?;
+        let label_j = serde_json::to_string(&entry.label)
+            .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode label"))?;
+        let path_j = serde_json::to_string(&entry.path)
+            .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode path"))?;
+        yaml.push_str(&format!(
+            "  - alias: {alias_j}\n    label: {label_j}\n    path: {path_j}\n    read_only: {}\n",
+            entry.read_only
+        ));
+    }
+    write_atomic_private_file(profile_dir, "node.yaml", yaml.as_bytes())
+}
+
+fn write_atomic_private_file(
+    dir: &Path,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, DesktopError> {
+    let target_path = dir.join(filename);
+    let tmp_path = dir.join(format!(
+        "{filename}.tmp-{}",
         hex::encode(rand::random::<[u8; 8]>())
     ));
     let mut opts = OpenOptions::new();
@@ -296,10 +454,10 @@ pub fn write_local_daemon_config(
         opts.mode(0o600);
     }
     let mut file = opts.open(&tmp_path).map_err(|_| {
-        DesktopError::new(ErrorCode::DaemonFailed, "failed to create temp aura.yaml")
+        DesktopError::new(ErrorCode::DaemonFailed, "failed to create temp config file")
     })?;
     if file
-        .write_all(yaml.as_bytes())
+        .write_all(bytes)
         .and_then(|()| file.sync_all())
         .is_err()
     {
@@ -307,32 +465,56 @@ pub fn write_local_daemon_config(
         let _ = fs::remove_file(&tmp_path);
         return Err(DesktopError::new(
             ErrorCode::DaemonFailed,
-            "failed to write aura.yaml",
+            "failed to write config file",
         ));
     }
     drop(file);
-    if fs::rename(&tmp_path, &config_path).is_err() {
+    if fs::rename(&tmp_path, &target_path).is_err() {
         let _ = fs::remove_file(&tmp_path);
         return Err(DesktopError::new(
             ErrorCode::DaemonFailed,
-            "failed to install aura.yaml",
+            "failed to install config file",
         ));
     }
     #[cfg(unix)]
-    if let Ok(dir) = fs::File::open(profile_dir) {
-        let _ = dir.sync_all();
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
     }
-    Ok(config_path)
+    Ok(target_path)
+}
+
+#[derive(Debug, Clone)]
+enum LastRuntimeRequest {
+    LocalServer(DaemonStartRequest),
+    StandaloneMesh(StandaloneMeshStartRequest),
+    ExecutorTunnel(ExecutorTunnelStartRequest),
+}
+
+impl LastRuntimeRequest {
+    fn workspace_root(&self) -> Option<String> {
+        match self {
+            LastRuntimeRequest::LocalServer(r) => {
+                Some(r.workspace_root.to_string_lossy().into_owned())
+            }
+            LastRuntimeRequest::StandaloneMesh(r) => {
+                Some(r.workspace_root.to_string_lossy().into_owned())
+            }
+            LastRuntimeRequest::ExecutorTunnel(r) => r.workspaces.first().map(|w| w.path.clone()),
+        }
+    }
 }
 
 struct RunningDaemon {
     generation: u64,
+    runtime_mode: DaemonRuntimeMode,
+    device_role: DeviceRole,
+    remote_exec_enabled: bool,
     child: Child,
     pid: u32,
-    bind_addr: SocketAddr,
-    workspace_root: PathBuf,
+    bind_addr: Option<SocketAddr>,
+    workspace_root: Option<PathBuf>,
     safe_mode: bool,
-    last_request: DaemonStartRequest,
+    last_request: LastRuntimeRequest,
     #[cfg(windows)]
     _job_handle: WindowsJobGuard,
 }
@@ -366,7 +548,7 @@ impl Drop for WindowsJobGuard {
 struct SupervisorInner {
     running: Option<RunningDaemon>,
     watcher: Option<JoinHandle<()>>,
-    last_request: Option<DaemonStartRequest>,
+    last_request: Option<LastRuntimeRequest>,
     backoff: CrashBackoffTracker,
     safe_mode_required: bool,
     grace_timeout: Duration,
@@ -462,6 +644,11 @@ impl DaemonSupervisor {
         let job_guard = assign_windows_job_object(pid)?;
 
         let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        let device_role = if req.hybrid_mesh.is_some() {
+            DeviceRole::StandaloneMesh
+        } else {
+            DeviceRole::Companion
+        };
         let status = {
             let mut guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
@@ -470,15 +657,191 @@ impl DaemonSupervisor {
                 guard.safe_mode_required = false;
                 guard.backoff.reset();
             }
-            guard.last_request = Some(req.clone());
+            let tracked = LastRuntimeRequest::LocalServer(req.clone());
+            guard.last_request = Some(tracked.clone());
             guard.running = Some(RunningDaemon {
                 generation,
+                runtime_mode: DaemonRuntimeMode::LocalServer,
+                device_role,
+                remote_exec_enabled: false,
                 child,
                 pid,
-                bind_addr,
-                workspace_root: req.workspace_root.clone(),
+                bind_addr: Some(bind_addr),
+                workspace_root: Some(req.workspace_root),
                 safe_mode: req.safe_mode,
-                last_request: req,
+                last_request: tracked,
+                #[cfg(windows)]
+                _job_handle: job_guard,
+            });
+            build_status(&guard)
+        };
+
+        self.spawn_exit_watcher(generation);
+        Ok(status)
+    }
+
+    pub async fn start_standalone_mesh(
+        &self,
+        req: StandaloneMeshStartRequest,
+    ) -> Result<DaemonStatus, DesktopError> {
+        {
+            let guard = self.inner.lock().map_err(|_| {
+                DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
+            })?;
+            if guard.safe_mode_required && !req.safe_mode {
+                return Err(DesktopError::new(
+                    ErrorCode::DaemonSafeModeRequired,
+                    "crash loop threshold reached; restart with --safe-mode required",
+                ));
+            }
+        }
+
+        req.hybrid_mesh.validate_standby()?;
+        verify_sidecar_sha256(&req.sidecar_path, &req.expected_sha256)?;
+        let bind_addr = resolve_loopback_bind(&req.bind_address)?;
+        let config_path = write_standalone_daemon_config(
+            &req.profile_dir,
+            bind_addr,
+            &req.workspace_root,
+            Some(&req.hybrid_mesh),
+            req.remote_exec_enabled,
+            &req.workspaces,
+        )?;
+
+        self.stop().await?;
+
+        let mut cmd = Command::new(&req.sidecar_path);
+        cmd.arg("server").arg("--config").arg(&config_path);
+        if req.safe_mode {
+            cmd.arg("--safe-mode");
+        }
+        cmd.env("AURA_LISTEN_ADDRESS", bind_addr.to_string());
+        cmd.env("AURA_CONFIG_PATH", &config_path);
+        cmd.env("AURA_WORKSPACE_ROOT", &req.workspace_root);
+        cmd.kill_on_drop(true);
+
+        #[cfg(unix)]
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+
+        let child = cmd.spawn().map_err(|_| {
+            DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "failed to spawn standalone sidecar",
+            )
+        })?;
+        let pid = child.id().ok_or_else(|| {
+            DesktopError::new(ErrorCode::DaemonFailed, "spawned sidecar has no pid")
+        })?;
+
+        #[cfg(windows)]
+        let job_guard = assign_windows_job_object(pid)?;
+
+        let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        let tracked = LastRuntimeRequest::StandaloneMesh(req.clone());
+        let status = {
+            let mut guard = self.inner.lock().map_err(|_| {
+                DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
+            })?;
+            if req.safe_mode {
+                guard.safe_mode_required = false;
+                guard.backoff.reset();
+            }
+            guard.last_request = Some(tracked.clone());
+            guard.running = Some(RunningDaemon {
+                generation,
+                runtime_mode: DaemonRuntimeMode::LocalServer,
+                device_role: DeviceRole::StandaloneMesh,
+                remote_exec_enabled: req.remote_exec_enabled,
+                child,
+                pid,
+                bind_addr: Some(bind_addr),
+                workspace_root: Some(req.workspace_root),
+                safe_mode: req.safe_mode,
+                last_request: tracked,
+                #[cfg(windows)]
+                _job_handle: job_guard,
+            });
+            build_status(&guard)
+        };
+
+        self.spawn_exit_watcher(generation);
+        Ok(status)
+    }
+
+    pub async fn start_executor_tunnel(
+        &self,
+        req: ExecutorTunnelStartRequest,
+    ) -> Result<DaemonStatus, DesktopError> {
+        verify_sidecar_sha256(&req.sidecar_path, &req.expected_sha256)?;
+        let config_path = write_executor_node_config(
+            &req.profile_dir,
+            &req.primary_station_url,
+            &req.workspaces,
+        )?;
+
+        self.stop().await?;
+
+        let mut cmd = Command::new(&req.sidecar_path);
+        cmd.arg("node")
+            .arg("run")
+            .arg("--role")
+            .arg("executor")
+            .arg("--config")
+            .arg(&config_path);
+        cmd.env("AURA_NODE_CONFIG_PATH", &config_path);
+        cmd.kill_on_drop(true);
+
+        #[cfg(unix)]
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+
+        let child = cmd.spawn().map_err(|_| {
+            DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "failed to spawn outbound executor node tunnel",
+            )
+        })?;
+        let pid = child.id().ok_or_else(|| {
+            DesktopError::new(
+                ErrorCode::DaemonFailed,
+                "spawned executor tunnel process has no pid",
+            )
+        })?;
+
+        #[cfg(windows)]
+        let job_guard = assign_windows_job_object(pid)?;
+
+        let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        let tracked = LastRuntimeRequest::ExecutorTunnel(req.clone());
+        let status = {
+            let mut guard = self.inner.lock().map_err(|_| {
+                DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
+            })?;
+            guard.last_request = Some(tracked.clone());
+            guard.running = Some(RunningDaemon {
+                generation,
+                runtime_mode: DaemonRuntimeMode::ExecutorTunnel,
+                device_role: DeviceRole::ExecutorNode,
+                remote_exec_enabled: true,
+                child,
+                pid,
+                bind_addr: None,
+                workspace_root: req.workspaces.first().map(|w| PathBuf::from(&w.path)),
+                safe_mode: false,
+                last_request: tracked,
                 #[cfg(windows)]
                 _job_handle: job_guard,
             });
@@ -494,7 +857,7 @@ impl DaemonSupervisor {
         let handle = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(WATCHER_POLL_INTERVAL).await;
-                let restart_plan: Option<(Duration, DaemonStartRequest)> = {
+                let restart_plan: Option<(Duration, LastRuntimeRequest)> = {
                     let Ok(mut guard) = supervisor.inner.lock() else {
                         return;
                     };
@@ -528,7 +891,17 @@ impl DaemonSupervisor {
                         .map(|g| g.running.is_none() && !g.safe_mode_required)
                         .unwrap_or(false);
                     if still_stopped {
-                        let _ = supervisor.start(req).await;
+                        match req {
+                            LastRuntimeRequest::LocalServer(r) => {
+                                let _ = supervisor.start(r).await;
+                            }
+                            LastRuntimeRequest::StandaloneMesh(r) => {
+                                let _ = supervisor.start_standalone_mesh(r).await;
+                            }
+                            LastRuntimeRequest::ExecutorTunnel(r) => {
+                                let _ = supervisor.start_executor_tunnel(r).await;
+                            }
+                        }
                     }
                     return;
                 }
@@ -562,7 +935,7 @@ impl DaemonSupervisor {
     }
 
     pub async fn restart_safe_mode(&self) -> Result<DaemonStatus, DesktopError> {
-        let mut req = {
+        let last = {
             let guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
             })?;
@@ -578,15 +951,26 @@ impl DaemonSupervisor {
                     )
                 })?
         };
-        req.safe_mode = true;
-        self.start(req).await
+        match last {
+            LastRuntimeRequest::LocalServer(mut req) => {
+                req.safe_mode = true;
+                self.start(req).await
+            }
+            LastRuntimeRequest::StandaloneMesh(mut req) => {
+                req.safe_mode = true;
+                self.start_standalone_mesh(req).await
+            }
+            LastRuntimeRequest::ExecutorTunnel(_) => Err(DesktopError::invalid_argument(
+                "executor_node role runs outbound tunnel only and cannot restart local aura server",
+            )),
+        }
     }
 
     pub async fn switch_workspace_root(
         &self,
         new_root: PathBuf,
     ) -> Result<DaemonStatus, DesktopError> {
-        let mut req = {
+        let last = {
             let guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
             })?;
@@ -602,8 +986,19 @@ impl DaemonSupervisor {
                     )
                 })?
         };
-        req.workspace_root = new_root;
-        self.start(req).await
+        match last {
+            LastRuntimeRequest::LocalServer(mut req) => {
+                req.workspace_root = new_root;
+                self.start(req).await
+            }
+            LastRuntimeRequest::StandaloneMesh(mut req) => {
+                req.workspace_root = new_root;
+                self.start_standalone_mesh(req).await
+            }
+            LastRuntimeRequest::ExecutorTunnel(_) => Err(DesktopError::invalid_argument(
+                "executor_node role uses workspace allowlists and does not support local server workspace switching",
+            )),
+        }
     }
 
     pub fn record_crash_at(&self, now: Instant) -> Result<BackoffDecision, DesktopError> {
@@ -644,9 +1039,16 @@ fn build_status(inner: &SupervisorInner) -> DaemonStatus {
             } else {
                 DaemonLifecycleState::Running
             },
+            runtime_mode: proc.runtime_mode,
+            device_role: proc.device_role,
+            local_server_running: proc.runtime_mode == DaemonRuntimeMode::LocalServer,
+            remote_exec_enabled: proc.remote_exec_enabled,
             pid: Some(proc.pid),
-            bind_address: Some(proc.bind_addr.to_string()),
-            workspace_root: Some(proc.workspace_root.to_string_lossy().into_owned()),
+            bind_address: proc.bind_addr.map(|a| a.to_string()),
+            workspace_root: proc
+                .workspace_root
+                .as_ref()
+                .map(|w| w.to_string_lossy().into_owned()),
             safe_mode: proc.safe_mode,
             crashes_in_window: crashes,
             containment: honest_containment_profile(),
@@ -657,12 +1059,16 @@ fn build_status(inner: &SupervisorInner) -> DaemonStatus {
             } else {
                 DaemonLifecycleState::Stopped
             },
+            runtime_mode: DaemonRuntimeMode::None,
+            device_role: DeviceRole::Companion,
+            local_server_running: false,
+            remote_exec_enabled: false,
             pid: None,
             bind_address: None,
             workspace_root: inner
                 .last_request
                 .as_ref()
-                .map(|r| r.workspace_root.to_string_lossy().into_owned()),
+                .and_then(LastRuntimeRequest::workspace_root),
             safe_mode: false,
             crashes_in_window: crashes,
             containment: honest_containment_profile(),

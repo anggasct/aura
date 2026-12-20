@@ -1,7 +1,9 @@
 import type {
   ApprovalUnlockProof,
   ConfigUnlockProof,
+  DesktopDeviceRoleSnapshot,
   DesktopProfile,
+  DesktopWorkspaceEntry,
   HubFrame,
   UnlockProof,
   WebAuthnRequestOptions,
@@ -27,12 +29,14 @@ import {
 export class AuraApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly details?: Record<string, unknown>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
     super(message);
     this.name = 'AuraApiError';
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -75,6 +79,14 @@ export interface RuntimeBridge {
   switchProfile?: (profileId: string) => Promise<void>;
   pickWorkspaceFolder?: () => Promise<string | null>;
   triggerPanicKillSwitch?: () => Promise<void>;
+  getDeviceRoleConfig?: (profileId?: string) => Promise<DesktopDeviceRoleSnapshot>;
+  updateDeviceRoleConfig?: (input: {
+    profile_id?: string;
+    device_role: 'companion' | 'executor_node' | 'standalone_mesh';
+    remote_exec_enabled: boolean;
+    workspaces: DesktopWorkspaceEntry[];
+    primary_station_url?: string;
+  }) => Promise<DesktopDeviceRoleSnapshot>;
 }
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -125,12 +137,14 @@ export class WebRuntimeBridge implements RuntimeBridge {
     if (resp.status < 200 || resp.status >= 300) {
       let code = 'request_failed';
       let message = `Request failed (${resp.status})`;
+      let details: Record<string, unknown> | undefined;
       try {
-        const body = (await resp.json()) as {
+        const body = (await resp.json()) as Record<string, unknown> & {
           error?: { code?: string; message?: string } | string;
           code?: string;
           message?: string;
         };
+        details = body;
         if (typeof body.error === 'object' && body.error) {
           code = body.error.code || code;
           message = body.error.message || message;
@@ -141,7 +155,7 @@ export class WebRuntimeBridge implements RuntimeBridge {
       } catch {
         message = `HTTP ${resp.status}`;
       }
-      throw new AuraApiError(resp.status, code, message);
+      throw new AuraApiError(resp.status, code, message, details);
     }
     if (resp.status === 204) {
       return undefined as T;
@@ -504,6 +518,24 @@ export class TauriRuntimeBridge implements RuntimeBridge {
   triggerPanicKillSwitch = async (): Promise<void> => {
     await this.internals.invoke('panic_kill_switch', {
       request: { reason: 'operator_panic', stop_local_daemon: false },
+    });
+  };
+
+  getDeviceRoleConfig = async (profileId?: string): Promise<DesktopDeviceRoleSnapshot> => {
+    const resolved = profileId || (await this.resolveActiveProfileId());
+    return this.internals.invoke<DesktopDeviceRoleSnapshot>('device_role_get', { profileId: resolved });
+  };
+
+  updateDeviceRoleConfig = async (input: {
+    profile_id?: string;
+    device_role: 'companion' | 'executor_node' | 'standalone_mesh';
+    remote_exec_enabled: boolean;
+    workspaces: DesktopWorkspaceEntry[];
+    primary_station_url?: string;
+  }): Promise<DesktopDeviceRoleSnapshot> => {
+    const resolved = input.profile_id || (await this.resolveActiveProfileId());
+    return this.internals.invoke<DesktopDeviceRoleSnapshot>('device_role_update', {
+      input: { ...input, profile_id: resolved },
     });
   };
 }

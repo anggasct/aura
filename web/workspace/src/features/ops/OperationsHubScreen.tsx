@@ -1,18 +1,20 @@
 import { useEffect, useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
-import type { ApprovalCard, ClarificationItem, WebMeResponse } from '../../api/types';
+import type { ApprovalCard, ClarificationItem, NodeTarget, WebMeResponse } from '../../api/types';
 import {
   AlertTriangleIcon,
   ClockBellIcon,
   FingerprintIcon,
-  GlobeIcon,
   InboxIcon,
+  MessageSquareIcon,
+  RefreshIcon,
   ServerNodeIcon,
   ShieldAlertIcon,
 } from '../../components/Icons';
+import { PasskeyModal } from '../../components/PasskeyModal';
 import { TrustedApprovalOverlay } from '../../components/TrustedApprovalOverlay';
 
-export type OpsTab = 'inbox' | 'reviewer' | 'schedules' | 'goals' | 'mesh' | 'panic';
+export type OpsTab = 'inbox' | 'nodes' | 'reviewer' | 'schedules' | 'goals' | 'panic';
 
 interface OperationsHubScreenProps {
   client: AuraWorkspaceClient;
@@ -20,6 +22,7 @@ interface OperationsHubScreenProps {
   initialTab?: OpsTab;
   approvals: ApprovalCard[];
   clarifications: ClarificationItem[];
+  nodeTargets?: NodeTarget[];
   activeSessionId: string;
   onResolveApproval: (
     card: ApprovalCard,
@@ -27,6 +30,9 @@ interface OperationsHubScreenProps {
   ) => Promise<void>;
   onAnswerClarification: (item: ClarificationItem, freeText: string, selectedOption?: string) => Promise<void>;
   onDesktopPanic: (sessionId: string) => Promise<void>;
+  onChatOnNode?: (node: NodeTarget) => void;
+  onTargetsUpdated?: (targets: NodeTarget[]) => void;
+  onOpenNodesSettings?: () => void;
 }
 
 export function OperationsHubScreen({
@@ -35,23 +41,49 @@ export function OperationsHubScreen({
   initialTab = 'inbox',
   approvals,
   clarifications,
+  nodeTargets,
   activeSessionId,
   onResolveApproval,
   onAnswerClarification,
   onDesktopPanic,
+  onChatOnNode,
+  onTargetsUpdated,
+  onOpenNodesSettings,
 }: OperationsHubScreenProps) {
   const [tab, setTab] = useState<OpsTab>(initialTab);
   const [reviewerPaused, setReviewerPaused] = useState(false);
   const [undoRuleId, setUndoRuleId] = useState('');
   const [schedulesLines, setSchedulesLines] = useState<string[]>([]);
   const [goalsLines, setGoalsLines] = useState<string[]>([]);
-  const [nodeCaps, setNodeCaps] = useState<Array<{ capability_id?: string; id?: string; owner_enabled?: boolean }>>([]);
+  const [targets, setTargets] = useState<NodeTarget[]>(nodeTargets || []);
+  const [loadingNodes, setLoadingNodes] = useState(false);
+  const [busyNodeId, setBusyNodeId] = useState<string | null>(null);
+  const [resumeTarget, setResumeTarget] = useState<NodeTarget | null>(null);
   const [panicSessionId, setPanicSessionId] = useState(activeSessionId || 'desktop_active');
   const [notice, setNotice] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (nodeTargets) {
+      setTargets(nodeTargets);
+    }
+  }, [nodeTargets]);
+
+  const refreshNodes = async () => {
+    setLoadingNodes(true);
+    try {
+      const list = await client.listNodeTargets();
+      setTargets(list);
+      onTargetsUpdated?.(list);
+    } catch {
+      setTargets((prev) => prev);
+    } finally {
+      setLoadingNodes(false);
+    }
+  };
 
   useEffect(() => {
     if (tab === 'schedules') {
@@ -66,17 +98,8 @@ export function OperationsHubScreen({
         .executeOperation('goals.list', { input: {} })
         .then((res) => setGoalsLines(res.lines || []))
         .catch(() => setGoalsLines([]));
-    } else if (tab === 'mesh') {
-      void client
-        .listNodeCapabilities()
-        .then((res) =>
-          setNodeCaps(
-            Array.isArray(res.capabilities)
-              ? (res.capabilities as Array<{ capability_id?: string; id?: string; owner_enabled?: boolean }>)
-              : [],
-          ),
-        )
-        .catch(() => setNodeCaps([]));
+    } else if (tab === 'nodes') {
+      void refreshNodes();
     }
   }, [client, tab]);
 
@@ -120,6 +143,55 @@ export function OperationsHubScreen({
     }
   };
 
+  const handleNodePanic = async (node: NodeTarget) => {
+    setNotice(null);
+    setBusyNodeId(node.device_id);
+    try {
+      await client.panicNode(node.device_id, 'operator_panic_halt');
+      const next = targets.map((t) =>
+        t.device_id === node.device_id ? { ...t, panic_halted: true } : t,
+      );
+      setTargets(next);
+      onTargetsUpdated?.(next);
+      setNotice({ kind: 'success', text: `Panic Halt dispatched to ${node.name}.` });
+    } catch (err) {
+      setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Node panic halt failed' });
+    } finally {
+      setBusyNodeId(null);
+    }
+  };
+
+  const handleConfirmResumeNode = async () => {
+    if (!resumeTarget) return;
+    const node = resumeTarget;
+    setNotice(null);
+    const preview = await client.previewOperation('nodes.resume', { device_id: node.device_id });
+    const challenge =
+      preview.unlock_challenge ||
+      (await client.challengeOperation('nodes.resume', preview.request_digest, preview.preview_digest));
+    const proof = await client.bridge.signUnlockChallenge({
+      domain: 'operation',
+      nonce: challenge.nonce,
+      deviceId: challenge.device_id || me.device_id,
+      operationId: 'nodes.resume',
+      requestDigest: preview.request_digest,
+      previewDigest: preview.preview_digest,
+      webauthnOptions: challenge.webauthn_options || preview.webauthn_options,
+    });
+    await client.resumeNode(node.device_id, {
+      request_digest: preview.request_digest,
+      preview_digest: preview.preview_digest,
+      unlock_proof: proof,
+    });
+    const next = targets.map((t) =>
+      t.device_id === node.device_id ? { ...t, panic_halted: false } : t,
+    );
+    setTargets(next);
+    onTargetsUpdated?.(next);
+    setResumeTarget(null);
+    setNotice({ kind: 'success', text: `Resumed remote execution on ${node.name}.` });
+  };
+
   const handlePanic = async () => {
     setNotice(null);
     try {
@@ -136,8 +208,8 @@ export function OperationsHubScreen({
         <div>
           <h1 className="card-title">Operations Hub</h1>
           <p className="card-subtitle">
-            Approvals &amp; Clarifications Inbox, Action Reviewer, Schedules &amp; Workflows, Goals, E2EE Mesh Nodes,
-            and Desktop Panic Controls.
+            Live operational controls: Approvals &amp; Clarifications Inbox, Active Nodes, Action Reviewer, Schedules
+            &amp; Workflows, Goals, and Desktop Panic Controls.
           </p>
         </div>
       </div>
@@ -146,10 +218,10 @@ export function OperationsHubScreen({
         {(
           [
             { id: 'inbox', label: `Inbox (${approvals.length + clarifications.length})` },
+            { id: 'nodes', label: `Active Nodes (${targets.filter((t) => t.online && !t.panic_halted).length})` },
             { id: 'reviewer', label: 'Action Reviewer' },
             { id: 'schedules', label: 'Schedules & Workflows' },
             { id: 'goals', label: 'Goals' },
-            { id: 'mesh', label: 'Devices & E2EE Mesh' },
             { id: 'panic', label: 'Desktop Panic' },
           ] as const
         ).map((item) => (
@@ -189,6 +261,130 @@ export function OperationsHubScreen({
               onResolveApproval={onResolveApproval}
               onAnswerClarification={onAnswerClarification}
             />
+          )}
+        </div>
+      )}
+
+      {tab === 'nodes' && (
+        <div className="card" data-testid="ops-nodes-tab">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Active Nodes</h2>
+              <p className="card-subtitle">
+                Live remote execution targets connected over outbound tunnels. Jump into chat on any node or trigger a
+                zero-friction Panic Halt.
+              </p>
+            </div>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void refreshNodes()}
+                disabled={loadingNodes}
+              >
+                <RefreshIcon size={14} />
+                <span>Refresh</span>
+              </button>
+              {onOpenNodesSettings && (
+                <button type="button" className="btn btn-sm" onClick={onOpenNodesSettings}>
+                  Manage in Settings
+                </button>
+              )}
+            </div>
+          </div>
+
+          {targets.length === 0 ? (
+            <p className="card-subtitle">
+              No active remote nodes connected yet. Pair a machine under Settings → Devices &amp; Nodes.
+            </p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {targets.map((node) => {
+                const avail = node.panic_halted ? 'halted' : node.online ? 'online' : 'offline';
+                const enabledWorkspaces = (node.workspaces || []).filter((w) => w.owner_enabled);
+                return (
+                  <div
+                    key={node.device_id}
+                    className="card card-compact"
+                    data-testid={`active-node-card-${node.device_id}`}
+                  >
+                    <div className="card-header">
+                      <div className="row-actions">
+                        <span
+                          className={`status-dot ${
+                            avail === 'online' ? 'online' : avail === 'halted' ? 'danger' : ''
+                          }`}
+                        />
+                        <ServerNodeIcon size={15} />
+                        <strong>{node.name}</strong>
+                        <span className="badge badge-node mono">{node.device_role}</span>
+                        <span
+                          className={`badge mono ${
+                            node.sandbox_posture === 'linux_landlock' ? 'badge-success' : 'badge-warn'
+                          }`}
+                        >
+                          {node.sandbox_posture}
+                        </span>
+                      </div>
+
+                      <div className="row-actions">
+                        {onChatOnNode && (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={!node.online || node.panic_halted}
+                            onClick={() => onChatOnNode(node)}
+                            data-testid={`chat-on-node-${node.device_id}`}
+                          >
+                            <MessageSquareIcon size={14} />
+                            <span>Chat on Node</span>
+                          </button>
+                        )}
+                        {node.panic_halted ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => setResumeTarget(node)}
+                            data-testid={`resume-node-${node.device_id}`}
+                          >
+                            <FingerprintIcon size={14} />
+                            <span>Resume</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            disabled={busyNodeId === node.device_id}
+                            onClick={() => void handleNodePanic(node)}
+                            data-testid={`panic-halt-node-${node.device_id}`}
+                          >
+                            <AlertTriangleIcon size={14} />
+                            <span>Panic Halt</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="row-actions" style={{ gap: 10 }}>
+                      <span className="mono field-hint">{node.device_id}</span>
+                      <span className="field-hint">OS: {node.os_platform}</span>
+                      <span
+                        className={`badge ${
+                          avail === 'online' ? 'badge-success' : avail === 'halted' ? 'badge-danger' : ''
+                        }`}
+                      >
+                        {avail === 'online' ? 'Online' : avail === 'halted' ? 'Panic Halted' : 'Offline'}
+                      </span>
+                      {enabledWorkspaces.length > 0 && (
+                        <span className="mono field-hint">
+                          Workspaces: {enabledWorkspaces.map((w) => w.workspace_alias).join(', ')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
@@ -269,83 +465,6 @@ export function OperationsHubScreen({
         </div>
       )}
 
-      {tab === 'mesh' && (
-        <div className="card" data-testid="ops-mesh-tab">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Paired Devices &amp; E2EE Mesh Sync</h2>
-              <p className="card-subtitle">
-                Single-leader fencing prevents standby nodes from duplicate cron or external side effects.
-              </p>
-            </div>
-            <span className="badge badge-global mono">
-              {me.mesh_status?.enabled
-                ? `${me.mesh_status.role} · epoch ${me.mesh_status.fencing_epoch}`
-                : 'Single Node'}
-            </span>
-          </div>
-
-          <div className="grid-3">
-            <div className="card card-compact">
-              <span className="field-hint">This Device</span>
-              <strong className="mono">{me.device_name}</strong>
-              <span className="mono field-hint">{me.device_id}</span>
-            </div>
-            <div className="card card-compact">
-              <span className="field-hint">Mesh Role</span>
-              <strong className="row-actions">
-                {me.mesh_status?.is_leader ? <GlobeIcon size={15} /> : <ServerNodeIcon size={15} />}
-                <span>{me.mesh_status?.enabled ? me.mesh_status.role : 'standalone'}</span>
-              </strong>
-              <span className="field-hint">Peers: {me.mesh_status?.peer_count ?? 0}</span>
-            </div>
-            <div className="card card-compact">
-              <span className="field-hint">Runtime Containment Profile</span>
-              <strong className="mono">{me.profile || 'core'}</strong>
-              <span className="field-hint">{me.safe_mode ? 'Safe Mode Active' : 'Normal Mode'}</span>
-            </div>
-          </div>
-
-          {nodeCaps.length > 0 && (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Node Capability</th>
-                    <th>Status</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {nodeCaps.map((cap, idx) => {
-                    const capId = cap.capability_id || cap.id || `cap-${idx}`;
-                    return (
-                      <tr key={capId}>
-                        <td className="mono">{capId}</td>
-                        <td>
-                          <span className={`badge ${cap.owner_enabled ? 'badge-success' : ''}`}>
-                            {cap.owner_enabled ? 'Enabled' : 'Disabled'}
-                          </span>
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => void client.toggleNodeCapability(capId, !cap.owner_enabled)}
-                          >
-                            {cap.owner_enabled ? 'Disable' : 'Enable'}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
       {tab === 'panic' && (
         <div className="card" style={{ borderColor: 'var(--danger-border)' }} data-testid="ops-panic-tab">
           <div className="row-actions">
@@ -389,6 +508,16 @@ export function OperationsHubScreen({
           </div>
         </div>
       )}
+
+      <PasskeyModal
+        open={resumeTarget !== null}
+        title={resumeTarget ? `Resume Remote Execution on ${resumeTarget.name}` : ''}
+        description="Fresh Passkey or hardware device verification is required before clearing Panic Halt."
+        domainLabel="aura-operation-unlock-v1"
+        confirmLabel="Verify & Resume Node"
+        onConfirm={handleConfirmResumeNode}
+        onCancel={() => setResumeTarget(null)}
+      />
     </div>
   );
 }

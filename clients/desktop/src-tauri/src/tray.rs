@@ -5,7 +5,7 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, Emitter, Manager};
 
-use crate::desktop_ops::{execute_panic_kill_switch, PanicKillSwitchRequest};
+use crate::desktop_ops::{execute_panic_kill_switch_with_station, PanicKillSwitchRequest};
 use crate::error::{DesktopError, ErrorCode};
 use crate::AppState;
 
@@ -126,7 +126,8 @@ pub fn setup_system_tray(app: &App) -> Result<(), tauri::Error> {
                 let handle = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<AppState>();
-                    let report = execute_panic_kill_switch(
+                    let active_profile = state.profiles.active().ok().flatten();
+                    let report = execute_panic_kill_switch_with_station(
                         PanicKillSwitchRequest {
                             stop_local_daemon: true,
                             active_session_ids: vec![],
@@ -134,6 +135,8 @@ pub fn setup_system_tray(app: &App) -> Result<(), tauri::Error> {
                         },
                         &state.ws,
                         &state.daemon,
+                        active_profile.as_ref(),
+                        Some(&state.transport),
                     )
                     .await;
                     let _ = state
