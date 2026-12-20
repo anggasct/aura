@@ -71,6 +71,8 @@ func exactFieldMeta(p string) (FieldMeta, bool) {
 		return FieldMeta{Tier: TierRestart, Reload: ReloadHot, Biometric: BiometricOnLower, MeshScope: MeshScopeGlobal, Group: "security"}, true
 	case "security.sandbox_mode":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "security"}, true
+	case "diagnostics.sentry_dsn_ref":
+		return FieldMeta{Tier: TierRestart, Reload: ReloadHot, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "operations"}, true
 	}
 
 	switch {
@@ -154,6 +156,7 @@ func WiredHotReloadSections() []string {
 	return []string{
 		"agents",
 		"broadcast",
+		"diagnostics",
 		"logging",
 		"model_routes",
 		"models",
@@ -192,7 +195,7 @@ func sectionMeta(section string) FieldMeta {
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeGlobal, Group: "media"}
 	case "telephony":
 		return FieldMeta{Tier: TierRestart, Reload: ReloadRestart, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "media"}
-	case "logging":
+	case "logging", "diagnostics":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeNodeLocal, Group: "operations"}
 	case "resilience":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "operations"}

@@ -120,6 +120,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	platformdelegation "github.com/anggasct/aura/internal/platform/delegation"
+	"github.com/anggasct/aura/internal/platform/diagnostics"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
@@ -6154,6 +6155,7 @@ type appWorkspaceWiring struct {
 	profile     string
 	safeMode    bool
 	meshMod     *mesh.Module
+	diagnostics appchannel.DiagnosticsService
 }
 
 type appRuntimeMetaProvider struct {
@@ -6240,6 +6242,7 @@ func buildAppChannel(
 	var wsCheckpoints appchannel.WorkspaceCheckpointReader
 	var wsProjects *workspace.ProjectStore
 	var runtimeMeta appchannel.RuntimeMetaProvider
+	var diagnosticsSvc appchannel.DiagnosticsService
 	if wsWiring != nil {
 		if wsWiring.checkpoints != nil {
 			wsCheckpoints = wsWiring.checkpoints
@@ -6250,6 +6253,7 @@ func buildAppChannel(
 			safeMode: wsWiring.safeMode,
 			meshMod:  wsWiring.meshMod,
 		}
+		diagnosticsSvc = wsWiring.diagnostics
 	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
@@ -6295,6 +6299,7 @@ func buildAppChannel(
 			StaffClarifications:  staffClarifications,
 			ActivityEmitter:      activityEmitter,
 			ConfigControl:        configControl,
+			Diagnostics:          diagnosticsSvc,
 			WebAuthn:             webAuthnSvc,
 			SetupControl:         setupControl,
 			Purchases:            newAppPurchasesServiceAdapter(purchasesSvc),
@@ -19538,6 +19543,8 @@ type configControlWiring struct {
 	broker           *toolbroker.Broker
 	resilienceAlerts *resilienceAlertBridge
 	privacyLiveCfg   *privacy.LiveConfig
+	diagStore        *diagnostics.Store
+	diagForwarder    *diagnostics.SentryForwarder
 	logger           *slog.Logger
 }
 
@@ -19609,6 +19616,7 @@ func buildConfigControlService(ctx context.Context, w *configControlWiring) (*ap
 		proactiveReloadHook{mod: w.proactiveMod},
 		resilienceReloadHook{broker: w.broker, alerts: w.resilienceAlerts},
 		privacyReloadHook{live: w.privacyLiveCfg},
+		diagnosticsReloadHook{store: w.diagStore, forwarder: w.diagForwarder},
 	)
 
 	var domainOverrides appconfig.DomainOverridesProvider
@@ -21594,4 +21602,230 @@ func newChatSessionID() (string, error) {
 		return "", fmt.Errorf("chat session id: %w", err)
 	}
 	return "sess_" + hex.EncodeToString(raw[:]), nil
+}
+
+type diagnosticsReloadHook struct {
+	store     *diagnostics.Store
+	forwarder *diagnostics.SentryForwarder
+}
+
+func (h diagnosticsReloadHook) Name() string { return "diagnostics" }
+
+func (h diagnosticsReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
+	if cfg == nil {
+		return nil
+	}
+	if h.store != nil {
+		h.store.UpdateConfig(cfg.Diagnostics)
+	}
+	if h.forwarder != nil {
+		return h.forwarder.UpdateConfig(cfg.Diagnostics)
+	}
+	return nil
+}
+
+type appDiagnosticsService struct {
+	store          *diagnostics.Store
+	scrubber       *diagnostics.Scrubber
+	forwarder      *diagnostics.SentryForwarder
+	limitations    *limitation.SQLiteStore
+	vault          *secret.Vault
+	healthFindings func(ctx context.Context) []health.Finding
+}
+
+func newAppDiagnosticsService(
+	store *diagnostics.Store,
+	scrubber *diagnostics.Scrubber,
+	forwarder *diagnostics.SentryForwarder,
+	limitations *limitation.SQLiteStore,
+	vault *secret.Vault,
+	healthFindings func(ctx context.Context) []health.Finding,
+) appchannel.DiagnosticsService {
+	if store == nil {
+		return nil
+	}
+	if scrubber == nil {
+		scrubber = diagnostics.NewScrubber(vault)
+	}
+	return &appDiagnosticsService{
+		store:          store,
+		scrubber:       scrubber,
+		forwarder:      forwarder,
+		limitations:    limitations,
+		vault:          vault,
+		healthFindings: healthFindings,
+	}
+}
+
+func (s *appDiagnosticsService) Ingest(ctx context.Context, deviceID string, events []diagnostics.Report) (*appchannel.DiagnosticsIngestResult, error) {
+	if s == nil || s.store == nil {
+		return nil, fault.New(diagnostics.ErrorCodeStorage, "diagnostics store is unavailable")
+	}
+	out := &appchannel.DiagnosticsIngestResult{
+		GroupIDs: make([]string, 0, len(events)),
+		Outcomes: make([]diagnostics.IngestOutcome, 0, len(events)),
+	}
+	seenGroups := make(map[string]struct{}, len(events))
+	for i := range events {
+		oc, err := s.store.Record(ctx, deviceID, &events[i], s.scrubber)
+		if err != nil {
+			return nil, err
+		}
+		out.Accepted++
+		if oc.Deduplicated {
+			out.Deduplicated++
+		}
+		if _, exists := seenGroups[oc.Group.ID]; !exists {
+			seenGroups[oc.Group.ID] = struct{}{}
+			out.GroupIDs = append(out.GroupIDs, oc.Group.ID)
+		}
+		out.Outcomes = append(out.Outcomes, oc)
+		if !oc.Ignored && s.forwarder != nil {
+			s.forwarder.Enqueue(&oc.Group, &oc.Event)
+		}
+	}
+	if summary, err := s.store.Summary(ctx, s.sentryEnabled()); err == nil {
+		out.OpenGroupsCount = summary.OpenGroups
+	}
+	return out, nil
+}
+
+func (s *appDiagnosticsService) List(ctx context.Context, filter diagnostics.ListFilter) (*appchannel.DiagnosticsListResponse, error) {
+	if s == nil || s.store == nil {
+		return nil, fault.New(diagnostics.ErrorCodeStorage, "diagnostics store is unavailable")
+	}
+	page, err := s.store.List(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	summary, err := s.store.Summary(ctx, s.sentryEnabled())
+	if err != nil {
+		return nil, err
+	}
+	var findings []health.Finding
+	if s.healthFindings != nil {
+		findings = s.healthFindings(ctx)
+	}
+	if findings == nil {
+		findings = []health.Finding{}
+	}
+	return &appchannel.DiagnosticsListResponse{
+		Summary:        summary,
+		HealthFindings: findings,
+		Groups:         page.Groups,
+		NextCursor:     page.NextCursor,
+	}, nil
+}
+
+func (s *appDiagnosticsService) Get(ctx context.Context, groupID string) (*appchannel.DiagnosticsDetailResponse, error) {
+	if s == nil || s.store == nil {
+		return nil, fault.New(diagnostics.ErrorCodeStorage, "diagnostics store is unavailable")
+	}
+	group, events, err := s.store.Get(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return &appchannel.DiagnosticsDetailResponse{
+		Group:  group,
+		Events: events,
+	}, nil
+}
+
+func (s *appDiagnosticsService) SetStatus(ctx context.Context, groupID, status string) (diagnostics.ErrorGroup, int, error) {
+	if s == nil || s.store == nil {
+		return diagnostics.ErrorGroup{}, 0, fault.New(diagnostics.ErrorCodeStorage, "diagnostics store is unavailable")
+	}
+	group, err := s.store.SetStatus(ctx, groupID, status)
+	if err != nil {
+		return diagnostics.ErrorGroup{}, 0, err
+	}
+	openCount := 0
+	if summary, sErr := s.store.Summary(ctx, s.sentryEnabled()); sErr == nil {
+		openCount = summary.OpenGroups
+	}
+	return group, openCount, nil
+}
+
+func (s *appDiagnosticsService) PromoteLimitation(ctx context.Context, groupID, note string) (diagnostics.ErrorGroup, string, error) {
+	if s == nil || s.store == nil {
+		return diagnostics.ErrorGroup{}, "", fault.New(diagnostics.ErrorCodeStorage, "diagnostics store is unavailable")
+	}
+	if s.limitations == nil {
+		return diagnostics.ErrorGroup{}, "", fault.New(diagnostics.ErrorCodeStorage, "limitation store is unavailable")
+	}
+	group, _, err := s.store.Get(ctx, groupID)
+	if err != nil {
+		return diagnostics.ErrorGroup{}, "", err
+	}
+	category := limitation.CategoryOther
+	signalKind := limitation.SignalTurnFailed
+	if group.Kind == diagnostics.KindAPIError || group.Kind == diagnostics.KindOperationError {
+		category = limitation.CategoryToolFailure
+		signalKind = limitation.SignalToolError
+	}
+	severity := limitation.SeverityMedium
+	switch group.Severity {
+	case diagnostics.SeverityFatal:
+		severity = limitation.SeverityCritical
+	case diagnostics.SeverityError:
+		severity = limitation.SeverityHigh
+	}
+	summary := limitation.SanitizeObservedText(group.Title, limitation.MaxSummaryBytes, s.vault)
+	if summary == "" {
+		summary = "client error on " + group.ClientPlatform
+	}
+	var detailParts []string
+	if group.SampleMessage != "" {
+		detailParts = append(detailParts, group.SampleMessage)
+	}
+	if group.RouteOrScreen != "" {
+		detailParts = append(detailParts, "route="+group.RouteOrScreen)
+	}
+	if cleanNote := strings.TrimSpace(note); cleanNote != "" {
+		detailParts = append(detailParts, "note="+cleanNote)
+	}
+	detail := limitation.SanitizeObservedText(strings.Join(detailParts, " | "), limitation.MaxDetailBytes, s.vault)
+	excerpt := limitation.SanitizeObservedText(group.SampleStack, limitation.MaxExcerptBytes, s.vault)
+
+	rec, err := s.limitations.Record(ctx, &limitation.RecordInput{
+		Category:        category,
+		CapabilityGroup: "client_" + group.ClientPlatform,
+		SignalKind:      signalKind,
+		SubjectKey:      "client_error:" + group.ID,
+		Origin:          limitation.OriginObserved,
+		Status:          limitation.StatusOpen,
+		Severity:        severity,
+		Summary:         summary,
+		Detail:          detail,
+		PrincipalClass:  principal.ClassOwner,
+		ErrorCode:       group.ErrorCode,
+		Excerpt:         excerpt,
+		IdempotencyKey:  "client_error_promote:" + group.ID,
+	})
+	if err != nil {
+		return diagnostics.ErrorGroup{}, "", err
+	}
+	updated, err := s.store.SetLimitationEntryID(ctx, group.ID, rec.ID)
+	if err != nil {
+		return diagnostics.ErrorGroup{}, "", err
+	}
+	return updated, rec.ID, nil
+}
+
+func (s *appDiagnosticsService) Delete(ctx context.Context, groupID string) (int, error) {
+	if s == nil || s.store == nil {
+		return 0, fault.New(diagnostics.ErrorCodeStorage, "diagnostics store is unavailable")
+	}
+	if err := s.store.Delete(ctx, groupID); err != nil {
+		return 0, err
+	}
+	openCount := 0
+	if summary, sErr := s.store.Summary(ctx, s.sentryEnabled()); sErr == nil {
+		openCount = summary.OpenGroups
+	}
+	return openCount, nil
+}
+
+func (s *appDiagnosticsService) sentryEnabled() bool {
+	return s != nil && s.forwarder != nil && s.forwarder.Enabled()
 }

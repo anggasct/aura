@@ -211,6 +211,10 @@ health:
   disk_critical_floor_bytes: 512MiB
   backup_max_age: 24h0m0s
   restore_verification_max_age: 720h0m0s
+diagnostics:
+  enabled: true
+  retention_days: 30
+  max_groups: 500
 terminal:
   render_hz: 20
   max_input_bytes: 262144

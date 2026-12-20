@@ -50,6 +50,7 @@ import (
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/delegation"
+	"github.com/anggasct/aura/internal/platform/diagnostics"
 	"github.com/anggasct/aura/internal/platform/health"
 	"github.com/anggasct/aura/internal/platform/hooks"
 	"github.com/anggasct/aura/internal/platform/imagegen"
@@ -119,6 +120,7 @@ type Config struct {
 	Telemetry       telemetry.Config            `json:"telemetry"`
 	Usage           usage.Config                `json:"usage"`
 	Health          health.Config               `json:"health"`
+	Diagnostics     diagnostics.Config          `json:"diagnostics"`
 	Terminal        terminal.Config             `json:"terminal"`
 	Webhook         platformwebhook.Config      `json:"webhook"`
 	Broadcast       broadcast.Config            `json:"broadcast"`
@@ -196,6 +198,7 @@ func Default() Config {
 		Telemetry:    telemetry.Default(),
 		Usage:        usage.Default(),
 		Health:       health.Default(),
+		Diagnostics:  diagnostics.Default(),
 		Terminal:     terminal.Default(),
 		Webhook:      platformwebhook.Default(),
 		Channels: Channels{

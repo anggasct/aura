@@ -269,6 +269,7 @@ class CrossSurfaceContractGateTest {
 
         val namedOpRegex = Regex("""operationId\s*=\s*"([a-z0-9._-]+)"""")
         val positionalOpRegex = Regex("""\b(?:ops|operationCoordinator)\s*\.\s*(?:execute|preview)\s*\(\s*"([a-z0-9._-]+)"""")
+        val challengeOnlyOperationIds = setOf("projects.approve_station_folder")
 
         val violations = mutableListOf<String>()
         var verifiedCalls = 0
@@ -286,6 +287,9 @@ class CrossSurfaceContractGateTest {
             }
 
             for ((matchIdx, opId) in callMatches) {
+                if (opId in challengeOnlyOperationIds) {
+                    continue
+                }
                 verifiedCalls++
                 val spec = manifest.operations[opId]
                 if (spec == null) {

@@ -82,8 +82,8 @@ func (s *soakSessionStore) SetSessionTitle(ctx context.Context, sessionID, title
 	return s.ts.SetSessionTitle(ctx, sessionID, title, manual)
 }
 
-func (s *soakSessionStore) SetSessionExecutionTarget(ctx context.Context, sessionID string, target *turn.ExecutionTarget) (*turn.ExecutionTarget, error) {
-	return s.ts.SetSessionExecutionTarget(ctx, sessionID, target)
+func (s *soakSessionStore) SetSessionProject(ctx context.Context, ownerID, sessionID, projectID string) error {
+	return s.ts.SetSessionProject(ctx, ownerID, sessionID, projectID)
 }
 
 func (s *soakSessionStore) DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error) {

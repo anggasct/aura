@@ -133,6 +133,12 @@ CREATE TABLE child_run (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL, pare
 table circle_resource_binding on circle_resource_binding
 CREATE TABLE circle_resource_binding (owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0), resource_kind TEXT NOT NULL CHECK (resource_kind IN ('memory_doc','goal','kb_collection','archive_stream')), resource_id TEXT NOT NULL CHECK (length(trim(resource_id)) > 0), circle TEXT NOT NULL CHECK (circle IN ('private_self','spouse_family','team_business','public_legacy')), bound_by_version INTEGER NOT NULL CHECK (bound_by_version >= 1), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0), updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0), PRIMARY KEY (owner_id, resource_kind, resource_id))
 
+table client_error_event on client_error_event
+CREATE TABLE client_error_event (id TEXT PRIMARY KEY CHECK (length(trim(id)) BETWEEN 1 AND 64), group_id TEXT NOT NULL REFERENCES client_error_group(id) ON DELETE CASCADE, device_id TEXT NOT NULL CHECK (length(trim(device_id)) BETWEEN 1 AND 64), client_platform TEXT NOT NULL CHECK (client_platform IN ('web', 'desktop', 'android', 'ios')), app_version TEXT NOT NULL DEFAULT '' CHECK (length(app_version) <= 64), os_version TEXT NOT NULL DEFAULT '' CHECK (length(os_version) <= 64), route_or_screen TEXT NOT NULL DEFAULT '' CHECK (length(route_or_screen) <= 160), kind TEXT NOT NULL CHECK (kind IN ('uncaught_exception', 'render_crash', 'api_error', 'operation_error', 'ws_error', 'rust_panic')), severity TEXT NOT NULL CHECK (severity IN ('warn', 'error', 'fatal')), error_code TEXT NOT NULL DEFAULT '' CHECK (length(error_code) <= 64), http_status INTEGER NOT NULL DEFAULT 0 CHECK (http_status >= 0 AND http_status <= 599), operation_id TEXT NOT NULL DEFAULT '' CHECK (length(operation_id) <= 128), message TEXT NOT NULL DEFAULT '' CHECK (length(message) <= 1024), stack_trace TEXT NOT NULL DEFAULT '' CHECK (length(stack_trace) <= 8192), breadcrumbs_json TEXT NOT NULL DEFAULT '[]' CHECK (length(breadcrumbs_json) <= 4096 AND json_valid(breadcrumbs_json)), request_id TEXT NOT NULL DEFAULT '' CHECK (length(request_id) <= 64), created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0))
+
+table client_error_group on client_error_group
+CREATE TABLE client_error_group (id TEXT PRIMARY KEY CHECK (length(trim(id)) BETWEEN 1 AND 64), fingerprint TEXT NOT NULL UNIQUE CHECK (length(fingerprint) = 64), client_platform TEXT NOT NULL CHECK (client_platform IN ('web', 'desktop', 'android', 'ios')), kind TEXT NOT NULL CHECK (kind IN ('uncaught_exception', 'render_crash', 'api_error', 'operation_error', 'ws_error', 'rust_panic')), severity TEXT NOT NULL CHECK (severity IN ('warn', 'error', 'fatal')), status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'ignored')), title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 240), component TEXT NOT NULL DEFAULT '' CHECK (length(component) <= 128), error_code TEXT NOT NULL DEFAULT '' CHECK (length(error_code) <= 64), route_or_screen TEXT NOT NULL DEFAULT '' CHECK (length(route_or_screen) <= 160), sample_message TEXT NOT NULL DEFAULT '' CHECK (length(sample_message) <= 1024), sample_stack TEXT NOT NULL DEFAULT '' CHECK (length(sample_stack) <= 8192), sample_app_version TEXT NOT NULL DEFAULT '' CHECK (length(sample_app_version) <= 64), occurrence_count INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_count >= 1), affected_devices INTEGER NOT NULL DEFAULT 1 CHECK (affected_devices >= 0), last_device_id TEXT NOT NULL DEFAULT '' CHECK (length(last_device_id) <= 64), limitation_entry_id TEXT NOT NULL DEFAULT '' CHECK (length(limitation_entry_id) <= 64), first_seen_at TEXT NOT NULL CHECK (length(trim(first_seen_at)) > 0), last_seen_at TEXT NOT NULL CHECK (length(trim(last_seen_at)) > 0), resolved_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0))
+
 table command_run on command_run
 CREATE TABLE command_run (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE, parent_turn_id TEXT NOT NULL, parent_agent_id TEXT NOT NULL, parent_origin TEXT NOT NULL DEFAULT '', parent_reply_context_json TEXT NOT NULL DEFAULT '', parent_wakeup_depth INTEGER NOT NULL DEFAULT 0 CHECK (parent_wakeup_depth >= 0), title TEXT NOT NULL, focus TEXT NOT NULL DEFAULT '', state TEXT NOT NULL CHECK (state IN ('running','awaiting_clarification','awaiting_approval','verifying', 'succeeded','failed','cancelled','interrupted')), tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)), taint_source TEXT NOT NULL DEFAULT '', verification_state TEXT NOT NULL DEFAULT 'pending' CHECK (verification_state IN ('pending','approved','changes_requested','exhausted')), verification_round INTEGER NOT NULL DEFAULT 0 CHECK (verification_round >= 0), verification_json TEXT NOT NULL DEFAULT '', pending_action_json TEXT NOT NULL DEFAULT '', max_workers INTEGER NOT NULL CHECK (max_workers >= 1), max_messages INTEGER NOT NULL CHECK (max_messages >= 1), max_tokens INTEGER NOT NULL CHECK (max_tokens >= 0), max_cost_micros INTEGER NOT NULL CHECK (max_cost_micros >= 0), tokens_used INTEGER NOT NULL DEFAULT 0 CHECK (tokens_used >= 0), cost_micros INTEGER NOT NULL DEFAULT 0 CHECK (cost_micros >= 0), deadline_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT)
 
@@ -735,6 +741,24 @@ CREATE INDEX child_parent_state_idx ON child_run(parent_session_id, state, creat
 
 index circle_resource_binding_circle_idx on circle_resource_binding
 CREATE INDEX circle_resource_binding_circle_idx ON circle_resource_binding(owner_id, circle, resource_kind)
+
+index client_error_event_created_idx on client_error_event
+CREATE INDEX client_error_event_created_idx ON client_error_event(created_at)
+
+index client_error_event_group_created_idx on client_error_event
+CREATE INDEX client_error_event_group_created_idx ON client_error_event(group_id, created_at DESC, id DESC)
+
+index client_error_event_group_device_idx on client_error_event
+CREATE INDEX client_error_event_group_device_idx ON client_error_event(group_id, device_id)
+
+index client_error_group_platform_status_idx on client_error_group
+CREATE INDEX client_error_group_platform_status_idx ON client_error_group(client_platform, status, last_seen_at DESC, id DESC)
+
+index client_error_group_severity_seen_idx on client_error_group
+CREATE INDEX client_error_group_severity_seen_idx ON client_error_group(severity, status, last_seen_at DESC)
+
+index client_error_group_status_seen_idx on client_error_group
+CREATE INDEX client_error_group_status_seen_idx ON client_error_group(status, last_seen_at DESC, id DESC)
 
 index command_run_outbox_pending_idx on command_run_outbox
 CREATE INDEX command_run_outbox_pending_idx ON command_run_outbox(delivered_at, attempts, created_at)

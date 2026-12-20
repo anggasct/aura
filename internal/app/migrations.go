@@ -47,6 +47,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/delegation"
+	"github.com/anggasct/aura/internal/platform/diagnostics"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/effect"
 	platformimagegen "github.com/anggasct/aura/internal/platform/imagegen"
@@ -120,6 +121,7 @@ func Schemas() []sqlite.SchemaOwner {
 		platformimagegen.Schema(),
 		purchases.Schema(),
 		desktop.Schema(),
+		diagnostics.Schema(),
 	}
 }
 

@@ -84,6 +84,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/delegation"
+	"github.com/anggasct/aura/internal/platform/diagnostics"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -3371,6 +3372,17 @@ func (b *build) buildOperations() error {
 	if err != nil {
 		return err
 	}
+	diagnosticsStore, err := diagnostics.NewStore(b.db, &diagnostics.StoreOptions{Config: &b.cfg.Diagnostics, Clock: b.clock.Now})
+	if err != nil {
+		return err
+	}
+	diagnosticsOperations, err := diagnostics.NewOperations(&diagnostics.OperationDeps{
+		Store:         diagnosticsStore,
+		SentryEnabled: func() bool { return !b.cfg.Diagnostics.SentryDSNRef.IsZero() },
+	})
+	if err != nil {
+		return err
+	}
 	agentOperations, err := agentops.NewOperations(&agentops.OperationDeps{
 		Registry:           b.registry,
 		Accounts:           channelAccounts(&b.cfg.Channels),
@@ -3493,6 +3505,7 @@ func (b *build) buildOperations() error {
 		configBindings(b.cfg, b.result.Path, b.result.CapabilityReport),
 		secretsBindings(b.cfg, b.result.Path, b.db),
 		devicesBindings,
+		diagnosticsOperations.Bindings(),
 		effectOperations.Bindings(),
 		modelOperations.Bindings(),
 		privacyOperations.Bindings(),
@@ -3791,6 +3804,23 @@ func (b *build) buildProbe() error {
 			activityBridge.Close()
 			return err
 		}
+		diagStore, diagErr := diagnostics.NewStore(b.db, &diagnostics.StoreOptions{
+			Config: &cfg.Diagnostics,
+			Clock:  b.clock.Now,
+		})
+		if diagErr != nil {
+			return diagErr
+		}
+		diagScrubber := diagnostics.NewScrubber(activityVault)
+		diagForwarder, fwdErr := diagnostics.NewSentryForwarder(&diagnostics.SentryForwarderOptions{
+			Config:   diagnostics.Config{Enabled: cfg.Diagnostics.Enabled, RetentionDays: cfg.Diagnostics.RetentionDays, MaxGroups: cfg.Diagnostics.MaxGroups},
+			Scrubber: diagScrubber,
+			Clock:    b.clock.Now,
+			Logger:   b.logger,
+		})
+		if fwdErr != nil {
+			return fwdErr
+		}
 		safeMode := b.opts.SafeMode || os.Getenv("AURA_SAFE_MODE") == "1"
 		configCtrl, cfgCleanup, cfgCtrlErr := buildConfigControlService(
 			context.Background(), &configControlWiring{
@@ -3813,12 +3843,37 @@ func (b *build) buildProbe() error {
 				broker:           b.broker,
 				resilienceAlerts: s.resilienceAlerts,
 				privacyLiveCfg:   b.privacyLiveCfg,
+				diagStore:        diagStore,
+				diagForwarder:    diagForwarder,
 				logger:           b.logger,
 			},
 		)
 		if cfgCtrlErr != nil {
 			return cfgCtrlErr
 		}
+		if err := diagForwarder.UpdateConfig(cfg.Diagnostics); err != nil {
+			b.logger.WarnContext(context.Background(), "diagnostics sentry forwarder configuration skipped", "component", "diagnostics", "error", err.Error())
+		}
+		if err := b.group.Add(server.Background("diagnostics_sentry_forwarder", func(runCtx context.Context) {
+			_ = diagForwarder.Run(runCtx)
+		})); err != nil {
+			cfgCleanup()
+			return err
+		}
+		var diagLimStore *limitation.SQLiteStore
+		if b.limitationMod != nil {
+			if ls, lsErr := limitation.NewSQLiteStore(b.db, b.clock.Now); lsErr == nil {
+				diagLimStore = ls
+			}
+		}
+		diagFindingsFn := func(fCtx context.Context) []health.Finding {
+			reg, regErr := buildHealthRegistryWithDB(cfg, b.db, mapCapabilityStatuses(b.result.CapabilityReport), sandboxSupport(sandbox.Negotiate), defaultProcessProbe, s.checks...)
+			if regErr != nil {
+				return []health.Finding{}
+			}
+			return reg.Evaluate(fCtx)
+		}
+		diagnosticsSvc := newAppDiagnosticsService(diagStore, diagScrubber, diagForwarder, diagLimStore, activityVault, diagFindingsFn)
 		if err := b.group.Add(&lifecycleStage{
 			name: "config-control-vault",
 			stop: func(context.Context) error {
@@ -3864,6 +3919,7 @@ func (b *build) buildProbe() error {
 				profile:     string(b.result.CapabilityReport.Profile()),
 				safeMode:    safeMode,
 				meshMod:     s.meshMod,
+				diagnostics: diagnosticsSvc,
 			},
 			b.logger,
 		)
@@ -4818,6 +4874,19 @@ func buildHealthRegistryWithDB(cfg *appconfig.Config, db *sql.DB, capabilities [
 			Remediation: health.RemediationConfigureModels,
 		},
 	)
+	if db != nil && cfg.Diagnostics.Enabled {
+		if diagStore, diagErr := diagnostics.NewStore(db, &diagnostics.StoreOptions{Config: &cfg.Diagnostics}); diagErr == nil {
+			checks = append(checks, health.RegisteredCheck{
+				ID: "client_errors",
+				Checker: health.ClientErrorChecker{
+					RecentFatal: diagStore.CountRecentFatalOpen,
+					Window:      15 * time.Minute,
+				},
+				Timeout:     checkTimeout,
+				Remediation: health.RemediationReviewDiagnostics,
+			})
+		}
+	}
 	return health.NewRegistry(append(checks, extra...)...)
 }
 
