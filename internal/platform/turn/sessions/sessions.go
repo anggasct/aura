@@ -75,6 +75,7 @@ type Descriptor struct {
 	BudgetPool           string                     `json:"budget_pool,omitempty"`
 	BudgetScopeKey       string                     `json:"budget_scope_key,omitempty"`
 	Delegation           *turn.DelegationContext    `json:"delegation,omitempty"`
+	ExecutionTarget      *turn.ExecutionTarget      `json:"execution_target,omitempty"`
 }
 
 type QueuedTurn struct {

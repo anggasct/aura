@@ -77,6 +77,7 @@ func turnDescriptorFromRequest(req *turn.TurnRequest) runtimesessions.Descriptor
 		BudgetPool:           req.BudgetPool,
 		BudgetScopeKey:       req.BudgetScopeKey,
 		Delegation:           req.Delegation.Clone(),
+		ExecutionTarget:      req.ExecutionTarget.Clone(),
 	}
 }
 
@@ -141,6 +142,7 @@ func turnRequestFromDescriptor(desc *runtimesessions.Descriptor) *turn.TurnReque
 		BudgetPool:           desc.BudgetPool,
 		BudgetScopeKey:       desc.BudgetScopeKey,
 		Delegation:           desc.Delegation.Clone(),
+		ExecutionTarget:      desc.ExecutionTarget.Clone(),
 	}
 }
 

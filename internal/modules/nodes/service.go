@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
@@ -58,6 +59,20 @@ type inflightCommand struct {
 
 type inflightOutcome struct {
 	result CommandResultFrame
+	err    error
+}
+
+type inflightExecCommand struct {
+	deviceID  string
+	commandID string
+	intentID  string
+	sessionID string
+	ownerID   string
+	resultCh  chan inflightExecOutcome
+}
+
+type inflightExecOutcome struct {
+	result ExecResultFrame
 	err    error
 }
 
@@ -104,9 +119,10 @@ type Service struct {
 	logger             *slog.Logger
 	metrics            *telemetry
 
-	mu         sync.Mutex
-	inflight   map[string]*inflightCommand
-	eventRates map[string]*eventRateWindow
+	mu           sync.Mutex
+	inflight     map[string]*inflightCommand
+	inflightExec map[string]*inflightExecCommand
+	eventRates   map[string]*eventRateWindow
 }
 
 func NewService(opts *ServiceOptions) (*Service, error) {
@@ -152,6 +168,7 @@ func NewService(opts *ServiceOptions) (*Service, error) {
 		logger:             logger,
 		metrics:            newTelemetry(),
 		inflight:           map[string]*inflightCommand{},
+		inflightExec:       map[string]*inflightExecCommand{},
 		eventRates:         map[string]*eventRateWindow{},
 	}, nil
 }
@@ -268,10 +285,23 @@ func (s *Service) failInflightForDevice(deviceID, reason string) {
 			delete(s.inflight, key)
 		}
 	}
+	var droppedExec []*inflightExecCommand
+	for key, cmd := range s.inflightExec {
+		if cmd.deviceID == deviceID {
+			droppedExec = append(droppedExec, cmd)
+			delete(s.inflightExec, key)
+		}
+	}
 	s.mu.Unlock()
 	for _, cmd := range dropped {
 		select {
 		case cmd.resultCh <- inflightOutcome{err: newErr(ErrorCodeOutcomeUnknown, reason)}:
+		default:
+		}
+	}
+	for _, cmd := range droppedExec {
+		select {
+		case cmd.resultCh <- inflightExecOutcome{err: newErr(ErrorCodeOutcomeUnknown, reason)}:
 		default:
 		}
 	}
@@ -400,6 +430,22 @@ func (s *Service) HandleNodeFrame(ctx context.Context, dev *appdevice.Device, fr
 			return newErr(ErrorCodeInvalidArgument, "invalid node.cmd.result payload")
 		}
 		s.deliverCommandResult(dev.ID, &res)
+		return nil
+
+	case FrameNodeExecStream:
+		var sf ExecStreamFrame
+		if err := json.Unmarshal(frame.Payload, &sf); err != nil {
+			return newErr(ErrorCodeInvalidArgument, "invalid node.exec.stream payload")
+		}
+		s.handleExecStreamFrame(dev.ID, &sf)
+		return nil
+
+	case FrameNodeExecResult:
+		var res ExecResultFrame
+		if err := json.Unmarshal(frame.Payload, &res); err != nil {
+			return newErr(ErrorCodeInvalidArgument, "invalid node.exec.result payload")
+		}
+		s.deliverExecResult(dev.ID, &res)
 		return nil
 
 	case FrameNodeEventV1:
@@ -543,6 +589,73 @@ func (s *Service) deliverCommandResult(deviceID string, res *CommandResultFrame)
 	if ok {
 		select {
 		case cmd.resultCh <- inflightOutcome{result: *res}:
+		default:
+		}
+	}
+}
+
+func (s *Service) handleExecStreamFrame(deviceID string, sf *ExecStreamFrame) {
+	if sf == nil || s.presencePublisher == nil {
+		return
+	}
+	s.mu.Lock()
+	cmd, ok := s.inflightExec[sf.CommandID]
+	var ownerID, sessionID string
+	if ok && cmd.deviceID == deviceID && (cmd.intentID == "" || sf.IntentID == "" || cmd.intentID == sf.IntentID) {
+		ownerID = cmd.ownerID
+		sessionID = cmd.sessionID
+	} else {
+		ok = false
+	}
+	s.mu.Unlock()
+	if !ok || ownerID == "" {
+		return
+	}
+	chunk := sf.Chunk
+	if len(chunk) > MaxStreamChunkBytes {
+		chunk = chunk[:MaxStreamChunkBytes]
+	}
+	chunk = secret.RedactSensitive(chunk, nil)
+	if s.secrets != nil {
+		for _, sec := range s.secrets() {
+			if sec != "" {
+				chunk = strings.ReplaceAll(chunk, sec, "[REDACTED]")
+			}
+		}
+	}
+	payload, err := json.Marshal(ExecStreamFrame{
+		CommandID: sf.CommandID,
+		IntentID:  sf.IntentID,
+		Seq:       sf.Seq,
+		Channel:   sf.Channel,
+		Chunk:     chunk,
+	})
+	if err != nil {
+		return
+	}
+	s.presencePublisher(ownerID, &turn.HubFrame{
+		Stream:    turn.HubStreamActivity,
+		Type:      FrameNodeExecStream,
+		SessionID: sessionID,
+		Payload:   payload,
+	})
+}
+
+func (s *Service) deliverExecResult(deviceID string, res *ExecResultFrame) {
+	if res == nil {
+		return
+	}
+	s.mu.Lock()
+	cmd, ok := s.inflightExec[res.CommandID]
+	if ok && cmd.deviceID == deviceID && (cmd.intentID == "" || res.IntentID == "" || cmd.intentID == res.IntentID) {
+		delete(s.inflightExec, res.CommandID)
+	} else {
+		ok = false
+	}
+	s.mu.Unlock()
+	if ok {
+		select {
+		case cmd.resultCh <- inflightExecOutcome{result: *res}:
 		default:
 		}
 	}

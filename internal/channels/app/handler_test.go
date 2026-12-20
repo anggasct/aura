@@ -76,6 +76,10 @@ func (s *testSessionStore) SetSessionTitle(ctx context.Context, sessionID, title
 	return s.ts.SetSessionTitle(ctx, sessionID, title, manual)
 }
 
+func (s *testSessionStore) SetSessionExecutionTarget(ctx context.Context, sessionID string, target *turn.ExecutionTarget) (*turn.ExecutionTarget, error) {
+	return s.ts.SetSessionExecutionTarget(ctx, sessionID, target)
+}
+
 func (s *testSessionStore) DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error) {
 	return s.ts.DeleteOwnerSession(ctx, req)
 }

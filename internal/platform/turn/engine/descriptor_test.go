@@ -84,6 +84,16 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 			AllowedTools:      []string{"read_file", "code_mode_run"},
 			WorkspaceRoot:     "/tmp/aura/worktrees/ch_1",
 			WorktreeBranch:    "aura/wt/ch_1",
+			ExecutionTarget: &turn.ExecutionTarget{
+				Mode:           turn.ExecutionTargetModeNode,
+				DeviceID:       "dev-laptop-1",
+				WorkspaceAlias: "repo",
+			},
+		},
+		ExecutionTarget: &turn.ExecutionTarget{
+			Mode:           turn.ExecutionTargetModeNode,
+			DeviceID:       "dev-laptop-1",
+			WorkspaceAlias: "repo",
 		},
 	}
 }

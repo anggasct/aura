@@ -98,6 +98,10 @@ func (s *stubNodeEndpointsService) ResumeNode(_ context.Context, _ *appdevice.De
 	})
 }
 
+func (s *stubNodeEndpointsService) PreflightTarget(_ context.Context, _ *appdevice.Device, deviceID, _ string) (*appchannel.NodePreflightResult, error) {
+	return &appchannel.NodePreflightResult{DeviceID: deviceID, DeviceName: deviceID}, nil
+}
+
 func TestPairCodeRoleEscalationAndNodeControlEndpoints(t *testing.T) {
 	db := sqlitetest.OpenMigrated(t,
 		turnstore.Schema(),

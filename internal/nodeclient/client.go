@@ -373,21 +373,23 @@ func CompletePairingWithOptions(ctx context.Context, client *http.Client, parsed
 }
 
 type Runner struct {
-	Creds             *Credentials
-	Config            *NodeConfig
-	Actions           *ActionsFile
-	Replay            *ReplayCache
-	Outbox            *EventOutbox
-	HTTPClient        *http.Client
-	Clock             func() time.Time
-	HeartbeatInterval time.Duration
-	BackoffBase       time.Duration
-	BackoffMax        time.Duration
-	OnAbort           func(scope, commandID string)
+	Creds                 *Credentials
+	Config                *NodeConfig
+	Actions               *ActionsFile
+	Replay                *ReplayCache
+	Outbox                *EventOutbox
+	HTTPClient            *http.Client
+	Clock                 func() time.Time
+	HeartbeatInterval     time.Duration
+	BackoffBase           time.Duration
+	BackoffMax            time.Duration
+	OnAbort               func(scope, commandID string)
+	BrowserDesktopHandler func(ctx context.Context, toolName string, args json.RawMessage) (json.RawMessage, error)
 
 	panicHalted atomic.Bool
 	mu          sync.Mutex
 	activeCmds  map[string]context.CancelFunc
+	activeKills map[string]func()
 }
 
 func (r *Runner) IsPanicHalted() bool {
@@ -422,6 +424,27 @@ func (r *Runner) unregisterActiveCmd(commandID string) {
 	delete(r.activeCmds, commandID)
 }
 
+func (r *Runner) registerActiveKill(commandID string, killFn func()) {
+	if r == nil || killFn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.activeKills == nil {
+		r.activeKills = map[string]func(){}
+	}
+	r.activeKills[commandID] = killFn
+}
+
+func (r *Runner) unregisterActiveKill(commandID string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.activeKills, commandID)
+}
+
 func (r *Runner) HandleAbort(abort *AbortFrame) error {
 	if r == nil || r.Creds == nil {
 		return newErr(ErrorCodeInvalidArgument, "runner credentials are required")
@@ -445,20 +468,33 @@ func (r *Runner) HandleAbort(abort *AbortFrame) error {
 	if abort.Scope == AbortScopeAll {
 		r.panicHalted.Store(true)
 		r.mu.Lock()
+		kills := make([]func(), 0, len(r.activeKills))
+		for k, fn := range r.activeKills {
+			kills = append(kills, fn)
+			delete(r.activeKills, k)
+		}
 		cancels := make([]context.CancelFunc, 0, len(r.activeCmds))
 		for k, fn := range r.activeCmds {
 			cancels = append(cancels, fn)
 			delete(r.activeCmds, k)
 		}
 		r.mu.Unlock()
+		for _, fn := range kills {
+			fn()
+		}
 		for _, fn := range cancels {
 			fn()
 		}
 	} else {
 		r.mu.Lock()
+		killFn := r.activeKills[abort.CommandID]
+		delete(r.activeKills, abort.CommandID)
 		fn := r.activeCmds[abort.CommandID]
 		delete(r.activeCmds, abort.CommandID)
 		r.mu.Unlock()
+		if killFn != nil {
+			killFn()
+		}
 		if fn != nil {
 			fn()
 		}
@@ -869,6 +905,44 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 				})
 				if mErr == nil {
 					_ = writeFrame(connCtx, "node.cmd.result", resPayload)
+				}
+			}
+		case "node.exec.v1":
+			var execFrame ExecFrame
+			if err := json.Unmarshal(env.Payload, &execFrame); err != nil {
+				continue
+			}
+			select {
+			case cmdSem <- struct{}{}:
+				wg.Add(1)
+				go func(ef ExecFrame) {
+					defer wg.Done()
+					defer func() { <-cmdSem }()
+					execCtx, execCancel := context.WithCancel(connCtx)
+					r.registerActiveCmd(ef.CommandID, execCancel)
+					emitStream := func(sf ExecStreamFrame) {
+						if sfPayload, mErr := json.Marshal(sf); mErr == nil {
+							_ = writeFrame(connCtx, "node.exec.stream", sfPayload)
+						}
+					}
+					execRes := r.HandleExec(execCtx, &ef, emitStream)
+					r.unregisterActiveCmd(ef.CommandID)
+					execCancel()
+					if resPayload, mErr := json.Marshal(execRes); mErr == nil {
+						_ = writeFrame(connCtx, "node.exec.result", resPayload)
+					}
+				}(execFrame)
+			default:
+				resPayload, mErr := json.Marshal(ExecResultFrame{
+					CommandID:    execFrame.CommandID,
+					IntentID:     execFrame.IntentID,
+					Status:       "denied",
+					ErrorCode:    "max_concurrent_tasks_exceeded",
+					ErrorMessage: "node concurrency limit reached",
+					Untrusted:    true,
+				})
+				if mErr == nil {
+					_ = writeFrame(connCtx, "node.exec.result", resPayload)
 				}
 			}
 		}

@@ -977,6 +977,7 @@ func (x *Executor) executeBuiltinToolWithApproval(callCtx context.Context, meta 
 		WakeupDepth:         access.wakeupDepth,
 		TurnBudget:          access.turnBudget,
 		Delegation:          access.delegation.Clone(),
+		ExecutionTarget:     access.executionTarget.Clone(),
 		Unattended:          access.unattended && x.generatesOperation(definition.Name),
 		WebOnlyRelief:       access.webOnlyRelief,
 		ToolName:            definition.Name,

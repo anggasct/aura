@@ -110,6 +110,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/telephony"
 	"github.com/anggasct/aura/internal/modules/voice"
 	"github.com/anggasct/aura/internal/modules/workflow"
+	"github.com/anggasct/aura/internal/nodeclient"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	policyapproval "github.com/anggasct/aura/internal/platform/approval"
@@ -5709,6 +5710,10 @@ func (a *appSessionStoreAdapter) SetSessionDeliveryMode(ctx context.Context, ses
 
 func (a *appSessionStoreAdapter) SetSessionTitle(ctx context.Context, sessionID, title string, manual bool) (updated bool, saved string, err error) {
 	return a.ts.SetSessionTitle(ctx, sessionID, title, manual)
+}
+
+func (a *appSessionStoreAdapter) SetSessionExecutionTarget(ctx context.Context, sessionID string, target *turn.ExecutionTarget) (*turn.ExecutionTarget, error) {
+	return a.ts.SetSessionExecutionTarget(ctx, sessionID, target)
 }
 
 func listSessionMemoryDocIDs(ctx context.Context, conn sqlite.Querier, ownerID, sessionID string) ([]string, error) {
@@ -17855,6 +17860,22 @@ func (a *appNodeServiceAdapter) ResumeNode(ctx context.Context, dev *appdevice.D
 	})
 }
 
+func (a *appNodeServiceAdapter) PreflightTarget(ctx context.Context, dev *appdevice.Device, deviceID, workspaceAlias string) (*appchannel.NodePreflightResult, error) {
+	if a == nil || a.svc == nil || dev == nil {
+		return nil, fault.New(nodes.ErrorCodeRemoteNodeOffline, "nodes service is unavailable")
+	}
+	res, err := a.svc.PreflightTarget(ctx, dev.OwnerID, deviceID, workspaceAlias)
+	var out *appchannel.NodePreflightResult
+	if res != nil {
+		out = &appchannel.NodePreflightResult{
+			DeviceID:   res.DeviceID,
+			DeviceName: res.DeviceName,
+			Reason:     res.Reason,
+		}
+	}
+	return out, err
+}
+
 func settleUnifiedDevicePairing(ctx context.Context, nodesMod *nodes.Module, meshMod *mesh.Module, ev *appdevice.PairingSettledEvent) (*appdevice.MeshBootstrapBundle, error) {
 	if ev == nil {
 		return nil, fault.New(appdevice.ErrorCodeInvalidArgument, "pairing settled event is required")
@@ -20735,4 +20756,103 @@ func (a *appDesktopServiceAdapter) RevokePolicy(ctx context.Context, dev *appdev
 		return desktop.Errorf(desktop.ErrorCodePolicyDenied, "authenticated owner device required")
 	}
 	return a.svc.RevokeNodePolicyForOwner(ctx, dev.OwnerID, deviceID)
+}
+
+type lateRemoteExecutor struct {
+	mu     sync.RWMutex
+	remote toolbroker.RemoteExecutor
+}
+
+func (l *lateRemoteExecutor) Bind(remote toolbroker.RemoteExecutor) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.remote = remote
+	l.mu.Unlock()
+}
+
+func (l *lateRemoteExecutor) current() toolbroker.RemoteExecutor {
+	if l == nil {
+		return nil
+	}
+	l.mu.RLock()
+	remote := l.remote
+	l.mu.RUnlock()
+	return remote
+}
+
+func (l *lateRemoteExecutor) EvaluateTarget(ctx context.Context, req *toolbroker.ToolRequest, def *tools.Definition) (toolbroker.RemoteTargetDecision, error) {
+	if remote := l.current(); remote != nil {
+		return remote.EvaluateTarget(ctx, req, def)
+	}
+	if req != nil && req.ExecutionTarget.IsNode() && toolbroker.IsRemoteRoutableTool(def) {
+		return toolbroker.RemoteTargetDecision{}, operation.NotPerformed(nodes.ErrorCodeRemoteNodeOffline, fault.New(nodes.ErrorCodeRemoteNodeOffline, "remote node executor is unavailable"))
+	}
+	return toolbroker.RemoteTargetDecision{Routed: false}, nil
+}
+
+func (l *lateRemoteExecutor) ExecuteRemote(ctx context.Context, req *toolbroker.ToolRequest, decision *toolbroker.RemoteTargetDecision, constraints policyapproval.Constraints) (toolbroker.ToolResult, error) {
+	if remote := l.current(); remote != nil {
+		return remote.ExecuteRemote(ctx, req, decision, constraints)
+	}
+	return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(nodes.ErrorCodeRemoteNodeOffline), fault.New(nodes.ErrorCodeRemoteNodeOffline, "remote node executor is unavailable"))
+}
+
+func buildStandaloneNodeRunner(cfg *appconfig.Config, nodeCfg *nodeclient.NodeConfig, creds *nodeclient.Credentials) (*nodeclient.Runner, bool, error) {
+	if nodeCfg == nil || nodeCfg.Role != appdevice.RoleStandalone || !nodeCfg.RemoteExecEnabled {
+		return nil, false, nil
+	}
+	if cfg != nil && cfg.Mesh.Enabled && cfg.Mesh.Role != mesh.RoleStandby {
+		return nil, false, errors.New("standalone remote execution tunnel requires mesh.role to be standby to preserve single-leader fencing")
+	}
+	if creds == nil || strings.TrimSpace(creds.ServerURL) == "" || strings.TrimSpace(creds.BearerToken) == "" {
+		return nil, false, nil
+	}
+	if err := nodeclient.ValidateNodeConfig(nodeCfg); err != nil {
+		return nil, false, err
+	}
+	return &nodeclient.Runner{
+		Creds:  creds,
+		Config: nodeCfg,
+		Replay: nodeclient.NewReplayCache(),
+		Outbox: nodeclient.NewEventOutbox(),
+	}, true, nil
+}
+
+func (b *build) maybeStartStandaloneNodeTunnel(ctx context.Context, cfg *appconfig.Config, logger *slog.Logger) error {
+	cfgPath := strings.TrimSpace(os.Getenv("AURA_NODE_CONFIG_PATH"))
+	if cfgPath == "" {
+		return nil
+	}
+	nodeCfg, err := nodeclient.LoadNodeConfig(cfgPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if nodeCfg.Role != appdevice.RoleStandalone || !nodeCfg.RemoteExecEnabled {
+		return nil
+	}
+	credsPath := strings.TrimSpace(os.Getenv("AURA_NODE_CREDENTIALS_PATH"))
+	creds, err := nodeclient.LoadCredentials(credsPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	runner, ok, err := buildStandaloneNodeRunner(cfg, nodeCfg, creds)
+	if err != nil || !ok {
+		return err
+	}
+	if logger != nil {
+		logger.InfoContext(ctx, "starting embedded standalone node tunnel", "component", "standalone_node_tunnel", "server_url", creds.ServerURL)
+	}
+	return b.group.Add(server.Background("standalone_node_tunnel", func(runCtx context.Context) {
+		if runErr := runner.Run(runCtx); runErr != nil && runCtx.Err() == nil && logger != nil {
+			logger.WarnContext(runCtx, "embedded standalone node tunnel stopped", "component", "standalone_node_tunnel", "error", runErr)
+		}
+	}))
 }

@@ -110,6 +110,8 @@ const (
 	AbortScopeCommand = "command"
 
 	MaxCommandLeaseTTL       = 60 * time.Second
+	MaxRemoteExecLeaseTTL    = 300 * time.Second
+	MaxStreamChunkBytes      = 16 * 1024
 	DefaultHeartbeatInterval = 15 * time.Second
 	DefaultHeartbeatLeaseTTL = 45 * time.Second
 	DefaultLeaseSweepTick    = 10 * time.Second
@@ -749,6 +751,110 @@ func VerifyCommandLease(cmd *CommandFrame, serverPubKey ed25519.PublicKey, now t
 	default:
 		return errorf(ErrorCodeUnsupportedSigAlg, "unsupported command signature algorithm %q", cmd.SigAlg)
 	}
+}
+
+type ExecFrame struct {
+	ProtocolVersion    string          `json:"protocol_version"`
+	IntentID           string          `json:"intent_id"`
+	CommandID          string          `json:"command_id"`
+	DeviceID           string          `json:"device_id"`
+	CapabilityID       string          `json:"capability_id"`
+	ToolName           string          `json:"tool_name"`
+	ToolVersion        string          `json:"tool_version"`
+	WorkspaceAlias     string          `json:"workspace_alias"`
+	Args               json.RawMessage `json:"args"`
+	ArgsSHA256         string          `json:"args_sha256"`
+	TimeoutMS          int64           `json:"timeout_ms"`
+	VisibleIndicator   bool            `json:"visible_indicator"`
+	IssuedAt           string          `json:"issued_at"`
+	ExpiresAt          string          `json:"expires_at"`
+	SigAlg             string          `json:"sig_alg"`
+	ServerSignatureB64 string          `json:"server_signature_b64"`
+}
+
+type ExecStreamFrame struct {
+	CommandID string `json:"command_id"`
+	IntentID  string `json:"intent_id"`
+	Seq       int    `json:"seq"`
+	Channel   string `json:"channel"`
+	Chunk     string `json:"chunk"`
+}
+
+type ExecResultFrame struct {
+	CommandID             string          `json:"command_id"`
+	IntentID              string          `json:"intent_id"`
+	Status                string          `json:"status"`
+	ErrorCode             string          `json:"error_code,omitempty"`
+	ErrorMessage          string          `json:"error_message,omitempty"`
+	VisibleIndicatorShown bool            `json:"visible_indicator_shown"`
+	WorkspaceTainted      bool            `json:"workspace_tainted"`
+	Untrusted             bool            `json:"untrusted"`
+	Truncated             bool            `json:"truncated"`
+	ArtifactIDs           []string        `json:"artifact_ids,omitempty"`
+	Output                json.RawMessage `json:"output,omitempty"`
+}
+
+func CanonicalExecArgsHash(args json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(args))
+	if trimmed == "" || trimmed == "null" {
+		trimmed = "{}"
+	}
+	var generic any
+	if err := json.Unmarshal([]byte(trimmed), &generic); err == nil {
+		if encoded, err := json.Marshal(generic); err == nil {
+			sum := sha256.Sum256(encoded)
+			return hex.EncodeToString(sum[:])
+		}
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return hex.EncodeToString(sum[:])
+}
+
+func CanonicalExecSigningPayload(frame *ExecFrame) ([]byte, error) {
+	if frame == nil {
+		return nil, newErr(ErrorCodeInvalidArgument, "exec frame must not be nil")
+	}
+	argsHash := strings.TrimSpace(frame.ArgsSHA256)
+	if argsHash == "" {
+		argsHash = CanonicalExecArgsHash(frame.Args)
+	}
+	parts := []string{
+		"aura-node-exec-v1",
+		frame.DeviceID,
+		frame.IntentID,
+		frame.CapabilityID,
+		frame.ToolName,
+		frame.WorkspaceAlias,
+		argsHash,
+		frame.IssuedAt,
+		frame.ExpiresAt,
+	}
+	for _, p := range parts[1:] {
+		if strings.ContainsRune(p, 0) {
+			return nil, newErr(ErrorCodeInvalidArgument, "exec frame fields must not contain null bytes")
+		}
+	}
+	return []byte(strings.Join(parts, "\x00")), nil
+}
+
+func SignExecLease(frame *ExecFrame, sign func([]byte) []byte) error {
+	if frame == nil || sign == nil {
+		return newErr(ErrorCodeInvalidArgument, "exec frame and signer are required")
+	}
+	if strings.TrimSpace(frame.ArgsSHA256) == "" {
+		frame.ArgsSHA256 = CanonicalExecArgsHash(frame.Args)
+	}
+	payload, err := CanonicalExecSigningPayload(frame)
+	if err != nil {
+		return err
+	}
+	sig := sign(payload)
+	if len(sig) == 0 {
+		return newErr(ErrorCodeInvalidSignature, "signer returned empty exec signature")
+	}
+	frame.SigAlg = SigAlgEd25519
+	frame.ServerSignatureB64 = base64.StdEncoding.EncodeToString(sig)
+	return nil
 }
 
 type NodeRecord struct {

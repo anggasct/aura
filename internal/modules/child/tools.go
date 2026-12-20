@@ -337,6 +337,11 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 		budget.DenyDestructive = restriction.DenyDestructive
 		budget.DenyTrustGrant = restriction.DenyTrustGrant
 	}
+	if request.ExecutionTarget != nil {
+		budget.ExecutionTarget = request.ExecutionTarget.Clone()
+	} else if request.Delegation != nil && request.Delegation.ExecutionTarget != nil {
+		budget.ExecutionTarget = request.Delegation.ExecutionTarget.Clone()
+	}
 	var wtInfo workspace.WorktreeInfo
 	if strings.TrimSpace(args.WorkspaceMode) == WorkspaceModeWorktree {
 		if p.deps.Worktrees == nil || !p.deps.Worktrees.Enabled() {
