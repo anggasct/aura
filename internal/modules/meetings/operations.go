@@ -39,17 +39,21 @@ func (o *Operations) Bindings() []operation.Binding {
 	}
 }
 
-func (o *Operations) Behaviors() []operation.Behavior {
-	if o == nil || o.service == nil || !o.service.cfg.Enabled {
-		return nil
-	}
+func Behaviors() []operation.Behavior {
 	return []operation.Behavior{
 		{
-			ID:      "meetings.companion",
+			ID:      GroupName,
 			Group:   GroupName,
 			Summary: "Consent-first meeting capture with local-priority STT, zero-tool transcript isolation, and approval-gated follow-ups",
 		},
 	}
+}
+
+func (o *Operations) Behaviors() []operation.Behavior {
+	if o == nil || o.service == nil || !o.service.cfg.Enabled {
+		return nil
+	}
+	return Behaviors()
 }
 
 func requireOwnerCaller(call *operation.Call) (string, error) {

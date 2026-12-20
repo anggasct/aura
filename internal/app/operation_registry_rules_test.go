@@ -1580,7 +1580,19 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 		AnswerCards: answer,
 
 		WithDiscovery: true,
-		Behaviors:     slices.Concat(new(memory.Module).Behaviors(), limitation.Behaviors(), proactive.Behaviors(), goals.Behaviors(), voice.Behaviors(), selfimprove.Behaviors(), reviewer.Behaviors()),
+		Behaviors: slices.Concat(
+			new(memory.Module).Behaviors(),
+			limitation.Behaviors(),
+			proactive.Behaviors(),
+			goals.Behaviors(),
+			voice.Behaviors(),
+			selfimprove.Behaviors(),
+			reviewer.Behaviors(),
+			ambient.Behaviors(),
+			meetings.Behaviors(),
+			purchases.Behaviors(),
+			smarthome.Behaviors(),
+		),
 	})
 	registrations := rig.Registry.Tools()
 	for i := range registrations {

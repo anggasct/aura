@@ -38,17 +38,21 @@ func (o *Operations) Bindings() []operation.Binding {
 	}
 }
 
-func (o *Operations) Behaviors() []operation.Behavior {
-	if o == nil || o.service == nil || !o.service.cfg.Enabled {
-		return nil
-	}
+func Behaviors() []operation.Behavior {
 	return []operation.Behavior{
 		{
-			ID:      "smarthome.event_rules",
+			ID:      GroupName,
 			Group:   GroupName,
 			Summary: "Evaluates Home Assistant events with deterministic zero-LLM rules and bounded escalation",
 		},
 	}
+}
+
+func (o *Operations) Behaviors() []operation.Behavior {
+	if o == nil || o.service == nil || !o.service.cfg.Enabled {
+		return nil
+	}
+	return Behaviors()
 }
 
 func marshalResult(v any) (operation.Result, error) {
