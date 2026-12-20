@@ -37,8 +37,11 @@ func NewDoomLoopDetector(window, repeatLimit int) *SlidingDoomLoopDetector {
 }
 
 func (d *SlidingDoomLoopDetector) RecordAndCheck(sessionID, actionSig, preHash, postHash string) (tripped bool, reason string) {
-	if d == nil || sessionID == "" {
-		return false, ""
+	if d == nil {
+		return true, "doom loop detector is not initialized"
+	}
+	if sessionID == "" {
+		return true, "doom loop detector requires session id"
 	}
 	rec := doomRecord{
 		actionSig: actionSig,
@@ -107,7 +110,7 @@ func newActionRateLimiter(maxPerMinute int, now func() time.Time) *actionRateLim
 
 func (r *actionRateLimiter) Allow(sessionID string) bool {
 	if r == nil || sessionID == "" {
-		return true
+		return false
 	}
 	now := r.now().UTC()
 	cutoff := now.Add(-time.Minute)

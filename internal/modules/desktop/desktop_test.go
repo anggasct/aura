@@ -1107,3 +1107,21 @@ func TestDesktopReviewRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestDesktopSafetyGuardsFailClosedWhenUninitialized(t *testing.T) {
+	t.Parallel()
+
+	var nilDetector *SlidingDoomLoopDetector
+	if tripped, reason := nilDetector.RecordAndCheck("s1", "click", "h1", "h1"); !tripped || reason == "" {
+		t.Fatalf("nil doom detector = (%v, %q), want tripped fail-closed", tripped, reason)
+	}
+
+	var nilLimiter *actionRateLimiter
+	if nilLimiter.Allow("s1") {
+		t.Fatal("nil actionRateLimiter.Allow = true, want false")
+	}
+	limiter := newActionRateLimiter(10, time.Now)
+	if limiter.Allow("") {
+		t.Fatal("actionRateLimiter.Allow(\"\") = true, want false")
+	}
+}

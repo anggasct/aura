@@ -831,3 +831,31 @@ func TestConstitutionEstateCheckinResetAndQuorumGuard(t *testing.T) {
 		t.Fatalf("checkin while halted_awaiting_quorum = %v, want estate_quorum_required", err)
 	}
 }
+
+func TestConstitutionPreGateAndAnchorFailClosedWhenUninitialized(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	var nilGate *constitution.ToolBrokerPreGate
+	dec, err := nilGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{ToolName: "exec"}, &tools.Definition{Name: "exec"})
+	if err != nil || dec.Outcome != toolbroker.PreGateDeny || dec.MaxTrustLevel != toolbroker.TrustLevelL0 {
+		t.Fatalf("nil pre-gate decision = (%+v, %v), want fail-closed deny at L0", dec, err)
+	}
+
+	emptyGate := constitution.NewToolBrokerPreGate(nil, principal.OwnerID)
+	dec, err = emptyGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{ToolName: "exec"}, &tools.Definition{Name: "exec"})
+	if err != nil || dec.Outcome != toolbroker.PreGateDeny || dec.MaxTrustLevel != toolbroker.TrustLevelL0 {
+		t.Fatalf("uninitialized pre-gate decision = (%+v, %v), want fail-closed deny at L0", dec, err)
+	}
+
+	var nilAnchor *constitution.TrustAnchor
+	if _, _, err := nilAnchor.LoadOwner(principal.OwnerID); !constitution.IsCode(err, constitution.ErrorCodeUnavailable) {
+		t.Fatalf("nil anchor LoadOwner err = %v, want constitution_unavailable", err)
+	}
+	if err := nilAnchor.UpdateConstitutionHead(principal.OwnerID, 1, "abc", "k1"); !constitution.IsCode(err, constitution.ErrorCodeUnavailable) {
+		t.Fatalf("nil anchor UpdateConstitutionHead err = %v, want constitution_unavailable", err)
+	}
+	if err := nilAnchor.UpdateHaltHead(principal.OwnerID, "e1", 1, "halt", "k1"); !constitution.IsCode(err, constitution.ErrorCodeUnavailable) {
+		t.Fatalf("nil anchor UpdateHaltHead err = %v, want constitution_unavailable", err)
+	}
+}

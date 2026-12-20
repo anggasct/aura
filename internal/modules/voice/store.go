@@ -171,7 +171,10 @@ func (s *SQLiteStore) List(ctx context.Context) ([]Preference, error) {
 }
 
 func (s *SQLiteStore) DeleteSessionScope(ctx context.Context, sessionID string) error {
-	if s == nil || s.db == nil || strings.TrimSpace(sessionID) == "" {
+	if s == nil || s.db == nil {
+		return errorf(ErrorCodeStorage, "voice store requires a database")
+	}
+	if strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `DELETE FROM voice_preference WHERE scope = ?`, ScopeSessionPrefix+strings.TrimSpace(sessionID))
@@ -195,8 +198,11 @@ func NewSessionEraser(db *sql.DB, sessions SessionLister) *SessionEraser {
 }
 
 func (e *SessionEraser) ErasePrincipal(ctx context.Context, state *principal.ErasureState) error {
-	if e == nil || e.db == nil || e.sessions == nil || state == nil {
-		return nil
+	if e == nil || e.db == nil || e.sessions == nil {
+		return errorf(ErrorCodeStorage, "voice session eraser is not initialized")
+	}
+	if state == nil {
+		return errorf(ErrorCodeInvalidArgument, "voice session eraser requires erasure state")
 	}
 	scope := state.Scope()
 	if !scope.Apply {

@@ -49,7 +49,10 @@ func (a *TrustAnchor) Path() string {
 }
 
 func (a *TrustAnchor) LoadOwner(ownerID string) (OwnerAnchor, bool, error) {
-	if a == nil || a.path == "" {
+	if a == nil {
+		return OwnerAnchor{}, false, errorf(ErrorCodeUnavailable, "constitution trust anchor is not initialized")
+	}
+	if a.path == "" {
 		return OwnerAnchor{}, false, nil
 	}
 	a.mu.RLock()
@@ -66,7 +69,10 @@ func (a *TrustAnchor) LoadOwner(ownerID string) (OwnerAnchor, bool, error) {
 }
 
 func (a *TrustAnchor) UpdateConstitutionHead(ownerID string, version int, sha256Hex, signerKeyID string) error {
-	if a == nil || a.path == "" {
+	if a == nil {
+		return errorf(ErrorCodeUnavailable, "constitution trust anchor is not initialized")
+	}
+	if a.path == "" {
 		return nil
 	}
 	a.mu.Lock()
@@ -95,7 +101,10 @@ func (a *TrustAnchor) UpdateConstitutionHead(ownerID string, version int, sha256
 }
 
 func (a *TrustAnchor) UpdateHaltHead(ownerID, eventID string, seq int64, kind, signerKeyID string) error {
-	if a == nil || a.path == "" {
+	if a == nil {
+		return errorf(ErrorCodeUnavailable, "constitution trust anchor is not initialized")
+	}
+	if a.path == "" {
 		return nil
 	}
 	a.mu.Lock()

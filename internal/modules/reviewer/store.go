@@ -991,8 +991,11 @@ func NewSessionEraser(db *sql.DB, sessions SessionLister) *SessionEraser {
 }
 
 func (e *SessionEraser) ErasePrincipal(ctx context.Context, state *principal.ErasureState) error {
-	if e == nil || e.db == nil || e.sessions == nil || state == nil {
-		return nil
+	if e == nil || e.db == nil || e.sessions == nil {
+		return fault.New(ErrorCodeStorage, "reviewer session eraser is not initialized")
+	}
+	if state == nil {
+		return fault.New(ErrorCodeInvalidArgument, "reviewer session eraser requires erasure state")
 	}
 	scope := state.Scope()
 	if !scope.Apply {
