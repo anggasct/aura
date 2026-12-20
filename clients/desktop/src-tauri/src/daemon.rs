@@ -321,14 +321,7 @@ pub fn write_local_daemon_config(
     workspace_root: &Path,
     hybrid_mesh: Option<&HybridMeshConfig>,
 ) -> Result<PathBuf, DesktopError> {
-    write_standalone_daemon_config(
-        profile_dir,
-        bind_addr,
-        workspace_root,
-        hybrid_mesh,
-        false,
-        &[],
-    )
+    write_standalone_daemon_config(profile_dir, bind_addr, workspace_root, hybrid_mesh)
 }
 
 pub fn write_standalone_daemon_config(
@@ -336,8 +329,6 @@ pub fn write_standalone_daemon_config(
     bind_addr: SocketAddr,
     workspace_root: &Path,
     hybrid_mesh: Option<&HybridMeshConfig>,
-    remote_exec_enabled: bool,
-    workspaces: &[WorkspaceAllowlistEntry],
 ) -> Result<PathBuf, DesktopError> {
     fs::create_dir_all(profile_dir).map_err(|_| {
         DesktopError::new(
@@ -351,12 +342,6 @@ pub fn write_standalone_daemon_config(
         let _ = fs::set_permissions(profile_dir, fs::Permissions::from_mode(0o700));
     }
 
-    let validated_workspaces = if workspaces.is_empty() {
-        Vec::new()
-    } else {
-        validate_workspace_allowlist(workspaces)?
-    };
-
     let ws_json = serde_json::to_string(&workspace_root.to_string_lossy().as_ref())
         .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode workspace path"))?;
     let mut yaml = format!(
@@ -364,30 +349,49 @@ pub fn write_standalone_daemon_config(
     );
     if let Some(mesh) = hybrid_mesh {
         yaml.push_str(&mesh.render_yaml_section()?);
-        yaml.push_str(&format!(
-            "node:\n  device_role: \"standalone\"\n  remote_exec_enabled: {remote_exec_enabled}\n"
-        ));
-        if remote_exec_enabled && !validated_workspaces.is_empty() {
-            yaml.push_str("  workspaces:\n");
-            for entry in &validated_workspaces {
-                let alias_j = serde_json::to_string(&entry.alias).map_err(|_| {
-                    DesktopError::new(ErrorCode::Internal, "failed to encode workspace alias")
-                })?;
-                let label_j = serde_json::to_string(&entry.label).map_err(|_| {
-                    DesktopError::new(ErrorCode::Internal, "failed to encode workspace label")
-                })?;
-                let path_j = serde_json::to_string(&entry.path).map_err(|_| {
-                    DesktopError::new(ErrorCode::Internal, "failed to encode workspace path")
-                })?;
-                yaml.push_str(&format!(
-                    "    - alias: {alias_j}\n      label: {label_j}\n      path: {path_j}\n      read_only: {}\n",
-                    entry.read_only
-                ));
-            }
-        }
     }
 
     write_atomic_private_file(profile_dir, "aura.yaml", yaml.as_bytes())
+}
+
+pub fn write_standalone_node_config(
+    profile_dir: &Path,
+    workspaces: &[WorkspaceAllowlistEntry],
+) -> Result<PathBuf, DesktopError> {
+    let validated = if workspaces.is_empty() {
+        Vec::new()
+    } else {
+        validate_workspace_allowlist(workspaces)?
+    };
+    fs::create_dir_all(profile_dir).map_err(|_| {
+        DesktopError::new(
+            ErrorCode::DaemonFailed,
+            "failed to create profile directory",
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(profile_dir, fs::Permissions::from_mode(0o700));
+    }
+
+    let mut yaml = String::from("role: \"standalone\"\nremote_exec_enabled: true\n");
+    if !validated.is_empty() {
+        yaml.push_str("workspaces:\n");
+        for entry in &validated {
+            let alias_j = serde_json::to_string(&entry.alias)
+                .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode alias"))?;
+            let label_j = serde_json::to_string(&entry.label)
+                .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode label"))?;
+            let path_j = serde_json::to_string(&entry.path)
+                .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode path"))?;
+            yaml.push_str(&format!(
+                "  - alias: {alias_j}\n    label: {label_j}\n    path: {path_j}\n    read_only: {}\n",
+                entry.read_only
+            ));
+        }
+    }
+    write_atomic_private_file(profile_dir, "node.yaml", yaml.as_bytes())
 }
 
 pub fn write_executor_node_config(
@@ -621,6 +625,7 @@ impl DaemonSupervisor {
         cmd.env("AURA_LISTEN_ADDRESS", bind_addr.to_string());
         cmd.env("AURA_CONFIG_PATH", &config_path);
         cmd.env("AURA_WORKSPACE_ROOT", &req.workspace_root);
+        cmd.env_remove("AURA_NODE_CONFIG_PATH");
         cmd.kill_on_drop(true);
 
         #[cfg(unix)]
@@ -704,9 +709,16 @@ impl DaemonSupervisor {
             bind_addr,
             &req.workspace_root,
             Some(&req.hybrid_mesh),
-            req.remote_exec_enabled,
-            &req.workspaces,
         )?;
+        let node_config_path = if req.remote_exec_enabled {
+            Some(write_standalone_node_config(&req.profile_dir, &req.workspaces)?)
+        } else {
+            let stale = req.profile_dir.join("node.yaml");
+            if stale.exists() {
+                let _ = fs::remove_file(&stale);
+            }
+            None
+        };
 
         self.stop().await?;
 
@@ -718,6 +730,11 @@ impl DaemonSupervisor {
         cmd.env("AURA_LISTEN_ADDRESS", bind_addr.to_string());
         cmd.env("AURA_CONFIG_PATH", &config_path);
         cmd.env("AURA_WORKSPACE_ROOT", &req.workspace_root);
+        if let Some(ref node_cfg) = node_config_path {
+            cmd.env("AURA_NODE_CONFIG_PATH", node_cfg);
+        } else {
+            cmd.env_remove("AURA_NODE_CONFIG_PATH");
+        }
         cmd.kill_on_drop(true);
 
         #[cfg(unix)]
@@ -1302,4 +1319,64 @@ pub async fn perform_loopback_setup_claim(
         server_fingerprint: verified_id.fingerprint,
         capabilities: claimed.capabilities,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn standalone_daemon_config_omits_invalid_node_section() {
+        let dir = tempdir().unwrap();
+        let profile_dir = dir.path().join("profile");
+        let ws = dir.path().join("workspace");
+        fs::create_dir_all(&ws).unwrap();
+        let url = "https://aura.kirana.dev";
+        let mesh = HybridMeshConfig::new_standby(url, "ws-1", "grp-1", false).unwrap();
+        let bind_addr: SocketAddr = "127.0.0.1:8285".parse().unwrap();
+
+        let cfg_path =
+            write_standalone_daemon_config(&profile_dir, bind_addr, &ws, Some(&mesh)).unwrap();
+        let raw = fs::read_to_string(cfg_path).unwrap();
+        assert!(raw.contains("version: 1"));
+        assert!(raw.contains("mesh:\n"));
+        assert!(raw.contains("role: \"standby\""));
+        assert!(!raw.contains("\nnode:"));
+        assert!(!raw.contains("device_role:"));
+        assert!(!raw.contains("remote_exec_enabled:"));
+    }
+
+    #[test]
+    fn standalone_node_config_matches_nodeclient_schema_and_0600_mode() {
+        let dir = tempdir().unwrap();
+        let profile_dir = dir.path().join("profile");
+        let ws = dir.path().join("repo");
+        fs::create_dir_all(&ws).unwrap();
+
+        let entry = WorkspaceAllowlistEntry {
+            alias: "repo".to_string(),
+            path: ws.to_string_lossy().into_owned(),
+            read_only: true,
+            label: "Main Repo".to_string(),
+        };
+        let node_path = write_standalone_node_config(&profile_dir, &[entry]).unwrap();
+        let raw = fs::read_to_string(&node_path).unwrap();
+        assert!(raw.starts_with("role: \"standalone\"\nremote_exec_enabled: true\n"));
+        assert!(raw.contains("workspaces:\n"));
+        assert!(raw.contains("  - alias: \"repo\"\n"));
+        assert!(raw.contains("    label: \"Main Repo\"\n"));
+        assert!(raw.contains("    read_only: true\n"));
+        assert!(!raw.contains("version:"));
+        assert!(!raw.contains("primary_station_url:"));
+        assert!(!raw.contains("sandbox_posture:"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&node_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
 }
