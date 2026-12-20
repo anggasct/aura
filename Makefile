@@ -188,8 +188,9 @@ load:
 	$(GO) test -tags load -race -run TestLoad ./internal/platform/turn/engine/
 
 AURA_SOAK_DURATION ?= 15s
+soak: export AURA_SOAK_DURATION := $(AURA_SOAK_DURATION)
 soak:
-	AURA_SOAK_DURATION=$(AURA_SOAK_DURATION) $(GO) test -tags soak -race -count=1 -run '^TestSoak' ./internal/app/
+	$(GO) test -tags soak -race -count=1 -run '^TestSoak' ./internal/app/
 
 # Containment integration suite: the runner needs a cgroup v2 subtree with
 # the pids and memory controllers enabled for the test process. Service-

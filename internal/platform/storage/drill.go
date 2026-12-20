@@ -127,14 +127,47 @@ func RunRestoreDrill(ctx context.Context, opts *RestoreDrillOptions) (RestoreDri
 	encoded = append(encoded, '\n')
 
 	recordPath := filepath.Join(opts.BackupDir, LastRestoreDrillFilename)
-	tmpRecordPath := filepath.Join(opts.BackupDir, LastRestoreDrillFilename+".tmp")
-	if err := writeSynced(tmpRecordPath, recordPath, encoded); err != nil {
-		return RestoreDrillRecord{}, backupFail("write restore drill record", err, recordPath, tmpRecordPath)
+	if err := writeUniqueSynced(opts.BackupDir, LastRestoreDrillFilename, encoded); err != nil {
+		return RestoreDrillRecord{}, backupFail("write restore drill record", err, recordPath, opts.BackupDir)
 	}
 	if err := syncPath(opts.BackupDir); err != nil {
 		return RestoreDrillRecord{}, backupFail("fsync backup directory after restore drill", err, opts.BackupDir)
 	}
 	return record, nil
+}
+
+func writeUniqueSynced(dir, filename string, data []byte) error {
+	tmp, err := os.CreateTemp(dir, filename+".tmp.*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, filepath.Join(dir, filename)); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func ReadLastRestoreDrill(backupDir string) (RestoreDrillRecord, error) {

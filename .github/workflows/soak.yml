@@ -32,4 +32,10 @@ jobs:
       - name: Run bounded-growth soak and restore drill suite
         env:
           AURA_SOAK_DURATION: ${{ github.event.inputs.duration || '5m' }}
-        run: make soak AURA_SOAK_DURATION="${AURA_SOAK_DURATION}"
+        run: |
+          set -euo pipefail
+          if [[ ! "${AURA_SOAK_DURATION}" =~ ^[0-9]+[smh]$ ]]; then
+            echo "::error::Invalid AURA_SOAK_DURATION: expected ^[0-9]+[smh]$"
+            exit 1
+          fi
+          make soak
