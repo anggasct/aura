@@ -14817,6 +14817,33 @@
       }
     },
     {
+      "id": "secrets.shred-legacy",
+      "group": "secrets",
+      "exposure": "host",
+      "risk": "destructive",
+      "preview": true,
+      "confirmation": "preview_with_code",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "path",
+          "kind": "string",
+          "required": false,
+          "max_length": 4096
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "shredded",
+          "count"
+        ]
+      }
+    },
+    {
       "id": "security.approval",
       "group": "security",
       "exposure": "owner",
@@ -18091,13 +18118,17 @@
       "path": "/v1/app/config/discover-models",
       "auth": "owner_config_admin",
       "request_fields": [
+        "allow_private_endpoint",
         "base_url",
         "credential_ref",
         "protocol",
         "provider",
-        "transient_credential"
+        "transient_credential",
+        "unlock_proof"
       ],
       "response_fields": [
+        "discovery_note",
+        "discovery_supported",
         "error",
         "latency_ms",
         "models",
@@ -18180,11 +18211,15 @@
         "base_url",
         "credential_ref",
         "kind",
+        "protocol",
         "provider",
         "transient_credential",
         "unlock_proof"
       ],
       "response_fields": [
+        "discovered_models",
+        "discovery_note",
+        "discovery_supported",
         "latency_ms",
         "message",
         "ok",
