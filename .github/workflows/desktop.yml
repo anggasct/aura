@@ -19,7 +19,7 @@ permissions:
 
 concurrency:
   group: aura-desktop-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   desktop:
@@ -102,6 +102,7 @@ jobs:
           PKG="github.com/anggasct/aura/internal/app"
           CAPS_PKG="github.com/anggasct/aura/internal/platform/capability"
           LDFLAGS="-s -w -X ${PKG}.version=desktop-${SHORT_SHA} -X ${PKG}.commit=${SHORT_SHA} -X ${PKG}.date=${BUILD_DATE} -X ${CAPS_PKG}.buildProfile=core"
+          rm -f "${OUT_PATH}" clients/desktop/src-tauri/binaries/aura.sha256
           CGO_ENABLED=0 go build -trimpath -ldflags "${LDFLAGS}" -o "${OUT_PATH}" ./cmd/aura
           if command -v sha256sum >/dev/null 2>&1; then
             DIGEST="$(sha256sum "${OUT_PATH}" | awk '{print tolower($1)}')"
@@ -134,7 +135,9 @@ jobs:
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             npm run tauri -- build --bundles "${BUNDLES}"
           else
-            npm run tauri -- build --bundles "${BUNDLES}" --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            NO_UPDATER_CFG="${RUNNER_TEMP}/tauri-no-updater.json"
+            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > "${NO_UPDATER_CFG}"
+            npm run tauri -- build --bundles "${BUNDLES}" --config "${NO_UPDATER_CFG}"
           fi
 
       - name: Stage installers and checksums
