@@ -181,6 +181,8 @@ fun ChatScreen(
     onCancelTurn: () -> Unit,
     onContinueCrossChannel: () -> Unit,
     onInspectApproval: (String) -> Unit,
+    onApproveInline: (ApprovalCardView) -> Unit = {},
+    onRejectInline: (ApprovalCardView) -> Unit = {},
     onAnswerClarificationSelected: (ClarificationView, String, String, List<String>) -> Unit,
     onAnswerClarificationFreeText: (ClarificationView, String) -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -240,11 +242,12 @@ fun ChatScreen(
         }
     }
 
-    val sessionApprovals = remember(state.approvals, state.activeSessionId) {
-        state.approvals.filter {
-            (it.sessionId == state.activeSessionId || state.activeSessionId.isBlank()) &&
-                (it.state == "opening" || it.state == "pending")
-        }
+    val sessionApprovals = remember(state.approvals, state.activeSessionId, state.activity.runs) {
+        filterActiveSessionApprovals(
+            approvals = state.approvals,
+            activeSessionId = state.activeSessionId,
+            runs = state.activity.runs,
+        )
     }
     val sessionClarifications = remember(state.clarifications, state.activeSessionId) {
         state.clarifications.filter {
@@ -710,10 +713,6 @@ fun ChatScreen(
                     )
                 }
 
-                items(items = sessionApprovals, key = { "apr:${it.tokenId}" }) { card ->
-                    InlineApprovalBlock(card = card, onClick = { onInspectApproval(card.tokenId) })
-                }
-
                 items(items = sessionClarifications, key = { "clr:${it.tokenId}" }) { cl ->
                     InlineClarificationBlock(
                         card = cl,
@@ -803,29 +802,49 @@ fun ChatScreen(
                     )
                 }
 
+                AnimatedVisibility(
+                    visible = sessionApprovals.isNotEmpty(),
+                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                ) {
+                    val primaryCard = sessionApprovals.firstOrNull()
+                    if (primaryCard != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            InlineApprovalBlock(
+                                card = primaryCard,
+                                busy = state.approvalBusy,
+                                onApprove = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onApproveInline(primaryCard)
+                                },
+                                onReject = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRejectInline(primaryCard)
+                                },
+                                onClick = { onInspectApproval(primaryCard.tokenId) },
+                            )
+                            if (sessionApprovals.size > 1) {
+                                Text(
+                                    text = "+${sessionApprovals.size - 1} more approval waiting in this chat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.ink3,
+                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 ActiveTurnOverridesStrip(
                     selectedTierHint = state.selectedTierHint,
                     selectedEffortHint = state.selectedEffortHint,
                     selectedSkill = state.selectedSkill,
+                    deliveryMode = state.deliveryMode,
                     onClearTier = { onSelectTierHint(null) },
                     onClearEffort = { onSelectEffortHint(null) },
                     onClearSkill = onClearSkill,
+                    onClearDeliveryMode = { onSelectDeliveryMode(DeliveryModeOptions.first().mode) },
                 )
-
-                AnimatedVisibility(
-                    visible = state.turnRunning,
-                    enter = fadeIn(tween(150)) + expandVertically(tween(180)),
-                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
-                ) {
-                    AuraSegmentedControl(
-                        options = DeliveryModeOptions.map { AuraSegmentOption(it.mode, it.title) },
-                        selected = DeliveryModeOptions.firstOrNull {
-                            it.mode.equals(state.deliveryMode, ignoreCase = true)
-                        }?.mode ?: DeliveryModeOptions.first().mode,
-                        onSelect = onSelectDeliveryMode,
-                        compact = true,
-                    )
-                }
 
                 if (state.pendingAttachments.isNotEmpty() || state.uploadingAttachmentCount > 0) {
                     LazyRow(
@@ -924,39 +943,28 @@ fun ChatScreen(
                     }
                 }
 
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(AuraRadius.Xl))
+                        .clip(RoundedCornerShape(22.dp))
                         .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Xl))
-                        .padding(horizontal = 4.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(22.dp))
+                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    IconButton(onClick = onOpenAttachSheet, modifier = Modifier.size(48.dp)) {
-                        Icon(AuraIcons.Plus, contentDescription = "Attach", tint = c.ink2, modifier = Modifier.size(19.dp))
-                    }
-                    AuraIconAction(
-                        icon = AuraIcons.Sliders,
-                        contentDescription = "Turn controls",
-                        tint = c.ink2,
-                        iconSize = 18.dp,
-                        showDot = hasActiveTurnOverrides(
-                            selectedTierHint = state.selectedTierHint,
-                            selectedEffortHint = state.selectedEffortHint,
-                            selectedSkill = state.selectedSkill,
-                        ),
-                        dotColor = c.ok,
-                        onClick = { showTurnControlsSheet = true },
-                    )
-
-                    Box(modifier = Modifier.weight(1f).padding(vertical = 12.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 26.dp)
+                            .padding(end = 8.dp),
+                    ) {
                         if (draft.isEmpty()) {
                             Text(
                                 text = if (state.turnRunning) followUpPlaceholder(state.deliveryMode) else "Message $personaTitle",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = c.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         BasicTextField(
@@ -964,7 +972,7 @@ fun ChatScreen(
                             onValueChange = onDraftChange,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.ink),
                             cursorBrush = SolidColor(c.ink),
-                            maxLines = 5,
+                            maxLines = 6,
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Sentences,
                                 imeAction = ImeAction.Default,
@@ -973,43 +981,73 @@ fun ChatScreen(
                         )
                     }
 
-                    if (hasInput && state.turnRunning) {
-                        IconButton(
-                            onClick = stopCurrentTurn,
-                            modifier = Modifier.size(48.dp).semantics { contentDescription = "Stop current reply" },
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(c.danger),
-                            )
-                        }
-                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        AuraIconAction(
+                            icon = AuraIcons.Plus,
+                            contentDescription = "Attach",
+                            tint = c.ink2,
+                            iconSize = 19.dp,
+                            onClick = onOpenAttachSheet,
+                        )
+                        AuraIconAction(
+                            icon = AuraIcons.Sliders,
+                            contentDescription = "Turn controls",
+                            tint = c.ink2,
+                            iconSize = 18.dp,
+                            showDot = hasActiveTurnOverrides(
+                                selectedTierHint = state.selectedTierHint,
+                                selectedEffortHint = state.selectedEffortHint,
+                                selectedSkill = state.selectedSkill,
+                                deliveryMode = state.deliveryMode,
+                            ),
+                            dotColor = c.ok,
+                            onClick = { showTurnControlsSheet = true },
+                        )
 
-                    val actionMode = when {
-                        hasInput -> ComposerActionMode.SEND
-                        state.turnRunning -> ComposerActionMode.WORKING_STOP
-                        else -> ComposerActionMode.VOICE
-                    }
-                    ComposerActionButton(
-                        mode = actionMode,
-                        onSend = submitCurrentDraft,
-                        onLongPressSend = if (state.turnRunning) {
-                            {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                val idx = DeliveryModeOptions.indexOfFirst {
-                                    it.mode.equals(state.deliveryMode, ignoreCase = true)
-                                }.coerceAtLeast(0)
-                                val nextMode = DeliveryModeOptions[(idx + 1) % DeliveryModeOptions.size].mode
-                                onSelectDeliveryMode(nextMode)
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        if (hasInput && state.turnRunning) {
+                            IconButton(
+                                onClick = stopCurrentTurn,
+                                modifier = Modifier.size(48.dp).semantics { contentDescription = "Stop current reply" },
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(c.danger),
+                                )
                             }
-                        } else {
-                            null
-                        },
-                        onStop = stopCurrentTurn,
-                        onVoice = onOpenVoice,
-                    )
+                        }
+
+                        val actionMode = when {
+                            hasInput -> ComposerActionMode.SEND
+                            state.turnRunning -> ComposerActionMode.WORKING_STOP
+                            else -> ComposerActionMode.VOICE
+                        }
+                        ComposerActionButton(
+                            mode = actionMode,
+                            onSend = submitCurrentDraft,
+                            onLongPressSend = if (state.turnRunning) {
+                                {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val idx = DeliveryModeOptions.indexOfFirst {
+                                        it.mode.equals(state.deliveryMode, ignoreCase = true)
+                                    }.coerceAtLeast(0)
+                                    val nextMode = DeliveryModeOptions[(idx + 1) % DeliveryModeOptions.size].mode
+                                    onSelectDeliveryMode(nextMode)
+                                }
+                            } else {
+                                null
+                            },
+                            onStop = stopCurrentTurn,
+                            onVoice = onOpenVoice,
+                        )
+                    }
                 }
             }
         } else {
@@ -1025,9 +1063,11 @@ fun ChatScreen(
             selectedTierHint = state.selectedTierHint,
             selectedEffortHint = state.selectedEffortHint,
             selectedSkill = state.selectedSkill,
+            deliveryMode = state.deliveryMode,
             hasTimeline = !state.isReadOnlyCrossChannel && timeline.isNotEmpty(),
             onSelectTierHint = onSelectTierHint,
             onSelectEffortHint = onSelectEffortHint,
+            onSelectDeliveryMode = onSelectDeliveryMode,
             onOpenSkillPicker = {
                 showTurnControlsSheet = false
                 onOpenSkillPicker()
@@ -1040,6 +1080,7 @@ fun ChatScreen(
             onResetAll = {
                 onSelectTierHint(null)
                 onSelectEffortHint(null)
+                onSelectDeliveryMode(DeliveryModeOptions.first().mode)
                 onClearSkill()
             },
         )
@@ -2305,25 +2346,49 @@ private fun WorkingActivityBlock(
     }
 }
 
+fun filterActiveSessionApprovals(
+    approvals: List<ApprovalCardView>,
+    activeSessionId: String,
+    runs: List<ActivityRunItem> = emptyList(),
+): List<ApprovalCardView> {
+    if (activeSessionId.isBlank()) return emptyList()
+    val childSessionIds = runs.asSequence()
+        .filter { it.parentSessionId == activeSessionId && it.childSessionId.isNotBlank() }
+        .map { it.childSessionId }
+        .toSet()
+    return approvals.filter { card ->
+        (card.state == "opening" || card.state == "pending") &&
+            (card.sessionId == activeSessionId || card.sessionId in childSessionIds)
+    }
+}
+
 @Composable
 fun InlineApprovalBlock(
     card: ApprovalCardView,
     onClick: () -> Unit,
+    busy: Boolean = false,
+    onApprove: (() -> Unit)? = null,
+    onReject: (() -> Unit)? = null,
 ) {
     val c = LocalAuraColors.current
     val monoFont = LocalAuraMonoFont.current
     val settled = card.state != "opening" && card.state != "pending"
+    val showQuickActions = !settled && onApprove != null && onReject != null
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(AuraRadius.Lg))
             .background(c.surface)
-            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Lg))
+            .border(1.dp, if (!settled) c.warn.copy(alpha = 0.45f) else c.hairlineStrong, RoundedCornerShape(AuraRadius.Lg))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             val kicker = when {
                 settled -> "${card.decision ?: card.state} · ${card.resolvedSurface ?: "synced"}"
                 !card.taintSource.isNullOrBlank() -> "APPROVAL REQUIRED · EXTERNAL CONTENT"
@@ -2349,24 +2414,100 @@ fun InlineApprovalBlock(
             text = card.cardText.ifBlank { formatToolDisplayName(card.toolName) },
             fontFamily = monoFont,
             fontSize = 12.sp,
-            lineHeight = 18.sp,
+            lineHeight = 17.sp,
             color = c.ink,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
 
         HorizontalDivider(color = c.hairline)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(
-                text = if (card.unlockRequired && !settled) "Biometric unlock required" else "Verified action details",
-                style = MaterialTheme.typography.labelMedium,
-                color = c.ink2,
-            )
-            Text(
-                text = if (settled) "Details" else "Review →",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = c.ink,
-            )
+
+        if (showQuickActions) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clickable(enabled = !busy, role = Role.Button, onClick = onClick),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Details",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.ink2,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clickable(enabled = !busy, role = Role.Button, onClick = onReject),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(c.surface2)
+                            .border(1.dp, c.hairlineStrong, CircleShape)
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Deny",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = c.danger,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clickable(enabled = !busy, role = Role.Button, onClick = onApprove),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(if (busy) c.surface2 else c.primaryBg)
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (card.unlockRequired) {
+                            Icon(
+                                AuraIcons.Lock,
+                                contentDescription = null,
+                                tint = if (busy) c.ink3 else c.primaryFg,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        Text(
+                            text = if (busy) "Working…" else "Approve",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (busy) c.ink3 else c.primaryFg,
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    text = if (card.unlockRequired && !settled) "Biometric unlock required" else "Verified action details",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = c.ink2,
+                )
+                Text(
+                    text = if (settled) "Details" else "Review →",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                )
+            }
         }
     }
 }

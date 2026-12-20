@@ -11495,7 +11495,8 @@ func (b *durableApprovalBridge) recordAndFanoutOpenedCard(ctx context.Context, c
 			})
 		}
 	}
-	if b.push != nil {
+	activeAppLive := card.Channel == durable.ApprovalChannelApp && b.hub != nil && b.hub.ActiveSubscribers(principal.OwnerID) > 0
+	if b.push != nil && !activeAppLive {
 		_ = b.push.EnqueueForOwner(ctx, principal.OwnerID, appdevice.PushEventApproval, card.TokenID, appdevice.PushPriorityUrgent, "approval:"+card.TokenID)
 	}
 }

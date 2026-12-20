@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import dev.aura.mobile.protocol.SkillListItem
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.CommandTimelineEntry
+import dev.aura.mobile.ui.state.DeliveryModeOptions
 import dev.aura.mobile.ui.state.SlashSuggestion
 import dev.aura.mobile.ui.state.SlashSuggestionSection
 import dev.aura.mobile.ui.theme.AuraIconSize
@@ -173,6 +174,7 @@ fun SlashAutocompleteSheet(
 enum class TurnOverrideKind {
     TIER,
     EFFORT,
+    DELIVERY_MODE,
     SKILL,
 }
 
@@ -190,18 +192,26 @@ private val EffortHintOptions = listOf(
     "max" to "Max",
 )
 
+private val DefaultDeliveryMode = DeliveryModeOptions.first().mode
+
+fun isNonDefaultDeliveryMode(deliveryMode: String): Boolean =
+    deliveryMode.isNotBlank() && !deliveryMode.equals(DefaultDeliveryMode, ignoreCase = true)
+
 fun hasActiveTurnOverrides(
     selectedTierHint: String?,
     selectedEffortHint: String?,
     selectedSkill: String?,
+    deliveryMode: String = DefaultDeliveryMode,
 ): Boolean = !selectedTierHint.isNullOrBlank() ||
     !selectedEffortHint.isNullOrBlank() ||
-    !selectedSkill.isNullOrBlank()
+    !selectedSkill.isNullOrBlank() ||
+    isNonDefaultDeliveryMode(deliveryMode)
 
 fun buildActiveOverrideChips(
     selectedTierHint: String?,
     selectedEffortHint: String?,
     selectedSkill: String?,
+    deliveryMode: String = DefaultDeliveryMode,
 ): List<ActiveOverrideChip> = buildList {
     when (selectedTierHint?.lowercase()) {
         "fast" -> add(ActiveOverrideChip(TurnOverrideKind.TIER, "Fast"))
@@ -211,6 +221,11 @@ fun buildActiveOverrideChips(
         val label = EffortHintOptions.firstOrNull { it.first == selectedEffortHint }?.second
             ?: selectedEffortHint.replaceFirstChar { it.uppercase() }
         add(ActiveOverrideChip(TurnOverrideKind.EFFORT, "Effort: $label"))
+    }
+    if (isNonDefaultDeliveryMode(deliveryMode)) {
+        val option = DeliveryModeOptions.firstOrNull { it.mode.equals(deliveryMode, ignoreCase = true) }
+        val label = option?.title ?: deliveryMode.replaceFirstChar { it.uppercase() }
+        add(ActiveOverrideChip(TurnOverrideKind.DELIVERY_MODE, "Follow-up: $label"))
     }
     if (!selectedSkill.isNullOrBlank()) {
         add(ActiveOverrideChip(TurnOverrideKind.SKILL, selectedSkill))
@@ -226,8 +241,10 @@ fun ActiveTurnOverridesStrip(
     onClearEffort: () -> Unit,
     onClearSkill: () -> Unit,
     modifier: Modifier = Modifier,
+    deliveryMode: String = DefaultDeliveryMode,
+    onClearDeliveryMode: () -> Unit = {},
 ) {
-    val chips = buildActiveOverrideChips(selectedTierHint, selectedEffortHint, selectedSkill)
+    val chips = buildActiveOverrideChips(selectedTierHint, selectedEffortHint, selectedSkill, deliveryMode)
     if (chips.isEmpty()) return
 
     Row(
@@ -241,11 +258,13 @@ fun ActiveTurnOverridesStrip(
             val onClear = when (chip.kind) {
                 TurnOverrideKind.TIER -> onClearTier
                 TurnOverrideKind.EFFORT -> onClearEffort
+                TurnOverrideKind.DELIVERY_MODE -> onClearDeliveryMode
                 TurnOverrideKind.SKILL -> onClearSkill
             }
             val leading = when (chip.kind) {
                 TurnOverrideKind.TIER -> AuraIcons.Flash
                 TurnOverrideKind.EFFORT -> AuraIcons.Gauge
+                TurnOverrideKind.DELIVERY_MODE -> AuraIcons.Sliders
                 TurnOverrideKind.SKILL -> AuraIcons.Sparkles
             }
             AuraPillChip(
@@ -274,9 +293,14 @@ fun TurnControlsSheetContent(
     onClearSkill: () -> Unit,
     onOpenRewind: () -> Unit,
     onResetAll: () -> Unit,
+    deliveryMode: String = DefaultDeliveryMode,
+    onSelectDeliveryMode: (String) -> Unit = {},
 ) {
     val c = LocalAuraColors.current
-    val hasOverrides = hasActiveTurnOverrides(selectedTierHint, selectedEffortHint, selectedSkill)
+    val hasOverrides = hasActiveTurnOverrides(selectedTierHint, selectedEffortHint, selectedSkill, deliveryMode)
+    val selectedDelivery = DeliveryModeOptions.firstOrNull {
+        it.mode.equals(deliveryMode, ignoreCase = true)
+    } ?: DeliveryModeOptions.first()
 
     Column(
         modifier = Modifier
@@ -332,6 +356,20 @@ fun TurnControlsSheetContent(
                     )
                 }
             }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("FOLLOW-UP DELIVERY", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            AuraSegmentedControl(
+                options = DeliveryModeOptions.map { AuraSegmentOption(it.mode, it.title) },
+                selected = selectedDelivery.mode,
+                onSelect = onSelectDeliveryMode,
+            )
+            Text(
+                text = selectedDelivery.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.ink3,
+            )
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
