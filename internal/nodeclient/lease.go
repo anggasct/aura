@@ -162,9 +162,14 @@ func CanonicalAbortSigningPayload(abort *AbortFrame) []byte {
 	return []byte(strings.Join(parts, "\x00"))
 }
 
-func VerifyAbortFrame(abort *AbortFrame, serverPubKey ed25519.PublicKey, now time.Time) error {
+func VerifyAbortFrame(abort *AbortFrame, serverPubKey ed25519.PublicKey, now time.Time, replay *ReplayCache) error {
 	if abort == nil {
 		return newErr(ErrorCodeInvalidArgument, "abort frame must not be nil")
+	}
+	for _, field := range []string{abort.DeviceID, abort.Scope, abort.CommandID, abort.IssuedAt, abort.ExpiresAt} {
+		if strings.ContainsRune(field, 0) {
+			return newErr(ErrorCodeInvalidArgument, "abort frame fields must not contain null bytes")
+		}
 	}
 	if strings.TrimSpace(abort.DeviceID) == "" || (abort.Scope != AbortScopeAll && abort.Scope != AbortScopeCommand) {
 		return newErr(ErrorCodeInvalidArgument, "abort frame missing valid device_id or scope")
@@ -197,8 +202,15 @@ func VerifyAbortFrame(abort *AbortFrame, serverPubKey ed25519.PublicKey, now tim
 		if len(serverPubKey) != ed25519.PublicKeySize || !ed25519.Verify(serverPubKey, payload, sig) {
 			return newErr(ErrorCodeInvalidSignature, "ed25519 abort signature verification failed")
 		}
-		return nil
 	default:
 		return errorf(ErrorCodeUnsupportedSigAlg, "unsupported abort sig_alg %q", abort.SigAlg)
 	}
+	if replay != nil {
+		sum := sha256.Sum256(payload)
+		abortKey := "abort:" + hex.EncodeToString(sum[:])
+		if !replay.Claim(abortKey, expiresAt, now) {
+			return newErr(ErrorCodeLeaseReplayed, "abort frame has already been processed")
+		}
+	}
+	return nil
 }

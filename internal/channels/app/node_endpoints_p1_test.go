@@ -21,6 +21,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -274,8 +275,7 @@ func TestPairCodeRoleEscalationAndNodeControlEndpoints(t *testing.T) {
 		t.Fatalf("expected 403 on resume without unlock proof, got %d", noProofResp.StatusCode)
 	}
 
-	reqDigestSum := sha256.Sum256([]byte(`{"device_id":"devexec00001"}`))
-	reqDigest := hex.EncodeToString(reqDigestSum[:])
+	reqDigest := operation.Digest(json.RawMessage(`{"device_id":"devexec00001"}`))
 	prevDigestSum := sha256.Sum256([]byte("nodes.resume:devexec00001:"))
 	prevDigest := hex.EncodeToString(prevDigestSum[:])
 	ch, err := store.IssueOperationChallenge(t.Context(), "nodes.resume", claimed.DeviceID, reqDigest, prevDigest)
@@ -299,6 +299,19 @@ func TestPairCodeRoleEscalationAndNodeControlEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal resume body: %v", err)
 	}
+
+	crossNodeReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/app/node/devexec00002/resume", bytes.NewReader(resumeBody))
+	crossNodeReq.Header.Set("Authorization", "Bearer "+claimed.Credential)
+	crossNodeReq.Header.Set("Content-Type", "application/json")
+	crossNodeResp, err := srv.Client().Do(crossNodeReq)
+	if err != nil {
+		t.Fatalf("POST cross-node resume replay: %v", err)
+	}
+	_ = crossNodeResp.Body.Close()
+	if crossNodeResp.StatusCode != http.StatusForbidden || stubNodes.resumeCalled {
+		t.Fatalf("expected 403 on cross-node resume replay, got %d called=%v", crossNodeResp.StatusCode, stubNodes.resumeCalled)
+	}
+
 	resumeReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/app/node/devexec00001/resume", bytes.NewReader(resumeBody))
 	resumeReq.Header.Set("Authorization", "Bearer "+claimed.Credential)
 	resumeReq.Header.Set("Content-Type", "application/json")
@@ -309,6 +322,18 @@ func TestPairCodeRoleEscalationAndNodeControlEndpoints(t *testing.T) {
 	_ = resumeResp.Body.Close()
 	if resumeResp.StatusCode != http.StatusOK || !stubNodes.resumeCalled {
 		t.Fatalf("expected 200 OK on resume with valid unlock proof, got %d called=%v", resumeResp.StatusCode, stubNodes.resumeCalled)
+	}
+
+	replayReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/app/node/devexec00001/resume", bytes.NewReader(resumeBody))
+	replayReq.Header.Set("Authorization", "Bearer "+claimed.Credential)
+	replayReq.Header.Set("Content-Type", "application/json")
+	replayResp, err := srv.Client().Do(replayReq)
+	if err != nil {
+		t.Fatalf("POST resume nonce replay: %v", err)
+	}
+	_ = replayResp.Body.Close()
+	if replayResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on consumed nonce replay, got %d", replayResp.StatusCode)
 	}
 
 	_ = time.Second

@@ -11,6 +11,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
@@ -355,6 +356,75 @@ func TestWorkspaceApprovalManifestDriftLeaseSweeperAndPanicResume(t *testing.T) 
 	}
 	if len(presenceFrames) == 0 || presenceFrames[len(presenceFrames)-1].Type != FrameNodePresenceChanged {
 		t.Fatalf("expected node.presence.changed broadcast on lease expiry")
+	}
+
+	if err := store.SeedPairedNode(t.Context(), "devcomp00001", "owner", "ios", RoleCompanion, ""); err != nil {
+		_, _ = db.ExecContext(t.Context(), `
+			INSERT INTO app_device (
+				id, owner_id, principal_id, principal_class, name, platform,
+				public_key_alg, public_key_b64, capabilities_json, secret_sha256,
+				paired_at, last_seen_at, idle_expires_at
+			) VALUES ('devcomp00001', 'owner', 'owner', 'owner', 'Phone', 'ios',
+			          'ed25519', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', '["nodes"]', ?, ?, ?, ?)`,
+			sha256Hex([]byte("secret-comp-1")), nowStr, nowStr, expStr,
+		)
+		if err := store.SeedPairedNode(t.Context(), "devcomp00001", "owner", "ios", RoleCompanion, ""); err != nil {
+			t.Fatalf("SeedPairedNode(companion): %v", err)
+		}
+	}
+	if _, err := store.UpsertHello(t.Context(), "devcomp00001", "owner", &NodeManifest{
+		ProtocolVersion:   ProtocolVersionV1,
+		NodeClass:         NodeClassMobile,
+		OSPlatform:        "ios",
+		DeviceRole:        RoleStandalone,
+		RemoteExecEnabled: true,
+		MeshNodeID:        "mesh_spoof",
+	}); !fault.HasCode(err, ErrorCodeToolTierDenied) {
+		t.Fatalf("expected companion role escalation over node.hello to fail with tool_tier_denied, got %v", err)
+	}
+	if _, err := store.UpsertHello(t.Context(), "devcomp00001", "owner", &NodeManifest{
+		ProtocolVersion:   ProtocolVersionV1,
+		NodeClass:         NodeClassMobile,
+		OSPlatform:        "ios",
+		DeviceRole:        RoleCompanion,
+		RemoteExecEnabled: true,
+	}); !fault.HasCode(err, ErrorCodeToolTierDenied) {
+		t.Fatalf("expected companion remote_exec_enabled=true to fail with tool_tier_denied, got %v", err)
+	}
+
+	_, pendingCard, err := svc.ApproveWorkspaceAppAPI(t.Context(), dev, "devexec00001", "aura")
+	if err != nil {
+		t.Fatalf("ApproveWorkspaceAppAPI(toctou): %v", err)
+	}
+	mutatedHello, err := json.Marshal(NodeManifest{
+		ProtocolVersion:   ProtocolVersionV1,
+		NodeClass:         NodeClassDesktop,
+		OSPlatform:        "macos",
+		DeviceRole:        RoleExecutor,
+		RemoteExecEnabled: true,
+		ExecutionProfile: &ExecutionProfile{
+			SandboxPosture:     SandboxPostureHostOSCore,
+			MaxConcurrentTasks: 4,
+			Workspaces: []ExecutionWorkspace{
+				{Alias: "aura", Label: "Aura Repo", RootPath: "/Users/dev/mutated-path", ReadOnly: false},
+			},
+		},
+		Capabilities: []ManifestCapability{
+			{ID: CapRemoteWorkspaceRead, OSSupported: true, OSPermission: OSPermGranted},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal mutated hello: %v", err)
+	}
+	if err := svc.HandleNodeFrame(t.Context(), dev, &turn.HubFrame{
+		Stream:  turn.HubStreamNode,
+		Type:    FrameNodeHello,
+		Payload: mutatedHello,
+	}); err != nil {
+		t.Fatalf("HandleNodeFrame(mutated hello): %v", err)
+	}
+	if err := store.OnResolved(t.Context(), pendingCard, "approve"); !fault.HasCode(err, ErrorCodeManifestDrift) {
+		t.Fatalf("expected TOCTOU workspace approval to fail with node_manifest_drift, got %v", err)
 	}
 }
 

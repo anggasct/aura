@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -217,6 +218,39 @@ func (s *Store) UpsertHello(ctx context.Context, deviceID, ownerID string, manif
 	var drifted bool
 	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 		conn := dbsqlite.Conn(txCtx, s.db)
+		var existingRole, existingMeshNodeID string
+		existingErr := conn.QueryRowContext(txCtx, `
+			SELECT device_role, mesh_node_id
+			FROM device_node
+			WHERE device_id = ?`, deviceID,
+		).Scan(&existingRole, &existingMeshNodeID)
+		if existingErr != nil && !errors.Is(existingErr, sql.ErrNoRows) {
+			return classifyDBErr("load existing device role", existingErr)
+		}
+		effectiveRole := deviceRole
+		if existingErr == nil {
+			if strings.TrimSpace(manifest.DeviceRole) == "" {
+				effectiveRole = existingRole
+			} else if appdevice.DeviceRoleRank(effectiveRole) > appdevice.DeviceRoleRank(existingRole) {
+				return newErr(ErrorCodeToolTierDenied, "node.hello cannot escalate device_role above paired role")
+			}
+		}
+		effectiveRemoteExec := manifest.RemoteExecEnabled
+		if effectiveRole == RoleCompanion && effectiveRemoteExec {
+			return newErr(ErrorCodeToolTierDenied, "companion role cannot enable remote execution")
+		}
+		reqMeshNodeID := strings.TrimSpace(manifest.MeshNodeID)
+		if reqMeshNodeID != "" && effectiveRole != RoleStandalone {
+			return newErr(ErrorCodeToolTierDenied, "only standalone nodes may declare mesh_node_id")
+		}
+		if existingErr == nil && existingMeshNodeID != "" && reqMeshNodeID != "" && reqMeshNodeID != existingMeshNodeID {
+			return newErr(ErrorCodeToolTierDenied, "node.hello cannot overwrite pinned mesh_node_id")
+		}
+		effectiveMeshNodeID := existingMeshNodeID
+		if effectiveMeshNodeID == "" {
+			effectiveMeshNodeID = reqMeshNodeID
+		}
+
 		if _, execErr := conn.ExecContext(txCtx, `
 			INSERT INTO device_node (
 				device_id, owner_id, protocol_version, node_class, os_platform, os_version, app_version,
@@ -232,13 +266,13 @@ func (s *Store) UpsertHello(ctx context.Context, deviceID, ownerID string, manif
 				os_platform = excluded.os_platform,
 				os_version = excluded.os_version,
 				app_version = excluded.app_version,
-				device_role = CASE WHEN ? <> '' THEN excluded.device_role ELSE device_node.device_role END,
+				device_role = excluded.device_role,
 				remote_exec_enabled = excluded.remote_exec_enabled,
 				execution_profile_json = excluded.execution_profile_json,
 				execution_manifest_sha256 = excluded.execution_manifest_sha256,
 				lease_expires_at = excluded.lease_expires_at,
 				last_heartbeat_at = excluded.last_heartbeat_at,
-				mesh_node_id = CASE WHEN excluded.mesh_node_id <> '' THEN excluded.mesh_node_id ELSE device_node.mesh_node_id END,
+				mesh_node_id = excluded.mesh_node_id,
 				capabilities_manifest_json = excluded.capabilities_manifest_json,
 				capabilities_sha256 = excluded.capabilities_sha256,
 				actions_sha256 = excluded.actions_sha256,
@@ -250,11 +284,10 @@ func (s *Store) UpsertHello(ctx context.Context, deviceID, ownerID string, manif
 				updated_at = excluded.updated_at`,
 			deviceID, ownerID, manifest.ProtocolVersion, manifest.NodeClass, manifest.OSPlatform,
 			strings.TrimSpace(manifest.OSVersion), strings.TrimSpace(manifest.AppVersion),
-			deviceRole, boolToInt(manifest.RemoteExecEnabled), execProfileJSON, execDigest,
-			leaseExpStr, nowStr, strings.TrimSpace(manifest.MeshNodeID),
+			effectiveRole, boolToInt(effectiveRemoteExec), execProfileJSON, execDigest,
+			leaseExpStr, nowStr, effectiveMeshNodeID,
 			string(manifestJSON), capDigest, actionsDigest, string(edgeJSON),
 			boolToInt(manifest.AppForeground), activeSurface, nowStr, nowStr, nowStr,
-			strings.TrimSpace(manifest.DeviceRole),
 		); execErr != nil {
 			return classifyDBErr("upsert device node", execErr)
 		}
@@ -349,7 +382,20 @@ func (s *Store) UpdateCapabilities(ctx context.Context, deviceID string, caps []
 		if syncErr != nil {
 			return syncErr
 		}
-		drifted = syncDrifted
+		wsRes, wsErr := conn.ExecContext(txCtx, `
+			UPDATE device_node_workspace
+			SET owner_enabled = 0, updated_at = ?
+			WHERE device_id = ? AND owner_enabled = 1 AND manifest_sha256 <> ?`,
+			nowStr, deviceID, execDigest,
+		)
+		if wsErr != nil {
+			return classifyDBErr("disable drifted workspaces on capability update", wsErr)
+		}
+		wsDrifted := false
+		if n, _ := wsRes.RowsAffected(); n > 0 {
+			wsDrifted = true
+		}
+		drifted = syncDrifted || wsDrifted
 		return nil
 	})
 	return drifted, err
@@ -1610,15 +1656,26 @@ func (s *Store) onWorkspaceApprovalResolved(ctx context.Context, card *durable.A
 			}
 			return nil
 		}
-		manifestSHA := payload.ManifestSHA256
-		if manifestSHA == "" {
-			_ = conn.QueryRowContext(txCtx, `SELECT execution_manifest_sha256 FROM device_node WHERE device_id = ?`, deviceID).Scan(&manifestSHA)
+		var currentExecSHA string
+		if qErr := conn.QueryRowContext(txCtx, `SELECT execution_manifest_sha256 FROM device_node WHERE device_id = ?`, deviceID).Scan(&currentExecSHA); qErr != nil {
+			return classifyDBErr("load node manifest digest for workspace settlement", qErr)
+		}
+		if payload.ManifestSHA256 == "" || currentExecSHA != payload.ManifestSHA256 {
+			if _, clrErr := conn.ExecContext(txCtx, `
+				UPDATE device_node_workspace
+				SET approval_token_id = '', updated_at = ?
+				WHERE device_id = ? AND workspace_alias = ?`,
+				nowStr, deviceID, alias,
+			); clrErr != nil {
+				return classifyDBErr("clear drifted workspace approval", clrErr)
+			}
+			return newErr(ErrorCodeManifestDrift, "workspace execution manifest changed while approval was pending")
 		}
 		if _, execErr := conn.ExecContext(txCtx, `
 			UPDATE device_node_workspace
 			SET owner_enabled = 1, manifest_sha256 = ?, approved_at = ?, approved_by = ?, approval_token_id = ?, updated_at = ?
 			WHERE device_id = ? AND workspace_alias = ?`,
-			manifestSHA, nowStr, actor, card.TokenID, nowStr, deviceID, alias,
+			payload.ManifestSHA256, nowStr, actor, card.TokenID, nowStr, deviceID, alias,
 		); execErr != nil {
 			return classifyDBErr("activate approved workspace", execErr)
 		}

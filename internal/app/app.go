@@ -1991,11 +1991,11 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 				s.appServer.Handler().CloseDeviceConnections(deviceID)
 			}
 		},
-		MeshEnrollValidator: func(_ context.Context, req *appdevice.MeshEnrollRequest) error {
+		MeshEnrollValidator: func(vCtx context.Context, req *appdevice.MeshEnrollRequest) error {
 			if s.meshMod == nil || s.meshMod.Service() == nil {
 				return fault.New(appdevice.ErrorCodeInvalidArgument, "mesh module is not enabled on this station")
 			}
-			return s.meshMod.Service().ValidateEnrollRequest(req.SigAlg, req.PubKeySigB64, req.KEMAlg, req.PubKeyKEMB64)
+			return s.meshMod.Service().ValidateEnrollRequest(vCtx, principal.OwnerID, req.NodeID, req.SigAlg, req.PubKeySigB64, req.KEMAlg, req.PubKeyKEMB64)
 		},
 		OnPairingSettled: func(txCtx context.Context, ev *appdevice.PairingSettledEvent) (*appdevice.MeshBootstrapBundle, error) {
 			return settleUnifiedDevicePairing(txCtx, s.nodesMod, s.meshMod, ev)

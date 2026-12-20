@@ -336,9 +336,14 @@ func (s *Service) HandleNodeFrame(ctx context.Context, dev *appdevice.Device, fr
 				return newErr(ErrorCodeInvalidArgument, "invalid node.heartbeat payload")
 			}
 		}
+		prevNode, prevFound, _ := s.store.GetNode(ctx, dev.ID)
 		node, err := s.store.RecordHeartbeat(ctx, dev.ID, s.heartbeatLeaseTTL)
 		if err != nil {
 			return err
+		}
+		if prevFound && !prevNode.Online && node.Online {
+			s.metrics.addOnline(ctx, node.NodeClass, 1)
+			s.broadcastPresence(ctx, &node)
 		}
 		if s.transport != nil {
 			ackPayload, mErr := json.Marshal(HeartbeatAckFrame{
@@ -662,10 +667,19 @@ func (s *Service) isDeviceActive(ctx context.Context, deviceID string) (bool, er
 }
 
 func (s *Service) isOnline(node *NodeRecord) bool {
+	if node == nil || !node.Online {
+		return false
+	}
+	if node.LeaseExpiresAt != "" {
+		leaseExp, err := parseUTCNano(node.LeaseExpiresAt)
+		if err != nil || !s.clock().Before(leaseExp) {
+			return false
+		}
+	}
 	if s.transport != nil {
 		return s.transport.IsDeviceOnline(node.DeviceID)
 	}
-	return node.Online
+	return true
 }
 
 func findDesktopAction(node *NodeRecord, actionID string) (*DesktopAction, bool) {
@@ -708,6 +722,9 @@ func (s *Service) validateCapabilityOnNode(ctx context.Context, node *NodeRecord
 	}
 	if capID == CapCommandsDesktopAction && capRec.ManifestDrift {
 		return nil, errorf(ErrorCodeManifestDrift, "desktop actions manifest changed on device %q; re-approval required", node.DeviceID)
+	}
+	if IsRemoteExecutionCapability(capID) && (capRec.ManifestDrift || capRec.ManifestSHA256 != node.ExecutionManifestSHA256) {
+		return nil, errorf(ErrorCodeManifestDrift, "remote execution manifest changed on device %q; re-approval required", node.DeviceID)
 	}
 	if !capRec.OwnerEnabled {
 		return nil, errorf(ErrorCodeCapabilityDisabled, "capability %q is disabled on device %q", capID, node.DeviceID)
@@ -863,6 +880,14 @@ func (s *Service) DispatchCommand(ctx context.Context, req *DispatchRequest) (Co
 	}
 	start := s.clock()
 	spec, _ := LookupCapability(req.CapabilityID)
+	if nodeRec, found, nErr := s.store.GetNode(ctx, req.DeviceID); nErr == nil && found {
+		if nodeRec.PanicHalted {
+			return CommandResultFrame{}, operation.NotPerformed(ErrorCodeNodeHalted, errorf(ErrorCodeNodeHalted, "device %q is panic halted", req.DeviceID))
+		}
+		if !s.isOnline(&nodeRec) {
+			return CommandResultFrame{}, operation.NotPerformed(ErrorCodeNodeOffline, newErr(ErrorCodeNodeOffline, "device is offline or heartbeat lease expired"))
+		}
+	}
 	if s.transport == nil || !s.transport.IsDeviceOnline(req.DeviceID) {
 		_, _ = s.store.RecordUsageLog(ctx, &UsageLogRecord{
 			OwnerID:          req.OwnerID,

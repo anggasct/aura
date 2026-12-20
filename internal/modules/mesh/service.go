@@ -645,9 +645,19 @@ type StandbyBootstrapBundle struct {
 	WrappedEpochKey     json.RawMessage `json:"wrapped_epoch_key,omitempty"`
 }
 
-func (s *Service) ValidateEnrollRequest(sigAlg, pubSigB64, kemAlg, pubKEMB64 string) error {
-	if s == nil || s.crypto == nil {
+func (s *Service) ValidateEnrollRequest(ctx context.Context, ownerID, nodeID, sigAlg, pubSigB64, kemAlg, pubKEMB64 string) error {
+	if s == nil || s.crypto == nil || s.store == nil {
 		return errorf(ErrorCodeUnavailable, "mesh crypto registry is unavailable")
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return errorf(ErrorCodeInvalidArgument, "mesh node_id is required")
+	}
+	if s.identity != nil && nodeID == s.identity.NodeID {
+		return errorf(ErrorCodeForbidden, "cannot enroll primary station node_id as standby peer")
+	}
+	if existing, err := s.store.GetPeer(ctx, ownerID, nodeID); err == nil && existing != nil {
+		return errorf(ErrorCodeForbidden, "mesh peer %q already exists", nodeID)
 	}
 	sigSuite, err := s.crypto.SigningSuite(strings.ToLower(strings.TrimSpace(sigAlg)))
 	if err != nil {
@@ -680,6 +690,16 @@ func (s *Service) EnrollStandbyPeerWithBootstrap(ctx context.Context, ownerID st
 	}
 	if req.Role != "" && req.Role != RoleStandby {
 		return nil, errorf(ErrorCodeForbidden, "pairing enrollment only permits standby mesh role")
+	}
+	nodeID := strings.TrimSpace(req.NodeID)
+	if nodeID == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "node_id is required")
+	}
+	if s.identity != nil && nodeID == s.identity.NodeID {
+		return nil, errorf(ErrorCodeForbidden, "cannot overwrite primary station mesh peer")
+	}
+	if existing, err := s.store.GetPeer(ctx, ownerID, nodeID); err == nil && existing != nil {
+		return nil, errorf(ErrorCodeForbidden, "mesh peer %q already exists and cannot be overwritten via pairing", nodeID)
 	}
 	standbyReq := *req
 	standbyReq.Role = RoleStandby

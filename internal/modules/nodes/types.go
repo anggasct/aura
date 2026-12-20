@@ -607,6 +607,11 @@ func CanonicalAbortSigningPayload(abort *AbortFrame) ([]byte, error) {
 		abort.IssuedAt,
 		abort.ExpiresAt,
 	}
+	for _, p := range parts[1:] {
+		if strings.ContainsRune(p, 0) {
+			return nil, newErr(ErrorCodeInvalidCommandLease, "abort frame fields must not contain null bytes")
+		}
+	}
 	return []byte(strings.Join(parts, "\x00")), nil
 }
 

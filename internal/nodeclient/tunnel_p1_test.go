@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -261,5 +262,43 @@ func TestNodeOutboundTunnelHeartbeatLeaseAndReconnect(t *testing.T) {
 	status, code, _, _ := runner.HandleCommand(t.Context(), &CommandFrame{DeviceID: "devnode00001"})
 	if status != "halted" || code != string(ErrorCodeNodeHalted) {
 		t.Fatalf("expected halted command refusal after panic abort, got status=%q code=%q", status, code)
+	}
+
+	replayAbort := &AbortFrame{
+		DeviceID:  "devnode00001",
+		Scope:     AbortScopeAll,
+		IssuedAt:  time.Now().UTC().Format(time.RFC3339Nano),
+		ExpiresAt: time.Now().UTC().Add(30 * time.Second).Format(time.RFC3339Nano),
+		SigAlg:    SigAlgEd25519,
+	}
+	replayAbort.ServerSignatureB64 = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, CanonicalAbortSigningPayload(replayAbort)))
+	if err := runner.HandleAbort(replayAbort); err != nil {
+		t.Fatalf("first HandleAbort failed: %v", err)
+	}
+	if err := runner.HandleAbort(replayAbort); !fault.HasCode(err, ErrorCodeLeaseReplayed) {
+		t.Fatalf("expected replayed node.abort to fail with lease_replayed, got %v", err)
+	}
+	nullAbort := &AbortFrame{
+		DeviceID:  "devnode\x000001",
+		Scope:     AbortScopeAll,
+		IssuedAt:  time.Now().UTC().Format(time.RFC3339Nano),
+		ExpiresAt: time.Now().UTC().Add(30 * time.Second).Format(time.RFC3339Nano),
+		SigAlg:    SigAlgEd25519,
+	}
+	if err := VerifyAbortFrame(nullAbort, pub, time.Now().UTC(), NewReplayCache()); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("expected null byte in abort frame to fail with invalid_argument, got %v", err)
+	}
+
+	meshIDPath := filepath.Join(t.TempDir(), "node-mesh-identity.json")
+	keys1, err := LoadOrCreateMeshIdentity(meshIDPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateMeshIdentity(1): %v", err)
+	}
+	keys2, err := LoadOrCreateMeshIdentity(meshIDPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateMeshIdentity(2): %v", err)
+	}
+	if keys1.NodeID != keys2.NodeID || keys1.KEMPrivB64 != keys2.KEMPrivB64 || keys1.SigPrivB64 != keys2.SigPrivB64 {
+		t.Fatalf("expected persisted mesh private keys to reload identically")
 	}
 }

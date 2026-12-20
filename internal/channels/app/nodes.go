@@ -11,6 +11,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
 
@@ -227,7 +228,7 @@ func (h *Handler) routeNodeTargetActions(w http.ResponseWriter, r *http.Request,
 		if !decodeJSONBody(w, r, &body) {
 			return true
 		}
-		if body.UnlockProof == nil || strings.TrimSpace(body.RequestDigest) == "" {
+		if body.UnlockProof == nil {
 			writeAppError(w, http.StatusForbidden, ErrorCodeUnlockProofRequired, "resuming a halted node requires a fresh hardware unlock proof")
 			return true
 		}
@@ -235,11 +236,38 @@ func (h *Handler) routeNodeTargetActions(w http.ResponseWriter, r *http.Request,
 			writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "device store is unavailable")
 			return true
 		}
+		canonicalInput, mErr := json.Marshal(struct {
+			DeviceID string `json:"device_id"`
+		}{DeviceID: targetDeviceID})
+		if mErr != nil {
+			writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to encode resume request")
+			return true
+		}
+		expectedRequestDigest := operation.Digest(canonicalInput)
+		if supplied := strings.TrimSpace(body.RequestDigest); supplied != "" && supplied != expectedRequestDigest {
+			writeAppError(w, http.StatusForbidden, ErrorCodeUnlockProofInvalid, "request_digest does not match target device")
+			return true
+		}
+		previewDigest := strings.TrimSpace(body.PreviewDigest)
+		if h.operations != nil {
+			caller, cErr := h.operationCallerFor(r.Context(), dev, "")
+			if cErr != nil {
+				writeFaultError(w, cErr)
+				return true
+			}
+			confirmed, confErr := h.operations.Confirm(r.Context(), caller, "nodes.resume", canonicalInput, previewDigest)
+			if confErr != nil {
+				writeOperationError(w, confErr)
+				return true
+			}
+			expectedRequestDigest = confirmed.RequestDigest
+			previewDigest = confirmed.PreviewDigest
+		}
 		if err := h.store.VerifyAndConsumeOperationUnlock(r.Context(), &appdevice.OperationUnlockRequest{
 			OperationID:   "nodes.resume",
 			DeviceID:      dev.ID,
-			RequestDigest: strings.TrimSpace(body.RequestDigest),
-			PreviewDigest: strings.TrimSpace(body.PreviewDigest),
+			RequestDigest: expectedRequestDigest,
+			PreviewDigest: previewDigest,
 			Proof:         body.UnlockProof,
 		}); err != nil {
 			writeAppError(w, http.StatusForbidden, ErrorCodeUnlockProofInvalid, "unlock proof is invalid, expired, or already used")

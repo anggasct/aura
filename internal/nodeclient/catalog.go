@@ -2,14 +2,11 @@ package nodeclient
 
 import (
 	"context"
-	"crypto/ecdh"
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
@@ -129,24 +126,20 @@ func resolveNodeConfigPath(raw string) (string, error) {
 	return DefaultNodeConfigPath()
 }
 
-func generateMeshEnrollRequest(hostName string) (*appdevice.MeshEnrollRequest, error) {
-	sigPub, _, err := ed25519.GenerateKey(rand.Reader)
+func generateMeshEnrollRequest(credPath, hostName string) (*appdevice.MeshEnrollRequest, error) {
+	meshKeyPath := filepath.Join(filepath.Dir(filepath.Clean(credPath)), "node-mesh-identity.json")
+	keys, err := LoadOrCreateMeshIdentity(meshKeyPath)
 	if err != nil {
 		return nil, err
 	}
-	kemPriv, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	nodeID := "mesh_" + strings.ToLower(rand.Text())[:16]
 	return &appdevice.MeshEnrollRequest{
-		NodeID:       nodeID,
+		NodeID:       keys.NodeID,
 		NodeName:     hostName,
 		MeshRole:     appdevice.MeshRoleStandby,
-		SigAlg:       "ed25519",
-		PubKeySigB64: base64.StdEncoding.EncodeToString(sigPub),
-		KEMAlg:       "x25519",
-		PubKeyKEMB64: base64.StdEncoding.EncodeToString(kemPriv.PublicKey().Bytes()),
+		SigAlg:       keys.SigAlg,
+		PubKeySigB64: keys.SigPubB64,
+		KEMAlg:       keys.KEMAlg,
+		PubKeyKEMB64: keys.KEMPubB64,
 	}, nil
 }
 
@@ -192,12 +185,16 @@ func handleNodePair(ctx context.Context, call *operation.Call) (operation.Result
 	if strings.TrimSpace(hostName) == "" {
 		hostName = "Aura Desktop Node"
 	}
+	credPath, err := resolveCredsPath(in.Credentials)
+	if err != nil {
+		return operation.Result{}, err
+	}
 	var meshEnroll *appdevice.MeshEnrollRequest
 	if in.Mesh || parsed.IncludeMesh {
 		if role != appdevice.RoleStandalone {
 			return operation.Result{}, newErr(ErrorCodeInvalidArgument, "--mesh requires --role standalone")
 		}
-		meshEnroll, err = generateMeshEnrollRequest(hostName)
+		meshEnroll, err = generateMeshEnrollRequest(credPath, hostName)
 		if err != nil {
 			return operation.Result{}, err
 		}
@@ -207,10 +204,6 @@ func handleNodePair(ctx context.Context, call *operation.Call) (operation.Result
 		Role:       role,
 		MeshEnroll: meshEnroll,
 	})
-	if err != nil {
-		return operation.Result{}, err
-	}
-	credPath, err := resolveCredsPath(in.Credentials)
 	if err != nil {
 		return operation.Result{}, err
 	}

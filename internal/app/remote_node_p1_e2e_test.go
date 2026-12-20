@@ -76,8 +76,8 @@ func TestUnifiedNodeAndMeshPairingSettlement(t *testing.T) {
 		DB:            db,
 		Identity:      identity,
 		ApprovalCards: cards,
-		MeshEnrollValidator: func(_ context.Context, req *appdevice.MeshEnrollRequest) error {
-			return meshMod.Service().ValidateEnrollRequest(req.SigAlg, req.PubKeySigB64, req.KEMAlg, req.PubKeyKEMB64)
+		MeshEnrollValidator: func(vCtx context.Context, req *appdevice.MeshEnrollRequest) error {
+			return meshMod.Service().ValidateEnrollRequest(vCtx, principal.OwnerID, req.NodeID, req.SigAlg, req.PubKeySigB64, req.KEMAlg, req.PubKeyKEMB64)
 		},
 		OnPairingSettled: func(txCtx context.Context, ev *appdevice.PairingSettledEvent) (*appdevice.MeshBootstrapBundle, error) {
 			return settleUnifiedDevicePairing(txCtx, nodesMod, meshMod, ev)
@@ -217,6 +217,29 @@ func TestUnifiedNodeAndMeshPairingSettlement(t *testing.T) {
 	lease, err := meshMod.Service().Store().GetLeaderLease(t.Context(), principal.OwnerID)
 	if err == nil && lease != nil && lease.LeaderNodeID == meshNodeID {
 		t.Fatalf("standby peer must never hold mesh_leader_lease")
+	}
+
+	if err := meshMod.Service().ValidateEnrollRequest(
+		t.Context(),
+		principal.OwnerID,
+		meshNodeID,
+		mesh.SigAlgEd25519,
+		base64.StdEncoding.EncodeToString(meshSigPub),
+		mesh.KEMAlgX25519,
+		base64.StdEncoding.EncodeToString(meshKEMPriv.PublicKey().Bytes()),
+	); !fault.HasCode(err, mesh.ErrorCodeForbidden) {
+		t.Fatalf("expected existing peer node_id collision to fail with mesh_forbidden, got %v", err)
+	}
+	if _, err := meshMod.Service().EnrollStandbyPeerWithBootstrap(t.Context(), principal.OwnerID, &mesh.ApprovePeerRequest{
+		NodeID:       status.MeshBootstrap.PrimaryNodeID,
+		Name:         "Hijack Primary",
+		Role:         mesh.RoleStandby,
+		SigAlg:       mesh.SigAlgEd25519,
+		PubKeySigB64: base64.StdEncoding.EncodeToString(meshSigPub),
+		KEMAlg:       mesh.KEMAlgX25519,
+		PubKeyKEMB64: base64.StdEncoding.EncodeToString(meshKEMPriv.PublicKey().Bytes()),
+	}); !fault.HasCode(err, mesh.ErrorCodeForbidden) {
+		t.Fatalf("expected primary station node_id overwrite to fail with mesh_forbidden, got %v", err)
 	}
 
 	_ = time.Second

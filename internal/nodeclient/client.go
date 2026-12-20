@@ -433,7 +433,13 @@ func (r *Runner) HandleAbort(abort *AbortFrame) error {
 	if r.Creds.DeviceID != "" && abort != nil && abort.DeviceID != r.Creds.DeviceID {
 		return newErr(ErrorCodeInvalidSignature, "abort device_id does not match paired device")
 	}
-	if err := VerifyAbortFrame(abort, pub, r.nowUTC()); err != nil {
+	r.mu.Lock()
+	if r.Replay == nil {
+		r.Replay = NewReplayCache()
+	}
+	replay := r.Replay
+	r.mu.Unlock()
+	if err := VerifyAbortFrame(abort, pub, r.nowUTC(), replay); err != nil {
 		return err
 	}
 	if abort.Scope == AbortScopeAll {
@@ -780,6 +786,12 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	}()
 	defer wg.Wait()
 
+	maxTasks := DefaultMaxConcurrentTasks
+	if r.Config != nil && r.Config.MaxConcurrentTasks > 0 {
+		maxTasks = r.Config.MaxConcurrentTasks
+	}
+	cmdSem := make(chan struct{}, maxTasks)
+
 	for {
 		_, msg, err := conn.Read(connCtx)
 		if err != nil {
@@ -813,32 +825,52 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 			var ack struct {
 				PanicHalted bool `json:"panic_halted"`
 			}
-			if json.Unmarshal(env.Payload, &ack) == nil {
-				r.panicHalted.Store(ack.PanicHalted)
+			if json.Unmarshal(env.Payload, &ack) == nil && ack.PanicHalted {
+				r.panicHalted.Store(true)
 			}
 		case "node.cmd.v1":
 			var cmd CommandFrame
 			if err := json.Unmarshal(env.Payload, &cmd); err != nil {
 				continue
 			}
-			cmdCtx, cmdCancel := context.WithCancel(connCtx)
-			r.registerActiveCmd(cmd.CommandID, cmdCancel)
-			status, errCode, errMsg, data := r.HandleCommand(cmdCtx, &cmd)
-			r.unregisterActiveCmd(cmd.CommandID)
-			cmdCancel()
-			resPayload, err := json.Marshal(map[string]any{
-				"command_id":              cmd.CommandID,
-				"intent_id":               cmd.IntentID,
-				"status":                  status,
-				"error_code":              errCode,
-				"error_message":           errMsg,
-				"visible_indicator_shown": cmd.VisibleIndicator,
-				"data":                    data,
-			})
-			if err != nil {
-				continue
+			select {
+			case cmdSem <- struct{}{}:
+				wg.Add(1)
+				go func(c CommandFrame) {
+					defer wg.Done()
+					defer func() { <-cmdSem }()
+					cmdCtx, cmdCancel := context.WithCancel(connCtx)
+					r.registerActiveCmd(c.CommandID, cmdCancel)
+					status, errCode, errMsg, data := r.HandleCommand(cmdCtx, &c)
+					r.unregisterActiveCmd(c.CommandID)
+					cmdCancel()
+					resPayload, mErr := json.Marshal(map[string]any{
+						"command_id":              c.CommandID,
+						"intent_id":               c.IntentID,
+						"status":                  status,
+						"error_code":              errCode,
+						"error_message":           errMsg,
+						"visible_indicator_shown": c.VisibleIndicator,
+						"data":                    data,
+					})
+					if mErr != nil {
+						return
+					}
+					_ = writeFrame(connCtx, "node.cmd.result", resPayload)
+				}(cmd)
+			default:
+				resPayload, mErr := json.Marshal(map[string]any{
+					"command_id":              cmd.CommandID,
+					"intent_id":               cmd.IntentID,
+					"status":                  "denied",
+					"error_code":              "max_concurrent_tasks_exceeded",
+					"error_message":           "node concurrency limit reached",
+					"visible_indicator_shown": cmd.VisibleIndicator,
+				})
+				if mErr == nil {
+					_ = writeFrame(connCtx, "node.cmd.result", resPayload)
+				}
 			}
-			_ = writeFrame(connCtx, "node.cmd.result", resPayload)
 		}
 	}
 }
