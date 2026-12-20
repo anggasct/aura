@@ -76,6 +76,7 @@ func (s *stubConsolidationCaller) ClassifyContradictions(ctx context.Context, pa
 
 type fakeConsolidationLLM struct {
 	mu       sync.Mutex
+	thought  string
 	response string
 	lastText string
 	calls    atomic.Int64
@@ -91,8 +92,13 @@ func (f *fakeConsolidationLLM) GenerateContent(_ context.Context, req *llm.LLMRe
 			f.lastText = req.Contents[0].Parts[0].Text
 			f.mu.Unlock()
 		}
+		var parts []*llm.Part
+		if f.thought != "" {
+			parts = append(parts, &llm.Part{Text: f.thought, Thought: true})
+		}
+		parts = append(parts, llm.NewPartFromText(f.response))
 		yield(&llm.LLMResponse{
-			Content: llm.NewContentFromText(f.response, llm.RoleModel),
+			Content: &llm.Content{Role: llm.RoleModel, Parts: parts},
 			UsageMetadata: &llm.UsageMetadata{
 				PromptTokenCount:     100,
 				CandidatesTokenCount: 50,
@@ -996,5 +1002,26 @@ func TestResolveConsolidationCallerUsesResolvedModelDefinitionIDForBudgeting(t *
 	proStatus, err := ledger.PoolStatus(ctx, usage.PoolProactive)
 	if err != nil || proStatus.DayUsedMicros() == 0 {
 		t.Fatalf("proactive pool not charged: %+v (%v)", proStatus, err)
+	}
+}
+
+func TestModelConsolidationCallerIgnoresThoughtParts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	rawLLM := &fakeConsolidationLLM{
+		thought:  "Let me check whether there are durable profile facts in this episode.",
+		response: `[{"category":"preference","key":"editor","value":"Neovim","episode_id":"ep-1"}]`,
+	}
+	caller := profile.NewModelConsolidationCaller(rawLLM, profile.ModelProducer{Provider: "router9", Model: "agent"})
+	cands, _, err := caller.DistillEpisodes(ctx, now, nil, []profile.Episode{
+		{ID: "ep-1", OwnerID: principal.OwnerID, AgentID: "main", SessionID: "s1", Kind: "summary", Content: "Owner uses Neovim.", CreatedAt: now},
+	})
+	if err != nil {
+		t.Fatalf("DistillEpisodes() failed when reasoning thought part preceded JSON: %v", err)
+	}
+	if len(cands) != 1 || cands[0].Value != "Neovim" {
+		t.Fatalf("DistillEpisodes() = %+v, want 1 Neovim candidate", cands)
 	}
 }

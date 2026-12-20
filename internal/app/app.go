@@ -4464,7 +4464,7 @@ func runStatus(cmd *cobra.Command, cfg *appconfig.Config, report capability.Repo
 		return clikit.NewExitCodeError(health.ExitCommand, err)
 	}
 	interpreterChecks = slices.Concat(interpreterChecks, browserChecks, knowledgeChecks, lspStatusChecks(cfg))
-	capabilities := reconcileDaemonCapabilities(mapCapabilityStatuses(report), daemon, interpreter.HostSupported(), dist.HostSupported())
+	capabilities := reconcileDaemonCapabilities(mapCapabilityStatuses(report), daemon, interpreter.HostSupported(), dist.HostSupported(), desktop.HostSupported())
 	registry, err := buildHealthRegistry(cfg, capabilities, statusSandboxSupport(daemon, negotiate), processProbe, interpreterChecks...)
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
@@ -4493,7 +4493,7 @@ func daemonSandboxLine(findings []health.Finding, live health.ProbeBody) (text s
 	return "sandbox: unavailable\nreason: reported by running daemon", false
 }
 
-func reconcileDaemonCapabilities(statuses []health.CapabilityStatus, daemon health.DaemonSandbox, interpreterHostSupported, browserHostSupported bool) []health.CapabilityStatus {
+func reconcileDaemonCapabilities(statuses []health.CapabilityStatus, daemon health.DaemonSandbox, interpreterHostSupported, browserHostSupported, desktopHostSupported bool) []health.CapabilityStatus {
 	if daemon != health.DaemonSandboxUp {
 		return statuses
 	}
@@ -4506,7 +4506,8 @@ func reconcileDaemonCapabilities(statuses []health.CapabilityStatus, daemon heal
 		}
 		if s.MissingDependency == capability.DependencyProcessContainment ||
 			(s.MissingDependency == capability.DependencyInterpreterRuntime && interpreterHostSupported) ||
-			(s.MissingDependency == capability.DependencyBrowserRuntime && browserHostSupported) {
+			(s.MissingDependency == capability.DependencyBrowserRuntime && browserHostSupported) ||
+			(s.MissingDependency == capability.DependencyDesktopRuntime && desktopHostSupported) {
 			s.Available = true
 			s.MissingDependency = ""
 			s.UnavailableReason = ""
