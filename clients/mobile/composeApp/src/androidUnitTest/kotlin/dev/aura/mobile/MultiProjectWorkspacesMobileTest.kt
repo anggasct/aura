@@ -411,8 +411,8 @@ class MultiProjectWorkspacesMobileTest {
         val signedPayloads = mutableListOf<String>()
         val patchedSessionBodies = mutableListOf<JsonObject>()
         val folderPatchBodies = mutableListOf<JsonObject>()
-        val reqDigest = "d".repeat(64)
-        val rootDigest = "e".repeat(64)
+        var validatePathCalledDuringToggle = false
+        var challengeRequestedCount = 0
         val serverNonce = "f".repeat(32)
 
         val (controller, realtime, _) = createController(
@@ -458,24 +458,28 @@ class MultiProjectWorkspacesMobileTest {
                     patchedSessionBodies.add(body)
                     respondJson("""{"session_id":"engineer/app/s_new","project_id":null,"updated":true}""")
                 }
-                req.url.encodedPath == "/v1/app/projects/validate-path" -> respondJson(
-                    """
-                    {
-                      "valid": true,
-                      "canonical_path": "/srv/repos/aura",
-                      "request_digest": "$reqDigest",
-                      "root_digest_sha256": "$rootDigest",
-                      "unlock_challenge": {
-                        "nonce": "$serverNonce",
-                        "operation_id": "projects.approve_station_folder",
-                        "device_id": "dev_mobile01",
-                        "request_digest": "$reqDigest",
-                        "preview_digest": "$rootDigest",
-                        "expires_at": "2026-12-20T20:00:00Z"
-                      }
-                    }
-                    """.trimIndent(),
-                )
+                req.url.encodedPath == "/v1/app/projects/validate-path" -> {
+                    validatePathCalledDuringToggle = true
+                    respondJson("""{"error":{"code":"project_folder_overlapping","message":"already attached"}}""", HttpStatusCode.BadRequest)
+                }
+                req.url.encodedPath == "/v1/app/operations/projects.approve_station_folder/challenge" -> {
+                    challengeRequestedCount++
+                    val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
+                    val rd = body["request_digest"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val pd = body["preview_digest"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    respondJson(
+                        """
+                        {
+                          "nonce": "$serverNonce",
+                          "operation_id": "projects.approve_station_folder",
+                          "device_id": "dev_mobile01",
+                          "request_digest": "$rd",
+                          "preview_digest": "$pd",
+                          "expires_at": "2026-12-20T20:00:00Z"
+                        }
+                        """.trimIndent(),
+                    )
+                }
                 req.method.value == "PATCH" && req.url.encodedPath == "/v1/app/projects/proj_aura/folders/fld_code" -> {
                     val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
                     folderPatchBodies.add(body)
@@ -532,6 +536,8 @@ class MultiProjectWorkspacesMobileTest {
         val roFolder = controller.state.value.projects.single().folders.single()
         controller.toggleProjectFolderReadOnly("proj_aura", roFolder)
         runCurrent()
+        assertFalse(validatePathCalledDuringToggle)
+        assertEquals(1, challengeRequestedCount)
         assertEquals(1, signedPayloads.size)
         assertNotNull(folderPatchBodies.last()["unlock_proof"])
         assertFalse(controller.state.value.projects.single().folders.single().readOnly)
@@ -562,6 +568,221 @@ class MultiProjectWorkspacesMobileTest {
         controller.deleteProject("proj_aura")
         runCurrent()
         assertTrue(controller.state.value.projects.isEmpty())
+    }
+
+    @Test
+    fun multiFolderStationProjectRequestsFreshBatchChallengeInsteadOfReusingFirstFolder() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val signedPayloads = mutableListOf<String>()
+        val promptSubtitles = mutableListOf<String>()
+        val challengeRequests = mutableListOf<JsonObject>()
+        val createRequests = mutableListOf<JsonObject>()
+        val singleFolderDigest = "1".repeat(64)
+        val singleFolderNonce = "2".repeat(32)
+        val batchNonce = "9".repeat(32)
+
+        val (controller, realtime, _) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+            onSign = { bytes -> signedPayloads.add(bytes.decodeToString()) },
+            onSignSubtitle = { sub -> promptSubtitles.add(sub) },
+        ) { req ->
+            when {
+                req.url.encodedPath == "/v1/app/projects/validate-path" -> {
+                    val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
+                    val path = body["root_path"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val alias = path.substringAfterLast('/')
+                    respondJson(
+                        """
+                        {
+                          "valid": true,
+                          "canonical_path": "$path",
+                          "suggested_alias": "$alias",
+                          "suggested_name": "Aura Multi",
+                          "request_digest": "$singleFolderDigest",
+                          "root_digest_sha256": "$singleFolderDigest",
+                          "unlock_challenge": {
+                            "nonce": "$singleFolderNonce",
+                            "operation_id": "projects.approve_station_folder",
+                            "device_id": "dev_mobile01",
+                            "request_digest": "$singleFolderDigest",
+                            "preview_digest": "$singleFolderDigest",
+                            "expires_at": "2026-12-20T20:00:00Z"
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                req.url.encodedPath == "/v1/app/operations/projects.approve_station_folder/challenge" -> {
+                    val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
+                    challengeRequests.add(body)
+                    val rd = body["request_digest"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val pd = body["preview_digest"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    respondJson(
+                        """
+                        {
+                          "nonce": "$batchNonce",
+                          "operation_id": "projects.approve_station_folder",
+                          "device_id": "dev_mobile01",
+                          "request_digest": "$rd",
+                          "preview_digest": "$pd",
+                          "expires_at": "2026-12-20T20:00:00Z"
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                req.method.value == "POST" && req.url.encodedPath == "/v1/app/projects" -> {
+                    createRequests.add(AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject)
+                    respondJson(
+                        """{"project":{"id":"proj_multi","slug":"aura-multi","name":"Aura Multi","host_kind":"station","online":true,"folders":[]}}""",
+                        HttpStatusCode.Created,
+                    )
+                }
+                else -> defaultMockResponse(req)
+            }
+        }
+        realtime.setStateForTest(RealtimeConnectionState.CONNECTED)
+        controller.start()
+        runCurrent()
+
+        controller.openAddProjectSheet()
+        controller.updateAddProjectSheet { it.copy(stationPathInput = "/srv/repos/aura") }
+        controller.validateDraftStationPath()
+        runCurrent()
+        controller.stageValidatedStationFolder()
+
+        controller.updateAddProjectSheet { it.copy(stationPathInput = "/srv/obsidian/aura", stationReadOnly = true) }
+        controller.validateDraftStationPath()
+        runCurrent()
+        controller.stageValidatedStationFolder()
+
+        assertEquals(2, controller.state.value.addProjectSheet.draftFolders.size)
+        controller.submitAddProjectSheet()
+        runCurrent()
+
+        assertEquals(1, challengeRequests.size)
+        val batchDigest = challengeRequests.single()["request_digest"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        assertEquals(64, batchDigest.length)
+        assertTrue(batchDigest != singleFolderDigest)
+        assertEquals(1, signedPayloads.size)
+        assertTrue(signedPayloads.single().endsWith("\u0000$batchNonce"))
+        assertFalse(signedPayloads.single().contains(singleFolderNonce))
+        assertTrue(promptSubtitles.single().contains("2 Station folders"))
+        assertTrue(promptSubtitles.single().contains("/srv/repos/aura"))
+        assertTrue(promptSubtitles.single().contains("/srv/obsidian/aura"))
+        assertEquals(batchNonce, createRequests.single()["unlock_proof"]?.jsonObject?.get("nonce")?.jsonPrimitive?.contentOrNull)
+    }
+
+    @Test
+    fun selectActiveProjectRollsBackOnErrorAndProjectChangedRefreshesSessionMetadata() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val (controller, realtime, _) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+        ) { req ->
+            when {
+                req.url.encodedPath == "/v1/app/sessions" -> respondJson(
+                    """
+                    {
+                      "sessions": [
+                        {
+                          "id": "main/app/s1",
+                          "agent_id": "main",
+                          "origin": "app",
+                          "title": "Active Chat",
+                          "project_id": "proj_a",
+                          "project_slug": "alpha",
+                          "project_name": "Alpha",
+                          "project_host_kind": "station",
+                          "project_folder_count": 1
+                        }
+                      ],
+                      "has_more": false
+                    }
+                    """.trimIndent(),
+                )
+                req.url.encodedPath == "/v1/app/projects" -> respondJson(
+                    """
+                    {
+                      "projects": [
+                        {
+                          "id": "proj_a",
+                          "slug": "alpha",
+                          "name": "Alpha",
+                          "host_kind": "station",
+                          "online": true,
+                          "folders": [
+                            {"id":"f1","alias":"a","location":"station","root_path":"/srv/a","is_primary":true}
+                          ]
+                        },
+                        {
+                          "id": "proj_archived",
+                          "slug": "archived",
+                          "name": "Archived",
+                          "archived": true,
+                          "host_kind": "none",
+                          "online": true,
+                          "folders": []
+                        }
+                      ],
+                      "general_session_count": 0
+                    }
+                    """.trimIndent(),
+                )
+                req.method.value == "PATCH" && req.url.encodedPath.startsWith("/v1/app/sessions/") -> respondJson(
+                    """{"error":{"code":"project_archived","message":"Project is archived"}}""",
+                    HttpStatusCode.Conflict,
+                )
+                else -> defaultMockResponse(req)
+            }
+        }
+        realtime.setStateForTest(RealtimeConnectionState.CONNECTED)
+        controller.start()
+        runCurrent()
+
+        controller.openSession(controller.state.value.sessions.single())
+        runCurrent()
+        assertEquals("proj_a", controller.state.value.activeProjectId)
+
+        controller.selectActiveProject("proj_archived")
+        runCurrent()
+        assertEquals("proj_a", controller.state.value.activeProjectId)
+        val rolledBack = controller.state.value.sessions.single { it.id == "main/app/s1" }
+        assertEquals("proj_a", rolledBack.projectId)
+        assertEquals("Alpha", rolledBack.projectName)
+        assertEquals(1, rolledBack.projectFolderCount)
+        assertTrue(controller.state.value.toastIsError)
+
+        controller.handleHubFrame(
+            HubFrame(
+                stream = "system",
+                type = "project.changed",
+                payload = AuraWireJson.encodeToJsonElement(
+                    ProjectChangedPayload.serializer(),
+                    ProjectChangedPayload(
+                        action = "folders_changed",
+                        projectId = "proj_a",
+                        project = ProjectSummary(
+                            id = "proj_a",
+                            slug = "alpha-v2",
+                            name = "Alpha V2",
+                            hostKind = ProjectSummary.HOST_STATION,
+                            folders = listOf(
+                                ProjectFolderSummary(id = "f1", alias = "a", location = "station", rootPath = "/srv/a", isPrimary = true),
+                                ProjectFolderSummary(id = "f2", alias = "b", location = "station", rootPath = "/srv/b", readOnly = true),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        runCurrent()
+
+        val refreshedSession = controller.state.value.sessions.single { it.id == "main/app/s1" }
+        assertEquals("alpha-v2", refreshedSession.projectSlug)
+        assertEquals("Alpha V2", refreshedSession.projectName)
+        assertEquals("station", refreshedSession.projectHostKind)
+        assertEquals(2, refreshedSession.projectFolderCount)
     }
 
     @Test
@@ -635,6 +856,7 @@ class MultiProjectWorkspacesMobileTest {
         scope: CoroutineScope,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,
         onSign: (ByteArray) -> Unit = {},
+        onSignSubtitle: (String) -> Unit = {},
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> io.ktor.client.request.HttpResponseData,
     ): Triple<AuraAppController, AuraRealtimeClient, InMemoryStore> {
         val engine = MockEngine(
@@ -656,7 +878,7 @@ class MultiProjectWorkspacesMobileTest {
                 publicKeyAlg = "ecdsa_p256",
             ),
         )
-        val hw = FakeHardwareKeyStore(onSign)
+        val hw = FakeHardwareKeyStore(onSign, onSignSubtitle)
         val controller = AuraAppController(
             scope = scope,
             api = api,
@@ -696,6 +918,7 @@ class MultiProjectWorkspacesMobileTest {
 
     private class FakeHardwareKeyStore(
         private val onSign: (ByteArray) -> Unit = {},
+        private val onSignSubtitle: (String) -> Unit = {},
     ) : HardwareKeyStore {
         override suspend fun ensureUnlockKeyPair(): DevicePublicKey = DevicePublicKey("ecdsa_p256", "AAAA")
 
@@ -705,6 +928,7 @@ class MultiProjectWorkspacesMobileTest {
             promptSubtitle: String,
         ): UnlockSignature {
             onSign(canonicalMessage)
+            onSignSubtitle(promptSubtitle)
             return UnlockSignature("ecdsa_p256_der", "BBBB")
         }
 

@@ -3360,10 +3360,11 @@ class AuraAppController(
                             } else {
                                 ""
                             }
+                            val updatedProject = if (deletedId.isBlank()) payload.project else null
                             _state.update { st ->
                                 val nextProjects = applyProjectChanged(st.projects, payload)
-                                val nextSessions = if (deletedId.isNotBlank()) {
-                                    st.sessions.map { s ->
+                                val nextSessions = when {
+                                    deletedId.isNotBlank() -> st.sessions.map { s ->
                                         if (s.projectId == deletedId) {
                                             s.copy(
                                                 projectId = null,
@@ -3376,8 +3377,19 @@ class AuraAppController(
                                             s
                                         }
                                     }
-                                } else {
-                                    st.sessions
+                                    updatedProject != null -> st.sessions.map { s ->
+                                        if (s.projectId == updatedProject.id) {
+                                            s.copy(
+                                                projectSlug = updatedProject.slug,
+                                                projectName = updatedProject.name,
+                                                projectHostKind = updatedProject.hostKind,
+                                                projectFolderCount = updatedProject.folders.size,
+                                            )
+                                        } else {
+                                            s
+                                        }
+                                    }
+                                    else -> st.sessions
                                 }
                                 val nextActiveProjectId = if (deletedId.isNotBlank() && st.activeProjectId == deletedId) {
                                     null
@@ -9358,6 +9370,8 @@ class AuraAppController(
         val targetProject = cleanId?.let { id -> _state.value.projects.firstOrNull { it.id == id } }
         val cur = _state.value
         val sessionId = cur.activeSessionId
+        val prevActiveProjectId = cur.activeProjectId
+        val prevSession = cur.sessions.firstOrNull { it.id == sessionId }
         _state.update { st ->
             val updatedSessions = if (sessionId.isNotBlank()) {
                 st.sessions.map { s ->
@@ -9385,6 +9399,31 @@ class AuraAppController(
         if (sessionId.isBlank() || cur.isReadOnlyCrossChannel) return
         val sessionExistsOnServer = cur.sessions.any { it.id == sessionId }
         if (!sessionExistsOnServer) return
+        val rollback = {
+            _state.update { st ->
+                val restoredSessions = if (prevSession != null) {
+                    st.sessions.map { s ->
+                        if (s.id == sessionId) {
+                            s.copy(
+                                projectId = prevSession.projectId,
+                                projectSlug = prevSession.projectSlug,
+                                projectName = prevSession.projectName,
+                                projectHostKind = prevSession.projectHostKind,
+                                projectFolderCount = prevSession.projectFolderCount,
+                            )
+                        } else {
+                            s
+                        }
+                    }
+                } else {
+                    st.sessions
+                }
+                st.copy(
+                    activeProjectId = if (st.activeSessionId == sessionId) prevActiveProjectId else st.activeProjectId,
+                    sessions = restoredSessions,
+                )
+            }
+        }
         scope.launch {
             try {
                 api.updateSessionProject(
@@ -9396,12 +9435,14 @@ class AuraAppController(
             } catch (c: CancellationException) {
                 throw c
             } catch (e: AppApiException) {
+                rollback()
                 if (e.isRevokedOrExpired) {
                     handleRevoked()
                     return@launch
                 }
                 showToast(e.message.ifBlank { "Failed to update session project" }, isError = true)
             } catch (e: Exception) {
+                rollback()
                 showToast(e.message ?: "Failed to update session project", isError = true)
             }
         }
@@ -10102,26 +10143,40 @@ class AuraAppController(
                     )
                 }.takeIf { it.isNotEmpty() }
 
-                val firstStationFolder = sheet.draftFolders.firstOrNull { it.isStation }
+                val stationFolders = sheet.draftFolders.filter { it.isStation }
+                val singleStation = stationFolders.singleOrNull()
                 var requestDigest: String? = null
                 var previewDigest: String? = null
                 var unlockProof: dev.aura.mobile.protocol.UnlockProof? = null
-                if (firstStationFolder != null) {
-                    val reqDig = firstStationFolder.requestDigest?.takeIf { it.isNotBlank() }
-                        ?: HexCodec.encodeLower(
-                            PlatformCrypto.sha256(
-                                sheet.draftFolders.joinToString("\u0000") { "${it.alias}:${it.rootPath}:${it.readOnly}" }.encodeToByteArray(),
-                            ),
-                        )
-                    val prevDig = firstStationFolder.rootDigestSha256?.takeIf { it.isNotBlank() } ?: reqDig
+                if (stationFolders.isNotEmpty()) {
+                    val batchDigest = HexCodec.encodeLower(
+                        PlatformCrypto.sha256(
+                            stationFolders
+                                .sortedBy { it.rootPath.orEmpty() }
+                                .joinToString("\u0000") { "${it.alias}:${it.rootPath.orEmpty()}:${it.readOnly}" }
+                                .encodeToByteArray(),
+                        ),
+                    )
+                    val reqDig = singleStation?.requestDigest?.takeIf { it.isNotBlank() } ?: batchDigest
+                    val prevDig = singleStation?.rootDigestSha256?.takeIf { it.isNotBlank() } ?: batchDigest
+                    val promptSubtitle = if (singleStation != null) {
+                        singleStation.rootPath ?: cleanName
+                    } else {
+                        val paths = stationFolders.mapNotNull { it.rootPath?.takeIf { p -> p.isNotBlank() } }
+                        "${stationFolders.size} Station folders: ${paths.joinToString(", ")}"
+                    }
                     requestDigest = reqDig
                     previewDigest = prevDig
                     unlockProof = approvalCoordinator.signStationFolderUnlock(
-                        existingChallenge = firstStationFolder.unlockChallenge,
+                        existingChallenge = singleStation?.unlockChallenge,
                         requestDigest = reqDig,
                         previewDigest = prevDig,
-                        promptTitle = "Authorize Station Folder",
-                        promptSubtitle = firstStationFolder.rootPath ?: cleanName,
+                        promptTitle = if (singleStation != null) {
+                            "Authorize Station Folder"
+                        } else {
+                            "Authorize ${stationFolders.size} Station Folders"
+                        },
+                        promptSubtitle = promptSubtitle,
                     )
                 }
 
@@ -10473,26 +10528,15 @@ class AuraAppController(
                 var unlockProof: dev.aura.mobile.protocol.UnlockProof? = null
                 if (wideningStation) {
                     val path = folder.rootPath.orEmpty()
-                    val validation = if (path.isNotBlank()) {
-                        runCatching {
-                            api.validateProjectPath(
-                                baseUrl = paired.baseUrl,
-                                credential = paired.credential,
-                                request = ValidatePathRequest(rootPath = path, projectId = projectId),
-                            )
-                        }.getOrNull()
-                    } else {
-                        null
-                    }
-                    val reqDig = validation?.requestDigest?.takeIf { it.isNotBlank() }
-                        ?: HexCodec.encodeLower(PlatformCrypto.sha256("$projectId:${folder.id}:rw".encodeToByteArray()))
-                    val prevDig = validation?.rootDigestSha256?.takeIf { it.isNotBlank() } ?: reqDig
+                    val reqDig = HexCodec.encodeLower(
+                        PlatformCrypto.sha256("$projectId:${folder.id}:$path:rw".encodeToByteArray()),
+                    )
                     requestDigest = reqDig
-                    previewDigest = prevDig
+                    previewDigest = reqDig
                     unlockProof = approvalCoordinator.signStationFolderUnlock(
-                        existingChallenge = validation?.unlockChallenge,
+                        existingChallenge = null,
                         requestDigest = reqDig,
-                        previewDigest = prevDig,
+                        previewDigest = reqDig,
                         promptTitle = "Enable Write Access",
                         promptSubtitle = path.ifBlank { folder.alias },
                     )
