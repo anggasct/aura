@@ -18,17 +18,17 @@ import (
 )
 
 type testConfigControl struct {
-	schema            []byte
-	applyErr          error
-	applyResp         *appchannel.ConfigApplyResponse
-	discoverErr       error
-	discoverResp      *appchannel.DiscoverModelsResponse
-	lastDiscoverReq   *appchannel.DiscoverModelsRequest
-	secretErr         error
-	restartErr        error
-	restartCalled     bool
-	lastApplyDevID    string
-	lastSecretName    string
+	schema          []byte
+	applyErr        error
+	applyResp       *appchannel.ConfigApplyResponse
+	discoverErr     error
+	discoverResp    *appchannel.DiscoverModelsResponse
+	lastDiscoverReq *appchannel.DiscoverModelsRequest
+	secretErr       error
+	restartErr      error
+	restartCalled   bool
+	lastApplyDevID  string
+	lastSecretName  string
 }
 
 func (c *testConfigControl) Schema(context.Context) ([]byte, error) {
