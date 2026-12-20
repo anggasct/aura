@@ -19,6 +19,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/codemode"
 	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
+	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/gitsync"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/limitation"
@@ -76,7 +77,7 @@ func Load(path string) (LoadResult, error) {
 	return LoadWithOptions(path, LoadOptions{
 		Build:        build,
 		Registry:     registry,
-		Dependencies: matrix.MatrixNativeDependencies(speech.VoiceNativeDependencies(dist.HostDependencies(interpreter.HostDependencies(sandbox.CapabilityDependencies())))),
+		Dependencies: matrix.MatrixNativeDependencies(speech.VoiceNativeDependencies(desktop.HostDependencies(dist.HostDependencies(interpreter.HostDependencies(sandbox.CapabilityDependencies()))))),
 	})
 }
 

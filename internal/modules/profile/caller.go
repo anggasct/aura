@@ -163,7 +163,7 @@ func (c *llmCaller) Extract(ctx context.Context, req *ExtractRequest) (*ExtractR
 			continue
 		}
 		for _, part := range response.Content.Parts {
-			if part == nil || strings.TrimSpace(part.Text) == "" {
+			if part == nil || part.Thought || strings.TrimSpace(part.Text) == "" {
 				continue
 			}
 			if collected.Len()+len(part.Text) > c.bound {

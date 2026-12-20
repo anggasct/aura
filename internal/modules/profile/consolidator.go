@@ -976,7 +976,7 @@ func invokeConsolidationLLM(ctx context.Context, model aurallm.LLM, instruction,
 			continue
 		}
 		for _, part := range resp.Content.Parts {
-			if part == nil || part.Text == "" {
+			if part == nil || part.Thought || part.Text == "" {
 				continue
 			}
 			if out.Len()+len(part.Text) > consolidationMaxResponseBytes {
