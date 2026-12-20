@@ -6,6 +6,7 @@ const (
 	schemaStepVersion             = 71
 	operationChallengeStepVersion = 98
 	webSessionStepVersion         = 123
+	pairingRoleMeshStepVersion    = 125
 )
 
 const schemaStepSQL = `
@@ -181,6 +182,18 @@ CREATE INDEX app_web_auth_challenge_expires_idx
     ON app_web_auth_challenge(expires_at);
 `
 
+const pairingRoleMeshStepSQL = `
+ALTER TABLE app_pairing_code ADD COLUMN requested_role TEXT NOT NULL DEFAULT 'companion'
+    CHECK (requested_role IN ('companion', 'executor', 'standalone'));
+ALTER TABLE app_pairing_code ADD COLUMN include_mesh INTEGER NOT NULL DEFAULT 0
+    CHECK (include_mesh IN (0, 1));
+
+ALTER TABLE app_pairing_request ADD COLUMN requested_role TEXT NOT NULL DEFAULT 'companion'
+    CHECK (requested_role IN ('companion', 'executor', 'standalone'));
+ALTER TABLE app_pairing_request ADD COLUMN mesh_enroll_json TEXT NOT NULL DEFAULT '{}'
+    CHECK (json_valid(mesh_enroll_json));
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "appdevice",
@@ -197,6 +210,10 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: webSessionStepVersion,
 				SQL:     webSessionStepSQL,
+			},
+			{
+				Version: pairingRoleMeshStepVersion,
+				SQL:     pairingRoleMeshStepSQL,
 			},
 		},
 	}

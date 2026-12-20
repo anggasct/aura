@@ -633,6 +633,121 @@ func (s *Service) ApprovePeer(ctx context.Context, ownerID string, req *ApproveP
 	return peer, nil
 }
 
+type StandbyBootstrapBundle struct {
+	RelayGroupID        string          `json:"relay_group_id"`
+	RelayURL            string          `json:"relay_url,omitempty"`
+	KeyEpoch            int64           `json:"key_epoch"`
+	PrimaryNodeID       string          `json:"primary_node_id"`
+	PrimarySigAlg       string          `json:"primary_sig_alg"`
+	PrimaryPubKeySigB64 string          `json:"primary_pubkey_sig_b64"`
+	PrimaryKEMAlg       string          `json:"primary_kem_alg"`
+	PrimaryPubKeyKEMB64 string          `json:"primary_pubkey_kem_b64"`
+	WrappedEpochKey     json.RawMessage `json:"wrapped_epoch_key,omitempty"`
+}
+
+func (s *Service) ValidateEnrollRequest(ctx context.Context, ownerID, nodeID, sigAlg, pubSigB64, kemAlg, pubKEMB64 string) error {
+	if s == nil || s.crypto == nil || s.store == nil {
+		return errorf(ErrorCodeUnavailable, "mesh crypto registry is unavailable")
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	if nodeID == "" {
+		return errorf(ErrorCodeInvalidArgument, "mesh node_id is required")
+	}
+	if s.identity != nil && nodeID == s.identity.NodeID {
+		return errorf(ErrorCodeForbidden, "cannot enroll primary station node_id as standby peer")
+	}
+	if existing, err := s.store.GetPeer(ctx, ownerID, nodeID); err == nil && existing != nil {
+		return errorf(ErrorCodeForbidden, "mesh peer %q already exists", nodeID)
+	}
+	sigSuite, err := s.crypto.SigningSuite(strings.ToLower(strings.TrimSpace(sigAlg)))
+	if err != nil {
+		return err
+	}
+	kemSuite, err := s.crypto.KEMSuite(strings.ToLower(strings.TrimSpace(kemAlg)))
+	if err != nil {
+		return err
+	}
+	pubSigRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pubSigB64))
+	if err != nil || len(pubSigRaw) == 0 {
+		return errorf(ErrorCodeInvalidArgument, "pubkey_sig_b64 must be valid base64")
+	}
+	if err := sigSuite.ValidatePublicKey(pubSigRaw); err != nil {
+		return err
+	}
+	pubKEMRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pubKEMB64))
+	if err != nil || len(pubKEMRaw) == 0 {
+		return errorf(ErrorCodeInvalidArgument, "pubkey_kem_b64 must be valid base64")
+	}
+	return kemSuite.ValidatePublicKey(pubKEMRaw)
+}
+
+func (s *Service) EnrollStandbyPeerWithBootstrap(ctx context.Context, ownerID string, req *ApprovePeerRequest) (*StandbyBootstrapBundle, error) {
+	if s == nil || s.store == nil {
+		return nil, errorf(ErrorCodeUnavailable, "mesh service is unavailable")
+	}
+	if req == nil {
+		return nil, errorf(ErrorCodeInvalidArgument, "approve peer request is required")
+	}
+	if req.Role != "" && req.Role != RoleStandby {
+		return nil, errorf(ErrorCodeForbidden, "pairing enrollment only permits standby mesh role")
+	}
+	nodeID := strings.TrimSpace(req.NodeID)
+	if nodeID == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "node_id is required")
+	}
+	if s.identity != nil && nodeID == s.identity.NodeID {
+		return nil, errorf(ErrorCodeForbidden, "cannot overwrite primary station mesh peer")
+	}
+	if existing, err := s.store.GetPeer(ctx, ownerID, nodeID); err == nil && existing != nil {
+		return nil, errorf(ErrorCodeForbidden, "mesh peer %q already exists and cannot be overwritten via pairing", nodeID)
+	}
+	standbyReq := *req
+	standbyReq.Role = RoleStandby
+	peer, err := s.ApprovePeer(ctx, ownerID, &standbyReq)
+	if err != nil {
+		return nil, err
+	}
+	bundle := &StandbyBootstrapBundle{
+		RelayGroupID: s.relayGroupID,
+		RelayURL:     s.cfg.RelayURL,
+	}
+	if s.identity != nil {
+		bundle.PrimaryNodeID = s.identity.NodeID
+		bundle.PrimarySigAlg = s.identity.SigAlg
+		bundle.PrimaryPubKeySigB64 = s.identity.SigPubB64
+		bundle.PrimaryKEMAlg = s.identity.KEMAlg
+		bundle.PrimaryPubKeyKEMB64 = s.identity.KEMPubB64
+	}
+	latest, latestErr := s.store.LatestKeyEpoch(ctx, ownerID)
+	if latestErr == nil && latest != nil {
+		bundle.KeyEpoch = latest.Epoch
+		if rawKey, keyErr := s.resolveEpochKey(ctx, latest.Epoch); keyErr == nil && len(rawKey) > 0 {
+			if kemSuite, kErr := s.crypto.KEMSuite(peer.KEMAlg); kErr == nil {
+				if pubKEMRaw, dErr := base64.StdEncoding.DecodeString(peer.PubKeyKEMB64); dErr == nil {
+					aad := canonicalEpochWrapAAD(ownerID, s.relayGroupID, peer.NodeID, latest.Epoch)
+					if wk, wErr := kemSuite.WrapKey(pubKEMRaw, rawKey, aad); wErr == nil {
+						if encodedWK, mErr := json.Marshal(wk); mErr == nil {
+							bundle.WrappedEpochKey = encodedWK
+						}
+					}
+				}
+			}
+		}
+	}
+	return bundle, nil
+}
+
+func (s *Service) PeerStatus(ctx context.Context, ownerID, nodeID string) string {
+	if s == nil || s.store == nil || strings.TrimSpace(nodeID) == "" {
+		return ""
+	}
+	peer, err := s.store.GetPeer(ctx, ownerID, strings.TrimSpace(nodeID))
+	if err != nil || peer == nil {
+		return ""
+	}
+	return peer.Status
+}
+
 func (s *Service) RevokePeer(ctx context.Context, ownerID string, req *RevokePeerRequest) (*RevokePeerResult, error) {
 	if req == nil || strings.TrimSpace(req.NodeID) == "" {
 		return nil, errorf(ErrorCodeInvalidArgument, "node_id is required")

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/operation"
 )
 
@@ -28,6 +30,14 @@ func fieldsOutput(names ...string) operation.Output {
 	return operation.Output{Kind: operation.OutputRecord, Fields: fields}
 }
 
+func roleEnumValues() []operation.EnumValue {
+	return []operation.EnumValue{
+		{Value: appdevice.RoleCompanion},
+		{Value: appdevice.RoleExecutor},
+		{Value: appdevice.RoleStandalone},
+	}
+}
+
 func Catalog() operation.Catalog {
 	return operation.Catalog{
 		Group: operation.Group{
@@ -37,24 +47,30 @@ func Catalog() operation.Catalog {
 		Descriptors: []operation.Descriptor{
 			{
 				ID:       opPair,
-				Summary:  "Pair this desktop machine as an Aura device node",
+				Summary:  "Pair this machine as an Aura device node",
 				Exposure: operation.ExposureHost,
 				Risk:     operation.RiskTrustGrant,
 				Commit:   operation.CommitNone,
 				Params: []operation.Param{
 					{Name: "uri", Kind: operation.KindString, Summary: "aura://pair URI from the server", Required: true, MinLength: 10, MaxLength: 2048},
+					{Name: "role", Kind: operation.KindEnum, Summary: "device role (companion, executor, or standalone)", Enum: roleEnumValues()},
+					{Name: "workspace", Kind: operation.KindStrings, Summary: "workspace root in alias=path format"},
+					{Name: "mesh", Kind: operation.KindBoolean, Summary: "enroll as E2EE mesh standby peer (requires standalone role)"},
+					{Name: "config", Kind: operation.KindPath, Summary: "optional node.yaml output path"},
 					{Name: "credentials", Kind: operation.KindPath, Summary: "optional credentials output path"},
 				},
-				Output: fieldsOutput("server_url", "fingerprint", "verified"),
+				Output: fieldsOutput("server_url", "fingerprint", "device_id", "role", "verified"),
 			},
 			{
 				ID:          opRun,
-				Summary:     "Run the desktop node companion daemon and serve approved actions",
+				Summary:     "Run the outbound node daemon with heartbeat lease and reconnect",
 				Exposure:    operation.ExposureHost,
 				Risk:        operation.RiskChange,
 				Commit:      operation.CommitNone,
 				LongRunning: true,
 				Params: []operation.Param{
+					{Name: "config", Kind: operation.KindPath, Summary: "path to 0600 node.yaml"},
+					{Name: "role", Kind: operation.KindEnum, Summary: "override device role (companion, executor, or standalone)", Enum: roleEnumValues()},
 					{Name: "actions", Kind: operation.KindPath, Summary: "path to 0600 actions.yaml"},
 					{Name: "credentials", Kind: operation.KindPath, Summary: "optional credentials file path"},
 				},
@@ -62,14 +78,15 @@ func Catalog() operation.Catalog {
 			},
 			{
 				ID:       opStatus,
-				Summary:  "Show local desktop node companion pairing status",
+				Summary:  "Show local device node pairing, role, and containment posture",
 				Exposure: operation.ExposureHost,
 				Risk:     operation.RiskRead,
 				Commit:   operation.CommitNone,
 				Params: []operation.Param{
+					{Name: "config", Kind: operation.KindPath, Summary: "optional node.yaml file path"},
 					{Name: "credentials", Kind: operation.KindPath, Summary: "optional credentials file path"},
 				},
-				Output: fieldsOutput("paired", "server_url", "device_id", "fingerprint"),
+				Output: fieldsOutput("paired", "role", "server_url", "device_id", "fingerprint", "sandbox_posture", "workspaces"),
 			},
 			{
 				ID:       opActionsValidate,
@@ -102,10 +119,38 @@ func resolveCredsPath(raw string) (string, error) {
 	return DefaultCredentialsPath()
 }
 
+func resolveNodeConfigPath(raw string) (string, error) {
+	if s := strings.TrimSpace(raw); s != "" {
+		return s, nil
+	}
+	return DefaultNodeConfigPath()
+}
+
+func generateMeshEnrollRequest(credPath, hostName string) (*appdevice.MeshEnrollRequest, error) {
+	meshKeyPath := filepath.Join(filepath.Dir(filepath.Clean(credPath)), "node-mesh-identity.json")
+	keys, err := LoadOrCreateMeshIdentity(meshKeyPath)
+	if err != nil {
+		return nil, err
+	}
+	return &appdevice.MeshEnrollRequest{
+		NodeID:       keys.NodeID,
+		NodeName:     hostName,
+		MeshRole:     appdevice.MeshRoleStandby,
+		SigAlg:       keys.SigAlg,
+		PubKeySigB64: keys.SigPubB64,
+		KEMAlg:       keys.KEMAlg,
+		PubKeyKEMB64: keys.KEMPubB64,
+	}, nil
+}
+
 func handleNodePair(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	var in struct {
-		URI         string `json:"uri"`
-		Credentials string `json:"credentials"`
+		URI         string   `json:"uri"`
+		Role        string   `json:"role"`
+		Workspace   []string `json:"workspace"`
+		Mesh        bool     `json:"mesh"`
+		Config      string   `json:"config"`
+		Credentials string   `json:"credentials"`
 	}
 	if err := json.Unmarshal(call.Input, &in); err != nil {
 		return operation.Result{}, newErr(ErrorCodeInvalidArgument, "invalid pair input")
@@ -114,30 +159,85 @@ func handleNodePair(ctx context.Context, call *operation.Call) (operation.Result
 	if err != nil {
 		return operation.Result{}, err
 	}
+	role := strings.ToLower(strings.TrimSpace(in.Role))
+	if role == "" {
+		role = parsed.Role
+	}
+	if role == "" {
+		role = appdevice.RoleCompanion
+	}
+	if _, rErr := appdevice.ValidateDeviceRole(role); rErr != nil {
+		return operation.Result{}, newErr(ErrorCodeInvalidArgument, rErr.Error())
+	}
+	workspaces := make([]WorkspaceConfig, 0, len(in.Workspace))
+	for _, wsRaw := range in.Workspace {
+		ws, wsErr := ParseWorkspaceSpec(wsRaw)
+		if wsErr != nil {
+			return operation.Result{}, wsErr
+		}
+		workspaces = append(workspaces, ws)
+	}
 	pubB64, err := VerifyServerIdentity(ctx, nil, parsed.BaseURL, parsed.Fingerprint)
 	if err != nil {
 		return operation.Result{}, err
 	}
-	creds, err := CompletePairing(ctx, nil, parsed, pubB64)
+	hostName, _ := os.Hostname()
+	if strings.TrimSpace(hostName) == "" {
+		hostName = "Aura Desktop Node"
+	}
+	credPath, err := resolveCredsPath(in.Credentials)
 	if err != nil {
 		return operation.Result{}, err
 	}
-	credPath, err := resolveCredsPath(in.Credentials)
+	var meshEnroll *appdevice.MeshEnrollRequest
+	if in.Mesh || parsed.IncludeMesh {
+		if role != appdevice.RoleStandalone {
+			return operation.Result{}, newErr(ErrorCodeInvalidArgument, "--mesh requires --role standalone")
+		}
+		meshEnroll, err = generateMeshEnrollRequest(credPath, hostName)
+		if err != nil {
+			return operation.Result{}, err
+		}
+	}
+	creds, err := CompletePairingWithOptions(ctx, nil, parsed, pubB64, &PairOptions{
+		DeviceName: hostName,
+		Role:       role,
+		MeshEnroll: meshEnroll,
+	})
 	if err != nil {
 		return operation.Result{}, err
 	}
 	if err := SaveCredentials(credPath, creds); err != nil {
 		return operation.Result{}, err
 	}
+	cfgPath, err := resolveNodeConfigPath(in.Config)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	nodeCfg := &NodeConfig{
+		Role:               role,
+		RemoteExecEnabled:  role == appdevice.RoleExecutor,
+		MeshNodeID:         creds.MeshNodeID,
+		MaxConcurrentTasks: DefaultMaxConcurrentTasks,
+		Workspaces:         workspaces,
+	}
+	if role == appdevice.RoleExecutor {
+		nodeCfg.Capabilities = []string{"remote.workspace_read", "remote.workspace_write", "remote.exec"}
+	}
+	if err := SaveNodeConfig(cfgPath, nodeCfg); err != nil {
+		return operation.Result{}, err
+	}
 	raw, err := json.Marshal(struct {
 		ServerURL   string `json:"server_url"`
 		Fingerprint string `json:"fingerprint"`
 		DeviceID    string `json:"device_id"`
+		Role        string `json:"role"`
 		Verified    bool   `json:"verified"`
 	}{
 		ServerURL:   creds.ServerURL,
 		Fingerprint: creds.Fingerprint,
 		DeviceID:    creds.DeviceID,
+		Role:        role,
 		Verified:    true,
 	})
 	if err != nil {
@@ -148,6 +248,8 @@ func handleNodePair(ctx context.Context, call *operation.Call) (operation.Result
 
 func handleNodeRun(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	var in struct {
+		Config      string `json:"config"`
+		Role        string `json:"role"`
 		Actions     string `json:"actions"`
 		Credentials string `json:"credentials"`
 	}
@@ -160,6 +262,29 @@ func handleNodeRun(ctx context.Context, call *operation.Call) (operation.Result,
 	if err != nil {
 		return operation.Result{}, err
 	}
+	var nodeCfg *NodeConfig
+	if strings.TrimSpace(in.Config) != "" {
+		nodeCfg, err = LoadNodeConfig(in.Config)
+		if err != nil {
+			return operation.Result{}, err
+		}
+	} else if defaultCfgPath, pErr := DefaultNodeConfigPath(); pErr == nil {
+		if loaded, lErr := LoadNodeConfig(defaultCfgPath); lErr == nil {
+			nodeCfg = loaded
+		}
+	}
+	if role := strings.ToLower(strings.TrimSpace(in.Role)); role != "" {
+		if _, rErr := appdevice.ValidateDeviceRole(role); rErr != nil {
+			return operation.Result{}, newErr(ErrorCodeInvalidArgument, rErr.Error())
+		}
+		if nodeCfg == nil {
+			nodeCfg = &NodeConfig{MaxConcurrentTasks: DefaultMaxConcurrentTasks}
+		}
+		nodeCfg.Role = role
+		if role == appdevice.RoleExecutor {
+			nodeCfg.RemoteExecEnabled = true
+		}
+	}
 	var actions *ActionsFile
 	if strings.TrimSpace(in.Actions) != "" {
 		actions, err = LoadActions(in.Actions)
@@ -167,8 +292,8 @@ func handleNodeRun(ctx context.Context, call *operation.Call) (operation.Result,
 			return operation.Result{}, err
 		}
 	}
-	runner := &Runner{Creds: creds, Actions: actions}
-	if err := runner.RunOnce(ctx); err != nil {
+	runner := &Runner{Creds: creds, Config: nodeCfg, Actions: actions}
+	if err := runner.Run(ctx); err != nil {
 		return operation.Result{}, err
 	}
 	return operation.Result{Data: json.RawMessage(`{"status":"stopped"}`)}, nil
@@ -176,6 +301,7 @@ func handleNodeRun(ctx context.Context, call *operation.Call) (operation.Result,
 
 func handleNodeStatus(_ context.Context, call *operation.Call) (operation.Result, error) {
 	var in struct {
+		Config      string `json:"config"`
 		Credentials string `json:"credentials"`
 	}
 	_ = json.Unmarshal(call.Input, &in)
@@ -183,23 +309,65 @@ func handleNodeStatus(_ context.Context, call *operation.Call) (operation.Result
 	if err != nil {
 		return operation.Result{}, err
 	}
+	var nodeCfg *NodeConfig
+	if strings.TrimSpace(in.Config) != "" {
+		nodeCfg, _ = LoadNodeConfig(in.Config)
+	} else if defaultCfgPath, pErr := DefaultNodeConfigPath(); pErr == nil {
+		nodeCfg, _ = LoadNodeConfig(defaultCfgPath)
+	}
+	workspaces := []WorkspaceConfig{}
+	role := appdevice.RoleCompanion
+	if nodeCfg != nil {
+		if nodeCfg.Role != "" {
+			role = nodeCfg.Role
+		}
+		if len(nodeCfg.Workspaces) > 0 {
+			workspaces = nodeCfg.Workspaces
+		}
+	}
 	creds, err := LoadCredentials(credPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return operation.Result{Data: json.RawMessage(`{"paired":false,"server_url":"","device_id":"","fingerprint":""}`)}, nil
+			raw, mErr := json.Marshal(struct {
+				Paired         bool              `json:"paired"`
+				Role           string            `json:"role"`
+				ServerURL      string            `json:"server_url"`
+				DeviceID       string            `json:"device_id"`
+				Fingerprint    string            `json:"fingerprint"`
+				SandboxPosture string            `json:"sandbox_posture"`
+				Workspaces     []WorkspaceConfig `json:"workspaces"`
+			}{
+				Paired:         false,
+				Role:           role,
+				SandboxPosture: LocalSandboxPosture(),
+				Workspaces:     workspaces,
+			})
+			if mErr != nil {
+				return operation.Result{}, fmt.Errorf("encode node status: %w", mErr)
+			}
+			return operation.Result{Data: raw}, nil
 		}
 		return operation.Result{}, err
 	}
+	if creds.Role != "" && (nodeCfg == nil || nodeCfg.Role == "") {
+		role = creds.Role
+	}
 	raw, err := json.Marshal(struct {
-		Paired      bool   `json:"paired"`
-		ServerURL   string `json:"server_url"`
-		DeviceID    string `json:"device_id"`
-		Fingerprint string `json:"fingerprint"`
+		Paired         bool              `json:"paired"`
+		Role           string            `json:"role"`
+		ServerURL      string            `json:"server_url"`
+		DeviceID       string            `json:"device_id"`
+		Fingerprint    string            `json:"fingerprint"`
+		SandboxPosture string            `json:"sandbox_posture"`
+		Workspaces     []WorkspaceConfig `json:"workspaces"`
 	}{
-		Paired:      creds.DeviceID != "" && creds.BearerToken != "",
-		ServerURL:   creds.ServerURL,
-		DeviceID:    creds.DeviceID,
-		Fingerprint: creds.Fingerprint,
+		Paired:         creds.DeviceID != "" && creds.BearerToken != "",
+		Role:           role,
+		ServerURL:      creds.ServerURL,
+		DeviceID:       creds.DeviceID,
+		Fingerprint:    creds.Fingerprint,
+		SandboxPosture: LocalSandboxPosture(),
+		Workspaces:     workspaces,
 	})
 	if err != nil {
 		return operation.Result{}, fmt.Errorf("encode node status: %w", err)

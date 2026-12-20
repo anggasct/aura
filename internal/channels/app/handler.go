@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -350,6 +351,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/v1/app/realtime" && r.Method == http.MethodGet:
 		h.handleRealtimeWS(w, r, dev, authCtx)
 		return
+	case path == "/v1/app/pair/code" && r.Method == http.MethodPost:
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.handlePairCodeCreate(w, r, dev)
+		return
 	case path == "/v1/app/web/session" && r.Method == http.MethodPost:
 		h.handleWebSessionExchange(w, r, dev, authCtx)
 		return
@@ -500,9 +507,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.routeReviewer(w, r, dev, strings.TrimPrefix(path, "/v1/app/reviewer/"))
 		return
 	case strings.HasPrefix(path, "/v1/app/node/"):
-		if !requireCap(w, dev, appdevice.CapabilityNodes) {
-			return
-		}
 		h.routeNodes(w, r, dev, strings.TrimPrefix(path, "/v1/app/node/"))
 		return
 	case path == "/v1/app/meetings":
@@ -626,6 +630,81 @@ func (h *Handler) handleIdentity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, proof)
 }
 
+func (h *Handler) handlePairCodeCreate(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	w.Header().Set("Cache-Control", "no-store")
+	if dev == nil || dev.PrincipalClass != string(principal.ClassOwner) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "pairing code creation is owner-only")
+		return
+	}
+	if !h.globalPairLimiter.Allow("paircode:" + dev.ID) {
+		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "pairing code rate limit exceeded")
+		return
+	}
+	if h.store == nil || h.identity == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "pairing service is unavailable")
+		return
+	}
+	var body struct {
+		RequestedRole string `json:"requested_role"`
+		IncludeMesh   bool   `json:"include_mesh"`
+		SuggestedName string `json:"suggested_name"`
+	}
+	if r.ContentLength != 0 && !decodeJSONBody(w, r, &body) {
+		return
+	}
+	setupCode, rec, err := h.store.CreatePairingCodeWithOptions(r.Context(), dev.OwnerID, dev.ID, body.RequestedRole, body.IncludeMesh)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	baseURL := strings.TrimSpace(h.cfg.PublicBaseURL)
+	if baseURL == "" {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		if r.Host != "" {
+			baseURL = scheme + "://" + r.Host
+		}
+	}
+	if canonical, cErr := appdevice.CanonicalPublicBaseURL(baseURL); cErr == nil {
+		baseURL = canonical
+	}
+	fp := h.identity.Fingerprint()
+	meshFlag := "0"
+	if rec.IncludeMesh {
+		meshFlag = "1"
+	}
+	q := url.Values{}
+	q.Set("url", baseURL)
+	q.Set("code", setupCode)
+	q.Set("fp", fp)
+	q.Set("role", rec.RequestedRole)
+	q.Set("mesh", meshFlag)
+	pairURI := "aura://pair?" + q.Encode()
+	cliCmd := fmt.Sprintf("aura node pair --role %s --uri '%s'", rec.RequestedRole, pairURI)
+	if rec.IncludeMesh {
+		cliCmd = fmt.Sprintf("aura node pair --role %s --mesh --uri '%s'", rec.RequestedRole, pairURI)
+	}
+	writeJSON(w, http.StatusCreated, struct {
+		Code          string    `json:"code"`
+		URI           string    `json:"uri"`
+		CLICommand    string    `json:"cli_command"`
+		RequestedRole string    `json:"requested_role"`
+		IncludeMesh   bool      `json:"include_mesh"`
+		Fingerprint   string    `json:"fingerprint"`
+		ExpiresAt     time.Time `json:"expires_at"`
+	}{
+		Code:          setupCode,
+		URI:           pairURI,
+		CLICommand:    cliCmd,
+		RequestedRole: rec.RequestedRole,
+		IncludeMesh:   rec.IncludeMesh,
+		Fingerprint:   fp,
+		ExpiresAt:     rec.ExpiresAt,
+	})
+}
+
 func (h *Handler) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 	ip := remoteAddrIP(r.RemoteAddr)
 	if !h.publicLimiter.Allow("pair:"+ip) || !h.globalPairLimiter.Allow("global") {
@@ -637,12 +716,14 @@ func (h *Handler) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		SetupCode             string   `json:"setup_code"`
-		DeviceName            string   `json:"device_name"`
-		Platform              string   `json:"platform"`
-		PublicKeyAlg          string   `json:"public_key_alg"`
-		PublicKeyB64          string   `json:"public_key_b64"`
-		RequestedCapabilities []string `json:"requested_capabilities"`
+		SetupCode             string                       `json:"setup_code"`
+		DeviceName            string                       `json:"device_name"`
+		Platform              string                       `json:"platform"`
+		PublicKeyAlg          string                       `json:"public_key_alg"`
+		PublicKeyB64          string                       `json:"public_key_b64"`
+		RequestedCapabilities []string                     `json:"requested_capabilities"`
+		RequestedRole         string                       `json:"requested_role"`
+		MeshEnroll            *appdevice.MeshEnrollRequest `json:"mesh_enroll,omitempty"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
@@ -654,6 +735,8 @@ func (h *Handler) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 		PublicKeyAlg:          body.PublicKeyAlg,
 		PublicKeyB64:          body.PublicKeyB64,
 		RequestedCapabilities: body.RequestedCapabilities,
+		RequestedRole:         body.RequestedRole,
+		MeshEnroll:            body.MeshEnroll,
 	})
 	if err != nil {
 		writeFaultError(w, err)
@@ -1926,7 +2009,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired):
 			status = http.StatusUnauthorized
-		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied":
+		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(appdevice.ErrorCodeUnlockProofInvalid), string(appdevice.ErrorCodeRoleEscalationDenied), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied":
 			status = http.StatusForbidden
 		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, "staff_not_found":
 			status = http.StatusNotFound

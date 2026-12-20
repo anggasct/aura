@@ -13,6 +13,10 @@ const (
 	opCapabilityEnable  = "nodes.capability.enable"
 	opCapabilityPolicy  = "nodes.capability.policy"
 	opCapabilityDisable = "nodes.capability.disable"
+	opWorkspaceApprove  = "nodes.workspace.approve"
+	opWorkspaceDisable  = "nodes.workspace.disable"
+	opPanic             = "nodes.panic"
+	opResume            = "nodes.resume"
 	opAudit             = "nodes.audit"
 	opList              = "nodes.list"
 	opCapture           = "nodes.capture"
@@ -51,6 +55,10 @@ func capabilityEnumValues() []operation.EnumValue {
 		{Value: CapCommandsDevice},
 		{Value: CapCommandsDesktopAction},
 		{Value: CapAudioMeetingCapture},
+		{Value: CapRemoteWorkspaceRead},
+		{Value: CapRemoteWorkspaceWrite},
+		{Value: CapRemoteExec},
+		{Value: CapRemoteBrowserDesktop},
 	}
 }
 
@@ -250,6 +258,58 @@ func Catalog() operation.Catalog {
 					{Name: "capability", Kind: operation.KindEnum, Summary: "capability id", Required: true, Position: 2, Enum: capabilityEnumValues()},
 				},
 				Output: fieldsOutput(operation.OutputRecord, "device_id", "capability_id", "owner_enabled"),
+			},
+			{
+				ID:            opWorkspaceApprove,
+				Summary:       "Approve a declared workspace root on a paired remote execution node",
+				Exposure:      operation.ExposureOwner,
+				Risk:          operation.RiskTrustGrant,
+				Commit:        operation.CommitTransactional,
+				FreshApproval: true,
+				Preview:       true,
+				Confirmation:  operation.ConfirmPreviewWithCode,
+				Params: []operation.Param{
+					{Name: "device_id", Kind: operation.KindString, Summary: "paired device id", Required: true, Position: 1, MinLength: 12, MaxLength: 12},
+					{Name: "alias", Kind: operation.KindString, Summary: "workspace alias", Required: true, Position: 2, MinLength: 1, MaxLength: 64},
+				},
+				Output: fieldsOutput(operation.OutputRecord, "device_id", "workspace_alias", "owner_enabled", "manifest_sha256"),
+			},
+			{
+				ID:       opWorkspaceDisable,
+				Summary:  "Immediately disable an approved workspace on a paired device node",
+				Exposure: operation.ExposureOwner,
+				Risk:     operation.RiskChange,
+				Commit:   operation.CommitTransactional,
+				Params: []operation.Param{
+					{Name: "device_id", Kind: operation.KindString, Summary: "paired device id", Required: true, Position: 1, MinLength: 12, MaxLength: 12},
+					{Name: "alias", Kind: operation.KindString, Summary: "workspace alias", Required: true, Position: 2, MinLength: 1, MaxLength: 64},
+				},
+				Output: fieldsOutput(operation.OutputRecord, "device_id", "workspace_alias", "owner_enabled"),
+			},
+			{
+				ID:       opPanic,
+				Summary:  "Immediately halt remote execution and abort active tasks on a paired device node",
+				Exposure: operation.ExposureOwner,
+				Risk:     operation.RiskChange,
+				Commit:   operation.CommitTransactional,
+				Params: []operation.Param{
+					{Name: "device_id", Kind: operation.KindString, Summary: "paired device id", Required: true, Position: 1, MinLength: 12, MaxLength: 12},
+				},
+				Output: fieldsOutput(operation.OutputRecord, "device_id", "panic_halted"),
+			},
+			{
+				ID:            opResume,
+				Summary:       "Resume remote execution on a panic-halted device node after fresh owner approval",
+				Exposure:      operation.ExposureOwner,
+				Risk:          operation.RiskTrustGrant,
+				Commit:        operation.CommitTransactional,
+				FreshApproval: true,
+				Preview:       true,
+				Confirmation:  operation.ConfirmPreviewWithCode,
+				Params: []operation.Param{
+					{Name: "device_id", Kind: operation.KindString, Summary: "paired device id", Required: true, Position: 1, MinLength: 12, MaxLength: 12},
+				},
+				Output: fieldsOutput(operation.OutputRecord, "device_id", "panic_halted"),
 			},
 			{
 				ID:              opAudit,

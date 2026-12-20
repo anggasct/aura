@@ -134,3 +134,83 @@ func VerifyCommandLease(cmd *CommandFrame, serverPubKey ed25519.PublicKey, now t
 	}
 	return nil
 }
+
+const (
+	AbortScopeAll     = "all"
+	AbortScopeCommand = "command"
+)
+
+type AbortFrame struct {
+	DeviceID           string `json:"device_id"`
+	Scope              string `json:"scope"`
+	CommandID          string `json:"command_id,omitempty"`
+	IssuedAt           string `json:"issued_at"`
+	ExpiresAt          string `json:"expires_at"`
+	SigAlg             string `json:"sig_alg"`
+	ServerSignatureB64 string `json:"server_signature_b64"`
+}
+
+func CanonicalAbortSigningPayload(abort *AbortFrame) []byte {
+	parts := []string{
+		"aura-node-abort-v1",
+		abort.DeviceID,
+		abort.Scope,
+		abort.CommandID,
+		abort.IssuedAt,
+		abort.ExpiresAt,
+	}
+	return []byte(strings.Join(parts, "\x00"))
+}
+
+func VerifyAbortFrame(abort *AbortFrame, serverPubKey ed25519.PublicKey, now time.Time, replay *ReplayCache) error {
+	if abort == nil {
+		return newErr(ErrorCodeInvalidArgument, "abort frame must not be nil")
+	}
+	for _, field := range []string{abort.DeviceID, abort.Scope, abort.CommandID, abort.IssuedAt, abort.ExpiresAt} {
+		if strings.ContainsRune(field, 0) {
+			return newErr(ErrorCodeInvalidArgument, "abort frame fields must not contain null bytes")
+		}
+	}
+	if strings.TrimSpace(abort.DeviceID) == "" || (abort.Scope != AbortScopeAll && abort.Scope != AbortScopeCommand) {
+		return newErr(ErrorCodeInvalidArgument, "abort frame missing valid device_id or scope")
+	}
+	if abort.Scope == AbortScopeCommand && strings.TrimSpace(abort.CommandID) == "" {
+		return newErr(ErrorCodeInvalidArgument, "command_id is required for command-scoped abort")
+	}
+	issuedAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(abort.IssuedAt))
+	if err != nil {
+		return newErr(ErrorCodeInvalidArgument, "invalid abort issued_at")
+	}
+	expiresAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(abort.ExpiresAt))
+	if err != nil {
+		return newErr(ErrorCodeInvalidArgument, "invalid abort expires_at")
+	}
+	ttl := expiresAt.Sub(issuedAt)
+	if ttl <= 0 || ttl > MaxCommandLeaseTTL {
+		return newErr(ErrorCodeLeaseExpired, "abort ttl exceeds 60s ceiling")
+	}
+	if !now.Before(expiresAt) {
+		return newErr(ErrorCodeLeaseExpired, "abort frame has expired")
+	}
+	sig, err := base64.StdEncoding.DecodeString(abort.ServerSignatureB64)
+	if err != nil {
+		return newErr(ErrorCodeInvalidSignature, "invalid abort signature base64")
+	}
+	payload := CanonicalAbortSigningPayload(abort)
+	switch abort.SigAlg {
+	case SigAlgEd25519:
+		if len(serverPubKey) != ed25519.PublicKeySize || !ed25519.Verify(serverPubKey, payload, sig) {
+			return newErr(ErrorCodeInvalidSignature, "ed25519 abort signature verification failed")
+		}
+	default:
+		return errorf(ErrorCodeUnsupportedSigAlg, "unsupported abort sig_alg %q", abort.SigAlg)
+	}
+	if replay != nil {
+		sum := sha256.Sum256(payload)
+		abortKey := "abort:" + hex.EncodeToString(sum[:])
+		if !replay.Claim(abortKey, expiresAt, now) {
+			return newErr(ErrorCodeLeaseReplayed, "abort frame has already been processed")
+		}
+	}
+	return nil
+}

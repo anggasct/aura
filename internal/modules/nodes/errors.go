@@ -31,6 +31,7 @@ const (
 	ErrorCodeLeaseExpired          ErrorCode = "lease_expired"
 	ErrorCodeLeaseReplayed         ErrorCode = "lease_replayed"
 	ErrorCodeToolTierDenied        ErrorCode = "tool_tier_denied"
+	ErrorCodeNodeHalted            ErrorCode = "remote_node_halted"
 )
 
 func newErr(code ErrorCode, detail string) error {

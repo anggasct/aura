@@ -1991,6 +1991,15 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 				s.appServer.Handler().CloseDeviceConnections(deviceID)
 			}
 		},
+		MeshEnrollValidator: func(vCtx context.Context, req *appdevice.MeshEnrollRequest) error {
+			if s.meshMod == nil || s.meshMod.Service() == nil {
+				return fault.New(appdevice.ErrorCodeInvalidArgument, "mesh module is not enabled on this station")
+			}
+			return s.meshMod.Service().ValidateEnrollRequest(vCtx, principal.OwnerID, req.NodeID, req.SigAlg, req.PubKeySigB64, req.KEMAlg, req.PubKeyKEMB64)
+		},
+		OnPairingSettled: func(txCtx context.Context, ev *appdevice.PairingSettledEvent) (*appdevice.MeshBootstrapBundle, error) {
+			return settleUnifiedDevicePairing(txCtx, s.nodesMod, s.meshMod, ev)
+		},
 	})
 	if cfg.Channels.App.Enabled && b.liveEvents != nil && s.appHub != nil {
 		hub := s.appHub
@@ -2551,19 +2560,33 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	}
 	s.nodeTransport = &deferredAppNodeTransport{}
 	nodeSecrets := slices.Concat(configuredToolSecrets(cfg.Tools), emailAccountSecrets(cfg), activePluginSecrets(ctx, cfg, db))
+	var presencePub func(ownerID string, frame *turn.HubFrame)
+	if s.appHub != nil {
+		hub := s.appHub
+		presencePub = func(ownerID string, frame *turn.HubFrame) {
+			hub.Publish(ownerID, frame)
+		}
+	}
 	nodesMod, err := buildNodesModule(&nodesModuleWiring{
-		cfg:           cfg.Nodes,
-		db:            db,
-		devices:       s.appStore,
-		identity:      s.appIdentity,
-		transport:     s.nodeTransport,
-		approvalCards: nodeApprovalCards,
-		artifacts:     b.artifacts,
-		registry:      b.registry,
-		haltGate:      s.constitutionHaltGate,
-		secrets:       func() []string { return nodeSecrets },
-		clock:         b.clock.Now,
-		logger:        logger,
+		cfg:               cfg.Nodes,
+		db:                db,
+		devices:           s.appStore,
+		identity:          s.appIdentity,
+		transport:         s.nodeTransport,
+		approvalCards:     nodeApprovalCards,
+		artifacts:         b.artifacts,
+		registry:          b.registry,
+		haltGate:          s.constitutionHaltGate,
+		presencePublisher: presencePub,
+		meshStatusLookup: func(lookupCtx context.Context, ownerID, meshNodeID string) string {
+			if s.meshMod == nil || s.meshMod.Service() == nil {
+				return ""
+			}
+			return s.meshMod.Service().PeerStatus(lookupCtx, ownerID, meshNodeID)
+		},
+		secrets: func() []string { return nodeSecrets },
+		clock:   b.clock.Now,
+		logger:  logger,
 	})
 	if err != nil {
 		return err
@@ -2576,6 +2599,9 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		return err
 	}
 	if err := b.group.Add(server.Background("nodes_retention", s.nodesMod.Service().RunRetentionLoop)); err != nil {
+		return err
+	}
+	if err := b.group.Add(server.Background("nodes_lease_sweeper", s.nodesMod.Service().RunLeaseSweeper)); err != nil {
 		return err
 	}
 	var desktopMeter metric.Meter
