@@ -97,8 +97,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.network.RealtimeConnectionState
@@ -771,7 +773,7 @@ fun ChatScreen(
                     .fillMaxWidth()
                     .background(c.bg)
                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val hasInput = draft.isNotBlank() || state.pendingAttachments.isNotEmpty()
@@ -943,25 +945,56 @@ fun ChatScreen(
                     }
                 }
 
-                Column(
+                val composerTextStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = c.ink,
+                    lineHeight = 22.sp,
+                    lineHeightStyle = LineHeightStyle(
+                        alignment = LineHeightStyle.Alignment.Center,
+                        trim = LineHeightStyle.Trim.None,
+                    ),
+                )
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(24.dp))
                         .background(c.surface)
-                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(22.dp))
-                        .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                        .border(1.dp, c.hairlineStrong, RoundedCornerShape(24.dp))
+                        .padding(horizontal = 5.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.Bottom,
                 ) {
+                    ComposerCompactIconAction(
+                        icon = AuraIcons.Plus,
+                        contentDescription = "Attach",
+                        tint = c.ink2,
+                        iconSize = 19.dp,
+                        onClick = onOpenAttachSheet,
+                    )
+                    ComposerCompactIconAction(
+                        icon = AuraIcons.Sliders,
+                        contentDescription = "Turn controls",
+                        tint = c.ink2,
+                        iconSize = 18.dp,
+                        showDot = hasActiveTurnOverrides(
+                            selectedTierHint = state.selectedTierHint,
+                            selectedEffortHint = state.selectedEffortHint,
+                            selectedSkill = state.selectedSkill,
+                            deliveryMode = state.deliveryMode,
+                        ),
+                        dotColor = c.ok,
+                        onClick = { showTurnControlsSheet = true },
+                    )
+
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 26.dp)
-                            .padding(end = 8.dp),
+                            .weight(1f)
+                            .heightIn(min = 38.dp)
+                            .padding(start = 4.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
                         if (draft.isEmpty()) {
                             Text(
                                 text = if (state.turnRunning) followUpPlaceholder(state.deliveryMode) else "Message $personaTitle",
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = composerTextStyle,
                                 color = c.ink3,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -970,7 +1003,7 @@ fun ChatScreen(
                         BasicTextField(
                             value = draft,
                             onValueChange = onDraftChange,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.ink),
+                            textStyle = composerTextStyle,
                             cursorBrush = SolidColor(c.ink),
                             maxLines = 6,
                             keyboardOptions = KeyboardOptions(
@@ -981,73 +1014,47 @@ fun ChatScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        AuraIconAction(
-                            icon = AuraIcons.Plus,
-                            contentDescription = "Attach",
-                            tint = c.ink2,
-                            iconSize = 19.dp,
-                            onClick = onOpenAttachSheet,
-                        )
-                        AuraIconAction(
-                            icon = AuraIcons.Sliders,
-                            contentDescription = "Turn controls",
-                            tint = c.ink2,
-                            iconSize = 18.dp,
-                            showDot = hasActiveTurnOverrides(
-                                selectedTierHint = state.selectedTierHint,
-                                selectedEffortHint = state.selectedEffortHint,
-                                selectedSkill = state.selectedSkill,
-                                deliveryMode = state.deliveryMode,
-                            ),
-                            dotColor = c.ok,
-                            onClick = { showTurnControlsSheet = true },
-                        )
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        if (hasInput && state.turnRunning) {
-                            IconButton(
-                                onClick = stopCurrentTurn,
-                                modifier = Modifier.size(48.dp).semantics { contentDescription = "Stop current reply" },
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(c.danger),
-                                )
-                            }
+                    if (hasInput && state.turnRunning) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 34.dp, height = 38.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = stopCurrentTurn)
+                                .semantics { contentDescription = "Stop current reply" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(c.danger),
+                            )
                         }
-
-                        val actionMode = when {
-                            hasInput -> ComposerActionMode.SEND
-                            state.turnRunning -> ComposerActionMode.WORKING_STOP
-                            else -> ComposerActionMode.VOICE
-                        }
-                        ComposerActionButton(
-                            mode = actionMode,
-                            onSend = submitCurrentDraft,
-                            onLongPressSend = if (state.turnRunning) {
-                                {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val idx = DeliveryModeOptions.indexOfFirst {
-                                        it.mode.equals(state.deliveryMode, ignoreCase = true)
-                                    }.coerceAtLeast(0)
-                                    val nextMode = DeliveryModeOptions[(idx + 1) % DeliveryModeOptions.size].mode
-                                    onSelectDeliveryMode(nextMode)
-                                }
-                            } else {
-                                null
-                            },
-                            onStop = stopCurrentTurn,
-                            onVoice = onOpenVoice,
-                        )
                     }
+
+                    val actionMode = when {
+                        hasInput -> ComposerActionMode.SEND
+                        state.turnRunning -> ComposerActionMode.WORKING_STOP
+                        else -> ComposerActionMode.VOICE
+                    }
+                    ComposerActionButton(
+                        mode = actionMode,
+                        onSend = submitCurrentDraft,
+                        onLongPressSend = if (state.turnRunning) {
+                            {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val idx = DeliveryModeOptions.indexOfFirst {
+                                    it.mode.equals(state.deliveryMode, ignoreCase = true)
+                                }.coerceAtLeast(0)
+                                val nextMode = DeliveryModeOptions[(idx + 1) % DeliveryModeOptions.size].mode
+                                onSelectDeliveryMode(nextMode)
+                            }
+                        } else {
+                            null
+                        },
+                        onStop = stopCurrentTurn,
+                        onVoice = onOpenVoice,
+                    )
                 }
             }
         } else {
@@ -2004,6 +2011,43 @@ private enum class ComposerActionMode {
     WORKING_STOP,
 }
 
+@Composable
+private fun ComposerCompactIconAction(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    iconSize: Dp,
+    showDot: Boolean = false,
+    dotColor: Color = LocalAuraColors.current.ok,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(width = 34.dp, height = 38.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(iconSize),
+        )
+        if (showDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 4.dp)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ComposerActionButton(
@@ -2026,8 +2070,9 @@ private fun ComposerActionButton(
             ComposerActionMode.SEND -> {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
+                        .background(c.primaryBg)
                         .combinedClickable(
                             role = Role.Button,
                             onClick = onSend,
@@ -2035,20 +2080,12 @@ private fun ComposerActionButton(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(c.primaryBg),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            AuraIcons.ArrowUp,
-                            contentDescription = "Send",
-                            tint = c.primaryFg,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                    Icon(
+                        AuraIcons.ArrowUp,
+                        contentDescription = "Send",
+                        tint = c.primaryFg,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
 
@@ -2071,75 +2108,61 @@ private fun ComposerActionButton(
                 }
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
+                        .background(c.surface2)
                         .clickable(role = Role.Button, onClick = onStop),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(c.surface2),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val strokePx = 2.dp.toPx()
-                            val inset = strokePx / 2f + 1.dp.toPx()
-                            val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
-                            val topLeft = Offset(inset, inset)
-                            drawArc(
-                                color = c.hairlineStrong,
-                                startAngle = 0f,
-                                sweepAngle = 360f,
-                                useCenter = false,
-                                topLeft = topLeft,
-                                size = arcSize,
-                                style = Stroke(width = strokePx),
-                            )
-                            drawArc(
-                                color = c.ink,
-                                startAngle = sweepAngle,
-                                sweepAngle = 110f,
-                                useCenter = false,
-                                topLeft = topLeft,
-                                size = arcSize,
-                                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(11.dp)
-                                .clip(RoundedCornerShape(2.5.dp))
-                                .background(c.ink),
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val strokePx = 2.dp.toPx()
+                        val inset = strokePx / 2f + 1.dp.toPx()
+                        val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                        val topLeft = Offset(inset, inset)
+                        drawArc(
+                            color = c.hairlineStrong,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokePx),
+                        )
+                        drawArc(
+                            color = c.ink,
+                            startAngle = sweepAngle,
+                            sweepAngle = 110f,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round),
                         )
                     }
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(RoundedCornerShape(2.5.dp))
+                            .background(c.ink),
+                    )
                 }
             }
 
             ComposerActionMode.VOICE -> {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
+                        .background(c.surface2)
+                        .border(1.dp, c.hairline, CircleShape)
                         .clickable(role = Role.Button, onClick = onVoice),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(c.surface2)
-                            .border(1.dp, c.hairline, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            AuraIcons.Waveform,
-                            contentDescription = "Voice chat",
-                            tint = c.ink,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
+                    Icon(
+                        AuraIcons.Waveform,
+                        contentDescription = "Voice chat",
+                        tint = c.ink,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
