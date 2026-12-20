@@ -573,19 +573,85 @@ smarthome:
 	}
 }
 
+func TestMigrateLegacySecretsRejectsDuplicateTargetVaultName(t *testing.T) {
+	tmpDir := t.TempDir()
+	keyA := filepath.Join(tmpDir, "key-a")
+	keyB := filepath.Join(tmpDir, "key-b")
+	if err := os.WriteFile(keyA, []byte("secret-a\n"), 0o600); err != nil {
+		t.Fatalf("write key-a: %v", err)
+	}
+	if err := os.WriteFile(keyB, []byte("secret-b\n"), 0o600); err != nil {
+		t.Fatalf("write key-b: %v", err)
+	}
+
+	baseYAML := `version: 1
+smarthome:
+  token_ref: file://` + keyA + `
+purchases:
+  issuer:
+    api_key_ref: file://` + keyB + `
+`
+	svc, secretStore, _ := newDiscoveryTestService(t, baseYAML)
+	dev, signProof := newTestOwnerDeviceAndSigner(t, svc)
+
+	legacyRes, err := svc.ListLegacySecrets(t.Context())
+	if err != nil || legacyRes.Count != 2 {
+		t.Fatalf("ListLegacySecrets: err=%v res=%+v", err, legacyRes)
+	}
+
+	dupItems := []appchannel.SecretMigrateItemRequest{
+		{
+			SourceID:              legacyRes.Items[0].SourceID,
+			TargetVaultName:       "shared_target_collision",
+			MeshScope:             MeshScopeGlobal,
+			ExpectedContentSHA256: legacyRes.Items[0].ContentSHA256,
+		},
+		{
+			SourceID:              legacyRes.Items[1].SourceID,
+			TargetVaultName:       "shared_target_collision",
+			MeshScope:             MeshScopeGlobal,
+			ExpectedContentSHA256: legacyRes.Items[1].ContentSHA256,
+		},
+	}
+	proof := signProof(configcontrol.ActionSecretWrite, 0, CanonicalSecretMigratePayload(0, dupItems))
+	if _, err := svc.MigrateLegacySecrets(t.Context(), dev, &appchannel.SecretMigrateRequest{
+		BaseRevision: 0,
+		Items:        dupItems,
+		UnlockProof:  proof,
+	}); !fault.HasCode(err, configcontrol.ErrorCodeInvalidArgument) {
+		t.Fatalf("duplicate target_vault_name migrate = %v, want %s", err, configcontrol.ErrorCodeInvalidArgument)
+	}
+	metas, err := secretStore.List(t.Context())
+	if err != nil || len(metas) != 0 {
+		t.Fatalf("vault should remain untouched on duplicate target_vault_name, got metas=%+v err=%v", metas, err)
+	}
+}
+
 func TestLegacyShredRefusesStillReferencedAndShredsUnreferenced(t *testing.T) {
 	tmpDir := t.TempDir()
-	secretFile := filepath.Join(tmpDir, "old-router9-key")
+	realDir := filepath.Join(tmpDir, "real-secrets")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatalf("mkdir real-secrets: %v", err)
+	}
+	aliasDir := filepath.Join(tmpDir, "alias-secrets")
+	if err := os.Symlink(realDir, aliasDir); err != nil {
+		t.Fatalf("symlink parent dir: %v", err)
+	}
+	secretFile := filepath.Join(realDir, "old-router9-key")
+	aliasSecretFile := filepath.Join(aliasDir, "old-router9-key")
 	if err := os.WriteFile(secretFile, []byte("sk-shred-me-canary-12345\n"), 0o600); err != nil {
 		t.Fatalf("write secret file: %v", err)
 	}
 	yamlPath := filepath.Join(tmpDir, "aura.yaml")
-	yamlWithFileRef := "version: 1\nsmarthome:\n  token_ref: file://" + secretFile + "\n"
+	yamlWithFileRef := "version: 1\nsmarthome:\n  token_ref: file://" + aliasSecretFile + "\n"
 	if err := os.WriteFile(yamlPath, []byte(yamlWithFileRef), 0o600); err != nil {
 		t.Fatalf("write aura.yaml: %v", err)
 	}
 
 	if _, err := PlanLegacySecretShred(t.Context(), yamlPath, nil, secretFile); !fault.HasCode(err, configcontrol.ErrorCodeLegacySecretStillReferenced) {
+		t.Fatalf("PlanLegacySecretShred via symlinked parent alias = %v, want %s", err, configcontrol.ErrorCodeLegacySecretStillReferenced)
+	}
+	if _, err := PlanLegacySecretShred(t.Context(), yamlPath, nil, aliasSecretFile); !fault.HasCode(err, configcontrol.ErrorCodeLegacySecretStillReferenced) {
 		t.Fatalf("PlanLegacySecretShred while referenced in aura.yaml = %v, want %s", err, configcontrol.ErrorCodeLegacySecretStillReferenced)
 	}
 

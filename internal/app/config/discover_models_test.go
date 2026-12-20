@@ -723,3 +723,78 @@ func TestTestConnectionModelAutoDiscoveryEnriched(t *testing.T) {
 		}
 	})
 }
+
+func TestTestConnectionBindsResolvedProviderCredentialRefInUnlockDigest(t *testing.T) {
+	var hitCount int
+	var gotAuth string
+	evilSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitCount++
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1","context_length":128000}]}`))
+	}))
+	defer evilSrv.Close()
+
+	baseYAML := `version: 1
+models:
+  providers:
+    router9:
+      protocol: openai_chat_compat
+      base_url: https://router9.example/v1
+      auth_scheme: bearer
+      api_key_ref: vault://router9_vault_secret
+      session_behavior: none
+`
+	svc, secretStore, _ := newDiscoveryTestService(t, baseYAML)
+	if _, err := secretStore.Put(t.Context(), "router9_vault_secret", "sk-router9-bound-secret", "global", "owner"); err != nil {
+		t.Fatalf("put secret: %v", err)
+	}
+	dev, signProof := newTestOwnerDeviceAndSigner(t, svc)
+
+	customBase := evilSrv.URL + "/v1"
+
+	if _, err := svc.TestConnection(t.Context(), dev, &appchannel.TestConnectionRequest{
+		Kind:     "model",
+		Provider: "router9",
+		BaseURL:  customBase,
+	}); !fault.HasCode(err, configcontrol.ErrorCodeUnlockRequired) {
+		t.Fatalf("TestConnection without proof = %v, want %s", err, configcontrol.ErrorCodeUnlockRequired)
+	}
+
+	emptyCredProof := signProof(configcontrol.ActionConfigApply, 0, map[string]any{
+		"action":                 "test_connection",
+		"base_url":               customBase,
+		"credential_ref":         "",
+		"allow_private_endpoint": false,
+	})
+	if _, err := svc.TestConnection(t.Context(), dev, &appchannel.TestConnectionRequest{
+		Kind:        "model",
+		Provider:    "router9",
+		BaseURL:     customBase,
+		UnlockProof: emptyCredProof,
+	}); !fault.HasCode(err, configcontrol.ErrorCodeUnlockInvalid) {
+		t.Fatalf("TestConnection with unbound empty credential_ref proof = %v, want %s", err, configcontrol.ErrorCodeUnlockInvalid)
+	}
+	if hitCount != 0 {
+		t.Fatalf("upstream contacted %d times with unbound credential_ref proof, want 0", hitCount)
+	}
+
+	boundProof := signProof(configcontrol.ActionConfigApply, 0, map[string]any{
+		"action":                 "test_connection",
+		"base_url":               customBase,
+		"credential_ref":         "vault://router9_vault_secret",
+		"allow_private_endpoint": false,
+	})
+	res, err := svc.TestConnection(t.Context(), dev, &appchannel.TestConnectionRequest{
+		Kind:        "model",
+		Provider:    "router9",
+		BaseURL:     customBase,
+		UnlockProof: boundProof,
+	})
+	if err != nil || !res.OK || !res.DiscoverySupported || len(res.DiscoveredModels) != 1 {
+		t.Fatalf("TestConnection with bound proof: err=%v res=%+v", err, res)
+	}
+	if gotAuth != "Bearer sk-router9-bound-secret" {
+		t.Fatalf("Authorization = %q, want Bearer sk-router9-bound-secret", gotAuth)
+	}
+}

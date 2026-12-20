@@ -767,14 +767,10 @@ func (s *ControlService) testModelConnectionWithDiscovery(
 		if req.UnlockProof == nil {
 			return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required for private or custom-host credential probe")
 		}
-		probeURLForDigest := strings.TrimSpace(req.BaseURL)
-		if probeURLForDigest == "" {
-			probeURLForDigest = target.baseURL
-		}
 		payloadSHA, shaErr := configcontrol.CanonicalSHA256(map[string]any{
 			"action":                 "test_connection",
-			"base_url":               probeURLForDigest,
-			"credential_ref":         credRefStr,
+			"base_url":               target.baseURL,
+			"credential_ref":         target.credRef,
 			"allow_private_endpoint": req.AllowPrivateEndpoint,
 		})
 		if shaErr != nil {

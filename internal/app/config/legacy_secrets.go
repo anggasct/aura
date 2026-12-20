@@ -788,6 +788,7 @@ func (s *ControlService) MigrateLegacySecrets(
 	}
 
 	seenSourceID := make(map[string]bool, len(req.Items))
+	seenTargetName := make(map[string]bool, len(req.Items))
 	prepared := make([]preparedMigrationItem, 0, len(req.Items))
 	for _, item := range req.Items {
 		sourceID := strings.TrimSpace(item.SourceID)
@@ -808,6 +809,11 @@ func (s *ControlService) MigrateLegacySecrets(
 			s.mu.Unlock()
 			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "invalid target_vault_name")
 		}
+		if seenTargetName[targetName] {
+			s.mu.Unlock()
+			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "duplicate target_vault_name in migration batch")
+		}
+		seenTargetName[targetName] = true
 		if scope != configcontrol.MeshScopeGlobal && scope != configcontrol.MeshScopeNodeLocal {
 			s.mu.Unlock()
 			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "mesh_scope must be global or node_local")

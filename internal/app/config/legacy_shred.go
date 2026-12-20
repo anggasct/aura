@@ -60,7 +60,7 @@ func PlanLegacySecretShred(
 
 	candidates := make([]LegacyShredCandidate, 0, len(targetPaths))
 	for _, p := range targetPaths {
-		if referenced[p] {
+		if isReferencedFileSecretPath(referenced, p) {
 			return nil, fault.New(
 				configcontrol.ErrorCodeLegacySecretStillReferenced,
 				fmt.Sprintf("refusing to shred %q because it is still referenced in active configuration or aura.yaml", maskLegacyFilePath(p)),
@@ -274,23 +274,42 @@ func collectAllReferencedFileSecretPaths(eff *EffectiveConfig) map[string]bool {
 	if eff.Config != nil {
 		for _, occ := range collectConfigSecretRefs(eff.Config) {
 			if p := occ.Ref.Reference().File; p != "" {
-				referenced[filepath.Clean(p)] = true
+				addReferencedFileSecretPath(referenced, p)
 			}
 		}
 	}
 	walkPatchValuesWithIndex(eff.YAMLMap, "", func(_, val string) {
 		trimmed := strings.TrimSpace(val)
 		if p, ok := strings.CutPrefix(trimmed, "file://"); ok && strings.TrimSpace(p) != "" {
-			referenced[filepath.Clean(p)] = true
+			addReferencedFileSecretPath(referenced, p)
 		}
 	})
 	walkPatchValuesWithIndex(eff.EffectiveMap, "", func(_, val string) {
 		trimmed := strings.TrimSpace(val)
 		if p, ok := strings.CutPrefix(trimmed, "file://"); ok && strings.TrimSpace(p) != "" {
-			referenced[filepath.Clean(p)] = true
+			addReferencedFileSecretPath(referenced, p)
 		}
 	})
 	return referenced
+}
+
+func addReferencedFileSecretPath(referenced map[string]bool, rawPath string) {
+	cleaned := filepath.Clean(rawPath)
+	referenced[cleaned] = true
+	if resolvedDir, err := filepath.EvalSymlinks(filepath.Dir(cleaned)); err == nil && resolvedDir != "" {
+		referenced[filepath.Join(resolvedDir, filepath.Base(cleaned))] = true
+	}
+}
+
+func isReferencedFileSecretPath(referenced map[string]bool, candidatePath string) bool {
+	cleaned := filepath.Clean(candidatePath)
+	if referenced[cleaned] {
+		return true
+	}
+	if resolvedDir, err := filepath.EvalSymlinks(filepath.Dir(cleaned)); err == nil && resolvedDir != "" {
+		return referenced[filepath.Join(resolvedDir, filepath.Base(cleaned))]
+	}
+	return false
 }
 
 func discoverPreviouslyMigratedFilePaths(revisions []configcontrol.Revision, referenced map[string]bool) []string {
@@ -312,7 +331,7 @@ func discoverPreviouslyMigratedFilePaths(revisions []configcontrol.Revision, ref
 				trimmed := strings.TrimSpace(val)
 				if p, ok := strings.CutPrefix(trimmed, "file://"); ok && filepath.IsAbs(p) {
 					cleaned := filepath.Clean(p)
-					if !referenced[cleaned] {
+					if !isReferencedFileSecretPath(referenced, cleaned) {
 						found[cleaned] = true
 					}
 				}
