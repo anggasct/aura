@@ -131,6 +131,37 @@ class ConfigModelsCrudAndSettingsAuditTest {
         }
     }
 
+    private fun simulateGoLoadEffective(
+        yamlMap: JsonObject,
+        overlayMap: JsonObject,
+        patch: JsonObject,
+    ): Pair<JsonObject, JsonObject> {
+        val nextOverlay = applyRfc7396MergePatch(overlayMap, patch)
+        val effective = simulateGoMergeFile(yamlMap, nextOverlay, "")
+        return nextOverlay to effective
+    }
+
+    private val goMapPaths = setOf(
+        "models.providers",
+        "models.definitions",
+        "models.routing",
+        "model_routes",
+    )
+
+    private fun simulateGoMergeFile(base: JsonObject, incoming: JsonObject, prefix: String): JsonObject {
+        val out = LinkedHashMap<String, JsonElement>(base)
+        for ((k, v) in incoming) {
+            val path = if (prefix.isEmpty()) k else "$prefix.$k"
+            val prev = out[k]
+            if (path !in goMapPaths && prev is JsonObject && v is JsonObject) {
+                out[k] = simulateGoMergeFile(prev, v, path)
+            } else {
+                out[k] = v
+            }
+        }
+        return JsonObject(out)
+    }
+
     private fun applyRfc7396MergePatch(target: JsonObject, patch: JsonObject): JsonObject {
         val out = LinkedHashMap<String, JsonElement>(target)
         for ((k, v) in patch) {
@@ -199,14 +230,18 @@ class ConfigModelsCrudAndSettingsAuditTest {
               }
             },
             "routing": {
-              "default": "primary",
-              "compression": "fast"
+              "agent": "primary",
+              "compression": "auxiliary"
             }
           },
           "model_routes": {
             "default": {
               "candidates": ["primary", "fast"],
               "max_provider_attempts": 4
+            },
+            "research": {
+              "candidates": ["primary"],
+              "max_provider_attempts": 2
             }
           },
           "usage": {
@@ -324,8 +359,8 @@ class ConfigModelsCrudAndSettingsAuditTest {
         assertEquals(128000, fast.contextTokens)
         assertEquals("o200k_base", fast.tokenizer)
 
-        assertEquals(mapOf("compression" to "fast", "default" to "primary"), snap.routing)
-        assertEquals("default", snap.defaultRoutingKey)
+        assertEquals(mapOf("agent" to "primary", "compression" to "auxiliary"), snap.routing)
+        assertEquals("agent", snap.defaultRoutingKey)
         assertEquals("primary", snap.defaultRoutingTarget)
         assertEquals(listOf("primary", "fast"), snap.defaultRouteCandidates)
         assertEquals(0L, snap.dailyBudgetMicros)
@@ -333,16 +368,22 @@ class ConfigModelsCrudAndSettingsAuditTest {
     }
 
     @Test
-    fun providerAndModelCrudPatchesPreserveCapabilitiesAndSiblings() {
-        val live = sampleRouter9LiveConfig()
+    fun providerAndModelCrudPatchesPreserveYamlSiblingsAndCapabilitiesUnderGoMergeFile() {
+        val yamlBase = sampleRouter9LiveConfig()
+        var overlay = JsonObject(emptyMap())
+        var effective = yamlBase
 
         val addProviderPatch = ConfigPatchBuilders.buildUpsertProviderPatch(
             providerId = "together",
             protocol = "openai_chat_compat",
             baseUrl = "https://api.together.xyz/v1",
+            existingConfig = effective,
         )
-        val afterAddProvider = applyRfc7396MergePatch(live, addProviderPatch)
-        val providersObj = afterAddProvider["models"]!!.jsonObject["providers"]!!.jsonObject
+        simulateGoLoadEffective(yamlBase, overlay, addProviderPatch).let { (o, e) ->
+            overlay = o
+            effective = e
+        }
+        val providersObj = effective["models"]!!.jsonObject["providers"]!!.jsonObject
         assertTrue(providersObj.containsKey("router9"))
         assertTrue(providersObj.containsKey("together"))
         assertEquals(
@@ -351,24 +392,39 @@ class ConfigModelsCrudAndSettingsAuditTest {
         )
         assertEquals("bearer", providersObj["together"]!!.jsonObject["auth_scheme"]!!.jsonPrimitive.content)
 
-        val editRouter9Patch = ConfigPatchBuilders.buildUpsertProviderPatch(
-            providerId = "router9",
+        val renameTogetherPatch = ConfigPatchBuilders.buildUpsertProviderPatch(
+            providerId = "together_v2",
             protocol = "openai_responses",
-            baseUrl = "https://router9.example/v2",
-            originalProviderId = "router9",
+            baseUrl = "https://api.together.xyz/v2",
+            originalProviderId = "together",
+            existingConfig = effective,
         )
-        val afterEditRouter9 = applyRfc7396MergePatch(afterAddProvider, editRouter9Patch)
-        val updatedRouter9 = afterEditRouter9["models"]!!.jsonObject["providers"]!!.jsonObject["router9"]!!.jsonObject
-        assertEquals("https://router9.example/v2", updatedRouter9["base_url"]!!.jsonPrimitive.content)
-        assertEquals("acme", updatedRouter9["headers"]!!.jsonObject["x-tenant"]!!.jsonPrimitive.content)
+        simulateGoLoadEffective(yamlBase, overlay, renameTogetherPatch).let { (o, e) ->
+            overlay = o
+            effective = e
+        }
+        val renamedProviders = effective["models"]!!.jsonObject["providers"]!!.jsonObject
+        assertFalse(renamedProviders.containsKey("together"))
+        assertTrue(renamedProviders.containsKey("together_v2"))
+        assertTrue(renamedProviders.containsKey("router9"))
+        assertEquals(
+            "acme",
+            renamedProviders["router9"]!!.jsonObject["headers"]!!.jsonObject["x-tenant"]!!.jsonPrimitive.content,
+        )
 
-        val deleteTogetherPatch = ConfigPatchBuilders.buildDeleteProviderPatch("together")
-        assertEquals(JsonNull, deleteTogetherPatch["models"]!!.jsonObject["providers"]!!.jsonObject["together"])
-        val afterDeleteProvider = applyRfc7396MergePatch(afterEditRouter9, deleteTogetherPatch)
-        assertFalse(afterDeleteProvider["models"]!!.jsonObject["providers"]!!.jsonObject.containsKey("together"))
-        assertTrue(afterDeleteProvider["models"]!!.jsonObject["providers"]!!.jsonObject.containsKey("router9"))
+        val deleteTogetherPatch = ConfigPatchBuilders.buildDeleteProviderPatch(
+            providerId = "together_v2",
+            existingConfig = effective,
+        )
+        assertEquals(JsonNull, deleteTogetherPatch["models"]!!.jsonObject["providers"]!!.jsonObject["together_v2"])
+        simulateGoLoadEffective(yamlBase, overlay, deleteTogetherPatch).let { (o, e) ->
+            overlay = o
+            effective = e
+        }
+        assertFalse(effective["models"]!!.jsonObject["providers"]!!.jsonObject.containsKey("together_v2"))
+        assertTrue(effective["models"]!!.jsonObject["providers"]!!.jsonObject.containsKey("router9"))
 
-        val existingPrimary = live["models"]!!.jsonObject["definitions"]!!.jsonObject["primary"]!!.jsonObject
+        val existingPrimary = effective["models"]!!.jsonObject["definitions"]!!.jsonObject["primary"]!!.jsonObject
         val editPrimaryPatch = ConfigPatchBuilders.buildUpsertModelDefinitionPatch(
             definitionKey = "primary",
             provider = "router9",
@@ -380,9 +436,13 @@ class ConfigModelsCrudAndSettingsAuditTest {
             tokenizer = "claude",
             existingDefinition = existingPrimary,
             originalDefinitionKey = "primary",
+            existingConfig = effective,
         )
-        val afterEditPrimary = applyRfc7396MergePatch(afterDeleteProvider, editPrimaryPatch)
-        val mergedModels = afterEditPrimary["models"]!!.jsonObject
+        simulateGoLoadEffective(yamlBase, overlay, editPrimaryPatch).let { (o, e) ->
+            overlay = o
+            effective = e
+        }
+        val mergedModels = effective["models"]!!.jsonObject
         assertEquals("120s", mergedModels["request_timeout"]!!.jsonPrimitive.content)
         assertTrue(mergedModels["adaptive"]!!.jsonObject["enabled"]!!.jsonPrimitive.boolean)
         val mergedPrimary = mergedModels["definitions"]!!.jsonObject["primary"]!!.jsonObject
@@ -406,29 +466,66 @@ class ConfigModelsCrudAndSettingsAuditTest {
             apiKeyRef = "vault://router9_key",
             contextTokens = 128000,
             tokenizer = "o200k_base",
+            existingConfig = effective,
         )
-        val afterAddAux = applyRfc7396MergePatch(afterEditPrimary, addAuxPatch)
-        assertTrue(afterAddAux["models"]!!.jsonObject["definitions"]!!.jsonObject.containsKey("auxiliary"))
+        simulateGoLoadEffective(yamlBase, overlay, addAuxPatch).let { (o, e) ->
+            overlay = o
+            effective = e
+        }
+        assertTrue(effective["models"]!!.jsonObject["definitions"]!!.jsonObject.containsKey("auxiliary"))
+        assertTrue(effective["models"]!!.jsonObject["definitions"]!!.jsonObject.containsKey("primary"))
+        assertTrue(effective["models"]!!.jsonObject["definitions"]!!.jsonObject.containsKey("fast"))
 
-        val deleteFastPatch = ConfigPatchBuilders.buildDeleteModelDefinitionPatch("fast")
+        val deleteFastPatch = ConfigPatchBuilders.buildDeleteModelDefinitionPatch(
+            definitionKey = "fast",
+            existingConfig = effective,
+        )
         assertEquals(JsonNull, deleteFastPatch["models"]!!.jsonObject["definitions"]!!.jsonObject["fast"])
-        val afterDeleteFast = applyRfc7396MergePatch(afterAddAux, deleteFastPatch)
-        assertFalse(afterDeleteFast["models"]!!.jsonObject["definitions"]!!.jsonObject.containsKey("fast"))
-        assertTrue(afterDeleteFast["models"]!!.jsonObject["definitions"]!!.jsonObject.containsKey("primary"))
+        simulateGoLoadEffective(yamlBase, overlay, deleteFastPatch).let { (o, e) ->
+            overlay = o
+            effective = e
+        }
+        assertFalse(effective["models"]!!.jsonObject["definitions"]!!.jsonObject.containsKey("fast"))
+        assertTrue(effective["models"]!!.jsonObject["definitions"]!!.jsonObject.containsKey("primary"))
+        assertTrue(effective["models"]!!.jsonObject["definitions"]!!.jsonObject.containsKey("auxiliary"))
 
         val routingBudgetPatch = ConfigPatchBuilders.buildRoutingAndBudgetPatch(
-            routingUpdates = mapOf("default" to "primary"),
+            routingUpdates = mapOf(
+                "agent" to "primary",
+                "default" to "primary",
+                "compression" to "fast",
+            ),
             defaultCandidates = listOf("primary", "auxiliary"),
             dailySpendCapUsd = 12.5,
             monthlySpendCapUsd = 120.0,
+            existingConfig = effective,
         )
-        val afterRouting = applyRfc7396MergePatch(afterDeleteFast, routingBudgetPatch)
-        assertEquals("fast", afterRouting["models"]!!.jsonObject["routing"]!!.jsonObject["compression"]!!.jsonPrimitive.content)
-        assertEquals("primary", afterRouting["models"]!!.jsonObject["routing"]!!.jsonObject["default"]!!.jsonPrimitive.content)
-        assertEquals(4, afterRouting["model_routes"]!!.jsonObject["default"]!!.jsonObject["max_provider_attempts"]!!.jsonPrimitive.int)
-        assertEquals("USD", afterRouting["usage"]!!.jsonObject["currency"]!!.jsonPrimitive.content)
-        assertEquals(12_500_000L, afterRouting["usage"]!!.jsonObject["daily_budget_micros"]!!.jsonPrimitive.long)
-        assertEquals(120_000_000L, afterRouting["usage"]!!.jsonObject["monthly_budget_micros"]!!.jsonPrimitive.long)
+        simulateGoLoadEffective(yamlBase, overlay, routingBudgetPatch).let { (o, e) ->
+            overlay = o
+            effective = e
+        }
+        val mergedRouting = effective["models"]!!.jsonObject["routing"]!!.jsonObject
+        assertFalse(mergedRouting.containsKey("default"))
+        assertEquals("primary", mergedRouting["agent"]!!.jsonPrimitive.content)
+        assertEquals("auxiliary", mergedRouting["compression"]!!.jsonPrimitive.content)
+        val mergedRoutes = effective["model_routes"]!!.jsonObject
+        assertEquals(4, mergedRoutes["default"]!!.jsonObject["max_provider_attempts"]!!.jsonPrimitive.int)
+        assertTrue(mergedRoutes.containsKey("research"))
+        assertEquals(2, mergedRoutes["research"]!!.jsonObject["max_provider_attempts"]!!.jsonPrimitive.int)
+        assertEquals("USD", effective["usage"]!!.jsonObject["currency"]!!.jsonPrimitive.content)
+        assertEquals(12_500_000L, effective["usage"]!!.jsonObject["daily_budget_micros"]!!.jsonPrimitive.long)
+        assertEquals(120_000_000L, effective["usage"]!!.jsonObject["monthly_budget_micros"]!!.jsonPrimitive.long)
+    }
+
+    @Test
+    fun deletingYamlBackedModelWithEmptyOverlayPreservesPrimary() {
+        val yamlBase = sampleRouter9LiveConfig()
+        val deleteFast = ConfigPatchBuilders.buildDeleteModelDefinitionPatch("fast", existingConfig = yamlBase)
+        val (_, effective) = simulateGoLoadEffective(yamlBase, JsonObject(emptyMap()), deleteFast)
+        val defs = effective["models"]!!.jsonObject["definitions"]!!.jsonObject
+        assertFalse(defs.containsKey("fast"))
+        assertTrue(defs.containsKey("primary"))
+        assertTrue(defs["primary"]!!.jsonObject["capabilities"]!!.jsonObject["streaming"]!!.jsonPrimitive.boolean)
     }
 
     @Test

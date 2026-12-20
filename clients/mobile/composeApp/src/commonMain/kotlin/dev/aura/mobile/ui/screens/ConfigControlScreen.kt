@@ -81,6 +81,8 @@ import dev.aura.mobile.ui.state.ConfigSectionTab
 import dev.aura.mobile.ui.state.ModelDefinitionConfig
 import dev.aura.mobile.ui.state.ModelProviderConfig
 import dev.aura.mobile.ui.state.SUPPORTED_MODEL_PROTOCOLS
+import dev.aura.mobile.ui.state.VALID_MODEL_ROUTING_ROLES
+import dev.aura.mobile.ui.state.VALID_MODEL_ROUTING_TASKS
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
@@ -88,6 +90,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -552,8 +555,19 @@ private fun ModelsBudgetSection(
                         editingModel = def
                     },
                     onDelete = {
+                        val routingRefs = snapshot.routing.entries.filter { it.value == def.key }.map { "models.routing.${it.key}" }
+                        val routeRefs = (cfg?.get("model_routes") as? JsonObject)?.entries
+                            ?.filter { (_, routeElem) ->
+                                val cands = (routeElem as? JsonObject)?.get("candidates") as? JsonArray
+                                cands?.any { (it as? JsonPrimitive)?.contentOrNull == def.key } == true
+                            }
+                            ?.map { "model_routes.${it.key}" }
+                            .orEmpty()
+                        val refs = routingRefs + routeRefs
                         if (snapshot.definitions.size <= 1) {
                             localWarning = "At least one model definition must remain configured."
+                        } else if (refs.isNotEmpty()) {
+                            localWarning = "Cannot delete model \"${def.key}\" while referenced by ${refs.joinToString(", ")}. Update routing first."
                         } else {
                             localWarning = null
                             deletingModel = def
@@ -569,20 +583,12 @@ private fun ModelsBudgetSection(
         subtitle = "Hot-reloads models.routing, model_routes fallback order, and usage spend limits without touching adaptive or timeout settings.",
     ) {
         val definedKeys = snapshot.definitions.map { it.key }
-        val routingKeys = if (routingDraft.isNotEmpty()) {
-            routingDraft.keys.toList()
-        } else {
-            listOf("default")
+        val routingKeys = snapshot.routing.keys.filter { it in VALID_MODEL_ROUTING_TASKS }.ifEmpty {
+            listOf("agent")
         }
-        val standardRoles = listOf("primary", "auxiliary").filter { it in definedKeys || definedKeys.isEmpty() }
 
         routingKeys.forEach { task ->
             val currentTarget = routingDraft[task].orEmpty()
-            val candidateRoles = if (task == "default") {
-                (definedKeys + currentTarget).filter { it.isNotBlank() }.distinct()
-            } else {
-                (standardRoles + currentTarget).filter { it.isNotBlank() }.distinct()
-            }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     "ROUTING · ${task.uppercase()}",
@@ -593,7 +599,7 @@ private fun ModelsBudgetSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    candidateRoles.forEach { role ->
+                    VALID_MODEL_ROUTING_ROLES.forEach { role ->
                         AuraPillChip(
                             label = role,
                             selected = currentTarget == role,
@@ -647,14 +653,16 @@ private fun ModelsBudgetSection(
                 WizardTextField("MONTHLY CAP (USD)", monthlyCap, { monthlyCap = it }, "150.0", useMono = true)
             }
         }
+        val dailyValid = dailyCap.isBlank() || (dailyCap.trim().toDoubleOrNull()?.let { it >= 0.0 } == true)
+        val monthlyValid = monthlyCap.isBlank() || (monthlyCap.trim().toDoubleOrNull()?.let { it >= 0.0 } == true)
         AuraActionButton(
             label = "Preview Routing & Budget",
             variant = AuraButtonVariant.Primary,
             fullWidth = true,
-            enabled = dailyCap.isBlank() || dailyCap.toDoubleOrNull() != null,
+            enabled = dailyValid && monthlyValid,
             onClick = {
                 val changedRouting = routingDraft.filter { (k, v) ->
-                    v.isNotBlank() && snapshot.routing[k] != v
+                    k in VALID_MODEL_ROUTING_TASKS && v in VALID_MODEL_ROUTING_ROLES && snapshot.routing[k] != v
                 }
                 val parsedCandidates = fallbackCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
                 val candidatesToPatch = parsedCandidates.takeIf { it.isNotEmpty() && it != snapshot.defaultRouteCandidates }
@@ -663,6 +671,7 @@ private fun ModelsBudgetSection(
                     defaultCandidates = candidatesToPatch,
                     dailySpendCapUsd = dailyCap.trim().toDoubleOrNull(),
                     monthlySpendCapUsd = monthlyCap.trim().toDoubleOrNull(),
+                    existingConfig = cfg,
                 )
                 if (patch.isEmpty()) {
                     localWarning = "No routing or budget changes to preview."
@@ -681,8 +690,12 @@ private fun ModelsBudgetSection(
             editingProvider = null
         },
     ) {
+        val referencedModelsForEditing = editingProvider?.let { prov ->
+            snapshot.definitions.filter { it.provider == prov.id }.map { it.key }
+        }.orEmpty()
         ProviderEditorSheetContent(
             initial = editingProvider,
+            referencedModelKeys = referencedModelsForEditing,
             secrets = state.secrets,
             onOpenAddSecret = onOpenAddSecret,
             onTestConnection = onTestConnection,
@@ -700,6 +713,7 @@ private fun ModelsBudgetSection(
                     baseUrl = baseUrl,
                     sessionBehavior = sessionBehavior,
                     originalProviderId = origId,
+                    existingConfig = cfg,
                 )
                 onValidateAndPreview(
                     patch,
@@ -743,6 +757,7 @@ private fun ModelsBudgetSection(
                     existingDefinition = existingDefObj,
                     originalDefinitionKey = origKey,
                     isLocalEndpoint = isLocal,
+                    existingConfig = cfg,
                 )
                 onValidateAndPreview(
                     patch,
@@ -764,7 +779,7 @@ private fun ModelsBudgetSection(
                 val id = target.id
                 deletingProvider = null
                 onValidateAndPreview(
-                    ConfigPatchBuilders.buildDeleteProviderPatch(id),
+                    ConfigPatchBuilders.buildDeleteProviderPatch(id, existingConfig = cfg),
                     "delete provider $id",
                 )
             },
@@ -783,7 +798,7 @@ private fun ModelsBudgetSection(
                 val key = target.key
                 deletingModel = null
                 onValidateAndPreview(
-                    ConfigPatchBuilders.buildDeleteModelDefinitionPatch(key),
+                    ConfigPatchBuilders.buildDeleteModelDefinitionPatch(key, existingConfig = cfg),
                     "delete model $key",
                 )
             },
@@ -969,6 +984,7 @@ private fun ModelDefinitionItemRow(
 @Composable
 private fun ProviderEditorSheetContent(
     initial: ModelProviderConfig?,
+    referencedModelKeys: List<String>,
     secrets: List<VaultSecretMeta>,
     onOpenAddSecret: () -> Unit,
     onTestConnection: (TestConnectionRequest) -> Unit,
@@ -984,7 +1000,10 @@ private fun ProviderEditorSheetContent(
 
     val idValid = ConfigPatchBuilders.isValidModelKey(providerId)
     val urlValid = baseUrl.trim().startsWith("http://") || baseUrl.trim().startsWith("https://")
-    val canSave = idValid && protocol.isNotBlank() && urlValid
+    val renameBlocked = initial != null &&
+        providerId.trim().lowercase() != initial.id &&
+        referencedModelKeys.isNotEmpty()
+    val canSave = idValid && protocol.isNotBlank() && urlValid && !renameBlocked
 
     Column(
         modifier = Modifier
@@ -1047,6 +1066,7 @@ private fun ProviderEditorSheetContent(
         )
         if (!canSave && (providerId.isNotBlank() || baseUrl.isNotBlank())) {
             val hint = when {
+                renameBlocked -> "Cannot rename \"${initial?.id}\" while referenced by models: ${referencedModelKeys.joinToString(", ")}."
                 !idValid -> "Provider ID must start with a lowercase letter and use only a-z, 0-9, _, -."
                 !urlValid -> "Base URL must start with https:// or http://."
                 else -> "Fill required provider fields."
@@ -1329,7 +1349,7 @@ private fun SecretRefPickerField(
     onOpenAddSecret: () -> Unit,
 ) {
     val c = LocalAuraColors.current
-    var manualEntry by remember(secrets, value) {
+    var manualEntry by remember(secrets) {
         val matchesVault = value.isNotBlank() && secrets.any { "vault://${it.name}" == value }
         mutableStateOf(secrets.isEmpty() || (value.isNotBlank() && !matchesVault))
     }
@@ -2219,6 +2239,42 @@ private fun DryRunDiffSheetContent(
             "Tier ${plan.tierRequired} · ${if (plan.restartRequired) "Restart Required" else "Hot-Reload"} · sha256:${plan.canonicalPatchSha256.take(12)}",
             style = TextStyle(fontFamily = mono, fontSize = 11.5.sp, color = c.ink3),
         )
+        if (!plan.valid || plan.errors.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                    .background(c.dangerBg)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(AuraIcons.AlertTriangle, contentDescription = null, tint = c.danger, modifier = Modifier.size(16.dp))
+                    Text(
+                        "Validation Failed",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.danger,
+                    )
+                }
+                if (plan.errors.isEmpty()) {
+                    Text(
+                        "Configuration patch was rejected by server validation.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.danger,
+                    )
+                } else {
+                    plan.errors.take(8).forEach { err ->
+                        Text(
+                            listOf(err.path, err.message).filter { it.isNotBlank() }.joinToString(": "),
+                            style = TextStyle(fontFamily = mono, fontSize = 11.sp, color = c.danger),
+                        )
+                    }
+                }
+            }
+        }
         if (plan.biometricRequired) {
             Row(
                 modifier = Modifier

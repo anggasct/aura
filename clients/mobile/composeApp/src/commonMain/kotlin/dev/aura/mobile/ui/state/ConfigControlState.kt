@@ -174,7 +174,6 @@ data class ModelsBudgetSnapshot(
 ) {
     val defaultRoutingKey: String
         get() = when {
-            routing.containsKey("default") -> "default"
             routing.containsKey("agent") -> "agent"
             routing.isNotEmpty() -> routing.keys.first()
             else -> "agent"
@@ -183,6 +182,18 @@ data class ModelsBudgetSnapshot(
     val defaultRoutingTarget: String
         get() = routing[defaultRoutingKey].orEmpty()
 }
+
+val VALID_MODEL_ROUTING_TASKS: List<String> = listOf(
+    "agent",
+    "summarize",
+    "vision",
+    "title",
+    "curation",
+    "compression",
+    "profiling",
+)
+
+val VALID_MODEL_ROUTING_ROLES: List<String> = listOf("primary", "auxiliary")
 
 data class PersonaConfigView(
     val id: String,
@@ -417,6 +428,19 @@ object ConfigPatchBuilders {
 
     fun isValidModelKey(raw: String): Boolean = MODEL_IDENTIFIER_REGEX.matches(raw.trim())
 
+    private fun stripJsonNulls(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> JsonObject(
+            element.entries
+                .filter { it.value !is JsonNull }
+                .associate { (k, v) -> k to stripJsonNulls(v) },
+        )
+        is JsonArray -> JsonArray(element.filter { it !is JsonNull }.map { stripJsonNulls(it) })
+        else -> element
+    }
+
+    private fun stripJsonNullsObj(obj: JsonObject?): Map<String, JsonElement> =
+        if (obj == null) emptyMap() else (stripJsonNulls(obj) as JsonObject)
+
     fun buildUpsertProviderPatch(
         providerId: String,
         protocol: String,
@@ -424,6 +448,7 @@ object ConfigPatchBuilders {
         authScheme: String = "bearer",
         sessionBehavior: String = "none",
         originalProviderId: String? = null,
+        existingConfig: JsonObject? = null,
     ): JsonObject {
         val cleanId = providerId.trim().lowercase()
         val cleanProtocol = protocol.trim()
@@ -434,29 +459,48 @@ object ConfigPatchBuilders {
         require(cleanProtocol.isNotBlank()) { "Protocol is required" }
         require(cleanBaseUrl.isNotBlank()) { "Base URL is required" }
         val origId = originalProviderId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != cleanId }
+        val existingProviders = (existingConfig?.get("models") as? JsonObject)?.get("providers") as? JsonObject
+        val sourceKey = origId ?: cleanId
+        val baseProvider = existingProviders?.get(sourceKey) as? JsonObject
+        val mergedProvider = LinkedHashMap<String, JsonElement>().apply {
+            putAll(stripJsonNullsObj(baseProvider))
+            put("protocol", JsonPrimitive(cleanProtocol))
+            put("base_url", JsonPrimitive(cleanBaseUrl))
+            put("auth_scheme", JsonPrimitive(cleanAuth))
+            put("session_behavior", JsonPrimitive(cleanSession))
+        }
         return buildJsonObject {
             putJsonObject("models") {
                 putJsonObject("providers") {
+                    existingProviders?.forEach { (k, v) ->
+                        if (k != cleanId && k != origId && v !is JsonNull) {
+                            put(k, stripJsonNulls(v))
+                        }
+                    }
                     if (origId != null) {
                         put(origId, JsonNull)
                     }
-                    putJsonObject(cleanId) {
-                        put("protocol", cleanProtocol)
-                        put("base_url", cleanBaseUrl)
-                        put("auth_scheme", cleanAuth)
-                        put("session_behavior", cleanSession)
-                    }
+                    put(cleanId, JsonObject(mergedProvider))
                 }
             }
         }
     }
 
-    fun buildDeleteProviderPatch(providerId: String): JsonObject {
+    fun buildDeleteProviderPatch(
+        providerId: String,
+        existingConfig: JsonObject? = null,
+    ): JsonObject {
         val cleanId = providerId.trim().lowercase()
         require(cleanId.isNotBlank()) { "Provider ID is required" }
+        val existingProviders = (existingConfig?.get("models") as? JsonObject)?.get("providers") as? JsonObject
         return buildJsonObject {
             putJsonObject("models") {
                 putJsonObject("providers") {
+                    existingProviders?.forEach { (k, v) ->
+                        if (k != cleanId && v !is JsonNull) {
+                            put(k, stripJsonNulls(v))
+                        }
+                    }
                     put(cleanId, JsonNull)
                 }
             }
@@ -475,6 +519,7 @@ object ConfigPatchBuilders {
         existingDefinition: JsonObject? = null,
         originalDefinitionKey: String? = null,
         isLocalEndpoint: Boolean = false,
+        existingConfig: JsonObject? = null,
     ): JsonObject {
         val cleanKey = definitionKey.trim().lowercase()
         val cleanProvider = provider?.trim()?.lowercase().orEmpty()
@@ -492,59 +537,86 @@ object ConfigPatchBuilders {
             require(cleanBaseUrl.isNotBlank()) { "Base URL is required when no provider is selected" }
         }
         val origKey = originalDefinitionKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != cleanKey }
-        val prevHasProtocol = existingDefinition?.containsKey("protocol") == true
-        val prevHasProvider = existingDefinition?.containsKey("provider") == true
-        val prevHasCustom = existingDefinition?.containsKey("custom") == true
-        val prevHasBaseUrl = existingDefinition?.containsKey("base_url") == true
-        val prevHasApiKeyRef = existingDefinition?.containsKey("api_key_ref") == true
+        val existingDefs = (existingConfig?.get("models") as? JsonObject)?.get("definitions") as? JsonObject
+        val baseDef = existingDefinition ?: (existingDefs?.get(origKey ?: cleanKey) as? JsonObject)
+        val prevHasProtocol = baseDef?.containsKey("protocol") == true
+        val prevHasProvider = baseDef?.containsKey("provider") == true
+        val prevHasCustom = baseDef?.containsKey("custom") == true
+        val prevHasBaseUrl = baseDef?.containsKey("base_url") == true
+        val prevHasApiKeyRef = baseDef?.containsKey("api_key_ref") == true
+
+        val mergedCaps = LinkedHashMap<String, JsonElement>().apply {
+            putAll(stripJsonNullsObj(baseDef?.get("capabilities") as? JsonObject))
+            put("context_tokens", JsonPrimitive(contextTokens))
+            put("tokenizer", JsonPrimitive(cleanTokenizer))
+            if (isLocalEndpoint) {
+                put("egress_zone", JsonPrimitive("local"))
+            }
+        }
+        val mergedDef = LinkedHashMap<String, JsonElement>().apply {
+            putAll(stripJsonNullsObj(baseDef))
+            if (cleanProvider.isNotBlank()) {
+                put("provider", JsonPrimitive(cleanProvider))
+                remove("protocol")
+                remove("custom")
+                if (prevHasProtocol) put("protocol", JsonNull)
+                if (prevHasCustom) put("custom", JsonNull)
+                if (cleanBaseUrl.isNotBlank()) {
+                    put("base_url", JsonPrimitive(cleanBaseUrl))
+                } else {
+                    remove("base_url")
+                    if (prevHasBaseUrl) put("base_url", JsonNull)
+                }
+            } else {
+                put("protocol", JsonPrimitive(cleanProtocol))
+                put("base_url", JsonPrimitive(cleanBaseUrl))
+                remove("provider")
+                remove("custom")
+                if (prevHasProvider) put("provider", JsonNull)
+                if (prevHasCustom) put("custom", JsonNull)
+            }
+            put("model", JsonPrimitive(cleanModel))
+            if (cleanApiKeyRef.isNotBlank()) {
+                put("api_key_ref", JsonPrimitive(cleanApiKeyRef))
+            } else {
+                remove("api_key_ref")
+                if (prevHasApiKeyRef) put("api_key_ref", JsonNull)
+            }
+            put("capabilities", JsonObject(mergedCaps))
+        }
 
         return buildJsonObject {
             putJsonObject("models") {
                 putJsonObject("definitions") {
+                    existingDefs?.forEach { (k, v) ->
+                        if (k != cleanKey && k != origKey && v !is JsonNull) {
+                            put(k, stripJsonNulls(v))
+                        }
+                    }
                     if (origKey != null) {
                         put(origKey, JsonNull)
                     }
-                    putJsonObject(cleanKey) {
-                        if (cleanProvider.isNotBlank()) {
-                            put("provider", cleanProvider)
-                            if (prevHasProtocol) put("protocol", JsonNull)
-                            if (prevHasCustom) put("custom", JsonNull)
-                            if (cleanBaseUrl.isNotBlank()) {
-                                put("base_url", cleanBaseUrl)
-                            } else if (prevHasBaseUrl) {
-                                put("base_url", JsonNull)
-                            }
-                        } else {
-                            put("protocol", cleanProtocol)
-                            put("base_url", cleanBaseUrl)
-                            if (prevHasProvider) put("provider", JsonNull)
-                            if (prevHasCustom) put("custom", JsonNull)
-                        }
-                        put("model", cleanModel)
-                        if (cleanApiKeyRef.isNotBlank()) {
-                            put("api_key_ref", cleanApiKeyRef)
-                        } else if (prevHasApiKeyRef) {
-                            put("api_key_ref", JsonNull)
-                        }
-                        putJsonObject("capabilities") {
-                            put("context_tokens", contextTokens)
-                            put("tokenizer", cleanTokenizer)
-                            if (isLocalEndpoint) {
-                                put("egress_zone", "local")
-                            }
-                        }
-                    }
+                    put(cleanKey, JsonObject(mergedDef))
                 }
             }
         }
     }
 
-    fun buildDeleteModelDefinitionPatch(definitionKey: String): JsonObject {
+    fun buildDeleteModelDefinitionPatch(
+        definitionKey: String,
+        existingConfig: JsonObject? = null,
+    ): JsonObject {
         val cleanKey = definitionKey.trim().lowercase()
         require(cleanKey.isNotBlank()) { "Model key is required" }
+        val existingDefs = (existingConfig?.get("models") as? JsonObject)?.get("definitions") as? JsonObject
         return buildJsonObject {
             putJsonObject("models") {
                 putJsonObject("definitions") {
+                    existingDefs?.forEach { (k, v) ->
+                        if (k != cleanKey && v !is JsonNull) {
+                            put(k, stripJsonNulls(v))
+                        }
+                    }
                     put(cleanKey, JsonNull)
                 }
             }
@@ -557,16 +629,23 @@ object ConfigPatchBuilders {
         auxiliaryCandidates: List<String>? = null,
         dailySpendCapUsd: Double? = null,
         monthlySpendCapUsd: Double? = null,
+        existingConfig: JsonObject? = null,
     ): JsonObject = buildJsonObject {
         val cleanRouting = routingUpdates
             .mapNotNull { (k, v) ->
                 val ck = k.trim()
                 val cv = v.trim()
-                if (ck.isNotEmpty() && cv.isNotEmpty()) ck to cv else null
+                if (ck in VALID_MODEL_ROUTING_TASKS && cv in VALID_MODEL_ROUTING_ROLES) ck to cv else null
             }
         if (cleanRouting.isNotEmpty()) {
+            val existingRouting = (existingConfig?.get("models") as? JsonObject)?.get("routing") as? JsonObject
             putJsonObject("models") {
                 putJsonObject("routing") {
+                    existingRouting?.forEach { (k, v) ->
+                        if (k in VALID_MODEL_ROUTING_TASKS && v !is JsonNull) {
+                            put(k, v)
+                        }
+                    }
                     cleanRouting.forEach { (task, role) -> put(task, role) }
                 }
             }
@@ -574,16 +653,32 @@ object ConfigPatchBuilders {
         val cleanDefault = defaultCandidates?.map { it.trim() }?.filter { it.isNotEmpty() }
         val cleanAux = auxiliaryCandidates?.map { it.trim() }?.filter { it.isNotEmpty() }
         if (!cleanDefault.isNullOrEmpty() || !cleanAux.isNullOrEmpty()) {
+            val existingRoutes = existingConfig?.get("model_routes") as? JsonObject
             putJsonObject("model_routes") {
-                if (!cleanDefault.isNullOrEmpty()) {
-                    putJsonObject("default") {
-                        put("candidates", buildJsonArray { cleanDefault.forEach { add(JsonPrimitive(it)) } })
+                existingRoutes?.forEach { (routeName, routeElem) ->
+                    if (routeName != "default" && routeName != "auxiliary" && routeElem !is JsonNull) {
+                        put(routeName, stripJsonNulls(routeElem))
+                    } else if (routeName == "default" && cleanDefault.isNullOrEmpty() && routeElem !is JsonNull) {
+                        put(routeName, stripJsonNulls(routeElem))
+                    } else if (routeName == "auxiliary" && cleanAux.isNullOrEmpty() && routeElem !is JsonNull) {
+                        put(routeName, stripJsonNulls(routeElem))
                     }
                 }
+                if (!cleanDefault.isNullOrEmpty()) {
+                    val baseDefault = existingRoutes?.get("default") as? JsonObject
+                    val mergedDefault = LinkedHashMap<String, JsonElement>().apply {
+                        putAll(stripJsonNullsObj(baseDefault))
+                        put("candidates", buildJsonArray { cleanDefault.forEach { add(JsonPrimitive(it)) } })
+                    }
+                    put("default", JsonObject(mergedDefault))
+                }
                 if (!cleanAux.isNullOrEmpty()) {
-                    putJsonObject("auxiliary") {
+                    val baseAux = existingRoutes?.get("auxiliary") as? JsonObject
+                    val mergedAux = LinkedHashMap<String, JsonElement>().apply {
+                        putAll(stripJsonNullsObj(baseAux))
                         put("candidates", buildJsonArray { cleanAux.forEach { add(JsonPrimitive(it)) } })
                     }
+                    put("auxiliary", JsonObject(mergedAux))
                 }
             }
         }
