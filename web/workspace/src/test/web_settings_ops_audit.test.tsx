@@ -250,7 +250,7 @@ describe('SetupWizard passkey fallback and Ollama probe', () => {
       expect(screen.getByLabelText('Provider Preset')).toBeInTheDocument();
 
       fireEvent.change(screen.getByLabelText('Provider Preset'), { target: { value: 'ollama' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Test Connection' }));
+      fireEvent.click(screen.getByTestId('wizard-connect-discover'));
 
       await waitFor(() => expect(screen.getByText(/Connection verified/i)).toBeInTheDocument());
       const probeCall = bridge.calls.find((c) => c.path === '/v1/app/config/test-connection');
@@ -428,31 +428,23 @@ describe('Settings error handling, ModelsScreen rename & private/custom probes, 
 
     await waitFor(() => expect(screen.getByTestId('models-screen')).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: 'Edit model primary' }));
-    fireEvent.change(screen.getByLabelText('Definition Key'), { target: { value: 'claude_main' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Model Draft' }));
-
-    fireEvent.click(screen.getByRole('button', { name: 'Save Models & Budget' }));
+    fireEvent.click(screen.getByTestId('role-fast-llama3.3'));
     await waitFor(() => expect(bridge.calls.some((c) => c.path === '/v1/app/config/apply')).toBe(true));
 
     const applyCall = bridge.calls.find((c) => c.path === '/v1/app/config/apply');
     expect(applyCall?.body).toMatchObject({
       patch: {
         models: {
-          definitions: {
-            claude_main: expect.objectContaining({ provider: 'anthropic' }),
-            primary: null,
-          },
+          adaptive: expect.objectContaining({ enabled: true, fast_route: 'local_ollama' }),
         },
         model_routes: {
-          default: { candidates: ['claude_main', 'local_ollama'] },
-          auxiliary: { candidates: ['claude_main'] },
+          auxiliary: { candidates: ['local_ollama', 'primary'] },
         },
       },
     });
 
     failNextValidate = true;
-    fireEvent.click(screen.getByRole('button', { name: 'Save Models & Budget' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Spend Caps' }));
     await waitFor(() => expect(screen.getByText('Configuration revision conflict')).toBeInTheDocument());
   });
 
@@ -475,7 +467,7 @@ describe('Settings error handling, ModelsScreen rename & private/custom probes, 
         if (failCustomProbe) {
           return new AuraApiError(400, 'invalid_argument', 'Egress rejected probe target');
         }
-        return { ok: true, status: 200, latency_ms: 19 };
+        return { ok: true, status: 200, latency_ms: 19, discovery_supported: true, discovered_models: [] };
       }
       return {};
     });
@@ -484,13 +476,12 @@ describe('Settings error handling, ModelsScreen rename & private/custom probes, 
     render(<SettingsHub client={client} initialSection="models" />);
     await waitFor(() => expect(screen.getByTestId('models-screen')).toBeInTheDocument());
 
-    const testButtons = screen.getAllByRole('button', { name: 'Test Connection' });
-    fireEvent.click(testButtons[1]);
+    fireEvent.click(screen.getByTestId('connect-discover-ollama'));
 
     await waitFor(() => expect(screen.getByTestId('trusted-passkey-modal')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: /Verify & Confirm/i }));
 
-    await waitFor(() => expect(screen.getByText(/Provider reachable/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Connected · 19ms/i)).toBeInTheDocument());
     const ollamaProbe = bridge.calls.find((c) => c.path === '/v1/app/config/test-connection');
     expect(ollamaProbe?.body).toMatchObject({
       kind: 'model',
@@ -501,7 +492,7 @@ describe('Settings error handling, ModelsScreen rename & private/custom probes, 
     });
 
     failCustomProbe = true;
-    fireEvent.click(testButtons[2]);
+    fireEvent.click(screen.getByTestId('connect-discover-custom'));
     await waitFor(() => expect(screen.getByTestId('trusted-passkey-modal')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: /Verify & Confirm/i }));
 
@@ -567,7 +558,8 @@ describe('Settings error handling, ModelsScreen rename & private/custom probes, 
       },
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Test Telegram Connection' }));
+    fireEvent.click(screen.getByRole('tab', { name: /Telegram/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Test Telegram Connection' })[0]);
     await waitFor(() => expect(screen.getByText('Telegram API unreachable')).toBeInTheDocument());
   });
 

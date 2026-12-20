@@ -6,7 +6,7 @@ import { SettingsHub } from '../features/settings/SettingsHub';
 import { MockRuntimeBridge } from './mockBridge';
 
 describe('Live Provider Model Discovery (Web Workspace)', () => {
-  it('fetches live models in ModelsScreen, filters, and auto-populates model ID and context_tokens', async () => {
+  it('auto-discovers enriched models on Connect & Discover in ModelsScreen and wires 1-tap Primary role', async () => {
     const bridge = new MockRuntimeBridge((path, method) => {
       if (path === '/v1/app/config') {
         return {
@@ -24,6 +24,7 @@ describe('Live Provider Model Discovery (Web Workspace)', () => {
                 router9: {
                   protocol: 'openai_chat_compat',
                   base_url: 'https://router9.example/v1',
+                  api_key_ref: 'vault://router9_key',
                   auth_scheme: 'bearer',
                   session_behavior: 'none',
                 },
@@ -57,16 +58,54 @@ describe('Live Provider Model Discovery (Web Workspace)', () => {
           ],
         };
       }
-      if (path === '/v1/app/config/revisions?limit=50') return { revisions: [] };
-      if (path === '/v1/app/webauthn/credentials') return { credentials: [] };
-      if (path === '/v1/app/config/discover-models' && method === 'POST') {
+      if (path === '/v1/app/config/challenge' && method === 'POST') {
+        return {
+          nonce: 'nonce_r9',
+          domain: 'aura-config-apply-v1',
+          device_id: 'dev_owner',
+          action_kind: 'config_apply',
+          base_revision: 2,
+          payload_sha256: 'a'.repeat(64),
+          expires_at: '2027-01-01T00:00:00Z',
+        };
+      }
+      if (path === '/v1/app/config/test-connection' && method === 'POST') {
         return {
           ok: true,
           latency_ms: 42,
           status: 200,
-          models: [
-            { id: 'anthropic/claude-sonnet-4-5', display_name: 'Claude Sonnet 4.5', context_tokens: 200000, owned_by: 'anthropic' },
-            { id: 'openai/gpt-5', display_name: 'GPT-5', context_tokens: 256000, owned_by: 'openai' },
+          discovery_supported: true,
+          discovered_models: [
+            {
+              id: 'anthropic/claude-sonnet-4-5',
+              display_name: 'Claude Sonnet 4.5',
+              context_tokens: 200000,
+              owned_by: 'anthropic',
+              capabilities: {
+                streaming: true,
+                tools: true,
+                structured_output: true,
+                vision: true,
+                reasoning: true,
+                tokenizer: 'cl100k_base',
+                egress_zone: 'cloud',
+              },
+            },
+            {
+              id: 'openai/gpt-5',
+              display_name: 'GPT-5',
+              context_tokens: 256000,
+              owned_by: 'openai',
+              capabilities: {
+                streaming: true,
+                tools: true,
+                structured_output: true,
+                vision: true,
+                reasoning: true,
+                tokenizer: 'o200k_base',
+                egress_zone: 'cloud',
+              },
+            },
           ],
         };
       }
@@ -100,54 +139,41 @@ describe('Live Provider Model Discovery (Web Workspace)', () => {
     const client = new AuraWorkspaceClient(bridge);
     render(<SettingsHub client={client} initialSection="models" />);
 
-    await waitFor(() => expect(screen.getByTestId('models-screen')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('provider-card-router9')).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: /Add Model/i }));
-    fireEvent.change(screen.getByLabelText('Definition Key'), { target: { value: 'router_fast' } });
-    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'router9' } });
-    fireEvent.change(screen.getByLabelText(/API Key Reference/i), { target: { value: 'vault://router9_key' } });
+    fireEvent.click(screen.getByTestId('connect-discover-router9'));
+    await waitFor(() => expect(screen.getByTestId('trusted-passkey-modal')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /Verify & Confirm/i }));
 
-    fireEvent.click(screen.getByTestId('fetch-models-button'));
+    await waitFor(() => expect(screen.getByTestId('provider-model-row-openai/gpt-5')).toBeInTheDocument());
+    expect(screen.getByTestId('provider-model-row-anthropic/claude-sonnet-4-5')).toBeInTheDocument();
 
-    await waitFor(() => expect(screen.getByTestId('discovered-models-list')).toBeInTheDocument());
-    expect(screen.getByTestId('discovered-model-anthropic/claude-sonnet-4-5')).toBeInTheDocument();
-    expect(screen.getByTestId('discovered-model-openai/gpt-5')).toBeInTheDocument();
-
-    const discoverCall = bridge.calls.find((c) => c.path === '/v1/app/config/discover-models');
-    expect(discoverCall?.body).toMatchObject({
-      provider: 'router9',
-      credential_ref: 'vault://router9_key',
-    });
-
-    fireEvent.change(screen.getByLabelText('Filter discovered models'), { target: { value: 'gpt-5' } });
-    expect(screen.queryByTestId('discovered-model-anthropic/claude-sonnet-4-5')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('discovered-model-openai/gpt-5'));
-    expect((screen.getByLabelText('Model Identifier') as HTMLInputElement).value).toBe('openai/gpt-5');
-    expect((screen.getByLabelText('Context Tokens (optional)') as HTMLInputElement).value).toBe('256000');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Model Draft' }));
-    fireEvent.click(screen.getByRole('button', { name: /Save Models & Budget/i }));
+    fireEvent.click(screen.getByTestId('role-primary-openai/gpt-5'));
 
     await waitFor(() => expect(bridge.calls.some((c) => c.path === '/v1/app/config/apply')).toBe(true));
     const applyCall = bridge.calls.find((c) => c.path === '/v1/app/config/apply');
     expect(applyCall?.body).toMatchObject({
       patch: {
         models: {
+          providers: {
+            router9: expect.objectContaining({ api_key_ref: 'vault://router9_key' }),
+          },
           definitions: {
-            router_fast: {
+            router9_openai_gpt_5: expect.objectContaining({
               provider: 'router9',
               model: 'openai/gpt-5',
-              api_key_ref: 'vault://router9_key',
-              capabilities: { context_tokens: 256000 },
-            },
+              capabilities: expect.objectContaining({ context_tokens: 256000, vision: true, reasoning: true }),
+            }),
           },
+        },
+        model_routes: {
+          default: { candidates: ['router9_openai_gpt_5', 'primary'] },
         },
       },
     });
   });
 
-  it('shows sanitized error banner when model discovery fails', async () => {
+  it('shows sanitized error banner and custom model fallback when provider discovery fails', async () => {
     const bridge = new MockRuntimeBridge((path, method) => {
       if (path === '/v1/app/config') {
         return {
@@ -166,23 +192,32 @@ describe('Live Provider Model Discovery (Web Workspace)', () => {
           provenance: {},
         };
       }
-      if (path === '/v1/app/config/discover-models' && method === 'POST') {
-        return { ok: false, models: [], latency_ms: 15, status: 401, error: 'Invalid API key [redacted]' };
+      if (path === '/v1/app/config/test-connection' && method === 'POST') {
+        return {
+          ok: false,
+          latency_ms: 15,
+          status: 401,
+          message: 'Invalid API key [redacted]',
+          discovery_supported: false,
+          discovered_models: [],
+        };
       }
       return {};
     });
 
     const client = new AuraWorkspaceClient(bridge);
     render(<SettingsHub client={client} initialSection="models" />);
-    await waitFor(() => expect(screen.getByTestId('models-screen')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('provider-card-openai')).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: /Add Model/i }));
-    fireEvent.click(screen.getByTestId('fetch-models-button'));
+    fireEvent.click(screen.getByTestId('connect-discover-openai'));
 
-    await waitFor(() => expect(screen.getByTestId('discover-models-error')).toHaveTextContent('Invalid API key [redacted]'));
+    await waitFor(() =>
+      expect(screen.getByTestId('provider-error-openai')).toHaveTextContent('Invalid API key [redacted]'),
+    );
+    expect(screen.getByTestId('custom-model-fallback-openai')).toBeInTheDocument();
   });
 
-  it('fetches live models during SetupWizard Step 2 using transient API key', async () => {
+  it('discovers live models in one round-trip during SetupWizard Step 2 using transient API key', async () => {
     const bridge = new MockRuntimeBridge((path, method) => {
       if (path === '/v1/app/setup/status') {
         return { unclaimed: true, server_fingerprint: 'fp_setup_123' };
@@ -202,12 +237,13 @@ describe('Live Provider Model Discovery (Web Workspace)', () => {
           passkey_enrolled: false,
         };
       }
-      if (path === '/v1/app/config/discover-models' && method === 'POST') {
+      if (path === '/v1/app/config/test-connection' && method === 'POST') {
         return {
           ok: true,
           latency_ms: 33,
           status: 200,
-          models: [
+          discovery_supported: true,
+          discovered_models: [
             { id: 'gemini-2.5-pro', display_name: 'Gemini 2.5 Pro', context_tokens: 1048576, owned_by: 'google' },
             { id: 'gemini-2.5-flash', display_name: 'Gemini 2.5 Flash', context_tokens: 1048576, owned_by: 'google' },
           ],
@@ -227,16 +263,18 @@ describe('Live Provider Model Discovery (Web Workspace)', () => {
     fireEvent.change(screen.getByLabelText('Provider Preset'), { target: { value: 'gemini' } });
     fireEvent.change(screen.getByLabelText(/API Key/i), { target: { value: 'AIza-live-key' } });
 
-    fireEvent.click(screen.getByTestId('fetch-models-button'));
+    fireEvent.click(screen.getByTestId('wizard-connect-discover'));
 
     await waitFor(() => expect(screen.getByTestId('discovered-model-gemini-2.5-flash')).toBeInTheDocument());
-    const discoverCall = bridge.calls.find((c) => c.path === '/v1/app/config/discover-models');
-    expect(discoverCall?.body).toMatchObject({
+    const probeCall = bridge.calls.find((c) => c.path === '/v1/app/config/test-connection');
+    expect(probeCall?.body).toMatchObject({
+      kind: 'model',
       provider: 'gemini',
       transient_credential: 'AIza-live-key',
     });
 
-    fireEvent.click(screen.getByTestId('discovered-model-gemini-2.5-flash'));
-    expect((screen.getByLabelText('Primary Model ID') as HTMLInputElement).value).toBe('gemini-2.5-flash');
+    const flashRow = screen.getByTestId('discovered-model-gemini-2.5-flash');
+    fireEvent.click(flashRow.querySelector('button')!);
+    expect(screen.getByText(/Primary: gemini-2.5-flash/i)).toBeInTheDocument();
   });
 });

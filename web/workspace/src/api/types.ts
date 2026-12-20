@@ -158,6 +158,9 @@ export interface TestConnectionResponse {
   status?: number;
   latency_ms: number;
   message?: string;
+  discovery_supported?: boolean;
+  discovery_note?: string;
+  discovered_models?: DiscoveredModel[];
 }
 
 export interface DiscoverModelsRequest {
@@ -166,21 +169,255 @@ export interface DiscoverModelsRequest {
   base_url?: string;
   credential_ref?: string;
   transient_credential?: string;
+  allow_private_endpoint?: boolean;
+  unlock_proof?: UnlockProof;
+}
+
+export interface DiscoveredModelCapabilities {
+  streaming: boolean;
+  tools: boolean;
+  structured_output: boolean;
+  vision: boolean;
+  reasoning: boolean;
+  tokenizer: string;
+  egress_zone: string;
+}
+
+export interface DiscoveredModelPricing {
+  micros_per_input_token: number;
+  micros_per_output_token: number;
 }
 
 export interface DiscoveredModel {
   id: string;
   display_name?: string;
   context_tokens?: number;
+  max_output_tokens?: number;
   owned_by?: string;
+  recommended_protocol?: string;
+  capabilities?: DiscoveredModelCapabilities;
+  pricing?: DiscoveredModelPricing;
 }
 
 export interface DiscoverModelsResponse {
   ok: boolean;
+  discovery_supported?: boolean;
+  discovery_note?: string;
   models: DiscoveredModel[];
   latency_ms: number;
   status?: number;
   error?: string;
+}
+
+export type LegacyFileSecretStatus =
+  | 'ready'
+  | 'missing'
+  | 'unreadable'
+  | 'empty'
+  | 'symlink_denied'
+  | 'too_large'
+  | 'locked_by_yaml'
+  | 'locked_by_env'
+  | string;
+
+export interface LegacyFileSecretItem {
+  source_id: string;
+  display_path: string;
+  basename: string;
+  config_paths: string[];
+  suggested_vault_name: string;
+  already_in_vault: boolean;
+  status: LegacyFileSecretStatus;
+  file_fingerprint?: string;
+  content_sha256?: string;
+  source_layer: 'yaml' | 'sqlite' | 'env' | string;
+  locked: boolean;
+  test_kind?: string;
+  test_provider?: string;
+}
+
+export interface LegacySecretsResponse {
+  count: number;
+  items: LegacyFileSecretItem[];
+}
+
+export interface SecretMigrateItemRequest {
+  source_id: string;
+  target_vault_name: string;
+  mesh_scope: 'global' | 'node_local';
+  expected_content_sha256: string;
+}
+
+export interface SecretMigrateRequest {
+  base_revision: number;
+  items: SecretMigrateItemRequest[];
+  verify_connectivity?: boolean;
+  unlock_proof: UnlockProof;
+}
+
+export interface SecretMigrateConnectivity {
+  tested: boolean;
+  ok: boolean;
+  status?: number;
+  latency_ms?: number;
+  message?: string;
+}
+
+export interface SecretShredGuidance {
+  display_path: string;
+  linux_cmd: string;
+  macos_cmd: string;
+  cli_cmd: string;
+  yaml_cleanup_required: boolean;
+}
+
+export interface SecretMigrateItemResult {
+  source_id: string;
+  target_vault_name: string;
+  fingerprint: string;
+  mesh_scope: 'global' | 'node_local' | string;
+  config_paths: string[];
+  connectivity?: SecretMigrateConnectivity;
+  shred_guidance: SecretShredGuidance;
+}
+
+export interface SecretMigrateResponse {
+  revision: number;
+  active_revision: number;
+  global_revision: number;
+  node_local_revision: number;
+  reloaded_subsystems?: string[];
+  migrated: SecretMigrateItemResult[];
+}
+
+export type ClientErrorPlatform = 'web' | 'desktop' | 'android' | 'ios';
+
+export type ClientErrorKind =
+  | 'uncaught_exception'
+  | 'render_crash'
+  | 'api_error'
+  | 'operation_error'
+  | 'ws_error'
+  | 'rust_panic';
+
+export type ClientErrorSeverity = 'warn' | 'error' | 'fatal';
+
+export type ClientErrorStatus = 'open' | 'resolved' | 'ignored';
+
+export interface ClientErrorBreadcrumb {
+  ts: string;
+  category: string;
+  message: string;
+}
+
+export interface ClientErrorReport {
+  client_platform: ClientErrorPlatform;
+  kind: ClientErrorKind;
+  severity: ClientErrorSeverity;
+  title: string;
+  message: string;
+  component?: string;
+  error_code?: string;
+  route_or_screen?: string;
+  app_version?: string;
+  os_version?: string;
+  http_status?: number;
+  operation_id?: string;
+  stack_trace?: string;
+  breadcrumbs?: ClientErrorBreadcrumb[];
+  request_id?: string;
+}
+
+export interface ClientErrorIntakeResponse {
+  accepted: number;
+  deduplicated: number;
+  group_ids: string[];
+}
+
+export interface ClientErrorGroupView {
+  id: string;
+  fingerprint: string;
+  client_platform: ClientErrorPlatform;
+  kind: ClientErrorKind;
+  severity: ClientErrorSeverity;
+  status: ClientErrorStatus;
+  title: string;
+  component?: string;
+  error_code?: string;
+  route_or_screen?: string;
+  sample_message?: string;
+  sample_stack?: string;
+  sample_app_version?: string;
+  occurrence_count: number;
+  affected_devices: number;
+  last_device_id?: string;
+  limitation_entry_id?: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved_at?: string;
+  updated_at: string;
+}
+
+export interface ClientErrorEventView {
+  id: string;
+  group_id: string;
+  device_id: string;
+  client_platform: ClientErrorPlatform;
+  app_version?: string;
+  os_version?: string;
+  route_or_screen?: string;
+  kind: ClientErrorKind;
+  severity: ClientErrorSeverity;
+  error_code?: string;
+  http_status?: number;
+  operation_id?: string;
+  message: string;
+  stack_trace?: string;
+  breadcrumbs?: ClientErrorBreadcrumb[];
+  breadcrumbs_json?: string;
+  request_id?: string;
+  created_at: string;
+}
+
+export interface ClientErrorSummary {
+  open_groups: number;
+  fatal_groups_24h: number;
+  events_24h: number;
+  by_platform?: Record<string, number>;
+  sentry_forwarding_enabled?: boolean;
+}
+
+export interface HealthFindingView {
+  name?: string;
+  component?: string;
+  code?: string;
+  status: 'ok' | 'degraded' | 'down' | string;
+  message?: string;
+  detail?: string;
+}
+
+export interface ClientErrorsListResponse {
+  summary: ClientErrorSummary;
+  health_findings?: HealthFindingView[];
+  groups: ClientErrorGroupView[];
+  next_cursor?: string;
+}
+
+export interface ClientErrorDetailResponse {
+  group: ClientErrorGroupView;
+  events: ClientErrorEventView[];
+}
+
+export interface ClientErrorWsEvent {
+  action: 'recorded' | 'reopened' | 'status_changed' | 'deleted' | string;
+  group_id: string;
+  client_platform?: ClientErrorPlatform;
+  kind?: ClientErrorKind;
+  severity?: ClientErrorSeverity;
+  status?: ClientErrorStatus;
+  title?: string;
+  occurrence_count?: number;
+  open_groups_count?: number;
 }
 
 export interface SetupStatusResponse {
@@ -210,15 +447,23 @@ export interface JsonSchemaNode {
   type?: string;
   description?: string;
   enum?: unknown[];
+  minimum?: number;
+  maximum?: number;
+  pattern?: string;
   properties?: Record<string, JsonSchemaNode>;
   additionalProperties?: JsonSchemaNode | boolean;
   items?: JsonSchemaNode;
   'x-aura-tier'?: number;
   'x-aura-reload'?: string;
+  'x-aura-reload-tier'?: string;
   'x-aura-biometric'?: string;
   'x-aura-mesh-scope'?: string;
   'x-aura-group'?: string;
   'x-aura-widget'?: string;
+  'x-aura-label'?: string;
+  'x-aura-help'?: string;
+  'x-aura-unit'?: string;
+  'x-aura-order'?: number;
   'x-aura-secret-ref'?: boolean;
 }
 
@@ -1126,11 +1371,16 @@ export type SettingsSection =
   | 'projects'
   | 'models'
   | 'personas'
-  | 'nodes'
-  | 'mesh'
   | 'secrets'
   | 'channels'
-  | 'security'
+  | 'self_improvement'
+  | 'cognition'
+  | 'media'
+  | 'tools'
   | 'broadcast'
+  | 'security'
+  | 'nodes'
+  | 'mesh'
+  | 'operations'
   | 'advanced'
   | 'revisions';

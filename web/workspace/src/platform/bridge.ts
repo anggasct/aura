@@ -18,6 +18,7 @@ import {
   signPayloadP256,
 } from './crypto';
 import { getWebAuthnUnlockProof, isWebAuthnSupported } from './webauthn';
+import { reportApiFailure } from './telemetry';
 import {
   AUDIO_TAG_OUT,
   WebSocketRealtimeClient,
@@ -198,7 +199,11 @@ export class WebRuntimeBridge implements RuntimeBridge {
   async request<T>(path: string, options: BridgeRequestOptions = {}): Promise<T> {
     const resp = await this.requestRaw(path, options);
     if (resp.status < 200 || resp.status >= 300) {
-      throw await parseApiErrorResponse(resp);
+      const err = await parseApiErrorResponse(resp);
+      if (err.status >= 500) {
+        reportApiFailure({ path, status: err.status, code: err.code, message: err.message });
+      }
+      throw err;
     }
     if (resp.status === 204) {
       return undefined as T;
@@ -371,7 +376,11 @@ export class TauriRuntimeBridge implements RuntimeBridge {
   async request<T>(path: string, options: BridgeRequestOptions = {}): Promise<T> {
     const resp = await this.requestRaw(path, options);
     if (resp.status < 200 || resp.status >= 300) {
-      throw await parseApiErrorResponse(resp);
+      const err = await parseApiErrorResponse(resp);
+      if (err.status >= 500) {
+        reportApiFailure({ path, status: err.status, code: err.code, message: err.message });
+      }
+      throw err;
     }
     if (resp.status === 204) {
       return undefined as T;

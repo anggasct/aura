@@ -2,15 +2,15 @@ import { useEffect, useState } from 'react';
 import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
 import type {
   DiscoveredModel,
-  DiscoverModelsResponse,
   SetupStatusResponse,
   TestConnectionResponse,
 } from '../../api/types';
-import { AuraBrandMark, CheckCircleIcon, FingerprintIcon, ShieldLockIcon } from '../../components/Icons';
-import { ModelDiscoveryPicker } from '../../components/ModelDiscoveryPicker';
+import { AuraBrandMark, CheckCircleIcon, FingerprintIcon, RefreshIcon, ShieldLockIcon } from '../../components/Icons';
+import { formatContextTokens } from '../../components/ModelDiscoveryPicker';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import { canonicalJson, generateAndStoreDeviceKey, sha256Hex } from '../../platform/crypto';
 import { createWebAuthnCredential, isWebAuthnSupported } from '../../platform/webauthn';
+import { formatPricingPill, slugifyModelKey } from '../settings/ModelsScreen';
 
 interface SetupWizardProps {
   client: AuraWorkspaceClient;
@@ -19,11 +19,46 @@ interface SetupWizardProps {
 }
 
 const PROVIDER_PRESETS = [
-  { id: 'anthropic', label: 'Anthropic', defaultModel: 'claude-sonnet-4-5', secretName: 'anthropic_api_key' },
-  { id: 'openai', label: 'OpenAI', defaultModel: 'gpt-4.1', secretName: 'openai_api_key' },
-  { id: 'gemini', label: 'Google Gemini', defaultModel: 'gemini-2.5-pro', secretName: 'gemini_api_key' },
-  { id: 'openrouter', label: 'OpenRouter', defaultModel: 'anthropic/claude-sonnet-4-5', secretName: 'openrouter_api_key' },
-  { id: 'ollama', label: 'Local Ollama', defaultModel: 'llama3.3', secretName: '' },
+  {
+    id: 'anthropic',
+    label: 'Anthropic',
+    protocol: 'anthropic_messages',
+    defaultModel: 'claude-sonnet-4-5',
+    secretName: 'anthropic_api_key',
+    defaultBaseUrl: 'https://api.anthropic.com',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    protocol: 'openai_responses',
+    defaultModel: 'gpt-4.1',
+    secretName: 'openai_api_key',
+    defaultBaseUrl: 'https://api.openai.com/v1',
+  },
+  {
+    id: 'gemini',
+    label: 'Google Gemini',
+    protocol: 'gemini_native',
+    defaultModel: 'gemini-2.5-pro',
+    secretName: 'gemini_api_key',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    protocol: 'openai_chat_compat',
+    defaultModel: 'anthropic/claude-sonnet-4-5',
+    secretName: 'openrouter_api_key',
+    defaultBaseUrl: 'https://openrouter.ai/api/v1',
+  },
+  {
+    id: 'ollama',
+    label: 'Local Ollama',
+    protocol: 'openai_chat_compat',
+    defaultModel: 'llama3.3',
+    secretName: '',
+    defaultBaseUrl: 'http://127.0.0.1:11434/v1',
+  },
 ];
 
 export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizardProps) {
@@ -36,13 +71,14 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
   const [passkeyWarning, setPasskeyWarning] = useState<string | null>(null);
 
   const [provider, setProvider] = useState('anthropic');
-  const [modelName, setModelName] = useState('claude-sonnet-4-5');
-  const [contextTokens, setContextTokens] = useState<number | null>(null);
+  const [primaryModel, setPrimaryModel] = useState<DiscoveredModel>({ id: 'claude-sonnet-4-5', context_tokens: 200000 });
+  const [fastModel, setFastModel] = useState<DiscoveredModel | null>(null);
   const [apiKey, setApiKey] = useState('');
   const [probeResult, setProbeResult] = useState<TestConnectionResponse | null>(null);
-  const [discoverLoading, setDiscoverLoading] = useState(false);
-  const [discoverResult, setDiscoverResult] = useState<DiscoverModelsResponse | null>(null);
-  const [discoverError, setDiscoverError] = useState<string | null>(null);
+  const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModel[]>([]);
+  const [discoverySupported, setDiscoverySupported] = useState<boolean | null>(null);
+  const [showCustomModelInput, setShowCustomModelInput] = useState(false);
+  const [modelSearch, setModelSearch] = useState('');
 
   const [personaName, setPersonaName] = useState('Aura');
   const [personaSoul, setPersonaSoul] = useState('You are Aura, a calm, direct personal AI assistant.');
@@ -118,11 +154,12 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
     }
   };
 
-  const handleTestProvider = async () => {
+  const handleConnectAndDiscover = async () => {
     setError(null);
     setProbeResult(null);
-    setPhase('Probing provider connectivity');
+    setPhase('Connecting to provider & discovering available models');
     try {
+      let res: TestConnectionResponse;
       if (provider === 'ollama') {
         const baseUrl = 'http://127.0.0.1:11434/api/tags';
         const payloadSHA = await sha256Hex(
@@ -142,50 +179,53 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
           payloadSha256: ch.payload_sha256,
           webauthnOptions: ch.webauthn_options,
         });
-        const res = await client.testConnection({
+        res = await client.testConnection({
           kind: 'model',
           provider,
           baseUrl,
           allowPrivateEndpoint: true,
           unlockProof: proof,
         });
-        setProbeResult(res);
       } else {
-        const res = await client.testConnection({
+        res = await client.testConnection({
           kind: 'model',
           provider,
           transientCredential: apiKey.trim() || undefined,
         });
-        setProbeResult(res);
+      }
+      setProbeResult(res);
+
+      let models = res.discovered_models || [];
+      let supported = res.discovery_supported;
+
+      if (res.ok && models.length === 0 && supported !== false) {
+        try {
+          const disc = await client.discoverModels({
+            provider,
+            transient_credential: apiKey.trim() || undefined,
+          });
+          if (disc.ok) {
+            models = disc.models || [];
+            supported = disc.discovery_supported ?? true;
+          }
+        } catch {
+          supported = false;
+        }
+      }
+
+      setDiscoveredModels(models);
+      setDiscoverySupported(supported ?? (models.length > 0));
+      if (models.length > 0) {
+        setPrimaryModel(models[0]);
+      } else if (supported === false || !res.ok) {
+        setShowCustomModelInput(true);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Provider probe failed');
+      setDiscoverySupported(false);
+      setShowCustomModelInput(true);
+      setError(err instanceof Error ? err.message : 'Provider connection failed');
     } finally {
       setPhase(null);
-    }
-  };
-
-  const handleFetchModels = async () => {
-    setDiscoverLoading(true);
-    setDiscoverError(null);
-    try {
-      const res = await client.discoverModels({
-        provider,
-        transient_credential: apiKey.trim() || undefined,
-      });
-      setDiscoverResult(res);
-    } catch (err) {
-      setDiscoverResult(null);
-      setDiscoverError(err instanceof Error ? err.message : 'Model discovery failed');
-    } finally {
-      setDiscoverLoading(false);
-    }
-  };
-
-  const handleSelectDiscoveredModel = (m: DiscoveredModel) => {
-    setModelName(m.id);
-    if (m.context_tokens && m.context_tokens > 0) {
-      setContextTokens(m.context_tokens);
     }
   };
 
@@ -237,35 +277,71 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         telegramSecretStored = true;
       }
 
-      const primaryModelDef =
+      const buildDef = (m: DiscoveredModel) =>
         preset.id === 'ollama'
           ? {
               protocol: 'openai_chat_compat',
-              model: modelName.trim() || preset.defaultModel,
+              model: m.id.trim() || preset.defaultModel,
               base_url: 'http://127.0.0.1:11434/v1',
               capabilities: {
                 egress_zone: 'local',
-                context_tokens: contextTokens && contextTokens > 0 ? contextTokens : 131072,
+                context_tokens: m.context_tokens && m.context_tokens > 0 ? m.context_tokens : 131072,
                 tokenizer: 'heuristic',
               },
             }
           : {
               provider: preset.id,
-              model: modelName.trim() || preset.defaultModel,
+              model: m.id.trim() || preset.defaultModel,
               ...(apiKeyRef ? { api_key_ref: apiKeyRef } : {}),
-              ...(contextTokens && contextTokens > 0 ? { capabilities: { context_tokens: contextTokens } } : {}),
+              ...(m.context_tokens && m.context_tokens > 0 ? { capabilities: { context_tokens: m.context_tokens } } : {}),
             };
+
+      const primaryKey = slugifyModelKey(preset.id, primaryModel.id || preset.defaultModel);
+      const definitions: Record<string, unknown> = {
+        [primaryKey]: buildDef(primaryModel),
+      };
+      let auxKey = primaryKey;
+      if (fastModel && fastModel.id !== primaryModel.id) {
+        auxKey = slugifyModelKey(preset.id, fastModel.id, new Set([primaryKey]));
+        definitions[auxKey] = buildDef(fastModel);
+      }
 
       const patch: Record<string, unknown> = {
         models: {
-          definitions: {
-            primary: primaryModelDef,
-            auxiliary: primaryModelDef,
+          ...(preset.id !== 'ollama' && apiKeyRef
+            ? {
+                providers: {
+                  [preset.id]: {
+                    protocol: preset.protocol,
+                    base_url: preset.defaultBaseUrl,
+                    api_key_ref: apiKeyRef,
+                  },
+                },
+              }
+            : {}),
+          definitions,
+          routing: {
+            agent: 'default',
+            summarize: 'auxiliary',
+            title: 'auxiliary',
+            curation: 'auxiliary',
+            compression: 'auxiliary',
+            profiling: 'auxiliary',
           },
+          ...(fastModel
+            ? {
+                adaptive: {
+                  enabled: true,
+                  fast_route: auxKey,
+                  deep_route: primaryKey,
+                },
+              }
+            : {}),
         },
         model_routes: {
-          default: { candidates: ['primary'] },
-          auxiliary: { candidates: ['auxiliary'] },
+          default: { candidates: [primaryKey] },
+          primary: { candidates: [primaryKey] },
+          auxiliary: { candidates: [auxKey] },
         },
         agents: {
           definitions: [
@@ -343,6 +419,14 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
       </div>
     );
   }
+
+  const filteredDiscovered = modelSearch.trim()
+    ? discoveredModels.filter(
+        (m) =>
+          m.id.toLowerCase().includes(modelSearch.trim().toLowerCase()) ||
+          (m.display_name || '').toLowerCase().includes(modelSearch.trim().toLowerCase()),
+      )
+    : discoveredModels;
 
   return (
     <div className="wizard-shell">
@@ -444,10 +528,12 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
                   onChange={(e) => {
                     const next = PROVIDER_PRESETS.find((p) => p.id === e.target.value);
                     setProvider(e.target.value);
-                    setContextTokens(null);
-                    setDiscoverResult(null);
-                    setDiscoverError(null);
-                    if (next) setModelName(next.defaultModel);
+                    setProbeResult(null);
+                    setDiscoveredModels([]);
+                    setDiscoverySupported(null);
+                    setShowCustomModelInput(false);
+                    setFastModel(null);
+                    if (next) setPrimaryModel({ id: next.defaultModel });
                   }}
                 >
                   {PROVIDER_PRESETS.map((p) => (
@@ -457,41 +543,41 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
                   ))}
                 </select>
               </div>
-              <div className="field">
-                <label className="field-label" htmlFor="wizard-model">
-                  Primary Model ID
-                </label>
-                <input
-                  id="wizard-model"
-                  className="input mono"
-                  value={modelName}
-                  onChange={(e) => setModelName(e.target.value)}
-                />
-              </div>
+              {provider !== 'ollama' && (
+                <div className="field">
+                  <label className="field-label" htmlFor="wizard-api-key">
+                    API Key (stored encrypted in vault://)
+                  </label>
+                  <input
+                    id="wizard-api-key"
+                    type="password"
+                    className="input mono"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="sk-..."
+                    autoComplete="off"
+                  />
+                </div>
+              )}
             </div>
-            <div className="field">
-              <label className="field-label" htmlFor="wizard-api-key">
-                API Key (stored encrypted in vault://)
-              </label>
-              <input
-                id="wizard-api-key"
-                type="password"
-                className="input mono"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder="sk-..."
-                autoComplete="off"
-              />
+
+            <div className="row-actions" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleConnectAndDiscover()}
+                disabled={phase !== null}
+                data-testid="wizard-connect-discover"
+              >
+                <RefreshIcon size={14} />
+                <span>Connect &amp; Discover</span>
+              </button>
+              <span className="badge badge-global mono">
+                Primary: {primaryModel.id}
+                {fastModel ? ` · Fast: ${fastModel.id}` : ''}
+              </span>
             </div>
-            <ModelDiscoveryPicker
-              loading={discoverLoading}
-              result={discoverResult}
-              error={discoverError}
-              selectedModelId={modelName}
-              disabled={phase !== null}
-              onFetch={() => void handleFetchModels()}
-              onSelect={handleSelectDiscoveredModel}
-            />
+
             {probeResult && (
               <div className={`banner ${probeResult.ok ? 'banner-success' : 'banner-danger'}`}>
                 <span>
@@ -500,10 +586,98 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
                 </span>
               </div>
             )}
-            <div className="row-actions" style={{ justifyContent: 'space-between' }}>
-              <button type="button" className="btn" onClick={() => void handleTestProvider()} disabled={phase !== null}>
-                Test Connection
-              </button>
+
+            {discoveredModels.length > 0 && (
+              <div
+                className="card card-compact"
+                style={{ background: 'var(--bg-subtle)' }}
+                data-testid="wizard-discovered-models"
+              >
+                {discoveredModels.length > 4 && (
+                  <input
+                    type="search"
+                    className="input input-sm mono"
+                    placeholder="Filter discovered models..."
+                    aria-label="Filter discovered models"
+                    value={modelSearch}
+                    onChange={(e) => setModelSearch(e.target.value)}
+                  />
+                )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 240, overflowY: 'auto' }}>
+                  {filteredDiscovered.map((m) => {
+                    const isPrimary = primaryModel.id === m.id;
+                    const isFast = fastModel?.id === m.id;
+                    const ctxLabel = formatContextTokens(m.context_tokens);
+                    const priceLabel = formatPricingPill(m.pricing);
+                    return (
+                      <div
+                        key={m.id}
+                        className="card card-compact"
+                        style={{ background: 'var(--bg-surface)' }}
+                        data-testid={`discovered-model-${m.id}`}
+                      >
+                        <div className="row-actions" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <strong className="mono" style={{ fontSize: 12.5 }}>
+                              {m.id}
+                            </strong>
+                            <div className="row-actions" style={{ gap: 4, flexWrap: 'wrap' }}>
+                              {ctxLabel && <span className="badge mono">{ctxLabel}</span>}
+                              {m.capabilities?.vision && <span className="badge">Vision</span>}
+                              {m.capabilities?.tools && <span className="badge">Tools</span>}
+                              {m.capabilities?.reasoning && <span className="badge badge-global">Reasoning</span>}
+                              {priceLabel && <span className="badge mono">{priceLabel}</span>}
+                            </div>
+                          </div>
+                          <div className="row-actions" style={{ gap: 6 }}>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${isPrimary ? 'btn-primary' : ''}`}
+                              onClick={() => setPrimaryModel(m)}
+                            >
+                              Primary
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${isFast ? 'btn-primary' : ''}`}
+                              onClick={() => setFastModel((prev) => (prev?.id === m.id ? null : m))}
+                            >
+                              Fast
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {showCustomModelInput || discoverySupported === false ? (
+              <div className="field" data-testid="wizard-custom-model-fallback">
+                <label className="field-label" htmlFor="wizard-model">
+                  Custom Primary Model ID
+                </label>
+                <input
+                  id="wizard-model"
+                  className="input mono"
+                  value={primaryModel.id}
+                  onChange={(e) => setPrimaryModel({ ...primaryModel, id: e.target.value })}
+                />
+              </div>
+            ) : (
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setShowCustomModelInput(true)}
+                >
+                  + Custom Model ID…
+                </button>
+              </div>
+            )}
+
+            <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
               <button type="button" className="btn btn-primary" onClick={() => setStep(3)}>
                 Continue to Persona
               </button>

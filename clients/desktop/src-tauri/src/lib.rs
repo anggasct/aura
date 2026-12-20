@@ -1,3 +1,4 @@
+pub mod crash_report;
 pub mod daemon;
 pub mod desktop_ops;
 pub mod error;
@@ -690,6 +691,13 @@ async fn updater_install(
 }
 
 #[tauri::command]
+fn diagnostics_take_pending_crash(
+    state: State<'_, AppState>,
+) -> Result<Option<crash_report::PendingCrashReport>, DesktopError> {
+    crash_report::take_pending_crash(&state.config_dir)
+}
+
+#[tauri::command]
 fn containment_profile() -> ContainmentProfileInfo {
     honest_containment_profile()
 }
@@ -728,6 +736,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
+            crash_report::install_panic_hook(config_dir.clone());
             let state =
                 AppState::build(config_dir).map_err(|err| std::io::Error::other(err.message))?;
             app.manage(state);
@@ -763,6 +772,7 @@ pub fn run() {
             panic_kill_switch,
             updater_check,
             updater_install,
+            diagnostics_take_pending_crash,
             containment_profile,
             hybrid_mesh_status,
         ])

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type {
   ConfigDocumentResponse,
   DiscoveredModel,
@@ -7,8 +7,8 @@ import type {
   SecretMeta,
   TestConnectionResponse,
 } from '../../api/types';
-import { CheckCircleIcon, EditIcon, FingerprintIcon, PlusIcon, TrashIcon } from '../../components/Icons';
-import { ModelDiscoveryPicker } from '../../components/ModelDiscoveryPicker';
+import { CheckCircleIcon, FingerprintIcon, PlusIcon, RefreshIcon, SparklesIcon } from '../../components/Icons';
+import { formatContextTokens } from '../../components/ModelDiscoveryPicker';
 import { PhaseProgress } from '../../components/PhaseProgress';
 
 interface ModelsScreenProps {
@@ -18,12 +18,65 @@ interface ModelsScreenProps {
   onTestConnection: (params: {
     kind: string;
     provider: string;
+    protocol?: string;
     baseUrl?: string;
     credentialRef?: string;
     allowPrivateEndpoint?: boolean;
   }) => Promise<TestConnectionResponse>;
   onDiscoverModels?: (params: DiscoverModelsRequest) => Promise<DiscoverModelsResponse>;
+  onPutSecret?: (name: string, value: string, meshScope: 'global' | 'node_local') => Promise<boolean | void>;
+  onOpenSecretMigration?: () => void;
 }
+
+const BUILTIN_PROVIDERS = [
+  {
+    id: 'anthropic',
+    label: 'Anthropic',
+    protocol: 'anthropic_messages',
+    defaultBaseUrl: 'https://api.anthropic.com',
+    suggestedSecret: 'anthropic_api_key',
+    requiresKey: true,
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    protocol: 'openai_responses',
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    suggestedSecret: 'openai_api_key',
+    requiresKey: true,
+  },
+  {
+    id: 'gemini',
+    label: 'Google Gemini',
+    protocol: 'gemini_native',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com',
+    suggestedSecret: 'gemini_api_key',
+    requiresKey: true,
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    protocol: 'openai_chat_compat',
+    defaultBaseUrl: 'https://openrouter.ai/api/v1',
+    suggestedSecret: 'openrouter_api_key',
+    requiresKey: true,
+  },
+  {
+    id: 'ollama',
+    label: 'Local Ollama',
+    protocol: 'openai_chat_compat',
+    defaultBaseUrl: 'http://127.0.0.1:11434/v1',
+    suggestedSecret: '',
+    requiresKey: false,
+  },
+] as const;
+
+const PROTOCOL_OPTIONS = [
+  { id: 'openai_chat_compat', label: 'OpenAI Chat Compat' },
+  { id: 'openai_responses', label: 'OpenAI Responses' },
+  { id: 'anthropic_messages', label: 'Anthropic Messages' },
+  { id: 'gemini_native', label: 'Gemini Native' },
+];
 
 function isPrivateOrLoopbackUrl(rawUrl: string): boolean {
   try {
@@ -42,129 +95,196 @@ function isPrivateOrLoopbackUrl(rawUrl: string): boolean {
   }
 }
 
-const BUILTIN_PROVIDER_OPTIONS = [
-  { id: 'anthropic', label: 'Anthropic' },
-  { id: 'openai', label: 'OpenAI' },
-  { id: 'gemini', label: 'Google Gemini' },
-  { id: 'openrouter', label: 'OpenRouter' },
-  { id: 'ollama', label: 'Local Ollama' },
-];
+export function slugifyModelKey(providerId: string, modelId: string, existingKeys?: Set<string>): string {
+  const raw = `${providerId}_${modelId}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  let base = raw || 'model';
+  if (!/^[a-z]/.test(base)) {
+    base = `m_${base}`;
+  }
+  base = base.slice(0, 44);
+  if (base.length < 2) {
+    base = `${base}_m`;
+  }
+  if (!existingKeys || !existingKeys.has(base)) {
+    return base;
+  }
+  for (let i = 2; i < 100; i++) {
+    const candidate = `${base.slice(0, 44)}_${i}`;
+    if (!existingKeys.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `${base.slice(0, 40)}_${Date.now() % 10000}`;
+}
 
-const PROTOCOL_OPTIONS = [
-  { id: 'openai_chat_compat', label: 'OpenAI Chat Compat' },
-  { id: 'openai_responses', label: 'OpenAI Responses' },
-  { id: 'anthropic_messages', label: 'Anthropic Messages' },
-  { id: 'gemini_native', label: 'Gemini Native' },
-  { id: 'ollama', label: 'Ollama' },
-];
+export function formatPricingPill(pricing?: {
+  micros_per_input_token: number;
+  micros_per_output_token: number;
+}): string | null {
+  if (!pricing) return null;
+  if (pricing.micros_per_input_token <= 0 && pricing.micros_per_output_token <= 0) return null;
+  const inPer1M = pricing.micros_per_input_token;
+  const outPer1M = pricing.micros_per_output_token;
+  const fmt = (val: number) => (val >= 1 ? `$${val.toFixed(2)}` : `$${val.toFixed(3)}`);
+  return `${fmt(inPer1M)}/${fmt(outPer1M)} / 1M`;
+}
 
-interface ModelDefDraft {
-  key: string;
-  provider: string;
+interface ProviderCardState {
+  id: string;
+  label: string;
+  isBuiltin: boolean;
   protocol: string;
-  model: string;
   baseUrl: string;
   apiKeyRef: string;
-  contextTokens: string;
+  isCustomStored: boolean;
 }
 
-function defToDraft(key: string, raw: Record<string, unknown>): ModelDefDraft {
-  const caps = (raw.capabilities as Record<string, unknown> | undefined) || {};
-  const rawBaseUrl = String(raw.base_url || '');
-  const rawProvider = String(raw.provider || '');
-  const rawProtocol = String(raw.protocol || '');
-  const isOllama =
-    !rawProvider &&
-    rawProtocol === 'openai_chat_compat' &&
-    (caps.egress_zone === 'local' || rawBaseUrl.includes('11434'));
-  const isCustom = !rawProvider && !isOllama && Boolean(rawProtocol);
-  return {
-    key,
-    provider: isOllama ? 'ollama' : isCustom ? 'custom' : rawProvider || 'anthropic',
-    protocol: rawProtocol || 'openai_chat_compat',
-    model: String(raw.model || ''),
-    baseUrl: rawBaseUrl,
-    apiKeyRef: String(raw.api_key_ref || ''),
-    contextTokens: typeof caps.context_tokens === 'number' && caps.context_tokens > 0 ? String(caps.context_tokens) : '',
+interface ProviderDiscoveryState {
+  loading: boolean;
+  ok?: boolean;
+  status?: number;
+  latencyMs?: number;
+  message?: string;
+  discoverySupported?: boolean;
+  discoveryNote?: string;
+  models: DiscoveredModel[];
+  error?: string;
+}
+
+function inferProviderIdForDef(def: Record<string, unknown>): string {
+  const provider = String(def.provider || '').trim();
+  if (provider) return provider;
+  const baseUrl = String(def.base_url || '');
+  const caps = (def.capabilities as Record<string, unknown> | undefined) || {};
+  if (caps.egress_zone === 'local' || baseUrl.includes('11434')) {
+    return 'ollama';
+  }
+  return 'custom';
+}
+
+function buildDefinitionObject(
+  card: ProviderCardState,
+  model: DiscoveredModel,
+): Record<string, unknown> {
+  const caps = model.capabilities;
+  const ctx = model.context_tokens && model.context_tokens > 0 ? model.context_tokens : card.id === 'ollama' ? 131072 : 128000;
+  const normalizedCaps: Record<string, unknown> = {
+    context_tokens: ctx,
+    streaming: caps?.streaming ?? true,
+    tools: caps?.tools ?? true,
+    structured_output: caps?.structured_output ?? true,
+    vision: caps?.vision ?? false,
+    reasoning: caps?.reasoning ?? false,
+    tokenizer: caps?.tokenizer || (card.id === 'ollama' ? 'heuristic' : 'cl100k_base'),
+    egress_zone: caps?.egress_zone || (card.id === 'ollama' ? 'local' : 'cloud'),
   };
-}
-
-function draftToConfigDef(draft: ModelDefDraft): Record<string, unknown> {
-  const ctxTokens = Number.parseInt(draft.contextTokens.trim(), 10);
-  const hasCtx = Number.isFinite(ctxTokens) && ctxTokens > 0;
-  if (draft.provider === 'ollama') {
+  if (card.id === 'ollama') {
     return {
       protocol: 'openai_chat_compat',
-      model: draft.model.trim(),
-      base_url: draft.baseUrl.trim() || 'http://127.0.0.1:11434/v1',
-      capabilities: {
-        egress_zone: 'local',
-        context_tokens: hasCtx ? ctxTokens : 131072,
-        tokenizer: 'heuristic',
-      },
+      model: model.id,
+      base_url: card.baseUrl.trim() || 'http://127.0.0.1:11434/v1',
+      capabilities: normalizedCaps,
     };
   }
-  if (draft.provider === 'custom') {
-    return {
-      protocol: draft.protocol === 'ollama' ? 'openai_chat_compat' : draft.protocol || 'openai_chat_compat',
-      model: draft.model.trim(),
-      ...(draft.baseUrl.trim() ? { base_url: draft.baseUrl.trim() } : {}),
-      ...(draft.apiKeyRef.trim() ? { api_key_ref: draft.apiKeyRef.trim() } : {}),
-      ...(hasCtx ? { capabilities: { context_tokens: ctxTokens } } : {}),
-    };
-  }
-  return {
-    provider: draft.provider,
-    model: draft.model.trim(),
-    ...(draft.baseUrl.trim() ? { base_url: draft.baseUrl.trim() } : {}),
-    ...(draft.apiKeyRef.trim() ? { api_key_ref: draft.apiKeyRef.trim() } : {}),
-    ...(hasCtx ? { capabilities: { context_tokens: ctxTokens } } : {}),
+  const base: Record<string, unknown> = {
+    model: model.id,
+    capabilities: normalizedCaps,
   };
+  if (card.isBuiltin || card.isCustomStored) {
+    base.provider = card.id;
+  } else {
+    base.protocol = model.recommended_protocol || card.protocol || 'openai_chat_compat';
+  }
+  if (card.baseUrl.trim() && !card.isBuiltin && !card.isCustomStored) {
+    base.base_url = card.baseUrl.trim();
+  }
+  if (card.apiKeyRef.trim() && !card.isCustomStored) {
+    base.api_key_ref = card.apiKeyRef.trim();
+  }
+  return base;
 }
 
-export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection, onDiscoverModels }: ModelsScreenProps) {
+export function ModelsScreen({
+  doc,
+  secrets,
+  onApplyPatch,
+  onTestConnection,
+  onDiscoverModels,
+  onPutSecret,
+  onOpenSecretMigration,
+}: ModelsScreenProps) {
   const modelsCfg = (doc.config.models as Record<string, unknown> | undefined) || {};
   const configuredProviders = (modelsCfg.providers as Record<string, Record<string, unknown>> | undefined) || {};
-  const initialDefs = (modelsCfg.definitions as Record<string, Record<string, unknown>> | undefined) || {
-    primary: { provider: 'anthropic', model: 'claude-sonnet-4-5' },
-  };
-  const initialRoutes = (doc.config.model_routes as Record<string, { candidates?: string[] }> | undefined) || {
-    default: { candidates: [Object.keys(initialDefs)[0] || 'primary'] },
-    auxiliary: { candidates: [Object.keys(initialDefs)[0] || 'primary'] },
-  };
+  const configuredDefs = (modelsCfg.definitions as Record<string, Record<string, unknown>> | undefined) || {};
+  const routesCfg = (doc.config.model_routes as Record<string, { candidates?: string[] }> | undefined) || {};
+  const routingCfg = (modelsCfg.routing as Record<string, string> | undefined) || {};
+  const adaptiveCfg = (modelsCfg.adaptive as Record<string, unknown> | undefined) || {};
   const usageCfg = (doc.config.usage as Record<string, unknown> | undefined) || {};
 
-  const [defsMap, setDefsMap] = useState<Record<string, ModelDefDraft>>(() => {
-    const out: Record<string, ModelDefDraft> = {};
-    for (const [k, v] of Object.entries(initialDefs)) {
-      out[k] = defToDraft(k, v);
+  const defaultCandidates = routesCfg.default?.candidates || routesCfg.primary?.candidates || [];
+  const auxCandidates = routesCfg.auxiliary?.candidates || [];
+  const primaryKey = defaultCandidates[0] || '';
+  const fallbackKeys = defaultCandidates.slice(1, 4);
+  const fastKey = String(adaptiveCfg.fast_route || auxCandidates[0] || '');
+
+  const initialProviderCards = useMemo<ProviderCardState[]>(() => {
+    const map = new Map<string, ProviderCardState>();
+    for (const [provId, preset] of Object.entries(configuredProviders)) {
+      const builtin = BUILTIN_PROVIDERS.find((b) => b.id === provId);
+      map.set(provId, {
+        id: provId,
+        label: builtin ? builtin.label : provId,
+        isBuiltin: Boolean(builtin),
+        protocol: String(preset.protocol || builtin?.protocol || 'openai_chat_compat'),
+        baseUrl: String(preset.base_url || builtin?.defaultBaseUrl || ''),
+        apiKeyRef: String(preset.api_key_ref || ''),
+        isCustomStored: true,
+      });
     }
-    return out;
-  });
+    for (const def of Object.values(configuredDefs)) {
+      const provId = inferProviderIdForDef(def);
+      if (!map.has(provId)) {
+        const builtin = BUILTIN_PROVIDERS.find((b) => b.id === provId);
+        map.set(provId, {
+          id: provId,
+          label: builtin ? builtin.label : provId === 'custom' ? 'Custom Endpoint' : provId,
+          isBuiltin: Boolean(builtin),
+          protocol: String(def.protocol || builtin?.protocol || 'openai_chat_compat'),
+          baseUrl: String(def.base_url || builtin?.defaultBaseUrl || ''),
+          apiKeyRef: String(def.api_key_ref || ''),
+          isCustomStored: false,
+        });
+      } else {
+        const existing = map.get(provId);
+        if (existing && !existing.apiKeyRef && typeof def.api_key_ref === 'string' && def.api_key_ref) {
+          existing.apiKeyRef = def.api_key_ref;
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [configuredProviders, configuredDefs]);
 
-  const [defaultCandidates, setDefaultCandidates] = useState<string[]>(
-    initialRoutes.default?.candidates?.length ? initialRoutes.default.candidates : [Object.keys(initialDefs)[0] || 'primary'],
-  );
-  const [auxCandidates, setAuxCandidates] = useState<string[]>(
-    initialRoutes.auxiliary?.candidates?.length
-      ? initialRoutes.auxiliary.candidates
-      : [Object.keys(initialDefs)[0] || 'primary'],
-  );
+  const [addedCards, setAddedCards] = useState<ProviderCardState[]>([]);
+  const [cardEdits, setCardEdits] = useState<Record<string, Partial<ProviderCardState>>>({});
+  const [discoveryByProvider, setDiscoveryByProvider] = useState<Record<string, ProviderDiscoveryState>>({});
+  const [searchByProvider, setSearchByProvider] = useState<Record<string, string>>({});
+  const [showCustomModelFor, setShowCustomModelFor] = useState<Record<string, boolean>>({});
+  const [customModelIdByProvider, setCustomModelIdByProvider] = useState<Record<string, string>>({});
+  const [customCtxByProvider, setCustomCtxByProvider] = useState<Record<string, string>>({});
 
-  const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [addingNew, setAddingNew] = useState(false);
-  const [draft, setDraft] = useState<ModelDefDraft>({
-    key: '',
-    provider: 'anthropic',
-    protocol: 'openai_chat_compat',
-    model: 'claude-sonnet-4-5',
-    baseUrl: '',
-    apiKeyRef: '',
-    contextTokens: '',
-  });
-  const [discoverLoading, setDiscoverLoading] = useState(false);
-  const [discoverResult, setDiscoverResult] = useState<DiscoverModelsResponse | null>(null);
-  const [discoverError, setDiscoverError] = useState<string | null>(null);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [connectPreset, setConnectPreset] = useState<string>('openrouter');
+  const [connectCustomId, setConnectCustomId] = useState('');
+  const [connectProtocol, setConnectProtocol] = useState('openai_chat_compat');
+  const [connectBaseUrl, setConnectBaseUrl] = useState('https://openrouter.ai/api/v1');
+  const [connectKeyRef, setConnectKeyRef] = useState('');
+  const [inlineSecretMode, setInlineSecretMode] = useState(false);
+  const [inlineSecretName, setInlineSecretName] = useState('openrouter_api_key');
+  const [inlineSecretValue, setInlineSecretValue] = useState('');
 
   const [dailyCap, setDailyCap] = useState(
     String(typeof usageCfg.daily_budget_micros === 'number' ? usageCfg.daily_budget_micros / 1_000_000 : 10),
@@ -172,220 +292,300 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection, onD
   const [monthlyCap, setMonthlyCap] = useState(
     String(typeof usageCfg.monthly_budget_micros === 'number' ? usageCfg.monthly_budget_micros / 1_000_000 : 100),
   );
+
   const [phase, setPhase] = useState<string | null>(null);
-  const [probe, setProbe] = useState<TestConnectionResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const modelKeys = Object.keys(defsMap);
-  const providerOptions = (() => {
-    const seen = new Set<string>();
-    const list: Array<{ id: string; label: string }> = [];
-    for (const id of Object.keys(configuredProviders)) {
-      if (!seen.has(id)) {
-        seen.add(id);
-        list.push({ id, label: `${id} (configured)` });
+  const providerCards = useMemo<ProviderCardState[]>(() => {
+    const combined = [...initialProviderCards];
+    for (const added of addedCards) {
+      if (!combined.some((c) => c.id === added.id)) {
+        combined.push(added);
       }
     }
-    for (const p of BUILTIN_PROVIDER_OPTIONS) {
-      if (!seen.has(p.id)) {
-        seen.add(p.id);
-        list.push(p);
-      }
-    }
-    list.push({ id: 'custom', label: 'Custom Protocol / Endpoint' });
-    return list;
-  })();
-
-  const resetDiscovery = () => {
-    setDiscoverResult(null);
-    setDiscoverError(null);
-  };
-
-  const startAddModel = () => {
-    setError(null);
-    resetDiscovery();
-    setAddingNew(true);
-    setEditingKey(null);
-    setDraft({
-      key: '',
-      provider: 'openai',
-      protocol: 'openai_chat_compat',
-      model: 'gpt-4.1',
-      baseUrl: '',
-      apiKeyRef: '',
-      contextTokens: '',
-    });
-  };
-
-  const startEditModel = (key: string) => {
-    setError(null);
-    resetDiscovery();
-    setAddingNew(false);
-    setEditingKey(key);
-    setDraft({ ...defsMap[key] });
-  };
-
-  const handleDiscoverModels = async () => {
-    if (!onDiscoverModels) return;
-    setDiscoverLoading(true);
-    setDiscoverError(null);
-    try {
-      const req: DiscoverModelsRequest =
-        draft.provider === 'custom'
-          ? {
-              protocol: draft.protocol,
-              base_url: draft.baseUrl.trim() || undefined,
-              credential_ref: draft.apiKeyRef.trim() || undefined,
-            }
-          : {
-              provider: draft.provider,
-              base_url: draft.baseUrl.trim() || undefined,
-              credential_ref: draft.apiKeyRef.trim() || undefined,
-            };
-      const res = await onDiscoverModels(req);
-      setDiscoverResult(res);
-    } catch (err) {
-      setDiscoverResult(null);
-      setDiscoverError(err instanceof Error ? err.message : 'Model discovery failed');
-    } finally {
-      setDiscoverLoading(false);
-    }
-  };
-
-  const handleSelectDiscoveredModel = (m: DiscoveredModel) => {
-    setDraft((prev) => ({
-      ...prev,
-      model: m.id,
-      contextTokens: m.context_tokens && m.context_tokens > 0 ? String(m.context_tokens) : prev.contextTokens,
+    return combined.map((c) => ({
+      ...c,
+      ...(cardEdits[c.id] || {}),
     }));
+  }, [initialProviderCards, addedCards, cardEdits]);
+
+  const findDefinitionKeyForModel = (providerId: string, modelId: string): string | null => {
+    for (const [defKey, def] of Object.entries(configuredDefs)) {
+      const defProv = inferProviderIdForDef(def);
+      if (defProv === providerId && String(def.model || '') === modelId) {
+        return defKey;
+      }
+    }
+    return null;
   };
 
-  const commitDraftToLocal = () => {
-    const cleanKey = draft.key.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-    if (!cleanKey || !draft.model.trim()) {
-      setError('Model definition key and model identifier are required.');
-      return;
-    }
-    setError(null);
-    setDefsMap((prev) => {
-      const next = { ...prev };
-      if (editingKey && editingKey !== cleanKey) {
-        delete next[editingKey];
+  const getModelsForCard = (card: ProviderCardState): DiscoveredModel[] => {
+    const discovered = discoveryByProvider[card.id]?.models || [];
+    const seen = new Set(discovered.map((m) => m.id));
+    const configuredForCard: DiscoveredModel[] = [];
+    for (const def of Object.values(configuredDefs)) {
+      if (inferProviderIdForDef(def) === card.id) {
+        const modelId = String(def.model || '').trim();
+        if (modelId && !seen.has(modelId)) {
+          seen.add(modelId);
+          const caps = (def.capabilities as Record<string, unknown> | undefined) || {};
+          configuredForCard.push({
+            id: modelId,
+            context_tokens: typeof caps.context_tokens === 'number' ? caps.context_tokens : undefined,
+            capabilities: {
+              streaming: Boolean(caps.streaming ?? true),
+              tools: Boolean(caps.tools ?? true),
+              structured_output: Boolean(caps.structured_output ?? true),
+              vision: Boolean(caps.vision ?? false),
+              reasoning: Boolean(caps.reasoning ?? false),
+              tokenizer: String(caps.tokenizer || 'cl100k_base'),
+              egress_zone: String(caps.egress_zone || (card.id === 'ollama' ? 'local' : 'cloud')),
+            },
+          });
+        }
       }
-      next[cleanKey] = { ...draft, key: cleanKey };
-      return next;
-    });
-    if (editingKey && editingKey !== cleanKey) {
-      const remapCandidates = (list: string[]) => {
-        const out: string[] = [];
-        for (const key of list) {
-          const mapped = key === editingKey ? cleanKey : key;
-          if (!out.includes(mapped)) {
-            out.push(mapped);
+    }
+    return [...configuredForCard, ...discovered];
+  };
+
+  const probeAndDiscoverCard = async (card: ProviderCardState) => {
+    setError(null);
+    setDiscoveryByProvider((prev) => ({
+      ...prev,
+      [card.id]: { ...(prev[card.id] || { models: [] }), loading: true, error: undefined },
+    }));
+    const resolvedBaseUrl =
+      card.baseUrl.trim() || (card.id === 'ollama' ? 'http://127.0.0.1:11434/v1' : '');
+    const allowPrivate =
+      card.id === 'ollama' || (resolvedBaseUrl ? isPrivateOrLoopbackUrl(resolvedBaseUrl) : false);
+
+    try {
+      const res = await onTestConnection({
+        kind: 'model',
+        provider: card.id,
+        protocol: card.isBuiltin ? undefined : card.protocol,
+        baseUrl: resolvedBaseUrl || undefined,
+        credentialRef: card.apiKeyRef.trim() || undefined,
+        allowPrivateEndpoint: allowPrivate || undefined,
+      });
+
+      let models = res.discovered_models || [];
+      let discoverySupported = res.discovery_supported;
+      let discoveryNote = res.discovery_note;
+
+      if (res.ok && models.length === 0 && discoverySupported !== false && onDiscoverModels) {
+        try {
+          const disc = await onDiscoverModels({
+            provider: card.isBuiltin || card.isCustomStored ? card.id : undefined,
+            protocol: card.isBuiltin ? undefined : card.protocol,
+            base_url: resolvedBaseUrl || undefined,
+            credential_ref: card.apiKeyRef.trim() || undefined,
+            allow_private_endpoint: allowPrivate || undefined,
+          });
+          if (disc.ok) {
+            models = disc.models || [];
+            discoverySupported = disc.discovery_supported ?? true;
+            discoveryNote = disc.discovery_note || discoveryNote;
+          } else if (disc.error) {
+            discoveryNote = disc.error;
+          }
+        } catch {
+          discoverySupported = false;
+        }
+      }
+
+      setDiscoveryByProvider((prev) => ({
+        ...prev,
+        [card.id]: {
+          loading: false,
+          ok: res.ok,
+          status: res.status,
+          latencyMs: res.latency_ms,
+          message: res.message,
+          discoverySupported: discoverySupported ?? (models.length > 0),
+          discoveryNote,
+          models,
+          error: res.ok ? undefined : res.message || `Probe failed (HTTP ${res.status || 0})`,
+        },
+      }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Provider connection failed';
+      setDiscoveryByProvider((prev) => ({
+        ...prev,
+        [card.id]: {
+          loading: false,
+          ok: false,
+          models: prev[card.id]?.models || [],
+          discoverySupported: false,
+          error: msg,
+        },
+      }));
+    }
+  };
+
+  const handleToggleRole = async (
+    card: ProviderCardState,
+    model: DiscoveredModel,
+    role: 'primary' | 'fallback' | 'fast',
+  ) => {
+    setError(null);
+    setPhase(`Wiring ${model.id} as ${role} → Reloading model.Registry`);
+    try {
+      const existingDefKeys = new Set(Object.keys(configuredDefs));
+      let defKey = findDefinitionKeyForModel(card.id, model.id);
+      const defsPatch: Record<string, unknown> = {};
+
+      if (!defKey) {
+        defKey = slugifyModelKey(card.id, model.id, existingDefKeys);
+        defsPatch[defKey] = buildDefinitionObject(card, model);
+      }
+
+      let nextDefault = defaultCandidates.length > 0 ? [...defaultCandidates] : [defKey];
+      let nextAux = auxCandidates.length > 0 ? [...auxCandidates] : [defKey];
+      const nextRouting: Record<string, string> = { ...routingCfg };
+      const nextAdaptive: Record<string, unknown> = { ...adaptiveCfg };
+
+      if (role === 'primary') {
+        nextDefault = [defKey, ...nextDefault.filter((k) => k !== defKey)].slice(0, 4);
+        nextRouting.agent = 'default';
+        if (nextAdaptive.enabled) {
+          nextAdaptive.deep_route = defKey;
+        }
+      } else if (role === 'fallback') {
+        const head = nextDefault[0] || defKey;
+        const tail = nextDefault.slice(1);
+        if (tail.includes(defKey)) {
+          nextDefault = [head, ...tail.filter((k) => k !== defKey)];
+        } else if (head !== defKey) {
+          nextDefault = [head, ...tail, defKey].slice(0, 4);
+        }
+      } else if (role === 'fast') {
+        nextAux = [defKey, ...nextAux.filter((k) => k !== defKey)].slice(0, 4);
+        nextRouting.summarize = 'auxiliary';
+        nextRouting.title = 'auxiliary';
+        nextRouting.curation = 'auxiliary';
+        nextRouting.compression = 'auxiliary';
+        nextRouting.profiling = 'auxiliary';
+        nextAdaptive.enabled = true;
+        nextAdaptive.fast_route = defKey;
+        if (!nextAdaptive.deep_route && nextDefault[0]) {
+          nextAdaptive.deep_route = nextDefault[0];
+        }
+      }
+
+      const referencedKeys = new Set<string>([
+        ...nextDefault,
+        ...nextAux,
+        ...(typeof nextAdaptive.fast_route === 'string' && nextAdaptive.fast_route ? [nextAdaptive.fast_route] : []),
+        ...(typeof nextAdaptive.deep_route === 'string' && nextAdaptive.deep_route ? [nextAdaptive.deep_route] : []),
+        ...(typeof nextAdaptive.edge_route === 'string' && nextAdaptive.edge_route ? [nextAdaptive.edge_route] : []),
+      ]);
+
+      for (const existingKey of Object.keys(configuredDefs)) {
+        if (!referencedKeys.has(existingKey) && existingKey !== defKey) {
+          const def = configuredDefs[existingKey];
+          const autoKey = slugifyModelKey(inferProviderIdForDef(def), String(def.model || ''));
+          if (existingKey === autoKey || existingKey.startsWith(`${autoKey}_`)) {
+            defsPatch[existingKey] = null;
           }
         }
-        return out;
+      }
+
+      const providersPatch: Record<string, unknown> = {};
+      if (card.id !== 'ollama' && card.id !== 'custom') {
+        const providerEntry: Record<string, unknown> = {
+          ...(configuredProviders[card.id] || {}),
+          protocol: card.protocol,
+          ...(card.baseUrl.trim() ? { base_url: card.baseUrl.trim() } : {}),
+          ...(card.apiKeyRef.trim() ? { api_key_ref: card.apiKeyRef.trim() } : {}),
+        };
+        providersPatch[card.id] = providerEntry;
+      }
+
+      const patch: Record<string, unknown> = {
+        models: {
+          ...(Object.keys(providersPatch).length > 0 ? { providers: providersPatch } : {}),
+          ...(Object.keys(defsPatch).length > 0 ? { definitions: defsPatch } : {}),
+          routing: nextRouting,
+          adaptive: nextAdaptive,
+        },
+        model_routes: {
+          default: { candidates: nextDefault },
+          primary: { candidates: nextDefault },
+          auxiliary: { candidates: nextAux },
+        },
       };
-      setDefaultCandidates(remapCandidates);
-      setAuxCandidates(remapCandidates);
-    } else if (addingNew && !defaultCandidates.includes(cleanKey)) {
-      setDefaultCandidates((prev) => [...prev, cleanKey]);
+
+      await onApplyPatch(patch, `set ${model.id} as ${role} model`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to assign ${role} role`);
+    } finally {
+      setPhase(null);
     }
-    setAddingNew(false);
-    setEditingKey(null);
   };
 
-  const handleDeleteModel = (key: string) => {
-    if (modelKeys.length <= 1) {
-      setError('At least one model definition must remain configured.');
+  const handleConnectNewProvider = async () => {
+    setError(null);
+    const isCustom = connectPreset === 'custom';
+    const provId = isCustom
+      ? connectCustomId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '')
+      : connectPreset;
+    if (!provId) {
+      setError('Enter a provider identifier (lowercase letters, digits, _ or -).');
       return;
     }
-    setDefsMap((prev) => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-    setDefaultCandidates((prev) => prev.filter((k) => k !== key));
-    setAuxCandidates((prev) => prev.filter((k) => k !== key));
-    if (editingKey === key) setEditingKey(null);
-  };
+    const presetMeta = BUILTIN_PROVIDERS.find((b) => b.id === connectPreset);
+    let finalKeyRef = connectKeyRef.trim();
 
-  const toggleRouteCandidate = (
-    list: string[],
-    setter: (next: string[]) => void,
-    key: string,
-  ) => {
-    if (list.includes(key)) {
-      if (list.length <= 1) return;
-      setter(list.filter((k) => k !== key));
-    } else {
-      setter([...list, key]);
+    if (inlineSecretMode && inlineSecretName.trim() && inlineSecretValue.trim() && onPutSecret) {
+      const stored = await onPutSecret(inlineSecretName.trim(), inlineSecretValue.trim(), 'global');
+      if (stored === false) return;
+      finalKeyRef = `vault://${inlineSecretName.trim()}`;
+      setInlineSecretValue('');
+      setInlineSecretMode(false);
     }
+
+    const newCard: ProviderCardState = {
+      id: provId,
+      label: presetMeta ? presetMeta.label : provId,
+      isBuiltin: Boolean(presetMeta),
+      protocol: presetMeta ? presetMeta.protocol : connectProtocol,
+      baseUrl: connectBaseUrl.trim() || presetMeta?.defaultBaseUrl || '',
+      apiKeyRef: finalKeyRef,
+      isCustomStored: isCustom,
+    };
+
+    setAddedCards((prev) => [...prev.filter((c) => c.id !== newCard.id), newCard]);
+    setCardEdits((prev) => ({ ...prev, [newCard.id]: newCard }));
+    setConnectOpen(false);
+    await probeAndDiscoverCard(newCard);
   };
 
-  const handleSaveAll = async () => {
+  const handleSaveSpendCaps = async () => {
     setError(null);
-    setPhase('Validating → Applying multi-model definitions, routes & spend caps → Reloading model.Registry');
+    setPhase('Updating spend caps → Reloading usage.Ledger');
     try {
-      const definitionsPayload: Record<string, unknown> = {};
-      for (const [k, d] of Object.entries(defsMap)) {
-        definitionsPayload[k] = draftToConfigDef(d);
-      }
-      for (const oldKey of Object.keys(initialDefs)) {
-        if (!(oldKey in defsMap)) {
-          definitionsPayload[oldKey] = null;
-        }
-      }
-      const fallbackKey = Object.keys(defsMap)[0];
       await onApplyPatch(
         {
-          models: {
-            definitions: definitionsPayload,
-          },
-          model_routes: {
-            default: { candidates: defaultCandidates.length ? defaultCandidates : [fallbackKey] },
-            auxiliary: { candidates: auxCandidates.length ? auxCandidates : [fallbackKey] },
-          },
           usage: {
             daily_budget_micros: Math.max(0, Math.round((Number(dailyCap) || 0) * 1_000_000)),
             monthly_budget_micros: Math.max(0, Math.round((Number(monthlyCap) || 0) * 1_000_000)),
           },
         },
-        'update multi-model definitions, fallback routes, and spend caps',
+        'update model spend caps',
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save models configuration');
+      setError(err instanceof Error ? err.message : 'Failed to save spend caps');
     } finally {
       setPhase(null);
     }
   };
 
-  const handleProbe = async (target: ModelDefDraft) => {
-    setError(null);
-    setProbe(null);
-    const resolvedBaseUrl =
-      target.baseUrl.trim() || (target.provider === 'ollama' ? 'http://127.0.0.1:11434/api/tags' : '');
-    if (target.provider === 'custom' && !resolvedBaseUrl) {
-      setError('Custom provider requires a Base URL to test connection.');
-      return;
-    }
-    const allowPrivateEndpoint =
-      target.provider === 'ollama' || (resolvedBaseUrl ? isPrivateOrLoopbackUrl(resolvedBaseUrl) : false);
-    setPhase(`Probing ${target.provider} (${target.model})`);
-    try {
-      const res = await onTestConnection({
-        kind: 'model',
-        provider: target.provider,
-        baseUrl: resolvedBaseUrl || undefined,
-        credentialRef: target.apiKeyRef.trim() || undefined,
-        allowPrivateEndpoint: allowPrivateEndpoint || undefined,
-      });
-      setProbe(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Connection probe failed');
-    } finally {
-      setPhase(null);
-    }
+  const describeDefKey = (defKey: string): string => {
+    if (!defKey) return 'Not set';
+    const def = configuredDefs[defKey];
+    if (!def) return defKey;
+    return `${String(def.model || defKey)} (${inferProviderIdForDef(def)})`;
   };
 
   return (
@@ -393,17 +593,23 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection, onD
       <div className="card">
         <div className="card-header">
           <div>
-            <h1 className="card-title">Models, Fallbacks &amp; Budget</h1>
+            <h1 className="card-title">Models &amp; Providers</h1>
             <p className="card-subtitle">
-              Full multi-model CRUD hot-reloaded atomically into <code className="mono">model.Registry</code> and{' '}
-              <code className="mono">usage.Ledger</code>.
+              Connect each provider once with <code className="mono">vault://</code> credentials, auto-discover
+              capabilities, and assign <strong>Primary</strong>, <strong>Fallback</strong>, and <strong>Fast</strong>{' '}
+              roles in 1 tap.
             </p>
           </div>
           <div className="row-actions">
             <span className="badge badge-global">Global Scope · Tier 1</span>
-            <button type="button" className="btn btn-primary btn-sm" onClick={startAddModel}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setConnectOpen((v) => !v)}
+              data-testid="connect-provider-toggle"
+            >
               <PlusIcon size={15} />
-              <span>Add Model</span>
+              <span>Connect Provider</span>
             </button>
           </div>
         </div>
@@ -414,260 +620,462 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection, onD
             <span>{error}</span>
           </div>
         )}
-        {probe && (
-          <div className={`banner ${probe.ok ? 'banner-success' : 'banner-danger'}`}>
-            <span className="row-actions">
-              <CheckCircleIcon size={16} />
-              <span>
-                {probe.ok ? 'Provider reachable' : 'Probe failed'} · HTTP {probe.status || 0} ·{' '}
-                <code className="mono">{probe.latency_ms}ms</code>
+
+        <div className="card card-compact" style={{ background: 'var(--bg-subtle)' }} data-testid="active-roles-strip">
+          <div className="row-actions" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+            <div className="row-actions" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <span className="badge badge-global mono">Primary: {describeDefKey(primaryKey)}</span>
+              <span className="badge mono">
+                Fallback:{' '}
+                {fallbackKeys.length > 0 ? fallbackKeys.map((k) => describeDefKey(k)).join(' → ') : 'None'}
               </span>
+              <span className="badge badge-success mono">
+                <SparklesIcon size={11} /> Fast: {describeDefKey(fastKey)}
+              </span>
+            </div>
+            <span className="badge mono">
+              Adaptive: {adaptiveCfg.enabled ? 'Enabled' : 'Manual'}
             </span>
           </div>
-        )}
-
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Key</th>
-                <th>Provider</th>
-                <th>Model ID</th>
-                <th>API Key Ref</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {modelKeys.map((key) => {
-                const m = defsMap[key];
-                return (
-                  <tr key={key}>
-                    <td className="mono" style={{ fontWeight: 700 }}>
-                      {key}
-                    </td>
-                    <td>{m.provider}</td>
-                    <td className="mono">{m.model}</td>
-                    <td className="mono">{m.apiKeyRef || '—'}</td>
-                    <td style={{ textAlign: 'right' }}>
-                      <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-                        <button type="button" className="btn btn-sm" onClick={() => void handleProbe(m)}>
-                          Test Connection
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-icon"
-                          aria-label={`Edit model ${key}`}
-                          onClick={() => startEditModel(key)}
-                        >
-                          <EditIcon size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-icon"
-                          aria-label={`Delete model ${key}`}
-                          onClick={() => handleDeleteModel(key)}
-                        >
-                          <TrashIcon size={15} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
         </div>
 
-        {(addingNew || editingKey !== null) && (
-          <div className="card card-compact" style={{ background: 'var(--bg-subtle)' }} data-testid="model-editor-form">
-            <strong style={{ fontSize: 14 }}>
-              {addingNew ? 'Add Model Definition' : `Edit Model: ${editingKey}`}
-            </strong>
+        {connectOpen && (
+          <div
+            className="card card-compact"
+            style={{ background: 'var(--bg-subtle)' }}
+            data-testid="connect-provider-form"
+          >
+            <strong style={{ fontSize: 14 }}>Connect LLM Provider</strong>
             <div className="grid-2">
               <div className="field">
-                <label className="field-label" htmlFor="model-def-name">
-                  Definition Key
-                </label>
-                <input
-                  id="model-def-name"
-                  className="input mono"
-                  value={draft.key}
-                  onChange={(e) => setDraft((d) => ({ ...d, key: e.target.value }))}
-                  placeholder="fast_fallback"
-                />
-              </div>
-              <div className="field">
-                <label className="field-label" htmlFor="model-provider">
-                  Provider
+                <label className="field-label" htmlFor="connect-provider-preset">
+                  Provider Preset
                 </label>
                 <select
-                  id="model-provider"
+                  id="connect-provider-preset"
                   className="select"
-                  value={draft.provider}
+                  value={connectPreset}
                   onChange={(e) => {
-                    resetDiscovery();
-                    setDraft((d) => ({ ...d, provider: e.target.value }));
+                    const nextId = e.target.value;
+                    setConnectPreset(nextId);
+                    const meta = BUILTIN_PROVIDERS.find((b) => b.id === nextId);
+                    setConnectBaseUrl(meta?.defaultBaseUrl || '');
+                    setInlineSecretName(meta?.suggestedSecret || 'custom_provider_api_key');
                   }}
                 >
-                  {providerOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
+                  {BUILTIN_PROVIDERS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
                     </option>
                   ))}
+                  <option value="custom">Custom OpenAI-Compatible / Gateway</option>
                 </select>
               </div>
-              {draft.provider === 'custom' && (
-                <div className="field">
-                  <label className="field-label" htmlFor="model-protocol">
-                    Protocol
-                  </label>
-                  <select
-                    id="model-protocol"
-                    className="select"
-                    value={draft.protocol}
-                    onChange={(e) => {
-                      resetDiscovery();
-                      setDraft((d) => ({ ...d, protocol: e.target.value }));
-                    }}
-                  >
-                    {PROTOCOL_OPTIONS.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {connectPreset === 'custom' && (
+                <>
+                  <div className="field">
+                    <label className="field-label" htmlFor="connect-provider-id">
+                      Provider Name
+                    </label>
+                    <input
+                      id="connect-provider-id"
+                      className="input mono"
+                      value={connectCustomId}
+                      onChange={(e) => setConnectCustomId(e.target.value)}
+                      placeholder="router9"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label" htmlFor="connect-provider-protocol">
+                      Protocol
+                    </label>
+                    <select
+                      id="connect-provider-protocol"
+                      className="select"
+                      value={connectProtocol}
+                      onChange={(e) => setConnectProtocol(e.target.value)}
+                    >
+                      {PROTOCOL_OPTIONS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
               )}
               <div className="field">
-                <label className="field-label" htmlFor="model-id">
-                  Model Identifier
+                <label className="field-label" htmlFor="connect-provider-url">
+                  <span>Base URL</span>
+                  {connectPreset === 'custom' && (
+                    <span className="badge badge-warn">
+                      <FingerprintIcon size={11} /> Passkey on Custom Host
+                    </span>
+                  )}
                 </label>
                 <input
-                  id="model-id"
+                  id="connect-provider-url"
                   className="input mono"
-                  value={draft.model}
-                  onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))}
+                  value={connectBaseUrl}
+                  onChange={(e) => setConnectBaseUrl(e.target.value)}
+                  placeholder="https://api.example.com/v1"
                 />
               </div>
-              <div className="field">
-                <label className="field-label" htmlFor="model-context-tokens">
-                  Context Tokens (optional)
-                </label>
-                <input
-                  id="model-context-tokens"
-                  type="number"
-                  className="input mono"
-                  value={draft.contextTokens}
-                  onChange={(e) => setDraft((d) => ({ ...d, contextTokens: e.target.value }))}
-                  placeholder="Auto-filled from Fetch Models"
-                />
-              </div>
-              <div className="field">
-                <label className="field-label" htmlFor="model-secret-ref">
-                  API Key Reference (<code className="mono">vault://</code>)
-                </label>
-                <select
-                  id="model-secret-ref"
-                  className="select mono"
-                  value={draft.apiKeyRef}
-                  onChange={(e) => setDraft((d) => ({ ...d, apiKeyRef: e.target.value }))}
-                >
-                  <option value="">None / Inherit provider</option>
-                  {secrets.map((s) => (
-                    <option key={s.name} value={`vault://${s.name}`}>
-                      vault://{s.name} ({s.mesh_scope})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {connectPreset !== 'ollama' && (
+                <div className="field">
+                  <label className="field-label" htmlFor="connect-provider-secret">
+                    API Key (<code className="mono">vault://</code>)
+                  </label>
+                  <div className="row-actions" style={{ gap: 6 }}>
+                    <select
+                      id="connect-provider-secret"
+                      className="select mono"
+                      style={{ flex: 1 }}
+                      value={connectKeyRef}
+                      onChange={(e) => setConnectKeyRef(e.target.value)}
+                    >
+                      <option value="">Select vault:// secret</option>
+                      {secrets.map((s) => (
+                        <option key={s.name} value={`vault://${s.name}`}>
+                          vault://{s.name}
+                        </option>
+                      ))}
+                    </select>
+                    {onPutSecret && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setInlineSecretMode((v) => !v)}
+                      >
+                        + Add to Vault
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
-            <div className="field">
-              <label className="field-label" htmlFor="model-base-url">
-                <span>Custom Base URL</span>
-                <span className="badge badge-warn">
-                  <FingerprintIcon size={12} /> Passkey Required on Change
-                </span>
-              </label>
-              <input
-                id="model-base-url"
-                className="input mono"
-                value={draft.baseUrl}
-                onChange={(e) => setDraft((d) => ({ ...d, baseUrl: e.target.value }))}
-                placeholder="Optional custom endpoint URL"
-              />
-            </div>
-
-            {onDiscoverModels && (
-              <ModelDiscoveryPicker
-                loading={discoverLoading}
-                result={discoverResult}
-                error={discoverError}
-                selectedModelId={draft.model}
-                disabled={phase !== null}
-                onFetch={() => void handleDiscoverModels()}
-                onSelect={handleSelectDiscoveredModel}
-              />
+            {inlineSecretMode && onPutSecret && (
+              <div className="grid-2">
+                <div className="field">
+                  <label className="field-label" htmlFor="inline-vault-name">
+                    New Vault Secret Name
+                  </label>
+                  <input
+                    id="inline-vault-name"
+                    className="input mono"
+                    value={inlineSecretName}
+                    onChange={(e) => setInlineSecretName(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="inline-vault-value">
+                    API Key (Write-Only)
+                  </label>
+                  <input
+                    id="inline-vault-value"
+                    type="password"
+                    className="input mono"
+                    value={inlineSecretValue}
+                    onChange={(e) => setInlineSecretValue(e.target.value)}
+                    autoComplete="off"
+                  />
+                </div>
+              </div>
             )}
 
             <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setAddingNew(false);
-                  setEditingKey(null);
-                }}
-              >
+              <button type="button" className="btn btn-sm" onClick={() => setConnectOpen(false)}>
                 Cancel
               </button>
-              <button type="button" className="btn btn-primary btn-sm" onClick={commitDraftToLocal}>
-                Apply Model Draft
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void handleConnectNewProvider()}
+                data-testid="connect-provider-submit"
+              >
+                Connect &amp; Discover Models
               </button>
             </div>
           </div>
         )}
+      </div>
 
-        <div className="grid-2">
-          <div className="field">
-            <span className="field-label">Default Route Fallback Chain</span>
-            <div className="row-actions">
-              {modelKeys.map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`btn btn-sm ${defaultCandidates.includes(k) ? 'btn-primary' : ''}`}
-                  onClick={() => toggleRouteCandidate(defaultCandidates, setDefaultCandidates, k)}
-                >
-                  <span className="mono">{k}</span>
-                  {defaultCandidates.includes(k) && (
-                    <span className="mono">#{defaultCandidates.indexOf(k) + 1}</span>
+      {providerCards.map((card) => {
+        const disc = discoveryByProvider[card.id];
+        const allModels = getModelsForCard(card);
+        const searchQ = (searchByProvider[card.id] || '').trim().toLowerCase();
+        const filteredModels = searchQ
+          ? allModels.filter(
+              (m) =>
+                m.id.toLowerCase().includes(searchQ) ||
+                (m.display_name || '').toLowerCase().includes(searchQ) ||
+                (m.owned_by || '').toLowerCase().includes(searchQ),
+            )
+          : allModels;
+        const isLegacyKey = card.apiKeyRef.startsWith('file://');
+        const shouldShowCustomFallback =
+          Boolean(showCustomModelFor[card.id]) ||
+          disc?.discoverySupported === false ||
+          Boolean(disc?.error) ||
+          (disc && disc.ok && disc.models.length === 0);
+
+        return (
+          <div key={card.id} className="card" data-testid={`provider-card-${card.id}`}>
+            <div className="card-header">
+              <div>
+                <div className="row-actions" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <h2 className="card-title">{card.label}</h2>
+                  <span className="badge mono">{card.protocol}</span>
+                  {disc?.ok && (
+                    <span className="badge badge-success mono">
+                      <CheckCircleIcon size={12} /> Connected · {disc.latencyMs ?? 0}ms
+                    </span>
                   )}
+                </div>
+                {card.baseUrl && (
+                  <p className="card-subtitle mono" style={{ fontSize: 12 }}>
+                    {card.baseUrl}
+                  </p>
+                )}
+              </div>
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={disc?.loading || phase !== null}
+                  onClick={() => void probeAndDiscoverCard(card)}
+                  data-testid={`connect-discover-${card.id}`}
+                >
+                  <RefreshIcon size={14} />
+                  <span>{disc?.loading ? 'Discovering...' : 'Connect & Discover'}</span>
                 </button>
-              ))}
+              </div>
+            </div>
+
+            {card.id !== 'ollama' && (
+              <div className="row-actions" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <label className="field-label" htmlFor={`provider-key-${card.id}`} style={{ margin: 0 }}>
+                  Provider API Key:
+                </label>
+                <select
+                  id={`provider-key-${card.id}`}
+                  className="select select-sm mono"
+                  style={{ width: 'auto', minWidth: 220 }}
+                  value={isLegacyKey ? '' : card.apiKeyRef}
+                  onChange={(e) =>
+                    setCardEdits((prev) => ({
+                      ...prev,
+                      [card.id]: { ...(prev[card.id] || {}), apiKeyRef: e.target.value },
+                    }))
+                  }
+                >
+                  <option value="">
+                    {isLegacyKey ? 'Replace legacy file:// with vault://' : 'Select vault:// secret'}
+                  </option>
+                  {secrets.map((s) => (
+                    <option key={s.name} value={`vault://${s.name}`}>
+                      vault://{s.name}
+                    </option>
+                  ))}
+                </select>
+                {isLegacyKey && (
+                  <button
+                    type="button"
+                    className="btn btn-sm badge-warn"
+                    onClick={onOpenSecretMigration}
+                    data-testid={`provider-legacy-badge-${card.id}`}
+                  >
+                    Legacy file:// · Migrate
+                  </button>
+                )}
+              </div>
+            )}
+
+            {disc?.error && (
+              <div className="banner banner-danger" role="alert" data-testid={`provider-error-${card.id}`}>
+                <span>{disc.error}</span>
+              </div>
+            )}
+
+            {disc?.discoveryNote && (
+              <div className="banner banner-warn" role="status">
+                <span>{disc.discoveryNote}</span>
+              </div>
+            )}
+
+            {allModels.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {allModels.length > 3 && (
+                  <input
+                    type="search"
+                    className="input input-sm mono"
+                    aria-label={`Search ${card.label} models`}
+                    placeholder={`Search ${allModels.length} models...`}
+                    value={searchByProvider[card.id] || ''}
+                    onChange={(e) =>
+                      setSearchByProvider((prev) => ({ ...prev, [card.id]: e.target.value }))
+                    }
+                  />
+                )}
+                <div
+                  style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                  data-testid={`provider-models-${card.id}`}
+                >
+                  {filteredModels.map((m) => {
+                    const defKey = findDefinitionKeyForModel(card.id, m.id);
+                    const isPrimary = Boolean(defKey && primaryKey === defKey);
+                    const fallbackIdx = defKey ? fallbackKeys.indexOf(defKey) : -1;
+                    const isFallback = fallbackIdx >= 0;
+                    const isFast = Boolean(defKey && fastKey === defKey);
+                    const ctxLabel = formatContextTokens(m.context_tokens);
+                    const priceLabel = formatPricingPill(m.pricing);
+
+                    return (
+                      <div
+                        key={m.id}
+                        className="card card-compact"
+                        style={{
+                          background: isPrimary || isFast ? 'var(--bg-subtle)' : 'var(--bg-surface)',
+                          borderColor: isPrimary ? 'var(--accent-bg)' : undefined,
+                        }}
+                        data-testid={`provider-model-row-${m.id}`}
+                      >
+                        <div
+                          className="row-actions"
+                          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}
+                        >
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+                            <strong className="mono" style={{ fontSize: 13 }}>
+                              {m.id}
+                            </strong>
+                            <div className="row-actions" style={{ flexWrap: 'wrap', gap: 4 }}>
+                              {m.display_name && m.display_name !== m.id && (
+                                <span className="field-hint">{m.display_name}</span>
+                              )}
+                              {ctxLabel && <span className="badge mono">{ctxLabel}</span>}
+                              {m.capabilities?.vision && <span className="badge">Vision</span>}
+                              {m.capabilities?.tools && <span className="badge">Tools</span>}
+                              {m.capabilities?.reasoning && <span className="badge badge-global">Reasoning</span>}
+                              {m.capabilities?.egress_zone === 'local' && (
+                                <span className="badge badge-success">Local</span>
+                              )}
+                              {priceLabel && <span className="badge mono">{priceLabel}</span>}
+                            </div>
+                          </div>
+
+                          <div className="row-actions" style={{ gap: 6, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              aria-pressed={isPrimary}
+                              disabled={phase !== null}
+                              className={`btn btn-sm ${isPrimary ? 'btn-primary' : ''}`}
+                              onClick={() => void handleToggleRole(card, m, 'primary')}
+                              data-testid={`role-primary-${m.id}`}
+                            >
+                              Primary
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={isFallback}
+                              disabled={phase !== null || isPrimary}
+                              className={`btn btn-sm ${isFallback ? 'btn-primary' : ''}`}
+                              onClick={() => void handleToggleRole(card, m, 'fallback')}
+                              data-testid={`role-fallback-${m.id}`}
+                            >
+                              {isFallback ? `Fallback #${fallbackIdx + 1}` : 'Fallback'}
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={isFast}
+                              disabled={phase !== null}
+                              className={`btn btn-sm ${isFast ? 'btn-primary' : ''}`}
+                              onClick={() => void handleToggleRole(card, m, 'fast')}
+                              data-testid={`role-fast-${m.id}`}
+                            >
+                              Fast
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {!shouldShowCustomFallback ? (
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setShowCustomModelFor((prev) => ({ ...prev, [card.id]: true }))}
+                    data-testid={`show-custom-model-${card.id}`}
+                  >
+                    + Custom Model ID…
+                  </button>
+                </div>
+              ) : (
+                <div
+                  className="card card-compact"
+                  style={{ background: 'var(--bg-subtle)' }}
+                  data-testid={`custom-model-fallback-${card.id}`}
+                >
+                  <span className="field-label">Custom Model Fallback</span>
+                  <div className="row-actions" style={{ flexWrap: 'wrap', gap: 8 }}>
+                    <input
+                      aria-label={`Custom Model ID for ${card.label}`}
+                      className="input input-sm mono"
+                      style={{ flex: 2, minWidth: 200 }}
+                      placeholder="provider/custom-model-id"
+                      value={customModelIdByProvider[card.id] || ''}
+                      onChange={(e) =>
+                        setCustomModelIdByProvider((prev) => ({ ...prev, [card.id]: e.target.value }))
+                      }
+                    />
+                    <input
+                      aria-label={`Context tokens for ${card.label}`}
+                      type="number"
+                      className="input input-sm mono"
+                      style={{ width: 130 }}
+                      placeholder="128000 ctx"
+                      value={customCtxByProvider[card.id] || ''}
+                      onChange={(e) =>
+                        setCustomCtxByProvider((prev) => ({ ...prev, [card.id]: e.target.value }))
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!(customModelIdByProvider[card.id] || '').trim() || phase !== null}
+                      onClick={() => {
+                        const modelId = (customModelIdByProvider[card.id] || '').trim();
+                        if (!modelId) return;
+                        const ctx = Number.parseInt(customCtxByProvider[card.id] || '', 10);
+                        void handleToggleRole(
+                          card,
+                          {
+                            id: modelId,
+                            context_tokens: Number.isFinite(ctx) && ctx > 0 ? ctx : 128000,
+                          },
+                          'primary',
+                        );
+                        setCustomModelIdByProvider((prev) => ({ ...prev, [card.id]: '' }));
+                      }}
+                    >
+                      Use as Primary
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
+        );
+      })}
 
-          <div className="field">
-            <span className="field-label">Auxiliary Route Fallback Chain</span>
-            <div className="row-actions">
-              {modelKeys.map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`btn btn-sm ${auxCandidates.includes(k) ? 'btn-primary' : ''}`}
-                  onClick={() => toggleRouteCandidate(auxCandidates, setAuxCandidates, k)}
-                >
-                  <span className="mono">{k}</span>
-                  {auxCandidates.includes(k) && (
-                    <span className="mono">#{auxCandidates.indexOf(k) + 1}</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
+      <div className="card">
+        <h2 className="card-title">Spend Caps</h2>
         <div className="grid-2">
           <div className="field">
             <label className="field-label" htmlFor="usage-daily-cap">
@@ -694,10 +1102,14 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection, onD
             />
           </div>
         </div>
-
         <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-          <button type="button" className="btn btn-primary" onClick={() => void handleSaveAll()} disabled={phase !== null}>
-            Save Models &amp; Budget
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => void handleSaveSpendCaps()}
+            disabled={phase !== null}
+          >
+            Save Spend Caps
           </button>
         </div>
       </div>
