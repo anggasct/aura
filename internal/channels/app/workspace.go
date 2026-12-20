@@ -1,0 +1,716 @@
+package appchannel
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/workspace"
+)
+
+const (
+	workspaceDefaultTreeDepth = 3
+	workspaceMaxTreeDepth     = 6
+	workspaceMaxTreeEntries   = 500
+	workspaceMaxFileBytes     = 256 << 10
+	workspaceMaxDiffBytes     = 512 << 10
+	workspaceCheckpointLimit  = 50
+	workspaceGitTimeout       = 10 * time.Second
+)
+
+type WorkspaceCheckpointReader interface {
+	List(ctx context.Context, sessionID string, limit int) ([]workspace.Checkpoint, error)
+	Diff(ctx context.Context, checkpointID string) (workspace.CheckpointDiff, error)
+}
+
+type SecretRedactor interface {
+	Redact(text string) string
+}
+
+type workspaceTreeEntry struct {
+	Name       string    `json:"name"`
+	Path       string    `json:"path"`
+	Kind       string    `json:"kind"`
+	SizeBytes  int64     `json:"size_bytes"`
+	ModifiedAt time.Time `json:"modified_at"`
+}
+
+type workspaceTreeResponse struct {
+	RootLabel string               `json:"root_label"`
+	Path      string               `json:"path"`
+	Entries   []workspaceTreeEntry `json:"entries"`
+	Truncated bool                 `json:"truncated"`
+}
+
+type workspaceFileResponse struct {
+	Path      string `json:"path"`
+	Binary    bool   `json:"binary"`
+	SizeBytes int64  `json:"size_bytes"`
+	MimeHint  string `json:"mime_hint,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Content   string `json:"content,omitempty"`
+}
+
+type workspaceDiffFileStat struct {
+	Path      string `json:"path"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+}
+
+type workspaceDiffResponse struct {
+	Source    string                  `json:"source"`
+	Diff      string                  `json:"diff"`
+	Truncated bool                    `json:"truncated"`
+	Files     []workspaceDiffFileStat `json:"files"`
+}
+
+type workspaceCheckpointItem struct {
+	ID           string    `json:"id"`
+	Kind         string    `json:"kind"`
+	TurnSeq      uint64    `json:"turn_seq"`
+	Label        string    `json:"label,omitempty"`
+	FilesChanged int       `json:"files_changed"`
+	DiffStat     string    `json:"diff_stat,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type workspaceCheckpointsResponse struct {
+	SessionID   string                    `json:"session_id"`
+	Checkpoints []workspaceCheckpointItem `json:"checkpoints"`
+}
+
+func requireOwnerWorkspace(w http.ResponseWriter, dev *appdevice.Device) bool {
+	if dev == nil || dev.PrincipalClass != string(principal.ClassOwner) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "owner device is required for workspace inspection")
+		return false
+	}
+	return requireCap(w, dev, appdevice.CapabilityChat)
+}
+
+func (h *Handler) redactWorkspaceText(raw string) string {
+	if h == nil || h.secretRedactor == nil || raw == "" {
+		return raw
+	}
+	return h.secretRedactor.Redact(raw)
+}
+
+func (h *Handler) routeWorkspace(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, rest string) {
+	if !requireOwnerWorkspace(w, dev) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeAppError(w, http.StatusMethodNotAllowed, ErrorCodeInvalidArgument, "workspace endpoints are strictly read-only")
+		return
+	}
+	switch rest {
+	case "tree":
+		h.handleWorkspaceTree(w, r)
+	case "file":
+		h.handleWorkspaceFile(w, r)
+	case "diff":
+		h.handleWorkspaceDiff(w, r)
+	case "checkpoints":
+		h.handleWorkspaceCheckpoints(w, r, dev)
+	default:
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "workspace endpoint not found")
+	}
+}
+
+func normalizeWorkspaceRelPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "." {
+		return "", nil
+	}
+	if strings.ContainsRune(trimmed, 0) || strings.ContainsRune(trimmed, '\\') {
+		return "", fault.New(ErrorCodeWorkspacePathDenied, "invalid workspace path")
+	}
+	if strings.HasPrefix(trimmed, "/") {
+		return "", fault.New(ErrorCodeWorkspacePathDenied, "absolute workspace paths are forbidden")
+	}
+	parts := strings.Split(trimmed, "/")
+	out := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return "", fault.New(ErrorCodeWorkspacePathDenied, "path traversal is forbidden")
+		}
+		out = append(out, seg)
+	}
+	return strings.Join(out, "/"), nil
+}
+
+func isDeniedWorkspacePath(rel string) bool {
+	if rel == "" {
+		return false
+	}
+	lowerFull := strings.ToLower(rel)
+	if lowerFull == ".git" || strings.HasPrefix(lowerFull, ".git/") || lowerFull == ".git/config" {
+		return true
+	}
+	for _, seg := range strings.Split(lowerFull, "/") {
+		if isDeniedWorkspaceSegment(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDeniedWorkspaceSegment(seg string) bool {
+	if seg == ".git" || seg == ".env" || strings.HasPrefix(seg, ".env.") {
+		return true
+	}
+	if seg == "app-identity.key" || seg == "aura.db" || strings.HasPrefix(seg, "aura.db") {
+		return true
+	}
+	if strings.HasSuffix(seg, ".pem") || strings.HasSuffix(seg, ".key") {
+		return true
+	}
+	if seg == "id_rsa" || strings.HasPrefix(seg, "id_rsa") || seg == "id_ed25519" || strings.HasPrefix(seg, "id_ed25519") {
+		return true
+	}
+	return false
+}
+
+func ensureNoSymlinkInPath(root *os.Root, rel string) error {
+	if rel == "" {
+		return nil
+	}
+	parts := strings.Split(rel, "/")
+	cur := ""
+	for i, seg := range parts {
+		if i == 0 {
+			cur = seg
+		} else {
+			cur += "/" + seg
+		}
+		info, err := root.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			return fault.New(ErrorCodeWorkspacePathDenied, "workspace path access denied")
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fault.New(ErrorCodeWorkspacePathDenied, "symlinks are not permitted in workspace inspection")
+		}
+	}
+	return nil
+}
+
+func (h *Handler) openWorkspaceRoot() (*os.Root, string, error) {
+	wsRoot := strings.TrimSpace(h.workspaceRoot)
+	if wsRoot == "" {
+		return nil, "", fault.New(ErrorCodeUnavailable, "workspace root is not configured")
+	}
+	root, err := os.OpenRoot(wsRoot)
+	if err != nil {
+		return nil, "", fault.New(ErrorCodeUnavailable, "workspace root is unavailable")
+	}
+	return root, filepath.Base(filepath.Clean(wsRoot)), nil
+}
+
+func loadIgnoreForDir(root *os.Root, dirRel string, stack *workspace.IgnoreStack) *workspace.IgnoreStack {
+	for _, ignoreFile := range []string{".gitignore", ".auraignore"} {
+		target := ignoreFile
+		if dirRel != "" {
+			target = dirRel + "/" + ignoreFile
+		}
+		info, err := root.Lstat(target)
+		if err != nil || info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
+			continue
+		}
+		f, err := root.Open(target)
+		if err != nil {
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, workspace.IgnoreMaxBytes))
+		_ = f.Close()
+		if readErr == nil && len(data) > 0 {
+			stack = stack.Push(dirRel, data)
+		}
+	}
+	return stack
+}
+
+func (h *Handler) handleWorkspaceTree(w http.ResponseWriter, r *http.Request) {
+	depth := workspaceDefaultTreeDepth
+	if rawDepth := strings.TrimSpace(r.URL.Query().Get("depth")); rawDepth != "" {
+		parsed, err := strconv.Atoi(rawDepth)
+		if err != nil || parsed < 1 {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "depth must be a positive integer")
+			return
+		}
+		if parsed > workspaceMaxTreeDepth {
+			parsed = workspaceMaxTreeDepth
+		}
+		depth = parsed
+	}
+
+	relPath, err := normalizeWorkspaceRelPath(r.URL.Query().Get("path"))
+	if err != nil {
+		writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "workspace path is denied")
+		return
+	}
+	if isDeniedWorkspacePath(relPath) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "workspace path is denied")
+		return
+	}
+
+	root, rootLabel, err := h.openWorkspaceRoot()
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	defer func() { _ = root.Close() }()
+
+	if relPath != "" {
+		if err := ensureNoSymlinkInPath(root, relPath); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "workspace directory not found")
+				return
+			}
+			writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "workspace path is denied")
+			return
+		}
+		info, statErr := root.Stat(relPath)
+		if statErr != nil {
+			if errors.Is(statErr, fs.ErrNotExist) {
+				writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "workspace directory not found")
+				return
+			}
+			writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "workspace path is denied")
+			return
+		}
+		if !info.IsDir() {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "path must refer to a directory")
+			return
+		}
+	}
+
+	entries := make([]workspaceTreeEntry, 0, 64)
+	truncated := false
+	baseIgnore := loadIgnoreForDir(root, "", workspace.NewIgnoreStack())
+
+	var walk func(dirRel string, currentDepth int, ignore *workspace.IgnoreStack)
+	walk = func(dirRel string, currentDepth int, ignore *workspace.IgnoreStack) {
+		if truncated || currentDepth > depth {
+			return
+		}
+		if dirRel != "" {
+			ignore = loadIgnoreForDir(root, dirRel, ignore)
+		}
+		openTarget := dirRel
+		if openTarget == "" {
+			openTarget = "."
+		}
+		dirFile, openErr := root.Open(openTarget)
+		if openErr != nil {
+			return
+		}
+		dirEntries, readErr := dirFile.ReadDir(-1)
+		_ = dirFile.Close()
+		if readErr != nil {
+			return
+		}
+		slices.SortFunc(dirEntries, func(a, b fs.DirEntry) int {
+			aDir, bDir := a.IsDir(), b.IsDir()
+			if aDir != bDir {
+				if aDir {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.Name(), b.Name())
+		})
+		for _, de := range dirEntries {
+			name := de.Name()
+			if de.Type()&fs.ModeSymlink != 0 {
+				continue
+			}
+			childRel := name
+			if dirRel != "" {
+				childRel = dirRel + "/" + name
+			}
+			if isDeniedWorkspacePath(childRel) {
+				continue
+			}
+			isDir := de.IsDir()
+			if ignore.IsIgnored(childRel, isDir) {
+				continue
+			}
+			if len(entries) >= workspaceMaxTreeEntries {
+				truncated = true
+				return
+			}
+			info, infoErr := de.Info()
+			if infoErr != nil || info.Mode()&fs.ModeSymlink != 0 {
+				continue
+			}
+			kind := "file"
+			size := info.Size()
+			if isDir {
+				kind = "dir"
+				size = 0
+			}
+			entries = append(entries, workspaceTreeEntry{
+				Name:       name,
+				Path:       childRel,
+				Kind:       kind,
+				SizeBytes:  size,
+				ModifiedAt: info.ModTime().UTC(),
+			})
+			if isDir && currentDepth < depth {
+				walk(childRel, currentDepth+1, ignore)
+				if truncated {
+					return
+				}
+			}
+		}
+	}
+
+	walk(relPath, 1, baseIgnore)
+
+	writeJSON(w, http.StatusOK, workspaceTreeResponse{
+		RootLabel: rootLabel,
+		Path:      relPath,
+		Entries:   entries,
+		Truncated: truncated,
+	})
+}
+
+func isBinaryContent(data []byte, truncated bool) (binary bool, valid []byte) {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return true, nil
+	}
+	trimmed := data
+	if truncated {
+		for range 3 {
+			if len(trimmed) == 0 || utf8.Valid(trimmed) {
+				break
+			}
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+	}
+	if !utf8.Valid(trimmed) {
+		return true, nil
+	}
+	return false, trimmed
+}
+
+func (h *Handler) handleWorkspaceFile(w http.ResponseWriter, r *http.Request) {
+	rawPath := r.URL.Query().Get("path")
+	if strings.TrimSpace(rawPath) == "" {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "path query parameter is required")
+		return
+	}
+	relPath, err := normalizeWorkspaceRelPath(rawPath)
+	if err != nil || relPath == "" {
+		writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "workspace path is denied")
+		return
+	}
+	if isDeniedWorkspacePath(relPath) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "workspace path is denied")
+		return
+	}
+
+	root, _, err := h.openWorkspaceRoot()
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	defer func() { _ = root.Close() }()
+
+	if err := ensureNoSymlinkInPath(root, relPath); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "workspace file not found")
+			return
+		}
+		writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "workspace path is denied")
+		return
+	}
+
+	f, err := root.Open(relPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "workspace file not found")
+			return
+		}
+		writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "workspace path is denied")
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		writeAppError(w, http.StatusForbidden, ErrorCodeWorkspacePathDenied, "workspace file stat failed")
+		return
+	}
+	if info.IsDir() {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "path refers to a directory")
+		return
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, workspaceMaxFileBytes+1))
+	if err != nil {
+		writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to read workspace file")
+		return
+	}
+	truncated := len(raw) > workspaceMaxFileBytes
+	if truncated {
+		raw = raw[:workspaceMaxFileBytes]
+	}
+
+	binaryFile, validUTF8 := isBinaryContent(raw, truncated)
+	if binaryFile {
+		mimeHint := mime.TypeByExtension(strings.ToLower(path.Ext(relPath)))
+		if mimeHint == "" {
+			mimeHint = http.DetectContentType(raw)
+		}
+		writeJSON(w, http.StatusOK, workspaceFileResponse{
+			Path:      relPath,
+			Binary:    true,
+			SizeBytes: info.Size(),
+			MimeHint:  mimeHint,
+		})
+		return
+	}
+
+	content := h.redactWorkspaceText(string(validUTF8))
+	writeJSON(w, http.StatusOK, workspaceFileResponse{
+		Path:      relPath,
+		Binary:    false,
+		SizeBytes: info.Size(),
+		Truncated: truncated,
+		Content:   content,
+	})
+}
+
+func isValidGitRefName(ref string) bool {
+	if ref == "" || len(ref) > 128 || strings.HasPrefix(ref, "-") || strings.Contains(ref, "..") {
+		return false
+	}
+	for i := range len(ref) {
+		c := ref[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '_' || c == '-' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func runBoundedGitOutput(ctx context.Context, dir string, args ...string) (out []byte, truncated bool, err error) {
+	runCtx, cancel := context.WithTimeout(ctx, workspaceGitTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, "git", "-c", "core.hooksPath=/dev/null")
+	cmd.Dir = dir
+	cmd.Args = append(cmd.Args, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, false, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, false, err
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(stdout, workspaceMaxDiffBytes+1))
+	_, _ = io.Copy(io.Discard, stdout)
+	waitErr := cmd.Wait()
+	if readErr != nil {
+		return nil, false, readErr
+	}
+	if waitErr != nil {
+		return nil, false, waitErr
+	}
+	truncated = len(raw) > workspaceMaxDiffBytes
+	if truncated {
+		raw = raw[:workspaceMaxDiffBytes]
+	}
+	return raw, truncated, nil
+}
+
+func parseUnifiedDiffStats(diffText string) []workspaceDiffFileStat {
+	stats := make([]workspaceDiffFileStat, 0)
+	var current *workspaceDiffFileStat
+	for _, line := range strings.Split(diffText, "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			fields := strings.Fields(line)
+			filePath := ""
+			if len(fields) >= 4 {
+				filePath = strings.TrimPrefix(fields[3], "b/")
+			}
+			stats = append(stats, workspaceDiffFileStat{Path: filePath})
+			current = &stats[len(stats)-1]
+			continue
+		}
+		if current == nil {
+			continue
+		}
+		if strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "--- ") {
+			continue
+		}
+		if strings.HasPrefix(line, "+") {
+			current.Additions++
+		} else if strings.HasPrefix(line, "-") {
+			current.Deletions++
+		}
+	}
+	return stats
+}
+
+func (h *Handler) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
+	checkpointID := strings.TrimSpace(r.URL.Query().Get("checkpoint_id"))
+	worktree := strings.TrimSpace(r.URL.Query().Get("worktree"))
+
+	if checkpointID != "" {
+		if h.workspaceCheckpoints == nil {
+			writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "workspace checkpoints are unavailable")
+			return
+		}
+		diff, err := h.workspaceCheckpoints.Diff(r.Context(), checkpointID)
+		if err != nil {
+			if fault.HasCode(err, workspace.ErrorCodeCheckpointNotFound) {
+				writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "checkpoint not found")
+				return
+			}
+			writeFaultError(w, err)
+			return
+		}
+		text := diff.DiffStat
+		truncated := false
+		if len(text) > workspaceMaxDiffBytes {
+			text = text[:workspaceMaxDiffBytes]
+			truncated = true
+		}
+		files := make([]workspaceDiffFileStat, 0, len(diff.Added)+len(diff.Modified)+len(diff.Deleted))
+		for _, p := range diff.Added {
+			files = append(files, workspaceDiffFileStat{Path: p, Additions: 1})
+		}
+		for _, p := range diff.Modified {
+			files = append(files, workspaceDiffFileStat{Path: p, Additions: 1, Deletions: 1})
+		}
+		for _, p := range diff.Deleted {
+			files = append(files, workspaceDiffFileStat{Path: p, Deletions: 1})
+		}
+		writeJSON(w, http.StatusOK, workspaceDiffResponse{
+			Source:    "checkpoint:" + checkpointID,
+			Diff:      h.redactWorkspaceText(text),
+			Truncated: truncated,
+			Files:     files,
+		})
+		return
+	}
+
+	wsRoot := strings.TrimSpace(h.workspaceRoot)
+	if wsRoot == "" {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "workspace root is not configured")
+		return
+	}
+
+	if worktree != "" {
+		if !isValidGitRefName(worktree) {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "invalid worktree branch name")
+			return
+		}
+		if _, _, err := runBoundedGitOutput(r.Context(), wsRoot, "rev-parse", "--verify", "--quiet", worktree); err != nil {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "worktree branch not found")
+			return
+		}
+		raw, truncated, err := runBoundedGitOutput(r.Context(), wsRoot, "diff", "--no-color", "HEAD..."+worktree)
+		if err != nil {
+			writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to compute worktree diff")
+			return
+		}
+		redacted := h.redactWorkspaceText(string(raw))
+		writeJSON(w, http.StatusOK, workspaceDiffResponse{
+			Source:    "worktree:" + worktree,
+			Diff:      redacted,
+			Truncated: truncated,
+			Files:     parseUnifiedDiffStats(redacted),
+		})
+		return
+	}
+
+	raw, truncated, err := runBoundedGitOutput(r.Context(), wsRoot, "diff", "--no-color", "HEAD")
+	if err != nil {
+		raw, truncated, err = runBoundedGitOutput(r.Context(), wsRoot, "diff", "--no-color")
+		if err != nil {
+			writeJSON(w, http.StatusOK, workspaceDiffResponse{
+				Source: "working_tree",
+				Diff:   "",
+				Files:  []workspaceDiffFileStat{},
+			})
+			return
+		}
+	}
+	redacted := h.redactWorkspaceText(string(raw))
+	writeJSON(w, http.StatusOK, workspaceDiffResponse{
+		Source:    "working_tree",
+		Diff:      redacted,
+		Truncated: truncated,
+		Files:     parseUnifiedDiffStats(redacted),
+	})
+}
+
+func (h *Handler) handleWorkspaceCheckpoints(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+	sessionID := strings.TrimSpace(r.URL.Query().Get("session_id"))
+	if sessionID == "" {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "session_id query parameter is required")
+		return
+	}
+	if h.workspaceCheckpoints == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "workspace checkpoints are unavailable")
+		return
+	}
+	if h.sessions != nil {
+		sess, err := h.sessions.Get(r.Context(), sessionID)
+		if err != nil {
+			writeFaultError(w, err)
+			return
+		}
+		if sess.OwnerID != dev.OwnerID {
+			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
+			return
+		}
+	}
+	list, err := h.workspaceCheckpoints.List(r.Context(), sessionID, workspaceCheckpointLimit)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	items := make([]workspaceCheckpointItem, 0, len(list))
+	for i := range list {
+		c := &list[i]
+		items = append(items, workspaceCheckpointItem{
+			ID:           c.ID,
+			Kind:         string(c.Kind),
+			TurnSeq:      c.EventSequence,
+			Label:        c.Label,
+			FilesChanged: c.FileCount,
+			CreatedAt:    c.CreatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, workspaceCheckpointsResponse{
+		SessionID:   sessionID,
+		Checkpoints: items,
+	})
+}

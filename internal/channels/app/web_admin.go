@@ -12,9 +12,18 @@ import (
 )
 
 const (
-	webAdminCSP            = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'"
-	webAdminReferrerPolicy = "no-referrer"
+	webAdminCSP                   = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'"
+	webAdminReferrerPolicy        = "no-referrer"
+	WebWorkspaceCSP               = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; worker-src 'self' blob:; child-src 'none'; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+	WebWorkspacePermissionsPolicy = "camera=(self), microphone=(self), geolocation=(), payment=(), usb=()"
 )
+
+func SetWebWorkspaceSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Security-Policy", WebWorkspaceCSP)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", webAdminReferrerPolicy)
+	w.Header().Set("Permissions-Policy", WebWorkspacePermissionsPolicy)
+}
 
 func isReservedAPIRoute(reqPath string) bool {
 	return reqPath == "/v1" ||

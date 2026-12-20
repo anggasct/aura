@@ -90,6 +90,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/meetings"
 	"github.com/anggasct/aura/internal/modules/memory"
 	memoryconsolidation "github.com/anggasct/aura/internal/modules/memory/consolidation"
+	"github.com/anggasct/aura/internal/modules/mesh"
 	"github.com/anggasct/aura/internal/modules/nodes"
 	"github.com/anggasct/aura/internal/modules/plugin"
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
@@ -6128,6 +6129,42 @@ type appCommandWiring struct {
 	operations appchannel.OperationProjection
 }
 
+type appWorkspaceWiring struct {
+	checkpoints *workspace.CheckpointManager
+	profile     string
+	safeMode    bool
+	meshMod     *mesh.Module
+}
+
+type appRuntimeMetaProvider struct {
+	profile  string
+	safeMode bool
+	meshMod  *mesh.Module
+}
+
+func (p *appRuntimeMetaProvider) RuntimeMeta(ctx context.Context) appchannel.ServerRuntimeMeta {
+	meta := appchannel.ServerRuntimeMeta{
+		Profile:  p.profile,
+		SafeMode: p.safeMode,
+	}
+	if meta.Profile == "" {
+		meta.Profile = "core"
+	}
+	if p.meshMod != nil && p.meshMod.Service() != nil {
+		if snap, err := p.meshMod.Service().Status(ctx, principal.OwnerID); err == nil && snap != nil {
+			meta.MeshStatus = appchannel.MeshStatusSummary{
+				Enabled:      snap.Enabled,
+				Role:         snap.Role,
+				NodeName:     snap.NodeName,
+				IsLeader:     snap.IsActiveLeader,
+				FencingEpoch: snap.FencingEpoch,
+				PeerCount:    snap.ActivePeers,
+			}
+		}
+	}
+	return meta
+}
+
 func buildAppChannel(
 	cfg *appconfig.Config,
 	db *sql.DB,
@@ -6161,6 +6198,7 @@ func buildAppChannel(
 	setupControl appchannel.SetupControl,
 	onPairingOpened func(context.Context, *durable.ApprovalCard),
 	commands *appCommandWiring,
+	wsWiring *appWorkspaceWiring,
 	logger *slog.Logger,
 ) (*appchannel.Server, []health.RegisteredCheck, error) {
 	settings := &cfg.Channels.App
@@ -6178,6 +6216,22 @@ func buildAppChannel(
 	appTurns := turnstore.NewTurnStore(db)
 	if canvasSvc != nil {
 		RegisterCanvasSessionDeleteHook(appTurns, canvasSvc.Store())
+	}
+	var wsRoot string
+	if cfg.Tools != nil {
+		wsRoot = cfg.Tools.Workspace
+	}
+	var wsCheckpoints appchannel.WorkspaceCheckpointReader
+	var runtimeMeta appchannel.RuntimeMetaProvider
+	if wsWiring != nil {
+		if wsWiring.checkpoints != nil {
+			wsCheckpoints = wsWiring.checkpoints
+		}
+		runtimeMeta = &appRuntimeMetaProvider{
+			profile:  wsWiring.profile,
+			safeMode: wsWiring.safeMode,
+			meshMod:  wsWiring.meshMod,
+		}
 	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
@@ -6201,32 +6255,36 @@ func buildAppChannel(
 				STT:       stt,
 				MaxBytes:  settings.MaxUploadBytes,
 			},
-			RealtimeSpeech:      realtimeSpeech,
-			Talk:                newAppTalkServiceAdapter(talkMgr),
-			Telephony:           newAppTelephonyServiceAdapter(telephonySvc),
-			Avatar:              newAppAvatarServiceAdapter(avatarSvc),
-			Meetings:            newAppMeetingsServiceAdapter(meetingsSvc),
-			OnPairingOpened:     onPairingOpened,
-			Canvas:              newAppCanvasServiceAdapter(canvasSvc),
-			CanvasHandler:       newAppCanvasFrameHandler(canvasSvc),
-			Images:              imagesSvc,
-			Reviewer:            newAppReviewerControlAdapter(reviewerMod),
-			Nodes:               newAppNodeServiceAdapter(nodesSvc),
-			NodeHandler:         newAppNodeFrameHandler(nodesSvc),
-			NodeLifecycle:       newAppNodeLifecycleAdapter(nodesSvc),
-			Desktop:             newAppDesktopServiceAdapter(desktopSvc),
-			Commands:            commands.dispatcher,
-			CommandEffects:      commands.effects,
-			Skills:              commands.skills,
-			Operations:          commands.operations,
-			Activity:            activitySvc,
-			StaffClarifications: staffClarifications,
-			ActivityEmitter:     activityEmitter,
-			ConfigControl:       configControl,
-			WebAuthn:            webAuthnSvc,
-			SetupControl:        setupControl,
-			Purchases:           newAppPurchasesServiceAdapter(purchasesSvc),
-			Logger:              logger,
+			RealtimeSpeech:       realtimeSpeech,
+			Talk:                 newAppTalkServiceAdapter(talkMgr),
+			Telephony:            newAppTelephonyServiceAdapter(telephonySvc),
+			Avatar:               newAppAvatarServiceAdapter(avatarSvc),
+			Meetings:             newAppMeetingsServiceAdapter(meetingsSvc),
+			OnPairingOpened:      onPairingOpened,
+			Canvas:               newAppCanvasServiceAdapter(canvasSvc),
+			CanvasHandler:        newAppCanvasFrameHandler(canvasSvc),
+			Images:               imagesSvc,
+			Reviewer:             newAppReviewerControlAdapter(reviewerMod),
+			Nodes:                newAppNodeServiceAdapter(nodesSvc),
+			NodeHandler:          newAppNodeFrameHandler(nodesSvc),
+			NodeLifecycle:        newAppNodeLifecycleAdapter(nodesSvc),
+			Desktop:              newAppDesktopServiceAdapter(desktopSvc),
+			Commands:             commands.dispatcher,
+			CommandEffects:       commands.effects,
+			Skills:               commands.skills,
+			Operations:           commands.operations,
+			Activity:             activitySvc,
+			StaffClarifications:  staffClarifications,
+			ActivityEmitter:      activityEmitter,
+			ConfigControl:        configControl,
+			WebAuthn:             webAuthnSvc,
+			SetupControl:         setupControl,
+			Purchases:            newAppPurchasesServiceAdapter(purchasesSvc),
+			RuntimeMeta:          runtimeMeta,
+			WorkspaceRoot:        wsRoot,
+			WorkspaceCheckpoints: wsCheckpoints,
+			SecretRedactor:       resolvedAllSecrets(cfg),
+			Logger:               logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
 		Logger:        logger,

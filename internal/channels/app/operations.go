@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -32,17 +33,23 @@ type operationExecutePayload struct {
 	UnlockProof   *durable.ApprovalUnlockProof `json:"unlock_proof,omitempty"`
 }
 
+type operationChallengeResponse struct {
+	*appdevice.OperationChallenge
+	WebAuthnOptions *configcontrol.WebAuthnRequestOptions `json:"webauthn_options,omitempty"`
+}
+
 type operationPreviewView struct {
-	OperationID     string                        `json:"operation_id"`
-	RequestDigest   string                        `json:"request_digest"`
-	PreviewDigest   string                        `json:"preview_digest"`
-	Lines           []string                      `json:"lines"`
-	Empty           bool                          `json:"empty"`
-	UnlockRequired  bool                          `json:"unlock_required"`
-	Risk            operation.Risk                `json:"risk"`
-	Summary         string                        `json:"summary"`
-	Input           json.RawMessage               `json:"input"`
-	UnlockChallenge *appdevice.OperationChallenge `json:"unlock_challenge,omitempty"`
+	OperationID     string                                `json:"operation_id"`
+	RequestDigest   string                                `json:"request_digest"`
+	PreviewDigest   string                                `json:"preview_digest"`
+	Lines           []string                              `json:"lines"`
+	Empty           bool                                  `json:"empty"`
+	UnlockRequired  bool                                  `json:"unlock_required"`
+	Risk            operation.Risk                        `json:"risk"`
+	Summary         string                                `json:"summary"`
+	Input           json.RawMessage                       `json:"input"`
+	UnlockChallenge *operationChallengeResponse           `json:"unlock_challenge,omitempty"`
+	WebAuthnOptions *configcontrol.WebAuthnRequestOptions `json:"webauthn_options,omitempty"`
 }
 
 type operationResultView struct {
@@ -155,7 +162,15 @@ func (h *Handler) previewView(ctx context.Context, dev *appdevice.Device, descri
 	if err != nil {
 		return operationPreviewView{}, err
 	}
-	view.UnlockChallenge = challenge
+	var webAuthnOpts *configcontrol.WebAuthnRequestOptions
+	if msg, msgErr := appdevice.BuildOperationUnlockMessage(preview.OperationID, dev.ID, preview.RequestDigest, preview.PreviewDigest, challenge.Nonce); msgErr == nil {
+		webAuthnOpts = h.buildUnlockWebAuthnOptions(ctx, dev, msg)
+	}
+	view.UnlockChallenge = &operationChallengeResponse{
+		OperationChallenge: challenge,
+		WebAuthnOptions:    webAuthnOpts,
+	}
+	view.WebAuthnOptions = webAuthnOpts
 	return view, nil
 }
 
@@ -199,7 +214,11 @@ func (h *Handler) handleOperationChallenge(w http.ResponseWriter, r *http.Reques
 		writeFaultError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, challenge)
+	resp := operationChallengeResponse{OperationChallenge: challenge}
+	if msg, msgErr := appdevice.BuildOperationUnlockMessage(operationID, dev.ID, body.RequestDigest, body.PreviewDigest, challenge.Nonce); msgErr == nil {
+		resp.WebAuthnOptions = h.buildUnlockWebAuthnOptions(r.Context(), dev, msg)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func isReadOnlyRewindInvocation(operationID string, rawInput json.RawMessage) bool {

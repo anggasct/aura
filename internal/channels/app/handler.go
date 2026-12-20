@@ -18,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/chatcommand"
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/egress"
@@ -121,6 +122,10 @@ type HandlerOptions struct {
 	WebAuthn              WebAuthnService
 	SetupControl          SetupControl
 	Purchases             PurchasesService
+	RuntimeMeta           RuntimeMetaProvider
+	WorkspaceRoot         string
+	WorkspaceCheckpoints  WorkspaceCheckpointReader
+	SecretRedactor        SecretRedactor
 	Clock                 func() time.Time
 	Logger                *slog.Logger
 }
@@ -159,6 +164,10 @@ type Handler struct {
 	webauthn              WebAuthnService
 	setupControl          SetupControl
 	purchases             PurchasesService
+	runtimeMeta           RuntimeMetaProvider
+	workspaceRoot         string
+	workspaceCheckpoints  WorkspaceCheckpointReader
+	secretRedactor        SecretRedactor
 	reviewerResumeNonces  *reviewerResumeNonceStore
 	commands              *command.Dispatcher
 	commandEffects        chatcommand.Effects
@@ -232,6 +241,10 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		webauthn:              opts.WebAuthn,
 		setupControl:          opts.SetupControl,
 		purchases:             opts.Purchases,
+		runtimeMeta:           opts.RuntimeMeta,
+		workspaceRoot:         opts.WorkspaceRoot,
+		workspaceCheckpoints:  opts.WorkspaceCheckpoints,
+		secretRedactor:        opts.SecretRedactor,
 		reviewerResumeNonces:  newReviewerResumeNonceStore(clock),
 		commands:              opts.Commands,
 		commandEffects:        opts.CommandEffects,
@@ -309,6 +322,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/v1/app/setup/claim" && r.Method == http.MethodPost:
 		h.handleSetupClaim(w, r)
 		return
+	case path == "/v1/app/web/auth/login/begin" && r.Method == http.MethodPost:
+		h.handleWebAuthLoginBegin(w, r)
+		return
+	case path == "/v1/app/web/auth/login/finish" && r.Method == http.MethodPost:
+		h.handleWebAuthLoginFinish(w, r)
+		return
 	case path == "/v1/telephony/webhook" && r.Method == http.MethodPost:
 		h.handleTelephonyWebhook(w, r)
 		return
@@ -318,7 +337,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
-	dev, ok := h.authenticateDevice(w, r)
+	dev, authCtx, ok := h.authenticateDevice(w, r)
 	if !ok {
 		return
 	}
@@ -329,7 +348,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case path == "/v1/app/realtime" && r.Method == http.MethodGet:
-		h.handleRealtimeWS(w, r, dev)
+		h.handleRealtimeWS(w, r, dev, authCtx)
+		return
+	case path == "/v1/app/web/session" && r.Method == http.MethodPost:
+		h.handleWebSessionExchange(w, r, dev, authCtx)
+		return
+	case path == "/v1/app/web/me" && r.Method == http.MethodGet:
+		h.handleWebMe(w, r, dev, authCtx)
+		return
+	case path == "/v1/app/web/logout" && r.Method == http.MethodPost:
+		h.handleWebLogout(w, r, authCtx)
+		return
+	case strings.HasPrefix(path, "/v1/app/workspace/"):
+		h.routeWorkspace(w, r, dev, strings.TrimPrefix(path, "/v1/app/workspace/"))
 		return
 	case path == "/v1/app/auth/rotate" && r.Method == http.MethodPost:
 		h.handleRotate(w, r, dev)
@@ -541,22 +572,40 @@ func extractBearer(r *http.Request) (string, bool) {
 	return token, token != ""
 }
 
-func (h *Handler) authenticateDevice(w http.ResponseWriter, r *http.Request) (*appdevice.Device, bool) {
+func (h *Handler) authenticateDevice(w http.ResponseWriter, r *http.Request) (*appdevice.Device, requestAuthContext, bool) {
 	if h.store == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "device store is unavailable")
-		return nil, false
+		return nil, requestAuthContext{}, false
 	}
-	token, ok := extractBearer(r)
-	if !ok {
-		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "bearer authorization is required")
-		return nil, false
+	if token, ok := extractBearer(r); ok {
+		dev, err := h.store.AuthenticateDevice(r.Context(), token)
+		if err != nil {
+			writeFaultError(w, err)
+			return nil, requestAuthContext{}, false
+		}
+		return dev, requestAuthContext{}, true
 	}
-	dev, err := h.store.AuthenticateDevice(r.Context(), token)
-	if err != nil {
-		writeFaultError(w, err)
-		return nil, false
+	if sessionToken, ok := h.readWebSessionCookie(r); ok {
+		authSess, err := h.store.AuthenticateWebSession(r.Context(), sessionToken)
+		if err != nil {
+			writeFaultError(w, err)
+			return nil, requestAuthContext{}, false
+		}
+		if isMutatingMethod(r.Method) {
+			if !isAllowedSecFetchSite(r) || !h.isAllowedOrigin(r.Header.Get("Origin")) || !appdevice.VerifyWebSessionCSRF(&authSess.Session, r.Header.Get(webCSRFHeader)) {
+				writeAppError(w, http.StatusForbidden, ErrorCodeCSRFOrOriginRejected, "csrf or origin validation failed")
+				return nil, requestAuthContext{}, false
+			}
+		}
+		return authSess.Device, requestAuthContext{
+			viaCookie:     true,
+			sessionToken:  sessionToken,
+			sessionSHA256: authSess.Session.SessionSHA256,
+			csrfSHA256:    authSess.Session.CSRFSHA256,
+		}, true
 	}
-	return dev, true
+	writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "bearer authorization or session cookie is required")
+	return nil, requestAuthContext{}, false
 }
 
 func (h *Handler) handleIdentity(w http.ResponseWriter, r *http.Request) {
@@ -1479,10 +1528,31 @@ func (h *Handler) handleGetApproval(w http.ResponseWriter, r *http.Request, toke
 	writeJSON(w, http.StatusOK, toApprovalView(card, true))
 }
 
+type approvalChallengeResponse struct {
+	*appdevice.ApprovalChallenge
+	WebAuthnOptions *configcontrol.WebAuthnRequestOptions `json:"webauthn_options,omitempty"`
+}
+
 func (h *Handler) handleApprovalChallenge(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tokenID string) {
 	if h.approvalCards == nil || h.store == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "approvals are unavailable")
 		return
+	}
+	action := durable.ApprovalActionApprove
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes))
+		if err == nil && strings.TrimSpace(string(raw)) != "" {
+			var body struct {
+				Action string `json:"action"`
+			}
+			if unmarshalErr := json.Unmarshal(raw, &body); unmarshalErr != nil {
+				writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "invalid json payload")
+				return
+			}
+			if trimmed := strings.TrimSpace(body.Action); trimmed != "" {
+				action = trimmed
+			}
+		}
 	}
 	card, found, err := h.approvalCards.GetCardByToken(r.Context(), tokenID)
 	if err != nil {
@@ -1502,7 +1572,11 @@ func (h *Handler) handleApprovalChallenge(w http.ResponseWriter, r *http.Request
 		writeFaultError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, chal)
+	resp := approvalChallengeResponse{ApprovalChallenge: chal}
+	if msg, msgErr := appdevice.BuildUnlockMessage(card.TokenID, dev.ID, card.ArgumentsDigest, card.PreviewDigest, chal.Nonce, action); msgErr == nil {
+		resp.WebAuthnOptions = h.buildUnlockWebAuthnOptions(r.Context(), dev, msg)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 type resolveApprovalPayload struct {

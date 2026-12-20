@@ -13,6 +13,8 @@ type WebAuthnService interface {
 	BeginWebAuthnRegistration(ctx context.Context, dev *appdevice.Device) (*configcontrol.WebAuthnCreationOptions, error)
 	FinishWebAuthnRegistration(ctx context.Context, dev *appdevice.Device, req *configcontrol.WebAuthnRegistrationFinishRequest) (*configcontrol.WebAuthnCredential, error)
 	ListWebAuthnCredentials(ctx context.Context, deviceID string) ([]configcontrol.WebAuthnCredential, error)
+	BuildWebAuthnAssertionOptions(ctx context.Context, deviceID, challengeB64 string) (*configcontrol.WebAuthnRequestOptions, error)
+	VerifyWebAuthnLoginAssertion(ctx context.Context, expectedChallengeB64, expectedDeviceID string, assertion *configcontrol.WebAuthnAssertion) (string, error)
 }
 
 func requireWebOwnerConfigAdmin(w http.ResponseWriter, dev *appdevice.Device) bool {

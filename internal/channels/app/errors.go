@@ -25,6 +25,8 @@ const (
 	ErrorCodeUnlockProofInvalid   ErrorCode = "unlock_proof_invalid"
 	ErrorCodeConfirmationRequired ErrorCode = "confirmation_required"
 	ErrorCodeOperationFailed      ErrorCode = "operation_failed"
+	ErrorCodeCSRFOrOriginRejected ErrorCode = "csrf_or_origin_rejected"
+	ErrorCodeWorkspacePathDenied  ErrorCode = "workspace_path_denied"
 )
 
 func invalidArg(msg string) error {

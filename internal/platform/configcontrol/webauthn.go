@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/durable"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 )
 
@@ -441,6 +442,113 @@ func (s *Store) ListWebAuthnCredentials(ctx context.Context, deviceID string) ([
 	return out, nil
 }
 
+func (s *Store) BuildWebAuthnAssertionOptions(ctx context.Context, deviceID, challengeB64 string) (*WebAuthnRequestOptions, error) {
+	if s == nil || s.db == nil {
+		return nil, errorf(ErrorCodeUnavailable, "config store is unavailable")
+	}
+	challengeB64 = strings.TrimSpace(challengeB64)
+	if len(challengeB64) < 32 {
+		return nil, errorf(ErrorCodeInvalidArgument, "webauthn challenge must be at least 32 characters")
+	}
+	rpID, _ := s.webAuthnPolicy()
+	var allow []WebAuthnCredentialDescriptor
+	if trimmed := strings.TrimSpace(deviceID); trimmed != "" {
+		creds, err := s.ListWebAuthnCredentials(ctx, trimmed)
+		if err != nil {
+			return nil, err
+		}
+		allow = make([]WebAuthnCredentialDescriptor, 0, len(creds))
+		for i := range creds {
+			allow = append(allow, WebAuthnCredentialDescriptor{
+				Type:       "public-key",
+				ID:         creds[i].CredentialIDB64,
+				Transports: creds[i].Transports,
+			})
+		}
+	}
+	return &WebAuthnRequestOptions{
+		Challenge:        challengeB64,
+		RPID:             rpID,
+		UserVerification: "required",
+		Timeout:          webAuthnDefaultTimeout,
+		AllowCredentials: allow,
+	}, nil
+}
+
+func (s *Store) VerifyApprovalWebAuthn(
+	ctx context.Context,
+	dev *appdevice.Device,
+	expectedChallengeDigest []byte,
+	assertion *durable.ApprovalWebAuthnAssertion,
+) error {
+	if s == nil || s.db == nil {
+		return errorf(ErrorCodeUnavailable, "config store is unavailable")
+	}
+	if assertion == nil {
+		return errorf(ErrorCodeUnlockInvalid, "webauthn assertion is required")
+	}
+	return s.verifyWebAuthnAssertionConn(ctx, dbsqlite.Conn(ctx, s.db), dev, expectedChallengeDigest, &WebAuthnAssertion{
+		CredentialID:      assertion.CredentialID,
+		ClientDataJSON:    assertion.ClientDataJSON,
+		AuthenticatorData: assertion.AuthenticatorData,
+		Signature:         assertion.Signature,
+		UserHandle:        assertion.UserHandle,
+	})
+}
+
+func (s *Store) VerifyWebAuthnLoginAssertion(
+	ctx context.Context,
+	expectedChallengeB64 string,
+	expectedDeviceID string,
+	assertion *WebAuthnAssertion,
+) (string, error) {
+	if s == nil || s.db == nil {
+		return "", errorf(ErrorCodeUnavailable, "config store is unavailable")
+	}
+	if assertion == nil || strings.TrimSpace(assertion.CredentialID) == "" ||
+		strings.TrimSpace(assertion.ClientDataJSON) == "" ||
+		strings.TrimSpace(assertion.AuthenticatorData) == "" ||
+		strings.TrimSpace(assertion.Signature) == "" {
+		return "", errorf(ErrorCodeUnlockInvalid, "webauthn assertion fields are incomplete")
+	}
+	expectedChallengeB64 = strings.TrimSpace(expectedChallengeB64)
+	if len(expectedChallengeB64) < 32 {
+		return "", errorf(ErrorCodeUnlockInvalid, "invalid webauthn login challenge")
+	}
+
+	var matchedDeviceID string
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		var deviceID string
+		var coseBytes []byte
+		var storedSignCount int64
+		qErr := conn.QueryRowContext(txCtx, `
+			SELECT device_id, public_key_cose, sign_count
+			FROM app_webauthn_credential
+			WHERE credential_id_b64 = ?`,
+			assertion.CredentialID,
+		).Scan(&deviceID, &coseBytes, &storedSignCount)
+		if errors.Is(qErr, sql.ErrNoRows) {
+			return errorf(ErrorCodeUnlockInvalid, "webauthn credential not found")
+		}
+		if qErr != nil {
+			return wrapError(ErrorCodeUnavailable, "lookup webauthn credential", qErr)
+		}
+		if trimmedExpected := strings.TrimSpace(expectedDeviceID); trimmedExpected != "" && deviceID != trimmedExpected {
+			return errorf(ErrorCodeUnlockInvalid, "webauthn credential does not belong to requested device")
+		}
+		if err := s.verifyAndAdvanceWebAuthnCredential(txCtx, conn, deviceID, coseBytes, storedSignCount, expectedChallengeB64, assertion); err != nil {
+			return err
+		}
+		matchedDeviceID = deviceID
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return matchedDeviceID, nil
+}
+
 func (s *Store) verifyWebAuthnAssertionConn(
 	ctx context.Context,
 	conn dbsqlite.Querier,
@@ -473,6 +581,19 @@ func (s *Store) verifyWebAuthnAssertionConn(
 		return wrapError(ErrorCodeUnavailable, "lookup webauthn credential", err)
 	}
 
+	expectedChallengeB64 := base64.RawURLEncoding.EncodeToString(expectedChallengeDigest)
+	return s.verifyAndAdvanceWebAuthnCredential(ctx, conn, dev.ID, coseBytes, storedSignCount, expectedChallengeB64, assertion)
+}
+
+func (s *Store) verifyAndAdvanceWebAuthnCredential(
+	ctx context.Context,
+	conn dbsqlite.Querier,
+	deviceID string,
+	coseBytes []byte,
+	storedSignCount int64,
+	expectedChallengeB64 string,
+	assertion *WebAuthnAssertion,
+) error {
 	clientDataBytes, err := decodeBase64URL(assertion.ClientDataJSON)
 	if err != nil {
 		return errorf(ErrorCodeUnlockInvalid, "invalid webauthn client_data_json")
@@ -488,7 +609,6 @@ func (s *Store) verifyWebAuthnAssertionConn(
 		return errorf(ErrorCodeUnlockInvalid, "cross-origin webauthn assertion is forbidden")
 	}
 
-	expectedChallengeB64 := base64.RawURLEncoding.EncodeToString(expectedChallengeDigest)
 	if subtle.ConstantTimeCompare([]byte(clientData.Challenge), []byte(expectedChallengeB64)) != 1 {
 		return errorf(ErrorCodeUnlockInvalid, "webauthn challenge mismatch")
 	}
@@ -541,7 +661,7 @@ func (s *Store) verifyWebAuthnAssertionConn(
 		UPDATE app_webauthn_credential
 		SET sign_count = ?, last_used_at = ?
 		WHERE credential_id_b64 = ? AND device_id = ? AND sign_count = ?`,
-		int64(newSignCount), formatUTCNano(s.nowUTC()), assertion.CredentialID, dev.ID, storedSignCount,
+		int64(newSignCount), formatUTCNano(s.nowUTC()), assertion.CredentialID, deviceID, storedSignCount,
 	)
 	if err != nil {
 		return wrapError(ErrorCodeUnavailable, "update webauthn sign_count", err)

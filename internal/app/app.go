@@ -81,6 +81,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -1963,6 +1964,17 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		}
 		s.appIdentity = appIdentity
 	}
+	var webAuthnVerifier appdevice.WebAuthnAssertionVerifier
+	rpID, webAuthnOrigins := configcontrol.ResolveWebAuthnOrigin(cfg.Channels.App.PublicBaseURL, cfg.Channels.App.ListenAddress)
+	if ccStore, ccErr := configcontrol.NewStore(db, configcontrol.StoreOptions{
+		Clock: b.clock.Now,
+		WebAuthn: &configcontrol.WebAuthnOptions{
+			RPID:    rpID,
+			Origins: webAuthnOrigins,
+		},
+	}); ccErr == nil {
+		webAuthnVerifier = ccStore
+	}
 	s.appStore = appdevice.NewStore(&appdevice.StoreOptions{
 		DB:                 db,
 		Identity:           s.appIdentity,
@@ -1973,6 +1985,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		PairingRequestTTL:  time.Duration(cfg.Channels.App.PairingRequestTTL),
 		DeviceIdleExpiry:   time.Duration(cfg.Channels.App.DeviceIdleExpiry),
 		TokenRotationGrace: time.Duration(cfg.Channels.App.TokenRotationGrace),
+		WebAuthnVerifier:   webAuthnVerifier,
 		OnDeviceRevoked: func(deviceID string) {
 			if s.appServer != nil && s.appServer.Handler() != nil {
 				s.appServer.Handler().CloseDeviceConnections(deviceID)
@@ -3729,6 +3742,12 @@ func (b *build) buildProbe() error {
 			s.canvasMod.Service(), imagesSvc, s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), meetingsSvc, s.reviewerMod, nodesSvc, purchasesSvc, desktopSvc,
 			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
+			&appWorkspaceWiring{
+				checkpoints: b.checkpoints,
+				profile:     string(b.result.CapabilityReport.Profile()),
+				safeMode:    safeMode,
+				meshMod:     s.meshMod,
+			},
 			b.logger,
 		)
 		if appErr != nil {
