@@ -1286,12 +1286,14 @@ class AuraAppController(
             }
             val cleanedHasMore = st.sessionHasMoreBefore - removedSet
             val cleanedLoadingOlder = st.loadingOlderEventsSessionIds - removedSet
+            val cleanedCommandEntries = st.commandEntriesBySession - removedSet
             if (!activeDeleted) {
                 st.copy(
                     sessions = remaining,
                     sessionDrafts = nextDrafts,
                     sessionHasMoreBefore = cleanedHasMore,
                     loadingOlderEventsSessionIds = cleanedLoadingOlder,
+                    commandEntriesBySession = cleanedCommandEntries,
                     runningTurnSessionIds = st.runningTurnSessionIds - removedSet,
                     pendingCascadeDeleteSessionId = st.pendingCascadeDeleteSessionId?.takeUnless { it in removedSet },
                 )
@@ -1310,6 +1312,7 @@ class AuraAppController(
                     events = nextSeeded.events,
                     sessionHasMoreBefore = updatedHasMore,
                     loadingOlderEventsSessionIds = cleanedLoadingOlder,
+                    commandEntriesBySession = cleanedCommandEntries,
                     outbox = nextOutbox,
                     streamingBuffer = "",
                     streamRefreshError = null,
@@ -1328,6 +1331,7 @@ class AuraAppController(
                     events = emptyList(),
                     sessionHasMoreBefore = cleanedHasMore,
                     loadingOlderEventsSessionIds = cleanedLoadingOlder,
+                    commandEntriesBySession = cleanedCommandEntries,
                     outbox = emptyList(),
                     streamingBuffer = "",
                     streamRefreshError = null,
@@ -2502,7 +2506,41 @@ class AuraAppController(
     private suspend fun flushOutboxSafe(originatingSessionId: String? = null) {
         val targetSid = originatingSessionId?.takeIf { it.isNotBlank() } ?: _state.value.activeSessionId
         try {
-            outboxCoordinator.flushAll()
+            val flushed = outboxCoordinator.flushAllDetailed()
+            val sessionsWithTurn = mutableSetOf<String>()
+            val sessionsWithCommandOnly = mutableSetOf<String>()
+            for (item in flushed) {
+                when (val outcome = item.outcome) {
+                    is SendMessageOutcome.Turn -> {
+                        val sid = outcome.response.sessionId.ifBlank { item.sessionId }
+                        sessionsWithTurn.add(sid)
+                        sessionsWithCommandOnly.remove(sid)
+                    }
+                    is SendMessageOutcome.Command -> {
+                        handleSendMessageOutcome(item.sessionId, outcome)
+                        val sid = outcome.response.sessionId.ifBlank { item.sessionId }
+                        if (sid !in sessionsWithTurn) {
+                            sessionsWithCommandOnly.add(sid)
+                        }
+                    }
+                    is SendMessageOutcome.CommandAsync -> {
+                        handleSendMessageOutcome(item.sessionId, outcome)
+                        val sid = outcome.response.sessionId.ifBlank { item.sessionId }
+                        if (sid !in sessionsWithTurn) {
+                            sessionsWithCommandOnly.add(sid)
+                        }
+                    }
+                }
+            }
+            if (sessionsWithCommandOnly.isNotEmpty()) {
+                _state.update { st ->
+                    var next = st
+                    for (sid in sessionsWithCommandOnly) {
+                        next = next.withTurnRunning(sid, false)
+                    }
+                    next
+                }
+            }
             if (targetSid.isNotBlank()) {
                 val remaining = localStore.listOutboxForSession(targetSid)
                 val hasError = remaining.any { !it.lastError.isNullOrBlank() }
@@ -2865,15 +2903,21 @@ class AuraAppController(
                     localStore.upsertEvents(sessionId, tailEvents)
                 }
                 sessionEventWindowLimits[sessionId] = maxOf(EVENT_PAGE_LIMIT, tailEvents.size)
+                val latestTailSeq = tailEvents.maxOfOrNull { it.sequence } ?: 0L
                 _state.update { st ->
                     val nextHasMore = st.sessionHasMoreBefore + (sessionId to resp.hasMoreBefore)
+                    val nextCommands = anchorUnpositionedCommands(st.commandEntriesBySession, sessionId, latestTailSeq)
                     if (st.activeSessionId == sessionId) {
                         st.copy(
                             events = tailEvents,
                             sessionHasMoreBefore = nextHasMore,
+                            commandEntriesBySession = nextCommands,
                         )
                     } else {
-                        st.copy(sessionHasMoreBefore = nextHasMore)
+                        st.copy(
+                            sessionHasMoreBefore = nextHasMore,
+                            commandEntriesBySession = nextCommands,
+                        )
                     }
                 }
                 return true
@@ -2912,12 +2956,21 @@ class AuraAppController(
                 val hasMore = allStored.size > bounded.size ||
                     (_state.value.sessionHasMoreBefore[sessionId] == true) ||
                     (bounded.firstOrNull()?.sequence?.let { it > 1L } == true)
+                val latestStoredSeq = allStored.maxOfOrNull { it.sequence } ?: latestLocalSeq
                 _state.update { st ->
                     val nextHasMore = st.sessionHasMoreBefore + (sessionId to hasMore)
+                    val nextCommands = anchorUnpositionedCommands(st.commandEntriesBySession, sessionId, latestStoredSeq)
                     if (st.activeSessionId == sessionId) {
-                        st.copy(events = bounded, sessionHasMoreBefore = nextHasMore)
+                        st.copy(
+                            events = bounded,
+                            sessionHasMoreBefore = nextHasMore,
+                            commandEntriesBySession = nextCommands,
+                        )
                     } else {
-                        st.copy(sessionHasMoreBefore = nextHasMore)
+                        st.copy(
+                            sessionHasMoreBefore = nextHasMore,
+                            commandEntriesBySession = nextCommands,
+                        )
                     }
                 }
             } else if (sessionId !in _state.value.sessionHasMoreBefore && allStored.isNotEmpty()) {
@@ -4097,21 +4150,62 @@ class AuraAppController(
         }
     }
 
-    private fun appendCommandEntry(entry: CommandTimelineEntry) = upsertCommandEntry(entry)
+    private suspend fun appendCommandEntry(entry: CommandTimelineEntry) = upsertCommandEntry(entry)
 
-    private fun upsertCommandEntry(entry: CommandTimelineEntry) {
+    private suspend fun resolveCommandAnchorSequence(sessionId: String): Long? {
+        val localMax = localStore.latestEventSequence(sessionId)
+        val st = _state.value
+        val activeMax = if (st.activeSessionId == sessionId) {
+            st.events.maxOfOrNull { it.sequence } ?: 0L
+        } else {
+            0L
+        }
+        val knownMax = maxOf(localMax, activeMax)
+        if (knownMax > 0L) return knownMax
+        return if (st.activeSessionId == sessionId && st.loadingSessionId != sessionId) {
+            0L
+        } else {
+            null
+        }
+    }
+
+    private fun anchorUnpositionedCommands(
+        entriesBySession: Map<String, List<CommandTimelineEntry>>,
+        sessionId: String,
+        anchorSequence: Long,
+    ): Map<String, List<CommandTimelineEntry>> {
+        val entries = entriesBySession[sessionId] ?: return entriesBySession
+        if (entries.none { it.afterSequence == null }) return entriesBySession
+        val nextMap = LinkedHashMap<String, List<CommandTimelineEntry>>(entriesBySession)
+        nextMap[sessionId] = entries.map { entry ->
+            if (entry.afterSequence == null) entry.copy(afterSequence = anchorSequence) else entry
+        }
+        return nextMap
+    }
+
+    private suspend fun upsertCommandEntry(entry: CommandTimelineEntry) {
         val sid = entry.sessionId.ifBlank { _state.value.activeSessionId }
         if (sid.isBlank()) return
+        val existingAnchor = _state.value.commandEntriesBySession[sid]
+            ?.firstOrNull { it.commandId == entry.commandId }
+            ?.afterSequence
+        val resolvedAnchor = existingAnchor ?: entry.afterSequence ?: resolveCommandAnchorSequence(sid)
         _state.update { st ->
             val current = st.commandEntriesBySession[sid].orEmpty().toMutableList()
             val idx = current.indexOfFirst { it.commandId == entry.commandId }
             if (idx >= 0) {
                 val prev = current[idx]
-                current[idx] = if (entry.inProgress && !prev.inProgress) prev else entry.copy(
-                    createdAtMs = if (prev.createdAtMs > 0L) prev.createdAtMs else entry.createdAtMs,
-                )
+                val anchor = prev.afterSequence ?: resolvedAnchor
+                current[idx] = if (entry.inProgress && !prev.inProgress) {
+                    prev.copy(afterSequence = anchor)
+                } else {
+                    entry.copy(
+                        createdAtMs = if (prev.createdAtMs > 0L) prev.createdAtMs else entry.createdAtMs,
+                        afterSequence = anchor,
+                    )
+                }
             } else {
-                current.add(entry)
+                current.add(entry.copy(afterSequence = resolvedAnchor))
             }
             val bounded = if (current.size > 50) current.takeLast(50) else current
             val nextMap = LinkedHashMap<String, List<CommandTimelineEntry>>(st.commandEntriesBySession)

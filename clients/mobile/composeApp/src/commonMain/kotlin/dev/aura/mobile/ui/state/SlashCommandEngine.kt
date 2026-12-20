@@ -48,6 +48,7 @@ data class CommandTimelineEntry(
     val operationInput: JsonElement? = null,
     val untrustedOutput: Boolean = false,
     val createdAtMs: Long = 0L,
+    val afterSequence: Long? = null,
 )
 
 object SlashCommandEngine {

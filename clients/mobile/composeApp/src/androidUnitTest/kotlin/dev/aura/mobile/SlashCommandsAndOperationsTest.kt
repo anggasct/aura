@@ -33,7 +33,9 @@ import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.ui.state.AuraAppController
+import dev.aura.mobile.ui.state.ChatTimelineItem
 import dev.aura.mobile.ui.state.SlashCommandEngine
+import dev.aura.mobile.ui.state.buildChatTimeline
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
@@ -102,13 +104,21 @@ class SlashCommandsAndOperationsTest {
 
     private class FakeLocalStore : AuraLocalStore {
         val outboxItems = mutableListOf<OutboxMessage>()
+        val eventsBySession = mutableMapOf<String, LinkedHashMap<Long, TurnEvent>>()
         var catalogSnapshot: CommandCatalogSnapshot? = null
 
         override suspend fun upsertSessions(sessions: List<SessionSummary>) = Unit
         override suspend fun listSessions(): List<SessionSummary> = emptyList()
-        override suspend fun upsertEvents(sessionId: String, events: List<TurnEvent>) = Unit
-        override suspend fun listEvents(sessionId: String): List<TurnEvent> = emptyList()
-        override suspend fun latestEventSequence(sessionId: String): Long = 0L
+        override suspend fun upsertEvents(sessionId: String, events: List<TurnEvent>) {
+            val map = eventsBySession.getOrPut(sessionId) { LinkedHashMap() }
+            for (ev in events) {
+                map[ev.sequence] = ev
+            }
+        }
+        override suspend fun listEvents(sessionId: String): List<TurnEvent> =
+            eventsBySession[sessionId]?.values?.sortedBy { it.sequence }.orEmpty()
+        override suspend fun latestEventSequence(sessionId: String): Long =
+            eventsBySession[sessionId]?.keys?.maxOrNull() ?: 0L
         override suspend fun replaceOpenApprovals(approvals: List<ApprovalCardView>) = Unit
         override suspend fun upsertApproval(approval: ApprovalCardView) = Unit
         override suspend fun listApprovals(): List<ApprovalCardView> = emptyList()
@@ -571,5 +581,261 @@ class SlashCommandsAndOperationsTest {
         assertFalse(gate.onLockStateChanged(appLocked = false))
         assertTrue(gate.onLockStateChanged(appLocked = true))
         assertFalse(gate.onLockStateChanged(appLocked = true))
+    }
+
+    @Test
+    fun auraStatusFollowedByChatMessagesRendersNewMessagesBelowCommandAndAcrossReload() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val serverEvents = mutableListOf(
+            """{"ID":"e1","SessionID":"main/app/sess1","Sequence":1,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"awal"}]}}}""",
+            """{"ID":"e2","SessionID":"main/app/sess1","Sequence":2,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"siap"}]}}}""",
+            """{"ID":"e3","SessionID":"main/app/sess1","Sequence":3,"Author":"local-owner","Kind":"turn.completed","Payload":{}}""",
+        )
+
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    val bodyText = (req.body as? TextContent)?.text.orEmpty()
+                    when {
+                        req.url.encodedPath == "/v1/app/commands" -> respond(
+                            """{"commands":[{"name":"help","usage":"/help","summary":"Help"}],"groups":[{"name":"aura","summary":"Aura","operations":[{"id":"aura.status","group":"aura","verb":"status","command":"/aura status","usage":"/aura status","summary":"System status","risk":"read"}]}]}""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        req.url.encodedPath == "/v1/app/sessions" -> respond(
+                            """{"sessions":[{"id":"main/app/sess1","origin":"app","agent_id":"main"},{"id":"main/app/sess2","origin":"app","agent_id":"main"}],"has_more":false}""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        req.url.encodedPath == "/v1/app/sessions/main/app/sess1/events" -> {
+                            val afterSeq = req.url.parameters["after_seq"]?.toLongOrNull() ?: 0L
+                            val matching = serverEvents.filter { raw ->
+                                AuraWireJson.decodeFromString<TurnEvent>(raw).sequence > afterSeq
+                            }
+                            respond(
+                                """{"session_id":"main/app/sess1","events":[${matching.joinToString(",")}],"has_more_before":false}""",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                        req.url.encodedPath == "/v1/app/sessions/main/app/sess2/events" -> respond(
+                            """{"session_id":"main/app/sess2","events":[],"has_more_before":false}""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        req.url.encodedPath == "/v1/app/sessions/main/app/sess1/messages" -> {
+                            if (bodyText.contains("/aura status")) {
+                                serverEvents.add("""{"ID":"e4","SessionID":"main/app/sess1","Sequence":4,"Author":"","Kind":"channel.requested","Payload":{"operation":"aura.status"}}""")
+                                respond(
+                                    """{"kind":"command","command_id":"cmd_aura_status","session_id":"main/app/sess1","command":"aura","operation_id":"aura.status","lines":["Status: up","Providers: ok"],"diagnostic":false}""",
+                                    HttpStatusCode.OK,
+                                    headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            } else {
+                                serverEvents.add("""{"ID":"e5","SessionID":"main/app/sess1","Sequence":5,"Author":"local-owner","Kind":"turn.accepted","Payload":{}}""")
+                                serverEvents.add("""{"ID":"e6","SessionID":"main/app/sess1","Sequence":6,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"cek jadwal"}]}}}""")
+                                serverEvents.add("""{"ID":"e7","SessionID":"main/app/sess1","Sequence":7,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"Jadwal kosong"}]}}}""")
+                                serverEvents.add("""{"ID":"e8","SessionID":"main/app/sess1","Sequence":8,"Author":"local-owner","Kind":"turn.completed","Payload":{}}""")
+                                respond(
+                                    """{"kind":"turn","turn_id":"t_after","session_id":"main/app/sess1","state":"accepted"}""",
+                                    HttpStatusCode.Accepted,
+                                    headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+                        }
+                        else -> respond(
+                            """{"sessions":[],"events":[],"approvals":[],"clarifications":[]}""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                }
+            },
+        )
+
+        val api = AuraApiClient(engine)
+        val creds = FakeCredStore(testPairedState())
+        val store = FakeLocalStore()
+        val hw = FakeHardwareKeyStore()
+        val realtime = AuraRealtimeClient(api.httpClient, onCursorAdvance = { _, _ -> }, ioDispatcher = dispatcher)
+        val outbox = OutboxCoordinator(api, store, creds) { 1_000L }
+        val ops = OperationCoordinator(api, hw, creds, store) { 1_000L }
+        val controller = AuraAppController(
+            scope = backgroundScope,
+            api = api,
+            realtime = realtime,
+            localStore = store,
+            credentialStore = creds,
+            pairingCoordinator = PairingCoordinator(api, hw, creds),
+            outboxCoordinator = outbox,
+            approvalCoordinator = ApprovalCoordinator(api, hw, creds, store),
+            revocationCoordinator = RevocationCoordinator(realtime, store, creds, hw),
+            operationCoordinator = ops,
+            nowMs = { 1_000L },
+        )
+
+        controller.ensureStarted()
+        runCurrent()
+        controller.openSession(SessionSummary(id = "main/app/sess1", origin = "app"))
+        runCurrent()
+
+        controller.sendMessage("/aura status")
+        runCurrent()
+        controller.handleHubFrame(
+            HubFrame(
+                stream = "chat",
+                type = "command.result",
+                sessionId = "main/app/sess1",
+                payload = AuraWireJson.parseToJsonElement(
+                    """{"command_id":"cmd_aura_status","session_id":"main/app/sess1","command":"aura","operation_id":"aura.status","lines":["Status: up","Providers: ok"],"diagnostic":false}""",
+                ),
+            ),
+        )
+        runCurrent()
+
+        assertEquals(1, controller.state.value.activeCommandEntries.size)
+        assertEquals(3L, controller.state.value.activeCommandEntries[0].afterSequence)
+        assertFalse(controller.state.value.turnRunning)
+
+        controller.sendMessage("cek jadwal")
+        runCurrent()
+        controller.handleHubFrame(
+            HubFrame(
+                stream = "chat",
+                type = "turn.completed",
+                sessionId = "main/app/sess1",
+            ),
+        )
+        runCurrent()
+
+        assertFalse(controller.state.value.turnRunning)
+        val liveTimeline = buildChatTimeline(controller.state.value.events, controller.state.value.activeCommandEntries)
+        assertEquals(5, liveTimeline.size)
+        assertEquals("awal", (liveTimeline[0] as ChatTimelineItem.UserMessage).text)
+        assertEquals("siap", (liveTimeline[1] as ChatTimelineItem.AssistantTurn).copyableText)
+        assertEquals("cmd:cmd_aura_status", (liveTimeline[2] as ChatTimelineItem.CommandResult).key)
+        assertEquals("cek jadwal", (liveTimeline[3] as ChatTimelineItem.UserMessage).text)
+        assertEquals("Jadwal kosong", (liveTimeline[4] as ChatTimelineItem.AssistantTurn).copyableText)
+
+        controller.openSession(SessionSummary(id = "main/app/sess2", origin = "app"))
+        runCurrent()
+        controller.openSession(SessionSummary(id = "main/app/sess1", origin = "app"))
+        runCurrent()
+
+        val reloadedTimeline = buildChatTimeline(controller.state.value.events, controller.state.value.activeCommandEntries)
+        assertEquals(5, reloadedTimeline.size)
+        assertEquals("cmd:cmd_aura_status", (reloadedTimeline[2] as ChatTimelineItem.CommandResult).key)
+        assertEquals("cek jadwal", (reloadedTimeline[3] as ChatTimelineItem.UserMessage).text)
+        assertEquals("Jadwal kosong", (reloadedTimeline[4] as ChatTimelineItem.AssistantTurn).copyableText)
+    }
+
+    @Test
+    fun outboxQueuedSlashCommandClearsTurnRunningAndRendersCommandBeforeNextMessage() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val serverEvents = mutableListOf(
+            """{"ID":"e1","SessionID":"main/app/sess1","Sequence":1,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"hi"}]}}}""",
+            """{"ID":"e2","SessionID":"main/app/sess1","Sequence":2,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"hello"}]}}}""",
+        )
+
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    val bodyText = (req.body as? TextContent)?.text.orEmpty()
+                    when {
+                        req.url.encodedPath == "/v1/app/commands" -> respond(
+                            """{"error":{"code":"unavailable","message":"catalog loading"}}""",
+                            HttpStatusCode.ServiceUnavailable,
+                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        req.url.encodedPath == "/v1/app/sessions/main/app/sess1/events" -> {
+                            val afterSeq = req.url.parameters["after_seq"]?.toLongOrNull() ?: 0L
+                            val matching = serverEvents.filter { raw ->
+                                AuraWireJson.decodeFromString<TurnEvent>(raw).sequence > afterSeq
+                            }
+                            respond(
+                                """{"session_id":"main/app/sess1","events":[${matching.joinToString(",")}],"has_more_before":false}""",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                        req.url.encodedPath == "/v1/app/sessions/main/app/sess1/messages" -> {
+                            if (bodyText.contains("/aura status")) {
+                                respond(
+                                    """{"kind":"command","command_id":"cmd_outbox_status","session_id":"main/app/sess1","command":"aura","operation_id":"aura.status","lines":["Status: up"],"diagnostic":false}""",
+                                    HttpStatusCode.OK,
+                                    headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            } else {
+                                serverEvents.add("""{"ID":"e3","SessionID":"main/app/sess1","Sequence":3,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"next question"}]}}}""")
+                                serverEvents.add("""{"ID":"e4","SessionID":"main/app/sess1","Sequence":4,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"next answer"}]}}}""")
+                                respond(
+                                    """{"kind":"turn","turn_id":"t_next","session_id":"main/app/sess1","state":"accepted"}""",
+                                    HttpStatusCode.Accepted,
+                                    headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+                        }
+                        else -> respond(
+                            """{"sessions":[],"events":[],"approvals":[],"clarifications":[]}""",
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                }
+            },
+        )
+
+        val api = AuraApiClient(engine)
+        val creds = FakeCredStore(testPairedState())
+        val store = FakeLocalStore()
+        val hw = FakeHardwareKeyStore()
+        val realtime = AuraRealtimeClient(api.httpClient, onCursorAdvance = { _, _ -> }, ioDispatcher = dispatcher)
+        val outbox = OutboxCoordinator(api, store, creds) { 1_000L }
+        val controller = AuraAppController(
+            scope = backgroundScope,
+            api = api,
+            realtime = realtime,
+            localStore = store,
+            credentialStore = creds,
+            pairingCoordinator = PairingCoordinator(api, hw, creds),
+            outboxCoordinator = outbox,
+            approvalCoordinator = ApprovalCoordinator(api, hw, creds, store),
+            revocationCoordinator = RevocationCoordinator(realtime, store, creds, hw),
+            operationCoordinator = null,
+            nowMs = { 1_000L },
+        )
+
+        controller.ensureStarted()
+        runCurrent()
+        controller.openSession(SessionSummary(id = "main/app/sess1", origin = "app"))
+        runCurrent()
+
+        assertNull(controller.state.value.commandCatalog)
+        controller.sendMessage("/aura status")
+        runCurrent()
+
+        assertFalse(controller.state.value.turnRunning)
+        assertEquals(1, controller.state.value.activeCommandEntries.size)
+        assertEquals("cmd_outbox_status", controller.state.value.activeCommandEntries[0].commandId)
+        assertEquals(2L, controller.state.value.activeCommandEntries[0].afterSequence)
+
+        controller.sendMessage("next question")
+        runCurrent()
+        controller.handleHubFrame(
+            HubFrame(
+                stream = "chat",
+                type = "turn.completed",
+                sessionId = "main/app/sess1",
+            ),
+        )
+        runCurrent()
+
+        val timeline = buildChatTimeline(controller.state.value.events, controller.state.value.activeCommandEntries)
+        assertEquals(5, timeline.size)
+        assertEquals("cmd:cmd_outbox_status", (timeline[2] as ChatTimelineItem.CommandResult).key)
+        assertEquals("next question", (timeline[3] as ChatTimelineItem.UserMessage).text)
+        assertEquals("next answer", (timeline[4] as ChatTimelineItem.AssistantTurn).copyableText)
     }
 }
