@@ -359,6 +359,8 @@ staff.delegate exposure=agent risk=change commit=external_idempotent fresh=false
 staff.list exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_staff_list
 staff.specialists exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_staff_specialists
 storage.backup exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
+storage.checkpoint exposure=host risk=change commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
+storage.drill exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 storage.gc exposure=host risk=destructive commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-
 storage.reconcile exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_storage_reconcile
 storage.restore exposure=host risk=destructive commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli secret=- caps=- tool=-

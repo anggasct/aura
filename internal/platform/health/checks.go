@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -9,7 +10,10 @@ import (
 	"time"
 )
 
-const StorageMinFreeBytes = 64 << 20
+const (
+	StorageMinFreeBytes      = 64 << 20
+	lastRestoreDrillFilename = "last-restore-drill.json"
+)
 
 func DiskTargets(dbPath, artifactRoot, backupDir string) []FilesystemTarget {
 	return []FilesystemTarget{
@@ -57,6 +61,33 @@ func LastBackupTime(backupDir string) (time.Time, error) {
 		return time.Time{}, errors.New("no backup directories found")
 	}
 	return newest, nil
+}
+
+func LastRestoreDrillTime(backupDir string) (time.Time, error) {
+	if backupDir == "" {
+		return time.Time{}, errors.New("backup directory is empty")
+	}
+	root, err := os.OpenRoot(backupDir)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer func() { _ = root.Close() }()
+	data, err := root.ReadFile(lastRestoreDrillFilename)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var record struct {
+		VerifiedAt    time.Time `json:"verified_at"`
+		IntegrityOK   bool      `json:"integrity_ok"`
+		ForeignKeysOK bool      `json:"foreign_keys_ok"`
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return time.Time{}, err
+	}
+	if !record.IntegrityOK || !record.ForeignKeysOK || record.VerifiedAt.IsZero() {
+		return time.Time{}, errors.New("restore drill record is incomplete or failed")
+	}
+	return record.VerifiedAt.UTC(), nil
 }
 
 func StorageIntakeProbe(dbPath string, writable func(string) error, isReadOnly func(error) bool, freeBytes func(string) (int64, error)) func(context.Context) (StorageIntakeState, string) {

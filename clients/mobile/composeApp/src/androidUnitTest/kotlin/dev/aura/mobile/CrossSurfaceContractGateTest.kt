@@ -1,0 +1,369 @@
+package dev.aura.mobile
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class CrossSurfaceContractGateTest {
+
+    private data class ParamContract(
+        val name: String,
+        val kind: String,
+        val required: Boolean,
+        val enumValues: Set<String>,
+    )
+
+    private data class OperationContract(
+        val id: String,
+        val exposure: String,
+        val params: Map<String, ParamContract>,
+    )
+
+    private data class RestEndpointContract(
+        val method: String,
+        val path: String,
+    )
+
+    private data class ContractManifest(
+        val schemaVersion: Int,
+        val operations: Map<String, OperationContract>,
+        val restEndpoints: List<RestEndpointContract>,
+        val wsStreams: Set<String>,
+        val errorCodes: Set<String>,
+    )
+
+    private fun locateRepoRoot(): File {
+        var cur = File(System.getProperty("user.dir") ?: ".").canonicalFile
+        repeat(8) {
+            if (File(cur, "testdata/golden/app-contracts.json").isFile) {
+                return cur
+            }
+            cur = cur.parentFile ?: return@repeat
+        }
+        error("Unable to locate testdata/golden/app-contracts.json from ${System.getProperty("user.dir")}")
+    }
+
+    private fun loadManifest(repoRoot: File): ContractManifest {
+        val raw = File(repoRoot, "testdata/golden/app-contracts.json").readText()
+        val root = Json.parseToJsonElement(raw).jsonObject
+        val schemaVersion = root["schema_version"]?.jsonPrimitive?.intOrNull ?: 0
+
+        val ops = mutableMapOf<String, OperationContract>()
+        for (el in root["operations"]?.jsonArray ?: JsonArray(emptyList())) {
+            val obj = el.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.content ?: continue
+            val exposure = obj["exposure"]?.jsonPrimitive?.content ?: ""
+            val params = mutableMapOf<String, ParamContract>()
+            for (pEl in obj["params"]?.jsonArray ?: JsonArray(emptyList())) {
+                val pObj = pEl.jsonObject
+                val pName = pObj["name"]?.jsonPrimitive?.content ?: continue
+                val pKind = pObj["kind"]?.jsonPrimitive?.content ?: ""
+                val required = pObj["required"]?.jsonPrimitive?.booleanOrNull ?: false
+                val enumValues = (pObj["enum"] as? JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.content }
+                    ?.toSet()
+                    ?: emptySet()
+                params[pName] = ParamContract(pName, pKind, required, enumValues)
+            }
+            ops[id] = OperationContract(id = id, exposure = exposure, params = params)
+        }
+
+        val endpoints = (root["rest_endpoints"]?.jsonArray ?: JsonArray(emptyList())).map { el ->
+            val obj = el.jsonObject
+            RestEndpointContract(
+                method = obj["method"]?.jsonPrimitive?.content ?: "",
+                path = obj["path"]?.jsonPrimitive?.content ?: "",
+            )
+        }
+
+        val wsStreams = (root["ws_frames"]?.jsonObject?.get("streams") as? JsonArray)
+            ?.map { it.jsonPrimitive.content }
+            ?.toSet()
+            ?: emptySet()
+
+        val errorCodes = (root["error_codes"] as? JsonArray)
+            ?.map { it.jsonPrimitive.content }
+            ?.toSet()
+            ?: emptySet()
+
+        return ContractManifest(schemaVersion, ops, endpoints, wsStreams, errorCodes)
+    }
+
+    private fun extractBalanced(src: String, openIdx: Int, openChar: Char, closeChar: Char): String? {
+        var depth = 0
+        var inString = false
+        var i = openIdx
+        while (i < src.length) {
+            val ch = src[i]
+            if (inString) {
+                if (ch == '\\') {
+                    i += 2
+                    continue
+                }
+                if (ch == '"') {
+                    inString = false
+                }
+                i++
+                continue
+            }
+            if (ch == '"') {
+                inString = true
+                i++
+                continue
+            }
+            if (ch == openChar) {
+                depth++
+            } else if (ch == closeChar) {
+                depth--
+                if (depth == 0) {
+                    return src.substring(openIdx + 1, i)
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun normalizeMobilePath(rawPath: String): String {
+        val noQuery = rawPath.substringBefore("?")
+        val replaced = noQuery
+            .replace(Regex("""\$\{[^}]+\}"""), ":param")
+            .replace(Regex("""\$[A-Za-z_][A-Za-z0-9_]*"""), ":param")
+        return replaced.trimEnd('/')
+    }
+
+    private fun pathMatchesContract(contractPath: String, clientPath: String): Boolean {
+        val cSegs = contractPath.split('/').filter { it.isNotEmpty() }
+        val mSegs = clientPath.split('/').filter { it.isNotEmpty() }
+        if (cSegs.size != mSegs.size) {
+            return false
+        }
+        for (i in cSegs.indices) {
+            if (cSegs[i].startsWith(':')) {
+                continue
+            }
+            if (cSegs[i] != mSegs[i]) {
+                return false
+            }
+        }
+        return true
+    }
+
+    @Test
+    fun manifestLoadsAndContainsCanonicalContracts() {
+        val repoRoot = locateRepoRoot()
+        val manifest = loadManifest(repoRoot)
+        assertEquals(1, manifest.schemaVersion)
+        assertTrue(manifest.operations.size > 50, "Expected > 50 Go operations in manifest")
+        assertTrue(manifest.restEndpoints.size > 50, "Expected > 50 REST endpoints in manifest")
+        assertTrue(manifest.wsStreams.isNotEmpty(), "Expected WS streams in manifest")
+        assertTrue(manifest.errorCodes.size > 10, "Expected error codes in manifest")
+    }
+
+    private fun findEnclosingCallArgs(src: String, pos: Int): String? {
+        var depth = 0
+        var inString = false
+        var i = pos - 1
+        while (i >= 0) {
+            val ch = src[i]
+            if (inString) {
+                if (ch == '"' && (i == 0 || src[i - 1] != '\\')) {
+                    inString = false
+                }
+                i--
+                continue
+            }
+            if (ch == '"') {
+                inString = true
+                i--
+                continue
+            }
+            if (ch == ')') {
+                depth++
+            } else if (ch == '(') {
+                if (depth == 0) {
+                    return extractBalanced(src, i, '(', ')')
+                }
+                depth--
+            }
+            i--
+        }
+        return null
+    }
+
+    private fun extractTopLevelPuts(body: String): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        val putStartRegex = Regex("""\bput\s*\(""")
+        var depth = 0
+        var inString = false
+        var i = 0
+        while (i < body.length) {
+            val ch = body[i]
+            if (inString) {
+                if (ch == '\\') {
+                    i += 2
+                    continue
+                }
+                if (ch == '"') {
+                    inString = false
+                }
+                i++
+                continue
+            }
+            if (ch == '"') {
+                inString = true
+                i++
+                continue
+            }
+            if (ch == '{') {
+                depth++
+                i++
+                continue
+            }
+            if (ch == '}') {
+                depth--
+                i++
+                continue
+            }
+            if (depth == 0) {
+                val m = putStartRegex.matchAt(body, i)
+                if (m != null) {
+                    val openParen = m.range.last
+                    val args = extractBalanced(body, openParen, '(', ')')
+                    if (args != null) {
+                        val comma = args.indexOf(',')
+                        if (comma > 0) {
+                            val keyRaw = args.substring(0, comma).trim()
+                            val valRaw = args.substring(comma + 1).trim()
+                            val keyMatch = Regex("""^"([a-zA-Z0-9_.-]+)"$""").find(keyRaw)
+                            if (keyMatch != null) {
+                                out += keyMatch.groupValues[1] to valRaw
+                            }
+                        }
+                        i = openParen + args.length + 2
+                        continue
+                    }
+                }
+            }
+            i++
+        }
+        return out
+    }
+
+    @Test
+    fun mobileOperationCallsMatchGoContractManifest() {
+        val repoRoot = locateRepoRoot()
+        val manifest = loadManifest(repoRoot)
+        val commonMainDir = File(repoRoot, "clients/mobile/composeApp/src/commonMain/kotlin/dev/aura/mobile")
+        val ktFiles = commonMainDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        assertTrue(ktFiles.isNotEmpty(), "No Kotlin source files found under $commonMainDir")
+
+        val namedOpRegex = Regex("""operationId\s*=\s*"([a-z0-9._-]+)"""")
+        val positionalOpRegex = Regex("""\b(?:ops|operationCoordinator)\s*\.\s*(?:execute|preview)\s*\(\s*"([a-z0-9._-]+)"""")
+
+        val violations = mutableListOf<String>()
+        var verifiedCalls = 0
+
+        for (file in ktFiles) {
+            val relPath = file.relativeTo(repoRoot).path
+            val content = file.readText()
+
+            val callMatches = mutableListOf<Pair<Int, String>>()
+            namedOpRegex.findAll(content).forEach { m ->
+                callMatches += m.range.first to m.groupValues[1]
+            }
+            positionalOpRegex.findAll(content).forEach { m ->
+                callMatches += m.range.first to m.groupValues[1]
+            }
+
+            for ((matchIdx, opId) in callMatches) {
+                verifiedCalls++
+                val spec = manifest.operations[opId]
+                if (spec == null) {
+                    violations += "$relPath: unknown operationId '$opId'"
+                    continue
+                }
+                if (spec.exposure == "host") {
+                    violations += "$relPath: operationId '$opId' is host-only and cannot be called from Mobile"
+                    continue
+                }
+
+                val callArgs = findEnclosingCallArgs(content, matchIdx) ?: continue
+                val buildObjMatch = Regex("""\binput\s*=\s*buildJsonObject\s*\{""").find(callArgs)
+                if (buildObjMatch != null) {
+                    val braceIdx = buildObjMatch.range.last
+                    val body = extractBalanced(callArgs, braceIdx, '{', '}')
+                    if (body != null) {
+                        val providedKeys = mutableSetOf<String>()
+                        for ((key, valueExpr) in extractTopLevelPuts(body)) {
+                            providedKeys += key
+
+                            val paramSpec = spec.params[key]
+                            if (paramSpec == null) {
+                                violations += "$relPath: operation '$opId' passes undeclared input key '$key'"
+                                continue
+                            }
+                            if (paramSpec.enumValues.isNotEmpty()) {
+                                val lit = Regex("""^"([^"]+)"$""").find(valueExpr)?.groupValues?.get(1)
+                                if (lit != null && lit !in paramSpec.enumValues) {
+                                    violations += "$relPath: operation '$opId' passes invalid enum literal '$lit' for '$key' (allowed: ${paramSpec.enumValues})"
+                                }
+                            }
+                        }
+                        for ((pName, pSpec) in spec.params) {
+                            if (pSpec.required && pName !in providedKeys) {
+                                violations += "$relPath: operation '$opId' omits required input key '$pName'"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        assertTrue(verifiedCalls >= 20, "Expected >= 20 Mobile operation call sites, found $verifiedCalls")
+        assertEquals(emptyList(), violations, "Mobile <-> Go operation contract violations:\n${violations.joinToString("\n")}")
+    }
+
+    @Test
+    fun mobileRestRoutesMatchGoContractManifest() {
+        val repoRoot = locateRepoRoot()
+        val manifest = loadManifest(repoRoot)
+        val networkFiles = listOf(
+            File(repoRoot, "clients/mobile/composeApp/src/commonMain/kotlin/dev/aura/mobile/network/AuraApiClient.kt"),
+            File(repoRoot, "clients/mobile/composeApp/src/commonMain/kotlin/dev/aura/mobile/network/AuraRealtimeClient.kt"),
+        )
+
+        val routeRegex = Regex("""(/v1/app/[^"\s)]+)""")
+        val violations = mutableListOf<String>()
+        var verifiedRoutes = 0
+
+        for (file in networkFiles) {
+            assertTrue(file.isFile, "Missing Mobile client file: ${file.path}")
+            val content = file.readText()
+            val relPath = file.relativeTo(repoRoot).path
+
+            for (m in routeRegex.findAll(content)) {
+                val rawRoute = m.groupValues[1]
+                val normalized = normalizeMobilePath(rawRoute)
+                verifiedRoutes++
+
+                val matched = manifest.restEndpoints.any { ep -> pathMatchesContract(ep.path, normalized) }
+                if (!matched) {
+                    violations += "$relPath: REST path '$normalized' (from '$rawRoute') not found in app-contracts.json"
+                }
+            }
+        }
+
+        assertTrue(verifiedRoutes >= 30, "Expected >= 30 Mobile REST routes, found $verifiedRoutes")
+        assertEquals(emptyList(), violations, "Mobile <-> Go REST route violations:\n${violations.joinToString("\n")}")
+    }
+}

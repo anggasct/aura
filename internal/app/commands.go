@@ -215,6 +215,10 @@ func configuredMCPServers(cfg *appconfig.Config) []mcp.ServerConfig {
 	return cfg.MCP.Servers
 }
 
+func OperationCatalogs() []operation.Catalog {
+	return operationCatalogs()
+}
+
 func operationCatalogs() []operation.Catalog {
 	return []operation.Catalog{
 		agentops.AgentsCatalog(),
@@ -1243,11 +1247,13 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	dbPath, _, _, _ := storage.ResolvePaths(&cfg.Storage)
 	storageOperations := storageops.NewOperations(&storageops.OperationDeps{
-		Logger:     a.logger,
-		Config:     &cfg.Storage,
-		DB:         a.db,
-		Migrations: Migrations(),
+		Logger:        a.logger,
+		Config:        &cfg.Storage,
+		DB:            a.db,
+		Migrations:    Migrations(),
+		VaultVerifier: buildRestoreVaultVerifier(cfg, dbPath, nil),
 	})
 	var compactionMod *compaction.Module
 	if cfg.Context != nil && cfg.Context.Enabled {
@@ -2571,5 +2577,28 @@ func secretsBindings(cfg *appconfig.Config, configPath string, db *sql.DB) []ope
 				return operation.JSONResult(res)
 			},
 		},
+	}
+}
+
+func buildRestoreVaultVerifier(cfg *appconfig.Config, dbPath string, identity *appdevice.ServerIdentity) storage.VaultVerifier {
+	if cfg == nil {
+		return nil
+	}
+	return func(ctx context.Context, restoredDB *sql.DB) (int, error) {
+		return configcontrol.VerifyVaultDBWithKEK(ctx, restoredDB, func() ([]byte, error) {
+			id := identity
+			if id == nil && dbPath != "" {
+				loaded, err := appdevice.LoadOrCreateIdentity(filepath.Dir(dbPath))
+				if err != nil {
+					return nil, err
+				}
+				id = loaded
+			}
+			var derive func() ([]byte, error)
+			if id != nil {
+				derive = id.DeriveSecretVaultKEK
+			}
+			return secret.ResolveMasterKEKWithDefault(cfg.MasterKeyRef, derive)
+		})
 	}
 }

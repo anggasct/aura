@@ -106,6 +106,30 @@ func TestStorageOperationsLifecycle(t *testing.T) {
 		t.Fatalf("deleted_blobs = %d, want 0", gcOut["deleted_blobs"])
 	}
 
+	res, err = bindings["storage.checkpoint"](t.Context(), &operation.Call{Input: mustJSON(t, map[string]any{"mode": "truncate"})})
+	if err != nil {
+		t.Fatalf("storage.checkpoint: %v", err)
+	}
+	var checkpointOut map[string]any
+	if err := json.Unmarshal(res.Data, &checkpointOut); err != nil {
+		t.Fatalf("unmarshal checkpoint output: %v", err)
+	}
+	if checkpointOut["optimized"] != true {
+		t.Fatalf("checkpoint optimized = %v, want true", checkpointOut["optimized"])
+	}
+
+	res, err = bindings["storage.drill"](t.Context(), &operation.Call{Input: mustJSON(t, map[string]any{"backup_dir": filepath.Join(root, "drill-backups")})})
+	if err != nil {
+		t.Fatalf("storage.drill: %v", err)
+	}
+	var drillOut map[string]any
+	if err := json.Unmarshal(res.Data, &drillOut); err != nil {
+		t.Fatalf("unmarshal drill output: %v", err)
+	}
+	if drillOut["integrity_ok"] != true || drillOut["foreign_keys_ok"] != true {
+		t.Fatalf("unexpected drill output: %+v", drillOut)
+	}
+
 	if err := db.Close(); err != nil {
 		t.Fatalf("close db before restore: %v", err)
 	}

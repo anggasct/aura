@@ -17,17 +17,19 @@ import (
 const GroupName = "storage"
 
 type OperationDeps struct {
-	Logger     *slog.Logger
-	Config     *storage.Config
-	DB         *sql.DB
-	Migrations []sqlite.Migration
+	Logger        *slog.Logger
+	Config        *storage.Config
+	DB            *sql.DB
+	Migrations    []sqlite.Migration
+	VaultVerifier storage.VaultVerifier
 }
 
 type Operations struct {
-	logger     *slog.Logger
-	cfg        *storage.Config
-	db         *sql.DB
-	migrations []sqlite.Migration
+	logger        *slog.Logger
+	cfg           *storage.Config
+	db            *sql.DB
+	migrations    []sqlite.Migration
+	vaultVerifier storage.VaultVerifier
 }
 
 func Catalog() operation.Catalog {
@@ -54,6 +56,63 @@ func Catalog() operation.Catalog {
 						{Name: "verified_blobs"},
 						{Name: "sessions"},
 						{Name: "events"},
+					},
+				},
+			},
+			{
+				ID:          "storage.checkpoint",
+				Summary:     "Run SQLite WAL checkpoint and PRAGMA optimize",
+				Description: "Execute a non-blocking SQLite WAL checkpoint (truncate with passive fallback, or passive) and PRAGMA optimize.",
+				Exposure:    operation.ExposureHost,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{
+						Name:    "mode",
+						Kind:    operation.KindEnum,
+						Summary: "WAL checkpoint mode (passive or truncate, default: truncate)",
+						Enum: []operation.EnumValue{
+							{Value: string(sqlite.CheckpointModePassive)},
+							{Value: string(sqlite.CheckpointModeTruncate)},
+						},
+					},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "mode"},
+						{Name: "busy"},
+						{Name: "log_frames"},
+						{Name: "checkpointed_frames"},
+						{Name: "wal_bytes_before"},
+						{Name: "wal_bytes_after"},
+						{Name: "fallback_to_passive"},
+						{Name: "optimized"},
+					},
+				},
+			},
+			{
+				ID:            "storage.drill",
+				Summary:       "Run a live backup, isolated restore, integrity, blob, and vault decryption drill",
+				Description:   "Create an online backup into an isolated temporary directory, restore and verify SQLite integrity, foreign keys, blob checksums, and vault decryption, then record the verified timestamp.",
+				Exposure:      operation.ExposureOwner,
+				Risk:          operation.RiskRead,
+				Commit:        operation.CommitNone,
+				Surfaces:      []operation.Surface{operation.SurfaceCLI},
+				SurfaceReason: "restore drill operates on local host backup directories",
+				Params: []operation.Param{
+					{Name: "backup_dir", Kind: operation.KindString, Summary: "backup directory for the restore drill (default: storage.backup_directory)"},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "verified_at"},
+						{Name: "schema_version"},
+						{Name: "blob_count"},
+						{Name: "vault_secrets_verified"},
+						{Name: "integrity_ok"},
+						{Name: "foreign_keys_ok"},
+						{Name: "duration_ms"},
 					},
 				},
 			},
@@ -159,6 +218,7 @@ func NewOperations(deps *OperationDeps) *Operations {
 		ops.cfg = deps.Config
 		ops.db = deps.DB
 		ops.migrations = deps.Migrations
+		ops.vaultVerifier = deps.VaultVerifier
 	}
 	if ops.logger == nil {
 		ops.logger = slog.New(slog.DiscardHandler)
@@ -169,6 +229,8 @@ func NewOperations(deps *OperationDeps) *Operations {
 func (o *Operations) Bindings() []operation.Binding {
 	return []operation.Binding{
 		{ID: "storage.backup", Handle: o.handleBackup},
+		{ID: "storage.checkpoint", Handle: o.handleCheckpoint},
+		{ID: "storage.drill", Handle: o.handleDrill},
 		{ID: "storage.gc", Handle: o.handleGC},
 		{ID: "storage.reconcile", Handle: o.handleReconcile},
 		{ID: "storage.restore", Handle: o.handleRestore},
@@ -218,6 +280,100 @@ func (o *Operations) handleBackup(ctx context.Context, call *operation.Call) (op
 		"verified_blobs": report.VerifiedBlobs,
 		"sessions":       report.Sessions,
 		"events":         report.Events,
+	})
+}
+
+func (o *Operations) handleCheckpoint(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o.cfg == nil || o.db == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "storage checkpoint requires an open database and configuration")
+	}
+	var in struct {
+		Mode string `json:"mode"`
+	}
+	if len(call.Input) > 0 {
+		if err := json.Unmarshal(call.Input, &in); err != nil {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid checkpoint input")
+		}
+	}
+	dbPath, _, _, err := storage.ResolvePaths(o.cfg)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	mode := sqlite.CheckpointMode(in.Mode)
+	if mode == "" {
+		mode = sqlite.CheckpointModeTruncate
+	}
+	start := time.Now()
+	res, err := sqlite.CheckpointWAL(ctx, o.db, dbPath, mode)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	o.logger.InfoContext(ctx, "storage checkpoint complete",
+		"component", "storage",
+		"operation", "checkpoint",
+		"mode", string(res.Mode),
+		"fallback_to_passive", res.FallbackToPassive,
+		"wal_bytes_before", res.WALBytesBefore,
+		"wal_bytes_after", res.WALBytesAfter,
+		"duration_ms", time.Since(start).Milliseconds(),
+	)
+	return marshalRecord(map[string]any{
+		"mode":                string(res.Mode),
+		"busy":                res.Busy,
+		"log_frames":          res.LogFrames,
+		"checkpointed_frames": res.CheckpointedFrames,
+		"wal_bytes_before":    res.WALBytesBefore,
+		"wal_bytes_after":     res.WALBytesAfter,
+		"fallback_to_passive": res.FallbackToPassive,
+		"optimized":           res.Optimized,
+	})
+}
+
+func (o *Operations) handleDrill(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if o.cfg == nil || o.db == nil {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeFailed, "storage drill requires an open database and configuration")
+	}
+	var in struct {
+		BackupDir string `json:"backup_dir"`
+	}
+	if len(call.Input) > 0 {
+		if err := json.Unmarshal(call.Input, &in); err != nil {
+			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "invalid drill input")
+		}
+	}
+	_, artifactRoot, defaultBackupDir, err := storage.ResolvePaths(o.cfg)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	backupDir := in.BackupDir
+	if backupDir == "" {
+		backupDir = defaultBackupDir
+	}
+	rec, err := storage.RunRestoreDrill(ctx, &storage.RestoreDrillOptions{
+		DB:            o.db,
+		ArtifactRoot:  artifactRoot,
+		BackupDir:     backupDir,
+		VaultVerifier: o.vaultVerifier,
+	})
+	if err != nil {
+		return operation.Result{}, err
+	}
+	o.logger.InfoContext(ctx, "storage restore drill complete",
+		"component", "storage",
+		"operation", "drill",
+		"schema_version", rec.SchemaVersion,
+		"blob_count", rec.BlobCount,
+		"vault_secrets_verified", rec.VaultSecretsVerified,
+		"duration_ms", rec.DurationMS,
+	)
+	return marshalRecord(map[string]any{
+		"verified_at":            rec.VerifiedAt.Format(time.RFC3339Nano),
+		"schema_version":         rec.SchemaVersion,
+		"blob_count":             rec.BlobCount,
+		"vault_secrets_verified": rec.VaultSecretsVerified,
+		"integrity_ok":           rec.IntegrityOK,
+		"foreign_keys_ok":        rec.ForeignKeysOK,
+		"duration_ms":            rec.DurationMS,
 	})
 }
 

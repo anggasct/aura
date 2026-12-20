@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - 'clients/mobile/**'
+      - 'testdata/golden/app-contracts.json'
       - '.github/workflows/mobile.yml'
   pull_request:
     paths:
       - 'clients/mobile/**'
+      - 'testdata/golden/app-contracts.json'
       - '.github/workflows/mobile.yml'
   workflow_dispatch:
 
