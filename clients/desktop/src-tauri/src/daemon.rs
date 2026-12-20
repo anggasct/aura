@@ -483,6 +483,27 @@ fn write_atomic_private_file(
     Ok(target_path)
 }
 
+#[derive(Debug, Clone)]
+enum LastRuntimeRequest {
+    LocalServer(DaemonStartRequest),
+    StandaloneMesh(StandaloneMeshStartRequest),
+    ExecutorTunnel(ExecutorTunnelStartRequest),
+}
+
+impl LastRuntimeRequest {
+    fn workspace_root(&self) -> Option<String> {
+        match self {
+            LastRuntimeRequest::LocalServer(r) => {
+                Some(r.workspace_root.to_string_lossy().into_owned())
+            }
+            LastRuntimeRequest::StandaloneMesh(r) => {
+                Some(r.workspace_root.to_string_lossy().into_owned())
+            }
+            LastRuntimeRequest::ExecutorTunnel(r) => r.workspaces.first().map(|w| w.path.clone()),
+        }
+    }
+}
+
 struct RunningDaemon {
     generation: u64,
     runtime_mode: DaemonRuntimeMode,
@@ -493,7 +514,7 @@ struct RunningDaemon {
     bind_addr: Option<SocketAddr>,
     workspace_root: Option<PathBuf>,
     safe_mode: bool,
-    last_request: Option<DaemonStartRequest>,
+    last_request: LastRuntimeRequest,
     #[cfg(windows)]
     _job_handle: WindowsJobGuard,
 }
@@ -527,7 +548,7 @@ impl Drop for WindowsJobGuard {
 struct SupervisorInner {
     running: Option<RunningDaemon>,
     watcher: Option<JoinHandle<()>>,
-    last_request: Option<DaemonStartRequest>,
+    last_request: Option<LastRuntimeRequest>,
     backoff: CrashBackoffTracker,
     safe_mode_required: bool,
     grace_timeout: Duration,
@@ -636,7 +657,8 @@ impl DaemonSupervisor {
                 guard.safe_mode_required = false;
                 guard.backoff.reset();
             }
-            guard.last_request = Some(req.clone());
+            let tracked = LastRuntimeRequest::LocalServer(req.clone());
+            guard.last_request = Some(tracked.clone());
             guard.running = Some(RunningDaemon {
                 generation,
                 runtime_mode: DaemonRuntimeMode::LocalServer,
@@ -645,9 +667,9 @@ impl DaemonSupervisor {
                 child,
                 pid,
                 bind_addr: Some(bind_addr),
-                workspace_root: Some(req.workspace_root.clone()),
+                workspace_root: Some(req.workspace_root),
                 safe_mode: req.safe_mode,
-                last_request: Some(req),
+                last_request: tracked,
                 #[cfg(windows)]
                 _job_handle: job_guard,
             });
@@ -722,16 +744,7 @@ impl DaemonSupervisor {
         let job_guard = assign_windows_job_object(pid)?;
 
         let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
-        let fallback_req = DaemonStartRequest {
-            profile_id: req.profile_id,
-            sidecar_path: req.sidecar_path,
-            expected_sha256: req.expected_sha256,
-            profile_dir: req.profile_dir,
-            workspace_root: req.workspace_root.clone(),
-            bind_address: req.bind_address,
-            safe_mode: req.safe_mode,
-            hybrid_mesh: Some(req.hybrid_mesh),
-        };
+        let tracked = LastRuntimeRequest::StandaloneMesh(req.clone());
         let status = {
             let mut guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
@@ -740,7 +753,7 @@ impl DaemonSupervisor {
                 guard.safe_mode_required = false;
                 guard.backoff.reset();
             }
-            guard.last_request = Some(fallback_req.clone());
+            guard.last_request = Some(tracked.clone());
             guard.running = Some(RunningDaemon {
                 generation,
                 runtime_mode: DaemonRuntimeMode::LocalServer,
@@ -751,7 +764,7 @@ impl DaemonSupervisor {
                 bind_addr: Some(bind_addr),
                 workspace_root: Some(req.workspace_root),
                 safe_mode: req.safe_mode,
-                last_request: Some(fallback_req),
+                last_request: tracked,
                 #[cfg(windows)]
                 _job_handle: job_guard,
             });
@@ -812,10 +825,12 @@ impl DaemonSupervisor {
         let job_guard = assign_windows_job_object(pid)?;
 
         let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        let tracked = LastRuntimeRequest::ExecutorTunnel(req.clone());
         let status = {
             let mut guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
             })?;
+            guard.last_request = Some(tracked.clone());
             guard.running = Some(RunningDaemon {
                 generation,
                 runtime_mode: DaemonRuntimeMode::ExecutorTunnel,
@@ -826,7 +841,7 @@ impl DaemonSupervisor {
                 bind_addr: None,
                 workspace_root: req.workspaces.first().map(|w| PathBuf::from(&w.path)),
                 safe_mode: false,
-                last_request: None,
+                last_request: tracked,
                 #[cfg(windows)]
                 _job_handle: job_guard,
             });
@@ -842,7 +857,7 @@ impl DaemonSupervisor {
         let handle = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(WATCHER_POLL_INTERVAL).await;
-                let restart_plan: Option<(Duration, DaemonStartRequest)> = {
+                let restart_plan: Option<(Duration, LastRuntimeRequest)> = {
                     let Ok(mut guard) = supervisor.inner.lock() else {
                         return;
                     };
@@ -857,7 +872,7 @@ impl DaemonSupervisor {
                             let req = proc.last_request.clone();
                             guard.running = None;
                             match guard.backoff.record_crash(Instant::now()) {
-                                BackoffDecision::RestartAfter(delay) => req.map(|r| (delay, r)),
+                                BackoffDecision::RestartAfter(delay) => Some((delay, req)),
                                 BackoffDecision::RequireSafeMode => {
                                     guard.safe_mode_required = true;
                                     return;
@@ -876,7 +891,17 @@ impl DaemonSupervisor {
                         .map(|g| g.running.is_none() && !g.safe_mode_required)
                         .unwrap_or(false);
                     if still_stopped {
-                        let _ = supervisor.start(req).await;
+                        match req {
+                            LastRuntimeRequest::LocalServer(r) => {
+                                let _ = supervisor.start(r).await;
+                            }
+                            LastRuntimeRequest::StandaloneMesh(r) => {
+                                let _ = supervisor.start_standalone_mesh(r).await;
+                            }
+                            LastRuntimeRequest::ExecutorTunnel(r) => {
+                                let _ = supervisor.start_executor_tunnel(r).await;
+                            }
+                        }
                     }
                     return;
                 }
@@ -910,14 +935,14 @@ impl DaemonSupervisor {
     }
 
     pub async fn restart_safe_mode(&self) -> Result<DaemonStatus, DesktopError> {
-        let mut req = {
+        let last = {
             let guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
             })?;
             guard
                 .running
                 .as_ref()
-                .and_then(|r| r.last_request.clone())
+                .map(|r| r.last_request.clone())
                 .or_else(|| guard.last_request.clone())
                 .ok_or_else(|| {
                     DesktopError::new(
@@ -926,22 +951,33 @@ impl DaemonSupervisor {
                     )
                 })?
         };
-        req.safe_mode = true;
-        self.start(req).await
+        match last {
+            LastRuntimeRequest::LocalServer(mut req) => {
+                req.safe_mode = true;
+                self.start(req).await
+            }
+            LastRuntimeRequest::StandaloneMesh(mut req) => {
+                req.safe_mode = true;
+                self.start_standalone_mesh(req).await
+            }
+            LastRuntimeRequest::ExecutorTunnel(_) => Err(DesktopError::invalid_argument(
+                "executor_node role runs outbound tunnel only and cannot restart local aura server",
+            )),
+        }
     }
 
     pub async fn switch_workspace_root(
         &self,
         new_root: PathBuf,
     ) -> Result<DaemonStatus, DesktopError> {
-        let mut req = {
+        let last = {
             let guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
             })?;
             guard
                 .running
                 .as_ref()
-                .and_then(|r| r.last_request.clone())
+                .map(|r| r.last_request.clone())
                 .or_else(|| guard.last_request.clone())
                 .ok_or_else(|| {
                     DesktopError::new(
@@ -950,8 +986,19 @@ impl DaemonSupervisor {
                     )
                 })?
         };
-        req.workspace_root = new_root;
-        self.start(req).await
+        match last {
+            LastRuntimeRequest::LocalServer(mut req) => {
+                req.workspace_root = new_root;
+                self.start(req).await
+            }
+            LastRuntimeRequest::StandaloneMesh(mut req) => {
+                req.workspace_root = new_root;
+                self.start_standalone_mesh(req).await
+            }
+            LastRuntimeRequest::ExecutorTunnel(_) => Err(DesktopError::invalid_argument(
+                "executor_node role uses workspace allowlists and does not support local server workspace switching",
+            )),
+        }
     }
 
     pub fn record_crash_at(&self, now: Instant) -> Result<BackoffDecision, DesktopError> {
@@ -1021,7 +1068,7 @@ fn build_status(inner: &SupervisorInner) -> DaemonStatus {
             workspace_root: inner
                 .last_request
                 .as_ref()
-                .map(|r| r.workspace_root.to_string_lossy().into_owned()),
+                .and_then(LastRuntimeRequest::workspace_root),
             safe_mode: false,
             crashes_in_window: crashes,
             containment: honest_containment_profile(),

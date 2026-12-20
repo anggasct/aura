@@ -729,7 +729,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         tier_hint: payload.tierHint || undefined,
         effort_hint: payload.effortHint || undefined,
         skill: payload.skill || undefined,
-        execution_target: payload.executionTarget.mode === 'node' ? payload.executionTarget : undefined,
+        execution_target: payload.executionTarget,
       });
       if (res.kind === 'command') {
         setActiveTurnSessionId(null);

@@ -616,12 +616,13 @@ impl TransportService {
     ) -> Result<ApiResponseOutput, DesktopError> {
         let trimmed_id = device_id.trim();
         if trimmed_id.is_empty()
+            || trimmed_id.len() > 64
             || !trimmed_id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         {
             return Err(DesktopError::invalid_argument(
-                "device_id must be a valid identifier",
+                "device_id must be 1..=64 ASCII alphanumeric, hyphen, or underscore characters",
             ));
         }
         let target_base = profile

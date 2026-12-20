@@ -256,10 +256,6 @@ export function buildReviewerResumeMessage(deviceId: string, nonce: string): Uin
   return new TextEncoder().encode(`aura-reviewer-resume-v1\0${deviceId}\0${nonce}`);
 }
 
-export function buildNodeResumeMessage(deviceId: string, targetDeviceId: string, nonce: string): Uint8Array {
-  return new TextEncoder().encode(`aura-node-resume-v1\0${deviceId}\0${targetDeviceId}\0${nonce}`);
-}
-
 export async function verifyServerIdentityProof(params: {
   fingerprint: string;
   publicKeyEd25519: string;

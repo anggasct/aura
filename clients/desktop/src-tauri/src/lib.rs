@@ -316,8 +316,14 @@ async fn daemon_start(
     let sidecar_path = resolve_bundled_sidecar_path(&app)?;
     let profile_dir = state.config_dir.join("profiles").join(&request.profile_id);
 
-    if let (Some(p), Some(mesh)) = (profile.as_ref(), request.hybrid_mesh.clone()) {
+    if let Some(p) = profile.as_ref() {
         if p.device_role == DeviceRole::StandaloneMesh {
+            let mesh = request.hybrid_mesh.ok_or_else(|| {
+                DesktopError::new(
+                    ErrorCode::MeshFencingViolation,
+                    "standalone_mesh role requires standby hybrid_mesh configuration",
+                )
+            })?;
             return state
                 .daemon
                 .start_standalone_mesh(StandaloneMeshStartRequest {
@@ -356,6 +362,12 @@ async fn executor_tunnel_start(
     request: ExecutorTunnelStartIpcRequest,
 ) -> Result<DaemonStatus, DesktopError> {
     validate_profile_id(&request.profile_id)?;
+    let profile = state.profiles.get(&request.profile_id)?;
+    if profile.device_role != DeviceRole::ExecutorNode {
+        return Err(DesktopError::invalid_argument(
+            "executor_tunnel_start requires a profile configured with executor_node role",
+        ));
+    }
     let expected_sha256 = DaemonSupervisor::compile_time_sidecar_sha256()
         .ok_or_else(|| {
             DesktopError::new(
@@ -430,6 +442,9 @@ fn daemon_status(state: State<'_, AppState>) -> Result<DaemonStatus, DesktopErro
 async fn daemon_restart_safe_mode(
     state: State<'_, AppState>,
 ) -> Result<DaemonStatus, DesktopError> {
+    if let Some(profile) = state.profiles.active()? {
+        ensure_role_allows_local_server(profile.device_role)?;
+    }
     state.daemon.restart_safe_mode().await
 }
 

@@ -6,6 +6,7 @@ import type { ApprovalCard, NodeTarget } from '../api/types';
 import { TrustedApprovalOverlay } from '../components/TrustedApprovalOverlay';
 import { SettingsHub } from '../features/settings/SettingsHub';
 import { AuraApiError } from '../platform/bridge';
+import { encodeQrMatrix } from '../platform/qrcode';
 import { MockRuntimeBridge } from './mockBridge';
 
 function makeSampleTargets(): NodeTarget[] {
@@ -142,8 +143,28 @@ function createWorkspaceBridge(opts?: {
       targets[0] = { ...targets[0], panic_halted: true };
       return { device_id: 'dev_mac_01', panic_halted: true };
     }
-    if (path === '/v1/app/node/dev_mac_01/resume/challenge' && method === 'POST') {
-      return { device_id: 'dev_web_1', nonce: 'c'.repeat(32), expires_at: '2099-01-01T00:00:00Z' };
+    if (path === '/v1/app/operations/nodes.resume/preview' && method === 'POST') {
+      return {
+        operation_id: 'nodes.resume',
+        request_digest: 'r'.repeat(64),
+        preview_digest: 'p'.repeat(64),
+        lines: ['Resume remote execution on dev_mac_01'],
+        empty: false,
+        unlock_required: true,
+        risk: 'trust_grant',
+        summary: 'Resume node',
+        input: { device_id: 'dev_mac_01' },
+      };
+    }
+    if (path === '/v1/app/operations/nodes.resume/challenge' && method === 'POST') {
+      return {
+        operation_id: 'nodes.resume',
+        device_id: 'dev_web_1',
+        nonce: 'c'.repeat(32),
+        request_digest: 'r'.repeat(64),
+        preview_digest: 'p'.repeat(64),
+        expires_at: '2099-01-01T00:00:00Z',
+      };
     }
     if (path === '/v1/app/node/dev_mac_01/resume' && method === 'POST') {
       targets[0] = { ...targets[0], panic_halted: false };
@@ -254,6 +275,16 @@ describe('Remote Node Execution, Target Picker, Offline Fail-Closed, Add Node Mo
     await waitFor(() => expect(screen.queryByTestId('active-target-pill')).not.toBeInTheDocument());
     expect(screen.queryByTestId('remote-target-unavailable-banner')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Send message')).not.toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText('Send message'));
+    await waitFor(() => {
+      const msgCalls = bridge.calls.filter((c) => c.path.endsWith('/messages') && c.method === 'POST');
+      expect(msgCalls.length).toBeGreaterThanOrEqual(2);
+      expect(msgCalls[msgCalls.length - 1].body).toMatchObject({
+        text: 'Should be blocked fail-closed',
+        execution_target: { mode: 'station' },
+      });
+    });
   });
 
   it('handles 409 remote_node_offline fail-closed without falling back to Station', async () => {
@@ -389,6 +420,26 @@ describe('Remote Node Execution, Target Picker, Offline Fail-Closed, Add Node Mo
     expect(screen.getByTestId('pair-fingerprint')).toHaveTextContent('sha256:abcd1234ef567890');
     expect(screen.getByTestId('pair-code-countdown')).toHaveTextContent(/Expires in \d+:\d{2}/);
 
+    const qrSvg = screen.getByTestId('pair-qr-svg');
+    const qrVersion = Number(qrSvg.getAttribute('data-qr-version'));
+    const qrSize = Number(qrSvg.getAttribute('data-qr-size'));
+    expect(qrVersion).toBeGreaterThanOrEqual(5);
+    expect(qrSize).toBe(qrVersion * 4 + 17);
+
+    const encoded = encodeQrMatrix(
+      'aura://pair?url=https%3A%2F%2Faura.kirana.dev&code=WXYZ-1234-9999&fp=sha256:' +
+        'a'.repeat(64) +
+        '&role=standalone&mesh=1',
+    );
+    expect(encoded.version).toBeGreaterThanOrEqual(7);
+    expect(encoded.size).toBe(encoded.version * 4 + 17);
+    expect(encoded.modules[0][0]).toBe(true);
+    expect(encoded.modules[0][6]).toBe(true);
+    expect(encoded.modules[3][3]).toBe(true);
+    expect(encoded.modules[6][8]).toBe(true);
+    expect(encoded.modules[6][9]).toBe(false);
+    expect(encoded.modules[encoded.size - 8][8]).toBe(true);
+
     const pairCall = bridge.calls.find((c) => c.path === '/v1/app/pair/code' && c.method === 'POST');
     expect(pairCall?.body).toEqual({
       requested_role: 'standalone',
@@ -424,6 +475,18 @@ describe('Remote Node Execution, Target Picker, Offline Fail-Closed, Add Node Mo
     await waitFor(() =>
       expect(bridge.calls.some((c) => c.path === '/v1/app/node/dev_mac_01/resume' && c.method === 'POST')).toBe(true),
     );
+    const resumeCall = bridge.calls.find((c) => c.path === '/v1/app/node/dev_mac_01/resume' && c.method === 'POST');
+    expect(resumeCall?.body).toMatchObject({
+      request_digest: 'r'.repeat(64),
+      preview_digest: 'p'.repeat(64),
+      unlock_proof: {
+        nonce: 'c'.repeat(32),
+        sig_format: 'p1363',
+        signature_b64: 'c2lnbmF0dXJl',
+      },
+    });
+    expect(bridge.calls.some((c) => c.path === '/v1/app/operations/nodes.resume/preview')).toBe(true);
+    expect(bridge.calls.some((c) => c.path === '/v1/app/operations/nodes.resume/challenge')).toBe(true);
 
     fireEvent.click(screen.getByTestId('chat-on-node-dev_linux_02'));
     await waitFor(() => expect(screen.getByTestId('chat-workspace')).toBeInTheDocument());

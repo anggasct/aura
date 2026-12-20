@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -224,24 +225,36 @@ pub async fn execute_panic_kill_switch_with_station(
         cancelled.push(trimmed.to_string());
     }
 
-    let mut remote_panic_dispatched = false;
-    let mut remote_panic_device_id = None;
-    if let (Some(profile), Some(tx)) = (active_profile, transport) {
-        if let Some(ref dev_id) = profile.device_id {
-            if let Ok(resp) = tx.dispatch_node_panic(profile, dev_id, reason).await {
-                if (200..300).contains(&resp.status) {
-                    remote_panic_dispatched = true;
-                    remote_panic_device_id = Some(dev_id.clone());
+    let remote_panic_fut = async {
+        if let (Some(profile), Some(tx)) = (active_profile, transport) {
+            if let Some(ref dev_id) = profile.device_id {
+                if let Ok(Ok(resp)) = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    tx.dispatch_node_panic(profile, dev_id, reason),
+                )
+                .await
+                {
+                    if (200..300).contains(&resp.status) {
+                        return (true, Some(dev_id.clone()));
+                    }
                 }
             }
         }
-    }
+        (false, None)
+    };
 
-    let mut daemon_stopped = false;
-    if req.stop_local_daemon {
-        daemon.stop().await?;
-        daemon_stopped = true;
-    }
+    let stop_local_fut = async {
+        if req.stop_local_daemon {
+            daemon.stop().await?;
+            Ok::<bool, DesktopError>(true)
+        } else {
+            Ok::<bool, DesktopError>(false)
+        }
+    };
+
+    let (stop_res, (remote_panic_dispatched, remote_panic_device_id)) =
+        tokio::join!(stop_local_fut, remote_panic_fut);
+    let daemon_stopped = stop_res?;
 
     Ok(PanicKillSwitchReport {
         abort_event: "desktop.control.abort".to_string(),

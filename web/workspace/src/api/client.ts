@@ -557,21 +557,17 @@ export class AuraWorkspaceClient {
     });
   }
 
-  async challengeNodeResume(
-    deviceId: string,
-  ): Promise<{ device_id: string; nonce: string; expires_at: string; webauthn_options?: import('./types').WebAuthnRequestOptions }> {
-    return this.bridge.request(`/v1/app/node/${encodeURIComponent(deviceId)}/resume/challenge`, {
-      method: 'POST',
-    });
-  }
-
   async resumeNode(
     deviceId: string,
-    unlockProof: UnlockProof,
+    payload: {
+      request_digest: string;
+      preview_digest?: string;
+      unlock_proof: UnlockProof;
+    },
   ): Promise<{ device_id: string; panic_halted: boolean }> {
     return this.bridge.request(`/v1/app/node/${encodeURIComponent(deviceId)}/resume`, {
       method: 'POST',
-      body: JSON.stringify({ unlock_proof: unlockProof }),
+      body: JSON.stringify(payload),
     });
   }
 

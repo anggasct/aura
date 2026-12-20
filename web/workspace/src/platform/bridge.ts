@@ -11,7 +11,6 @@ import type {
 import {
   buildApprovalUnlockMessage,
   buildConfigApplyMessage,
-  buildNodeResumeMessage,
   buildOperationUnlockMessage,
   buildReviewerResumeMessage,
   bytesToBase64,
@@ -50,10 +49,9 @@ export interface BridgeRequestOptions {
 }
 
 export interface UnlockSignRequest {
-  domain: 'approval' | 'operation' | 'config' | 'reviewer_resume' | 'node_resume';
+  domain: 'approval' | 'operation' | 'config' | 'reviewer_resume';
   nonce: string;
   deviceId: string;
-  targetDeviceId?: string;
   tokenId?: string;
   action?: string;
   argumentsDigest?: string;
@@ -206,8 +204,6 @@ export class WebRuntimeBridge implements RuntimeBridge {
         previewDigest: req.previewDigest || '',
         nonce: req.nonce,
       });
-    } else if (req.domain === 'node_resume') {
-      message = buildNodeResumeMessage(req.deviceId, req.targetDeviceId || '', req.nonce);
     } else {
       message = buildReviewerResumeMessage(req.deviceId, req.nonce);
     }

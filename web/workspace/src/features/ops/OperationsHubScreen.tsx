@@ -13,7 +13,6 @@ import {
 } from '../../components/Icons';
 import { PasskeyModal } from '../../components/PasskeyModal';
 import { TrustedApprovalOverlay } from '../../components/TrustedApprovalOverlay';
-import { generateRandomHex } from '../../platform/crypto';
 
 export type OpsTab = 'inbox' | 'nodes' | 'reviewer' | 'schedules' | 'goals' | 'panic';
 
@@ -166,20 +165,24 @@ export function OperationsHubScreen({
     if (!resumeTarget) return;
     const node = resumeTarget;
     setNotice(null);
-    const challenge = await client.challengeNodeResume(node.device_id).catch(() => ({
-      device_id: me.device_id,
-      nonce: generateRandomHex(16),
-      expires_at: new Date(Date.now() + 60_000).toISOString(),
-      webauthn_options: undefined,
-    }));
+    const preview = await client.previewOperation('nodes.resume', { device_id: node.device_id });
+    const challenge =
+      preview.unlock_challenge ||
+      (await client.challengeOperation('nodes.resume', preview.request_digest, preview.preview_digest));
     const proof = await client.bridge.signUnlockChallenge({
-      domain: 'node_resume',
+      domain: 'operation',
       nonce: challenge.nonce,
       deviceId: challenge.device_id || me.device_id,
-      targetDeviceId: node.device_id,
-      webauthnOptions: challenge.webauthn_options,
+      operationId: 'nodes.resume',
+      requestDigest: preview.request_digest,
+      previewDigest: preview.preview_digest,
+      webauthnOptions: challenge.webauthn_options || preview.webauthn_options,
     });
-    await client.resumeNode(node.device_id, proof);
+    await client.resumeNode(node.device_id, {
+      request_digest: preview.request_digest,
+      preview_digest: preview.preview_digest,
+      unlock_proof: proof,
+    });
     const next = targets.map((t) =>
       t.device_id === node.device_id ? { ...t, panic_halted: false } : t,
     );
@@ -510,7 +513,7 @@ export function OperationsHubScreen({
         open={resumeTarget !== null}
         title={resumeTarget ? `Resume Remote Execution on ${resumeTarget.name}` : ''}
         description="Fresh Passkey or hardware device verification is required before clearing Panic Halt."
-        domainLabel="aura-node-resume-v1"
+        domainLabel="aura-operation-unlock-v1"
         confirmLabel="Verify & Resume Node"
         onConfirm={handleConfirmResumeNode}
         onCancel={() => setResumeTarget(null)}

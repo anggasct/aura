@@ -448,10 +448,94 @@ pub fn build_role_snapshot(profile: &DesktopProfile) -> DeviceRoleSnapshot {
     }
 }
 
+fn is_forbidden_workspace_path(canonical: &Path) -> bool {
+    if canonical.parent().is_none() {
+        return true;
+    }
+
+    for env_key in ["HOME", "USERPROFILE"] {
+        if let Ok(home_raw) = std::env::var(env_key) {
+            let home_trimmed = home_raw.trim();
+            if !home_trimmed.is_empty() {
+                let home_path = PathBuf::from(home_trimmed);
+                if let Ok(canon_home) = home_path.canonicalize() {
+                    if canonical == canon_home {
+                        return true;
+                    }
+                } else if canonical == home_path {
+                    return true;
+                }
+            }
+        }
+    }
+
+    let components: Vec<String> = canonical
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(os) => Some(os.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+
+    for comp in &components {
+        if matches!(
+            comp.as_str(),
+            ".ssh" | ".gnupg" | ".aws" | ".kube" | ".docker" | ".aura"
+        ) {
+            return true;
+        }
+    }
+
+    for pair in components.windows(2) {
+        if pair[0] == ".config" && pair[1] == "aura" {
+            return true;
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let unix_forbidden = [
+            "/etc",
+            "/private/etc",
+            "/proc",
+            "/sys",
+            "/dev",
+            "/boot",
+            "/root",
+            "/var/run",
+            "/private/var/run",
+            "/run",
+            "/sbin",
+            "/usr/sbin",
+        ];
+        for root in unix_forbidden {
+            let root_path = Path::new(root);
+            if canonical == root_path || canonical.starts_with(root_path) {
+                return true;
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(first) = components.first() {
+            if matches!(
+                first.as_str(),
+                "windows" | "programdata" | "system volume information"
+            ) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
 pub fn validate_workspace_allowlist(
     entries: &[WorkspaceAllowlistEntry],
 ) -> Result<Vec<WorkspaceAllowlistEntry>, DesktopError> {
     let mut seen_aliases = HashSet::new();
+    let mut seen_paths = HashSet::new();
     let mut out = Vec::with_capacity(entries.len());
     for entry in entries {
         let alias = entry.alias.trim();
@@ -484,6 +568,11 @@ pub fn validate_workspace_allowlist(
                 "workspace path must be a valid non-empty directory path",
             ));
         }
+        if raw_path == "~" || raw_path.starts_with("~/") || raw_path.starts_with("~\\") {
+            return Err(DesktopError::invalid_argument(
+                "workspace path must be an explicit absolute directory path",
+            ));
+        }
 
         let path = Path::new(raw_path);
         if path.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -502,6 +591,15 @@ pub fn validate_workspace_allowlist(
             ));
         }
 
+        let symlink_meta = fs::symlink_metadata(path).map_err(|_| {
+            DesktopError::invalid_argument("workspace path does not exist or cannot be resolved")
+        })?;
+        if symlink_meta.file_type().is_symlink() {
+            return Err(DesktopError::invalid_argument(
+                "workspace path must not be a symbolic link",
+            ));
+        }
+
         let canonical = path.canonicalize().map_err(|_| {
             DesktopError::invalid_argument("workspace path does not exist or cannot be resolved")
         })?;
@@ -510,9 +608,14 @@ pub fn validate_workspace_allowlist(
                 "workspace path must be a directory",
             ));
         }
-        if canonical.parent().is_none() {
+        if is_forbidden_workspace_path(&canonical) {
             return Err(DesktopError::invalid_argument(
-                "filesystem root cannot be exposed as a workspace",
+                "workspace path targets a forbidden system, home, or sensitive directory",
+            ));
+        }
+        if !seen_paths.insert(canonical.clone()) {
+            return Err(DesktopError::invalid_argument(
+                "duplicate canonical workspace path in allowlist",
             ));
         }
 

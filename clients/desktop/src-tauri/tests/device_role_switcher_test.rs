@@ -7,7 +7,8 @@ use aura_desktop_lib::daemon::{
 };
 #[cfg(unix)]
 use aura_desktop_lib::daemon::{
-    DaemonLifecycleState, DaemonRuntimeMode, ExecutorTunnelStartRequest, StandaloneMeshStartRequest,
+    DaemonLifecycleState, DaemonRuntimeMode, DaemonStartRequest, ExecutorTunnelStartRequest,
+    StandaloneMeshStartRequest,
 };
 use aura_desktop_lib::desktop_ops::{
     execute_panic_kill_switch_with_station, PanicKillSwitchRequest,
@@ -93,6 +94,101 @@ fn executor_node_validates_workspace_allowlist_fail_closed_and_reports_honest_po
     ])
     .unwrap_err();
     assert_eq!(dup_err.code, ErrorCode::InvalidArgument);
+
+    let dup_path_err = validate_workspace_allowlist(&[
+        WorkspaceAllowlistEntry {
+            alias: "work_ro".to_string(),
+            path: repo_dir.to_string_lossy().into_owned(),
+            read_only: true,
+            label: "Work RO".to_string(),
+        },
+        WorkspaceAllowlistEntry {
+            alias: "work_rw".to_string(),
+            path: repo_dir.to_string_lossy().into_owned(),
+            read_only: false,
+            label: "Work RW".to_string(),
+        },
+    ])
+    .unwrap_err();
+    assert_eq!(dup_path_err.code, ErrorCode::InvalidArgument);
+
+    let tilde_err = validate_workspace_allowlist(&[WorkspaceAllowlistEntry {
+        alias: "tilde".to_string(),
+        path: "~/projects".to_string(),
+        read_only: true,
+        label: "Tilde".to_string(),
+    }])
+    .unwrap_err();
+    assert_eq!(tilde_err.code, ErrorCode::InvalidArgument);
+
+    let null_err = validate_workspace_allowlist(&[WorkspaceAllowlistEntry {
+        alias: "null".to_string(),
+        path: format!("{}\0bad", repo_dir.display()),
+        read_only: true,
+        label: "Null".to_string(),
+    }])
+    .unwrap_err();
+    assert_eq!(null_err.code, ErrorCode::InvalidArgument);
+
+    let ssh_dir = dir.path().join(".ssh");
+    fs::create_dir_all(&ssh_dir).unwrap();
+    let ssh_err = validate_workspace_allowlist(&[WorkspaceAllowlistEntry {
+        alias: "ssh".to_string(),
+        path: ssh_dir.to_string_lossy().into_owned(),
+        read_only: true,
+        label: "SSH".to_string(),
+    }])
+    .unwrap_err();
+    assert_eq!(ssh_err.code, ErrorCode::InvalidArgument);
+
+    let aura_cfg_dir = dir.path().join(".config").join("aura");
+    fs::create_dir_all(&aura_cfg_dir).unwrap();
+    let aura_cfg_err = validate_workspace_allowlist(&[WorkspaceAllowlistEntry {
+        alias: "auracfg".to_string(),
+        path: aura_cfg_dir.to_string_lossy().into_owned(),
+        read_only: true,
+        label: "Aura Cfg".to_string(),
+    }])
+    .unwrap_err();
+    assert_eq!(aura_cfg_err.code, ErrorCode::InvalidArgument);
+
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        if std::path::Path::new(&home).is_dir() {
+            let home_err = validate_workspace_allowlist(&[WorkspaceAllowlistEntry {
+                alias: "home".to_string(),
+                path: home,
+                read_only: true,
+                label: "Home".to_string(),
+            }])
+            .unwrap_err();
+            assert_eq!(home_err.code, ErrorCode::InvalidArgument);
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        if std::path::Path::new("/etc").is_dir() {
+            let etc_err = validate_workspace_allowlist(&[WorkspaceAllowlistEntry {
+                alias: "etc".to_string(),
+                path: "/etc".to_string(),
+                read_only: true,
+                label: "Etc".to_string(),
+            }])
+            .unwrap_err();
+            assert_eq!(etc_err.code, ErrorCode::InvalidArgument);
+        }
+
+        let link_path = dir.path().join("repo-link");
+        std::os::unix::fs::symlink(&repo_dir, &link_path).unwrap();
+        let sym_err = validate_workspace_allowlist(&[WorkspaceAllowlistEntry {
+            alias: "symlink".to_string(),
+            path: link_path.to_string_lossy().into_owned(),
+            read_only: true,
+            label: "Symlink".to_string(),
+        }])
+        .unwrap_err();
+        assert_eq!(sym_err.code, ErrorCode::InvalidArgument);
+    }
 
     let store = ProfileStore::open(dir.path()).unwrap();
     store
@@ -216,6 +312,20 @@ async fn executor_node_spawns_outbound_tunnel_with_zero_local_server_sidecar() {
     let digest = hex::encode(Sha256::digest(fs::read(&script).unwrap()));
 
     let supervisor = DaemonSupervisor::new(Duration::from_secs(2));
+    supervisor
+        .start(DaemonStartRequest {
+            profile_id: "prior_local".to_string(),
+            sidecar_path: script.clone(),
+            expected_sha256: digest.clone(),
+            profile_dir: dir.path().join("prior-local"),
+            workspace_root: ws_dir.clone(),
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            hybrid_mesh: None,
+        })
+        .await
+        .unwrap();
+
     let status = supervisor
         .start_executor_tunnel(ExecutorTunnelStartRequest {
             profile_id: "exec1".to_string(),
@@ -244,6 +354,15 @@ async fn executor_node_spawns_outbound_tunnel_with_zero_local_server_sidecar() {
     let node_yaml = fs::read_to_string(profile_dir.join("node.yaml")).unwrap();
     assert!(node_yaml.contains("role: \"executor\""));
     assert!(node_yaml.contains("alias: \"proj\""));
+
+    let safe_err = supervisor.restart_safe_mode().await.unwrap_err();
+    assert_eq!(safe_err.code, ErrorCode::InvalidArgument);
+
+    let switch_err = supervisor
+        .switch_workspace_root(ws_dir.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(switch_err.code, ErrorCode::InvalidArgument);
 
     tokio::time::sleep(Duration::from_millis(120)).await;
     let recorded_args = fs::read_to_string(&args_log).unwrap();
@@ -295,8 +414,8 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
     let status = supervisor
         .start_standalone_mesh(StandaloneMeshStartRequest {
             profile_id: "standby1".to_string(),
-            sidecar_path: script,
-            expected_sha256: digest,
+            sidecar_path: script.clone(),
+            expected_sha256: digest.clone(),
             profile_dir: profile_dir.clone(),
             workspace_root: ws_dir.clone(),
             bind_address: "127.0.0.1:0".to_string(),
@@ -317,6 +436,37 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
     assert!(aura_yaml.contains("role: \"standby\""));
     assert!(aura_yaml.contains("device_role: \"standalone\""));
     assert!(aura_yaml.contains("remote_exec_enabled: false"));
+
+    let opt_in_mesh =
+        HybridMeshConfig::new_standby("https://aura.kirana.dev", "ws-1", "grp-1", false).unwrap();
+    let opt_in = supervisor
+        .start_standalone_mesh(StandaloneMeshStartRequest {
+            profile_id: "standby1".to_string(),
+            sidecar_path: script,
+            expected_sha256: digest,
+            profile_dir: profile_dir.clone(),
+            workspace_root: ws_dir.clone(),
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            hybrid_mesh: opt_in_mesh,
+            remote_exec_enabled: true,
+            workspaces: vec![WorkspaceAllowlistEntry {
+                alias: "work".to_string(),
+                path: ws_dir.to_string_lossy().into_owned(),
+                read_only: false,
+                label: "Work".to_string(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert!(opt_in.remote_exec_enabled);
+
+    let safe_restarted = supervisor.restart_safe_mode().await.unwrap();
+    assert_eq!(safe_restarted.device_role, DeviceRole::StandaloneMesh);
+    assert!(safe_restarted.remote_exec_enabled);
+    let safe_yaml = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
+    assert!(safe_yaml.contains("remote_exec_enabled: true"));
+    assert!(safe_yaml.contains("alias: \"work\""));
 
     supervisor.stop().await.unwrap();
 }
@@ -492,4 +642,41 @@ async fn tray_panic_kill_switch_aborts_local_and_dispatches_primary_station_pani
 
     ws.close("p_exec").await.unwrap();
     server.abort();
+}
+
+#[tokio::test]
+async fn dispatch_node_panic_rejects_malicious_or_oversized_device_ids() {
+    let mem = Arc::new(MemorySecretStore::new());
+    let keychain = KeychainService::new(mem);
+    let transport = TransportService::new(keychain).unwrap();
+    let dir = tempdir().unwrap();
+    let profiles = ProfileStore::open(dir.path()).unwrap();
+    let profile = profiles
+        .upsert(ProfileUpsertInput {
+            id: "paniccheck".to_string(),
+            name: "Check".to_string(),
+            mode: ConnectionMode::Remote,
+            base_url: "https://aura.kirana.dev".to_string(),
+            workspace_path: None,
+            mesh_remote_url: None,
+            device_id: Some("dev_ok".to_string()),
+            pinned_fingerprint: None,
+        })
+        .unwrap();
+
+    let oversized = "a".repeat(65);
+    for bad_id in [
+        "",
+        "../x",
+        "id/panic",
+        "id?a=1",
+        "id#frag",
+        oversized.as_str(),
+    ] {
+        let err = transport
+            .dispatch_node_panic(&profile, bad_id, "test")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+    }
 }
