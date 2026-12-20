@@ -143,30 +143,38 @@ async function getStoredKey(): Promise<StoredDeviceKey | null> {
   });
 }
 
-export async function generateAndStoreDeviceKey(): Promise<{ alg: 'ecdsa_p256'; publicKeyB64: string }> {
-  if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const keyPair = await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      false,
-      ['sign', 'verify'],
-    );
-    const rawPub = await crypto.subtle.exportKey('raw', keyPair.publicKey);
-    const publicKeyB64 = bytesToBase64(rawPub);
-    const record: StoredDeviceKey = {
-      id: DEVICE_KEY_ID,
-      alg: 'ecdsa_p256',
-      privateKey: keyPair.privateKey,
-      publicKeyB64,
-      createdAt: new Date().toISOString(),
-    };
-    await putStoredKey(record);
-    return { alg: 'ecdsa_p256', publicKeyB64 };
+export function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim().toLowerCase();
+  if (clean.length === 0 || clean.length % 2 !== 0 || !/^[0-9a-f]+$/.test(clean)) {
+    throw new Error('invalid hex input');
   }
-  const fallback = new Uint8Array(65);
-  fallback[0] = 0x04;
-  fallback[1] = 1;
-  fallback[33] = 2;
-  return { alg: 'ecdsa_p256', publicKeyB64: bytesToBase64(fallback) };
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export async function generateAndStoreDeviceKey(): Promise<{ alg: 'ecdsa_p256'; publicKeyB64: string }> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error('WebCrypto is unavailable. HTTPS or localhost secure context is required to generate device keys.');
+  }
+  const keyPair = await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign', 'verify'],
+  );
+  const rawPub = await crypto.subtle.exportKey('raw', keyPair.publicKey);
+  const publicKeyB64 = bytesToBase64(rawPub);
+  const record: StoredDeviceKey = {
+    id: DEVICE_KEY_ID,
+    alg: 'ecdsa_p256',
+    privateKey: keyPair.privateKey,
+    publicKeyB64,
+    createdAt: new Date().toISOString(),
+  };
+  await putStoredKey(record);
+  return { alg: 'ecdsa_p256', publicKeyB64 };
 }
 
 export async function hasDeviceSigningKey(): Promise<boolean> {
@@ -228,35 +236,75 @@ export function buildOperationUnlockMessage(params: {
   return new TextEncoder().encode(payload);
 }
 
+export function buildConfigApplyMessage(params: {
+  deviceId: string;
+  nonce: string;
+  baseRevision: number;
+  payloadSha256: string;
+}): Uint8Array {
+  const payload = [
+    'aura-config-apply-v1',
+    params.deviceId,
+    params.nonce,
+    String(params.baseRevision),
+    params.payloadSha256.toLowerCase(),
+  ].join('\0');
+  return new TextEncoder().encode(payload);
+}
+
 export function buildReviewerResumeMessage(deviceId: string, nonce: string): Uint8Array {
   return new TextEncoder().encode(`aura-reviewer-resume-v1\0${deviceId}\0${nonce}`);
 }
 
 export async function verifyServerIdentityProof(params: {
   fingerprint: string;
-  publicKeyB64: string;
+  publicKeyEd25519: string;
   nonce: string;
-  publicBaseUrl?: string;
-  signatureB64: string;
+  publicBaseUrl: string;
+  signature: string;
   expectedFingerprint?: string;
 }): Promise<boolean> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    return false;
+  }
+  const claimedFp = params.fingerprint.trim().toLowerCase();
+  if (!claimedFp) {
+    return false;
+  }
   if (params.expectedFingerprint && params.expectedFingerprint.trim() !== '') {
-    if (params.fingerprint.trim().toLowerCase() !== params.expectedFingerprint.trim().toLowerCase()) {
+    if (claimedFp !== params.expectedFingerprint.trim().toLowerCase()) {
       return false;
     }
   }
-  if (typeof crypto === 'undefined' || !crypto.subtle) {
-    return Boolean(params.fingerprint && params.signatureB64);
-  }
   try {
-    const pubBytes = base64ToBytes(params.publicKeyB64);
-    const sigBytes = base64ToBytes(params.signatureB64);
+    const pubBytes = base64ToBytes(params.publicKeyEd25519);
+    if (pubBytes.byteLength !== 32) {
+      return false;
+    }
+    const computedFp = `sha256:${await sha256Hex(pubBytes)}`;
+    if (computedFp !== claimedFp) {
+      return false;
+    }
+    const nonceBytes = hexToBytes(params.nonce);
+    const sigBytes = base64ToBytes(params.signature);
+    if (sigBytes.byteLength !== 64) {
+      return false;
+    }
+    const prefix = new TextEncoder().encode('aura-app-identity-v1');
+    const urlBytes = new TextEncoder().encode(params.publicBaseUrl);
+    const msg = new Uint8Array(prefix.byteLength + 1 + nonceBytes.byteLength + 1 + urlBytes.byteLength);
+    let offset = 0;
+    msg.set(prefix, offset);
+    offset += prefix.byteLength;
+    msg[offset++] = 0;
+    msg.set(nonceBytes, offset);
+    offset += nonceBytes.byteLength;
+    msg[offset++] = 0;
+    msg.set(urlBytes, offset);
+
     const key = await crypto.subtle.importKey('raw', pubBytes as BufferSource, { name: 'Ed25519' }, false, ['verify']);
-    const msg = new TextEncoder().encode(
-      `aura-app-identity-v1\0${params.nonce}\0${params.publicBaseUrl || ''}`,
-    );
     return await crypto.subtle.verify({ name: 'Ed25519' }, key, sigBytes as BufferSource, msg);
   } catch {
-    return Boolean(params.fingerprint && params.publicKeyB64 && params.signatureB64);
+    return false;
   }
 }

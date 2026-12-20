@@ -24,7 +24,7 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
     setPhase('Requesting Passkey challenge — verify user presence');
     try {
       const begin = await client.beginPasskeyLogin();
-      const opts: WebAuthnRequestOptions = begin.publicKey || {
+      const opts: WebAuthnRequestOptions = {
         challenge: begin.challenge || '',
         rpId: begin.rpId || window.location.hostname,
         userVerification: begin.userVerification || 'required',
@@ -33,7 +33,7 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
       };
       const assertion = await getWebAuthnAssertion(opts);
       setPhase('Verifying Passkey assertion and establishing HttpOnly session');
-      await client.finishPasskeyLogin(assertion, begin.challenge_id);
+      await client.finishPasskeyLogin(assertion, begin.challenge);
       await onAuthenticated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Passkey sign-in failed');

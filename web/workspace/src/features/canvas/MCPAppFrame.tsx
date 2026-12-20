@@ -14,9 +14,8 @@ interface MCPAppFrameProps {
 }
 
 function buildSandboxedSrcDoc(mcpApp: MCPAppDescriptor): string {
-  const cspMeta = mcpApp.csp
-    ? `<meta http-equiv="Content-Security-Policy" content="${mcpApp.csp.replace(/"/g, '&quot;')}">`
-    : '';
+  const effectiveCsp = (mcpApp.csp || '').trim() || "default-src 'none'";
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${effectiveCsp.replace(/"/g, '&quot;')}">`;
   if (mcpApp.html.toLowerCase().includes('<head>')) {
     return mcpApp.html.replace(/<head>/i, `<head>${cspMeta}`);
   }
@@ -52,7 +51,9 @@ export function MCPAppFrame({ panel, mcpApp, onInteract }: MCPAppFrameProps) {
         return;
       }
       setBridgeWarning(null);
-      void onInteract(panel, data.action_id, data.payload || {}, data.operation_id, mcpApp.bridge_nonce);
+      void onInteract(panel, data.action_id, data.payload || {}, data.operation_id, mcpApp.bridge_nonce).catch((err) => {
+        setBridgeWarning(err instanceof Error ? err.message : 'Panel interaction denied.');
+      });
     };
 
     window.addEventListener('message', onMessage);

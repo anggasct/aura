@@ -6,7 +6,7 @@ import { CanvasSurface } from '../features/canvas/CanvasSurface';
 import { CodingWorkbench } from '../features/workbench/CodingWorkbench';
 import { MockRuntimeBridge } from './mockBridge';
 
-describe('AC-08: Interactive Canvas (A2UI v1 + Sandboxed MCP Apps) & Coding Workbench', () => {
+describe('Interactive Canvas (A2UI v1 + Sandboxed MCP Apps) & Coding Workbench', () => {
   it('submits A2UI v1 forms with panel_version + Idempotency-Key and routes unlock_required to trusted chrome', async () => {
     const bridge = new MockRuntimeBridge((path, method) => {
       if (path === '/v1/app/canvas/panels/panel_a2ui/interact' && method === 'POST') {
@@ -210,6 +210,8 @@ describe('AC-08: Interactive Canvas (A2UI v1 + Sandboxed MCP Apps) & Coding Work
 
     fireEvent.click(screen.getByRole('button', { name: 'Preview Rewind' }));
     await waitFor(() => expect(screen.getByTestId('rewind-preview-card')).toBeInTheDocument());
+    const previewCall = bridge.calls.find((c) => c.path === '/v1/app/operations/sessions.rewind/preview');
+    expect(previewCall?.body).toEqual({ input: { target: 'cp_turn_5' }, session_id: 'main/app/s1' });
     fireEvent.click(screen.getByRole('button', { name: /Unlock & Execute Rewind/i }));
     await waitFor(() => expect(onConfirmRewind).toHaveBeenCalledTimes(1));
   });

@@ -6,7 +6,7 @@ import { OperationsHubScreen } from '../features/ops/OperationsHubScreen';
 import { SettingsHub } from '../features/settings/SettingsHub';
 import { MockRuntimeBridge } from './mockBridge';
 
-describe('AC-09: Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode', () => {
+describe('Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode', () => {
   it('supports + Add Model CRUD, fallbacks, spend caps, Test Connection, Restart Banner, and Control Plane tabs', async () => {
     const bridge = new MockRuntimeBridge((path, method) => {
       if (path === '/v1/app/config') {
@@ -133,7 +133,8 @@ describe('AC-09: Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Ta
   it('operates Operations Hub (Action Reviewer, Schedules, Goals, E2EE Mesh, Desktop Panic)', async () => {
     const bridge = new MockRuntimeBridge((path, method) => {
       if (path === '/v1/app/reviewer/pause' && method === 'POST') return { paused: true };
-      if (path === '/v1/app/operations/schedules.list') return { lines: ['daily-briefing @ 08:00'] };
+      if (path === '/v1/app/operations/cron.list') return { lines: ['daily-briefing @ 08:00'] };
+      if (path === '/v1/app/operations/workflow.runs') return { lines: ['wf-nightly: succeeded'] };
       if (path === '/v1/app/operations/goals.list') return { lines: ['Ship Unified Workspace'] };
       if (path === '/v1/app/node/capabilities') {
         return { device_id: 'dev_1', capabilities: [{ capability_id: 'screen.capture', owner_enabled: true }] };
@@ -177,6 +178,7 @@ describe('AC-09: Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Ta
 
     fireEvent.click(screen.getByRole('button', { name: 'Schedules & Workflows' }));
     await waitFor(() => expect(screen.getByText('daily-briefing @ 08:00')).toBeInTheDocument());
+    expect(screen.getByText('wf-nightly: succeeded')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Goals' }));
     await waitFor(() => expect(screen.getByText('Ship Unified Workspace')).toBeInTheDocument());

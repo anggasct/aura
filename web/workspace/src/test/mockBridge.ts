@@ -107,11 +107,17 @@ export class MockRuntimeBridge implements RuntimeBridge {
   }
 
   async signUnlockChallenge(req: UnlockSignRequest): Promise<UnlockProof> {
+    if (req.domain === 'config') {
+      return {
+        nonce: req.nonce,
+        sig_format: 'p1363',
+        signature: 'c2lnbmF0dXJl',
+      };
+    }
     return {
       nonce: req.nonce,
       sig_format: 'p1363',
       signature_b64: 'c2lnbmF0dXJl',
-      signature: 'c2lnbmF0dXJl',
     };
   }
 

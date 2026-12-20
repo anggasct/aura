@@ -55,10 +55,12 @@ export function OperationsHubScreen({
 
   useEffect(() => {
     if (tab === 'schedules') {
-      void client
-        .executeOperation('schedules.list', { input: {} })
-        .then((res) => setSchedulesLines(res.lines || []))
-        .catch(() => setSchedulesLines([]));
+      void Promise.all([
+        client.executeOperation('cron.list', { input: {} }).catch(() => ({ lines: [] })),
+        client.executeOperation('workflow.runs', { input: {} }).catch(() => ({ lines: [] })),
+      ]).then(([cronRes, wfRes]) => {
+        setSchedulesLines([...(cronRes.lines || []), ...(wfRes.lines || [])]);
+      });
     } else if (tab === 'goals') {
       void client
         .executeOperation('goals.list', { input: {} })

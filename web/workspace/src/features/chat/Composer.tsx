@@ -109,7 +109,7 @@ export function Composer({
       tierHint,
       effortHint,
       skill: skill.trim(),
-      attachmentIds: attachments.map((a) => a.artifact_id),
+      attachmentIds: attachments.map((a) => a.primary_artifact_id),
     };
     try {
       await onSubmit(payload);
@@ -349,12 +349,14 @@ export function Composer({
             </span>
           )}
           {attachments.map((att) => (
-            <span key={att.artifact_id} className="override-chip mono">
-              <span>{att.filename}</span>
+            <span key={att.primary_artifact_id} className="override-chip mono">
+              <span>{att.filename || att.primary_artifact_id}</span>
               <button
                 type="button"
-                aria-label={`Remove attachment ${att.filename}`}
-                onClick={() => setAttachments((prev) => prev.filter((a) => a.artifact_id !== att.artifact_id))}
+                aria-label={`Remove attachment ${att.filename || att.primary_artifact_id}`}
+                onClick={() =>
+                  setAttachments((prev) => prev.filter((a) => a.primary_artifact_id !== att.primary_artifact_id))
+                }
               >
                 <XIcon size={12} />
               </button>

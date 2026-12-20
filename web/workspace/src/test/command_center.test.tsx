@@ -5,7 +5,7 @@ import type { HubFrame } from '../api/types';
 import { CommandCenterScreen } from '../features/agents/CommandCenterScreen';
 import { MockRuntimeBridge } from './mockBridge';
 
-describe('AC-07: Command Center Live Agents, Trace, Worktree & Staff Clarifications', () => {
+describe('Command Center Live Agents, Trace, Worktree & Staff Clarifications', () => {
   it('renders activity runs, checklists, specialist transcripts, live HubStreamActivity updates, and staff clarification answering', async () => {
     const bridge = new MockRuntimeBridge((path, method) => {
       if (path.startsWith('/v1/app/activity/runs') && !path.includes('/trace')) {

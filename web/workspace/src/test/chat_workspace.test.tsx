@@ -16,22 +16,33 @@ function createChatMockBridge() {
       delivery_mode: 'queue' as const,
     },
   ];
-  let events = [
+  let events: Array<Record<string, unknown>> = [
     {
-      sequence: 1,
-      session_id: 'main/app/aaaaaaaaaaaaaaaaaaaaaaaaaa',
-      kind: 'user.message',
-      role: 'user',
-      text: 'Inspect diff',
-      created_at: '2026-12-20T08:01:00Z',
+      ID: 'ev_1',
+      SessionID: 'main/app/aaaaaaaaaaaaaaaaaaaaaaaaaa',
+      Sequence: 1,
+      Kind: 'turn.message',
+      Author: 'user',
+      Payload: { content: { role: 'user', parts: [{ text: 'Inspect diff' }] } },
+      CreatedAt: '2026-12-20T08:01:00Z',
     },
     {
-      sequence: 2,
-      session_id: 'main/app/aaaaaaaaaaaaaaaaaaaaaaaaaa',
-      kind: 'assistant.message',
-      role: 'assistant',
-      text: 'Here is a safe link [Safe](https://example.com) and blocked [Bad](javascript:alert(1)) <script>alert(1)</script>\n\n```diff\n-oldLine()\n+newLine()\n```',
-      created_at: '2026-12-20T08:02:00Z',
+      ID: 'ev_2',
+      SessionID: 'main/app/aaaaaaaaaaaaaaaaaaaaaaaaaa',
+      Sequence: 2,
+      Kind: 'turn.message',
+      Author: 'assistant',
+      Payload: {
+        content: {
+          role: 'model',
+          parts: [
+            {
+              text: 'Here is a safe link [Safe](https://example.com) and blocked [Bad](javascript:alert(1)) <script>alert(1)</script>\n\n```diff\n-oldLine()\n+newLine()\n```',
+            },
+          ],
+        },
+      },
+      CreatedAt: '2026-12-20T08:02:00Z',
     },
   ];
 
@@ -61,7 +72,7 @@ function createChatMockBridge() {
         events,
         has_more_before: false,
         oldest_seq: 1,
-        latest_seq: events[events.length - 1]?.sequence || 0,
+        latest_seq: Number(events[events.length - 1]?.Sequence || 0),
       };
     }
     if (path === '/v1/app/commands') {
@@ -138,7 +149,7 @@ function createChatMockBridge() {
       return { deleted: true };
     }
     if (path === '/v1/app/attachments' && method === 'POST') {
-      return { artifact_id: 'art_123', filename: 'notes.txt', media_type: 'text/plain', size_bytes: 12 };
+      return { primary_artifact_id: 'art_123', sha256: 'f'.repeat(64), kind: 'document' };
     }
     return {};
   });
@@ -149,20 +160,21 @@ function createChatMockBridge() {
       events = [
         ...events,
         {
-          sequence: 3,
-          session_id: 'main/app/aaaaaaaaaaaaaaaaaaaaaaaaaa',
-          kind: 'assistant.message',
-          role: 'assistant',
-          text: 'Resynced missed event after sync.required',
-          created_at: '2026-12-20T08:06:00Z',
+          ID: 'ev_3',
+          SessionID: 'main/app/aaaaaaaaaaaaaaaaaaaaaaaaaa',
+          Sequence: 3,
+          Kind: 'turn.message',
+          Author: 'assistant',
+          Payload: { content: { role: 'model', parts: [{ text: 'Resynced missed event after sync.required' }] } },
+          CreatedAt: '2026-12-20T08:06:00Z',
         },
       ];
     },
   };
 }
 
-describe('AC-06: Chat Workspace, Zero-Bloat Composer, Slash Autocomplete, Streaming & Approvals', () => {
-  it('renders XSS-safe Markdown + diff, zero idle composer bars, Tune overrides, slash autocomplete, WS streaming + sync.required, and sticky approvals', async () => {
+describe('Chat Workspace, Zero-Bloat Composer, Slash Autocomplete, Streaming & Approvals', () => {
+  it('renders PascalCase turn.Event history, XSS-safe Markdown + diff, zero idle composer bars, Tune overrides, canonical WS model.delta + sync.required, and strict approval unlock', async () => {
     window.history.replaceState({}, '', '/');
     const { bridge, pushMissedEvent } = createChatMockBridge();
     const client = new AuraWorkspaceClient(bridge);
@@ -207,10 +219,10 @@ describe('AC-06: Chat Workspace, Zero-Bloat Composer, Slash Autocomplete, Stream
         ws_seq: 10,
         hub_epoch: 'ep1',
         stream: 'chat',
-        type: 'assistant.delta',
+        type: 'model.delta',
         session_id: 'main/app/aaaaaaaaaaaaaaaaaaaaaaaaaa',
         turn_id: 'turn_99',
-        payload: { delta: 'Streaming token chunk' },
+        payload: { text: 'Streaming token chunk', index: 1 },
       });
     });
     expect(screen.getByText('Streaming token chunk')).toBeInTheDocument();
@@ -229,6 +241,13 @@ describe('AC-06: Chat Workspace, Zero-Bloat Composer, Slash Autocomplete, Stream
     expect(screen.getByTestId('trusted-approval-overlay')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Unlock & Approve/i }));
     await waitFor(() => expect(screen.queryByTestId('approval-card-tok_app_1')).not.toBeInTheDocument());
-    expect(bridge.calls.some((c) => c.path === '/v1/app/approvals/tok_app_1/resolve')).toBe(true);
+
+    const challengeCall = bridge.calls.find((c) => c.path === '/v1/app/approvals/tok_app_1/challenge');
+    expect(challengeCall?.body).toEqual({ action: 'approve' });
+
+    const resolveCall = bridge.calls.find((c) => c.path === '/v1/app/approvals/tok_app_1/resolve');
+    const proof = (resolveCall?.body as { unlock_proof?: Record<string, unknown> })?.unlock_proof;
+    expect(proof?.signature_b64).toBe('c2lnbmF0dXJl');
+    expect('signature' in (proof || {})).toBe(false);
   });
 });

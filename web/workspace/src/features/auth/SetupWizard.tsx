@@ -4,7 +4,7 @@ import type { SetupStatusResponse, TestConnectionResponse } from '../../api/type
 import { CheckCircleIcon, FingerprintIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import { canonicalJson, generateAndStoreDeviceKey, sha256Hex } from '../../platform/crypto';
-import { createWebAuthnCredential, getWebAuthnUnlockProof, isWebAuthnSupported } from '../../platform/webauthn';
+import { createWebAuthnCredential, isWebAuthnSupported } from '../../platform/webauthn';
 
 interface SetupWizardProps {
   client: AuraWorkspaceClient;
@@ -126,32 +126,42 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
       if (apiKey.trim() && preset.secretName) {
         const payloadSHA = await sha256Hex(canonicalJson({ name: preset.secretName, mesh_scope: 'global' }));
         const ch = await client.issueChallenge('secret_write', 0, payloadSHA);
-        if (ch.webauthn_options) {
-          const proof = await getWebAuthnUnlockProof(ch.nonce, ch.webauthn_options);
-          await client.putSecret({
-            name: preset.secretName,
-            value: apiKey.trim(),
-            meshScope: 'global',
-            unlockProof: proof,
-          });
-          apiKeyRef = `vault://${preset.secretName}`;
-        }
+        const proof = await client.bridge.signUnlockChallenge({
+          domain: 'config',
+          nonce: ch.nonce,
+          deviceId: ch.device_id,
+          baseRevision: ch.base_revision,
+          payloadSha256: ch.payload_sha256,
+          webauthnOptions: ch.webauthn_options,
+        });
+        await client.putSecret({
+          name: preset.secretName,
+          value: apiKey.trim(),
+          meshScope: 'global',
+          unlockProof: proof,
+        });
+        apiKeyRef = `vault://${preset.secretName}`;
       }
 
       let telegramSecretStored = false;
       if (telegramToken.trim()) {
         const tgSHA = await sha256Hex(canonicalJson({ name: 'telegram_bot_token', mesh_scope: 'global' }));
         const tgCh = await client.issueChallenge('secret_write', 0, tgSHA);
-        if (tgCh.webauthn_options) {
-          const tgProof = await getWebAuthnUnlockProof(tgCh.nonce, tgCh.webauthn_options);
-          await client.putSecret({
-            name: 'telegram_bot_token',
-            value: telegramToken.trim(),
-            meshScope: 'global',
-            unlockProof: tgProof,
-          });
-          telegramSecretStored = true;
-        }
+        const tgProof = await client.bridge.signUnlockChallenge({
+          domain: 'config',
+          nonce: tgCh.nonce,
+          deviceId: tgCh.device_id,
+          baseRevision: tgCh.base_revision,
+          payloadSha256: tgCh.payload_sha256,
+          webauthnOptions: tgCh.webauthn_options,
+        });
+        await client.putSecret({
+          name: 'telegram_bot_token',
+          value: telegramToken.trim(),
+          meshScope: 'global',
+          unlockProof: tgProof,
+        });
+        telegramSecretStored = true;
       }
 
       const primaryModelDef =
@@ -211,9 +221,14 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
       let proof;
       if (plan.biometric_required) {
         const ch = await client.issueChallenge('config_apply', 0, plan.canonical_patch_sha256);
-        if (ch.webauthn_options) {
-          proof = await getWebAuthnUnlockProof(ch.nonce, ch.webauthn_options);
-        }
+        proof = await client.bridge.signUnlockChallenge({
+          domain: 'config',
+          nonce: ch.nonce,
+          deviceId: ch.device_id,
+          baseRevision: ch.base_revision,
+          payloadSha256: ch.payload_sha256,
+          webauthnOptions: ch.webauthn_options,
+        });
       }
 
       await client.applyPatch({

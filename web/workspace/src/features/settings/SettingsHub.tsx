@@ -25,7 +25,7 @@ import {
 import { PasskeyModal } from '../../components/PasskeyModal';
 import { CardSkeleton } from '../../components/PhaseProgress';
 import { canonicalJson, sha256Hex } from '../../platform/crypto';
-import { createWebAuthnCredential, getWebAuthnUnlockProof } from '../../platform/webauthn';
+import { createWebAuthnCredential } from '../../platform/webauthn';
 import { AdvancedInspectorScreen } from './AdvancedInspectorScreen';
 import { BroadcastScreen } from './BroadcastScreen';
 import { ChannelsScreen } from './ChannelsScreen';
@@ -164,10 +164,14 @@ export function SettingsHub({ client, initialSection = 'models', onSectionChange
       diffs: plan.diff,
       execute: async () => {
         const ch = await client.issueChallenge('config_apply', doc.active_revision, plan.canonical_patch_sha256);
-        if (!ch.webauthn_options) {
-          throw new Error('No WebAuthn Passkey registered on this browser.');
-        }
-        const proof = await getWebAuthnUnlockProof(ch.nonce, ch.webauthn_options);
+        const proof = await client.bridge.signUnlockChallenge({
+          domain: 'config',
+          nonce: ch.nonce,
+          deviceId: ch.device_id,
+          baseRevision: ch.base_revision,
+          payloadSha256: ch.payload_sha256,
+          webauthnOptions: ch.webauthn_options,
+        });
         const res = await client.applyPatch({
           baseRevision: doc.active_revision,
           patch,
@@ -176,7 +180,7 @@ export function SettingsHub({ client, initialSection = 'models', onSectionChange
           unlockProof: proof,
         });
         setPasskeyModal(null);
-        setNotice({ kind: 'success', text: `Passkey-verified revision #${res.revision} committed.` });
+        setNotice({ kind: 'success', text: `Verified revision #${res.revision} committed.` });
         await refreshAll();
       },
     });
@@ -193,10 +197,14 @@ export function SettingsHub({ client, initialSection = 'models', onSectionChange
       diffs: [],
       execute: async () => {
         const ch = await client.issueChallenge('secret_write', doc.active_revision, payloadSHA);
-        if (!ch.webauthn_options) {
-          throw new Error('No WebAuthn Passkey registered on this browser.');
-        }
-        const proof = await getWebAuthnUnlockProof(ch.nonce, ch.webauthn_options);
+        const proof = await client.bridge.signUnlockChallenge({
+          domain: 'config',
+          nonce: ch.nonce,
+          deviceId: ch.device_id,
+          baseRevision: ch.base_revision,
+          payloadSha256: ch.payload_sha256,
+          webauthnOptions: ch.webauthn_options,
+        });
         await client.putSecret({ name, value, meshScope, unlockProof: proof });
         setPasskeyModal(null);
         setNotice({ kind: 'success', text: `Stored vault://${name} securely.` });
@@ -216,10 +224,14 @@ export function SettingsHub({ client, initialSection = 'models', onSectionChange
       diffs: [],
       execute: async () => {
         const ch = await client.issueChallenge('secret_delete', doc.active_revision, payloadSHA);
-        if (!ch.webauthn_options) {
-          throw new Error('No WebAuthn Passkey registered on this browser.');
-        }
-        const proof = await getWebAuthnUnlockProof(ch.nonce, ch.webauthn_options);
+        const proof = await client.bridge.signUnlockChallenge({
+          domain: 'config',
+          nonce: ch.nonce,
+          deviceId: ch.device_id,
+          baseRevision: ch.base_revision,
+          payloadSha256: ch.payload_sha256,
+          webauthnOptions: ch.webauthn_options,
+        });
         await client.deleteSecret(name, false, proof);
         setPasskeyModal(null);
         setNotice({ kind: 'success', text: `Deleted vault://${name}.` });
@@ -242,7 +254,14 @@ export function SettingsHub({ client, initialSection = 'models', onSectionChange
       diffs: [],
       execute: async () => {
         const ch = await client.issueChallenge('config_rollback', doc.active_revision, payloadSHA);
-        const proof = ch.webauthn_options ? await getWebAuthnUnlockProof(ch.nonce, ch.webauthn_options) : undefined;
+        const proof = await client.bridge.signUnlockChallenge({
+          domain: 'config',
+          nonce: ch.nonce,
+          deviceId: ch.device_id,
+          baseRevision: ch.base_revision,
+          payloadSha256: ch.payload_sha256,
+          webauthnOptions: ch.webauthn_options,
+        });
         const res = await client.rollback({
           baseRevision: doc.active_revision,
           targetRevision,
@@ -267,7 +286,14 @@ export function SettingsHub({ client, initialSection = 'models', onSectionChange
       diffs: [],
       execute: async () => {
         const ch = await client.issueChallenge('config_import', doc.active_revision, payloadSHA);
-        const proof = ch.webauthn_options ? await getWebAuthnUnlockProof(ch.nonce, ch.webauthn_options) : undefined;
+        const proof = await client.bridge.signUnlockChallenge({
+          domain: 'config',
+          nonce: ch.nonce,
+          deviceId: ch.device_id,
+          baseRevision: ch.base_revision,
+          payloadSha256: ch.payload_sha256,
+          webauthnOptions: ch.webauthn_options,
+        });
         const res = await client.importYAML({ baseRevision: doc.active_revision, yaml, unlockProof: proof });
         setPasskeyModal(null);
         setNotice({ kind: 'success', text: `Imported YAML as revision #${res.revision}.` });
@@ -288,10 +314,14 @@ export function SettingsHub({ client, initialSection = 'models', onSectionChange
       diffs: [],
       execute: async () => {
         const ch = await client.issueChallenge('system_restart', doc.active_revision, payloadSHA);
-        if (!ch.webauthn_options) {
-          throw new Error('WebAuthn Passkey is required to restart the daemon.');
-        }
-        const proof = await getWebAuthnUnlockProof(ch.nonce, ch.webauthn_options);
+        const proof = await client.bridge.signUnlockChallenge({
+          domain: 'config',
+          nonce: ch.nonce,
+          deviceId: ch.device_id,
+          baseRevision: ch.base_revision,
+          payloadSha256: ch.payload_sha256,
+          webauthnOptions: ch.webauthn_options,
+        });
         await client.restartSystem(reason, proof);
         setPasskeyModal(null);
         setNotice({ kind: 'success', text: 'Graceful restart scheduled.' });

@@ -136,42 +136,81 @@ function parsePath(pathname: string): {
   };
 }
 
+function extractEventText(payload?: Record<string, unknown>, directText?: string): string {
+  if (directText) return directText;
+  if (!payload || typeof payload !== 'object') return '';
+  if (typeof payload.text === 'string' && payload.text) return payload.text;
+  const content = payload.content as { parts?: Array<{ text?: string }> } | undefined;
+  if (content && Array.isArray(content.parts)) {
+    const joined = content.parts
+      .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+      .filter(Boolean)
+      .join('\n');
+    if (joined) return joined;
+  }
+  if (Array.isArray(payload.parts)) {
+    const joined = (payload.parts as Array<{ text?: string }>)
+      .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+      .filter(Boolean)
+      .join('\n');
+    if (joined) return joined;
+  }
+  if (typeof payload.summary === 'string' && payload.summary) return payload.summary;
+  if (typeof payload.output === 'string' && payload.output) return payload.output;
+  if (typeof payload.error === 'string' && payload.error) return payload.error;
+  return '';
+}
+
 function mapSessionEventsToTimeline(events: SessionEvent[]): ChatTimelineItem[] {
   const out: ChatTimelineItem[] = [];
   for (const ev of events) {
-    const text =
-      ev.text ||
-      (typeof ev.payload?.text === 'string' ? ev.payload.text : '') ||
-      (typeof ev.payload?.summary === 'string' ? ev.payload.summary : '') ||
-      (typeof ev.payload?.output === 'string' ? ev.payload.output : '');
-    if (ev.kind === 'user.message' || ev.role === 'user') {
+    const seq = ev.Sequence ?? ev.sequence ?? 0;
+    const kind = String(ev.Kind ?? ev.kind ?? '');
+    const author = String(ev.Author ?? ev.role ?? '').toLowerCase();
+    const turnId = ev.TurnID ?? ev.turn_id;
+    const createdAt = ev.CreatedAt ?? ev.created_at;
+    const payload = (ev.Payload ?? ev.payload) as Record<string, unknown> | undefined;
+    const text = extractEventText(payload, ev.text);
+    const contentRole =
+      typeof (payload?.content as { role?: unknown } | undefined)?.role === 'string'
+        ? String((payload?.content as { role?: string }).role).toLowerCase()
+        : '';
+    const effectiveRole = author || contentRole;
+
+    if (kind === 'user.message' || (kind === 'turn.message' && effectiveRole === 'user') || (!kind && effectiveRole === 'user')) {
+      if (!text) continue;
       out.push({
-        id: `ev-${ev.sequence}`,
+        id: `ev-${seq}`,
         role: 'user',
         content: text,
-        sequence: ev.sequence,
-        turnId: ev.turn_id,
-        createdAt: ev.created_at,
+        sequence: seq,
+        turnId,
+        createdAt,
       });
-    } else if (ev.kind === 'assistant.message' || ev.role === 'assistant') {
+    } else if (
+      kind === 'assistant.message' ||
+      kind === 'message.completed' ||
+      (kind === 'turn.message' && (effectiveRole === 'assistant' || effectiveRole === 'model' || effectiveRole !== 'user'))
+    ) {
+      if (!text) continue;
       out.push({
-        id: `ev-${ev.sequence}`,
+        id: `ev-${seq}`,
         role: 'assistant',
         content: text,
-        sequence: ev.sequence,
-        turnId: ev.turn_id,
-        createdAt: ev.created_at,
+        sequence: seq,
+        turnId,
+        createdAt,
       });
-    } else if (ev.kind.startsWith('tool.') || ev.tool_name) {
+    } else if (kind.startsWith('tool.') || ev.tool_name || typeof payload?.tool_name === 'string') {
       out.push({
-        id: `ev-${ev.sequence}`,
+        id: `ev-${seq}`,
         role: 'tool',
-        toolName: ev.tool_name || ev.kind,
-        content: text || JSON.stringify(ev.payload || {}),
-        isError: ev.is_error || ev.kind === 'tool.failed',
-        sequence: ev.sequence,
-        turnId: ev.turn_id,
-        createdAt: ev.created_at,
+        toolName: ev.tool_name || (typeof payload?.tool_name === 'string' ? payload.tool_name : kind),
+        content: text || JSON.stringify(payload || {}),
+        isError: ev.is_error || Boolean(payload?.is_error) || kind === 'tool.failed',
+        sequence: seq,
+        turnId,
+        createdAt,
       });
     }
   }
@@ -257,18 +296,6 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     }
   }, []);
 
-  useEffect(() => {
-    const onPopState = () => {
-      const parsed = parsePath(window.location.pathname);
-      setAuthRoute(parsed.authRoute);
-      setNav(parsed.nav);
-      setSettingsSection(parsed.settingsSection);
-      setOpsTab(parsed.opsTab);
-    };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
-
   const loadSessionEvents = useCallback(
     async (sid: string, afterSeq?: number) => {
       if (!sid) return;
@@ -293,6 +320,22 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     },
     [client],
   );
+
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parsePath(window.location.pathname);
+      setAuthRoute(parsed.authRoute);
+      setNav(parsed.nav);
+      setSettingsSection(parsed.settingsSection);
+      setOpsTab(parsed.opsTab);
+      if (parsed.sessionIdFromUrl && parsed.sessionIdFromUrl !== activeSessionRef.current) {
+        setActiveSessionId(parsed.sessionIdFromUrl);
+        void loadSessionEvents(parsed.sessionIdFromUrl);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [loadSessionEvents]);
 
   const loadWorkspaceData = useCallback(async () => {
     const [personaRes, sessRes, appList, clarList, cmdCatalog, panelList] = await Promise.all([
@@ -389,10 +432,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }
           if (sid && sid !== activeSessionRef.current) return;
 
-          if (frame.type === 'turn.started') {
+          if (frame.type === 'turn.accepted' || frame.type === 'turn.started' || frame.type === 'model.started') {
             setActiveTurnSessionId(sid);
-          } else if (frame.type === 'assistant.delta') {
-            const delta = String(payload.delta || payload.text || '');
+          } else if (frame.type === 'model.delta' || frame.type === 'assistant.delta') {
+            const delta = String(payload.text ?? payload.delta ?? '');
             const turnId = frame.turn_id || 'stream';
             setActiveTurnSessionId(sid);
             setTimeline((prev) => {
@@ -405,8 +448,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               }
               return [...prev, { id: streamId, role: 'assistant', content: delta, turnId, streaming: true }];
             });
-          } else if (frame.type === 'assistant.message') {
-            const text = String(payload.text || '');
+          } else if (frame.type === 'message.completed' || frame.type === 'assistant.message') {
+            const text = extractEventText(payload);
             const turnId = frame.turn_id || '';
             setTimeline((prev) => {
               const withoutStream = prev.filter((i) => i.id !== `stream-${turnId}`);
@@ -421,15 +464,20 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 },
               ];
             });
-          } else if (frame.type === 'tool.started' || frame.type === 'tool.completed' || frame.type === 'tool.failed') {
+          } else if (
+            frame.type === 'tool.requested' ||
+            frame.type === 'tool.started' ||
+            frame.type === 'tool.completed' ||
+            frame.type === 'tool.failed'
+          ) {
             setTimeline((prev) => [
               ...prev,
               {
                 id: `tool-${frame.ws_seq || Date.now()}-${Math.random()}`,
                 role: 'tool',
                 toolName: String(payload.tool_name || frame.type),
-                content: String(payload.output || payload.summary || payload.error || frame.type),
-                isError: frame.type === 'tool.failed',
+                content: extractEventText(payload) || frame.type,
+                isError: frame.type === 'tool.failed' || Boolean(payload.is_error),
               },
             ]);
           } else if (frame.type === 'command.result' || frame.type === 'command.progress') {
@@ -452,7 +500,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             }
           }
         } else if (frame.stream === 'approval') {
-          if (frame.type === 'approval.created' || frame.type === 'approval.updated') {
+          if (frame.type === 'approval.opened' || frame.type === 'approval.created' || frame.type === 'approval.updated') {
             const card = payload as unknown as ApprovalCard;
             if (card.token_id) {
               setApprovals((prev) => {
@@ -461,25 +509,33 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               });
               client.bridge.notify('Aura Approval Required', `${card.tool_name}: ${card.card_text}`);
             }
-          } else if (frame.type === 'approval.resolved') {
+          } else if (frame.type === 'approval.settled' || frame.type === 'approval.resolved') {
             const tokenId = String(payload.token_id || '');
             setApprovals((prev) => prev.filter((a) => a.token_id !== tokenId));
-          } else if (frame.type === 'clarification.created') {
+          } else if (
+            frame.type === 'clarification.opened' ||
+            frame.type === 'clarification.created' ||
+            frame.type === 'clarification.updated'
+          ) {
             const item = payload as unknown as ClarificationItem;
             if (item.token_id) {
               setClarifications((prev) => [item, ...prev.filter((c) => c.token_id !== item.token_id)]);
             }
-          } else if (frame.type === 'clarification.resolved') {
+          } else if (frame.type === 'clarification.settled' || frame.type === 'clarification.resolved') {
             const tokenId = String(payload.token_id || '');
             setClarifications((prev) => prev.filter((c) => c.token_id !== tokenId));
           }
         } else if (frame.stream === 'canvas') {
-          if (frame.type === 'panel.upserted' || frame.type === 'panel.updated') {
+          if (
+            frame.type === 'canvas.panel.upserted' ||
+            frame.type === 'panel.upserted' ||
+            frame.type === 'panel.updated'
+          ) {
             const panel = (payload.panel || payload) as unknown as CanvasPanel;
             if (panel && panel.id) {
               setCanvasPanels((prev) => [panel, ...prev.filter((p) => p.id !== panel.id)]);
             }
-          } else if (frame.type === 'panel.dismissed') {
+          } else if (frame.type === 'canvas.panel.dismissed' || frame.type === 'panel.dismissed') {
             const id = String(payload.panel_id || payload.id || '');
             setCanvasPanels((prev) => prev.filter((p) => p.id !== id));
           }
@@ -623,7 +679,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       setApprovals((prev) => prev.filter((a) => a.token_id !== card.token_id));
       return;
     }
-    const ch = await client.challengeApproval(card.token_id);
+    const ch = await client.challengeApproval(card.token_id, action);
     const proof = await client.bridge.signUnlockChallenge({
       domain: 'approval',
       nonce: ch.nonce,
@@ -666,7 +722,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           operationId: 'sessions.rewind',
           requestDigest: preview.request_digest,
           previewDigest: preview.preview_digest,
-          webauthnOptions: challenge.webauthn_options,
+          webauthnOptions: challenge.webauthn_options || preview.webauthn_options,
         });
         await client.executeOperation('sessions.rewind', {
           input: preview.input || { target: checkpoint.id },
@@ -700,7 +756,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           operationId: opId,
           requestDigest: preview.request_digest,
           previewDigest: preview.preview_digest,
-          webauthnOptions: challenge.webauthn_options,
+          webauthnOptions: challenge.webauthn_options || preview.webauthn_options,
         });
         await client.executeOperation(opId, {
           input: preview.input,

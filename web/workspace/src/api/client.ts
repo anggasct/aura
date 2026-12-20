@@ -90,12 +90,16 @@ export class AuraWorkspaceClient {
     });
   }
 
-  async finishPasskeyLogin(assertion: WebAuthnAssertion, challengeId?: string): Promise<WebSessionResponse> {
+  async finishPasskeyLogin(assertion: WebAuthnAssertion, challenge?: string): Promise<WebSessionResponse> {
     const res = await this.bridge.request<WebSessionResponse>('/v1/app/web/auth/login/finish', {
       method: 'POST',
       body: JSON.stringify({
-        ...(challengeId ? { challenge_id: challengeId } : {}),
-        ...assertion,
+        ...(challenge ? { challenge } : {}),
+        credential_id: assertion.credential_id,
+        client_data_json: assertion.client_data_json,
+        authenticator_data: assertion.authenticator_data,
+        signature: assertion.signature,
+        ...(assertion.user_handle ? { user_handle: assertion.user_handle } : {}),
       }),
     });
     if (res.csrf_token) {
@@ -265,7 +269,7 @@ export class AuraWorkspaceClient {
     const buf = await file.arrayBuffer();
     const bytes = new Uint8Array(buf);
     const sha = await sha256Hex(bytes);
-    return this.bridge.request<AttachmentUploadResponse>('/v1/app/attachments', {
+    const res = await this.bridge.request<AttachmentUploadResponse>('/v1/app/attachments', {
       method: 'POST',
       headers: {
         'Content-Type': file.type || 'application/octet-stream',
@@ -276,6 +280,12 @@ export class AuraWorkspaceClient {
       },
       body: bytes,
     });
+    return {
+      ...res,
+      filename: res.filename || file.name,
+      media_type: res.media_type || file.type || 'application/octet-stream',
+      size_bytes: res.size_bytes ?? file.size,
+    };
   }
 
   async listApprovals(): Promise<ApprovalCard[]> {
@@ -287,10 +297,16 @@ export class AuraWorkspaceClient {
     return this.bridge.request<ApprovalCard>(`/v1/app/approvals/${encodeURIComponent(tokenId)}`, { method: 'GET' });
   }
 
-  async challengeApproval(tokenId: string): Promise<ApprovalChallengeResponse> {
+  async challengeApproval(
+    tokenId: string,
+    action: 'approve' | 'allow_standing' | 'allow_scoped' = 'approve',
+  ): Promise<ApprovalChallengeResponse> {
     return this.bridge.request<ApprovalChallengeResponse>(
       `/v1/app/approvals/${encodeURIComponent(tokenId)}/challenge`,
-      { method: 'POST' },
+      {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      },
     );
   }
 

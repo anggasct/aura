@@ -137,7 +137,7 @@ export function CodingWorkbench({
     setError(null);
     setPhase(`Previewing /rewind to ${cp.id}`);
     try {
-      const preview = await client.previewOperation('sessions.rewind', { target: cp.id, dry_run: true }, sessionId);
+      const preview = await client.previewOperation('sessions.rewind', { target: cp.id }, sessionId);
       setRewindPreview({ checkpoint: cp, preview });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to preview rewind');
@@ -231,7 +231,7 @@ export function CodingWorkbench({
               <div className="code-block-header">
                 <span className="mono">{selectedFile.path}</span>
                 <div className="row-actions">
-                  {selectedFile.redacted && <span className="badge badge-accent">Vault Redacted</span>}
+                  <span className="badge badge-accent">Vault Redacted</span>
                   {selectedFile.truncated && <span className="badge badge-warn">Truncated</span>}
                 </div>
               </div>
@@ -273,7 +273,7 @@ export function CodingWorkbench({
             diff={diff?.diff || ''}
             files={diff?.files}
             truncated={diff?.truncated}
-            redacted={diff?.redacted}
+            redacted={Boolean(diff)}
           />
         </div>
       )}

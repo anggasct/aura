@@ -84,13 +84,21 @@ export interface WebAuthnAssertion {
   user_handle?: string;
 }
 
-export interface UnlockProof {
+export interface ApprovalUnlockProof {
   nonce: string;
   sig_format?: string;
-  signature?: string;
   signature_b64?: string;
   webauthn?: WebAuthnAssertion;
 }
+
+export interface ConfigUnlockProof {
+  nonce: string;
+  sig_format?: string;
+  signature?: string;
+  webauthn?: WebAuthnAssertion;
+}
+
+export type UnlockProof = ApprovalUnlockProof | ConfigUnlockProof;
 
 export interface ConfigChallengeResponse {
   nonce: string;
@@ -228,21 +236,21 @@ export interface WebSessionResponse {
 }
 
 export interface WebAuthLoginBeginResponse {
-  challenge_id?: string;
-  publicKey?: WebAuthnRequestOptions;
-  challenge?: string;
-  rpId?: string;
-  userVerification?: 'required' | 'preferred' | 'discouraged';
-  timeout?: number;
+  challenge: string;
+  rpId: string;
+  userVerification: 'required' | 'preferred' | 'discouraged';
+  timeout: number;
   allowCredentials?: WebAuthnCredentialDescriptor[];
+  expires_at?: string;
 }
 
 export interface IdentityProofResponse {
+  protocol_version?: number;
   fingerprint: string;
-  public_key_b64: string;
+  public_key_ed25519: string;
+  public_base_url: string;
   nonce: string;
-  public_base_url?: string;
-  signature_b64: string;
+  signature: string;
 }
 
 export interface PairRedeemResponse {
@@ -252,7 +260,7 @@ export interface PairRedeemResponse {
 }
 
 export interface PairStatusResponse {
-  status: 'pending' | 'approved' | 'denied' | 'expired' | 'claimed' | string;
+  state: 'pending' | 'approved' | 'rejected' | 'expired' | string;
   device_id?: string;
   owner_id?: string;
   credential?: string;
@@ -291,17 +299,25 @@ export interface SessionListItem {
 }
 
 export interface SessionEvent {
-  sequence: number;
-  session_id: string;
+  ID?: string;
+  SessionID?: string;
+  Sequence?: number;
+  TurnID?: string;
+  Author?: string;
+  Kind?: string;
+  Payload?: Record<string, unknown>;
+  CreatedAt?: string;
+  sequence?: number;
+  session_id?: string;
   turn_id?: string;
-  kind: string;
+  kind?: string;
   role?: string;
   text?: string;
   tool_name?: string;
   tool_call_id?: string;
   is_error?: boolean;
   payload?: Record<string, unknown>;
-  created_at: string;
+  created_at?: string;
 }
 
 export interface SessionEventsPage {
@@ -367,10 +383,15 @@ export interface CommandCatalogResponse {
 }
 
 export interface AttachmentUploadResponse {
-  artifact_id: string;
-  filename: string;
-  media_type: string;
-  size_bytes: number;
+  session_id?: string;
+  upload_key?: string;
+  sha256?: string;
+  kind?: string;
+  primary_artifact_id: string;
+  companion_artifact_ids?: string[];
+  filename?: string;
+  media_type?: string;
+  size_bytes?: number;
 }
 
 export interface ApprovalCard {
@@ -765,6 +786,7 @@ export interface OperationPreviewResponse {
   summary: string;
   input: unknown;
   unlock_challenge?: OperationChallenge;
+  webauthn_options?: WebAuthnRequestOptions;
 }
 
 export interface OperationExecuteResponse {

@@ -52,10 +52,10 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
       const proof = await client.getIdentity(nonce);
       const valid = await verifyServerIdentityProof({
         fingerprint: proof.fingerprint,
-        publicKeyB64: proof.public_key_b64,
+        publicKeyEd25519: proof.public_key_ed25519,
         nonce,
         publicBaseUrl: proof.public_base_url,
-        signatureB64: proof.signature_b64,
+        signature: proof.signature,
         expectedFingerprint: expectedFingerprint.trim() || undefined,
       });
       if (!valid) {
@@ -79,12 +79,12 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
       let credential = '';
       for (let attempt = 0; attempt < 30; attempt++) {
         const status = await client.pollPairingStatus(redeemed.request_id, redeemed.poll_token);
-        if (status.status === 'approved' && status.credential) {
+        if (status.state === 'approved' && status.credential) {
           credential = status.credential;
           break;
         }
-        if (status.status === 'denied' || status.status === 'expired') {
-          throw new Error(`Pairing request was ${status.status}`);
+        if (status.state === 'rejected' || status.state === 'expired') {
+          throw new Error(`Pairing request was ${status.state}`);
         }
         await new Promise((r) => setTimeout(r, 400));
       }
