@@ -5,6 +5,7 @@ import dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 const (
 	schemaStepVersion             = 71
 	operationChallengeStepVersion = 98
+	webSessionStepVersion         = 123
 )
 
 const schemaStepSQL = `
@@ -148,6 +149,38 @@ CREATE TABLE app_operation_challenge (
 CREATE INDEX app_operation_challenge_expires_idx ON app_operation_challenge(expires_at);
 `
 
+const webSessionStepSQL = `
+CREATE TABLE app_web_session (
+    session_sha256 TEXT PRIMARY KEY CHECK (length(session_sha256) = 64),
+    device_id TEXT NOT NULL REFERENCES app_device(id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+    csrf_sha256 TEXT NOT NULL CHECK (length(csrf_sha256) = 64),
+    user_agent_sha256 TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    last_seen_at TEXT NOT NULL CHECK (length(trim(last_seen_at)) > 0),
+    idle_expires_at TEXT NOT NULL CHECK (length(trim(idle_expires_at)) > 0),
+    expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    revoked_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX app_web_session_device_active_idx
+    ON app_web_session(device_id, revoked_at);
+
+CREATE INDEX app_web_session_expires_idx
+    ON app_web_session(expires_at);
+
+CREATE TABLE app_web_auth_challenge (
+    challenge_b64 TEXT PRIMARY KEY CHECK (length(challenge_b64) >= 32),
+    device_id TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    consumed_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0)
+);
+
+CREATE INDEX app_web_auth_challenge_expires_idx
+    ON app_web_auth_challenge(expires_at);
+`
+
 func Schema() dbsqlite.SchemaOwner {
 	return dbsqlite.StaticSchema{
 		Name: "appdevice",
@@ -160,6 +193,10 @@ func Schema() dbsqlite.SchemaOwner {
 			{
 				Version: operationChallengeStepVersion,
 				SQL:     operationChallengeStepSQL,
+			},
+			{
+				Version: webSessionStepVersion,
+				SQL:     webSessionStepSQL,
 			},
 		},
 	}

@@ -48,6 +48,7 @@ type StoreOptions struct {
 	DeviceIdleExpiry   time.Duration
 	TokenRotationGrace time.Duration
 	OnDeviceRevoked    func(deviceID string)
+	WebAuthnVerifier   WebAuthnAssertionVerifier
 }
 
 type Store struct {
@@ -61,6 +62,7 @@ type Store struct {
 	deviceIdleExpiry   time.Duration
 	tokenRotationGrace time.Duration
 	onDeviceRevoked    func(deviceID string)
+	webauthnVerifier   WebAuthnAssertionVerifier
 }
 
 func NewStore(opts *StoreOptions) *Store {
@@ -109,6 +111,7 @@ func NewStore(opts *StoreOptions) *Store {
 		deviceIdleExpiry:   idleExp,
 		tokenRotationGrace: rotGrace,
 		onDeviceRevoked:    opts.OnDeviceRevoked,
+		webauthnVerifier:   opts.WebAuthnVerifier,
 	}
 }
 
@@ -1001,6 +1004,12 @@ func (s *Store) RevokeDevice(ctx context.Context, deviceID string) (*Device, err
 			WHERE device_id = ? AND state IN ('pending', 'held')`, nowStr, dev.ID); execErr != nil {
 			return fmt.Errorf("supersede revoked device pushes: %w", execErr)
 		}
+		if _, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE app_web_session
+			SET revoked_at = ?
+			WHERE device_id = ? AND revoked_at = ''`, nowStr, dev.ID); execErr != nil {
+			return fmt.Errorf("revoke device web sessions: %w", execErr)
+		}
 		loaded, _, loadErr := s.getDeviceTx(txCtx, dev.ID)
 		if loadErr != nil {
 			return loadErr
@@ -1408,6 +1417,20 @@ func (s *Store) ScrubExpired(ctx context.Context) (int64, error) {
 			  AND NOT EXISTS (SELECT 1 FROM app_pairing_request r WHERE r.pairing_code_id = app_pairing_code.id AND r.state = 'pending')`, nowStr)
 		if err != nil {
 			return fmt.Errorf("purge expired pairing codes: %w", err)
+		}
+		n, _ = res.RowsAffected()
+		total += n
+
+		res, err = conn.ExecContext(txCtx, `DELETE FROM app_web_auth_challenge WHERE expires_at <= ?`, nowStr)
+		if err != nil {
+			return fmt.Errorf("purge expired web auth challenges: %w", err)
+		}
+		n, _ = res.RowsAffected()
+		total += n
+
+		res, err = conn.ExecContext(txCtx, `DELETE FROM app_web_session WHERE expires_at <= ?`, nowStr)
+		if err != nil {
+			return fmt.Errorf("purge expired web sessions: %w", err)
 		}
 		n, _ = res.RowsAffected()
 		total += n

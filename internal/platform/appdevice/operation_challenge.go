@@ -100,33 +100,35 @@ func (s *Store) VerifyAndConsumeOperationUnlock(ctx context.Context, req *Operat
 		return err
 	}
 	now := s.nowUTC()
-	if err := s.verifyActiveDeviceSignature(ctx, req.DeviceID, msg, req.Proof, now); err != nil {
-		return err
-	}
-	res, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		UPDATE app_operation_challenge
-		SET consumed_at = ?
-		WHERE nonce = ?
-		  AND operation_id = ?
-		  AND device_id = ?
-		  AND request_digest = ?
-		  AND preview_digest = ?
-		  AND consumed_at = ''
-		  AND expires_at > ?`,
-		formatUTCNano(now),
-		req.Proof.Nonce, req.OperationID, req.DeviceID,
-		req.RequestDigest, req.PreviewDigest,
-		formatUTCNano(now),
-	)
-	if err != nil {
-		return fmt.Errorf("consume operation challenge: %w", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("operation challenge rows affected: %w", err)
-	}
-	if affected != 1 {
-		return fault.New(ErrorCodeUnlockProofInvalid, "unlock challenge is invalid, expired, or already consumed")
-	}
-	return nil
+	return dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		if err := s.verifyActiveDeviceSignature(txCtx, req.DeviceID, msg, req.Proof, now); err != nil {
+			return err
+		}
+		res, err := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE app_operation_challenge
+			SET consumed_at = ?
+			WHERE nonce = ?
+			  AND operation_id = ?
+			  AND device_id = ?
+			  AND request_digest = ?
+			  AND preview_digest = ?
+			  AND consumed_at = ''
+			  AND expires_at > ?`,
+			formatUTCNano(now),
+			req.Proof.Nonce, req.OperationID, req.DeviceID,
+			req.RequestDigest, req.PreviewDigest,
+			formatUTCNano(now),
+		)
+		if err != nil {
+			return fmt.Errorf("consume operation challenge: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("operation challenge rows affected: %w", err)
+		}
+		if affected != 1 {
+			return fault.New(ErrorCodeUnlockProofInvalid, "unlock challenge is invalid, expired, or already consumed")
+		}
+		return nil
+	})
 }

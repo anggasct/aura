@@ -10,11 +10,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
-	"database/sql"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -259,56 +257,63 @@ func (s *Store) VerifyAndConsume(ctx context.Context, req *durable.ApprovalUnloc
 	}
 
 	now := s.nowUTC()
-	if err := s.verifyActiveDeviceSignature(ctx, req.DeviceID, msg, req.Proof, now); err != nil {
-		return err
-	}
+	return dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		if err := s.verifyActiveDeviceSignature(txCtx, req.DeviceID, msg, req.Proof, now); err != nil {
+			return err
+		}
 
-	res, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		UPDATE app_approval_challenge
-		SET consumed_at = ?
-		WHERE nonce = ?
-		  AND token_id = ?
-		  AND device_id = ?
-		  AND arguments_digest = ?
-		  AND preview_digest = ?
-		  AND consumed_at = ''
-		  AND expires_at > ?`,
-		formatUTCNano(now),
-		req.Proof.Nonce, req.TokenID, req.DeviceID,
-		req.ArgumentsDigest, req.PreviewDigest,
-		formatUTCNano(now),
-	)
-	if err != nil {
-		return fmt.Errorf("consume approval challenge: %w", err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("approval challenge rows affected: %w", err)
-	}
-	if affected != 1 {
-		return fault.New(ErrorCodeUnlockProofInvalid, "unlock challenge is invalid, expired, or already consumed")
-	}
-	return nil
+		res, err := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE app_approval_challenge
+			SET consumed_at = ?
+			WHERE nonce = ?
+			  AND token_id = ?
+			  AND device_id = ?
+			  AND arguments_digest = ?
+			  AND preview_digest = ?
+			  AND consumed_at = ''
+			  AND expires_at > ?`,
+			formatUTCNano(now),
+			req.Proof.Nonce, req.TokenID, req.DeviceID,
+			req.ArgumentsDigest, req.PreviewDigest,
+			formatUTCNano(now),
+		)
+		if err != nil {
+			return fmt.Errorf("consume approval challenge: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("approval challenge rows affected: %w", err)
+		}
+		if affected != 1 {
+			return fault.New(ErrorCodeUnlockProofInvalid, "unlock challenge is invalid, expired, or already consumed")
+		}
+		return nil
+	})
 }
 
 func (s *Store) verifyActiveDeviceSignature(ctx context.Context, deviceID string, msg []byte, proof *durable.ApprovalUnlockProof, now time.Time) error {
-	var alg, pubB64, revokedAt, idleExpiresRaw string
-	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT public_key_alg, public_key_b64, revoked_at, idle_expires_at
-		FROM app_device
-		WHERE id = ?`, deviceID).Scan(&alg, &pubB64, &revokedAt, &idleExpiresRaw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fault.New(ErrorCodeUnlockProofInvalid, "device not found for unlock proof")
-	}
+	dev, found, err := s.getDeviceTx(ctx, deviceID)
 	if err != nil {
 		return fmt.Errorf("load device for unlock proof: %w", err)
 	}
-	if revokedAt != "" {
+	if !found {
+		return fault.New(ErrorCodeUnlockProofInvalid, "device not found for unlock proof")
+	}
+	if !dev.RevokedAt.IsZero() {
 		return fault.New(ErrorCodeUnlockProofInvalid, "device is revoked")
 	}
-	idleExp, err := time.Parse(time.RFC3339Nano, idleExpiresRaw)
-	if err != nil || !now.Before(idleExp) {
+	if !now.Before(dev.IdleExpiresAt) {
 		return fault.New(ErrorCodeUnlockProofInvalid, "device session is idle-expired")
 	}
-	return VerifyDeviceUnlockSignature(alg, pubB64, msg, proof.SigFormat, proof.SignatureB64)
+	if proof.WebAuthn != nil {
+		if s.webauthnVerifier == nil {
+			return fault.New(ErrorCodeUnlockProofInvalid, "webauthn unlock verifier is not configured")
+		}
+		digest := sha256.Sum256(msg)
+		if err := s.webauthnVerifier.VerifyApprovalWebAuthn(ctx, dev, digest[:], proof.WebAuthn); err != nil {
+			return fault.Wrap(ErrorCodeUnlockProofInvalid, "webauthn unlock verification failed", err)
+		}
+		return nil
+	}
+	return VerifyDeviceUnlockSignature(dev.PublicKeyAlg, dev.PublicKeyB64, msg, proof.SigFormat, proof.SignatureB64)
 }

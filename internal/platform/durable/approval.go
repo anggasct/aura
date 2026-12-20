@@ -170,10 +170,19 @@ type ApprovalDelivery struct {
 	ClosedAt    time.Time
 }
 
+type ApprovalWebAuthnAssertion struct {
+	CredentialID      string `json:"credential_id"`
+	ClientDataJSON    string `json:"client_data_json"`
+	AuthenticatorData string `json:"authenticator_data"`
+	Signature         string `json:"signature"`
+	UserHandle        string `json:"user_handle,omitempty"`
+}
+
 type ApprovalUnlockProof struct {
-	Nonce        string `json:"nonce"`
-	SigFormat    string `json:"sig_format"`
-	SignatureB64 string `json:"signature_b64"`
+	Nonce        string                     `json:"nonce"`
+	SigFormat    string                     `json:"sig_format,omitempty"`
+	SignatureB64 string                     `json:"signature_b64,omitempty"`
+	WebAuthn     *ApprovalWebAuthnAssertion `json:"webauthn,omitempty"`
 }
 
 type ApprovalUnlockVerifyRequest struct {

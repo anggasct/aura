@@ -4,7 +4,13 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/durable"
 )
+
+type WebAuthnAssertionVerifier interface {
+	VerifyApprovalWebAuthn(ctx context.Context, dev *Device, expectedChallengeDigest []byte, assertion *durable.ApprovalWebAuthnAssertion) error
+}
 
 type QuietHoursPolicy interface {
 	InQuietHours(now time.Time) (quiet bool, resumeAt time.Time)

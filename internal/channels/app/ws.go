@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,9 +48,10 @@ const (
 )
 
 type wsClient struct {
-	deviceID string
-	conn     *websocket.Conn
-	writeMu  sync.Mutex
+	deviceID      string
+	sessionSHA256 string
+	conn          *websocket.Conn
+	writeMu       sync.Mutex
 }
 
 func (c *wsClient) writeJSON(ctx context.Context, frame *turn.HubFrame) error {
@@ -157,6 +159,30 @@ func (m *wsManager) closeDevice(deviceID string) {
 
 	for _, c := range clients {
 		_ = c.conn.Close(WSCloseDeviceRevoked, "device_revoked")
+	}
+}
+
+func (m *wsManager) closeWebSession(sessionSHA256 string) {
+	if sessionSHA256 == "" {
+		return
+	}
+	m.mu.Lock()
+	var targets []*wsClient
+	for devID, set := range m.byDevice {
+		for c := range set {
+			if c.sessionSHA256 == sessionSHA256 {
+				targets = append(targets, c)
+				delete(set, c)
+			}
+		}
+		if len(set) == 0 {
+			delete(m.byDevice, devID)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, c := range targets {
+		_ = c.conn.Close(WSCloseDeviceRevoked, "session_logged_out")
 	}
 }
 
@@ -279,19 +305,59 @@ func (a *wsAudioState) activeTalk() TalkConnection {
 	return nil
 }
 
-func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {
+func escapeOriginPatternGlob(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw) + 4)
+	for i := range len(raw) {
+		switch raw[i] {
+		case '\\', '[', ']', '*', '?':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(raw[i])
+	}
+	return b.String()
+}
+
+func (h *Handler) wsOriginPatterns() []string {
+	origins := h.allowedOrigins()
+	patterns := make([]string, 0, len(origins))
+	for _, orig := range origins {
+		if parsed, err := url.Parse(orig); err == nil && parsed.Host != "" {
+			patterns = append(patterns, parsed.Scheme+"://"+escapeOriginPatternGlob(parsed.Host))
+		}
+	}
+	return patterns
+}
+
+func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, authCtx requestAuthContext) {
+	var acceptOpts *websocket.AcceptOptions
+	if authCtx.viaCookie {
+		if !isAllowedSecFetchSite(r) || !h.isAllowedOrigin(r.Header.Get("Origin")) {
+			writeAppError(w, http.StatusForbidden, ErrorCodeCSRFOrOriginRejected, "cross-origin websocket upgrade rejected")
+			return
+		}
+		acceptOpts = &websocket.AcceptOptions{
+			OriginPatterns: h.wsOriginPatterns(),
+		}
+	} else {
+		acceptOpts = &websocket.AcceptOptions{
+			InsecureSkipVerify: true,
+		}
+	}
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(time.Time{})
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	conn, err := websocket.Accept(w, r, acceptOpts)
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(wsReadLimitBytes)
 
-	client := &wsClient{deviceID: dev.ID, conn: conn}
+	client := &wsClient{
+		deviceID:      dev.ID,
+		sessionSHA256: authCtx.sessionSHA256,
+		conn:          conn,
+	}
 	registered, becameOnline := h.wsMgr.register(client)
 	if !registered {
 		_ = conn.Close(WSCloseTooManySockets, "max_ws_per_device_exceeded")
