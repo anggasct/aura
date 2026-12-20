@@ -412,7 +412,10 @@ func (s *MessageService) Send(ctx context.Context, req *MessageRequest) (Message
 }
 
 func (s *MessageService) healQueuedReplayStart(ctx context.Context, run *Run, msg *ChildMessage) error {
-	if s == nil || s.launcher == nil || run == nil || msg == nil {
+	if s == nil {
+		return errNilArgument("message service")
+	}
+	if s.launcher == nil || run == nil || msg == nil {
 		return nil
 	}
 	if msg.State != messageStateDelivered || run.State != StatusQueued || max(run.Generation, 1) != msg.TargetGeneration {

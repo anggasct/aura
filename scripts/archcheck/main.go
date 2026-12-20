@@ -16,7 +16,7 @@ import (
 
 const baselineDir = "scripts/archcheck"
 
-var checkNames = []string{"layout", "app-layout", "stdnames", "layers", "fakes", "setters", "codederrors", operationDefinitionsCheck, operationsCheck, "modulemap"}
+var checkNames = []string{"layout", "app-layout", "stdnames", "layers", "fakes", "setters", "codederrors", silentNilCheck, operationDefinitionsCheck, operationsCheck, "modulemap"}
 
 type runDeps struct {
 	allowDir      string

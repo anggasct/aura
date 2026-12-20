@@ -37,6 +37,7 @@ var sourceChecks = []sourceCheck{
 	{name: "fakes", find: findFakes},
 	{name: "setters", find: findSetters},
 	{name: "codederrors", find: findCodedErrors},
+	{name: silentNilCheck, find: findSilentNil},
 	{name: operationDefinitionsCheck, find: findOperationDefinitions},
 	{name: operationsCheck, find: findOperations},
 }

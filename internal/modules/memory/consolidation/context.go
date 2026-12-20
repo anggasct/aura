@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
@@ -16,7 +17,10 @@ const (
 )
 
 func (s *Service) BuildTurnContext(ctx context.Context, req *turn.TurnRequest, agentIDs []string) ([]turn.ContextBlock, error) {
-	if s == nil || s.store == nil || req == nil || !s.cfg.Enabled {
+	if s == nil || s.store == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "consolidation service must not be nil")
+	}
+	if req == nil || !s.cfg.Enabled {
 		return nil, nil
 	}
 	if req.PrincipalClass != principal.ClassOwner {

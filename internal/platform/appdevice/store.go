@@ -625,7 +625,10 @@ func (s *Store) CreateGrantRequest(ctx context.Context, deviceID string, request
 }
 
 func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, decision string) error {
-	if s == nil || s.db == nil || card == nil {
+	if s == nil || s.db == nil {
+		return invalidArg("app device store requires a database")
+	}
+	if card == nil {
 		return nil
 	}
 	now := s.nowUTC()
@@ -768,7 +771,10 @@ func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, deci
 }
 
 func (s *Store) OnTerminal(ctx context.Context, card *durable.ApprovalCard, _ string) error {
-	if s == nil || s.db == nil || card == nil {
+	if s == nil || s.db == nil {
+		return invalidArg("app device store requires a database")
+	}
+	if card == nil {
 		return nil
 	}
 	nowStr := formatUTCNano(s.nowUTC())
@@ -1352,7 +1358,7 @@ func (s *Store) SaveAttachmentUpload(ctx context.Context, rec *AttachmentUpload)
 
 func (s *Store) ScrubExpired(ctx context.Context) (int64, error) {
 	if s == nil || s.db == nil {
-		return 0, nil
+		return 0, invalidArg("app device store requires a database")
 	}
 	nowStr := formatUTCNano(s.nowUTC())
 	var total int64

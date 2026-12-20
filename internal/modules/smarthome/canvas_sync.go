@@ -43,7 +43,10 @@ type CanvasPresenter interface {
 }
 
 func (s *Service) RefreshCanvas(ctx context.Context, force bool) error {
-	if s == nil || s.canvas == nil || !s.cfg.CanvasPanelEnabled {
+	if s == nil {
+		return errorf(ErrorCodeInvalidArgument, "smarthome service is not initialized")
+	}
+	if s.canvas == nil || !s.cfg.CanvasPanelEnabled {
 		return nil
 	}
 	now := s.now().UTC()

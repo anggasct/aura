@@ -289,7 +289,10 @@ func (m *Module) Messages() *MessageService {
 }
 
 func (m *Module) CancelTree(ctx context.Context, parentSessionID string, now time.Time, leaveBackground bool) (map[string]string, error) {
-	if m == nil || m.cancel == nil {
+	if m == nil {
+		return nil, errNilArgument("module")
+	}
+	if m.cancel == nil {
 		return map[string]string{}, nil
 	}
 	return m.cancel.CancelTree(ctx, parentSessionID, now, leaveBackground)
@@ -297,7 +300,7 @@ func (m *Module) CancelTree(ctx context.Context, parentSessionID string, now tim
 
 func (m *Module) CancelByParentTurn(ctx context.Context, parentSessionID, parentTurnID string, now time.Time) ([]CancelTarget, error) {
 	if m == nil || m.store == nil {
-		return nil, nil
+		return nil, errNilArgument("module")
 	}
 	drainCtx := ctx
 	if ctx.Err() != nil {
@@ -324,7 +327,10 @@ func (m *Module) CancelByParentTurn(ctx context.Context, parentSessionID, parent
 }
 
 func (m *Module) CancelDurable(ctx context.Context, durableKey string) error {
-	if m == nil || m.canceller == nil || durableKey == "" {
+	if m == nil {
+		return errNilArgument("module")
+	}
+	if m.canceller == nil || durableKey == "" {
 		return nil
 	}
 	return m.canceller.CancelRun(ctx, durableKey)

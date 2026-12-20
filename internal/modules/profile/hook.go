@@ -16,7 +16,10 @@ const (
 )
 
 func (m *Module) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error {
-	if m == nil || m.extractor == nil || req == nil {
+	if m == nil {
+		return fault.New(ErrorCodeInvalidArgument, "profile module is not initialized")
+	}
+	if m.extractor == nil || req == nil {
 		return nil
 	}
 	if req.PrincipalClass != principal.ClassOwner || !directOwnerOrigin(req.Origin) {

@@ -24,7 +24,7 @@ type ProactiveObservation struct {
 
 func (s *Service) ProactiveObservations(ctx context.Context, _ time.Time) ([]ProactiveObservation, error) {
 	if s == nil || s.store == nil {
-		return nil, nil
+		return nil, errorf(ErrorCodeInvalidArgument, "smarthome service is not initialized")
 	}
 	now := s.now().UTC()
 	out := make([]ProactiveObservation, 0, maxProactiveObservations)

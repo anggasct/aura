@@ -448,7 +448,7 @@ func (s *ApprovalCardStore) MarkDeliveryRowClosed(ctx context.Context, deliveryI
 
 func (s *ApprovalCardStore) HasUnclosedDeliveries(ctx context.Context, tokenID string) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, invalidArgument("approval card store requires a database")
 	}
 	var exists bool
 	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx,
@@ -525,7 +525,7 @@ func (s *ApprovalCardStore) queryDeliveries(ctx context.Context, query string, a
 
 func (s *ApprovalCardStore) HasPendingForRun(ctx context.Context, runKey string) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, invalidArgument("approval card store requires a database")
 	}
 	var exists bool
 	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx,
@@ -539,7 +539,7 @@ func (s *ApprovalCardStore) HasPendingForRun(ctx context.Context, runKey string)
 
 func (s *ApprovalCardStore) CompletedWaitIntervals(ctx context.Context, runKey string) ([]durable.ApprovalWaitInterval, error) {
 	if s == nil || s.db == nil {
-		return nil, nil
+		return nil, invalidArgument("approval card store requires a database")
 	}
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
 		SELECT created_at, resolved_at

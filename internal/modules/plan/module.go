@@ -69,7 +69,10 @@ func (m *Module) Required(_ *turn.TurnRequest) bool {
 }
 
 func (m *Module) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
-	if m == nil || m.service == nil || !m.service.Config().Enabled || req == nil || strings.TrimSpace(req.SessionID) == "" {
+	if m == nil || m.service == nil {
+		return nil, errPlan(ErrorCodeInvalidArgument, "plan module is not initialized")
+	}
+	if !m.service.Config().Enabled || req == nil || strings.TrimSpace(req.SessionID) == "" {
 		return nil, nil
 	}
 	st, ok := m.loadStateBestEffort(ctx, req.SessionID)

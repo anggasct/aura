@@ -1,6 +1,7 @@
 package resilience
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -129,7 +130,7 @@ func NewSupervisor(kind DependencyKind, id string, cfg CircuitConfig, now func()
 
 func (s *Supervisor) AllowCall() (*CallPermit, error) {
 	if s == nil {
-		return &CallPermit{}, nil
+		return nil, errors.New("resilience: supervisor must not be nil")
 	}
 	now := s.now().UTC()
 	var event *TransitionEvent
@@ -286,7 +287,7 @@ func (s *Supervisor) completeCall(probe bool, outcome ProbeOutcome, reason strin
 
 func (s *Supervisor) AllowRestart() (time.Duration, error) {
 	if s == nil {
-		return 0, nil
+		return 0, errors.New("resilience: supervisor must not be nil")
 	}
 	now := s.now().UTC()
 	var event *TransitionEvent

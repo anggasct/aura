@@ -33,7 +33,7 @@ func (g *ToolBrokerPreGate) EvaluatePreGate(ctx context.Context, req *toolbroker
 			MaxTrustLevel: toolbroker.TrustLevelL0,
 			ReasonCode:    string(ErrorCodeUnavailable),
 			Reason:        "constitution pre-gate is not initialized",
-		}, nil
+		}, errorf(ErrorCodeUnavailable, "constitution pre-gate is not initialized")
 	}
 	act := buildActionContext(g.ownerID, req, def)
 	verdict, err := g.service.Evaluate(ctx, act)

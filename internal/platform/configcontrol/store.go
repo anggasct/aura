@@ -371,7 +371,10 @@ func (s *Store) CommitRevision(ctx context.Context, req *CommitRequest) (*Revisi
 }
 
 func (s *Store) ListRevisionsUpTo(ctx context.Context, maxRevision int64) ([]Revision, error) {
-	if s == nil || s.db == nil || maxRevision <= 0 {
+	if s == nil || s.db == nil {
+		return nil, errorf(ErrorCodeUnavailable, "config store is unavailable")
+	}
+	if maxRevision <= 0 {
 		return nil, nil
 	}
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
@@ -402,7 +405,7 @@ func (s *Store) ListRevisionsUpTo(ctx context.Context, maxRevision int64) ([]Rev
 
 func (s *Store) ClearPendingRestart(ctx context.Context) error {
 	if s == nil || s.db == nil {
-		return nil
+		return errorf(ErrorCodeUnavailable, "config store is unavailable")
 	}
 	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		UPDATE config_active
@@ -415,7 +418,10 @@ func (s *Store) ClearPendingRestart(ctx context.Context) error {
 }
 
 func (s *Store) RevertActive(ctx context.Context, prev *ActiveState) error {
-	if s == nil || s.db == nil || prev == nil {
+	if s == nil || s.db == nil {
+		return errorf(ErrorCodeUnavailable, "config store is unavailable")
+	}
+	if prev == nil {
 		return nil
 	}
 	return dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {

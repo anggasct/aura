@@ -97,14 +97,14 @@ func (t *Tracker) recordMetric(ctx context.Context, kind string) {
 
 func (t *Tracker) HasRecords(ctx context.Context) (bool, error) {
 	if t == nil || t.backend == nil {
-		return false, nil
+		return false, errors.New("workspace: taint tracker backend is not initialized")
 	}
 	return t.backend.HasRecords(ctx)
 }
 
 func (t *Tracker) OnWriteFile(ctx context.Context, relative string, tainted bool, taintSource, sessionID string, overwrite bool) error {
 	if t == nil || t.backend == nil {
-		return nil
+		return errors.New("workspace: taint tracker backend is not initialized")
 	}
 	if !tainted {
 		if overwrite {
@@ -135,7 +135,7 @@ func (t *Tracker) OnWriteFile(ctx context.Context, relative string, tainted bool
 
 func (t *Tracker) OnModifyFile(ctx context.Context, relative string, turnTainted, targetTainted bool, taintSource, sessionID string) error {
 	if t == nil || t.backend == nil {
-		return nil
+		return errors.New("workspace: taint tracker backend is not initialized")
 	}
 	if turnTainted {
 		return t.OnWriteFile(ctx, relative, true, taintSource, sessionID, false)
@@ -170,20 +170,14 @@ func (t *Tracker) OnModifyFile(ctx context.Context, relative string, turnTainted
 }
 
 func (t *Tracker) CheckReadFile(ctx context.Context, relative, sha256Hex string, device, inode int64) (bool, error) {
-	if t == nil {
-		return false, nil
-	}
-	if t.backend == nil {
+	if t == nil || t.backend == nil {
 		return true, errors.New("workspace: taint tracker backend is not initialized")
 	}
 	return t.backend.MatchesFile(ctx, relative, sha256Hex, device, inode)
 }
 
 func (t *Tracker) CheckListDir(ctx context.Context, entries []DirEntryStat) (bool, error) {
-	if t == nil {
-		return false, nil
-	}
-	if t.backend == nil {
+	if t == nil || t.backend == nil {
 		return true, errors.New("workspace: taint tracker backend is not initialized")
 	}
 	has, err := t.backend.HasRecords(ctx)

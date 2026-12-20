@@ -413,7 +413,10 @@ func (m *Module) authKind(id string) string {
 }
 
 func (m *Module) HealthCheck(mcpStatus func() []RuntimeStatus, checkTimeout time.Duration) (health.RegisteredCheck, bool, error) {
-	if m == nil || (!m.hotReload.Enabled && (m.cfg == nil || len(m.cfg.Desired) == 0) && m.installed == 0) {
+	if m == nil {
+		return health.RegisteredCheck{}, false, Errorf(ErrInvalidArgument, "plugin module is not initialized")
+	}
+	if !m.hotReload.Enabled && (m.cfg == nil || len(m.cfg.Desired) == 0) && m.installed == 0 {
 		return health.RegisteredCheck{}, false, nil
 	}
 	var source func(context.Context) []RuntimeStatus

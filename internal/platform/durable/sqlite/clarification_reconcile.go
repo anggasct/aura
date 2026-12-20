@@ -26,7 +26,7 @@ func NewClarificationReconciler(db *sql.DB, closer durable.ClarificationCloser, 
 
 func (r *ClarificationReconciler) ReconcileOnce(ctx context.Context) (orphansClosed, unclosedClosed int, err error) {
 	if r == nil || r.store == nil {
-		return 0, 0, nil
+		return 0, 0, invalidArgument("clarification reconciler requires a store")
 	}
 	now := r.clock.Now().UTC()
 	orphans, err := r.store.ListOrphanedOpen(ctx, now, 100)

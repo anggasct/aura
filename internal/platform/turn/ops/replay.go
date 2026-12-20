@@ -37,7 +37,7 @@ func NewSQLiteEffectStateReader(db *sql.DB) EffectStateReader {
 
 func (r *sqliteEffectStateReader) CountByStateForSession(ctx context.Context, sessionID string) (map[string]int, error) {
 	if r == nil || r.db == nil {
-		return map[string]int{}, nil
+		return nil, fault.New(ErrorCodeInvalidArgument, "effect state reader requires a database")
 	}
 	rows, err := sqlite.Conn(ctx, r.db).QueryContext(ctx,
 		`SELECT state, COUNT(*) FROM effect_intent WHERE session_id = ? GROUP BY state`,

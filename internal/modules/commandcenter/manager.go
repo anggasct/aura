@@ -604,7 +604,10 @@ func (m *Manager) CancelWorker(ctx context.Context, runID, workerName string) (*
 }
 
 func (m *Manager) CancelRunsByParentTurn(ctx context.Context, sessionID, turnID string) (int, error) {
-	if m == nil || m.store == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnID) == "" {
+	if m == nil || m.store == nil {
+		return 0, Errorf(ErrorCodeUnavailable, "command center manager is not initialized")
+	}
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(turnID) == "" {
 		return 0, nil
 	}
 	drainCtx := ctx

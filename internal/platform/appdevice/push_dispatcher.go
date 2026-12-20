@@ -83,7 +83,7 @@ func (d *PushDispatcher) wake() {
 
 func (d *PushDispatcher) EnqueueForOwner(ctx context.Context, ownerID, eventType, refID, priority, collapseKey string) error {
 	if d == nil || d.db == nil || d.store == nil {
-		return nil
+		return invalidArg("push dispatcher requires a database and store")
 	}
 	if strings.TrimSpace(ownerID) == "" || strings.TrimSpace(refID) == "" {
 		return invalidArg("owner_id and ref_id are required")
@@ -166,7 +166,7 @@ func (d *PushDispatcher) EnqueueForOwner(ctx context.Context, ownerID, eventType
 
 func (d *PushDispatcher) SupersedeByRef(ctx context.Context, eventType, refID string) error {
 	if d == nil || d.db == nil {
-		return nil
+		return invalidArg("push dispatcher requires a database")
 	}
 	nowStr := formatUTCNano(d.clock())
 	_, err := dbsqlite.Conn(ctx, d.db).ExecContext(ctx, `
@@ -182,7 +182,7 @@ func (d *PushDispatcher) SupersedeByRef(ctx context.Context, eventType, refID st
 
 func (d *PushDispatcher) ProcessOnce(ctx context.Context) error {
 	if d == nil || d.db == nil || d.store == nil {
-		return nil
+		return invalidArg("push dispatcher requires a database and store")
 	}
 	now := d.clock().UTC()
 	nowStr := formatUTCNano(now)

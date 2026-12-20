@@ -110,7 +110,10 @@ func (m *Module) Config() Config {
 }
 
 func (m *Module) VerifyRun(ctx context.Context) error {
-	if m == nil || !m.capabilityActive {
+	if m == nil {
+		return Errorf(ErrorCodeCapabilityUnavailable, "browser module unavailable")
+	}
+	if !m.capabilityActive {
 		<-ctx.Done()
 		return nil
 	}

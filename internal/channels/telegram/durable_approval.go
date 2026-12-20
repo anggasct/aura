@@ -310,7 +310,10 @@ func (a *Adapter) OpenSiblingApprovalCard(ctx context.Context, card *durable.App
 }
 
 func (a *Adapter) CloseDurableApprovalCard(ctx context.Context, card *durable.ApprovalCard) error {
-	if a == nil || card == nil || card.DeliveryChannel == "" || card.DeliveryMessageID == "" {
+	if a == nil {
+		return fault.New(ErrorCodeInvalidArgument, "telegram adapter is not initialized")
+	}
+	if card == nil || card.DeliveryChannel == "" || card.DeliveryMessageID == "" {
 		return nil
 	}
 	token, ok := a.botToken()
@@ -534,7 +537,7 @@ func (a *Adapter) answerCallbackWithText(ctx context.Context, query *callbackQue
 
 func (a *Adapter) SendDigestMessage(ctx context.Context, text string, buttons []approval.InlineButton) error {
 	if a == nil || a.bot == nil {
-		return nil
+		return fault.New(ErrorCodeInvalidArgument, "telegram adapter is not initialized")
 	}
 	chatID, ok := a.ownerChatID()
 	if !ok || chatID == 0 {

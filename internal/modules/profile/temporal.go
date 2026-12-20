@@ -1348,7 +1348,10 @@ func (s *SQLiteStore) TimelineFacts(ctx context.Context, query *TimelineQuery) (
 }
 
 func (s *SQLiteStore) FindRecentVerifiedPredecessors(ctx context.Context, ownerID string, activeIDs []string, since time.Time) (map[string]RecentPredecessor, error) {
-	if s == nil || s.db == nil || len(activeIDs) == 0 {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if len(activeIDs) == 0 {
 		return map[string]RecentPredecessor{}, nil
 	}
 	clause, idArgs := agentInClause("superseded_by_id", activeIDs)

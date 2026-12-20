@@ -146,10 +146,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	}, nil
 }
 
-func (m *Module) Behaviors() []operation.Behavior {
-	if m == nil {
-		return nil
-	}
+func (*Module) Behaviors() []operation.Behavior {
 	return []operation.Behavior{{ID: "memory", Group: "memory", Summary: "past conversations are recalled into your context when they match"}}
 }
 

@@ -6,12 +6,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 func (m *Module) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
-	if m == nil || m.service == nil || req == nil || req.PrincipalClass != principal.ClassOwner {
+	if m == nil || m.service == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "profile module is not initialized")
+	}
+	if req == nil || req.PrincipalClass != principal.ClassOwner {
 		return nil, nil
 	}
 	var allowedAgents []string

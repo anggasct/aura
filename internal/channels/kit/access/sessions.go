@@ -36,7 +36,7 @@ func NewSessionEnsurer(sessions SessionStore) (*SessionEnsurer, error) {
 
 func (s *SessionEnsurer) SessionExists(ctx context.Context, sessionID string) (bool, error) {
 	if s == nil || s.sessions == nil {
-		return false, nil
+		return false, fault.New(ErrorCodeInvalidArgument, "session ensurer is not initialized")
 	}
 	_, err := s.sessions.Get(ctx, sessionID)
 	if err == nil {
@@ -50,7 +50,7 @@ func (s *SessionEnsurer) SessionExists(ctx context.Context, sessionID string) (b
 
 func (s *SessionEnsurer) EnsureSession(ctx context.Context, sessionID, ownerID, agentID string) error {
 	if s == nil || s.sessions == nil {
-		return nil
+		return fault.New(ErrorCodeInvalidArgument, "session ensurer is not initialized")
 	}
 	if _, err := s.sessions.Get(ctx, sessionID); err == nil {
 		return nil
@@ -74,7 +74,7 @@ func (s *SessionEnsurer) EnsureSession(ctx context.Context, sessionID, ownerID, 
 
 func (s *SessionEnsurer) SessionOwner(ctx context.Context, sessionID string) (ownerID string, found bool, err error) {
 	if s == nil || s.sessions == nil {
-		return "", false, nil
+		return "", false, fault.New(ErrorCodeInvalidArgument, "session ensurer is not initialized")
 	}
 	session, err := s.sessions.Get(ctx, sessionID)
 	if err == nil {
@@ -107,7 +107,7 @@ func NewConversationResolver(pointers ConversationStore) (*ConversationResolver,
 
 func (r *ConversationResolver) ActiveSession(ctx context.Context, conversationKey string) (string, error) {
 	if r == nil || r.pointers == nil {
-		return conversationKey, nil
+		return "", fault.New(ErrorCodeInvalidArgument, "conversation resolver is not initialized")
 	}
 	id, found, err := r.pointers.Resolve(ctx, conversationKey)
 	if err != nil {

@@ -838,14 +838,14 @@ func TestConstitutionPreGateAndAnchorFailClosedWhenUninitialized(t *testing.T) {
 
 	var nilGate *constitution.ToolBrokerPreGate
 	dec, err := nilGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{ToolName: "exec"}, &tools.Definition{Name: "exec"})
-	if err != nil || dec.Outcome != toolbroker.PreGateDeny || dec.MaxTrustLevel != toolbroker.TrustLevelL0 {
-		t.Fatalf("nil pre-gate decision = (%+v, %v), want fail-closed deny at L0", dec, err)
+	if !constitution.IsCode(err, constitution.ErrorCodeUnavailable) || dec.Outcome != toolbroker.PreGateDeny || dec.MaxTrustLevel != toolbroker.TrustLevelL0 {
+		t.Fatalf("nil pre-gate decision = (%+v, %v), want fail-closed deny at L0 with unavailable error", dec, err)
 	}
 
 	emptyGate := constitution.NewToolBrokerPreGate(nil, principal.OwnerID)
 	dec, err = emptyGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{ToolName: "exec"}, &tools.Definition{Name: "exec"})
-	if err != nil || dec.Outcome != toolbroker.PreGateDeny || dec.MaxTrustLevel != toolbroker.TrustLevelL0 {
-		t.Fatalf("uninitialized pre-gate decision = (%+v, %v), want fail-closed deny at L0", dec, err)
+	if !constitution.IsCode(err, constitution.ErrorCodeUnavailable) || dec.Outcome != toolbroker.PreGateDeny || dec.MaxTrustLevel != toolbroker.TrustLevelL0 {
+		t.Fatalf("uninitialized pre-gate decision = (%+v, %v), want fail-closed deny at L0 with unavailable error", dec, err)
 	}
 
 	var nilAnchor *constitution.TrustAnchor

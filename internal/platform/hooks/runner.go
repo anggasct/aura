@@ -344,7 +344,10 @@ func (e *Engine) HasMatchingStop(input *StopInput) bool {
 }
 
 func (e *Engine) EvaluatePreTool(ctx context.Context, input *PreToolInput) (PreToolDecision, []EvaluationRecord, error) {
-	if e == nil || !e.cfg.Enabled {
+	if e == nil {
+		return PreToolDecision{}, nil, fault.New(ErrorCodeInvalidArgument, "hooks engine must not be nil")
+	}
+	if !e.cfg.Enabled {
 		return PreToolDecision{Decision: DecisionAllow}, nil, nil
 	}
 	if input == nil {
@@ -375,7 +378,10 @@ func (e *Engine) EvaluatePreTool(ctx context.Context, input *PreToolInput) (PreT
 }
 
 func (e *Engine) EvaluatePostTool(ctx context.Context, input *PostToolInput) (PostToolDecision, []EvaluationRecord, error) {
-	if e == nil || !e.cfg.Enabled {
+	if e == nil {
+		return PostToolDecision{}, nil, fault.New(ErrorCodeInvalidArgument, "hooks engine must not be nil")
+	}
+	if !e.cfg.Enabled {
 		return PostToolDecision{}, nil, nil
 	}
 	if input == nil {
@@ -406,7 +412,10 @@ func (e *Engine) EvaluatePostTool(ctx context.Context, input *PostToolInput) (Po
 }
 
 func (e *Engine) EvaluateStop(ctx context.Context, input *StopInput) (StopDecision, []EvaluationRecord, error) {
-	if e == nil || !e.cfg.Enabled {
+	if e == nil {
+		return StopDecision{}, nil, fault.New(ErrorCodeInvalidArgument, "hooks engine must not be nil")
+	}
+	if !e.cfg.Enabled {
 		return StopDecision{Decision: DecisionAllow}, nil, nil
 	}
 	if input == nil {

@@ -206,7 +206,10 @@ func (m *Module) Tools() []toolbroker.ToolRegistration {
 }
 
 func (m *Module) screenNavigateSecrets(raw json.RawMessage) error {
-	if m == nil || m.secretScreen == nil {
+	if m == nil {
+		return Errorf(ErrorCodeCapabilityUnavailable, "browser module unavailable")
+	}
+	if m.secretScreen == nil {
 		return nil
 	}
 	var in navigateInput

@@ -123,16 +123,13 @@ func (m *Module) Bindings() []operation.Binding {
 	return m.operations.Bindings()
 }
 
-func (m *Module) Behaviors() []operation.Behavior {
-	if m == nil {
-		return nil
-	}
+func (*Module) Behaviors() []operation.Behavior {
 	return Behaviors()
 }
 
 func (m *Module) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
 	if m == nil || m.context == nil {
-		return nil, nil
+		return nil, errorf(ErrorCodeInvalidArgument, "goals module is not initialized")
 	}
 	return m.context.TurnContext(ctx, req)
 }

@@ -374,7 +374,10 @@ func diagnosticCategoryAllowed(category string) bool {
 }
 
 func (m *Module) AfterTurnOutcome(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, events []turn.Event) error {
-	if m == nil || m.store == nil || m.cfg == nil || !m.cfg.Enabled || req == nil {
+	if m == nil || m.store == nil || m.cfg == nil {
+		return errorf(ErrorCodeInvalidArgument, "limitation module is not initialized")
+	}
+	if !m.cfg.Enabled || req == nil {
 		return nil
 	}
 	if outcome.ErrorCode != "" {

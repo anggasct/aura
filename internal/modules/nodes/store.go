@@ -897,7 +897,10 @@ func (s *Store) DisableCapability(ctx context.Context, deviceID, capabilityID st
 }
 
 func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, decision string) error {
-	if s == nil || s.db == nil || card == nil {
+	if s == nil || s.db == nil {
+		return newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	if card == nil {
 		return nil
 	}
 	if card.EffectiveKind() != durable.ApprovalKindDeviceGrant {
@@ -970,7 +973,10 @@ func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, deci
 }
 
 func (s *Store) OnTerminal(ctx context.Context, card *durable.ApprovalCard, state string) error {
-	if s == nil || s.db == nil || card == nil {
+	if s == nil || s.db == nil {
+		return newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	if card == nil {
 		return nil
 	}
 	if card.EffectiveKind() != durable.ApprovalKindDeviceGrant {
@@ -1200,7 +1206,10 @@ func (s *Store) ListUnconsumedEvents(ctx context.Context, ownerID string, limit 
 }
 
 func (s *Store) MarkEventsConsumed(ctx context.Context, ids []string) error {
-	if s == nil || s.db == nil || len(ids) == 0 {
+	if s == nil || s.db == nil {
+		return newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	if len(ids) == 0 {
 		return nil
 	}
 	nowStr := formatUTCNano(s.nowUTC())

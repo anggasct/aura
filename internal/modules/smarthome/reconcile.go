@@ -26,7 +26,7 @@ func NewReconciler(store *SQLiteStore, bridge HomeBridge) (*Reconciler, error) {
 
 func (r *Reconciler) Reconcile(ctx context.Context, intent *effect.Intent) (effect.Evidence, error) {
 	if r == nil || r.store == nil || r.bridge == nil {
-		return effect.Evidence{Definitive: false}, nil
+		return effect.Evidence{Definitive: false}, errorf(ErrorCodeInvalidArgument, "smarthome reconciler is not initialized")
 	}
 	if intent == nil || intent.IdempotencyKey == "" {
 		return effect.Evidence{Definitive: false}, nil
