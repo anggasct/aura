@@ -75,6 +75,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/delegation"
+	"github.com/anggasct/aura/internal/platform/diagnostics"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
@@ -961,6 +962,14 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			seededGoalID = seededGoal.ID
 			seededGoalPlanDigest = seededPlan.Plan.PlanDigest
 			workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
+			diagnosticsStore, err := diagnostics.NewStore(db, nil)
+			if err != nil {
+				t.Fatalf("diagnostics.NewStore: %v", err)
+			}
+			diagnosticsOperations, err := diagnostics.NewOperations(&diagnostics.OperationDeps{Store: diagnosticsStore})
+			if err != nil {
+				t.Fatalf("diagnostics.NewOperations: %v", err)
+			}
 			storageOperations := storageops.NewOperations(&storageops.OperationDeps{DB: db})
 			turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db, Clock: clock})
 			voiceIntake, err := speech.NewIntake(&speech.IntakeOptions{TempDir: t.TempDir()})
@@ -1483,6 +1492,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				workflowOperations.Bindings(),
 				workspaceOperations.Bindings(),
 				projectsOperations.Bindings(),
+				diagnosticsOperations.Bindings(),
 			)
 			seedEmbedded := func(ctx context.Context) error {
 				_, err := kb.Service.Embed(ctx, knowledgetest.Collection)

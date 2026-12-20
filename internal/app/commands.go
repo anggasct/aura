@@ -78,6 +78,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/delegation"
+	"github.com/anggasct/aura/internal/platform/diagnostics"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -241,6 +242,7 @@ func operationCatalogs() []operation.Catalog {
 		delegation.Catalog(),
 		desktop.Catalog(),
 		devices.Catalog(),
+		diagnostics.Catalog(),
 		effectops.Catalog(),
 		capabilityeval.Catalog(),
 		shellexec.Catalog(),
@@ -1147,6 +1149,17 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	diagnosticsStore, err := diagnostics.NewStore(a.db, &diagnostics.StoreOptions{Config: &cfg.Diagnostics})
+	if err != nil {
+		return nil, err
+	}
+	diagnosticsOperations, err := diagnostics.NewOperations(&diagnostics.OperationDeps{
+		Store:         diagnosticsStore,
+		SentryEnabled: func() bool { return !cfg.Diagnostics.SentryDSNRef.IsZero() },
+	})
+	if err != nil {
+		return nil, err
+	}
 	agentOperations, err := agentops.NewOperations(&agentops.OperationDeps{
 		Registry:           agentRegistry,
 		Accounts:           channelAccounts(&cfg.Channels),
@@ -1628,6 +1641,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		secretsBindings(cfg, a.result.Path, a.db),
 		delegationStore.Bindings(),
 		devicesMod.Bindings(),
+		diagnosticsOperations.Bindings(),
 		effectOperations.Bindings(),
 		capabilityEvalOperations.Bindings(),
 		benchmarkOperations.Bindings(),

@@ -11,7 +11,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	root := NewRootCommand()
 
 	wantTop := []string{
-		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "avatar", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "desktop", "devices", "doctor",
+		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "avatar", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "desktop", "devices", "diagnostics", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "images", "improve", "interpreter", "kb", "limitations", "mcp", "meetings", "memory", "mesh",
 		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "projects", "purchases", "reviewer",
 		"secrets", "security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "telephony", "todo", "usage", "version", "voice", "workflow", "workspace",
@@ -53,6 +53,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"delegation":   {"grant-issue", "grants-list", "receipt-verify", "receipts-list", "revoke"},
 		"desktop":      {"audit", "commit", "inspect", "navigate", "policy", "screenshot", "session", "type", "type-secret"},
 		"devices":      {"grant", "list", "pair", "rename", "revoke", "status"},
+		"diagnostics":  {"errors", "prune", "resolve"},
 		"effects":      {"approve", "list", "mark", "prune", "reconcile", "retry"},
 		"evals":        {"activate", "compare", "list", "propose", "results", "retire", "run", "show", "update"},
 		"exec":         {"allow-add", "allow-list", "allow-revoke", "jobs-list", "jobs-status"},

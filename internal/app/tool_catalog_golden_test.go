@@ -72,6 +72,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/delegation"
+	"github.com/anggasct/aura/internal/platform/diagnostics"
 	durableops "github.com/anggasct/aura/internal/platform/durable/ops"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	effectops "github.com/anggasct/aura/internal/platform/effect/ops"
@@ -392,6 +393,14 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		t.Fatalf("buildGoalsModule: %v", err)
 	}
 	workspaceOperations := workspaceops.NewOperations(workspace.NewTaintStore(db))
+	diagnosticsStore, err := diagnostics.NewStore(db, nil)
+	if err != nil {
+		t.Fatalf("diagnostics.NewStore: %v", err)
+	}
+	diagnosticsOperations, err := diagnostics.NewOperations(&diagnostics.OperationDeps{Store: diagnosticsStore})
+	if err != nil {
+		t.Fatalf("diagnostics.NewOperations: %v", err)
+	}
 	storageOperations := storageops.NewOperations(nil)
 	turnOperations := turnops.NewOperations(&turnops.OperationDeps{DB: db})
 	voiceMod, _, _, err := buildSpeechAndVoice(&proactiveCfg, db, t.TempDir(), nil, nil, nil, "", nil)
@@ -567,6 +576,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		workflow.UnavailableOperations().Bindings(),
 		workspaceOperations.Bindings(),
 		projectsOperations.Bindings(),
+		diagnosticsOperations.Bindings(),
 	)
 	confirmer, err := operation.NewConfirmer(t.TempDir())
 	if err != nil {

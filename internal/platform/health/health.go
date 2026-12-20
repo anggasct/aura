@@ -18,14 +18,15 @@ const (
 )
 
 const (
-	ComponentMigration   = "migration"
-	ComponentCapability  = "capability"
-	ComponentSandbox     = "sandbox"
-	ComponentBackup      = "backup"
-	ComponentWAL         = "sqlite_wal"
-	ComponentProvider    = "provider"
-	ComponentEffectJob   = "effect_job"
-	ComponentDurableHost = "durable_host"
+	ComponentMigration    = "migration"
+	ComponentCapability   = "capability"
+	ComponentSandbox      = "sandbox"
+	ComponentBackup       = "backup"
+	ComponentWAL          = "sqlite_wal"
+	ComponentProvider     = "provider"
+	ComponentEffectJob    = "effect_job"
+	ComponentDurableHost  = "durable_host"
+	ComponentClientErrors = "client_errors"
 )
 
 type Finding struct {
@@ -280,4 +281,33 @@ func (c EffectJobChecker) Check(ctx context.Context) []Finding {
 		return []Finding{{Component: ComponentEffectJob, Code: "effect_job_stuck", Status: StatusDegraded, Detail: fmt.Sprintf("%d effect/job records stuck", count), CheckedAt: now}}
 	}
 	return []Finding{{Component: ComponentEffectJob, Code: "ok", Status: StatusUp, Detail: "no stuck effects or jobs", CheckedAt: now}}
+}
+
+type ClientErrorChecker struct {
+	RecentFatal func(ctx context.Context, window time.Duration) (int, error)
+	Window      time.Duration
+	Now         func() time.Time
+}
+
+func (c ClientErrorChecker) Check(ctx context.Context) []Finding {
+	nowFunc := c.Now
+	if nowFunc == nil {
+		nowFunc = func() time.Time { return time.Now().UTC() }
+	}
+	now := nowFunc()
+	if c.RecentFatal == nil {
+		return []Finding{{Component: ComponentClientErrors, Code: "client_errors_unknown", Status: StatusUnknown, Detail: "client error telemetry probe is unavailable", CheckedAt: now}}
+	}
+	window := c.Window
+	if window <= 0 {
+		window = 15 * time.Minute
+	}
+	count, err := c.RecentFatal(ctx, window)
+	if err != nil {
+		return []Finding{{Component: ComponentClientErrors, Code: "client_errors_unknown", Status: StatusUnknown, Detail: "client error telemetry state unavailable", CheckedAt: now}}
+	}
+	if count > 0 {
+		return []Finding{{Component: ComponentClientErrors, Code: "client_fatal_errors", Status: StatusDegraded, Detail: fmt.Sprintf("%d fatal client error group(s) reported in the last %s", count, window), CheckedAt: now}}
+	}
+	return []Finding{{Component: ComponentClientErrors, Code: "ok", Status: StatusUp, Detail: "no recent fatal client errors", CheckedAt: now}}
 }

@@ -225,6 +225,11 @@ func AdditionalConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 	if ref := cfg.Telemetry.CredentialRef.Reference(); ref.IsSet() {
 		secrets = append(secrets, referenceSecret("telemetry_credential", ref))
 	}
+	if ref := cfg.Diagnostics.SentryDSNRef.Reference(); ref.IsSet() {
+		entry := referenceSecret("diagnostics_sentry_dsn", ref)
+		entry.Optional = true
+		secrets = append(secrets, entry)
+	}
 	if cfg.Knowledge != nil && cfg.Knowledge.Embedding != nil {
 		embeddingConfig := cfg.Knowledge.Embedding
 		if ref := embeddingConfig.CredentialRef.Reference(); ref.IsSet() {

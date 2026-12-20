@@ -190,6 +190,7 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		configkit.Under("telemetry", cfg.Telemetry.Validate()),
 		configkit.Under("usage", cfg.Usage.Validate()),
 		configkit.Under("health", cfg.Health.Validate()),
+		configkit.Under("diagnostics", cfg.Diagnostics.Validate()),
 		configkit.Under("terminal", cfg.Terminal.Validate()),
 		validateWorkflows(cfg.Workflows),
 		validateMCP(cfg.MCP),
@@ -441,6 +442,7 @@ func configuredSecretValues(cfg *Config) []string {
 		}
 	}
 	add(resolveSecretRef(cfg.Telemetry.CredentialRef))
+	add(resolveSecretRef(cfg.Diagnostics.SentryDSNRef))
 	if cfg.Knowledge != nil && cfg.Knowledge.Rerank != nil {
 		add(resolveSecretRef(cfg.Knowledge.Rerank.CredentialRef))
 	}

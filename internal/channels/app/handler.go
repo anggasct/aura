@@ -122,6 +122,7 @@ type HandlerOptions struct {
 	StaffClarifications   StaffClarificationService
 	ActivityEmitter       *ActivityEmitter
 	ConfigControl         ConfigControl
+	Diagnostics           DiagnosticsService
 	WebAuthn              WebAuthnService
 	SetupControl          SetupControl
 	Purchases             PurchasesService
@@ -166,6 +167,7 @@ type Handler struct {
 	desktop               DesktopService
 	reviewer              ReviewerControl
 	configControl         ConfigControl
+	diagnostics           DiagnosticsService
 	webauthn              WebAuthnService
 	setupControl          SetupControl
 	purchases             PurchasesService
@@ -187,11 +189,13 @@ type Handler struct {
 	logger                *slog.Logger
 	async                 *asyncCommands
 
-	publicLimiter     *fixedWindowLimiter
-	globalPairLimiter *fixedWindowLimiter
-	deviceLimiter     *fixedWindowLimiter
-	wsMgr             *wsManager
-	uploadLocks       *uploadKeyLocker
+	publicLimiter       *fixedWindowLimiter
+	globalPairLimiter   *fixedWindowLimiter
+	deviceLimiter       *fixedWindowLimiter
+	diagnosticsLimiter  *tokenBucketLimiter
+	diagnosticsThrottle *diagnosticsBroadcastThrottle
+	wsMgr               *wsManager
+	uploadLocks         *uploadKeyLocker
 }
 
 func NewHandler(opts *HandlerOptions) (*Handler, error) {
@@ -245,6 +249,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		desktop:               opts.Desktop,
 		reviewer:              opts.Reviewer,
 		configControl:         opts.ConfigControl,
+		diagnostics:           opts.Diagnostics,
 		webauthn:              opts.WebAuthn,
 		setupControl:          opts.SetupControl,
 		purchases:             opts.Purchases,
@@ -268,6 +273,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		publicLimiter:         newFixedWindowLimiter(publicRatePerMin, time.Minute, clock),
 		globalPairLimiter:     newFixedWindowLimiter(globalPairRatePerMin, time.Minute, clock),
 		deviceLimiter:         newFixedWindowLimiter(rpm, time.Minute, clock),
+		diagnosticsLimiter:    newTokenBucketLimiter(diagnosticsRatePerMin, diagnosticsBurst, clock),
+		diagnosticsThrottle:   newDiagnosticsBroadcastThrottle(diagnosticsBroadcastWindow, clock),
 		wsMgr:                 newWSManager(maxWS),
 		uploadLocks:           newUploadKeyLocker(),
 	}, nil
@@ -348,6 +355,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	dev, authCtx, ok := h.authenticateDevice(w, r)
 	if !ok {
+		return
+	}
+	if path == "/v1/app/diagnostics/client-errors" && r.Method == http.MethodPost {
+		h.handleDiagnosticsIngest(w, r, dev)
 		return
 	}
 	if !h.deviceLimiter.Allow(dev.ID) {
@@ -561,6 +572,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeSecrets(w, r, dev, strings.TrimPrefix(path, "/v1/app/secrets/"))
+		return
+	case strings.HasPrefix(path, "/v1/app/diagnostics/"):
+		h.routeDiagnostics(w, r, dev, strings.TrimPrefix(path, "/v1/app/diagnostics/"))
 		return
 	case path == "/v1/app/system/restart" && r.Method == http.MethodPost:
 		if !requireOwnerConfigAdmin(w, dev) {

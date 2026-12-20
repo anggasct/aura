@@ -1136,6 +1136,11 @@
           "required": false
         },
         {
+          "name": "project",
+          "kind": "string",
+          "required": false
+        },
+        {
           "name": "session",
           "kind": "string",
           "required": false
@@ -5145,6 +5150,131 @@
           "apns_enabled",
           "fcm_enabled",
           "unifiedpush_enabled"
+        ]
+      }
+    },
+    {
+      "id": "diagnostics.errors",
+      "group": "diagnostics",
+      "exposure": "owner",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "limit",
+          "kind": "integer",
+          "required": false,
+          "minimum": 1,
+          "maximum": 200
+        },
+        {
+          "name": "platform",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "android",
+            "desktop",
+            "ios",
+            "web"
+          ]
+        },
+        {
+          "name": "severity",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "error",
+            "fatal",
+            "warn"
+          ]
+        },
+        {
+          "name": "status",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "all",
+            "ignored",
+            "open",
+            "resolved"
+          ]
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "summary",
+          "groups",
+          "next_cursor"
+        ]
+      }
+    },
+    {
+      "id": "diagnostics.prune",
+      "group": "diagnostics",
+      "exposure": "host",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "older_than",
+          "kind": "string",
+          "required": false,
+          "max_length": 32
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "deleted_groups",
+          "deleted_events"
+        ]
+      }
+    },
+    {
+      "id": "diagnostics.resolve",
+      "group": "diagnostics",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "group_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "status",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "ignored",
+            "open",
+            "resolved"
+          ]
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "group"
         ]
       }
     },
@@ -13854,6 +13984,461 @@
       }
     },
     {
+      "id": "projects.add",
+      "group": "projects",
+      "exposure": "owner",
+      "risk": "trust_grant",
+      "preview": true,
+      "confirmation": "preview_with_code",
+      "fresh_approval": true,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "color",
+          "kind": "string",
+          "required": false,
+          "max_length": 32
+        },
+        {
+          "name": "icon",
+          "kind": "string",
+          "required": false,
+          "max_length": 32
+        },
+        {
+          "name": "instructions",
+          "kind": "string",
+          "required": false,
+          "max_length": 8192
+        },
+        {
+          "name": "model",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
+        },
+        {
+          "name": "name",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 120
+        },
+        {
+          "name": "node",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "path",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 1024
+        },
+        {
+          "name": "persona",
+          "kind": "string",
+          "required": false,
+          "max_length": 64
+        },
+        {
+          "name": "pinned",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "read_only",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "slug",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "workspace",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 64
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "slug",
+          "name",
+          "host_kind",
+          "folder_count"
+        ]
+      }
+    },
+    {
+      "id": "projects.archive",
+      "group": "projects",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "project",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "unarchive",
+          "kind": "boolean",
+          "required": false
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "slug",
+          "name",
+          "archived"
+        ]
+      }
+    },
+    {
+      "id": "projects.folder.add",
+      "group": "projects",
+      "exposure": "owner",
+      "risk": "trust_grant",
+      "preview": true,
+      "confirmation": "preview_with_code",
+      "fresh_approval": true,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "alias",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "node",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "path",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 1024
+        },
+        {
+          "name": "primary",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "project",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "read_only",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "workspace",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 64
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "project_id",
+          "folder_id",
+          "alias",
+          "location",
+          "read_only",
+          "is_primary"
+        ]
+      }
+    },
+    {
+      "id": "projects.folder.remove",
+      "group": "projects",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "alias",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "project",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "project_id",
+          "removed_alias",
+          "folder_count"
+        ]
+      }
+    },
+    {
+      "id": "projects.folder.update",
+      "group": "projects",
+      "exposure": "owner",
+      "risk": "trust_grant",
+      "preview": true,
+      "confirmation": "preview_with_code",
+      "fresh_approval": true,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "alias",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "new_alias",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "path",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 1024
+        },
+        {
+          "name": "primary",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "project",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "read_only",
+          "kind": "boolean",
+          "required": false
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "project_id",
+          "folder_id",
+          "alias",
+          "read_only",
+          "is_primary"
+        ]
+      }
+    },
+    {
+      "id": "projects.list",
+      "group": "projects",
+      "exposure": "owner",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "include_archived",
+          "kind": "boolean",
+          "required": false
+        }
+      ],
+      "output": {
+        "kind": "table",
+        "fields": [
+          "id",
+          "slug",
+          "name",
+          "host_kind",
+          "folder_count",
+          "pinned",
+          "archived"
+        ]
+      }
+    },
+    {
+      "id": "projects.remove",
+      "group": "projects",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": true,
+      "confirmation": "preview_with_code",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "project",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "deleted",
+          "project_id",
+          "detached_sessions"
+        ]
+      }
+    },
+    {
+      "id": "projects.update",
+      "group": "projects",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "color",
+          "kind": "string",
+          "required": false,
+          "max_length": 32
+        },
+        {
+          "name": "icon",
+          "kind": "string",
+          "required": false,
+          "max_length": 32
+        },
+        {
+          "name": "instructions",
+          "kind": "string",
+          "required": false,
+          "max_length": 8192
+        },
+        {
+          "name": "model",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
+        },
+        {
+          "name": "name",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 120
+        },
+        {
+          "name": "persona",
+          "kind": "string",
+          "required": false,
+          "max_length": 64
+        },
+        {
+          "name": "pin",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "project",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "slug",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "unpin",
+          "kind": "boolean",
+          "required": false
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "slug",
+          "name",
+          "pinned",
+          "archived"
+        ]
+      }
+    },
+    {
       "id": "purchases.checkout",
       "group": "purchases",
       "exposure": "agent",
@@ -18327,6 +18912,71 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/diagnostics/client-errors",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "groups",
+        "health_findings",
+        "next_cursor",
+        "summary"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/diagnostics/client-errors",
+      "auth": "owner_chat",
+      "request_fields": [
+        "events"
+      ],
+      "response_fields": [
+        "accepted",
+        "deduplicated",
+        "group_ids"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/diagnostics/client-errors/:group_id",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "deleted",
+        "id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/diagnostics/client-errors/:group_id",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "events",
+        "group"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/app/diagnostics/client-errors/:group_id",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "status"
+      ],
+      "response_fields": [
+        "group"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/diagnostics/client-errors/:group_id/promote-limitation",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "note"
+      ],
+      "response_fields": [
+        "group",
+        "limitation_entry_id"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/identity",
       "auth": "public",
       "response_fields": [
@@ -18653,6 +19303,164 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/projects",
+      "auth": "owner_chat",
+      "response_fields": [
+        "general_session_count",
+        "projects"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/projects",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "color",
+        "default_model_route",
+        "default_persona_id",
+        "folders",
+        "icon",
+        "instructions",
+        "name",
+        "pinned",
+        "preview_digest",
+        "request_digest",
+        "slug",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "project"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/projects/:project_id",
+      "auth": "owner_approvals",
+      "response_fields": [
+        "deleted",
+        "detached_sessions"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/app/projects/:project_id",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "color",
+        "default_model_route",
+        "default_persona_id",
+        "icon",
+        "instructions",
+        "name",
+        "pinned",
+        "slug"
+      ],
+      "response_fields": [
+        "project"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/projects/:project_id/archive",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "archived"
+      ],
+      "response_fields": [
+        "project"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/projects/:project_id/folders",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "alias",
+        "device_id",
+        "is_primary",
+        "location",
+        "preview_digest",
+        "read_only",
+        "request_digest",
+        "root_path",
+        "unlock_proof",
+        "workspace_alias"
+      ],
+      "response_fields": [
+        "folder",
+        "project"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/projects/:project_id/folders/:folder_id",
+      "auth": "owner_approvals",
+      "response_fields": [
+        "project"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/app/projects/:project_id/folders/:folder_id",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "alias",
+        "is_primary",
+        "preview_digest",
+        "read_only",
+        "request_digest",
+        "root_path",
+        "sort_order",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "folder",
+        "project"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/projects/station-grant-challenge",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "action",
+        "folder_id",
+        "folders",
+        "project_id"
+      ],
+      "response_fields": [
+        "preview_digest",
+        "request_digest",
+        "unlock_challenge"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/projects/validate-path",
+      "auth": "owner_approvals",
+      "request_fields": [
+        "project_id",
+        "read_only",
+        "root_path"
+      ],
+      "response_fields": [
+        "canonical_path",
+        "error_code",
+        "is_git_repo",
+        "preview_digest",
+        "reason",
+        "request_digest",
+        "root_digest_sha256",
+        "sandbox_posture",
+        "suggested_alias",
+        "suggested_name",
+        "suggested_slug",
+        "unlock_challenge",
+        "valid"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/purchases",
       "auth": "owner_approvals"
     },
@@ -18774,6 +19582,19 @@
       ]
     },
     {
+      "method": "POST",
+      "path": "/v1/app/sessions",
+      "auth": "owner_chat",
+      "request_fields": [
+        "agent_id",
+        "project_id",
+        "title"
+      ],
+      "response_fields": [
+        "session"
+      ]
+    },
+    {
       "method": "DELETE",
       "path": "/v1/app/sessions/:session_id",
       "auth": "owner_chat",
@@ -18788,10 +19609,10 @@
       "path": "/v1/app/sessions/:session_id",
       "auth": "owner_chat",
       "request_fields": [
-        "execution_target"
+        "project_id"
       ],
       "response_fields": [
-        "execution_target",
+        "project_id",
         "session_id"
       ]
     },
@@ -18832,7 +19653,7 @@
       "request_fields": [
         "attachment_ids",
         "effort_hint",
-        "execution_target",
+        "project_id",
         "skill",
         "text",
         "tier_hint"
@@ -19052,11 +19873,14 @@
     "server_types": [
       "config.restart_required",
       "config.updated",
+      "diagnostics.client_error",
       "error",
       "message.accepted",
       "pong",
+      "project.changed",
       "resumed",
       "session.deleted",
+      "session.updated",
       "sync.required"
     ],
     "client_types": [
@@ -19086,6 +19910,7 @@
     "conflict",
     "connection_failed",
     "csrf_or_origin_rejected",
+    "diagnostics_disabled",
     "forbidden",
     "invalid_argument",
     "invalid_cursor",
@@ -19098,13 +19923,31 @@
     "operation_not_found",
     "payload_too_large",
     "preview_stale",
+    "project_archived",
+    "project_folder_alias_conflict",
+    "project_folder_duplicate",
+    "project_folder_host_mismatch",
+    "project_folder_limit_exceeded",
+    "project_folder_not_found",
+    "project_folder_overlapping",
+    "project_instructions_secret_rejected",
+    "project_limit_exceeded",
+    "project_not_found",
+    "project_path_denied",
+    "project_path_invalid",
+    "project_path_nested",
+    "project_path_symlink_denied",
+    "project_root_unavailable",
+    "project_slug_conflict",
     "rate_limited",
     "secret_in_use",
     "secret_not_found",
+    "sentry_dsn_invalid",
     "setup_already_claimed",
     "setup_token_expired",
     "setup_token_invalid",
     "skill_unavailable",
+    "storage_error",
     "tier3_bootstrap_only",
     "unauthorized",
     "unavailable",

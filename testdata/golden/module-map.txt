@@ -30,6 +30,7 @@ internal/platform/
   internal/platform/configcontrol
   internal/platform/configkit
   internal/platform/delegation
+  internal/platform/diagnostics
   internal/platform/document
   internal/platform/durable
   internal/platform/durable/durabletest

@@ -171,9 +171,10 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 		"resilience":       {Label: "Resilience", Help: "Transient tool retry backoff, dependency circuit defaults, and quarantine alerts.", Order: 131},
 		"terminal":         {Label: "Terminal TUI", Help: "Interactive terminal refresh rate, input limits, and approval handling.", Order: 132},
 		"health":           {Label: "Health & Probes", Help: "Health probe listener, check cadence, disk thresholds, and backup freshness alerts.", Order: 133},
-		"telemetry":        {Label: "Telemetry (OTel)", Help: "OpenTelemetry exporter, endpoint, sampling ratio, and queue sizing.", Order: 134},
-		"server":           {Label: "HTTP Server", Help: "Core daemon HTTP bind host and port.", Order: 135},
-		"webhook":          {Label: "Webhooks", Help: "Inbound signed webhook listener, keys, replay protection, and trigger routes.", Order: 136},
+		"diagnostics":      {Label: "Client Diagnostics", Help: "Self-hosted client crash intake, retention limits, and optional GlitchTip/Sentry forwarding.", Order: 134},
+		"telemetry":        {Label: "Telemetry (OTel)", Help: "OpenTelemetry exporter, endpoint, sampling ratio, and queue sizing.", Order: 135},
+		"server":           {Label: "HTTP Server", Help: "Core daemon HTTP bind host and port.", Order: 136},
+		"webhook":          {Label: "Webhooks", Help: "Inbound signed webhook listener, keys, replay protection, and trigger routes.", Order: 137},
 		"runtime":          {Label: "Turn Runtime", Help: "Turn concurrency, delivery mode, loop guards, and shutdown timeouts.", Order: 140},
 		"replay":           {Label: "Turn Replay", Help: "Deterministic turn replay capture caps and transcript limits.", Order: 141},
 		"storage":          {Label: "Storage & Backups", Help: "SQLite connection settings, artifact quota, and automated backup schedule.", Order: 142},
@@ -209,6 +210,11 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 
 		"logging.level":  {Label: "Log Level", Help: "Minimum severity emitted to daemon logs.", Order: 1, Enum: []string{"debug", "info", "warn", "error"}},
 		"logging.format": {Label: "Log Format", Help: "Structured JSON or human-readable text log encoding.", Order: 2, Enum: []string{"text", "json"}},
+
+		"diagnostics.enabled":        {Label: "Enable Diagnostics", Help: "Accept scrubbed client crash and error reports from paired owner devices.", Order: 1},
+		"diagnostics.retention_days": {Label: "Retention Days", Help: "Days to retain client error groups and sample events before pruning.", Unit: "days", Order: 2, Min: numPtr(1), Max: numPtr(365)},
+		"diagnostics.max_groups":     {Label: "Max Error Groups", Help: "Maximum deduplicated client error groups retained in SQLite.", Order: 3, Min: numPtr(50), Max: numPtr(2000)},
+		"diagnostics.sentry_dsn_ref": {Label: "GlitchTip / Sentry DSN Ref", Help: "Optional secret reference for async scrubbed forwarding to a self-hosted GlitchTip or Sentry instance.", Order: 4},
 
 		"privacy.egress_scrub":      {Label: "Scrub Cloud Egress", Help: "Automatically redact configured PII classes before sending prompts to cloud models.", Order: 1},
 		"privacy.local_ner_enabled": {Label: "Local NER Pass", Help: "Run a local edge model to extract names and addresses before cloud egress.", Order: 2},

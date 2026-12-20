@@ -8,7 +8,9 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
+	"github.com/anggasct/aura/internal/platform/diagnostics"
 	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 type RESTEndpointContract struct {
@@ -226,6 +228,80 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			ResponseFields: sortedFields("has_more", "next_cursor", "sessions"),
 		},
 		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/sessions",
+			Auth:           "owner_chat",
+			RequestFields:  sortedFields("agent_id", "project_id", "title"),
+			ResponseFields: sortedFields("session"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/projects",
+			Auth:           "owner_chat",
+			ResponseFields: sortedFields("general_session_count", "projects"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/projects",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("color", "default_model_route", "default_persona_id", "folders", "icon", "instructions", "name", "pinned", "preview_digest", "request_digest", "slug", "unlock_proof"),
+			ResponseFields: sortedFields("project"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/projects/validate-path",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("project_id", "read_only", "root_path"),
+			ResponseFields: sortedFields("canonical_path", "error_code", "is_git_repo", "preview_digest", "reason", "request_digest", "root_digest_sha256", "sandbox_posture", "suggested_alias", "suggested_name", "suggested_slug", "unlock_challenge", "valid"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/projects/station-grant-challenge",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("action", "folder_id", "folders", "project_id"),
+			ResponseFields: sortedFields("preview_digest", "request_digest", "unlock_challenge"),
+		},
+		{
+			Method:         http.MethodPatch,
+			Path:           "/v1/app/projects/:project_id",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("color", "default_model_route", "default_persona_id", "icon", "instructions", "name", "pinned", "slug"),
+			ResponseFields: sortedFields("project"),
+		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/projects/:project_id",
+			Auth:           "owner_approvals",
+			ResponseFields: sortedFields("deleted", "detached_sessions"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/projects/:project_id/archive",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("archived"),
+			ResponseFields: sortedFields("project"),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/projects/:project_id/folders",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("alias", "device_id", "is_primary", "location", "preview_digest", "read_only", "request_digest", "root_path", "unlock_proof", "workspace_alias"),
+			ResponseFields: sortedFields("folder", "project"),
+		},
+		{
+			Method:         http.MethodPatch,
+			Path:           "/v1/app/projects/:project_id/folders/:folder_id",
+			Auth:           "owner_approvals",
+			RequestFields:  sortedFields("alias", "is_primary", "preview_digest", "read_only", "request_digest", "root_path", "sort_order", "unlock_proof"),
+			ResponseFields: sortedFields("folder", "project"),
+		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/projects/:project_id/folders/:folder_id",
+			Auth:           "owner_approvals",
+			ResponseFields: sortedFields("project"),
+		},
+		{
 			Method:         http.MethodGet,
 			Path:           "/v1/app/sessions/:session_id/events",
 			Auth:           "owner_chat",
@@ -268,8 +344,8 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Method:         http.MethodPatch,
 			Path:           "/v1/app/sessions/:session_id",
 			Auth:           "owner_chat",
-			RequestFields:  sortedFields("execution_target"),
-			ResponseFields: sortedFields("execution_target", "session_id"),
+			RequestFields:  sortedFields("project_id"),
+			ResponseFields: sortedFields("project_id", "session_id"),
 		},
 		{
 			Method:         http.MethodDelete,
@@ -753,6 +829,45 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method:         http.MethodPost,
+			Path:           "/v1/app/diagnostics/client-errors",
+			Auth:           "owner_chat",
+			RequestFields:  fieldsOf[DiagnosticsIngestRequest](),
+			ResponseFields: fieldsOf[DiagnosticsIngestResponse](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/diagnostics/client-errors",
+			Auth:           "owner_config_admin",
+			ResponseFields: fieldsOf[DiagnosticsListResponse](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/diagnostics/client-errors/:group_id",
+			Auth:           "owner_config_admin",
+			ResponseFields: fieldsOf[DiagnosticsDetailResponse](),
+		},
+		{
+			Method:         http.MethodPatch,
+			Path:           "/v1/app/diagnostics/client-errors/:group_id",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[DiagnosticsStatusRequest](),
+			ResponseFields: fieldsOf[DiagnosticsStatusResponse](),
+		},
+		{
+			Method:         http.MethodDelete,
+			Path:           "/v1/app/diagnostics/client-errors/:group_id",
+			Auth:           "owner_config_admin",
+			ResponseFields: fieldsOf[DiagnosticsDeleteResponse](),
+		},
+		{
+			Method:         http.MethodPost,
+			Path:           "/v1/app/diagnostics/client-errors/:group_id/promote-limitation",
+			Auth:           "owner_config_admin",
+			RequestFields:  fieldsOf[DiagnosticsPromoteRequest](),
+			ResponseFields: fieldsOf[DiagnosticsPromoteResponse](),
+		},
+		{
+			Method:         http.MethodPost,
 			Path:           "/v1/app/system/restart",
 			Auth:           "owner_config_admin",
 			RequestFields:  fieldsOf[SystemRestartRequest](),
@@ -805,10 +920,13 @@ func ContractWSFrames() WSFramesContract {
 		turn.HubTypeSyncRequired,
 		wsTypeConfigRestartRequired,
 		wsTypeConfigUpdated,
+		wsTypeDiagnosticsClientError,
+		wsTypeProjectChanged,
 		"error",
 		"message.accepted",
 		"pong",
 		"session.deleted",
+		"session.updated",
 	}
 	slices.Sort(serverTypes)
 
@@ -874,6 +992,25 @@ func ContractErrorCodes() []string {
 		string(configcontrol.ErrorCodeSetupTokenInvalid),
 		string(configcontrol.ErrorCodeSetupTokenExpired),
 		string(configcontrol.ErrorCodeUnavailable),
+		string(diagnostics.ErrorCodeDisabled),
+		string(diagnostics.ErrorCodeDSNInvalid),
+		string(diagnostics.ErrorCodeStorage),
+		string(workspace.ErrorCodeProjectArchived),
+		string(workspace.ErrorCodeProjectFolderAliasConflict),
+		string(workspace.ErrorCodeProjectFolderDuplicate),
+		string(workspace.ErrorCodeProjectFolderHostMismatch),
+		string(workspace.ErrorCodeProjectFolderLimitExceeded),
+		string(workspace.ErrorCodeProjectFolderNotFound),
+		string(workspace.ErrorCodeProjectFolderOverlapping),
+		string(workspace.ErrorCodeProjectInstructionsSecretRejected),
+		string(workspace.ErrorCodeProjectLimitExceeded),
+		string(workspace.ErrorCodeProjectNotFound),
+		string(workspace.ErrorCodeProjectPathDenied),
+		string(workspace.ErrorCodeProjectPathInvalid),
+		string(workspace.ErrorCodeProjectPathNested),
+		string(workspace.ErrorCodeProjectPathSymlinkDenied),
+		string(workspace.ErrorCodeProjectRootUnavailable),
+		string(workspace.ErrorCodeProjectSlugConflict),
 	}
 	slices.Sort(codes)
 	return slices.Compact(codes)

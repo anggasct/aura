@@ -32,14 +32,15 @@ func SeverityFor(s Status) Severity {
 }
 
 const (
-	RemediationNone            = ""
-	RemediationRunMigrations   = "run-migrations"
-	RemediationRestoreBackup   = "restore-backup"
-	RemediationConfigureModels = "configure-models"
-	RemediationReviewSandbox   = "review-sandbox-host"
-	RemediationRepairStorage   = "repair-storage"
-	RemediationReviewProfile   = "review-capability-profile"
-	RemediationRelieveLimits   = "relieve-resource-limits"
+	RemediationNone              = ""
+	RemediationRunMigrations     = "run-migrations"
+	RemediationRestoreBackup     = "restore-backup"
+	RemediationConfigureModels   = "configure-models"
+	RemediationReviewSandbox     = "review-sandbox-host"
+	RemediationRepairStorage     = "repair-storage"
+	RemediationReviewProfile     = "review-capability-profile"
+	RemediationRelieveLimits     = "relieve-resource-limits"
+	RemediationReviewDiagnostics = "review-client-diagnostics"
 )
 
 const (
