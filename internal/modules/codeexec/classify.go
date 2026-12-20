@@ -1,7 +1,6 @@
 package codeexec
 
 import (
-	"syscall"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/sandbox"
@@ -31,7 +30,7 @@ func classify(result *sandbox.Result, cpuLimit time.Duration) ResultClass {
 		return ClassTimeout
 	case result.Terminated && !result.DiskLimited:
 		return ClassCancelled
-	case result.Signal == int(syscall.SIGSYS):
+	case isPolicySignal(result.Signal):
 		return ClassPolicyDenied
 	case result.DiskLimited:
 		return ClassDiskLimit
@@ -53,7 +52,7 @@ func classify(result *sandbox.Result, cpuLimit time.Duration) ResultClass {
 }
 
 func cpuExhausted(result *sandbox.Result, limit time.Duration) bool {
-	if result.Signal != int(syscall.SIGKILL) && result.Signal != int(syscall.SIGXCPU) {
+	if !isCPULimitSignal(result.Signal) {
 		return false
 	}
 	return limit > 0 && result.CPUTime >= limit

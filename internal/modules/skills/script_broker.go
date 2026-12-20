@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -317,13 +316,13 @@ func classifyScriptOutcome(r *sandbox.Result, sigName string) (class toolbroker.
 		return toolbroker.ResultExecutionFailed, "killed by cgroup OOM killer (memory limit exceeded)"
 	case r.DiskLimited:
 		return toolbroker.ResultExecutionFailed, "killed after exceeding workspace disk limit"
-	case r.FileLimited || syscall.Signal(r.Signal) == syscall.SIGXFSZ:
+	case r.FileLimited || isScriptFileSizeSignal(r.Signal):
 		return toolbroker.ResultExecutionFailed, "killed after exceeding file size limit"
 	case r.PidsLimited:
 		return toolbroker.ResultExecutionFailed, "failed after exceeding process limit (cgroup pids.max)"
-	case syscall.Signal(r.Signal) == syscall.SIGSYS:
+	case isScriptSeccompSignal(r.Signal):
 		return toolbroker.ResultExecutionFailed, "killed by sandbox seccomp policy (disallowed syscall)"
-	case syscall.Signal(r.Signal) == syscall.SIGXCPU:
+	case isScriptCPULimitSignal(r.Signal):
 		return toolbroker.ResultExecutionFailed, "killed after exceeding CPU time limit"
 	case r.Signal > 0:
 		return toolbroker.ResultExecutionFailed, "killed by signal " + sigName
@@ -368,41 +367,4 @@ func trimScriptOutput(value string, limit int64) (string, bool) {
 		end--
 	}
 	return value[:end], true
-}
-
-func scriptSignalName(sig int) string {
-	switch syscall.Signal(sig) {
-	case syscall.SIGABRT:
-		return "SIGABRT"
-	case syscall.SIGALRM:
-		return "SIGALRM"
-	case syscall.SIGBUS:
-		return "SIGBUS"
-	case syscall.SIGFPE:
-		return "SIGFPE"
-	case syscall.SIGHUP:
-		return "SIGHUP"
-	case syscall.SIGILL:
-		return "SIGILL"
-	case syscall.SIGINT:
-		return "SIGINT"
-	case syscall.SIGKILL:
-		return "SIGKILL"
-	case syscall.SIGPIPE:
-		return "SIGPIPE"
-	case syscall.SIGQUIT:
-		return "SIGQUIT"
-	case syscall.SIGSEGV:
-		return "SIGSEGV"
-	case syscall.SIGSYS:
-		return "SIGSYS"
-	case syscall.SIGTERM:
-		return "SIGTERM"
-	case syscall.SIGXCPU:
-		return "SIGXCPU"
-	case syscall.SIGXFSZ:
-		return "SIGXFSZ"
-	default:
-		return "SIG" + strconv.Itoa(sig)
-	}
 }

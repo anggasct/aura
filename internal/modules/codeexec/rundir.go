@@ -38,20 +38,6 @@ func (d *runDir) release() {
 	_ = d.parent.Close()
 }
 
-func lockDir(dir *os.File) error {
-	conn, err := dir.SyscallConn()
-	if err != nil {
-		return err
-	}
-	var lockErr error
-	if err := conn.Control(func(fd uintptr) {
-		lockErr = syscall.Flock(int(fd), syscall.LOCK_EX|syscall.LOCK_NB)
-	}); err != nil {
-		return err
-	}
-	return lockErr
-}
-
 func (r *Runner) newRunDir() (*runDir, error) {
 	if err := os.MkdirAll(r.runRoot, runDirMode); err != nil {
 		return nil, wrapf(ErrorCodeRunFailed, pathFree(err), "create the run root")

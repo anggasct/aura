@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -601,17 +600,13 @@ func wrapPreExecSandboxError(err error) error {
 	}
 }
 
-func isSeccompExit(r *sandbox.Result) bool {
-	return syscall.Signal(r.Signal) == syscall.SIGSYS || (r.Signal == 0 && r.ExitCode == 128+int(syscall.SIGSYS))
-}
-
 func classifyExecFailure(r *sandbox.Result, sigName string, shell bool) (toolbroker.ResultClass, ErrorCode, string) {
 	switch {
 	case r.OOMKilled:
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecOOMKilled, "killed by cgroup OOM killer (memory limit exceeded)"
 	case r.DiskLimited:
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecDiskLimited, "killed after exceeding workspace disk limit"
-	case r.FileLimited || syscall.Signal(r.Signal) == syscall.SIGXFSZ:
+	case r.FileLimited || isFileSizeSignal(r.Signal):
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecFileLimited, "killed after exceeding file size limit"
 	case r.PidsLimited:
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecPidsLimited, "failed after exceeding process limit (cgroup pids.max)"
@@ -619,11 +614,11 @@ func classifyExecFailure(r *sandbox.Result, sigName string, shell bool) (toolbro
 		return toolbroker.ResultDeadlineExceeded, ErrorCodeExecTimedOut, "killed after exceeding execution timeout"
 	case isSeccompExit(r) && shell:
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecSeccompDenied, "killed by sandbox seccomp policy (shell subshells are blocked; pass direct argv command without shell: true)"
-	case syscall.Signal(r.Signal) == syscall.SIGSYS:
+	case isSeccompSignal(r.Signal):
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecSeccompDenied, "killed by sandbox seccomp policy (disallowed syscall)"
 	case isSeccompExit(r):
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecSeccompDenied, fmt.Sprintf("killed by sandbox seccomp policy (child process killed by SIGSYS / exit %d; pass direct argv command without subshells)", r.ExitCode)
-	case syscall.Signal(r.Signal) == syscall.SIGXCPU:
+	case isCPULimitSignal(r.Signal):
 		return toolbroker.ResultExecutionFailed, ErrorCodeExecCPULimited, "killed after exceeding CPU time limit"
 	case syscall.Signal(r.Signal) == syscall.SIGKILL && r.Terminated:
 		return toolbroker.ResultDeadlineExceeded, ErrorCodeExecTerminated, "killed after exceeding execution limit"
@@ -663,43 +658,6 @@ func capOutput(value string, limit int64) (string, bool) {
 		end--
 	}
 	return value[:end], true
-}
-
-func signalName(sig int) string {
-	switch syscall.Signal(sig) {
-	case syscall.SIGABRT:
-		return "SIGABRT"
-	case syscall.SIGALRM:
-		return "SIGALRM"
-	case syscall.SIGBUS:
-		return "SIGBUS"
-	case syscall.SIGFPE:
-		return "SIGFPE"
-	case syscall.SIGHUP:
-		return "SIGHUP"
-	case syscall.SIGILL:
-		return "SIGILL"
-	case syscall.SIGINT:
-		return "SIGINT"
-	case syscall.SIGKILL:
-		return "SIGKILL"
-	case syscall.SIGPIPE:
-		return "SIGPIPE"
-	case syscall.SIGQUIT:
-		return "SIGQUIT"
-	case syscall.SIGSEGV:
-		return "SIGSEGV"
-	case syscall.SIGSYS:
-		return "SIGSYS"
-	case syscall.SIGTERM:
-		return "SIGTERM"
-	case syscall.SIGXCPU:
-		return "SIGXCPU"
-	case syscall.SIGXFSZ:
-		return "SIGXFSZ"
-	default:
-		return "SIG" + strconv.Itoa(sig)
-	}
 }
 
 func remoteCommand(command string) bool {

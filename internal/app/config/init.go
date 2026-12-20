@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
@@ -68,7 +67,7 @@ func WriteStarterConfig(outPath, profile string, overwrite bool) (*InitResult, e
 	}
 	tmpName := ".aura-config-init-" + hex.EncodeToString(suffix[:]) + ".tmp"
 
-	tmpFile, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	tmpFile, err := openInitTempFile(root, tmpName)
 	if err != nil {
 		return nil, fmt.Errorf("create starter config temp file: %w", err)
 	}

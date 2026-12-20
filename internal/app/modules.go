@@ -19342,7 +19342,11 @@ func buildConfigControlService(
 	restartFn := func(context.Context) error {
 		go func() {
 			time.Sleep(150 * time.Millisecond)
-			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			if proc, findErr := os.FindProcess(os.Getpid()); findErr == nil {
+				if sigErr := proc.Signal(syscall.SIGTERM); sigErr != nil {
+					_ = proc.Kill()
+				}
+			}
 		}()
 		return nil
 	}
