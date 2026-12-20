@@ -1,0 +1,119 @@
+import { vi } from 'vitest';
+import type { HubFrame, UnlockProof } from '../api/types';
+import {
+  AuraApiError,
+  type BridgeRequestOptions,
+  type RuntimeBridge,
+  type UnlockSignRequest,
+} from '../platform/bridge';
+import type { BinaryAudioFrame, RealtimeListeners, RealtimeTransport } from '../platform/ws';
+
+export interface MockCall {
+  path: string;
+  method: string;
+  headers: Record<string, string>;
+  body: unknown;
+}
+
+export class MockRuntimeBridge implements RuntimeBridge {
+  readonly mode = 'web' as const;
+  private csrfToken: string | null = 'csrf_test_token';
+  readonly calls: MockCall[] = [];
+  readonly sentFrames: Array<Omit<HubFrame, 'ws_seq' | 'hub_epoch'>> = [];
+  readonly sentBinary: Uint8Array[] = [];
+  listeners: RealtimeListeners | null = null;
+  private readonly routes: (path: string, method: string, body: unknown, headers: Record<string, string>) => unknown;
+
+  constructor(
+    routes: (path: string, method: string, body: unknown, headers: Record<string, string>) => unknown,
+  ) {
+    this.routes = routes;
+  }
+
+  getCsrfToken(): string | null {
+    return this.csrfToken;
+  }
+
+  setCsrfToken(token: string | null) {
+    this.csrfToken = token;
+  }
+
+  async requestRaw(path: string, options: BridgeRequestOptions = {}) {
+    const method = (options.method || 'GET').toUpperCase();
+    const headers = { ...(options.headers || {}) };
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && this.csrfToken && !options.oneTimeBearer) {
+      headers['X-Aura-CSRF'] = this.csrfToken;
+    }
+    let parsedBody: unknown = options.body;
+    if (typeof options.body === 'string') {
+      try {
+        parsedBody = JSON.parse(options.body);
+      } catch {
+        parsedBody = options.body;
+      }
+    }
+    this.calls.push({ path, method, headers, body: parsedBody });
+    const res = this.routes(path, method, parsedBody, headers);
+    if (res instanceof AuraApiError) {
+      return {
+        status: res.status,
+        headers: new Headers(),
+        text: async () => JSON.stringify({ error: { code: res.code, message: res.message } }),
+        json: async <T>() => ({ error: { code: res.code, message: res.message } }) as T,
+      };
+    }
+    const textVal = typeof res === 'string' ? res : JSON.stringify(res ?? {});
+    return {
+      status: 200,
+      headers: new Headers({ ETag: '"etag-v1"' }),
+      text: async () => textVal,
+      json: async <T>() => (typeof res === 'string' ? (res as unknown as T) : (res as T)),
+    };
+  }
+
+  async request<T>(path: string, options: BridgeRequestOptions = {}): Promise<T> {
+    const resp = await this.requestRaw(path, options);
+    if (resp.status >= 400) {
+      const body = await resp.json<{ error?: { code?: string; message?: string } }>();
+      throw new AuraApiError(resp.status, body.error?.code || 'error', body.error?.message || 'Error');
+    }
+    return resp.json<T>();
+  }
+
+  connectRealtime(listeners: RealtimeListeners): RealtimeTransport {
+    this.listeners = listeners;
+    listeners.onStatusChange?.('connected');
+    return {
+      sendFrame: (f) => {
+        this.sentFrames.push(f);
+      },
+      sendBinary: (b) => {
+        this.sentBinary.push(b);
+      },
+      close: vi.fn(),
+      getResumeState: () => ({ hubEpoch: 'epoch-1', lastWSSeq: 42 }),
+    };
+  }
+
+  emitFrame(frame: HubFrame) {
+    if (frame.type === 'sync.required') {
+      this.listeners?.onSyncRequired?.(frame);
+    }
+    this.listeners?.onFrame(frame);
+  }
+
+  emitAudio(frame: BinaryAudioFrame) {
+    this.listeners?.onAudio?.(frame);
+  }
+
+  async signUnlockChallenge(req: UnlockSignRequest): Promise<UnlockProof> {
+    return {
+      nonce: req.nonce,
+      sig_format: 'p1363',
+      signature_b64: 'c2lnbmF0dXJl',
+      signature: 'c2lnbmF0dXJl',
+    };
+  }
+
+  notify = vi.fn();
+}

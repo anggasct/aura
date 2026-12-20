@@ -1,0 +1,174 @@
+import { useEffect, useRef } from 'react';
+import type {
+  ApprovalCard,
+  AttachmentUploadResponse,
+  ClarificationItem,
+  CommandCatalogResponse,
+  DeliveryMode,
+} from '../../api/types';
+import { TerminalIcon } from '../../components/Icons';
+import { MarkdownRenderer } from '../../components/MarkdownRenderer';
+import { PhaseProgress } from '../../components/PhaseProgress';
+import { TalkDrawer, type TalkTranscriptEntry } from '../../components/TalkDrawer';
+import { TrustedApprovalOverlay } from '../../components/TrustedApprovalOverlay';
+import type { BinaryAudioFrame, RealtimeTransport } from '../../platform/ws';
+import { Composer, type ComposerSubmitPayload } from './Composer';
+
+export interface ChatTimelineItem {
+  id: string;
+  role: 'user' | 'assistant' | 'tool' | 'system';
+  content: string;
+  turnId?: string;
+  sequence?: number;
+  toolName?: string;
+  isError?: boolean;
+  streaming?: boolean;
+  createdAt?: string;
+}
+
+interface ChatWorkspaceProps {
+  sessionId: string;
+  sessionTitle: string;
+  personaName: string;
+  items: ChatTimelineItem[];
+  turnActive: boolean;
+  deliveryMode: DeliveryMode;
+  catalog: CommandCatalogResponse;
+  approvals: ApprovalCard[];
+  clarifications: ClarificationItem[];
+  talkOpen: boolean;
+  talkTranscripts: TalkTranscriptEntry[];
+  inboundAudioFrame: BinaryAudioFrame | null;
+  transport: RealtimeTransport | null;
+  onChangeDeliveryMode: (mode: DeliveryMode) => Promise<void>;
+  onUploadAttachment: (file: File) => Promise<AttachmentUploadResponse>;
+  onSubmit: (payload: ComposerSubmitPayload) => Promise<void>;
+  onCancelTurn: () => Promise<void>;
+  onResolveApproval: (
+    card: ApprovalCard,
+    action: 'approve' | 'deny' | 'allow_standing' | 'allow_scoped',
+  ) => Promise<void>;
+  onAnswerClarification: (item: ClarificationItem, freeText: string, selectedOption?: string) => Promise<void>;
+  onOpenRewind: () => void;
+  onToggleTalk: () => void;
+  onCloseTalk: () => void;
+}
+
+export function ChatWorkspace({
+  sessionId,
+  sessionTitle,
+  personaName,
+  items,
+  turnActive,
+  deliveryMode,
+  catalog,
+  approvals,
+  clarifications,
+  talkOpen,
+  talkTranscripts,
+  inboundAudioFrame,
+  transport,
+  onChangeDeliveryMode,
+  onUploadAttachment,
+  onSubmit,
+  onCancelTurn,
+  onResolveApproval,
+  onAnswerClarification,
+  onOpenRewind,
+  onToggleTalk,
+  onCloseTalk,
+}: ChatWorkspaceProps) {
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+  }, [items.length, turnActive]);
+
+  const sessionApprovals = approvals.filter(
+    (a) => !a.session_id || a.session_id === sessionId,
+  );
+  const sessionClarifications = clarifications.filter(
+    (c) => !c.session_id || c.session_id === sessionId || c.parent_session_id === sessionId,
+  );
+
+  return (
+    <div className="chat-stage" data-testid="chat-workspace">
+      <div className="chat-stream" role="log" aria-label="Conversation transcript">
+        {items.length === 0 ? (
+          <div className="card" style={{ marginTop: 24 }}>
+            <h1 className="card-title">{sessionTitle || `Chat with ${personaName}`}</h1>
+            <p className="card-subtitle">
+              Start a conversation, attach files, run <code className="mono">/</code> slash commands, or open the
+              Coding Workbench to inspect workspace files, diffs, and <code className="mono">/rewind</code> checkpoints.
+            </p>
+          </div>
+        ) : (
+          items.map((item) => (
+            <div key={item.id} className={`msg-row ${item.role}`}>
+              <div className="msg-meta">
+                <span>
+                  {item.role === 'user'
+                    ? 'You'
+                    : item.role === 'tool'
+                      ? `Tool · ${item.toolName || 'execution'}`
+                      : item.role === 'system'
+                        ? 'Command'
+                        : personaName}
+                </span>
+                {item.streaming && <span className="badge badge-accent">Streaming</span>}
+                {item.isError && <span className="badge badge-danger">Error</span>}
+              </div>
+
+              <div className="msg-bubble">
+                {item.role === 'tool' ? (
+                  <div className="row-actions" style={{ alignItems: 'flex-start' }}>
+                    <TerminalIcon size={15} />
+                    <pre className="mono" style={{ margin: 0, whiteSpace: 'pre-wrap', fontSize: 12.5 }}>
+                      {item.content}
+                    </pre>
+                  </div>
+                ) : (
+                  <MarkdownRenderer content={item.content} />
+                )}
+              </div>
+            </div>
+          ))
+        )}
+
+        {turnActive && <PhaseProgress label="Aura is working on your turn..." />}
+        <div ref={endRef} />
+      </div>
+
+      <div className="composer-dock">
+        <TalkDrawer
+          open={talkOpen}
+          sessionId={sessionId}
+          transport={transport}
+          transcripts={talkTranscripts}
+          inboundAudioFrame={inboundAudioFrame}
+          onClose={onCloseTalk}
+        />
+
+        <TrustedApprovalOverlay
+          approvals={sessionApprovals}
+          clarifications={sessionClarifications}
+          onResolveApproval={onResolveApproval}
+          onAnswerClarification={onAnswerClarification}
+        />
+
+        <Composer
+          sessionId={sessionId}
+          turnActive={turnActive}
+          deliveryMode={deliveryMode}
+          catalog={catalog}
+          onChangeDeliveryMode={onChangeDeliveryMode}
+          onUploadAttachment={onUploadAttachment}
+          onSubmit={onSubmit}
+          onCancelTurn={onCancelTurn}
+          onOpenRewind={onOpenRewind}
+          onToggleTalk={onToggleTalk}
+        />
+      </div>
+    </div>
+  );
+}

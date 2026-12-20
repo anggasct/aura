@@ -1,0 +1,822 @@
+export interface FieldProvenance {
+  source: 'default' | 'yaml' | 'sqlite' | 'domain_table' | 'env';
+  locked: boolean;
+  pending_restart: boolean;
+  tier: 1 | 2 | 3;
+  mesh_scope: 'global' | 'node_local';
+  node_override?: boolean;
+}
+
+export interface ConfigDocumentResponse {
+  active_revision: number;
+  global_revision: number;
+  node_local_revision: number;
+  config_mode: 'ui' | 'gitops_locked' | string;
+  safe_mode: boolean;
+  pending_restart: boolean;
+  pending_restart_fields: string[];
+  etag: string;
+  config: Record<string, unknown>;
+  provenance: Record<string, FieldProvenance>;
+}
+
+export interface FieldDiff {
+  path: string;
+  pointer: string;
+  before?: unknown;
+  after?: unknown;
+  tier: number;
+  biometric: string;
+  reload: string;
+}
+
+export interface ValidationFieldError {
+  path: string;
+  message: string;
+  code?: string;
+}
+
+export interface PatchPlan {
+  valid: boolean;
+  errors?: ValidationFieldError[];
+  tier_required: number;
+  tier3_fields?: string[];
+  locked_fields?: string[];
+  biometric_required: boolean;
+  biometric_reasons?: string[];
+  restart_required: boolean;
+  restart_fields?: string[];
+  affected_subsystems?: string[];
+  canonical_patch_sha256: string;
+  diff: FieldDiff[];
+}
+
+export interface WebAuthnCredentialDescriptor {
+  type: 'public-key';
+  id: string;
+  transports?: string[];
+}
+
+export interface WebAuthnRequestOptions {
+  challenge: string;
+  rpId: string;
+  userVerification: 'required' | 'preferred' | 'discouraged';
+  timeout: number;
+  allowCredentials?: WebAuthnCredentialDescriptor[];
+}
+
+export interface WebAuthnCreationOptions {
+  rp: { id: string; name: string };
+  user: { id: string; name: string; displayName: string };
+  challenge: string;
+  pubKeyCredParams: Array<{ type: 'public-key'; alg: number }>;
+  authenticatorSelection: { userVerification: string; residentKey?: string };
+  attestation: string;
+  timeout: number;
+  excludeCredentials?: WebAuthnCredentialDescriptor[];
+}
+
+export interface WebAuthnAssertion {
+  credential_id: string;
+  client_data_json: string;
+  authenticator_data: string;
+  signature: string;
+  user_handle?: string;
+}
+
+export interface UnlockProof {
+  nonce: string;
+  sig_format?: string;
+  signature?: string;
+  signature_b64?: string;
+  webauthn?: WebAuthnAssertion;
+}
+
+export interface ConfigChallengeResponse {
+  nonce: string;
+  domain: string;
+  device_id: string;
+  action_kind: string;
+  base_revision: number;
+  payload_sha256: string;
+  expires_at: string;
+  webauthn_options?: WebAuthnRequestOptions;
+}
+
+export interface ConfigApplyResponse {
+  revision: number;
+  active_revision: number;
+  global_revision: number;
+  node_local_revision: number;
+  tier_applied: number;
+  restart_required: boolean;
+  pending_restart: boolean;
+  pending_restart_fields: string[];
+  biometric_verified: boolean;
+  reloaded_subsystems?: string[];
+}
+
+export interface ConfigRevision {
+  revision: number;
+  parent_revision: number;
+  mesh_scope: 'global' | 'node_local';
+  patch_json: string;
+  snapshot_sha256: string;
+  tier_applied: number;
+  restart_required: boolean;
+  biometric_verified: boolean;
+  reason: string;
+  actor_principal_id: string;
+  actor_device_id: string;
+  rollback_from_revision: number;
+  hlc_ts?: string;
+  owner_sig_alg?: string;
+  owner_sig_b64?: string;
+  created_at: string;
+}
+
+export interface SecretMeta {
+  name: string;
+  configured: boolean;
+  fingerprint: string;
+  key_version: number;
+  mesh_scope: 'global' | 'node_local';
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface TestConnectionResponse {
+  ok: boolean;
+  status?: number;
+  latency_ms: number;
+  message?: string;
+}
+
+export interface SetupStatusResponse {
+  unclaimed: boolean;
+  server_fingerprint?: string;
+  public_base_url?: string;
+}
+
+export interface SetupClaimResponse {
+  device_id: string;
+  owner_id: string;
+  credential: string;
+}
+
+export interface WebAuthnCredentialInfo {
+  credential_id: string;
+  device_id: string;
+  alg: number;
+  aaguid: string;
+  sign_count: number;
+  transports: string[];
+  created_at: string;
+  last_used_at?: string;
+}
+
+export interface JsonSchemaNode {
+  type?: string;
+  description?: string;
+  enum?: unknown[];
+  properties?: Record<string, JsonSchemaNode>;
+  additionalProperties?: JsonSchemaNode | boolean;
+  items?: JsonSchemaNode;
+  'x-aura-tier'?: number;
+  'x-aura-reload'?: string;
+  'x-aura-biometric'?: string;
+  'x-aura-mesh-scope'?: string;
+  'x-aura-group'?: string;
+  'x-aura-widget'?: string;
+  'x-aura-secret-ref'?: boolean;
+}
+
+export interface MeshStatusSummary {
+  enabled: boolean;
+  role: string;
+  node_name: string;
+  is_leader: boolean;
+  fencing_epoch: number;
+  peer_count: number;
+  remote_url?: string;
+  pending_queue?: number;
+}
+
+export interface WebMeResponse {
+  device_id: string;
+  owner_id: string;
+  device_name: string;
+  platform: string;
+  capabilities: string[];
+  csrf_token?: string;
+  expires_at?: string;
+  profile?: string;
+  safe_mode?: boolean;
+  passkey_enrolled?: boolean;
+  mesh_status?: MeshStatusSummary;
+}
+
+export interface WebSessionResponse {
+  device_id: string;
+  owner_id: string;
+  device_name: string;
+  platform: string;
+  capabilities: string[];
+  csrf_token: string;
+  expires_at: string;
+  passkey_enrolled?: boolean;
+}
+
+export interface WebAuthLoginBeginResponse {
+  challenge_id?: string;
+  publicKey?: WebAuthnRequestOptions;
+  challenge?: string;
+  rpId?: string;
+  userVerification?: 'required' | 'preferred' | 'discouraged';
+  timeout?: number;
+  allowCredentials?: WebAuthnCredentialDescriptor[];
+}
+
+export interface IdentityProofResponse {
+  fingerprint: string;
+  public_key_b64: string;
+  nonce: string;
+  public_base_url?: string;
+  signature_b64: string;
+}
+
+export interface PairRedeemResponse {
+  request_id: string;
+  poll_token: string;
+  expires_at: string;
+}
+
+export interface PairStatusResponse {
+  status: 'pending' | 'approved' | 'denied' | 'expired' | 'claimed' | string;
+  device_id?: string;
+  owner_id?: string;
+  credential?: string;
+  capabilities?: string[];
+}
+
+export interface AvatarSummary {
+  preset_id: string;
+  display_scope: string;
+  accent_token: string;
+  version: number;
+}
+
+export interface PersonaSummary {
+  id: string;
+  name: string;
+  description?: string;
+  is_default: boolean;
+  avatar?: AvatarSummary;
+}
+
+export type DeliveryMode = 'queue' | 'steer' | 'interrupt';
+
+export interface SessionListItem {
+  id: string;
+  agent_id: string;
+  origin: string;
+  title?: string;
+  title_locked?: boolean;
+  preview?: string;
+  event_count?: number;
+  created_at: string;
+  updated_at: string;
+  delivery_mode: DeliveryMode;
+  delivery_mode_override?: DeliveryMode | '';
+}
+
+export interface SessionEvent {
+  sequence: number;
+  session_id: string;
+  turn_id?: string;
+  kind: string;
+  role?: string;
+  text?: string;
+  tool_name?: string;
+  tool_call_id?: string;
+  is_error?: boolean;
+  payload?: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SessionEventsPage {
+  session_id: string;
+  events: SessionEvent[];
+  has_more_before: boolean;
+  oldest_seq: number;
+  latest_seq: number;
+}
+
+export interface SendMessageRequest {
+  text: string;
+  attachment_ids?: string[];
+  tier_hint?: '' | 'fast' | 'deep';
+  effort_hint?: '' | 'low' | 'medium' | 'high';
+  skill?: string;
+}
+
+export interface SendMessageResponse {
+  kind: 'turn' | 'command' | 'command_async' | 'operation_async' | string;
+  turn_id?: string;
+  session_id: string;
+  state?: string;
+  steered?: boolean;
+  steer_id?: string;
+  command_id?: string;
+  command?: string;
+  operation_id?: string;
+  lines?: string[];
+  diagnostic?: boolean;
+  switch_session_id?: string;
+  confirmation_required?: boolean;
+  unlock_required?: boolean;
+  request_digest?: string;
+  preview_digest?: string;
+  operation_input?: unknown;
+}
+
+export interface CatalogCommand {
+  name: string;
+  usage?: string;
+  summary: string;
+  turn_starting: boolean;
+}
+
+export interface OperationChatItem {
+  id: string;
+  name: string;
+  summary: string;
+  usage?: string;
+  risk?: string;
+}
+
+export interface OperationChatGroup {
+  name: string;
+  summary?: string;
+  operations?: OperationChatItem[];
+}
+
+export interface CommandCatalogResponse {
+  commands: CatalogCommand[];
+  groups: OperationChatGroup[];
+}
+
+export interface AttachmentUploadResponse {
+  artifact_id: string;
+  filename: string;
+  media_type: string;
+  size_bytes: number;
+}
+
+export interface ApprovalCard {
+  token_id: string;
+  approval_id: string;
+  kind: string;
+  risk_class: string;
+  fresh_approval: boolean;
+  unlock_required: boolean;
+  session_id: string;
+  turn_id: string;
+  tool_name: string;
+  tool_version: string;
+  arguments_digest: string;
+  preview_digest?: string;
+  card_text: string;
+  full_arguments?: string;
+  reason_code?: string;
+  taint_source?: string;
+  standing_allowed: boolean;
+  scoped_grant_label?: string;
+  state: string;
+  decision?: string;
+  resolved_surface?: string;
+  resolved_device_label?: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface ApprovalChallengeResponse {
+  token_id: string;
+  device_id: string;
+  nonce: string;
+  arguments_digest: string;
+  preview_digest?: string;
+  expires_at: string;
+  webauthn_options?: WebAuthnRequestOptions;
+}
+
+export interface ClarificationQuestion {
+  id?: string;
+  question: string;
+  context?: string;
+  options?: Array<{ label: string; value?: string; description?: string } | string>;
+  allow_other?: boolean;
+}
+
+export interface ClarificationItem {
+  kind?: 'durable' | 'staff' | string;
+  token_id: string;
+  clarification_id: string;
+  session_id: string;
+  parent_session_id?: string;
+  turn_id?: string;
+  child_id?: string;
+  specialist_id?: string;
+  specialist_name?: string;
+  questions: ClarificationQuestion[];
+  draft_answers?: Record<string, unknown>;
+  current_index: number;
+  awaiting_free_text: boolean;
+  state: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface RunStep {
+  position: number;
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed';
+  owner_worker?: string;
+  updated_at: string;
+}
+
+export interface WorkerSummary {
+  name: string;
+  role: 'specialist' | 'verifier' | string;
+  child_id: string;
+  child_session_id?: string;
+  agent_id: string;
+  state: string;
+  tainted: boolean;
+  tokens_used: number;
+  cost_micros: number;
+  workspace_root?: string;
+  worktree_branch?: string;
+  error_code?: string;
+  error_message?: string;
+  failed_tool?: string;
+  updated_at: string;
+}
+
+export interface VerificationFinding {
+  severity: 'P0' | 'P1' | 'P2' | string;
+  location?: string;
+  issue: string;
+  suggestion?: string;
+}
+
+export interface VerificationVerdict {
+  round: number;
+  status: string;
+  summary: string;
+  findings?: VerificationFinding[];
+  verifier_id?: string;
+  completed_at?: string;
+}
+
+export interface WorktreeSummary {
+  branch: string;
+  commits_ahead: number;
+  dirty: boolean;
+  harvest_state?: string;
+}
+
+export interface ActivityRunItem {
+  kind: 'center' | 'staff' | 'child' | string;
+  id: string;
+  child_session_id?: string;
+  parent_session_id?: string;
+  parent_turn_id?: string;
+  parent_run_id?: string;
+  agent_id?: string;
+  name?: string;
+  title?: string;
+  task_summary?: string;
+  state: string;
+  focus?: string;
+  focus_tool?: string;
+  background: boolean;
+  tokens_used: number;
+  budget_tokens?: number;
+  cost_micros: number;
+  tainted: boolean;
+  error_code?: string;
+  error_message?: string;
+  failed_tool?: string;
+  steps?: RunStep[];
+  workers?: WorkerSummary[];
+  verification?: VerificationVerdict;
+  pending_action?: { kind: string; action_id: string; summary: string; expires_at?: string };
+  worktree_summary?: WorktreeSummary;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string;
+}
+
+export interface StaffClarificationItem {
+  token_id: string;
+  child_id: string;
+  parent_session_id?: string;
+  specialist_id: string;
+  specialist_name: string;
+  question: string;
+  context_summary?: string;
+  state: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface ActivityRunsResponse {
+  generated_at: string;
+  runs: ActivityRunItem[];
+  pending_staff_clarifications: StaffClarificationItem[];
+}
+
+export interface ActivityTraceEvent {
+  sequence: number;
+  kind: string;
+  phase?: string;
+  tool_name?: string;
+  is_error?: boolean;
+  summary: string;
+  untrusted?: boolean;
+  created_at: string;
+}
+
+export interface BoardMessage {
+  run_id: string;
+  seq: number;
+  sender_role: string;
+  sender_name: string;
+  mentions?: string[];
+  body: string;
+  tainted: boolean;
+  taint_source?: string;
+  created_at: string;
+}
+
+export interface ActivityTraceResponse {
+  kind: string;
+  id: string;
+  child_session_id?: string;
+  parent_session_id?: string;
+  state: string;
+  error_code?: string;
+  error_message?: string;
+  failed_tool?: string;
+  worktree_summary?: WorktreeSummary;
+  events: ActivityTraceEvent[];
+  board_messages?: BoardMessage[];
+}
+
+export interface A2UISelectOption {
+  value: string;
+  label: string;
+}
+
+export interface A2UIChartPoint {
+  label: string;
+  value: number;
+}
+
+export interface A2UIChartSeries {
+  name: string;
+  points: A2UIChartPoint[];
+}
+
+export interface A2UINode {
+  type: 'container' | 'text' | 'badge' | 'table' | 'chart' | 'form' | 'input' | 'action_button';
+  id?: string;
+  title?: string;
+  direction?: 'row' | 'column' | string;
+  text?: string;
+  markdown?: string;
+  label?: string;
+  tone?: 'neutral' | 'ok' | 'warn' | 'danger' | '';
+  caption?: string;
+  headers?: string[];
+  rows?: string[][];
+  sortable?: boolean;
+  filterable?: boolean;
+  chart_type?: 'bar' | 'line' | 'pie';
+  series?: A2UIChartSeries[];
+  action_id?: string;
+  submit_label?: string;
+  operation_id?: string;
+  name?: string;
+  input_kind?: 'text' | 'number' | 'date' | 'toggle' | 'select' | 'slider';
+  placeholder?: string;
+  default_value?: unknown;
+  required?: boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: A2UISelectOption[];
+  style?: 'primary' | 'secondary' | 'danger' | '';
+  prompt?: string;
+  children?: A2UINode[];
+}
+
+export interface A2UIBlueprint {
+  schema_version: 'a2ui.v1' | string;
+  root?: A2UINode;
+  nodes?: A2UINode[];
+}
+
+export interface MCPAppDescriptor {
+  server: string;
+  resource_uri: string;
+  html: string;
+  sandbox: string;
+  csp: string;
+  csp_nonce: string;
+  bridge_nonce: string;
+  allowed_actions?: string[];
+}
+
+export interface CanvasPanel {
+  id: string;
+  owner_id?: string;
+  session_id?: string;
+  agent_id?: string;
+  schema_version: 'legacy' | 'a2ui.v1' | 'mcp_app.v1' | string;
+  kind?: string;
+  title: string;
+  subtitle?: string;
+  status: string;
+  pinned?: boolean;
+  tainted?: boolean;
+  mcp_server?: string;
+  resource_uri?: string;
+  version: number;
+  components?: Array<Record<string, unknown>>;
+  blueprint?: A2UIBlueprint;
+  mcp_app?: MCPAppDescriptor;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CanvasActionInput {
+  action_type: 'toggle_checklist' | 'prompt' | 'dismiss' | string;
+  checklist_id?: string;
+  item_id?: string;
+  checked?: boolean;
+  button_id?: string;
+  session_id?: string;
+}
+
+export interface CanvasInteractInput {
+  panel_version: number;
+  action_id: string;
+  payload?: Record<string, unknown>;
+  session_id?: string;
+  idempotency_key?: string;
+  bridge_nonce?: string;
+  operation_id?: string;
+}
+
+export interface CanvasInteractResponse {
+  interaction_id: string;
+  panel: CanvasPanel;
+  panel_version: number;
+  action_id: string;
+  submitted_turn: boolean;
+  session_id: string;
+  tainted: boolean;
+  taint_source?: string;
+  unlock_required?: boolean;
+  operation_id?: string;
+  operation_input?: Record<string, unknown>;
+  operation_result?: unknown;
+  created_at: string;
+}
+
+export interface WorkspaceTreeEntry {
+  name: string;
+  path: string;
+  kind: 'file' | 'dir';
+  size_bytes?: number;
+  modified_at?: string;
+}
+
+export interface WorkspaceTreeResponse {
+  root_label: string;
+  path: string;
+  entries: WorkspaceTreeEntry[];
+  truncated: boolean;
+}
+
+export interface WorkspaceFileResponse {
+  path: string;
+  content?: string;
+  size_bytes: number;
+  truncated?: boolean;
+  binary?: boolean;
+  mime_hint?: string;
+  redacted?: boolean;
+}
+
+export interface WorkspaceDiffFile {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+export interface WorkspaceDiffResponse {
+  diff: string;
+  truncated?: boolean;
+  redacted?: boolean;
+  files?: WorkspaceDiffFile[];
+}
+
+export interface WorkspaceCheckpoint {
+  id: string;
+  kind: string;
+  turn_seq?: number;
+  label?: string;
+  files_changed?: number;
+  diff_stat?: string;
+  created_at: string;
+}
+
+export interface OperationChallenge {
+  operation_id: string;
+  device_id: string;
+  nonce: string;
+  request_digest: string;
+  preview_digest: string;
+  expires_at: string;
+  webauthn_options?: WebAuthnRequestOptions;
+}
+
+export interface OperationPreviewResponse {
+  operation_id: string;
+  request_digest: string;
+  preview_digest: string;
+  lines: string[];
+  empty: boolean;
+  unlock_required: boolean;
+  risk: string;
+  summary: string;
+  input: unknown;
+  unlock_challenge?: OperationChallenge;
+}
+
+export interface OperationExecuteResponse {
+  kind: string;
+  operation_id: string;
+  data?: unknown;
+  lines: string[];
+  untrusted_output: boolean;
+  request_digest: string;
+  performed: boolean;
+}
+
+export type HubStream =
+  | 'chat'
+  | 'approval'
+  | 'canvas'
+  | 'node'
+  | 'desktop'
+  | 'audio'
+  | 'meeting'
+  | 'activity'
+  | 'system';
+
+export interface HubFrame<T = Record<string, unknown>> {
+  ws_seq?: number;
+  hub_epoch?: string;
+  stream: HubStream | string;
+  type: string;
+  session_id?: string;
+  session_seq?: number;
+  turn_id?: string;
+  payload?: T;
+}
+
+export interface DesktopProfile {
+  id: string;
+  name: string;
+  mode: 'local' | 'remote' | 'hybrid';
+  base_url: string;
+  workspace_path?: string;
+  mesh_remote_url?: string;
+  containment_profile?: string;
+}
+
+export type WorkspaceNav = 'chat' | 'agents' | 'canvas' | 'inbox' | 'ops' | 'settings';
+
+export type SettingsSection =
+  | 'models'
+  | 'personas'
+  | 'secrets'
+  | 'channels'
+  | 'security'
+  | 'broadcast'
+  | 'advanced'
+  | 'revisions';
