@@ -27,12 +27,24 @@ Raw credentials must never be written into `aura.yaml`. Every credential field a
 - `file:///absolute/path/to/secret` — read from a host file
 - `vault://<secret-name>` — read from Aura's host-encrypted SQLite vault (managed via `/settings/secrets` or Mobile)
 
-## Models, Providers & Routing
+## Models, Providers, Live Discovery & Routing
+
+### Zero-Friction Model Discovery & Connection Testing
+
+In the Web Workspace (`/settings/models`) and Mobile Control Plane, Aura supports provider-first setup with live model discovery and connectivity testing before saving a single line of YAML:
+
+- **Live Model Discovery (`POST /v1/app/config/discover-models`):** Select a provider (**Anthropic**, **OpenAI**, **Google Gemini**, **OpenRouter**, **Local Ollama**, or custom OpenAI-compatible endpoint) and supply a `vault://` reference or transient credential to query available model IDs, display names, and context limits directly from the provider.
+- **Connection Verification (`POST /v1/app/config/test-connection`):** Verify provider credentials, base URLs, and latency before activating a route.
+- **Vault-First Secret Storage:** Credentials entered in the Setup Wizard or Control Plane are stored encrypted in SQLite as `vault://<name>`—never persisted in plaintext YAML.
+
+### Model Protocols & Declarative Routing
 
 Aura supports four chat/reasoning model protocols and four image protocols:
 
 - **Chat/LLM Protocols:** `anthropic_messages`, `openai_responses`, `openai_chat_compat`, `gemini_native`
 - **Image Protocols:** `gemini_imagen`, `openai_images`, `openai_compat_images`, `comfyui`
+
+For adaptive **Edge / Fast / Deep** model routing, reasoning effort policies, and provider **Prompt Caching** (`capabilities.prompt_caching`), see [Agent Core — Multi-Provider LLM Routing & Adaptive Reasoning](/capabilities/agent-core#multi-provider-llm-routing-adaptive-reasoning).
 
 ```yaml
 models:
@@ -283,8 +295,8 @@ mcp_server:
 
 ## Budgets, Health & Telemetry
 
-- **Usage Budgets (`usage`):** Track token and image spend in USD micros with separate daily/monthly caps for general turns, proactive checks, self-improvement, and reviewer pools.
+- **Usage Budgets (`usage`):** Track token, cache, reasoning, telephony, and image spend in USD micros with separate daily/monthly caps for general turns, proactive checks, self-improvement, reviewer, telephony, and image-generation pools.
 - **Health Listener (`health`):** Default `127.0.0.1:8281`, queried by `aura status --probe live` or `--probe ready`.
-- **OpenTelemetry (`telemetry`):** Supports `none`, OTLP HTTP/gRPC, and stdout trace/metric exporters with configurable `sample_ratio`.
+- **OpenTelemetry (`telemetry`):** Supports `none`, `otlp_http`, `otlp_grpc`, and `stdout` trace/metric exporters with configurable `sample_ratio`.
 
-See `deploy/aura.example.yaml` in the repository for a full annotated production reference.
+See [Operations, Health, Budgets & Deployment](/operations/deployment-and-ops) for production monitoring, reverse proxy, and backup/restore runbooks, and `deploy/aura.example.yaml` in the repository for a full annotated production reference.

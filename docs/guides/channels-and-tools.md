@@ -1,58 +1,58 @@
-# Channels & Tools
+# Channels & Tools Matrix
 
-Aura connects to your daily messaging tools and exposes a comprehensive catalog of built-in tools, paired device capabilities, MCP servers, and out-of-process connector plugins—all mediated by the central `ToolBroker`.
+Aura connects to your daily messaging apps and exposes a comprehensive catalog of built-in tools, paired device capabilities, MCP servers, skills, and out-of-process connector plugins—all mediated by the central `ToolBroker`.
+
+::: tip Looking for Deep-Dive Guides?
+- See [Channels, Webhooks & Broadcaster](/clients/channels) for setup details on Discord, Telegram, Slack, Matrix E2EE, Email, HTTP Chat API, Webhooks, and Broadcaster routing.
+- See [Tools, Coding & Multimodal](/capabilities/tools-and-coding) for detailed guides on workspace coding tools, `/rewind`, Code Interpreter, Browser, Vision, Voice/Talk Mode, A2UI/MCP Apps Canvas, MCP, Skills, and Plugins.
+:::
 
 ## Shipped Channels
 
-All external channels are disabled by default and enabled explicitly in `aura.yaml` or via the Control Plane:
+All external channels are disabled by default and enabled explicitly via the [Zero-YAML Control Plane](/guides/configuration) or `aura.yaml`:
 
-| Channel | Config Key | Capabilities |
+| Channel | Config Key | Highlights |
 | --- | --- | --- |
-| **First-Party App / Web / Desktop** | `channels.app` (`127.0.0.1:8285`) | Embedded Web Workspace SPA, Desktop App, Mobile App, real-time WebSocket multiplexing (`/v1/app/realtime`), durable approvals, Talk Mode audio, canvas panels, push notifications (APNs, FCM, UnifiedPush) |
-| **Interactive Terminal** | `terminal` (`aura chat`) | Local TTY and `--plain` console with slash commands, inline approvals, clarifications, and session resume |
-| **Discord** | `channels.discord` | Multi-account bot gateway, allowlisted user IDs, threads, media attachments, durable approvals, clarifications, slash commands, handoffs, and optional live voice (`voice-native`) |
-| **Telegram** | `channels.telegram` | Long polling or webhook mode, allowlisted user IDs, group controls, media, inline durable approval cards, menus, and owner broadcasts |
-| **Slack** | `channels.slack` | Socket mode / HTTP events with request signing verification, thread formatting, media, and interactive approvals |
-| **Email (IMAP/SMTP)** | `channels.email` | Authenticated IMAP polling with durable cursors, SMTP outbox with reconciliation, attachments, and owner notices |
-| **Matrix** | `channels.matrix` | Native Matrix sync and E2EE support (`matrix-native` capability on Linux), media, and message formatting |
-| **HTTP Chat, A2A & MCP** | `channels.http` (`127.0.0.1:8284`) | OpenAI-compatible `/v1/chat/completions` & `/v1/models`, durable approvals/clarifications, Command Center control, Agent-to-Agent (A2A) federation, and optional HTTP `/v1/mcp` guarded by scoped API keys (`aura apikey`) |
-| **Webhooks** | `webhook` | Signed inbound webhook listener with keyring verification, rate limiting, and zero-LLM trigger dispatch |
-| **MCP Server (stdio)** | `mcp_server` (`aura mcp serve`) | Exposes allowlisted read/safe Aura operations to external MCP clients over stdio |
+| **First-Party App / Web / Desktop** | `channels.app` (`127.0.0.1:8285`) | Embedded [Web Workspace](/clients/web-workspace), [Desktop App](/clients/desktop), [Mobile App](/clients/mobile), multiplexed WebSocket (`/v1/app/realtime`), durable approvals, Talk Mode audio, A2UI/MCP canvas, push notifications (APNs, FCM, UnifiedPush), and native `app:owner` broadcast inbox |
+| **Interactive Terminal** | `terminal` (`aura chat`) | Local TTY and `--plain` console with slash commands, inline approvals, clarifications, and crash-safe resume |
+| **Discord** | `channels.discord` | Multi-account bot gateway, allowlisted IDs, auto-threads, media/vision, durable approvals, clarifications, slash commands, handoffs, and optional live voice (`voice-native` with Opus/AEAD/DAVE E2EE) |
+| **Telegram** | `channels.telegram` | Durable long polling or authenticated webhook mode, allowlisted users/groups/forum topics, media/vision/voice, inline approval/clarification cards, non-blocking command progress, and broadcasts |
+| **Slack** | `channels.slack` | Socket Mode and Events API with request signing, durable dedupe, thread formatting, media, effect receipts, and single-use approvals |
+| **Email (IMAP/SMTP)** | `channels.email` | Per-persona IMAP polling with DMARC verification, thread sessions, Effect Journal SMTP replies, attachments, and `email_send` |
+| **Matrix** | `channels.matrix` | Native Matrix sync with encrypted SQLite Olm/Megolm E2EE (`matrix-native` on Linux), media, and deterministic effect receipts |
+| **HTTP Chat, A2A & MCP** | `channels.http` (`127.0.0.1:8284`) | OpenAI-compatible `/v1/chat/completions` & `/v1/models`, `/v1/approvals*`, `/v1/clarifications*`, `/v1/command-center/runs*` SSE, A2A federation, and optional HTTP `/v1/mcp` guarded by scoped API keys (`aura apikey`) |
+| **Inbound Webhooks** | `webhook` | HMAC-signed inbound webhook listener with key rotation, replay-safe admission, status polling, and zero-LLM pre-check script triggers |
+| **MCP Server (stdio)** | `mcp_server` (`aura mcp serve`) | Exposes strictly allowlisted non-host Aura operations to external MCP clients over stdio |
 
 ## Shipped Tools & Capabilities
 
-### Filesystem & Coding
+### Filesystem, Git, LSP & Execution
 
-- **Workspace Filesystem (`internal/modules/filesystem`):** `read_file`, `write_file`, `edit_file`, `multi_edit`, `delete_file`, `move_file`, `list_dir`, `grep_search`, `find_files`, and `inspect_image` scoped strictly inside `tools.workspace` with automatic turn checkpoints (`tools.checkpoints`).
-- **Native Local Git (`tools.git`, opt-in):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_commit`, and `git_push` (with configurable diff limits, timeouts, and optional `ssh_identity_file`).
-- **Language Server Protocol (`lsp`):** Semantic code intelligence (`lsp_query`) with built-in language profiles for **Go**, **TypeScript**, **Python**, **Rust**, **C++**, and **Bash**.
+- **Workspace Filesystem:** `read_file`, `write_file`, `edit_file`, atomic `multi_edit`, `delete_file`, `move_file`, `list_dir`, `grep_search`, `find_files`, and `inspect_image` confined strictly inside `tools.workspace` with automatic turn checkpoints (`/rewind`).
+- **Native Local Git (`tools.git`, opt-in):** `git_status`, `git_diff`, `git_log`, `git_branch`, `git_commit`, and `git_push`.
+- **Language Server Protocol (`lsp_query`):** Read-only sandboxed semantic code intelligence for **Go**, **TypeScript**, **Python**, **Rust**, **C++**, and **Bash**.
+- **Shell Execution & Background Jobs (`exec-linux`):** Landlock/seccomp/cgroup contained execution (`aura exec`) plus supervised background jobs (`exec(background: true)`, `exec.jobs-*`).
+- **Programmatic Batch Orchestration (`code_mode_run`):** Sandboxed Python 3 read-only batch tool calls over stdio JSON-RPC through `ToolBroker`.
+- **Sandboxed Code Interpreter (`code-interpreter`):** Pinned **Python**, **JavaScript (Node.js)**, and **Go** runtimes (`code_execute`, `aura interpreter`) with zero network and atomic artifact extraction.
+- **Headless Browser (`browser-linux`) & Desktop GUI (`desktop-linux`):** Pinned Chromium CDP (`aura browser`) and virtual or 5-gate opt-in live desktop automation (`aura desktop`).
 
-### Sandboxed Execution, Browser & Desktop Automation
+### Web, Memory, Knowledge & Orchestration
 
-- **Shell Execution (`exec-linux`):** Contained command execution with allowlists (`aura exec`), output truncation, and Linux Landlock/seccomp/cgroup enforcement.
-- **Code Interpreter (`code-interpreter`):** Executes pinned **Python**, **JavaScript (Node.js)**, and **Go** runtimes inside isolated, network-off run directories with bounded artifacts (`aura interpreter`).
-- **Headless Browser (`browser-linux`):** Pinned Chromium runtime controlled via CDP with proxy/port filtering (`allowed_ports: [80, 443]`), DOM/screenshot/download byte limits, and MIME-type allowlists (`aura browser`).
-- **Desktop GUI Automation (`desktop-linux`):** Virtual or opt-in Linux desktop GUI control managed under `aura desktop`.
+- **Web Fetch & Search (`public-web`, `provider-search`):** Bounded HTML-to-Markdown `web_fetch` and zero-key DuckDuckGo `web_search` with optional ordered fallback (`searxng`, `brave`, `tavily`, `duckduckgo`).
+- **Memory, Consolidation & Profile (`memory`, `profile`, `archive`):** FTS5 + hybrid semantic recall, idle Entity-Relation Graph & Procedural Playbooks, learned & static owner profiles, and signed/encrypted `aura-archive.v1` portability.
+- **Knowledge Base (`kb`):** Local document collections with `auto` or `on_demand` retrieval, trusted digest vouching (`aura kb trust`), and optional Gemini/OpenAI/Ollama embeddings.
+- **Planning, Workflows, Skills & Multi-Agent:** Plan Mode (`aura plan`), Todo lists (`aura todo`), Lasting Goals (`aura goals`), Declarative & Dynamic Workflows (`aura workflow`), `agentskills.io` Skills (`aura skills`), Subagents (`aura children`), Chief of Staff (`aura staff`), and Command Center (`aura center`).
 
-### Web, Memory, Knowledge & Planning
+### Multimodal & Real-World Integrations
 
-- **Web Fetch & Search (`public-web`, `provider-search`):** Bounded HTML-to-Markdown `fetch` with redirect/size limits, and zero-key DuckDuckGo web search with optional ordered fallback (`searxng`, `brave`, `tavily`, `duckduckgo`).
-- **Memory & User Profile (`memory`, `profile`):** Durable session memory summaries, FTS5 lexical recall, background consolidation, and learned owner profile facts (inspectable and forgettable via `aura memory` and `aura profile`).
-- **Knowledge Base (`kb`):** Local document collections with full-text search and optional semantic embeddings (`gemini`, `openai`, or local `ollama`).
-- **Planning, Goals, Workflows & Skills:** Structured `plan` / `todo` checklists, durable `goals`, declarative multi-step `workflow` definitions, reusable `skills`, specialist `staff` delegation, and multi-worker `center` (Command Center) runs.
-
-### Real-World Integrations
-
-- **Smart Home (`smarthome`):** Observe and control allowlisted **Home Assistant** entities (`aura home`).
-- **Consent-First Meetings (`meetings`):** Live meeting capture, private Q&A, structured synthesis, and owner-approved follow-ups (`aura meetings`).
-- **Voice, Talk Mode & Telephony (`voice`, `talk`, `telephony`):** Speech transcription/synthesis, real-time bidirectional Talk Mode, and two-direction voice telephony calls with disclosure policies and live call controls.
-- **Ambient & Paired Device Nodes (`ambient`, `nodes`):** Universal ambient spatial devices with zero-LLM rules, plus paired phone and desktop device capabilities (camera, screen capture, location, contacts, calendar, clipboard, notifications, SMS on `directFoss`, and desktop named actions).
-- **Purchases (`purchases`):** Prepare, approve, execute, and reconcile owner-approved purchases with single-use virtual cards.
-- **Image Generation (`image_generation`):** Generate and edit image artifacts via `gemini_imagen`, `openai_images`, `openai_compat_images`, or `comfyui`.
+- **Vision, Image Gen & Avatars:** Hardened vision decoder (`inspect_image`), multi-provider image generation (`aura images`), and 60fps audio-synced persona avatars (`aura avatar`).
+- **Voice, Talk Mode, Telephony & Meetings:** Voice notes/TTS (`aura voice`), Discord live voice (`voice-native`), full-duplex Talk Mode (`aura talk`), two-direction telephony (`aura telephony`), and consent-first Meeting Companion (`aura meetings`).
+- **Interactive Canvas (`canvas`):** Declarative A2UI v1 panels and origin-isolated MCP App iframes/WebViews.
+- **Smart Home, Ambient Bus, Device Nodes & Purchases:** Home Assistant control (`aura home`), universal ambient spatial nodes (`aura ambient`), paired phone/desktop device nodes (`aura nodes`), and biometric-gated single-use virtual card purchases (`aura purchases`).
 
 ## First-Party Connector Plugins
 
-Aura ships nine out-of-process connector plugins under `plugins/` that install into quarantine and require explicit owner review and approval (`aura plugin review` + `aura plugin approve`) before activating:
+Aura ships nine out-of-process connector plugins under `plugins/` that install into quarantine and require explicit owner review and approval (`aura plugin review` + `aura plugin approve`) before activating, with zero-downtime hot-reload (`aura plugin reload`) and optional signed curated registry discovery (`aura plugin search` / `aura plugin install`):
 
 | Plugin | Binary | Purpose |
 | --- | --- | --- |
