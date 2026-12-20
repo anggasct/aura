@@ -178,7 +178,7 @@ export function NodesSettingsScreen({
               data-testid="open-add-node-modal-btn"
             >
               <PlusIcon size={14} />
-              <span>+ Add / Pair Node</span>
+              <span>Add / Pair Node</span>
             </button>
           </div>
         </div>
@@ -187,7 +187,7 @@ export function NodesSettingsScreen({
           <p className="card-subtitle">
             {loading
               ? 'Loading paired devices...'
-              : 'No remote nodes paired yet. Click + Add / Pair Node to generate a role-bound pairing code.'}
+              : 'No remote nodes paired yet. Click Add / Pair Node to generate a role-bound pairing code.'}
           </p>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

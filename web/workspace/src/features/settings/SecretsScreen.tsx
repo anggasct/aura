@@ -4,7 +4,7 @@ import { FingerprintIcon, GlobeIcon, PlusIcon, ServerNodeIcon, TrashIcon } from 
 
 interface SecretsScreenProps {
   secrets: SecretMeta[];
-  onPutSecret: (name: string, value: string, meshScope: 'global' | 'node_local') => Promise<void>;
+  onPutSecret: (name: string, value: string, meshScope: 'global' | 'node_local') => Promise<boolean | void>;
   onDeleteSecret: (name: string) => Promise<void>;
 }
 
@@ -12,13 +12,34 @@ export function SecretsScreen({ secrets, onPutSecret, onDeleteSecret }: SecretsS
   const [name, setName] = useState('');
   const [value, setValue] = useState('');
   const [meshScope, setMeshScope] = useState<'global' | 'node_local'>('global');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !value.trim()) return;
-    await onPutSecret(name.trim(), value, meshScope);
-    setName('');
-    setValue('');
+    if (!name.trim() || !value.trim() || busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const committed = await onPutSecret(name.trim(), value, meshScope);
+      if (committed !== false) {
+        setName('');
+        setValue('');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to store secret');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (secretName: string) => {
+    setError(null);
+    try {
+      await onDeleteSecret(secretName);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete secret');
+    }
   };
 
   return (
@@ -36,6 +57,12 @@ export function SecretsScreen({ secrets, onPutSecret, onDeleteSecret }: SecretsS
             <FingerprintIcon size={12} /> Passkey Required for Every Write / Delete
           </span>
         </div>
+
+        {error && (
+          <div className="banner banner-danger" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
 
         <form onSubmit={(e) => void handleSubmit(e)} className="grid-2" style={{ alignItems: 'end' }}>
           <div className="field">
@@ -80,7 +107,7 @@ export function SecretsScreen({ secrets, onPutSecret, onDeleteSecret }: SecretsS
             />
           </div>
           <div className="row-actions">
-            <button type="submit" className="btn btn-primary" disabled={!name.trim() || !value.trim()}>
+            <button type="submit" className="btn btn-primary" disabled={!name.trim() || !value.trim() || busy}>
               <PlusIcon size={16} />
               <span>Add / Rotate Secret</span>
             </button>
@@ -125,7 +152,7 @@ export function SecretsScreen({ secrets, onPutSecret, onDeleteSecret }: SecretsS
                         type="button"
                         className="btn btn-ghost btn-icon"
                         aria-label={`Delete secret ${s.name}`}
-                        onClick={() => void onDeleteSecret(s.name)}
+                        onClick={() => void handleDelete(s.name)}
                       >
                         <TrashIcon size={15} />
                       </button>

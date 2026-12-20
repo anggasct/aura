@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AuraWorkspaceClient } from '../../api/client';
+import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
 import type {
   ConfigDocumentResponse,
   ConfigRevision,
@@ -11,6 +11,7 @@ import type {
   ProjectView,
   SecretMeta,
   SettingsSection,
+  TestConnectionResponse,
   WebAuthnCredentialInfo,
 } from '../../api/types';
 import {
@@ -65,6 +66,50 @@ interface PendingPasskeyAction {
   reasons: string[];
   diffs: FieldDiff[];
   execute: () => Promise<void>;
+  onCancel?: () => void;
+}
+
+interface AvatarProfileRecord {
+  agent_id: string;
+  preset_id?: string;
+  display_scope?: string;
+  render_quality?: string;
+  accent_token?: string;
+}
+
+const CANONICAL_PROVIDER_HOSTS: Record<string, string> = {
+  openai: 'api.openai.com',
+  anthropic: 'api.anthropic.com',
+  gemini: 'generativelanguage.googleapis.com',
+  openrouter: 'openrouter.ai',
+  discord: 'discord.com',
+  telegram: 'api.telegram.org',
+};
+
+const CANONICAL_PROBE_URLS: Record<string, string> = {
+  openai: 'https://api.openai.com/v1/models',
+  anthropic: 'https://api.anthropic.com/v1/models',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta/models',
+  openrouter: 'https://openrouter.ai/api/v1/models',
+  discord: 'https://discord.com/api/v10/users/@me',
+  telegram: 'https://api.telegram.org',
+};
+
+function isPrivateOrLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return false;
+    if (host === 'localhost' || host === '::1' || host.endsWith('.local')) return true;
+    if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    const match172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+    if (match172 && Number(match172[1]) >= 16 && Number(match172[1]) <= 31) return true;
+    if (/^(fc|fd)[0-9a-f]{2}:/i.test(host)) return true;
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
@@ -128,6 +173,7 @@ export function SettingsHub({
   const [secrets, setSecrets] = useState<SecretMeta[]>([]);
   const [revisions, setRevisions] = useState<ConfigRevision[]>([]);
   const [passkeys, setPasskeys] = useState<WebAuthnCredentialInfo[]>([]);
+  const [avatarProfiles, setAvatarProfiles] = useState<AvatarProfileRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
   const [passkeyModal, setPasskeyModal] = useState<PendingPasskeyAction | null>(null);
@@ -139,12 +185,16 @@ export function SettingsHub({
   const refreshAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [cfgDoc, schemaRes, secList, revList, pkList] = await Promise.all([
+      const [cfgDoc, schemaRes, secList, revList, pkList, avatarList] = await Promise.all([
         client.getConfig(),
         client.getSchema().catch(() => ({ schema: null, etag: null })),
         client.listSecrets().catch(() => []),
         client.listRevisions(50).catch(() => []),
         client.listWebAuthnCredentials().catch(() => []),
+        client.bridge
+          .request<{ profiles?: AvatarProfileRecord[] }>('/v1/app/avatars/profiles', { method: 'GET' })
+          .then((res) => res.profiles || [])
+          .catch(() => []),
       ]);
       setDoc(cfgDoc);
       setSchema(schemaRes.schema);
@@ -152,6 +202,7 @@ export function SettingsHub({
       setSecrets(secList);
       setRevisions(revList);
       setPasskeys(pkList);
+      setAvatarProfiles(avatarList);
     } catch (err) {
       setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to load configuration' });
     } finally {
@@ -172,200 +223,360 @@ export function SettingsHub({
     patch: Record<string, unknown>,
     reason: string,
     meshScope?: 'global' | 'node_local',
-  ) => {
-    if (!doc) return;
+    onCommitted?: () => Promise<void>,
+  ): Promise<boolean> => {
+    if (!doc) return false;
     setNotice(null);
-    const plan = await client.validatePatch(doc.active_revision, patch, meshScope);
-    if (!plan.valid) {
-      const msg = (plan.errors || []).map((e) => `${e.path}: ${e.message}`).join('; ') || 'Validation failed';
-      setNotice({ kind: 'danger', text: msg });
-      return;
-    }
-    if (!plan.biometric_required) {
-      const res = await client.applyPatch({
-        baseRevision: doc.active_revision,
-        patch,
-        meshScope,
-        reason,
-      });
-      setNotice({
-        kind: 'success',
-        text: `Committed revision #${res.revision} (${res.reloaded_subsystems?.join(', ') || 'applied'}).`,
-      });
-      await refreshAll();
-      return;
-    }
-
-    setPasskeyModal({
-      title: 'Confirm Protected Configuration Change',
-      description: 'Verify with your WebAuthn Passkey to sign this revision under aura-config-apply-v1.',
-      reasons: plan.biometric_reasons || [],
-      diffs: plan.diff,
-      execute: async () => {
-        const ch = await client.issueChallenge('config_apply', doc.active_revision, plan.canonical_patch_sha256);
-        const proof = await client.bridge.signUnlockChallenge({
-          domain: 'config',
-          nonce: ch.nonce,
-          deviceId: ch.device_id,
-          baseRevision: ch.base_revision,
-          payloadSha256: ch.payload_sha256,
-          webauthnOptions: ch.webauthn_options,
-        });
+    try {
+      const plan = await client.validatePatch(doc.active_revision, patch, meshScope);
+      if (!plan.valid) {
+        const msg = (plan.errors || []).map((e) => `${e.path}: ${e.message}`).join('; ') || 'Validation failed';
+        setNotice({ kind: 'danger', text: msg });
+        return false;
+      }
+      if (!plan.biometric_required) {
         const res = await client.applyPatch({
           baseRevision: doc.active_revision,
           patch,
           meshScope,
           reason,
-          unlockProof: proof,
         });
-        setPasskeyModal(null);
-        setNotice({ kind: 'success', text: `Verified revision #${res.revision} committed.` });
+        let postCommitError: string | null = null;
+        if (onCommitted) {
+          try {
+            await onCommitted();
+          } catch (postErr) {
+            postCommitError = postErr instanceof Error ? postErr.message : 'Post-commit update failed';
+          }
+        }
+        setNotice(
+          postCommitError
+            ? {
+                kind: 'danger',
+                text: `Committed revision #${res.revision}, but follow-up update failed: ${postCommitError}`,
+              }
+            : {
+                kind: 'success',
+                text: `Committed revision #${res.revision} (${res.reloaded_subsystems?.join(', ') || 'applied'}).`,
+              },
+        );
         await refreshAll();
-      },
-    });
+        return true;
+      }
+
+      return await new Promise<boolean>((resolve) => {
+        setPasskeyModal({
+          title: 'Confirm Protected Configuration Change',
+          description: 'Verify with your WebAuthn Passkey to sign this revision under aura-config-apply-v1.',
+          reasons: plan.biometric_reasons || [],
+          diffs: plan.diff,
+          onCancel: () => resolve(false),
+          execute: async () => {
+            const ch = await client.issueChallenge('config_apply', doc.active_revision, plan.canonical_patch_sha256);
+            const proof = await client.bridge.signUnlockChallenge({
+              domain: 'config',
+              nonce: ch.nonce,
+              deviceId: ch.device_id,
+              baseRevision: ch.base_revision,
+              payloadSha256: ch.payload_sha256,
+              webauthnOptions: ch.webauthn_options,
+            });
+            const res = await client.applyPatch({
+              baseRevision: doc.active_revision,
+              patch,
+              meshScope,
+              reason,
+              unlockProof: proof,
+            });
+            setPasskeyModal(null);
+            let postCommitError: string | null = null;
+            if (onCommitted) {
+              try {
+                await onCommitted();
+              } catch (postErr) {
+                postCommitError = postErr instanceof Error ? postErr.message : 'Post-commit update failed';
+              }
+            }
+            setNotice(
+              postCommitError
+                ? {
+                    kind: 'danger',
+                    text: `Verified revision #${res.revision} committed, but follow-up update failed: ${postCommitError}`,
+                  }
+                : { kind: 'success', text: `Verified revision #${res.revision} committed.` },
+            );
+            await refreshAll();
+            resolve(true);
+          },
+        });
+      });
+    } catch (err) {
+      setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to apply configuration patch' });
+      return false;
+    }
   };
 
-  const handlePutSecret = async (name: string, value: string, meshScope: 'global' | 'node_local') => {
-    if (!doc) return;
-    setNotice(null);
-    const payloadSHA = await sha256Hex(canonicalJson({ name, mesh_scope: meshScope }));
-    setPasskeyModal({
-      title: `Write Vault Secret vault://${name}`,
-      description: 'Every secret write or rotation requires WebAuthn Passkey verification.',
-      reasons: ['secret_write'],
-      diffs: [],
-      execute: async () => {
-        const ch = await client.issueChallenge('secret_write', doc.active_revision, payloadSHA);
-        const proof = await client.bridge.signUnlockChallenge({
-          domain: 'config',
-          nonce: ch.nonce,
-          deviceId: ch.device_id,
-          baseRevision: ch.base_revision,
-          payloadSha256: ch.payload_sha256,
-          webauthnOptions: ch.webauthn_options,
+  const handleTestConnection = async (params: {
+    kind: string;
+    provider?: string;
+    baseUrl?: string;
+    credentialRef?: string;
+    allowPrivateEndpoint?: boolean;
+  }): Promise<TestConnectionResponse> => {
+    const providerKey = (params.provider || '').trim().toLowerCase();
+    const resolvedBaseUrl =
+      params.baseUrl?.trim() || (providerKey === 'ollama' ? 'http://127.0.0.1:11434/api/tags' : '');
+    const allowPrivate =
+      Boolean(params.allowPrivateEndpoint) ||
+      providerKey === 'ollama' ||
+      (resolvedBaseUrl ? isPrivateOrLoopbackUrl(resolvedBaseUrl) : false);
+    const credRef = (params.credentialRef || '').trim();
+    const canonicalHost = CANONICAL_PROVIDER_HOSTS[providerKey] || '';
+    let targetHost = canonicalHost;
+    if (resolvedBaseUrl) {
+      try {
+        targetHost = new URL(resolvedBaseUrl).hostname.toLowerCase();
+      } catch {
+        targetHost = '';
+      }
+    }
+    const isCanonical = Boolean(canonicalHost && targetHost === canonicalHost);
+    const requiresUnlock = allowPrivate || (Boolean(credRef) && !isCanonical);
+
+    const runWithPasskey = async (): Promise<TestConnectionResponse> => {
+      const baseRevision = doc?.active_revision ?? 0;
+      const probeURL = resolvedBaseUrl || CANONICAL_PROBE_URLS[providerKey] || '';
+      const payloadSHA = await sha256Hex(
+        canonicalJson({
+          action: 'test_connection',
+          allow_private_endpoint: allowPrivate,
+          base_url: probeURL,
+          credential_ref: credRef,
+        }),
+      );
+      return await new Promise<TestConnectionResponse>((resolve, reject) => {
+        setPasskeyModal({
+          title: 'Confirm Connection Probe',
+          description:
+            'Passkey verification is required to probe private/local endpoints or send vault:// credentials to a custom host.',
+          reasons: [allowPrivate ? 'private_endpoint_probe' : 'custom_host_credential_probe'],
+          diffs: [],
+          onCancel: () => reject(new Error('Passkey verification cancelled.')),
+          execute: async () => {
+            const ch = await client.issueChallenge('config_apply', baseRevision, payloadSHA);
+            const proof = await client.bridge.signUnlockChallenge({
+              domain: 'config',
+              nonce: ch.nonce,
+              deviceId: ch.device_id,
+              baseRevision: ch.base_revision,
+              payloadSha256: ch.payload_sha256,
+              webauthnOptions: ch.webauthn_options,
+            });
+            const res = await client.testConnection({
+              kind: params.kind,
+              provider: params.provider,
+              baseUrl: resolvedBaseUrl || undefined,
+              credentialRef: credRef || undefined,
+              allowPrivateEndpoint: allowPrivate || undefined,
+              unlockProof: proof,
+            });
+            setPasskeyModal(null);
+            resolve(res);
+          },
         });
-        await client.putSecret({ name, value, meshScope, unlockProof: proof });
-        setPasskeyModal(null);
-        setNotice({ kind: 'success', text: `Stored vault://${name} securely.` });
-        await refreshAll();
-      },
-    });
+      });
+    };
+
+    if (requiresUnlock) {
+      return await runWithPasskey();
+    }
+
+    try {
+      return await client.testConnection({
+        kind: params.kind,
+        provider: params.provider,
+        baseUrl: resolvedBaseUrl || undefined,
+        credentialRef: credRef || undefined,
+        allowPrivateEndpoint: allowPrivate || undefined,
+      });
+    } catch (err) {
+      if (err instanceof AuraApiError && err.code === 'config_unlock_required') {
+        return await runWithPasskey();
+      }
+      throw err;
+    }
+  };
+
+  const handlePutSecret = async (
+    name: string,
+    value: string,
+    meshScope: 'global' | 'node_local',
+  ): Promise<boolean> => {
+    if (!doc) return false;
+    setNotice(null);
+    try {
+      const payloadSHA = await sha256Hex(canonicalJson({ name, mesh_scope: meshScope }));
+      return await new Promise<boolean>((resolve) => {
+        setPasskeyModal({
+          title: `Write Vault Secret vault://${name}`,
+          description: 'Every secret write or rotation requires WebAuthn Passkey verification.',
+          reasons: ['secret_write'],
+          diffs: [],
+          onCancel: () => resolve(false),
+          execute: async () => {
+            const ch = await client.issueChallenge('secret_write', doc.active_revision, payloadSHA);
+            const proof = await client.bridge.signUnlockChallenge({
+              domain: 'config',
+              nonce: ch.nonce,
+              deviceId: ch.device_id,
+              baseRevision: ch.base_revision,
+              payloadSha256: ch.payload_sha256,
+              webauthnOptions: ch.webauthn_options,
+            });
+            await client.putSecret({ name, value, meshScope, unlockProof: proof });
+            setPasskeyModal(null);
+            setNotice({ kind: 'success', text: `Stored vault://${name} securely.` });
+            await refreshAll();
+            resolve(true);
+          },
+        });
+      });
+    } catch (err) {
+      setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to store secret' });
+      return false;
+    }
   };
 
   const handleDeleteSecret = async (name: string) => {
     if (!doc) return;
     setNotice(null);
-    const payloadSHA = await sha256Hex(canonicalJson({ name, force: false }));
-    setPasskeyModal({
-      title: `Delete Vault Secret vault://${name}`,
-      description: 'Confirm deletion with your WebAuthn Passkey.',
-      reasons: ['secret_delete'],
-      diffs: [],
-      execute: async () => {
-        const ch = await client.issueChallenge('secret_delete', doc.active_revision, payloadSHA);
-        const proof = await client.bridge.signUnlockChallenge({
-          domain: 'config',
-          nonce: ch.nonce,
-          deviceId: ch.device_id,
-          baseRevision: ch.base_revision,
-          payloadSha256: ch.payload_sha256,
-          webauthnOptions: ch.webauthn_options,
-        });
-        await client.deleteSecret(name, false, proof);
-        setPasskeyModal(null);
-        setNotice({ kind: 'success', text: `Deleted vault://${name}.` });
-        await refreshAll();
-      },
-    });
+    try {
+      const payloadSHA = await sha256Hex(canonicalJson({ name, force: false }));
+      setPasskeyModal({
+        title: `Delete Vault Secret vault://${name}`,
+        description: 'Confirm deletion with your WebAuthn Passkey.',
+        reasons: ['secret_delete'],
+        diffs: [],
+        execute: async () => {
+          const ch = await client.issueChallenge('secret_delete', doc.active_revision, payloadSHA);
+          const proof = await client.bridge.signUnlockChallenge({
+            domain: 'config',
+            nonce: ch.nonce,
+            deviceId: ch.device_id,
+            baseRevision: ch.base_revision,
+            payloadSha256: ch.payload_sha256,
+            webauthnOptions: ch.webauthn_options,
+          });
+          await client.deleteSecret(name, false, proof);
+          setPasskeyModal(null);
+          setNotice({ kind: 'success', text: `Deleted vault://${name}.` });
+          await refreshAll();
+        },
+      });
+    } catch (err) {
+      setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to delete secret' });
+    }
   };
 
   const handleRollback = async (targetRevision: number) => {
     if (!doc) return;
     setNotice(null);
-    const reason = `rollback to revision ${targetRevision}`;
-    const payloadSHA = await sha256Hex(
-      canonicalJson({ action: 'config_rollback', target_revision: targetRevision, reason }),
-    );
-    setPasskeyModal({
-      title: `Forward Rollback to Revision #${targetRevision}`,
-      description: 'Creates a new forward revision restoring the selected snapshot.',
-      reasons: ['config_rollback'],
-      diffs: [],
-      execute: async () => {
-        const ch = await client.issueChallenge('config_rollback', doc.active_revision, payloadSHA);
-        const proof = await client.bridge.signUnlockChallenge({
-          domain: 'config',
-          nonce: ch.nonce,
-          deviceId: ch.device_id,
-          baseRevision: ch.base_revision,
-          payloadSha256: ch.payload_sha256,
-          webauthnOptions: ch.webauthn_options,
-        });
-        const res = await client.rollback({
-          baseRevision: doc.active_revision,
-          targetRevision,
-          reason,
-          unlockProof: proof,
-        });
-        setPasskeyModal(null);
-        setNotice({ kind: 'success', text: `Rolled back via forward revision #${res.revision}.` });
-        await refreshAll();
-      },
-    });
+    try {
+      const reason = `rollback to revision ${targetRevision}`;
+      const payloadSHA = await sha256Hex(
+        canonicalJson({ action: 'config_rollback', target_revision: targetRevision, reason }),
+      );
+      setPasskeyModal({
+        title: `Forward Rollback to Revision #${targetRevision}`,
+        description: 'Creates a new forward revision restoring the selected snapshot.',
+        reasons: ['config_rollback'],
+        diffs: [],
+        execute: async () => {
+          const ch = await client.issueChallenge('config_rollback', doc.active_revision, payloadSHA);
+          const proof = await client.bridge.signUnlockChallenge({
+            domain: 'config',
+            nonce: ch.nonce,
+            deviceId: ch.device_id,
+            baseRevision: ch.base_revision,
+            payloadSha256: ch.payload_sha256,
+            webauthnOptions: ch.webauthn_options,
+          });
+          const res = await client.rollback({
+            baseRevision: doc.active_revision,
+            targetRevision,
+            reason,
+            unlockProof: proof,
+          });
+          setPasskeyModal(null);
+          setNotice({ kind: 'success', text: `Rolled back via forward revision #${res.revision}.` });
+          await refreshAll();
+        },
+      });
+    } catch (err) {
+      setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to prepare rollback' });
+    }
   };
 
   const handleImportYAML = async (yaml: string) => {
     if (!doc) return;
     setNotice(null);
-    const payloadSHA = await sha256Hex(canonicalJson({ action: 'config_import', yaml }));
-    setPasskeyModal({
-      title: 'Import Configuration YAML',
-      description: 'Validates all fields and commits an atomic revision.',
-      reasons: ['config_import'],
-      diffs: [],
-      execute: async () => {
-        const ch = await client.issueChallenge('config_import', doc.active_revision, payloadSHA);
-        const proof = await client.bridge.signUnlockChallenge({
-          domain: 'config',
-          nonce: ch.nonce,
-          deviceId: ch.device_id,
-          baseRevision: ch.base_revision,
-          payloadSha256: ch.payload_sha256,
-          webauthnOptions: ch.webauthn_options,
-        });
-        const res = await client.importYAML({ baseRevision: doc.active_revision, yaml, unlockProof: proof });
-        setPasskeyModal(null);
-        setNotice({ kind: 'success', text: `Imported YAML as revision #${res.revision}.` });
-        await refreshAll();
-      },
-    });
+    try {
+      const payloadSHA = await sha256Hex(canonicalJson({ action: 'config_import', yaml }));
+      setPasskeyModal({
+        title: 'Import Configuration YAML',
+        description: 'Validates all fields and commits an atomic revision.',
+        reasons: ['config_import'],
+        diffs: [],
+        execute: async () => {
+          const ch = await client.issueChallenge('config_import', doc.active_revision, payloadSHA);
+          const proof = await client.bridge.signUnlockChallenge({
+            domain: 'config',
+            nonce: ch.nonce,
+            deviceId: ch.device_id,
+            baseRevision: ch.base_revision,
+            payloadSha256: ch.payload_sha256,
+            webauthnOptions: ch.webauthn_options,
+          });
+          const res = await client.importYAML({ baseRevision: doc.active_revision, yaml, unlockProof: proof });
+          setPasskeyModal(null);
+          setNotice({ kind: 'success', text: `Imported YAML as revision #${res.revision}.` });
+          await refreshAll();
+        },
+      });
+    } catch (err) {
+      setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to prepare YAML import' });
+    }
   };
 
   const handleRestart = async () => {
     if (!doc) return;
     setNotice(null);
-    const reason = 'activate pending tier 2 changes';
-    const payloadSHA = await sha256Hex(canonicalJson({ action: 'system_restart', reason }));
-    setPasskeyModal({
-      title: 'Restart Aura Daemon',
-      description: 'Gracefully drains active turns and restarts to activate pending Tier 2 changes.',
-      reasons: ['system_restart'],
-      diffs: [],
-      execute: async () => {
-        const ch = await client.issueChallenge('system_restart', doc.active_revision, payloadSHA);
-        const proof = await client.bridge.signUnlockChallenge({
-          domain: 'config',
-          nonce: ch.nonce,
-          deviceId: ch.device_id,
-          baseRevision: ch.base_revision,
-          payloadSha256: ch.payload_sha256,
-          webauthnOptions: ch.webauthn_options,
-        });
-        await client.restartSystem(reason, proof);
-        setPasskeyModal(null);
-        setNotice({ kind: 'success', text: 'Graceful restart scheduled.' });
-      },
-    });
+    try {
+      const reason = 'activate pending tier 2 changes';
+      const payloadSHA = await sha256Hex(canonicalJson({ action: 'system_restart', reason }));
+      setPasskeyModal({
+        title: 'Restart Aura Daemon',
+        description: 'Gracefully drains active turns and restarts to activate pending Tier 2 changes.',
+        reasons: ['system_restart'],
+        diffs: [],
+        execute: async () => {
+          const ch = await client.issueChallenge('system_restart', doc.active_revision, payloadSHA);
+          const proof = await client.bridge.signUnlockChallenge({
+            domain: 'config',
+            nonce: ch.nonce,
+            deviceId: ch.device_id,
+            baseRevision: ch.base_revision,
+            payloadSha256: ch.payload_sha256,
+            webauthnOptions: ch.webauthn_options,
+          });
+          await client.restartSystem(reason, proof);
+          setPasskeyModal(null);
+          setNotice({ kind: 'success', text: 'Graceful restart scheduled.' });
+        },
+      });
+    } catch (err) {
+      setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to prepare restart' });
+    }
   };
 
   const handleRegisterPasskey = async () => {
@@ -477,7 +688,7 @@ export function SettingsHub({
               doc={doc}
               secrets={secrets}
               onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
-              onTestConnection={(params) => client.testConnection(params)}
+              onTestConnection={handleTestConnection}
               onDiscoverModels={(params) => client.discoverModels(params)}
             />
           )}
@@ -485,9 +696,30 @@ export function SettingsHub({
             <PersonasScreen
               key={`personas-${doc.active_revision}`}
               doc={doc}
-              onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
+              avatarProfiles={avatarProfiles}
+              onApplyPatch={(patch, reason, onCommitted) =>
+                applyWithOptionalPasskey(patch, reason, undefined, onCommitted)
+              }
               onSaveAvatar={async (agentId, payload) => {
-                await client.setAvatarProfile(agentId, payload);
+                try {
+                  const res = await client.setAvatarProfile(agentId, payload);
+                  const saved = (res.profile || {}) as Partial<AvatarProfileRecord>;
+                  setAvatarProfiles((prev) => [
+                    ...prev.filter((p) => p.agent_id !== agentId),
+                    {
+                      agent_id: agentId,
+                      preset_id: String(saved.preset_id || payload.preset_id),
+                      display_scope: String(saved.display_scope || payload.display_scope),
+                      render_quality: String(saved.render_quality || payload.render_quality),
+                      accent_token: String(saved.accent_token || payload.accent_token),
+                    },
+                  ]);
+                  setNotice({ kind: 'success', text: `Updated avatar profile for ${agentId}.` });
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : 'Failed to save avatar profile';
+                  setNotice({ kind: 'danger', text: msg });
+                  throw err;
+                }
               }}
             />
           )}
@@ -505,7 +737,7 @@ export function SettingsHub({
               doc={doc}
               secrets={secrets}
               onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
-              onTestConnection={(params) => client.testConnection(params)}
+              onTestConnection={handleTestConnection}
             />
           )}
           {section === 'security' && (
@@ -557,7 +789,11 @@ export function SettingsHub({
             await passkeyModal.execute();
           }
         }}
-        onCancel={() => setPasskeyModal(null)}
+        onCancel={() => {
+          const pending = passkeyModal;
+          setPasskeyModal(null);
+          pending?.onCancel?.();
+        }}
       />
     </div>
   );

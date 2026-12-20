@@ -252,7 +252,11 @@ function A2UIForm({
               onChange={(e) => {
                 const raw = e.target.value;
                 const parsed =
-                  child.input_kind === 'number' || child.input_kind === 'slider' ? Number(raw) : raw;
+                  child.input_kind === 'number' || child.input_kind === 'slider'
+                    ? raw === ''
+                      ? ''
+                      : Number(raw)
+                    : raw;
                 setValues((prev) => ({ ...prev, [fieldName]: parsed }));
               }}
             />

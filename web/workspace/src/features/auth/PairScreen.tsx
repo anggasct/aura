@@ -29,14 +29,37 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
   const handleParseQRPayload = (raw: string) => {
     setSetupCode(raw);
     const trimmed = raw.trim();
+    if (trimmed.toLowerCase().startsWith('aura://pair')) {
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'aura:' && parsed.hostname.toLowerCase() === 'pair') {
+          const code = (parsed.searchParams.get('code') || parsed.searchParams.get('setup_code') || '').trim();
+          const fp = (parsed.searchParams.get('fp') || parsed.searchParams.get('fingerprint') || '').trim();
+          if (code) {
+            setSetupCode(code);
+          }
+          if (fp) {
+            setExpectedFingerprint(fp);
+          }
+          return;
+        }
+      } catch {
+        return;
+      }
+    }
     if (trimmed.startsWith('{')) {
       try {
-        const parsed = JSON.parse(trimmed) as { setup_code?: string; code?: string; fingerprint?: string };
+        const parsed = JSON.parse(trimmed) as {
+          setup_code?: string;
+          code?: string;
+          fingerprint?: string;
+          fp?: string;
+        };
         if (parsed.setup_code || parsed.code) {
           setSetupCode(parsed.setup_code || parsed.code || '');
         }
-        if (parsed.fingerprint) {
-          setExpectedFingerprint(parsed.fingerprint);
+        if (parsed.fingerprint || parsed.fp) {
+          setExpectedFingerprint(parsed.fingerprint || parsed.fp || '');
         }
       } catch {
         return;
@@ -184,14 +207,14 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div className="field">
               <label className="field-label" htmlFor="pair-setup-code">
-                Pairing Setup Code or QR JSON Payload
+                Pairing Setup Code, aura://pair URI, or QR JSON Payload
               </label>
               <input
                 id="pair-setup-code"
                 className="input mono"
                 value={setupCode}
                 onChange={(e) => handleParseQRPayload(e.target.value)}
-                placeholder="Paste setup code or QR JSON"
+                placeholder="Paste setup code, aura://pair?..., or QR JSON"
                 autoComplete="off"
               />
             </div>

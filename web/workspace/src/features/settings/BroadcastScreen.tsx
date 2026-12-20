@@ -4,7 +4,7 @@ import { PhaseProgress } from '../../components/PhaseProgress';
 
 interface BroadcastScreenProps {
   doc: ConfigDocumentResponse;
-  onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<void>;
+  onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<boolean | void>;
 }
 
 export function BroadcastScreen({ doc, onApplyPatch }: BroadcastScreenProps) {
@@ -18,8 +18,10 @@ export function BroadcastScreen({ doc, onApplyPatch }: BroadcastScreenProps) {
   const [minDispatchGap, setMinDispatchGap] = useState(String(bcCfg.min_dispatch_gap || '5m'));
   const [maxDigestItems, setMaxDigestItems] = useState(String(bcCfg.max_digest_items ?? '10'));
   const [phase, setPhase] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSave = async () => {
+    setError(null);
     setPhase('Validating → Applying quiet hours → Reloading broadcast policy');
     try {
       await onApplyPatch(
@@ -37,6 +39,8 @@ export function BroadcastScreen({ doc, onApplyPatch }: BroadcastScreenProps) {
         },
         'update broadcast and quiet hours',
       );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save broadcast policy');
     } finally {
       setPhase(null);
     }
@@ -55,6 +59,11 @@ export function BroadcastScreen({ doc, onApplyPatch }: BroadcastScreenProps) {
       </div>
 
       {phase && <PhaseProgress label={phase} />}
+      {error && (
+        <div className="banner banner-danger" role="alert">
+          <span>{error}</span>
+        </div>
+      )}
 
       <div className="grid-2">
         <div className="field">

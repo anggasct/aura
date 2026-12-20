@@ -6,7 +6,7 @@ import { PhaseProgress } from '../../components/PhaseProgress';
 interface ChannelsScreenProps {
   doc: ConfigDocumentResponse;
   secrets: SecretMeta[];
-  onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<void>;
+  onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<boolean | void>;
   onTestConnection: (params: {
     kind: string;
     provider: string;
@@ -30,8 +30,10 @@ export function ChannelsScreen({ doc, secrets, onApplyPatch, onTestConnection }:
   const [emailEnabled, setEmailEnabled] = useState(Boolean(email.enabled));
   const [phase, setPhase] = useState<string | null>(null);
   const [probe, setProbe] = useState<TestConnectionResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSave = async () => {
+    setError(null);
     setPhase('Validating → Applying channel adapters → Reconnecting channels');
     try {
       await onApplyPatch(
@@ -47,6 +49,7 @@ export function ChannelsScreen({ doc, secrets, onApplyPatch, onTestConnection }:
                         name: String(discordAccounts[0]?.name || 'primary'),
                         bot_token_ref: discordTokenRef,
                       },
+                      ...discordAccounts.slice(1),
                     ],
                   }
                 : {}),
@@ -61,6 +64,7 @@ export function ChannelsScreen({ doc, secrets, onApplyPatch, onTestConnection }:
                         name: String(telegramAccounts[0]?.name || 'primary'),
                         bot_token_ref: telegramTokenRef,
                       },
+                      ...telegramAccounts.slice(1),
                     ],
                   }
                 : {}),
@@ -72,17 +76,22 @@ export function ChannelsScreen({ doc, secrets, onApplyPatch, onTestConnection }:
         },
         'update channels configuration',
       );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save channels configuration');
     } finally {
       setPhase(null);
     }
   };
 
   const handleProbe = async (provider: 'discord' | 'telegram', ref: string) => {
+    setError(null);
     setProbe(null);
     setPhase(`Probing ${provider} bot token`);
     try {
       const res = await onTestConnection({ kind: 'channel', provider, credentialRef: ref || undefined });
       setProbe(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to probe ${provider} connection`);
     } finally {
       setPhase(null);
     }
@@ -103,6 +112,11 @@ export function ChannelsScreen({ doc, secrets, onApplyPatch, onTestConnection }:
         </div>
 
         {phase && <PhaseProgress label={phase} />}
+        {error && (
+          <div className="banner banner-danger" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
         {probe && (
           <div className={`banner ${probe.ok ? 'banner-success' : 'banner-danger'}`}>
             <span className="row-actions">

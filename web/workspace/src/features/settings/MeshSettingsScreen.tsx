@@ -53,7 +53,7 @@ export function MeshSettingsScreen({
               data-testid="open-pair-mesh-modal-btn"
             >
               <PlusIcon size={14} />
-              <span>+ Add / Pair Node</span>
+              <span>Add / Pair Node</span>
             </button>
           </div>
         </div>
@@ -62,11 +62,15 @@ export function MeshSettingsScreen({
           <div className="card card-compact">
             <span className="field-hint">Station Role</span>
             <strong className="row-actions">
-              {meshStatus?.is_leader ? <GlobeIcon size={15} /> : <ServerNodeIcon size={15} />}
+              {!meshStatus?.enabled || meshStatus.is_leader ? <GlobeIcon size={15} /> : <ServerNodeIcon size={15} />}
               <span className="mono">{meshStatus?.enabled ? meshStatus.role : 'primary'}</span>
             </strong>
             <span className="field-hint">
-              {meshStatus?.is_leader ? 'Leader Lease Active' : 'Standby Fenced (Zero Duplicate Cron)'}
+              {!meshStatus?.enabled
+                ? 'Standalone Single Node (Mesh Sync Disabled)'
+                : meshStatus.is_leader
+                  ? 'Leader Lease Active'
+                  : 'Standby Fenced (Zero Duplicate Cron)'}
             </span>
           </div>
           <div className="card card-compact">
@@ -85,7 +89,7 @@ export function MeshSettingsScreen({
           <div className="row-actions">
             <ShieldLockIcon size={16} />
             <span>
-              Standalone nodes enrolled via <strong>+ Add / Pair Node</strong> join strictly in{' '}
+              Standalone nodes enrolled via <strong>Add / Pair Node</strong> join strictly in{' '}
               <code className="mono">standby</code> role so cron schedules, proactive jobs, and bots never double-fire.
             </span>
           </div>
