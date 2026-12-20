@@ -87,26 +87,26 @@ import dev.aura.mobile.ui.theme.AuraTouchTarget
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState = WorkspaceHubState(
-    showLiveAgents = true,
-    liveAgentsCount = state.activity.activeRunCount + state.activity.waitingCount,
-    showOperationsHub = true,
-    pendingHandoffsCount = state.operationsBadgeCount,
-    showLiveCanvas = state.canvasPanels.isNotEmpty(),
-    canvasPanelCount = state.canvasPanels.size,
-    showIntegrations = true,
-    showReviewerSafety = state.reviewerAvailable || state.hasOperation("security.status"),
-    showHealthEvolution = state.healthEvolutionAvailable,
-    showSmartHome = state.smartHomeAvailable,
-    showFiduciaryCenter = state.fiduciaryAvailable,
-    fiduciaryAlertCount = state.fiduciaryCenter.attentionCount,
-    showAmbientFleet = state.ambientFleetAvailable,
-    ambientNodeCount = state.ambientFleet.nodes.size,
-    showPrivacyEdge = state.privacyAvailable,
-    showMeshSync = state.meshAvailable,
-    meshAlertCount = if (state.meshSync.withholdingAlert) 1 else 0,
-    openApprovalsCount = state.openApprovalsCount,
-)
+fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
+    val onlineTargets = state.nodeTargets.count { it.online }
+    val haltedTargets = state.nodeTargets.count { it.panicHalted }
+    val onlineSpatial = state.ambientFleet.nodes.count { it.online }
+    return WorkspaceHubState(
+        showLiveAgents = true,
+        liveAgentsCount = state.activity.activeRunCount + state.activity.waitingCount,
+        showLiveCanvas = state.canvasPanels.isNotEmpty(),
+        canvasPanelCount = state.canvasPanels.size,
+        showOperationsHub = true,
+        pendingHandoffsCount = state.operationsBadgeCount,
+        showActiveNodes = true,
+        onlineNodesCount = onlineTargets + onlineSpatial,
+        totalNodesCount = state.nodeTargets.size + state.ambientFleet.nodes.size,
+        haltedNodesCount = haltedTargets,
+        showSmartHome = state.smartHomeAvailable,
+        showHealthEvolution = state.healthEvolutionAvailable,
+        openApprovalsCount = state.openApprovalsCount,
+    )
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -218,7 +218,8 @@ fun DrawerContent(
         state.operationsBadgeCount,
         state.canvasPanels.size,
         state.commandCatalog,
-        state.reviewerAvailable,
+        state.nodeTargets,
+        state.ambientFleet.nodes,
         state.healthEvolutionAvailable,
         state.smartHomeAvailable,
         state.openApprovalsCount,

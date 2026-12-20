@@ -38,7 +38,10 @@ import dev.aura.mobile.protocol.ConfigSchemaFetchResult
 import dev.aura.mobile.protocol.ConfigValidateRequest
 import dev.aura.mobile.protocol.ContinueSessionResponse
 import dev.aura.mobile.protocol.DeleteSessionResponse
+import dev.aura.mobile.protocol.ExecutionTarget
 import dev.aura.mobile.protocol.IdentityProof
+import dev.aura.mobile.protocol.IssuePairCodeRequest
+import dev.aura.mobile.protocol.IssuePairCodeResponse
 import dev.aura.mobile.protocol.ListApprovalsResponse
 import dev.aura.mobile.protocol.ListClarificationsResponse
 import dev.aura.mobile.protocol.ListSessionsResponse
@@ -52,6 +55,12 @@ import dev.aura.mobile.protocol.NodeCapabilityEnableResponse
 import dev.aura.mobile.protocol.NodeEventBatchRequest
 import dev.aura.mobile.protocol.NodeEventBatchResponse
 import dev.aura.mobile.protocol.NodeEventFrame
+import dev.aura.mobile.protocol.NodePanicResponse
+import dev.aura.mobile.protocol.NodeResumeRequest
+import dev.aura.mobile.protocol.NodeResumeResponse
+import dev.aura.mobile.protocol.NodeTargetsResponse
+import dev.aura.mobile.protocol.NodeWorkspaceApproveResponse
+import dev.aura.mobile.protocol.NodeWorkspaceDisableResponse
 import dev.aura.mobile.protocol.OperationChallengeRequest
 import dev.aura.mobile.protocol.OperationChallengeView
 import dev.aura.mobile.protocol.OperationExecuteOutcome
@@ -63,6 +72,8 @@ import dev.aura.mobile.protocol.OperationResultView
 import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.PairRedeemResponse
 import dev.aura.mobile.protocol.PairStatusResponse
+import dev.aura.mobile.protocol.PatchSessionRequest
+import dev.aura.mobile.protocol.PatchSessionResponse
 import dev.aura.mobile.protocol.PersonasResponse
 import dev.aura.mobile.protocol.PreviewStaleEnvelope
 import dev.aura.mobile.protocol.PushRegistrationRequest
@@ -145,6 +156,20 @@ class AuraApiClient(
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/identity"
         val response = httpClient.get(url) {
             parameter("nonce", nonceHex)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun issuePairCode(
+        baseUrl: String,
+        credential: String,
+        request: IssuePairCodeRequest,
+    ): IssuePairCodeResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/pair/code"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(IssuePairCodeRequest.serializer(), request))
         }
         return decodeOrThrow(response)
     }
@@ -435,6 +460,22 @@ class AuraApiClient(
         }
     }
 
+    suspend fun patchSessionExecutionTarget(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        executionTarget: ExecutionTarget,
+    ): PatchSessionResponse {
+        require(sessionId.isNotBlank()) { "invalid session_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$sessionId"
+        val response = httpClient.patch(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(PatchSessionRequest.serializer(), PatchSessionRequest(executionTarget)))
+        }
+        return decodeOrThrow(response)
+    }
+
     suspend fun setDeliveryMode(
         baseUrl: String,
         credential: String,
@@ -672,6 +713,76 @@ class AuraApiClient(
             header(HttpHeaders.Authorization, "Bearer $credential")
         }
         return decodeOrThrow<CanvasPanelEnvelope>(response).panel
+    }
+
+    suspend fun listNodeTargets(
+        baseUrl: String,
+        credential: String,
+    ): NodeTargetsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/targets"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun approveNodeWorkspace(
+        baseUrl: String,
+        credential: String,
+        deviceId: String,
+        workspaceAlias: String,
+    ): NodeWorkspaceApproveResponse {
+        require(deviceId.isNotBlank() && '/' !in deviceId) { "invalid device_id" }
+        require(workspaceAlias.isNotBlank() && '/' !in workspaceAlias) { "invalid workspace_alias" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$deviceId/workspaces/$workspaceAlias/approve"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun disableNodeWorkspace(
+        baseUrl: String,
+        credential: String,
+        deviceId: String,
+        workspaceAlias: String,
+    ): NodeWorkspaceDisableResponse {
+        require(deviceId.isNotBlank() && '/' !in deviceId) { "invalid device_id" }
+        require(workspaceAlias.isNotBlank() && '/' !in workspaceAlias) { "invalid workspace_alias" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$deviceId/workspaces/$workspaceAlias/disable"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun panicNode(
+        baseUrl: String,
+        credential: String,
+        deviceId: String,
+    ): NodePanicResponse {
+        require(deviceId.isNotBlank() && '/' !in deviceId) { "invalid device_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$deviceId/panic"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun resumeNode(
+        baseUrl: String,
+        credential: String,
+        deviceId: String,
+        request: NodeResumeRequest = NodeResumeRequest(),
+    ): NodeResumeResponse {
+        require(deviceId.isNotBlank() && '/' !in deviceId) { "invalid device_id" }
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$deviceId/resume"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(NodeResumeRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
     }
 
     suspend fun getNodeCapabilities(

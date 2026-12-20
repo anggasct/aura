@@ -108,6 +108,7 @@ import dev.aura.mobile.protocol.ActivityRunItem
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.ExecutionTarget
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
 import dev.aura.mobile.storage.OutboxMessage
@@ -156,6 +157,9 @@ import dev.aura.mobile.ui.state.panelHudIsIndeterminate
 import dev.aura.mobile.ui.state.panelHudProgressFraction
 import dev.aura.mobile.ui.state.panelHudSubtitle
 import dev.aura.mobile.ui.state.panelsForSession
+import dev.aura.mobile.ui.state.parseApprovalTargetMetadata
+import dev.aura.mobile.ui.state.RemoteTargetStatus
+import dev.aura.mobile.ui.state.resolveComposerTargetState
 import dev.aura.mobile.ui.state.resolveLiveActivityBanner
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
@@ -198,6 +202,8 @@ fun ChatScreen(
     onSelectTierHint: (String?) -> Unit = {},
     onSelectEffortHint: (String?) -> Unit = {},
     onSelectDeliveryMode: (String) -> Unit = {},
+    onSelectExecutionTarget: (ExecutionTarget) -> Unit = {},
+    onCheckNodeTargets: () -> Unit = {},
     onOpenRewind: () -> Unit = {},
     onOpenLiveAgents: () -> Unit = {},
     onOpenRunDetail: (ActivityRunItem, RunDetailTab) -> Unit = { _, _ -> },
@@ -777,8 +783,11 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val hasInput = draft.isNotBlank() || state.pendingAttachments.isNotEmpty()
+                val composerTargetState = remember(state.activeExecutionTarget, state.nodeTargets) {
+                    resolveComposerTargetState(state.activeExecutionTarget, state.nodeTargets)
+                }
                 val submitCurrentDraft = {
-                    if (hasInput) {
+                    if (hasInput && !composerTargetState.sendBlocked) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val textToSend = draft
                         onDraftChange("")
@@ -842,11 +851,64 @@ fun ChatScreen(
                     selectedEffortHint = state.selectedEffortHint,
                     selectedSkill = state.selectedSkill,
                     deliveryMode = state.deliveryMode,
+                    executionTarget = state.activeExecutionTarget,
+                    nodeTargets = state.nodeTargets,
                     onClearTier = { onSelectTierHint(null) },
                     onClearEffort = { onSelectEffortHint(null) },
                     onClearSkill = onClearSkill,
                     onClearDeliveryMode = { onSelectDeliveryMode(DeliveryModeOptions.first().mode) },
+                    onClearExecutionTarget = { onSelectExecutionTarget(ExecutionTarget.Station) },
                 )
+
+                if (composerTargetState.sendBlocked) {
+                    val isHalted = composerTargetState.status == RemoteTargetStatus.HALTED
+                    val bannerAccent = if (isHalted) c.danger else c.warn
+                    val bannerBg = if (isHalted) c.dangerBg else c.warnBg
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(AuraRadius.Md))
+                            .background(bannerBg)
+                            .border(1.dp, bannerAccent.copy(alpha = 0.45f), RoundedCornerShape(AuraRadius.Md))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = AuraIcons.AlertTriangle,
+                                contentDescription = null,
+                                tint = bannerAccent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = composerTargetState.blockReason ?: "Selected node is unavailable.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AuraPillChip(
+                                label = "Switch to Station",
+                                selected = true,
+                                compact = true,
+                                onClick = { onSelectExecutionTarget(ExecutionTarget.Station) },
+                            )
+                            AuraPillChip(
+                                label = "Check Node",
+                                compact = true,
+                                leadingIcon = AuraIcons.Retry,
+                                onClick = onCheckNodeTargets,
+                            )
+                        }
+                    }
+                }
 
                 if (state.pendingAttachments.isNotEmpty() || state.uploadingAttachmentCount > 0) {
                     LazyRow(
@@ -979,8 +1041,13 @@ fun ChatScreen(
                             selectedEffortHint = state.selectedEffortHint,
                             selectedSkill = state.selectedSkill,
                             deliveryMode = state.deliveryMode,
+                            executionTarget = state.activeExecutionTarget,
                         ),
-                        dotColor = c.ok,
+                        dotColor = when (composerTargetState.status) {
+                            RemoteTargetStatus.HALTED -> c.danger
+                            RemoteTargetStatus.OFFLINE, RemoteTargetStatus.DRIFT, RemoteTargetStatus.UNAPPROVED -> c.warn
+                            else -> c.ok
+                        },
                         onClick = { showTurnControlsSheet = true },
                     )
 
@@ -1039,6 +1106,7 @@ fun ChatScreen(
                     }
                     ComposerActionButton(
                         mode = actionMode,
+                        sendEnabled = !composerTargetState.sendBlocked,
                         onSend = submitCurrentDraft,
                         onLongPressSend = if (state.turnRunning) {
                             {
@@ -1071,10 +1139,13 @@ fun ChatScreen(
             selectedEffortHint = state.selectedEffortHint,
             selectedSkill = state.selectedSkill,
             deliveryMode = state.deliveryMode,
+            executionTarget = state.activeExecutionTarget,
+            nodeTargets = state.nodeTargets,
             hasTimeline = !state.isReadOnlyCrossChannel && timeline.isNotEmpty(),
             onSelectTierHint = onSelectTierHint,
             onSelectEffortHint = onSelectEffortHint,
             onSelectDeliveryMode = onSelectDeliveryMode,
+            onSelectExecutionTarget = onSelectExecutionTarget,
             onOpenSkillPicker = {
                 showTurnControlsSheet = false
                 onOpenSkillPicker()
@@ -1085,6 +1156,7 @@ fun ChatScreen(
                 onOpenRewind()
             },
             onResetAll = {
+                onSelectExecutionTarget(ExecutionTarget.Station)
                 onSelectTierHint(null)
                 onSelectEffortHint(null)
                 onSelectDeliveryMode(DeliveryModeOptions.first().mode)
@@ -2052,6 +2124,7 @@ private fun ComposerCompactIconAction(
 @Composable
 private fun ComposerActionButton(
     mode: ComposerActionMode,
+    sendEnabled: Boolean = true,
     onSend: () -> Unit,
     onLongPressSend: (() -> Unit)? = null,
     onStop: () -> Unit,
@@ -2072,18 +2145,20 @@ private fun ComposerActionButton(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(c.primaryBg)
+                        .background(if (sendEnabled) c.primaryBg else c.surface2)
+                        .alpha(if (sendEnabled) 1f else 0.45f)
                         .combinedClickable(
+                            enabled = sendEnabled,
                             role = Role.Button,
                             onClick = onSend,
-                            onLongClick = onLongPressSend,
+                            onLongClick = if (sendEnabled) onLongPressSend else null,
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         AuraIcons.ArrowUp,
-                        contentDescription = "Send",
-                        tint = c.primaryFg,
+                        contentDescription = if (sendEnabled) "Send" else "Send disabled",
+                        tint = if (sendEnabled) c.primaryFg else c.ink3,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -2431,6 +2506,11 @@ fun InlineApprovalBlock(
 
         card.reviewerAssessment?.let { assessment ->
             ReviewerAdvisoryBlock(assessment = assessment, compact = true)
+        }
+
+        val targetMetadata = remember(card) { parseApprovalTargetMetadata(card) }
+        if (targetMetadata.hasAny) {
+            ApprovalTargetMetadataBlock(metadata = targetMetadata, compact = true)
         }
 
         Text(

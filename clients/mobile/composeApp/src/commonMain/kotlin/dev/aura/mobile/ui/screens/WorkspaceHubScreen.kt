@@ -41,37 +41,26 @@ import dev.aura.mobile.ui.theme.LocalAuraColors
 
 enum class WorkspaceModuleId {
     LIVE_AGENTS,
-    OPERATIONS_HUB,
     LIVE_CANVAS,
-    INTEGRATIONS,
-    REVIEWER_SAFETY,
-    HEALTH_EVOLUTION,
+    OPERATIONS_HUB,
+    ACTIVE_NODES,
     SMART_HOME,
-    FIDUCIARY_CENTER,
-    AMBIENT_FLEET,
-    PRIVACY_EDGE,
-    MESH_SYNC,
+    HEALTH_EVOLUTION,
 }
 
 data class WorkspaceHubState(
     val showLiveAgents: Boolean = true,
     val liveAgentsCount: Int = 0,
-    val showOperationsHub: Boolean = true,
-    val pendingHandoffsCount: Int = 0,
     val showLiveCanvas: Boolean = false,
     val canvasPanelCount: Int = 0,
-    val showIntegrations: Boolean = true,
-    val showReviewerSafety: Boolean = true,
-    val reviewerAlertCount: Int = 0,
-    val showHealthEvolution: Boolean = true,
+    val showOperationsHub: Boolean = true,
+    val pendingHandoffsCount: Int = 0,
+    val showActiveNodes: Boolean = true,
+    val onlineNodesCount: Int = 0,
+    val totalNodesCount: Int = 0,
+    val haltedNodesCount: Int = 0,
     val showSmartHome: Boolean = false,
-    val showFiduciaryCenter: Boolean = false,
-    val fiduciaryAlertCount: Int = 0,
-    val showAmbientFleet: Boolean = false,
-    val ambientNodeCount: Int = 0,
-    val showPrivacyEdge: Boolean = false,
-    val showMeshSync: Boolean = false,
-    val meshAlertCount: Int = 0,
+    val showHealthEvolution: Boolean = false,
     val openApprovalsCount: Int = 0,
 )
 
@@ -86,11 +75,9 @@ data class WorkspaceHubItem(
 fun workspaceAttentionCount(state: WorkspaceHubState): Int {
     var total = 0
     if (state.showLiveAgents) total += state.liveAgentsCount.coerceAtLeast(0)
-    if (state.showOperationsHub) total += state.pendingHandoffsCount.coerceAtLeast(0)
     if (state.showLiveCanvas) total += state.canvasPanelCount.coerceAtLeast(0)
-    if (state.showReviewerSafety) total += state.reviewerAlertCount.coerceAtLeast(0)
-    if (state.showFiduciaryCenter) total += state.fiduciaryAlertCount.coerceAtLeast(0)
-    if (state.showMeshSync) total += state.meshAlertCount.coerceAtLeast(0)
+    if (state.showOperationsHub) total += state.pendingHandoffsCount.coerceAtLeast(0)
+    if (state.showActiveNodes) total += state.haltedNodesCount.coerceAtLeast(0)
     return total
 }
 
@@ -109,6 +96,20 @@ fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = b
             ),
         )
     }
+    if (state.showLiveCanvas) {
+        add(
+            WorkspaceHubItem(
+                id = WorkspaceModuleId.LIVE_CANVAS,
+                title = "Live Canvas",
+                subtitle = if (state.canvasPanelCount > 0) {
+                    "${state.canvasPanelCount} panel${if (state.canvasPanelCount == 1) "" else "s"}"
+                } else {
+                    "Interactive views"
+                },
+                badgeCount = state.canvasPanelCount,
+            ),
+        )
+    }
     if (state.showOperationsHub) {
         add(
             WorkspaceHubItem(
@@ -124,46 +125,19 @@ fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = b
             ),
         )
     }
-    if (state.showLiveCanvas) {
+    if (state.showActiveNodes) {
+        val subtitle = when {
+            state.haltedNodesCount > 0 -> "${state.haltedNodesCount} halted · ${state.onlineNodesCount} online"
+            state.totalNodesCount > 0 -> "${state.onlineNodesCount}/${state.totalNodesCount} online"
+            else -> "Remote targets & nodes"
+        }
         add(
             WorkspaceHubItem(
-                id = WorkspaceModuleId.LIVE_CANVAS,
-                title = "Live Canvas",
-                subtitle = if (state.canvasPanelCount > 0) {
-                    "${state.canvasPanelCount} panel${if (state.canvasPanelCount == 1) "" else "s"}"
-                } else {
-                    "Interactive views"
-                },
-                badgeCount = state.canvasPanelCount,
-            ),
-        )
-    }
-    if (state.showIntegrations) {
-        add(
-            WorkspaceHubItem(
-                id = WorkspaceModuleId.INTEGRATIONS,
-                title = "Integrations",
-                subtitle = "MCP, peers & channels",
-            ),
-        )
-    }
-    if (state.showReviewerSafety) {
-        add(
-            WorkspaceHubItem(
-                id = WorkspaceModuleId.REVIEWER_SAFETY,
-                title = "Reviewer & Safety",
-                subtitle = "Rules, guardrails & budget",
-                badgeCount = state.reviewerAlertCount,
-                isAlert = state.reviewerAlertCount > 0,
-            ),
-        )
-    }
-    if (state.showHealthEvolution) {
-        add(
-            WorkspaceHubItem(
-                id = WorkspaceModuleId.HEALTH_EVOLUTION,
-                title = "Health & Evolution",
-                subtitle = "Autonomy & limitations",
+                id = WorkspaceModuleId.ACTIVE_NODES,
+                title = "Active Nodes",
+                subtitle = subtitle,
+                badgeCount = if (state.haltedNodesCount > 0) state.haltedNodesCount else state.onlineNodesCount,
+                isAlert = state.haltedNodesCount > 0,
             ),
         )
     }
@@ -176,44 +150,12 @@ fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = b
             ),
         )
     }
-    if (state.showFiduciaryCenter) {
+    if (state.showHealthEvolution) {
         add(
             WorkspaceHubItem(
-                id = WorkspaceModuleId.FIDUCIARY_CENTER,
-                title = "Fiduciary & Delegation",
-                subtitle = "Kill-switch, trust & receipts",
-                badgeCount = state.fiduciaryAlertCount,
-                isAlert = state.fiduciaryAlertCount > 0,
-            ),
-        )
-    }
-    if (state.showAmbientFleet) {
-        add(
-            WorkspaceHubItem(
-                id = WorkspaceModuleId.AMBIENT_FLEET,
-                title = "Ambient Fleet",
-                subtitle = if (state.ambientNodeCount > 0) "${state.ambientNodeCount} nodes" else "Devices & spatial bus",
-                badgeCount = state.ambientNodeCount,
-            ),
-        )
-    }
-    if (state.showPrivacyEdge) {
-        add(
-            WorkspaceHubItem(
-                id = WorkspaceModuleId.PRIVACY_EDGE,
-                title = "Privacy & Edge AI",
-                subtitle = "PII scrub & on-device SLM",
-            ),
-        )
-    }
-    if (state.showMeshSync) {
-        add(
-            WorkspaceHubItem(
-                id = WorkspaceModuleId.MESH_SYNC,
-                title = "Mesh & Sync",
-                subtitle = "E2EE peers & blind relay",
-                badgeCount = state.meshAlertCount,
-                isAlert = state.meshAlertCount > 0,
+                id = WorkspaceModuleId.HEALTH_EVOLUTION,
+                title = "Health & Evolution",
+                subtitle = "Autonomy & limitations",
             ),
         )
     }
@@ -221,16 +163,11 @@ fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = b
 
 private fun WorkspaceModuleId.icon(): ImageVector = when (this) {
     WorkspaceModuleId.LIVE_AGENTS -> AuraIcons.Activity
-    WorkspaceModuleId.OPERATIONS_HUB -> AuraIcons.Terminal
     WorkspaceModuleId.LIVE_CANVAS -> AuraIcons.Layers
-    WorkspaceModuleId.INTEGRATIONS -> AuraIcons.Plug
-    WorkspaceModuleId.REVIEWER_SAFETY -> AuraIcons.Shield
-    WorkspaceModuleId.HEALTH_EVOLUTION -> AuraIcons.Gauge
+    WorkspaceModuleId.OPERATIONS_HUB -> AuraIcons.Terminal
+    WorkspaceModuleId.ACTIVE_NODES -> AuraIcons.Flash
     WorkspaceModuleId.SMART_HOME -> AuraIcons.Sparkles
-    WorkspaceModuleId.FIDUCIARY_CENTER -> AuraIcons.Lock
-    WorkspaceModuleId.AMBIENT_FLEET -> AuraIcons.Activity
-    WorkspaceModuleId.PRIVACY_EDGE -> AuraIcons.Shield
-    WorkspaceModuleId.MESH_SYNC -> AuraIcons.GitBranch
+    WorkspaceModuleId.HEALTH_EVOLUTION -> AuraIcons.Gauge
 }
 
 @Composable
@@ -253,7 +190,7 @@ fun WorkspaceHubScreen(
     ) {
         AuraTopBar(
             title = "Workspace",
-            subtitle = "${items.size} modules",
+            subtitle = "${items.size} active modules",
             onNavigateBack = onBack,
         )
 

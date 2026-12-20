@@ -53,8 +53,10 @@ import dev.aura.mobile.ui.components.AuraIconAction
 import dev.aura.mobile.ui.components.AuraPillChip
 import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
+import dev.aura.mobile.ui.state.ApprovalTargetMetadata
 import dev.aura.mobile.ui.state.formatRiskClassLabel
 import dev.aura.mobile.ui.state.formatToolDisplayName
+import dev.aura.mobile.ui.state.parseApprovalTargetMetadata
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
@@ -236,6 +238,11 @@ fun ApprovalDetailSheet(
 
             card.reviewerAssessment?.let { assessment ->
                 ReviewerAdvisoryBlock(assessment = assessment, compact = false)
+            }
+
+            val targetMetadata = remember(card) { parseApprovalTargetMetadata(card) }
+            if (targetMetadata.hasAny) {
+                ApprovalTargetMetadataBlock(metadata = targetMetadata, compact = false)
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -447,6 +454,117 @@ fun ReviewerAdvisoryBlock(
                 text = "Rules: ${assessment.matchedRuleIds.joinToString(", ") { sanitizeUntrustedDisplay(it, 64) }}",
                 fontFamily = mono,
                 fontSize = 11.sp,
+                color = c.ink3,
+            )
+        }
+    }
+}
+
+@Composable
+fun ApprovalTargetMetadataBlock(
+    metadata: ApprovalTargetMetadata,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (!metadata.hasAny) return
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    val containmentLabel = metadata.containmentLabel
+    val containmentFg = if (metadata.isLinuxLandlock) c.ok else c.warn
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(c.surface2.copy(alpha = 0.7f))
+            .border(1.dp, c.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+            .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
+    ) {
+        if (!metadata.targetNode.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Target Node", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                Text(
+                    text = sanitizeUntrustedDisplay(metadata.targetNode, 96),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono, fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                )
+            }
+        }
+        if (!metadata.workspace.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Workspace", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                Text(
+                    text = sanitizeUntrustedDisplay(metadata.workspace, 96),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = mono),
+                    color = c.ink,
+                )
+            }
+        }
+        if (!containmentLabel.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Containment", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                Text(
+                    text = containmentLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = containmentFg,
+                )
+            }
+        }
+        if (!metadata.pairingRole.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Device Role", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                Text(
+                    text = sanitizeUntrustedDisplay(metadata.pairingRole, 64),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                )
+            }
+        }
+        if (!metadata.meshNodeId.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Mesh Node", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                Text(
+                    text = "${sanitizeUntrustedDisplay(metadata.meshNodeId, 64)} · standby",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
+                    color = c.ink2,
+                )
+            }
+        }
+        if (!metadata.meshFingerprint.isNullOrBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Mesh Fingerprint", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                Text(
+                    text = sanitizeUntrustedDisplay(metadata.meshFingerprint, 128),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono, fontSize = 11.sp),
+                    color = c.ink,
+                )
+            }
+        }
+        if (!compact && (!metadata.meshNodeId.isNullOrBlank() || !metadata.meshFingerprint.isNullOrBlank())) {
+            Text(
+                text = "Single-leader fencing keeps cron jobs and channel bots active only on Primary Station.",
+                style = MaterialTheme.typography.labelSmall,
                 color = c.ink3,
             )
         }

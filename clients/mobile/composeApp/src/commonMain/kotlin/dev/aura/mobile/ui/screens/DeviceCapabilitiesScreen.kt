@@ -103,6 +103,7 @@ fun DeviceCapabilitiesScreen(
     onOpenActivityLog: () -> Unit,
     onBack: () -> Unit = {},
     onGrantPermission: (NodeCapabilityRecord) -> Unit = {},
+    showTopBar: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
@@ -113,23 +114,32 @@ fun DeviceCapabilitiesScreen(
         modifier = modifier
             .fillMaxSize()
             .background(c.bg)
-            .statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+            .then(
+                if (showTopBar) {
+                    Modifier
+                        .statusBarsPadding()
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         VisibleUseBanner(state.visibleUse)
-        AuraTopBar(
-            title = "Device Capabilities",
-            onNavigateBack = onBack,
-            includeStatusBarPadding = false,
-            actions = {
-                AuraIconAction(
-                    icon = AuraIcons.History,
-                    contentDescription = "Activity Log",
-                    onClick = onOpenActivityLog,
-                    tint = c.ink2,
-                )
-            },
-        )
+        if (showTopBar) {
+            AuraTopBar(
+                title = "Device Capabilities",
+                onNavigateBack = onBack,
+                includeStatusBarPadding = false,
+                actions = {
+                    AuraIconAction(
+                        icon = AuraIcons.History,
+                        contentDescription = "Activity Log",
+                        onClick = onOpenActivityLog,
+                        tint = c.ink2,
+                    )
+                },
+            )
+        }
 
         if (!state.errorMessage.isNullOrBlank()) {
             Row(
@@ -296,6 +306,7 @@ private fun CapabilityCard(
 fun DeviceActivityLogScreen(
     entries: List<NodeUsageLogEntry>,
     onBack: () -> Unit = {},
+    showTopBar: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
@@ -309,12 +320,20 @@ fun DeviceActivityLogScreen(
         modifier = modifier
             .fillMaxSize()
             .background(c.bg)
-            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+            .then(
+                if (showTopBar) {
+                    Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                } else {
+                    Modifier
+                },
+            ),
     ) {
-        AuraTopBar(
-            title = "Device Activity Log",
-            onNavigateBack = onBack,
-        )
+        if (showTopBar) {
+            AuraTopBar(
+                title = "Device Activity Log",
+                onNavigateBack = onBack,
+            )
+        }
 
         Row(
             modifier = Modifier
@@ -323,7 +342,7 @@ fun DeviceActivityLogScreen(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            for (st in listOf("all", "succeeded", "denied", "failed")) {
+            for (st in listOf("all", "succeeded", "denied", "failed", "unknown")) {
                 AuraPillChip(
                     label = st.replaceFirstChar { it.uppercase() },
                     selected = statusFilter == st,

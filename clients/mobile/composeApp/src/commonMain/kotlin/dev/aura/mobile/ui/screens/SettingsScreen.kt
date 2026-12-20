@@ -92,8 +92,7 @@ fun SettingsScreen(
     onUnregisterPush: () -> Unit,
     onRotateCredential: () -> Unit,
     onRequestSignOut: () -> Unit,
-    onOpenDeviceCapabilities: () -> Unit = {},
-    onOpenPairedDevices: () -> Unit = {},
+    onOpenDevicesAndNodes: () -> Unit = {},
     onOpenReviewerSafety: () -> Unit = {},
     onOpenConfigControl: (ConfigSectionTab) -> Unit = {},
     onOpenFiduciaryCenter: () -> Unit = {},
@@ -205,6 +204,141 @@ fun SettingsScreen(
                 )
             }
 
+            SettingsSection("DEVICES, NODES & MESH") {
+                val onlineCount = state.nodeTargets.count { it.online }
+                val totalNodes = state.nodeTargets.size
+                val haltedCount = state.nodeTargets.count { it.panicHalted }
+                val devicesSubtitle = when {
+                    haltedCount > 0 -> "$haltedCount halted · Roles, workspaces & capabilities"
+                    totalNodes > 0 -> "$onlineCount/$totalNodes online · Roles, workspaces & capabilities"
+                    else -> "Paired devices, roles, workspaces & capabilities"
+                }
+                SettingsNavigationRow(
+                    icon = AuraIcons.Layers,
+                    title = "Devices & Nodes",
+                    subtitle = devicesSubtitle,
+                    badgeText = if (haltedCount > 0) "$haltedCount halted" else null,
+                    onClick = onOpenDevicesAndNodes,
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.GitBranch,
+                    title = "Mesh & Sync",
+                    subtitle = "E2EE peers, leader lease, failover & blind relay",
+                    badgeText = if (state.meshSync.withholdingAlert) "Alert" else null,
+                    onClick = onOpenMeshSync,
+                )
+            }
+
+            SettingsSection("SECURITY & GOVERNANCE") {
+                SettingsRow(
+                    title = "App Lock",
+                    subtitle = "Require biometric unlock on open",
+                    trailing = {
+                        Switch(
+                            checked = paired?.appLockEnabled ?: false,
+                            onCheckedChange = onToggleAppLock,
+                        )
+                    },
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                val quietEnabled = paired?.quietHoursEnabled ?: true
+                val startMin = paired?.quietHoursStartMinutes ?: QuietHoursPolicy.DEFAULT_START_MINUTES
+                val endMin = paired?.quietHoursEndMinutes ?: QuietHoursPolicy.DEFAULT_END_MINUTES
+                SettingsRow(
+                    title = "Quiet Hours",
+                    subtitle = if (quietEnabled) {
+                        "Silence alerts from ${QuietHoursPolicy.formatMinutes(startMin)} to ${QuietHoursPolicy.formatMinutes(endMin)}"
+                    } else {
+                        "Alerts play sound and heads-up normally"
+                    },
+                    trailing = {
+                        Switch(
+                            checked = quietEnabled,
+                            onCheckedChange = onToggleQuietHours,
+                        )
+                    },
+                )
+                if (quietEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AuraPillChip(
+                            label = "Start · ${QuietHoursPolicy.formatMinutes(startMin)}",
+                            onClick = {
+                                val idx = QuietHoursStartChoices.indexOf(startMin)
+                                val next = QuietHoursStartChoices[(idx + 1) % QuietHoursStartChoices.size]
+                                onUpdateQuietHoursSchedule(next, endMin)
+                            },
+                        )
+                        AuraPillChip(
+                            label = "End · ${QuietHoursPolicy.formatMinutes(endMin)}",
+                            onClick = {
+                                val idx = QuietHoursEndChoices.indexOf(endMin)
+                                val next = QuietHoursEndChoices[(idx + 1) % QuietHoursEndChoices.size]
+                                onUpdateQuietHoursSchedule(startMin, next)
+                            },
+                        )
+                    }
+                }
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsDrillRow(
+                    title = "Private Push Notifications",
+                    value = if (!paired?.pushTarget.isNullOrBlank()) {
+                        "Active · ${paired?.pushProvider ?: "UnifiedPush"}"
+                    } else {
+                        "Not configured"
+                    },
+                    valueColor = if (!paired?.pushTarget.isNullOrBlank()) c.ok else c.ink3,
+                    onClick = { showPushSheet = true },
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsRow(
+                    title = "Refresh Access Key",
+                    subtitle = "Issues a new device access key without signing out",
+                    trailing = {
+                        AuraActionButton(
+                            label = if (state.rotatingCredential) "Rotating…" else "Rotate",
+                            dense = true,
+                            enabled = !state.rotatingCredential,
+                            onClick = onRotateCredential,
+                        )
+                    },
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.Shield,
+                    title = "Reviewer, Security & Budget",
+                    subtitle = "Approval rules, sandbox posture & spend caps",
+                    onClick = onOpenReviewerSafety,
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.Lock,
+                    title = "Fiduciary & Emergency Halt",
+                    subtitle = "Constitution, trust ladder, estate & receipts",
+                    badgeText = if (state.fiduciaryCenter.attentionCount > 0) "${state.fiduciaryCenter.attentionCount}" else null,
+                    onClick = onOpenFiduciaryCenter,
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.Sparkles,
+                    title = "Privacy & Edge AI",
+                    subtitle = "PII scrub status, tester & on-device SLM",
+                    onClick = onOpenPrivacyEdge,
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.Plug,
+                    title = "Integrations & Trust",
+                    subtitle = "Plugins, MCP servers & A2A peers",
+                    onClick = onOpenIntegrations,
+                )
+            }
+
             SettingsSection("APPEARANCE & CHAT") {
                 Column(
                     modifier = Modifier
@@ -304,137 +438,6 @@ fun SettingsScreen(
                     title = "Talk Preferences",
                     value = talkSummary,
                     onClick = { showTalkSheet = true },
-                )
-            }
-
-            SettingsSection("SECURITY & NOTIFICATIONS") {
-                SettingsRow(
-                    title = "App Lock",
-                    subtitle = "Require biometric unlock on open",
-                    trailing = {
-                        Switch(
-                            checked = paired?.appLockEnabled ?: false,
-                            onCheckedChange = onToggleAppLock,
-                        )
-                    },
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                val quietEnabled = paired?.quietHoursEnabled ?: true
-                val startMin = paired?.quietHoursStartMinutes ?: QuietHoursPolicy.DEFAULT_START_MINUTES
-                val endMin = paired?.quietHoursEndMinutes ?: QuietHoursPolicy.DEFAULT_END_MINUTES
-                SettingsRow(
-                    title = "Quiet Hours",
-                    subtitle = if (quietEnabled) {
-                        "Silence alerts from ${QuietHoursPolicy.formatMinutes(startMin)} to ${QuietHoursPolicy.formatMinutes(endMin)}"
-                    } else {
-                        "Alerts play sound and heads-up normally"
-                    },
-                    trailing = {
-                        Switch(
-                            checked = quietEnabled,
-                            onCheckedChange = onToggleQuietHours,
-                        )
-                    },
-                )
-                if (quietEnabled) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AuraPillChip(
-                            label = "Start · ${QuietHoursPolicy.formatMinutes(startMin)}",
-                            onClick = {
-                                val idx = QuietHoursStartChoices.indexOf(startMin)
-                                val next = QuietHoursStartChoices[(idx + 1) % QuietHoursStartChoices.size]
-                                onUpdateQuietHoursSchedule(next, endMin)
-                            },
-                        )
-                        AuraPillChip(
-                            label = "End · ${QuietHoursPolicy.formatMinutes(endMin)}",
-                            onClick = {
-                                val idx = QuietHoursEndChoices.indexOf(endMin)
-                                val next = QuietHoursEndChoices[(idx + 1) % QuietHoursEndChoices.size]
-                                onUpdateQuietHoursSchedule(startMin, next)
-                            },
-                        )
-                    }
-                }
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsDrillRow(
-                    title = "Private Push Notifications",
-                    value = if (!paired?.pushTarget.isNullOrBlank()) {
-                        "Active · ${paired?.pushProvider ?: "UnifiedPush"}"
-                    } else {
-                        "Not configured"
-                    },
-                    valueColor = if (!paired?.pushTarget.isNullOrBlank()) c.ok else c.ink3,
-                    onClick = { showPushSheet = true },
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsRow(
-                    title = "Refresh Access Key",
-                    subtitle = "Issues a new device access key without signing out",
-                    trailing = {
-                        AuraActionButton(
-                            label = if (state.rotatingCredential) "Rotating…" else "Rotate",
-                            dense = true,
-                            enabled = !state.rotatingCredential,
-                            onClick = onRotateCredential,
-                        )
-                    },
-                )
-            }
-
-            SettingsSection("DEVICE & WORKSPACE") {
-                SettingsNavigationRow(
-                    icon = AuraIcons.Layers,
-                    title = "Paired Devices",
-                    subtitle = "Manage linked phones, tablets & capabilities",
-                    onClick = onOpenPairedDevices,
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.Camera,
-                    title = "Device Capabilities",
-                    subtitle = "Camera, location, notifications & activity log",
-                    onClick = onOpenDeviceCapabilities,
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.Plug,
-                    title = "Integrations & Trust",
-                    subtitle = "Plugins, MCP servers & A2A peers",
-                    onClick = onOpenIntegrations,
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.Shield,
-                    title = "Reviewer, Security & Budget",
-                    subtitle = "Approval rules, sandbox posture & spend caps",
-                    onClick = onOpenReviewerSafety,
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.Lock,
-                    title = "Fiduciary & Emergency Halt",
-                    subtitle = "Constitution, trust ladder, estate & receipts",
-                    onClick = onOpenFiduciaryCenter,
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.Sparkles,
-                    title = "Privacy & Edge AI",
-                    subtitle = "PII scrub status, tester & on-device SLM",
-                    onClick = onOpenPrivacyEdge,
-                )
-                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
-                SettingsNavigationRow(
-                    icon = AuraIcons.GitBranch,
-                    title = "Mesh & Sync",
-                    subtitle = "E2EE peers, failover & blind-relay status",
-                    onClick = onOpenMeshSync,
                 )
             }
 

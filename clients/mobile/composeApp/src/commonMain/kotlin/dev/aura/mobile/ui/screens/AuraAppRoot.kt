@@ -108,8 +108,10 @@ import dev.aura.mobile.ui.components.RunDetailSheetContent
 import dev.aura.mobile.ui.components.SkillPickerSheet
 import dev.aura.mobile.ui.components.canvasStatusColor
 import dev.aura.mobile.ui.icons.AuraIcons
+import dev.aura.mobile.ui.state.AddNodeRoleOption
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
+import dev.aura.mobile.ui.state.DevicesAndNodesTab
 import dev.aura.mobile.ui.state.defaultPersonaDisplayName
 import dev.aura.mobile.ui.state.displayName
 import dev.aura.mobile.ui.state.filterPersonas
@@ -234,6 +236,7 @@ fun AuraAppRoot(
             showSignOutConfirm ||
             state.confirmingOperation != null ||
             state.operationDetailSheet != null ||
+            state.addNodeWizard.visible ||
             state.showPairedDevicesSheet ||
             state.activity.detail != null ||
             state.rewindSheet != null ||
@@ -245,11 +248,13 @@ fun AuraAppRoot(
             drawerState.isOpen ||
             state.route == AppRoute.SETTINGS ||
             state.route == AppRoute.CONFIG_CONTROL ||
+            state.route == AppRoute.DEVICES_AND_NODES ||
             state.route == AppRoute.SETUP_WIZARD ||
             state.route == AppRoute.WORKSPACE_HUB ||
             state.route == AppRoute.INBOX ||
             state.route == AppRoute.LIVE_AGENTS ||
             state.route == AppRoute.OPERATIONS ||
+            state.route == AppRoute.ACTIVE_NODES ||
             state.route == AppRoute.INTEGRATIONS ||
             state.route == AppRoute.REVIEWER_SAFETY ||
             state.route == AppRoute.HEALTH_EVOLUTION ||
@@ -280,6 +285,7 @@ fun AuraAppRoot(
             showSignOutConfirm -> showSignOutConfirm = false
             state.confirmingOperation != null -> controller.dismissOperationConfirm()
             state.operationDetailSheet != null -> controller.dismissOperationDetail()
+            state.addNodeWizard.visible -> controller.dismissAddNodeWizard()
             state.showPairedDevicesSheet -> controller.dismissPairedDevicesSheet()
             state.activity.detail != null -> controller.dismissRunDetail()
             state.rewindSheet != null -> controller.dismissRewindSheet()
@@ -294,34 +300,11 @@ fun AuraAppRoot(
                 onStopTalkScreenShare()
                 controller.endTalkMode()
             }
-            state.route == AppRoute.DEVICE_ACTIVITY_LOG -> {
-                controller.navigate(AppRoute.DEVICE_CAPABILITIES)
-            }
-            state.route == AppRoute.DEVICE_CAPABILITIES -> {
-                controller.navigate(AppRoute.SETTINGS)
-            }
-            state.route == AppRoute.CONFIG_CONTROL -> {
-                controller.navigate(AppRoute.SETTINGS)
-            }
             state.route == AppRoute.SETUP_WIZARD -> {
                 controller.navigate(if (state.paired != null) AppRoute.CHAT else AppRoute.ONBOARDING)
             }
-            state.route == AppRoute.PRIVACY_EDGE ||
-                state.route == AppRoute.MESH_SYNC -> {
-                controller.navigate(AppRoute.SETTINGS)
-            }
-            state.route == AppRoute.SETTINGS ||
-                state.route == AppRoute.WORKSPACE_HUB ||
-                state.route == AppRoute.INBOX ||
-                state.route == AppRoute.LIVE_AGENTS ||
-                state.route == AppRoute.OPERATIONS ||
-                state.route == AppRoute.INTEGRATIONS ||
-                state.route == AppRoute.REVIEWER_SAFETY ||
-                state.route == AppRoute.HEALTH_EVOLUTION ||
-                state.route == AppRoute.SMART_HOME ||
-                state.route == AppRoute.FIDUCIARY_CENTER ||
-                state.route == AppRoute.AMBIENT_FLEET -> {
-                controller.navigate(AppRoute.CHAT)
+            else -> {
+                controller.navigateBack()
             }
         }
     }
@@ -345,9 +328,10 @@ fun AuraAppRoot(
                             controller.openFiduciaryCenter(
                                 tab = dev.aura.mobile.ui.state.FiduciaryTab.ESTATE,
                                 openCheckinSheet = true,
+                                returnTo = state.route,
                             )
                         },
-                        onOpenMesh = { controller.openMeshSync() },
+                        onOpenMesh = { controller.openMeshSync(returnTo = state.route) },
                     )
                     AnimatedContent(
                         targetState = state.route,
@@ -418,17 +402,17 @@ fun AuraAppRoot(
                         AppRoute.INBOX -> {
                             ApprovalsInboxScreen(
                                 approvals = state.approvals,
-                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onBack = { controller.navigateBack() },
                                 onInspect = { controller.inspectApproval(it) },
                                 showReviewerAction = state.reviewerAvailable || state.hasOperation("security.status"),
-                                onOpenReviewerSafety = { controller.openReviewerSafety() },
+                                onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.INBOX) },
                             )
                         }
 
                         AppRoute.LIVE_AGENTS -> {
                             LiveAgentsScreen(
                                 state = state,
-                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onBack = { controller.navigateBack() },
                                 onRefresh = { controller.refreshActivityRuns() },
                                 onSelectFilterKind = { controller.setActivityFilterKind(it) },
                                 onSelectScopeFilter = { controller.setActivityScopeFilter(it) },
@@ -515,7 +499,7 @@ fun AuraAppRoot(
                         AppRoute.OPERATIONS -> {
                             OperationsHubScreen(
                                 state = state.operationsHub,
-                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onBack = { controller.navigateBack() },
                                 onSelectTab = { controller.selectOperationsTab(it) },
                                 onRefresh = { controller.refreshOperationsHub() },
                                 onReplyHandoff = { id, msg, onSuccess -> controller.replyHandoff(id, msg, onSuccess) },
@@ -556,7 +540,7 @@ fun AuraAppRoot(
                         AppRoute.INTEGRATIONS -> {
                             IntegrationsScreen(
                                 state = state.integrationsHub,
-                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onBack = { controller.navigateBack() },
                                 onSelectTab = { controller.selectIntegrationsTab(it) },
                                 onRefresh = { controller.refreshIntegrationsHub() },
                                 onReviewPlugin = { controller.reviewPlugin(it) },
@@ -579,7 +563,7 @@ fun AuraAppRoot(
                         AppRoute.REVIEWER_SAFETY -> {
                             ReviewerSafetyScreen(
                                 state = state.reviewerSafety,
-                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onBack = { controller.navigateBack() },
                                 onRefresh = { controller.refreshReviewerSafety() },
                                 onSelectTab = { controller.selectReviewerSafetyTab(it) },
                                 onPauseReviewer = { controller.pauseReviewer() },
@@ -605,7 +589,7 @@ fun AuraAppRoot(
                         AppRoute.HEALTH_EVOLUTION -> {
                             HealthEvolutionScreen(
                                 state = state.healthEvolution,
-                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onBack = { controller.navigateBack() },
                                 onRefresh = { controller.refreshHealthEvolution() },
                                 onSelectTab = { controller.selectHealthEvolutionTab(it) },
                                 onFilterLimitations = { controller.filterLimitationsStatus(it) },
@@ -632,7 +616,7 @@ fun AuraAppRoot(
                         AppRoute.SMART_HOME -> {
                             SmartHomeScreen(
                                 state = state.smartHome,
-                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onBack = { controller.navigateBack() },
                                 onRefresh = { controller.refreshSmartHome() },
                                 onSelectTab = { controller.selectSmartHomeTab(it) },
                                 onActuateReversible = { ent, svc, data -> controller.actuateSmartHomeReversible(ent, svc, data) },
@@ -664,16 +648,12 @@ fun AuraAppRoot(
                                 onUnregisterPush = { controller.unregisterPush() },
                                 onRotateCredential = { controller.rotateCredentialNow() },
                                 onRequestSignOut = { showSignOutConfirm = true },
-                                onOpenDeviceCapabilities = {
-                                    controller.refreshNodeCapabilities()
-                                    controller.navigate(AppRoute.DEVICE_CAPABILITIES)
-                                },
-                                onOpenPairedDevices = { controller.openPairedDevicesSheet() },
-                                onOpenReviewerSafety = { controller.openReviewerSafety() },
+                                onOpenDevicesAndNodes = { controller.openDevicesAndNodes(returnTo = AppRoute.SETTINGS) },
+                                onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.SETTINGS) },
                                 onOpenConfigControl = { tab -> controller.openConfigControl(tab) },
-                                onOpenFiduciaryCenter = { controller.openFiduciaryCenter() },
+                                onOpenFiduciaryCenter = { controller.openFiduciaryCenter(returnTo = AppRoute.SETTINGS) },
                                 onOpenPrivacyEdge = { controller.openPrivacyEdge() },
-                                onOpenMeshSync = { controller.openMeshSync() },
+                                onOpenMeshSync = { controller.openMeshSync(returnTo = AppRoute.SETTINGS) },
                             )
                         }
 
@@ -731,7 +711,49 @@ fun AuraAppRoot(
                                 onImportYaml = { yaml, reason -> controller.importConfigYaml(yaml, reason) },
                                 onRequestRestart = { controller.requestServerRestart() },
                                 onUpdateInspectorQuery = { controller.updateInspectorQuery(it) },
-                                onOpenPairedDevices = { controller.openPairedDevicesSheet() },
+                                onOpenPairedDevices = {
+                                    controller.openDevicesAndNodes(returnTo = AppRoute.CONFIG_CONTROL)
+                                },
+                            )
+                        }
+
+                        AppRoute.DEVICES_AND_NODES -> {
+                            DevicesAndNodesScreen(
+                                activeTab = state.devicesAndNodesTab,
+                                nodeTargets = state.nodeTargets,
+                                nodeTargetsLoading = state.nodeTargetsLoading,
+                                nodeTargetsError = state.nodeTargetsError,
+                                busyNodeId = state.busyNodeTargetId,
+                                pairedDevicesState = state.pairedDevices,
+                                currentDeviceId = state.paired?.deviceId,
+                                deviceCapabilitiesState = state.nodeUiState,
+                                onBack = { controller.navigateBack() },
+                                onRefresh = {
+                                    controller.refreshNodeTargets()
+                                    controller.refreshPairedDevices()
+                                    controller.refreshNodeCapabilities()
+                                    controller.refreshNodeAudit()
+                                },
+                                onSelectTab = { controller.selectDevicesAndNodesTab(it) },
+                                onOpenAddNode = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
+                                onApproveWorkspace = { id, alias -> controller.approveNodeWorkspace(id, alias) },
+                                onDisableWorkspace = { id, alias -> controller.disableNodeWorkspace(id, alias) },
+                                onPanicHalt = { id -> controller.panicHaltNode(id) },
+                                onResumeNode = { id -> controller.resumeNodeTarget(id) },
+                                onRenameDevice = { id, name -> controller.renamePairedDevice(id, name) },
+                                onRevokeDevice = { id -> controller.revokePairedDevice(id) },
+                                onGrantCapabilities = { id, csv -> controller.grantPairedDeviceCapabilities(id, csv) },
+                                onToggleCapability = { cap, enabled ->
+                                    if (enabled) {
+                                        controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
+                                    } else {
+                                        controller.disableNodeCapability(cap.capabilityId)
+                                    }
+                                },
+                                onSelectPolicy = { cap, policy ->
+                                    controller.requestEnableNodeCapability(cap.capabilityId, policy)
+                                },
+                                onGrantPermission = { cap -> onRequestNodePermission(cap.capabilityId) },
                             )
                         }
 
@@ -752,7 +774,7 @@ fun AuraAppRoot(
                                     controller.refreshNodeAudit()
                                     controller.navigate(AppRoute.DEVICE_ACTIVITY_LOG)
                                 },
-                                onBack = { controller.navigate(AppRoute.SETTINGS) },
+                                onBack = { controller.navigateBack() },
                                 onGrantPermission = { cap -> onRequestNodePermission(cap.capabilityId) },
                             )
                         }
@@ -760,14 +782,14 @@ fun AuraAppRoot(
                         AppRoute.DEVICE_ACTIVITY_LOG -> {
                             DeviceActivityLogScreen(
                                 entries = state.nodeUiState.auditEntries,
-                                onBack = { controller.navigate(AppRoute.DEVICE_CAPABILITIES) },
+                                onBack = { controller.navigateBack() },
                             )
                         }
 
                         AppRoute.FIDUCIARY_CENTER -> {
                             FiduciaryCenterScreen(
                                 state = state.fiduciaryCenter,
-                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onBack = { controller.navigateBack() },
                                 onRefresh = { controller.refreshFiduciaryCenter() },
                                 onSelectTab = { controller.selectFiduciaryTab(it) },
                                 onEmergencyHalt = { controller.triggerEmergencyHalt(it) },
@@ -791,11 +813,59 @@ fun AuraAppRoot(
                             )
                         }
 
+                        AppRoute.ACTIVE_NODES -> {
+                            ActiveNodesScreen(
+                                activeTab = state.activeNodesTab,
+                                nodeTargets = state.nodeTargets,
+                                loading = state.nodeTargetsLoading,
+                                error = state.nodeTargetsError,
+                                busyNodeId = state.busyNodeTargetId,
+                                activeTasksCount = state.activity.activeRunCount,
+                                ambientFleetAvailable = state.ambientFleetAvailable,
+                                ambientFleetState = state.ambientFleet,
+                                deviceState = state.nodeUiState,
+                                onBack = { controller.navigateBack() },
+                                onRefresh = {
+                                    controller.refreshNodeTargets()
+                                    if (state.ambientFleetAvailable) controller.refreshAmbientFleet()
+                                },
+                                onSelectTab = { controller.selectActiveNodesTab(it) },
+                                onOpenAddNode = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
+                                onChatOnNode = { id, alias -> controller.chatOnNode(id, alias) },
+                                onPanicHalt = { id -> controller.panicHaltNode(id) },
+                                onResumeNode = { id -> controller.resumeNodeTarget(id) },
+                                onSelectAmbientTab = { controller.selectAmbientFleetTab(it) },
+                                onToggleCapability = { cap, enabled ->
+                                    if (enabled) {
+                                        controller.requestEnableNodeCapability(cap.capabilityId, cap.policy)
+                                    } else {
+                                        controller.disableNodeCapability(cap.capabilityId)
+                                    }
+                                },
+                                onSelectPolicy = { cap, policy ->
+                                    controller.requestEnableNodeCapability(cap.capabilityId, policy)
+                                },
+                                onOpenActivityLog = {
+                                    controller.openDevicesAndNodes(
+                                        tab = DevicesAndNodesTab.ACTIVITY_LOG,
+                                        returnTo = AppRoute.ACTIVE_NODES,
+                                    )
+                                },
+                                onGrantPermission = { cap -> onRequestNodePermission(cap.capabilityId) },
+                                onApproveAmbientNode = { id, sha -> controller.approveAmbientNode(id, sha) },
+                                onRevokeAmbientNode = { controller.revokeAmbientNode(it) },
+                                onActuateAmbientNode = { id, hz, act -> controller.actuateAmbientNode(id, hz, act) },
+                                onUpsertAmbientRule = { name, ev, act, node, hz ->
+                                    controller.upsertAmbientRule(name, ev, act, node, hz)
+                                },
+                            )
+                        }
+
                         AppRoute.AMBIENT_FLEET -> {
                             AmbientFleetScreen(
                                 fleetState = state.ambientFleet,
                                 deviceState = state.nodeUiState,
-                                onBack = { controller.navigate(AppRoute.CHAT) },
+                                onBack = { controller.navigateBack() },
                                 onRefresh = { controller.refreshAmbientFleet() },
                                 onSelectTab = { controller.selectAmbientFleetTab(it) },
                                 onToggleCapability = { cap, enabled ->
@@ -823,7 +893,7 @@ fun AuraAppRoot(
                         AppRoute.PRIVACY_EDGE -> {
                             PrivacyEdgeScreen(
                                 state = state.privacyEdge,
-                                onBack = { controller.navigate(AppRoute.SETTINGS) },
+                                onBack = { controller.navigateBack() },
                                 onRefresh = { controller.refreshPrivacyEdge() },
                                 onRunScrubTest = { controller.runPrivacyScrubTest(it) },
                                 onClearScrubTest = { controller.clearPrivacyScrubTest() },
@@ -837,12 +907,13 @@ fun AuraAppRoot(
                         AppRoute.MESH_SYNC -> {
                             MeshSyncScreen(
                                 state = state.meshSync,
-                                onBack = { controller.navigate(AppRoute.SETTINGS) },
+                                onBack = { controller.navigateBack() },
                                 onRefresh = { controller.refreshMeshSync() },
                                 onSyncNow = { controller.triggerMeshSyncNow() },
                                 onApprovePeer = { controller.approveMeshPeer(it) },
                                 onRevokePeer = { controller.revokeMeshPeer(it) },
                                 onFailoverLeader = { controller.failoverMeshLeader(it) },
+                                onPairMeshNode = { controller.openAddNodeWizard(AddNodeRoleOption.STANDALONE_MESH) },
                             )
                         }
 
@@ -850,23 +921,18 @@ fun AuraAppRoot(
                             WorkspaceHubScreen(
                                 state = buildWorkspaceHubState(state),
                                 onBack = { controller.navigate(AppRoute.CHAT) },
-                                onOpenApprovals = { controller.navigate(AppRoute.INBOX) },
+                                onOpenApprovals = { controller.navigate(AppRoute.INBOX, returnTo = AppRoute.WORKSPACE_HUB) },
                                 onSelectModule = { module ->
                                     when (module) {
-                                        WorkspaceModuleId.LIVE_AGENTS -> controller.openLiveAgents()
-                                        WorkspaceModuleId.OPERATIONS_HUB -> controller.openOperationsHub()
+                                        WorkspaceModuleId.LIVE_AGENTS -> controller.openLiveAgents(returnTo = AppRoute.WORKSPACE_HUB)
                                         WorkspaceModuleId.LIVE_CANVAS -> {
                                             controller.navigate(AppRoute.CHAT)
                                             controller.openCanvasPanel()
                                         }
-                                        WorkspaceModuleId.INTEGRATIONS -> controller.openIntegrationsHub()
-                                        WorkspaceModuleId.REVIEWER_SAFETY -> controller.openReviewerSafety()
-                                        WorkspaceModuleId.HEALTH_EVOLUTION -> controller.openHealthEvolution()
+                                        WorkspaceModuleId.OPERATIONS_HUB -> controller.openOperationsHub()
+                                        WorkspaceModuleId.ACTIVE_NODES -> controller.openActiveNodes(returnTo = AppRoute.WORKSPACE_HUB)
                                         WorkspaceModuleId.SMART_HOME -> controller.openSmartHome()
-                                        WorkspaceModuleId.FIDUCIARY_CENTER -> controller.openFiduciaryCenter()
-                                        WorkspaceModuleId.AMBIENT_FLEET -> controller.openAmbientFleet()
-                                        WorkspaceModuleId.PRIVACY_EDGE -> controller.openPrivacyEdge()
-                                        WorkspaceModuleId.MESH_SYNC -> controller.openMeshSync()
+                                        WorkspaceModuleId.HEALTH_EVOLUTION -> controller.openHealthEvolution()
                                     }
                                 },
                             )
@@ -954,8 +1020,10 @@ fun AuraAppRoot(
                                     onSelectTierHint = { controller.setTierHint(it) },
                                     onSelectEffortHint = { controller.selectEffortHint(it) },
                                     onSelectDeliveryMode = { controller.setDeliveryMode(it) },
+                                    onSelectExecutionTarget = { controller.selectExecutionTarget(it) },
+                                    onCheckNodeTargets = { controller.refreshNodeTargets() },
                                     onOpenRewind = { controller.openRewindSheet() },
-                                    onOpenLiveAgents = { controller.openLiveAgents() },
+                                    onOpenLiveAgents = { controller.openLiveAgents(returnTo = AppRoute.CHAT) },
                                     onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
                                     onRetryFailedRun = { run, higherBudget -> controller.retryFailedRun(run, higherBudget) },
                                     onOpenSkillPicker = {
@@ -980,6 +1048,23 @@ fun AuraAppRoot(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 48.dp),
+                )
+            }
+
+            AuraModalBottomSheet(
+                visible = state.addNodeWizard.visible,
+                onDismiss = { controller.dismissAddNodeWizard() },
+            ) {
+                AddNodeWizardSheet(
+                    state = state.addNodeWizard,
+                    onSelectRole = { controller.selectAddNodeRole(it) },
+                    onUpdateSuggestedName = { controller.updateAddNodeSuggestedName(it) },
+                    onGenerateCode = { controller.issueNodePairCode() },
+                    onCopyText = { text ->
+                        onCopyText(text)
+                        controller.showToast("Copied")
+                    },
+                    onDismiss = { controller.dismissAddNodeWizard() },
                 )
             }
 

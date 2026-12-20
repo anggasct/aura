@@ -182,12 +182,55 @@ data class ContinueSessionResponse(
 )
 
 @Serializable
+data class ExecutionTarget(
+    val mode: String = MODE_STATION,
+    @SerialName("device_id") val deviceId: String? = null,
+    @SerialName("workspace_alias") val workspaceAlias: String? = null,
+) {
+    val isRemoteNode: Boolean
+        get() = mode.equals(MODE_NODE, ignoreCase = true) && !deviceId.isNullOrBlank()
+
+    companion object {
+        const val MODE_STATION = "station"
+        const val MODE_NODE = "node"
+
+        val Station = ExecutionTarget(mode = MODE_STATION)
+
+        fun node(deviceId: String, workspaceAlias: String? = null): ExecutionTarget =
+            ExecutionTarget(
+                mode = MODE_NODE,
+                deviceId = deviceId.trim(),
+                workspaceAlias = workspaceAlias?.trim()?.takeIf { it.isNotEmpty() },
+            )
+    }
+}
+
+@Serializable
+data class PatchSessionRequest(
+    @SerialName("execution_target") val executionTarget: ExecutionTarget,
+)
+
+@Serializable
+data class PatchSessionResponse(
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("execution_target") val executionTarget: ExecutionTarget? = null,
+    val updated: Boolean = false,
+)
+
+fun SessionSummary.executionTarget(): ExecutionTarget {
+    val raw = metadata?.get("execution_target") ?: return ExecutionTarget.Station
+    val parsed = runCatching { AuraWireJson.decodeFromJsonElement(ExecutionTarget.serializer(), raw) }.getOrNull()
+    return if (parsed != null && parsed.isRemoteNode) parsed else ExecutionTarget.Station
+}
+
+@Serializable
 data class SendMessageRequest(
     val text: String? = null,
     @SerialName("attachment_ids") val attachmentIds: List<String>? = null,
     @SerialName("tier_hint") val tierHint: String? = null,
     @SerialName("effort_hint") val effortHint: String? = null,
     val skill: String? = null,
+    @SerialName("execution_target") val executionTarget: ExecutionTarget? = null,
 )
 
 @Serializable
@@ -347,6 +390,14 @@ data class ApprovalCardView(
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("expires_at") val expiresAt: String = "",
     @SerialName("reviewer_assessment") val reviewerAssessment: ReviewerAssessmentView? = null,
+    @SerialName("target_device_id") val targetDeviceId: String? = null,
+    @SerialName("target_device_name") val targetDeviceName: String? = null,
+    @SerialName("workspace_alias") val workspaceAlias: String? = null,
+    @SerialName("workspace_path") val workspacePath: String? = null,
+    @SerialName("sandbox_posture") val sandboxPosture: String? = null,
+    @SerialName("requested_role") val requestedRole: String? = null,
+    @SerialName("mesh_node_id") val meshNodeId: String? = null,
+    @SerialName("mesh_fingerprint") val meshFingerprint: String? = null,
 )
 
 @Serializable
