@@ -293,7 +293,9 @@ fun ChatScreen(
     }
     val personaTitle = state.activePersonaDisplayName
     val personaDescription = state.activePersonaSummary?.description.orEmpty()
-    val timeline = remember(state.events) { buildChatTimeline(state.events) }
+    val timeline = remember(state.events, state.activeCommandEntries) {
+        buildChatTimeline(state.events, state.activeCommandEntries)
+    }
     val latestAssistantTurnKey = remember(timeline) {
         timeline.lastOrNull { it is ChatTimelineItem.AssistantTurn }?.key
     }
@@ -309,7 +311,7 @@ fun ChatScreen(
 
     LaunchedEffect(state.activeSessionId, forceScrollTrigger) {
         initialScrollDoneForSession = ""
-        if (timeline.isNotEmpty()) {
+        if (timeline.isNotEmpty() || state.outbox.isNotEmpty() || state.turnRunning) {
             val count = listState.layoutInfo.totalItemsCount
             if (count > 0) {
                 runCatching { listState.scrollToItem(count - 1) }
@@ -374,8 +376,9 @@ fun ChatScreen(
     }
 
     LaunchedEffect(
-        timeline.lastOrNull()?.key,
+        timeline.lastOrNull(),
         state.outbox.size,
+        state.turnRunning,
         state.streamingBuffer.length,
         state.activeToolSteps.size,
         sessionApprovals.size,
@@ -666,6 +669,14 @@ fun ChatScreen(
                                 },
                             )
                         }
+
+                        is ChatTimelineItem.CommandResult -> {
+                            CommandTimelineCard(
+                                entry = item.entry,
+                                onCopy = onCopyText,
+                                onReviewAndConfirm = onReviewAndConfirmCommand,
+                            )
+                        }
                     }
                 }
 
@@ -712,14 +723,6 @@ fun ChatScreen(
                             }
                         }
                     }
-                }
-
-                items(items = state.activeCommandEntries, key = { "cmd:${it.commandId}" }) { entry ->
-                    CommandTimelineCard(
-                        entry = entry,
-                        onCopy = onCopyText,
-                        onReviewAndConfirm = onReviewAndConfirmCommand,
-                    )
                 }
 
                 items(items = sessionClarifications, key = { "clr:${it.tokenId}" }) { cl ->

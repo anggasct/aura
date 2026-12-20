@@ -52,13 +52,32 @@ sealed interface ChatTimelineItem {
         val detail: String,
         val retryPrompt: String?,
     ) : ChatTimelineItem
+
+    data class CommandResult(
+        override val key: String,
+        val entry: CommandTimelineEntry,
+    ) : ChatTimelineItem
 }
 
-fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
-    if (events.isEmpty()) return emptyList()
+fun buildChatTimeline(
+    events: List<TurnEvent>,
+    commandEntries: List<CommandTimelineEntry> = emptyList(),
+): List<ChatTimelineItem> {
+    if (events.isEmpty() && commandEntries.isEmpty()) return emptyList()
 
     val timeline = mutableListOf<ChatTimelineItem>()
     var lastUserPrompt: String? = null
+
+    val anchoredCommands = commandEntries
+        .withIndex()
+        .filter { it.value.afterSequence != null }
+        .sortedWith(
+            compareBy<IndexedValue<CommandTimelineEntry>> { it.value.afterSequence ?: Long.MAX_VALUE }
+                .thenBy { it.index },
+        )
+        .map { it.value }
+    val trailingCommands = commandEntries.filter { it.afterSequence == null }
+    var nextCommandIdx = 0
 
     var activeAssistantKey: String? = null
     var activeAssistantTurnId: String = ""
@@ -138,7 +157,28 @@ fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
         }
     }
 
+    fun emitCommand(cmd: CommandTimelineEntry) {
+        flushAssistantTurn()
+        timeline.add(
+            ChatTimelineItem.CommandResult(
+                key = "cmd:${cmd.commandId}",
+                entry = cmd,
+            ),
+        )
+    }
+
+    fun emitCommandsBefore(eventSequence: Long) {
+        while (nextCommandIdx < anchoredCommands.size) {
+            val cmd = anchoredCommands[nextCommandIdx]
+            val anchor = cmd.afterSequence ?: break
+            if (anchor >= eventSequence) break
+            emitCommand(cmd)
+            nextCommandIdx++
+        }
+    }
+
     events.forEachIndexed { idx, ev ->
+        emitCommandsBefore(ev.sequence)
         val evKey = "${ev.sessionId}:${ev.sequence}:${ev.id}:$idx"
 
         if (TurnEventExtractor.isTurnFailed(ev)) {
@@ -218,5 +258,12 @@ fun buildChatTimeline(events: List<TurnEvent>): List<ChatTimelineItem> {
     }
 
     flushAssistantTurn()
+    while (nextCommandIdx < anchoredCommands.size) {
+        emitCommand(anchoredCommands[nextCommandIdx])
+        nextCommandIdx++
+    }
+    for (cmd in trailingCommands) {
+        emitCommand(cmd)
+    }
     return timeline
 }

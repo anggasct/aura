@@ -16,6 +16,7 @@ import dev.aura.mobile.protocol.OperationPreviewRequest
 import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.ResolveApprovalRequest
 import dev.aura.mobile.protocol.ResolveApprovalResponse
+import dev.aura.mobile.protocol.SendMessageOutcome
 import dev.aura.mobile.protocol.SendMessageRequest
 import dev.aura.mobile.protocol.UnlockProof
 import dev.aura.mobile.security.HardwareKeyStore
@@ -24,6 +25,7 @@ import dev.aura.mobile.security.SecureCredentialStore
 import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -161,6 +163,11 @@ sealed interface PairPollOutcome {
     data object Expired : PairPollOutcome
 }
 
+data class FlushedOutboxResult(
+    val sessionId: String,
+    val outcome: SendMessageOutcome,
+)
+
 class OutboxCoordinator(
     private val api: AuraApiClient,
     private val localStore: AuraLocalStore,
@@ -196,15 +203,17 @@ class OutboxCoordinator(
         return message
     }
 
-    suspend fun flushAll(): Int = flushMutex.withLock {
-        val paired = credentialStore.load() ?: return@withLock 0
+    suspend fun flushAll(): Int = flushAllDetailed().size
+
+    suspend fun flushAllDetailed(): List<FlushedOutboxResult> = flushMutex.withLock {
+        val paired = credentialStore.load() ?: return@withLock emptyList()
         val pending = localStore.listPendingOutbox()
-        var sentCount = 0
+        val results = mutableListOf<FlushedOutboxResult>()
         for (item in pending) {
             val nextAttempts = item.attempts + 1
             localStore.markOutboxState(item.idempotencyKey, OutboxState.SENDING, nextAttempts)
             try {
-                api.sendMessage(
+                val outcome = api.sendMessageOutcome(
                     baseUrl = paired.baseUrl,
                     credential = paired.credential,
                     sessionId = item.sessionId,
@@ -219,7 +228,9 @@ class OutboxCoordinator(
                     idempotencyKey = item.idempotencyKey,
                 )
                 localStore.markOutboxState(item.idempotencyKey, OutboxState.SENT, nextAttempts)
-                sentCount++
+                results.add(FlushedOutboxResult(sessionId = item.sessionId, outcome = outcome))
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: AppApiException) {
                 if (e.isRevokedOrExpired) {
                     throw e
@@ -254,7 +265,7 @@ class OutboxCoordinator(
                 break
             }
         }
-        sentCount
+        results
     }
 }
 

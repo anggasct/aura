@@ -6,6 +6,7 @@ import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.TurnEventExtractor
 import dev.aura.mobile.ui.state.AssistantSegment
 import dev.aura.mobile.ui.state.ChatTimelineItem
+import dev.aura.mobile.ui.state.CommandTimelineEntry
 import dev.aura.mobile.ui.state.CompletedToolCall
 import dev.aura.mobile.ui.state.buildChatTimeline
 import kotlin.test.Test
@@ -303,5 +304,94 @@ class ChatTimelineTest {
             files.files,
         )
         assertEquals("", turn.copyableText)
+    }
+
+    @Test
+    fun commandResultInterleavesChronologicallyBeforeSubsequentMessages() {
+        val events = listOf(
+            decodeEvent("""{"ID":"u1","SessionID":"s1","Sequence":101,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"Before command"}]}}}"""),
+            decodeEvent("""{"ID":"a1","SessionID":"s1","Sequence":102,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"Reply before command"}]}}}"""),
+            decodeEvent("""{"ID":"c1","SessionID":"s1","Sequence":103,"Author":"local-owner","Kind":"turn.completed","Payload":{}}"""),
+            decodeEvent("""{"ID":"ch1","SessionID":"s1","Sequence":104,"Author":"","Kind":"channel.requested","Payload":{"operation":"aura.status"}}"""),
+            decodeEvent("""{"ID":"ta2","SessionID":"s1","Sequence":105,"Author":"local-owner","Kind":"turn.accepted","Payload":{}}"""),
+            decodeEvent("""{"ID":"u2","SessionID":"s1","Sequence":106,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"After command"}]}}}"""),
+            decodeEvent("""{"ID":"a2","SessionID":"s1","Sequence":107,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"Reply after command"}]}}}"""),
+            decodeEvent("""{"ID":"c2","SessionID":"s1","Sequence":108,"Author":"local-owner","Kind":"turn.completed","Payload":{}}"""),
+        )
+        val commands = listOf(
+            CommandTimelineEntry(
+                commandId = "cmd_status",
+                sessionId = "s1",
+                command = "aura",
+                operationId = "aura.status",
+                lines = listOf("Status: up", "Database: ok"),
+                afterSequence = 103L,
+            ),
+        )
+
+        val timeline = buildChatTimeline(events, commands)
+        assertEquals(5, timeline.size)
+        assertEquals("Before command", assertIs<ChatTimelineItem.UserMessage>(timeline[0]).text)
+        assertEquals("Reply before command", assertIs<ChatTimelineItem.AssistantTurn>(timeline[1]).copyableText)
+        val cmd = assertIs<ChatTimelineItem.CommandResult>(timeline[2])
+        assertEquals("cmd:cmd_status", cmd.key)
+        assertEquals("aura.status", cmd.entry.operationId)
+        assertEquals("After command", assertIs<ChatTimelineItem.UserMessage>(timeline[3]).text)
+        assertEquals("Reply after command", assertIs<ChatTimelineItem.AssistantTurn>(timeline[4]).copyableText)
+    }
+
+    @Test
+    fun commandResultInEmptySessionAppearsBeforeFirstChatTurn() {
+        val statusCmd = CommandTimelineEntry(
+            commandId = "cmd_initial",
+            sessionId = "s1",
+            command = "aura",
+            operationId = "aura.status",
+            lines = listOf("Status: up"),
+            afterSequence = 0L,
+        )
+
+        val initialTimeline = buildChatTimeline(emptyList(), listOf(statusCmd))
+        assertEquals(1, initialTimeline.size)
+        assertEquals("cmd:cmd_initial", assertIs<ChatTimelineItem.CommandResult>(initialTimeline[0]).key)
+
+        val eventsAfterMessage = listOf(
+            decodeEvent("""{"ID":"ta1","SessionID":"s1","Sequence":1,"Author":"local-owner","Kind":"turn.accepted","Payload":{}}"""),
+            decodeEvent("""{"ID":"u1","SessionID":"s1","Sequence":2,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"First chat message"}]}}}"""),
+            decodeEvent("""{"ID":"a1","SessionID":"s1","Sequence":3,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"First reply"}]}}}"""),
+        )
+
+        val timelineAfter = buildChatTimeline(eventsAfterMessage, listOf(statusCmd))
+        assertEquals(3, timelineAfter.size)
+        assertEquals("cmd:cmd_initial", assertIs<ChatTimelineItem.CommandResult>(timelineAfter[0]).key)
+        assertEquals("First chat message", assertIs<ChatTimelineItem.UserMessage>(timelineAfter[1]).text)
+        assertEquals("First reply", assertIs<ChatTimelineItem.AssistantTurn>(timelineAfter[2]).copyableText)
+    }
+
+    @Test
+    fun multipleCommandsPreserveInsertionOrderAndPaginatedPrependAnchor() {
+        val events = listOf(
+            decodeEvent("""{"ID":"u0","SessionID":"s1","Sequence":1,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"Older history"}]}}}"""),
+            decodeEvent("""{"ID":"a0","SessionID":"s1","Sequence":2,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"Older reply"}]}}}"""),
+            decodeEvent("""{"ID":"u1","SessionID":"s1","Sequence":10,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"Middle"}]}}}"""),
+            decodeEvent("""{"ID":"a1","SessionID":"s1","Sequence":11,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"Middle reply"}]}}}"""),
+            decodeEvent("""{"ID":"u2","SessionID":"s1","Sequence":15,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"Latest"}]}}}"""),
+        )
+        val commands = listOf(
+            CommandTimelineEntry(commandId = "cmd_1", sessionId = "s1", command = "aura", lines = listOf("ok"), afterSequence = 11L),
+            CommandTimelineEntry(commandId = "cmd_2", sessionId = "s1", command = "help", lines = listOf("/help"), afterSequence = 11L),
+            CommandTimelineEntry(commandId = "cmd_3", sessionId = "s1", command = "status", lines = listOf("healthy"), afterSequence = 15L),
+        )
+
+        val timeline = buildChatTimeline(events, commands)
+        assertEquals(8, timeline.size)
+        assertEquals("Older history", assertIs<ChatTimelineItem.UserMessage>(timeline[0]).text)
+        assertEquals("Older reply", assertIs<ChatTimelineItem.AssistantTurn>(timeline[1]).copyableText)
+        assertEquals("Middle", assertIs<ChatTimelineItem.UserMessage>(timeline[2]).text)
+        assertEquals("Middle reply", assertIs<ChatTimelineItem.AssistantTurn>(timeline[3]).copyableText)
+        assertEquals("cmd:cmd_1", assertIs<ChatTimelineItem.CommandResult>(timeline[4]).key)
+        assertEquals("cmd:cmd_2", assertIs<ChatTimelineItem.CommandResult>(timeline[5]).key)
+        assertEquals("Latest", assertIs<ChatTimelineItem.UserMessage>(timeline[6]).text)
+        assertEquals("cmd:cmd_3", assertIs<ChatTimelineItem.CommandResult>(timeline[7]).key)
     }
 }
