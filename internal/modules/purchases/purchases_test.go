@@ -361,6 +361,73 @@ func TestPurchasesVirtualCardSingleUseCapAndClose(t *testing.T) {
 	}
 }
 
+func dumpUserTableValues(t *testing.T, db *sql.DB) []byte {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), `
+		SELECT name FROM sqlite_master
+		WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migration'
+		ORDER BY name`)
+	if err != nil {
+		t.Fatalf("list sqlite tables: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan table name: %v", err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate table names: %v", err)
+	}
+
+	var buf bytes.Buffer
+	for _, table := range tables {
+		appendTableValues(t, db, table, &buf)
+	}
+	return buf.Bytes()
+}
+
+func appendTableValues(t *testing.T, db *sql.DB, table string, buf *bytes.Buffer) {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), `SELECT * FROM "`+table+`"`)
+	if err != nil {
+		t.Fatalf("query table %s: %v", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatalf("columns for %s: %v", table, err)
+	}
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range cols {
+		ptrs[i] = &vals[i]
+	}
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatalf("scan row from %s: %v", table, err)
+		}
+		for _, v := range vals {
+			switch typed := v.(type) {
+			case nil:
+			case []byte:
+				buf.Write(typed)
+			default:
+				_, _ = fmt.Fprint(buf, typed)
+			}
+			buf.WriteByte('\n')
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate rows from %s: %v", table, err)
+	}
+}
+
 func TestPurchasesZeroCardCredentialLeakage(t *testing.T) {
 	const sentinelPAN = "4532015112830366"
 	const sentinelCVV = "847"
@@ -370,9 +437,17 @@ func TestPurchasesZeroCardCredentialLeakage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new store: %v", err)
 	}
-	var logBuf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	clk := &fakeClock{now: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)}
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey {
+				return slog.Time(slog.TimeKey, clk.Now().UTC())
+			}
+			return a
+		},
+	}))
 	issuer := newTestIssuer(sentinelPAN, sentinelCVV)
 	conn := &testConnector{id: "acme", domain: "acme.example"}
 	browser := &testBrowser{
@@ -422,6 +497,13 @@ func TestPurchasesZeroCardCredentialLeakage(t *testing.T) {
 		}
 	}
 
+	if r1.Receipt == nil || !bytes.Contains(r1.Receipt.ReceiptJSON, []byte("[REDACTED-PAN]")) || !bytes.Contains(r1.Receipt.ReceiptJSON, []byte("[REDACTED-CVV]")) {
+		t.Fatalf("expected connector receipt summary to contain redacted PAN and CVV markers")
+	}
+	if r2.Receipt == nil || !bytes.Contains(r2.Receipt.ReceiptJSON, []byte("[REDACTED-PAN]")) || !bytes.Contains(r2.Receipt.ReceiptJSON, []byte("[REDACTED-CVV]")) {
+		t.Fatalf("expected browser receipt summary to contain redacted PAN and CVV markers")
+	}
+
 	out1, err := json.Marshal(r1)
 	if err != nil {
 		t.Fatalf("marshal r1: %v", err)
@@ -430,15 +512,22 @@ func TestPurchasesZeroCardCredentialLeakage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal r2: %v", err)
 	}
+	if _, err := db.ExecContext(t.Context(), "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatalf("checkpoint sqlite wal: %v", err)
+	}
 	dbBytes, err := os.ReadFile(dbPath)
 	if err != nil {
 		t.Fatalf("read sqlite file: %v", err)
 	}
+	if bytes.Contains(dbBytes, []byte(sentinelPAN)) {
+		t.Fatalf("sentinel PAN leaked into sqlite_db")
+	}
+	tableRows := dumpUserTableValues(t, db)
 	surfaces := map[string][]byte{
 		"connector_result": out1,
 		"browser_result":   out2,
 		"logs":             logBuf.Bytes(),
-		"sqlite_db":        dbBytes,
+		"sqlite_rows":      tableRows,
 	}
 	for name, blob := range surfaces {
 		if bytes.Contains(blob, []byte(sentinelPAN)) {

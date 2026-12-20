@@ -81,6 +81,7 @@ type activeCall struct {
 	cancel             context.CancelFunc
 	closed             atomic.Bool
 	closeOnce          sync.Once
+	finalizeOnce       sync.Once
 }
 
 func (c *activeCall) closeDone() {
