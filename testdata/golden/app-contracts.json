@@ -18737,6 +18737,34 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/secrets/legacy",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "count",
+        "items"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/secrets/migrate",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "base_revision",
+        "items",
+        "unlock_proof",
+        "verify_connectivity"
+      ],
+      "response_fields": [
+        "active_revision",
+        "global_revision",
+        "migrated",
+        "node_local_revision",
+        "reloaded_subsystems",
+        "revision"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/sessions",
       "auth": "owner_chat",
       "response_fields": [
@@ -19046,6 +19074,7 @@
     "capability_denied",
     "config_envelope_invalid",
     "config_field_locked",
+    "config_file_secret_ref_forbidden",
     "config_invalid_argument",
     "config_mesh_scope_violation",
     "config_revision_conflict",
@@ -19060,6 +19089,9 @@
     "forbidden",
     "invalid_argument",
     "invalid_cursor",
+    "legacy_secret_changed",
+    "legacy_secret_not_found",
+    "legacy_secret_still_referenced",
     "not_found",
     "operation_failed",
     "operation_not_exposed",

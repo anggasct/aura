@@ -195,6 +195,14 @@ func (liveContractConfigControl) DeleteSecret(context.Context, *appdevice.Device
 	return nil
 }
 
+func (liveContractConfigControl) ListLegacySecrets(context.Context) (*appchannel.LegacySecretsResponse, error) {
+	return &appchannel.LegacySecretsResponse{}, nil
+}
+
+func (liveContractConfigControl) MigrateLegacySecrets(context.Context, *appdevice.Device, *appchannel.SecretMigrateRequest) (*appchannel.SecretMigrateResponse, error) {
+	return &appchannel.SecretMigrateResponse{}, nil
+}
+
 func (liveContractConfigControl) TestConnection(context.Context, *appdevice.Device, *appchannel.TestConnectionRequest) (*appchannel.TestConnectionResponse, error) {
 	return &appchannel.TestConnectionResponse{OK: true, Status: http.StatusOK, LatencyMS: 5}, nil
 }
