@@ -43,6 +43,19 @@ data class PendingPairingRequest(
     val expiresAt: String,
     val deviceName: String,
     val publicKeyAlg: String,
+    val requestedCapabilities: List<String> = OWNER_PAIRING_CAPABILITIES,
+)
+
+val OWNER_PAIRING_CAPABILITIES: List<String> = listOf(
+    "chat",
+    "approvals",
+    "notifications",
+    "voice",
+    "vision",
+    "canvas",
+    "nodes",
+    "desktop-use",
+    "config_admin",
 )
 
 class PairingCoordinator(
@@ -71,7 +84,7 @@ class PairingCoordinator(
         server: VerifiedPairingServer,
         deviceName: String,
         platform: String,
-        requestedCapabilities: List<String> = listOf("chat", "approvals", "notifications", "voice", "canvas", "vision"),
+        requestedCapabilities: List<String> = OWNER_PAIRING_CAPABILITIES,
     ): PendingPairingRequest {
         val key = hardwareKeyStore.ensureUnlockKeyPair()
         val resp = api.redeemPairing(
@@ -92,6 +105,7 @@ class PairingCoordinator(
             expiresAt = resp.expiresAt,
             deviceName = deviceName.trim(),
             publicKeyAlg = key.algorithm,
+            requestedCapabilities = requestedCapabilities,
         )
     }
 
@@ -115,7 +129,7 @@ class PairingCoordinator(
                     credential = credential,
                     deviceName = pending.deviceName,
                     publicKeyAlg = pending.publicKeyAlg,
-                    capabilities = listOf("chat", "approvals", "notifications", "voice", "canvas", "vision"),
+                    capabilities = pending.requestedCapabilities,
                 )
                 credentialStore.save(state)
                 PairPollOutcome.Approved(state)

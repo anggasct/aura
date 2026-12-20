@@ -8,7 +8,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,8 +24,6 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -51,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.avatar.AvatarCustomizeSheet
@@ -63,6 +61,7 @@ import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.VaultSecretMeta
 import dev.aura.mobile.ui.components.AuraActionButton
 import dev.aura.mobile.ui.components.AuraButtonVariant
+import dev.aura.mobile.ui.components.AuraConfirmSheet
 import dev.aura.mobile.ui.components.AuraIconAction
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
 import dev.aura.mobile.ui.components.AuraPillChip
@@ -73,10 +72,15 @@ import dev.aura.mobile.ui.components.AuraTabStrip
 import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
+import dev.aura.mobile.ui.state.BUILTIN_MODEL_PROVIDERS
 import dev.aura.mobile.ui.state.ConfigControlPhase
 import dev.aura.mobile.ui.state.ConfigControlUiState
+import dev.aura.mobile.ui.state.ConfigDocumentParsers
 import dev.aura.mobile.ui.state.ConfigPatchBuilders
 import dev.aura.mobile.ui.state.ConfigSectionTab
+import dev.aura.mobile.ui.state.ModelDefinitionConfig
+import dev.aura.mobile.ui.state.ModelProviderConfig
+import dev.aura.mobile.ui.state.SUPPORTED_MODEL_PROTOCOLS
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
@@ -84,10 +88,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.longOrNull
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -111,7 +111,6 @@ fun ConfigControlScreen(
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
-    var showRevisionsSheet by remember { mutableStateOf(false) }
     var showYamlSheet by remember { mutableStateOf(false) }
     var showAddSecretSheet by remember { mutableStateOf(false) }
 
@@ -204,6 +203,47 @@ fun ConfigControlScreen(
 
             if (state.document == null && state.phase == ConfigControlPhase.LOADING) {
                 ShimmerLoadingSkeleton()
+            } else if (state.document == null && state.missingConfigAdmin) {
+                ControlCard(
+                    title = "Control Plane Access Required",
+                    subtitle = "This device lacks the config_admin capability required to read or modify server configuration.",
+                ) {
+                    Text(
+                        "Grant config_admin to this device from Devices & Nodes using an owner device, or re-pair this device as an owner.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.ink2,
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AuraActionButton(
+                            label = "Devices & Nodes",
+                            leadingIcon = AuraIcons.Shield,
+                            variant = AuraButtonVariant.Primary,
+                            fullWidth = true,
+                            onClick = onOpenPairedDevices,
+                            modifier = Modifier.weight(1.2f),
+                        )
+                        AuraActionButton(
+                            label = "Retry",
+                            leadingIcon = AuraIcons.Retry,
+                            fullWidth = true,
+                            onClick = onRefresh,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else if (state.document == null && !state.error.isNullOrBlank()) {
+                ControlCard(
+                    title = "Configuration Unavailable",
+                    subtitle = "Unable to load live server configuration. Retry once the server is reachable.",
+                ) {
+                    AuraActionButton(
+                        label = "Retry Load",
+                        leadingIcon = AuraIcons.Retry,
+                        variant = AuraButtonVariant.Primary,
+                        fullWidth = true,
+                        onClick = onRefresh,
+                    )
+                }
             } else {
                 when (state.activeTab) {
                     ConfigSectionTab.MODELS_BUDGET -> ModelsBudgetSection(
@@ -225,6 +265,7 @@ fun ConfigControlScreen(
                         state = state,
                         onValidateAndPreview = onValidateAndPreview,
                         onTestConnection = onTestConnection,
+                        onOpenAddSecret = { showAddSecretSheet = true },
                     )
                     ConfigSectionTab.SECURITY_APPROVALS -> SecurityApprovalsSection(
                         state = state,
@@ -238,7 +279,7 @@ fun ConfigControlScreen(
                     ConfigSectionTab.ADVANCED_INSPECTOR -> AdvancedInspectorSection(
                         state = state,
                         onUpdateQuery = onUpdateInspectorQuery,
-                        onOpenRevisions = { showRevisionsSheet = true },
+                        onOpenRevisions = { onSelectTab(ConfigSectionTab.REVISIONS) },
                         onOpenYamlTools = {
                             onExportYaml()
                             showYamlSheet = true
@@ -254,6 +295,13 @@ fun ConfigControlScreen(
                                 ConfigPatchBuilders.buildPointerLeafPatch(pointer, elem),
                                 "update $pointer",
                             )
+                        },
+                    )
+                    ConfigSectionTab.REVISIONS -> RevisionsSection(
+                        revisions = state.revisions,
+                        activeRevision = state.activeRevision,
+                        onRollback = { target ->
+                            onRollbackToRevision(target, "rollback to revision #$target")
                         },
                     )
                 }
@@ -272,20 +320,6 @@ fun ConfigControlScreen(
                 onConfirm = onConfirmPendingPatch,
             )
         }
-    }
-
-    AuraModalBottomSheet(
-        visible = showRevisionsSheet,
-        onDismiss = { showRevisionsSheet = false },
-    ) {
-        RevisionHistorySheetContent(
-            revisions = state.revisions,
-            activeRevision = state.activeRevision,
-            onRollback = { target ->
-                showRevisionsSheet = false
-                onRollbackToRevision(target, "rollback to revision #$target")
-            },
-        )
     }
 
     AuraModalBottomSheet(
@@ -371,128 +405,240 @@ private fun ModelsBudgetSection(
     onTestConnection: (TestConnectionRequest) -> Unit,
     onOpenAddSecret: () -> Unit,
 ) {
-    val cfg = state.document?.config
-    val defsObj = (cfg?.get("models") as? JsonObject)?.get("definitions") as? JsonObject
-    val firstDefEntry = defsObj?.entries?.firstOrNull()
-    val firstDefObj = firstDefEntry?.value as? JsonObject
-    val usageObj = cfg?.get("usage") as? JsonObject
-    val defaultRouteCandidates = ((cfg?.get("model_routes") as? JsonObject)
-        ?.get("default") as? JsonObject)
-        ?.get("candidates") as? JsonArray
-
-    var providerId by remember(state.activeRevision) {
-        mutableStateOf(
-            firstDefObj?.get("provider").asStr()
-                ?: if (firstDefObj?.get("protocol").asStr() == "openai_chat_compat") "ollama" else "anthropic",
-        )
-    }
-    var modelId by remember(state.activeRevision) {
-        mutableStateOf(firstDefObj?.get("model").asStr() ?: "claude-sonnet-4-5")
-    }
-    var baseUrl by remember(state.activeRevision) {
-        mutableStateOf(firstDefObj?.get("base_url").asStr() ?: "https://api.anthropic.com")
-    }
-    var secretRef by remember(state.activeRevision) {
-        mutableStateOf(firstDefObj?.get("api_key_ref").asStr() ?: "vault://anthropic_api_key")
-    }
-    var fallbackCsv by remember(state.activeRevision) {
-        val list = defaultRouteCandidates?.mapNotNull { it.asStr() }.orEmpty()
-        mutableStateOf(if (list.isNotEmpty()) list.joinToString(", ") else "primary")
-    }
-    var dailyCap by remember(state.activeRevision) {
-        val micros = (usageObj?.get("daily_budget_micros") as? JsonPrimitive)?.longOrNull
-        mutableStateOf(if (micros != null && micros > 0) (micros / 1_000_000.0).toString() else "10.0")
-    }
-    var monthlyCap by remember(state.activeRevision) {
-        val micros = (usageObj?.get("monthly_budget_micros") as? JsonPrimitive)?.longOrNull
-        mutableStateOf(if (micros != null && micros > 0) (micros / 1_000_000.0).toString() else "150.0")
-    }
-
-    val presetProviders = remember {
-        listOf(
-            "anthropic" to "Anthropic",
-            "openai" to "OpenAI",
-            "gemini" to "Gemini",
-            "ollama" to "Ollama",
-        )
-    }
-    var customProviderMode by remember(state.activeRevision) {
-        mutableStateOf(presetProviders.none { it.first.equals(providerId, ignoreCase = true) })
-    }
-    var manualSecretEntry by remember(state.activeRevision, state.secrets) {
-        mutableStateOf(state.secrets.isEmpty())
-    }
     val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    val cfg = state.document?.config
+    val snapshot = remember(state.activeRevision, cfg) {
+        ConfigDocumentParsers.parseModelsBudget(cfg)
+    }
+    val rawDefinitionsObj = (cfg?.get("models") as? JsonObject)?.get("definitions") as? JsonObject
+
+    var editingProvider by remember { mutableStateOf<ModelProviderConfig?>(null) }
+    var addingProvider by remember { mutableStateOf(false) }
+    var deletingProvider by remember { mutableStateOf<ModelProviderConfig?>(null) }
+
+    var editingModel by remember { mutableStateOf<ModelDefinitionConfig?>(null) }
+    var addingModel by remember { mutableStateOf(false) }
+    var deletingModel by remember { mutableStateOf<ModelDefinitionConfig?>(null) }
+    var localWarning by remember { mutableStateOf<String?>(null) }
+
+    var routingDraft by remember(state.activeRevision, cfg) {
+        mutableStateOf(snapshot.routing)
+    }
+    var fallbackCsv by remember(state.activeRevision, cfg) {
+        val initial = if (snapshot.defaultRouteCandidates.isNotEmpty()) {
+            snapshot.defaultRouteCandidates.joinToString(", ")
+        } else {
+            snapshot.definitions.firstOrNull()?.key.orEmpty()
+        }
+        mutableStateOf(initial)
+    }
+    var dailyCap by remember(state.activeRevision, cfg) {
+        mutableStateOf(formatBudgetUsd(snapshot.dailyBudgetMicros))
+    }
+    var monthlyCap by remember(state.activeRevision, cfg) {
+        mutableStateOf(formatBudgetUsd(snapshot.monthlyBudgetMicros))
+    }
+
+    if (!localWarning.isNullOrBlank()) {
+        StatusCard(text = localWarning!!, isError = true)
+    }
+
+    state.lastTestConnection?.let { res ->
+        StatusCard(
+            text = if (res.ok) "Probe OK (${res.status}) · ${res.latencyMs}ms" else (res.message ?: "Probe failed (${res.status})"),
+            isError = !res.ok,
+        )
+    }
 
     ControlCard(
-        title = "Models, Routes & Spend Caps",
-        subtitle = "Hot-reloads model.Registry and usage.Ledger atomically without dropping active turns.",
+        title = "Providers (${snapshot.providers.size})",
+        subtitle = "Custom and overridden provider presets from models.providers. Built-in presets (Anthropic, OpenAI, Gemini, OpenRouter) remain available automatically.",
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("PROVIDER", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                presetProviders.forEach { (id, label) ->
-                    AuraPillChip(
-                        label = label,
-                        selected = !customProviderMode && providerId.equals(id, ignoreCase = true),
-                        onClick = {
-                            customProviderMode = false
-                            providerId = id
-                        },
-                    )
-                }
-                AuraPillChip(
-                    label = "Custom",
-                    selected = customProviderMode,
-                    onClick = { customProviderMode = true },
+        AuraActionButton(
+            label = "Add Provider",
+            leadingIcon = AuraIcons.Plus,
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
+            onClick = {
+                localWarning = null
+                editingProvider = null
+                addingProvider = true
+            },
+        )
+        if (snapshot.providers.isEmpty()) {
+            Text(
+                "No custom providers configured under models.providers.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.ink3,
+            )
+        } else {
+            snapshot.providers.forEach { provider ->
+                ProviderItemRow(
+                    provider = provider,
+                    onTest = {
+                        localWarning = null
+                        onTestConnection(
+                            TestConnectionRequest(
+                                kind = "models",
+                                provider = provider.id,
+                                baseUrl = provider.baseUrl.ifBlank { null },
+                                credentialRef = provider.apiKeyRef.ifBlank { null },
+                                allowPrivateEndpoint = isLocalOrPrivateUrl(provider.baseUrl),
+                            ),
+                        )
+                    },
+                    onEdit = {
+                        localWarning = null
+                        addingProvider = false
+                        editingProvider = provider
+                    },
+                    onDelete = {
+                        val dependents = snapshot.definitions.filter { it.provider == provider.id }.map { it.key }
+                        if (dependents.isNotEmpty()) {
+                            localWarning = "Cannot delete provider \"${provider.id}\" while referenced by models: ${dependents.joinToString(", ")}."
+                        } else {
+                            localWarning = null
+                            deletingProvider = provider
+                        }
+                    },
                 )
-            }
-            if (customProviderMode) {
-                WizardTextField("CUSTOM PROVIDER ID", providerId, { providerId = it }, "openrouter", useMono = true)
             }
         }
-        WizardTextField("MODEL DEFINITION", modelId, { modelId = it }, "claude-sonnet-4-5", useMono = true)
-        WizardTextField("BASE URL (BIOMETRIC ON CHANGE)", baseUrl, { baseUrl = it }, "https://api.anthropic.com", useMono = true)
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("API KEY REF", style = MaterialTheme.typography.labelSmall, color = c.ink3)
-                AuraPillChip(
-                    label = if (manualSecretEntry) "Pick from Vault" else "Custom ref",
-                    compact = true,
-                    onClick = { manualSecretEntry = !manualSecretEntry },
+    }
+
+    ControlCard(
+        title = "Model Definitions (${snapshot.definitions.size})",
+        subtitle = "Configured models under models.definitions. Edits merge cleanly and preserve existing capability flags.",
+    ) {
+        AuraActionButton(
+            label = "Add Model",
+            leadingIcon = AuraIcons.Plus,
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
+            onClick = {
+                localWarning = null
+                editingModel = null
+                addingModel = true
+            },
+        )
+        if (snapshot.definitions.isEmpty()) {
+            Text(
+                "No model definitions configured yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.ink3,
+            )
+        } else {
+            snapshot.definitions.forEach { def ->
+                val routedTasks = snapshot.routing.entries.filter { it.value == def.key }.map { it.key }
+                ModelDefinitionItemRow(
+                    definition = def,
+                    routedTasks = routedTasks,
+                    onTest = {
+                        localWarning = null
+                        onTestConnection(
+                            TestConnectionRequest(
+                                kind = "models",
+                                provider = def.provider.ifBlank { def.protocol },
+                                baseUrl = def.effectiveBaseUrl.ifBlank { null },
+                                credentialRef = def.apiKeyRef.ifBlank { null },
+                                allowPrivateEndpoint = def.egressZone == "local" || isLocalOrPrivateUrl(def.effectiveBaseUrl),
+                            ),
+                        )
+                    },
+                    onEdit = {
+                        localWarning = null
+                        addingModel = false
+                        editingModel = def
+                    },
+                    onDelete = {
+                        if (snapshot.definitions.size <= 1) {
+                            localWarning = "At least one model definition must remain configured."
+                        } else {
+                            localWarning = null
+                            deletingModel = def
+                        }
+                    },
                 )
             }
-            if (!manualSecretEntry) {
+        }
+    }
+
+    ControlCard(
+        title = "Routing & Spend Caps",
+        subtitle = "Hot-reloads models.routing, model_routes fallback order, and usage spend limits without touching adaptive or timeout settings.",
+    ) {
+        val definedKeys = snapshot.definitions.map { it.key }
+        val routingKeys = if (routingDraft.isNotEmpty()) {
+            routingDraft.keys.toList()
+        } else {
+            listOf("default")
+        }
+        val standardRoles = listOf("primary", "auxiliary").filter { it in definedKeys || definedKeys.isEmpty() }
+
+        routingKeys.forEach { task ->
+            val currentTarget = routingDraft[task].orEmpty()
+            val candidateRoles = if (task == "default") {
+                (definedKeys + currentTarget).filter { it.isNotBlank() }.distinct()
+            } else {
+                (standardRoles + currentTarget).filter { it.isNotBlank() }.distinct()
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "ROUTING · ${task.uppercase()}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.ink3,
+                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    state.secrets.forEach { item ->
-                        val ref = "vault://${item.name}"
+                    candidateRoles.forEach { role ->
                         AuraPillChip(
-                            label = item.name,
-                            selected = secretRef == ref,
-                            onClick = { secretRef = ref },
+                            label = role,
+                            selected = currentTarget == role,
+                            onClick = {
+                                routingDraft = routingDraft + (task to role)
+                            },
                         )
                     }
-                    AuraPillChip(
-                        label = "Add secret…",
-                        leadingIcon = AuraIcons.Plus,
-                        onClick = onOpenAddSecret,
-                    )
                 }
-            } else {
-                WizardTextField("VAULT REFERENCE", secretRef, { secretRef = it }, "vault://anthropic_api_key", useMono = true)
             }
         }
-        WizardTextField("FALLBACK ROUTE ORDER (CSV)", fallbackCsv, { fallbackCsv = it }, "claude-sonnet-4-5, gpt-5", useMono = true)
+
+        if (definedKeys.isNotEmpty()) {
+            val selectedCandidates = fallbackCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("DEFAULT ROUTE CANDIDATES", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    definedKeys.forEach { key ->
+                        val idx = selectedCandidates.indexOf(key)
+                        AuraPillChip(
+                            label = if (idx >= 0) "$key #${idx + 1}" else key,
+                            selected = idx >= 0,
+                            onClick = {
+                                val next = if (idx >= 0) {
+                                    if (selectedCandidates.size <= 1) selectedCandidates else selectedCandidates.filterNot { it == key }
+                                } else {
+                                    selectedCandidates + key
+                                }
+                                fallbackCsv = next.joinToString(", ")
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        WizardTextField(
+            label = "FALLBACK ROUTE ORDER (CSV)",
+            value = fallbackCsv,
+            onValueChange = { fallbackCsv = it },
+            placeholder = "primary, fast",
+            useMono = true,
+        )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(modifier = Modifier.weight(1f)) {
                 WizardTextField("DAILY CAP (USD)", dailyCap, { dailyCap = it }, "10.0", useMono = true)
@@ -501,84 +647,781 @@ private fun ModelsBudgetSection(
                 WizardTextField("MONTHLY CAP (USD)", monthlyCap, { monthlyCap = it }, "150.0", useMono = true)
             }
         }
-        state.lastTestConnection?.let { res ->
-            StatusCard(
-                text = if (res.ok) "Probe OK (${res.status}) · ${res.latencyMs}ms" else (res.message ?: "Probe failed"),
-                isError = !res.ok,
+        AuraActionButton(
+            label = "Preview Routing & Budget",
+            variant = AuraButtonVariant.Primary,
+            fullWidth = true,
+            enabled = dailyCap.isBlank() || dailyCap.toDoubleOrNull() != null,
+            onClick = {
+                val changedRouting = routingDraft.filter { (k, v) ->
+                    v.isNotBlank() && snapshot.routing[k] != v
+                }
+                val parsedCandidates = fallbackCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                val candidatesToPatch = parsedCandidates.takeIf { it.isNotEmpty() && it != snapshot.defaultRouteCandidates }
+                val patch = ConfigPatchBuilders.buildRoutingAndBudgetPatch(
+                    routingUpdates = changedRouting,
+                    defaultCandidates = candidatesToPatch,
+                    dailySpendCapUsd = dailyCap.trim().toDoubleOrNull(),
+                    monthlySpendCapUsd = monthlyCap.trim().toDoubleOrNull(),
+                )
+                if (patch.isEmpty()) {
+                    localWarning = "No routing or budget changes to preview."
+                } else {
+                    localWarning = null
+                    onValidateAndPreview(patch, "update model routing and usage budget")
+                }
+            },
+        )
+    }
+
+    AuraModalBottomSheet(
+        visible = addingProvider || editingProvider != null,
+        onDismiss = {
+            addingProvider = false
+            editingProvider = null
+        },
+    ) {
+        ProviderEditorSheetContent(
+            initial = editingProvider,
+            secrets = state.secrets,
+            onOpenAddSecret = onOpenAddSecret,
+            onTestConnection = onTestConnection,
+            onCancel = {
+                addingProvider = false
+                editingProvider = null
+            },
+            onSave = { providerId, protocol, baseUrl, sessionBehavior ->
+                val origId = editingProvider?.id
+                addingProvider = false
+                editingProvider = null
+                val patch = ConfigPatchBuilders.buildUpsertProviderPatch(
+                    providerId = providerId,
+                    protocol = protocol,
+                    baseUrl = baseUrl,
+                    sessionBehavior = sessionBehavior,
+                    originalProviderId = origId,
+                )
+                onValidateAndPreview(
+                    patch,
+                    if (origId == null) "add provider $providerId" else "update provider $providerId",
+                )
+            },
+        )
+    }
+
+    AuraModalBottomSheet(
+        visible = addingModel || editingModel != null,
+        onDismiss = {
+            addingModel = false
+            editingModel = null
+        },
+    ) {
+        ModelEditorSheetContent(
+            initial = editingModel,
+            configuredProviders = snapshot.providers,
+            secrets = state.secrets,
+            onOpenAddSecret = onOpenAddSecret,
+            onTestConnection = onTestConnection,
+            onCancel = {
+                addingModel = false
+                editingModel = null
+            },
+            onSave = { defKey, provider, protocol, modelId, baseUrl, apiKeyRef, contextTokens, tokenizer, isLocal ->
+                val origKey = editingModel?.key
+                val existingDefObj = origKey?.let { rawDefinitionsObj?.get(it) as? JsonObject }
+                addingModel = false
+                editingModel = null
+                val patch = ConfigPatchBuilders.buildUpsertModelDefinitionPatch(
+                    definitionKey = defKey,
+                    provider = provider,
+                    protocol = protocol,
+                    model = modelId,
+                    baseUrl = baseUrl,
+                    apiKeyRef = apiKeyRef,
+                    contextTokens = contextTokens,
+                    tokenizer = tokenizer,
+                    existingDefinition = existingDefObj,
+                    originalDefinitionKey = origKey,
+                    isLocalEndpoint = isLocal,
+                )
+                onValidateAndPreview(
+                    patch,
+                    if (origKey == null) "add model $defKey" else "update model $defKey",
+                )
+            },
+        )
+    }
+
+    deletingProvider?.let { target ->
+        AuraConfirmSheet(
+            visible = true,
+            title = "Delete Provider ${target.id}?",
+            message = "Removes models.providers.${target.id} via merge patch. Any models referencing it must be updated first.",
+            confirmLabel = "Preview Delete",
+            confirmVariant = AuraButtonVariant.Destructive,
+            onDismiss = { deletingProvider = null },
+            onConfirm = {
+                val id = target.id
+                deletingProvider = null
+                onValidateAndPreview(
+                    ConfigPatchBuilders.buildDeleteProviderPatch(id),
+                    "delete provider $id",
+                )
+            },
+        )
+    }
+
+    deletingModel?.let { target ->
+        AuraConfirmSheet(
+            visible = true,
+            title = "Delete Model ${target.key}?",
+            message = "Removes models.definitions.${target.key} (${target.model}) via merge patch.",
+            confirmLabel = "Preview Delete",
+            confirmVariant = AuraButtonVariant.Destructive,
+            onDismiss = { deletingModel = null },
+            onConfirm = {
+                val key = target.key
+                deletingModel = null
+                onValidateAndPreview(
+                    ConfigPatchBuilders.buildDeleteModelDefinitionPatch(key),
+                    "delete model $key",
+                )
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProviderItemRow(
+    provider: ModelProviderConfig,
+    onTest: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Sm))
+            .background(c.bg)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                provider.id,
+                style = TextStyle(fontFamily = mono, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = c.ink),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            InspectorBadge(text = provider.protocol.ifBlank { "unset" }, accent = c.ink2)
+        }
+        Text(
+            provider.baseUrl.ifBlank { "No base URL" },
+            style = TextStyle(fontFamily = mono, fontSize = 11.5.sp, color = c.ink2),
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (provider.apiKeyRef.isNotBlank()) {
+                InspectorBadge(text = provider.apiKeyRef, accent = c.ink3)
+            }
+            InspectorBadge(text = "auth:${provider.authScheme}", accent = c.ink3)
+            if (provider.sessionBehavior != "none") {
+                InspectorBadge(text = "session:${provider.sessionBehavior}", accent = c.ink3)
+            }
+            if (provider.hasCustomHeaders) {
+                InspectorBadge(text = "custom headers", accent = c.ink3)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AuraActionButton(
+                label = "Test",
+                leadingIcon = AuraIcons.Plug,
+                compact = true,
+                onClick = onTest,
+            )
+            AuraActionButton(
+                label = "Edit",
+                leadingIcon = AuraIcons.RenamePencil,
+                compact = true,
+                onClick = onEdit,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                Icon(AuraIcons.Trash, contentDescription = "Delete provider ${provider.id}", tint = c.danger, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModelDefinitionItemRow(
+    definition: ModelDefinitionConfig,
+    routedTasks: List<String>,
+    onTest: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Sm))
+            .background(c.bg)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                definition.key,
+                style = TextStyle(fontFamily = mono, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = c.ink),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            InspectorBadge(
+                text = when {
+                    definition.provider.isNotBlank() -> definition.provider
+                    definition.usesCustomInline -> "custom:${definition.protocol}"
+                    else -> definition.protocol.ifBlank { "standalone" }
+                },
+                accent = c.ink2,
+            )
+        }
+        Text(
+            definition.model.ifBlank { "No model ID" },
+            style = TextStyle(fontFamily = mono, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.ink),
+        )
+        if (definition.effectiveBaseUrl.isNotBlank()) {
+            val urlSuffix = if (definition.baseUrlOverride.isNotBlank() && definition.provider.isNotBlank()) " (override)" else ""
+            Text(
+                "${definition.effectiveBaseUrl}$urlSuffix",
+                style = TextStyle(fontFamily = mono, fontSize = 11.sp, color = c.ink3),
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (definition.contextTokens > 0) {
+                InspectorBadge(text = "${definition.contextTokens} ctx", accent = c.ink2)
+            }
+            if (definition.tokenizer.isNotBlank()) {
+                InspectorBadge(text = definition.tokenizer, accent = c.ink3)
+            }
+            if (definition.apiKeyRef.isNotBlank()) {
+                InspectorBadge(text = definition.apiKeyRef, accent = c.ink3)
+            }
+            if (definition.egressZone == "local") {
+                InspectorBadge(text = "local", accent = c.ok)
+            }
+            routedTasks.take(3).forEach { task ->
+                InspectorBadge(text = "route:$task", accent = c.ok)
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AuraActionButton(
+                label = "Test",
+                leadingIcon = AuraIcons.Plug,
+                compact = true,
+                onClick = onTest,
+            )
+            AuraActionButton(
+                label = "Edit",
+                leadingIcon = AuraIcons.RenamePencil,
+                compact = true,
+                onClick = onEdit,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                Icon(AuraIcons.Trash, contentDescription = "Delete model ${definition.key}", tint = c.danger, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProviderEditorSheetContent(
+    initial: ModelProviderConfig?,
+    secrets: List<VaultSecretMeta>,
+    onOpenAddSecret: () -> Unit,
+    onTestConnection: (TestConnectionRequest) -> Unit,
+    onCancel: () -> Unit,
+    onSave: (providerId: String, protocol: String, baseUrl: String, sessionBehavior: String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    var providerId by remember(initial) { mutableStateOf(initial?.id.orEmpty()) }
+    var protocol by remember(initial) { mutableStateOf(initial?.protocol?.ifBlank { "openai_chat_compat" } ?: "openai_chat_compat") }
+    var baseUrl by remember(initial) { mutableStateOf(initial?.baseUrl.orEmpty()) }
+    var sessionBehavior by remember(initial) { mutableStateOf(initial?.sessionBehavior?.ifBlank { "none" } ?: "none") }
+    var probeSecretRef by remember(initial) { mutableStateOf(initial?.apiKeyRef.orEmpty()) }
+
+    val idValid = ConfigPatchBuilders.isValidModelKey(providerId)
+    val urlValid = baseUrl.trim().startsWith("http://") || baseUrl.trim().startsWith("https://")
+    val canSave = idValid && protocol.isNotBlank() && urlValid
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            if (initial == null) "Add Provider Preset" else "Edit Provider: ${initial.id}",
+            style = MaterialTheme.typography.headlineSmall,
+            color = c.ink,
+        )
+        WizardTextField(
+            label = "PROVIDER ID (a-z, 0-9, _, -)",
+            value = providerId,
+            onValueChange = { providerId = it.trim().lowercase() },
+            placeholder = "router9",
+            useMono = true,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("PROTOCOL", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                SUPPORTED_MODEL_PROTOCOLS.forEach { (id, label) ->
+                    AuraPillChip(
+                        label = label,
+                        selected = protocol == id,
+                        onClick = { protocol = id },
+                    )
+                }
+            }
+        }
+        WizardTextField(
+            label = "BASE URL (BIOMETRIC ON CHANGE)",
+            value = baseUrl,
+            onValueChange = { baseUrl = it },
+            placeholder = "https://router9.example/v1",
+            useMono = true,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("SESSION BEHAVIOR", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            AuraSegmentedControl(
+                options = listOf(
+                    AuraSegmentOption("none", "None"),
+                    AuraSegmentOption("opencode-session", "OpenCode"),
+                ),
+                selected = sessionBehavior,
+                onSelect = { sessionBehavior = it },
+            )
+        }
+        SecretRefPickerField(
+            label = "TEST PROBE API KEY REF (OPTIONAL)",
+            value = probeSecretRef,
+            onValueChange = { probeSecretRef = it },
+            secrets = secrets,
+            onOpenAddSecret = onOpenAddSecret,
+        )
+        if (!canSave && (providerId.isNotBlank() || baseUrl.isNotBlank())) {
+            val hint = when {
+                !idValid -> "Provider ID must start with a lowercase letter and use only a-z, 0-9, _, -."
+                !urlValid -> "Base URL must start with https:// or http://."
+                else -> "Fill required provider fields."
+            }
+            Text(hint, style = MaterialTheme.typography.labelSmall, color = c.warn)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             AuraActionButton(
-                label = "Test Connection",
+                label = "Test",
                 leadingIcon = AuraIcons.Plug,
                 fullWidth = true,
+                enabled = urlValid,
                 onClick = {
                     onTestConnection(
                         TestConnectionRequest(
                             kind = "models",
-                            provider = providerId,
-                            baseUrl = baseUrl,
-                            credentialRef = secretRef,
-                            allowPrivateEndpoint = providerId.equals("ollama", ignoreCase = true),
+                            provider = providerId.ifBlank { protocol },
+                            baseUrl = baseUrl.trim(),
+                            credentialRef = probeSecretRef.trim().ifBlank { null },
+                            allowPrivateEndpoint = isLocalOrPrivateUrl(baseUrl),
                         ),
                     )
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(0.9f),
             )
             AuraActionButton(
-                label = "Preview & Apply",
+                label = "Cancel",
+                fullWidth = true,
+                onClick = onCancel,
+                modifier = Modifier.weight(0.8f),
+            )
+            AuraActionButton(
+                label = "Preview",
                 variant = AuraButtonVariant.Primary,
                 fullWidth = true,
-                enabled = providerId.isNotBlank() && modelId.isNotBlank(),
-                onClick = {
-                    val patch = ConfigPatchBuilders.buildProviderAndModelPatch(
-                        providerId = providerId,
-                        modelId = modelId,
-                        baseUrl = baseUrl,
-                        secretRef = secretRef,
-                        dailySpendCapUsd = dailyCap.toDoubleOrNull(),
-                        monthlySpendCapUsd = monthlyCap.toDoubleOrNull(),
-                        fallbackOrder = fallbackCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() },
-                    )
-                    onValidateAndPreview(patch, "update models and usage budget")
-                },
-                modifier = Modifier.weight(1.2f),
+                enabled = canSave,
+                onClick = { onSave(providerId.trim().lowercase(), protocol, baseUrl.trim(), sessionBehavior) },
+                modifier = Modifier.weight(1.1f),
             )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModelEditorSheetContent(
+    initial: ModelDefinitionConfig?,
+    configuredProviders: List<ModelProviderConfig>,
+    secrets: List<VaultSecretMeta>,
+    onOpenAddSecret: () -> Unit,
+    onTestConnection: (TestConnectionRequest) -> Unit,
+    onCancel: () -> Unit,
+    onSave: (
+        defKey: String,
+        provider: String?,
+        protocol: String?,
+        modelId: String,
+        baseUrl: String?,
+        apiKeyRef: String?,
+        contextTokens: Int,
+        tokenizer: String,
+        isLocal: Boolean,
+    ) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    var defKey by remember(initial) { mutableStateOf(initial?.key.orEmpty()) }
+    var standaloneMode by remember(initial) {
+        mutableStateOf(initial != null && initial.provider.isBlank())
+    }
+    var providerId by remember(initial, configuredProviders) {
+        mutableStateOf(
+            initial?.provider?.takeIf { it.isNotBlank() }
+                ?: configuredProviders.firstOrNull()?.id
+                ?: "anthropic",
+        )
+    }
+    var protocol by remember(initial) {
+        mutableStateOf(initial?.protocol?.ifBlank { "openai_chat_compat" } ?: "openai_chat_compat")
+    }
+    var modelId by remember(initial) { mutableStateOf(initial?.model.orEmpty()) }
+    var baseUrlOverride by remember(initial) { mutableStateOf(initial?.baseUrlOverride.orEmpty()) }
+    var apiKeyRef by remember(initial) { mutableStateOf(initial?.apiKeyRef.orEmpty()) }
+    var contextTokens by remember(initial) {
+        val defaultCtx = initial?.contextTokens?.takeIf { it > 0 } ?: 128000
+        mutableStateOf(defaultCtx.toString())
+    }
+    var tokenizer by remember(initial) {
+        mutableStateOf(initial?.tokenizer?.ifBlank { "cl100k_base" } ?: "cl100k_base")
+    }
+
+    val inheritedBaseUrl = remember(providerId, configuredProviders) {
+        configuredProviders.firstOrNull { it.id == providerId }?.baseUrl
+            ?: BUILTIN_MODEL_PROVIDERS.firstOrNull { it.id == providerId }?.baseUrl
+            ?: ""
+    }
+    val effectiveProbeUrl = baseUrlOverride.trim().ifBlank { inheritedBaseUrl }
+    val ctxInt = contextTokens.trim().toIntOrNull() ?: 0
+    val keyValid = ConfigPatchBuilders.isValidModelKey(defKey)
+    val standaloneValid = !standaloneMode || (protocol.isNotBlank() && baseUrlOverride.trim().isNotBlank())
+    val canSave = keyValid && modelId.trim().isNotBlank() && ctxInt > 0 && tokenizer.trim().isNotBlank() && standaloneValid
+
+    val selectableProviders = remember(configuredProviders) {
+        val seen = LinkedHashSet<String>()
+        val items = ArrayList<Pair<String, String>>()
+        configuredProviders.forEach { p ->
+            if (seen.add(p.id)) items.add(p.id to p.id)
+        }
+        BUILTIN_MODEL_PROVIDERS.forEach { b ->
+            if (seen.add(b.id)) items.add(b.id to b.label)
+        }
+        items
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            if (initial == null) "Add Model Definition" else "Edit Model: ${initial.key}",
+            style = MaterialTheme.typography.headlineSmall,
+            color = c.ink,
+        )
+        WizardTextField(
+            label = "DEFINITION KEY (e.g. primary, fast)",
+            value = defKey,
+            onValueChange = { defKey = it.trim().lowercase() },
+            placeholder = "fast",
+            useMono = true,
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("PROVIDER", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                selectableProviders.forEach { (id, label) ->
+                    AuraPillChip(
+                        label = label,
+                        selected = !standaloneMode && providerId == id,
+                        onClick = {
+                            standaloneMode = false
+                            providerId = id
+                        },
+                    )
+                }
+                AuraPillChip(
+                    label = "Standalone / Local",
+                    selected = standaloneMode,
+                    onClick = { standaloneMode = true },
+                )
+            }
+        }
+        if (standaloneMode) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("PROTOCOL", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    SUPPORTED_MODEL_PROTOCOLS.forEach { (id, label) ->
+                        AuraPillChip(
+                            label = label,
+                            selected = protocol == id,
+                            onClick = { protocol = id },
+                        )
+                    }
+                }
+            }
+        }
+        WizardTextField(
+            label = "MODEL ID",
+            value = modelId,
+            onValueChange = { modelId = it },
+            placeholder = "gpt-5 / claude-sonnet-4-5",
+            useMono = true,
+        )
+        WizardTextField(
+            label = if (standaloneMode) "BASE URL (REQUIRED)" else "BASE URL OVERRIDE (OPTIONAL)",
+            value = baseUrlOverride,
+            onValueChange = { baseUrlOverride = it },
+            placeholder = inheritedBaseUrl.ifBlank { "http://127.0.0.1:11434/v1" },
+            useMono = true,
+        )
+        SecretRefPickerField(
+            label = "API KEY REF",
+            value = apiKeyRef,
+            onValueChange = { apiKeyRef = it },
+            secrets = secrets,
+            onOpenAddSecret = onOpenAddSecret,
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(modifier = Modifier.weight(1f)) {
+                WizardTextField(
+                    label = "CONTEXT TOKENS",
+                    value = contextTokens,
+                    onValueChange = { contextTokens = it.filter(Char::isDigit) },
+                    placeholder = "128000",
+                    useMono = true,
+                )
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                WizardTextField(
+                    label = "TOKENIZER",
+                    value = tokenizer,
+                    onValueChange = { tokenizer = it },
+                    placeholder = "cl100k_base",
+                    useMono = true,
+                )
+            }
+        }
+        if (!canSave && (defKey.isNotBlank() || modelId.isNotBlank())) {
+            val hint = when {
+                !keyValid -> "Definition key must start with a lowercase letter and use only a-z, 0-9, _, -."
+                modelId.isBlank() -> "Model ID is required."
+                !standaloneValid -> "Standalone mode requires protocol and base URL."
+                ctxInt <= 0 -> "Context tokens must be positive."
+                else -> "Tokenizer is required."
+            }
+            Text(hint, style = MaterialTheme.typography.labelSmall, color = c.warn)
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AuraActionButton(
+                label = "Test",
+                leadingIcon = AuraIcons.Plug,
+                fullWidth = true,
+                enabled = effectiveProbeUrl.isNotBlank() || (!standaloneMode && providerId.isNotBlank()),
+                onClick = {
+                    onTestConnection(
+                        TestConnectionRequest(
+                            kind = "models",
+                            provider = if (standaloneMode) protocol else providerId,
+                            baseUrl = effectiveProbeUrl.ifBlank { null },
+                            credentialRef = apiKeyRef.trim().ifBlank { null },
+                            allowPrivateEndpoint = isLocalOrPrivateUrl(effectiveProbeUrl),
+                        ),
+                    )
+                },
+                modifier = Modifier.weight(0.9f),
+            )
+            AuraActionButton(
+                label = "Cancel",
+                fullWidth = true,
+                onClick = onCancel,
+                modifier = Modifier.weight(0.8f),
+            )
+            AuraActionButton(
+                label = "Preview",
+                variant = AuraButtonVariant.Primary,
+                fullWidth = true,
+                enabled = canSave,
+                onClick = {
+                    onSave(
+                        defKey.trim().lowercase(),
+                        if (standaloneMode) null else providerId,
+                        if (standaloneMode) protocol else null,
+                        modelId.trim(),
+                        baseUrlOverride.trim().ifBlank { null },
+                        apiKeyRef.trim().ifBlank { null },
+                        ctxInt,
+                        tokenizer.trim(),
+                        isLocalOrPrivateUrl(effectiveProbeUrl),
+                    )
+                },
+                modifier = Modifier.weight(1.1f),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SecretRefPickerField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    secrets: List<VaultSecretMeta>,
+    onOpenAddSecret: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    var manualEntry by remember(secrets, value) {
+        val matchesVault = value.isNotBlank() && secrets.any { "vault://${it.name}" == value }
+        mutableStateOf(secrets.isEmpty() || (value.isNotBlank() && !matchesVault))
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            AuraPillChip(
+                label = if (manualEntry) "Pick from Vault" else "Custom ref",
+                compact = true,
+                onClick = { manualEntry = !manualEntry },
+            )
+        }
+        if (!manualEntry) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                AuraPillChip(
+                    label = "None",
+                    selected = value.isBlank(),
+                    onClick = { onValueChange("") },
+                )
+                secrets.forEach { item ->
+                    val ref = "vault://${item.name}"
+                    AuraPillChip(
+                        label = item.name,
+                        selected = value == ref,
+                        onClick = { onValueChange(ref) },
+                    )
+                }
+                AuraPillChip(
+                    label = "Add secret…",
+                    leadingIcon = AuraIcons.Plus,
+                    onClick = onOpenAddSecret,
+                )
+            }
+        } else {
+            WizardTextField(
+                label = "SECRET REFERENCE (vault:// or env://)",
+                value = value,
+                onValueChange = onValueChange,
+                placeholder = "vault://api_key or env://API_KEY",
+                useMono = true,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PersonasStaffSection(
     state: ConfigControlUiState,
     onValidateAndPreview: (JsonObject, String) -> Unit,
 ) {
+    val c = LocalAuraColors.current
     val cfg = state.document?.config
-    val defs = (cfg?.get("agents") as? JsonObject)?.get("definitions") as? JsonArray
-    val firstDef = defs?.firstOrNull() as? JsonObject
+    val personas = remember(state.activeRevision, cfg) {
+        ConfigDocumentParsers.parsePersonas(cfg)
+    }
+    var selectedPersonaId by remember(state.activeRevision, personas) {
+        mutableStateOf(personas.firstOrNull()?.id ?: "main")
+    }
+    var creatingNew by remember(state.activeRevision) { mutableStateOf(personas.isEmpty()) }
+    val activePersona = personas.firstOrNull { it.id == selectedPersonaId }
 
-    var personaId by remember(state.activeRevision) {
-        mutableStateOf(firstDef?.get("id").asStr() ?: "main")
+    var personaId by remember(state.activeRevision, selectedPersonaId, creatingNew) {
+        mutableStateOf(if (creatingNew) "" else activePersona?.id ?: "main")
     }
-    var personaName by remember(state.activeRevision) {
-        mutableStateOf(firstDef?.get("name").asStr() ?: "Aura")
+    var personaName by remember(state.activeRevision, selectedPersonaId, creatingNew) {
+        mutableStateOf(if (creatingNew) "" else activePersona?.name.orEmpty())
     }
-    var inlineSoul by remember(state.activeRevision) {
+    var inlineSoul by remember(state.activeRevision, selectedPersonaId, creatingNew) {
         mutableStateOf(
-            firstDef?.get("soul").asStr()
-                ?: firstDef?.get("instructions").asStr()
-                ?: "You are Aura, a calm and precise personal AI assistant.",
+            if (creatingNew) {
+                ""
+            } else {
+                activePersona?.soul?.ifBlank { activePersona.instructions }.orEmpty()
+            },
         )
     }
-    var budgetTokens by remember(state.activeRevision) {
-        val tok = ((firstDef?.get("limits") as? JsonObject)?.get("budget_tokens") as? JsonPrimitive)?.intOrNull
-        mutableStateOf((tok ?: 32000).toString())
+    var budgetTokens by remember(state.activeRevision, selectedPersonaId, creatingNew) {
+        mutableStateOf((activePersona?.budgetTokens ?: 32000).toString())
     }
-    var modelRoute by remember(state.activeRevision) {
-        mutableStateOf(firstDef?.get("model_route").asStr() ?: "default")
+    var modelRoute by remember(state.activeRevision, selectedPersonaId, creatingNew) {
+        mutableStateOf(activePersona?.modelRoute ?: "default")
     }
-    var audience by remember(state.activeRevision) {
-        mutableStateOf(firstDef?.get("audience").asStr() ?: "owner")
+    var audience by remember(state.activeRevision, selectedPersonaId, creatingNew) {
+        mutableStateOf(activePersona?.audience ?: "owner")
     }
     var avatarSheetOpen by remember { mutableStateOf(false) }
     var avatarProfile by remember(personaId) {
@@ -586,10 +1429,37 @@ private fun PersonasStaffSection(
     }
 
     ControlCard(
-        title = "Personas, Inline Soul & Staff",
-        subtitle = "Inline DB-stored soul clears soul_file automatically. Audience/tool changes require biometric verification.",
+        title = "Personas, Inline Soul & Staff (${personas.size})",
+        subtitle = "Select an existing persona or add a new one. Edits preserve untouched tools, bindings, and limits.",
     ) {
-        WizardTextField("PERSONA ID", personaId, { personaId = it }, "main", useMono = true)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            personas.forEach { p ->
+                AuraPillChip(
+                    label = p.name.ifBlank { p.id },
+                    selected = !creatingNew && selectedPersonaId == p.id,
+                    onClick = {
+                        creatingNew = false
+                        selectedPersonaId = p.id
+                    },
+                )
+            }
+            AuraPillChip(
+                label = "New Persona",
+                leadingIcon = AuraIcons.Plus,
+                selected = creatingNew,
+                onClick = { creatingNew = true },
+            )
+        }
+        if (!creatingNew && !activePersona?.soulFile.isNullOrBlank() && activePersona?.soul.isNullOrBlank()) {
+            StatusCard(
+                text = "Currently loaded from soul_file: ${activePersona?.soulFile}. Saving inline soul replaces soul_file.",
+                isError = false,
+            )
+        }
+        WizardTextField("PERSONA ID", personaId, { personaId = it.trim().lowercase() }, "main", useMono = true)
         WizardTextField("DISPLAY NAME", personaName, { personaName = it }, "Aura")
         WizardTextField("INLINE SOUL (DB-STORED)", inlineSoul, { inlineSoul = it }, "Persona instructions…", minLines = 4)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -601,7 +1471,7 @@ private fun PersonasStaffSection(
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("AUDIENCE (BIOMETRIC)", style = MaterialTheme.typography.labelSmall, color = LocalAuraColors.current.ink3)
+            Text("AUDIENCE (BIOMETRIC)", style = MaterialTheme.typography.labelSmall, color = c.ink3)
             AuraSegmentedControl(
                 options = listOf(
                     AuraSegmentOption("owner", "Owner"),
@@ -620,7 +1490,7 @@ private fun PersonasStaffSection(
             onClick = {
                 val patch = ConfigPatchBuilders.buildPersonaInlineSoulAndBudgetPatch(
                     personaId = personaId,
-                    personaName = personaName,
+                    personaName = personaName.ifBlank { personaId },
                     inlineSoul = inlineSoul,
                     budgetTokens = budgetTokens.toIntOrNull() ?: 32000,
                     modelRoute = modelRoute,
@@ -658,9 +1528,10 @@ private fun SecretsVaultSection(
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
+    var pendingDelete by remember { mutableStateOf<VaultSecretMeta?>(null) }
 
     ControlCard(
-        title = "Secrets Vault (Write-Only)",
+        title = "Secrets Vault (${secrets.size})",
         subtitle = "Encrypted with AES-256-GCM envelope keys. All writes and deletes require hardware biometric proof.",
     ) {
         AuraActionButton(
@@ -694,7 +1565,7 @@ private fun SecretsVaultSection(
                         )
                     }
                     IconButton(
-                        onClick = { onDeleteSecret(item.name, false) },
+                        onClick = { pendingDelete = item },
                         modifier = Modifier.size(48.dp),
                     ) {
                         Icon(AuraIcons.Trash, contentDescription = "Delete ${item.name}", tint = c.danger, modifier = Modifier.size(18.dp))
@@ -703,6 +1574,22 @@ private fun SecretsVaultSection(
             }
         }
     }
+
+    pendingDelete?.let { secret ->
+        AuraConfirmSheet(
+            visible = true,
+            title = "Delete vault://${secret.name}?",
+            message = "Hardware biometric proof will be required. Active config references must be removed first.",
+            confirmLabel = "Delete Secret",
+            confirmVariant = AuraButtonVariant.Destructive,
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                val targetName = secret.name
+                pendingDelete = null
+                onDeleteSecret(targetName, false)
+            },
+        )
+    }
 }
 
 @Composable
@@ -710,22 +1597,26 @@ private fun ChannelsSection(
     state: ConfigControlUiState,
     onValidateAndPreview: (JsonObject, String) -> Unit,
     onTestConnection: (TestConnectionRequest) -> Unit,
+    onOpenAddSecret: () -> Unit,
 ) {
-    val channelsObj = state.document?.config?.get("channels") as? JsonObject
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    val cfg = state.document?.config
     var channelKind by remember(state.activeRevision) { mutableStateOf("telegram") }
-    val selectedChannelObj = channelsObj?.get(channelKind) as? JsonObject
-    val firstAccount = (selectedChannelObj?.get("accounts") as? JsonArray)?.firstOrNull() as? JsonObject
-
-    var enabled by remember(state.activeRevision, channelKind) {
-        mutableStateOf((selectedChannelObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: true)
+    val channelView = remember(state.activeRevision, cfg, channelKind) {
+        ConfigDocumentParsers.parseChannel(cfg, channelKind)
     }
-    var tokenRef by remember(state.activeRevision, channelKind) {
-        mutableStateOf(firstAccount?.get("bot_token_ref").asStr() ?: "vault://${channelKind}_bot_token")
+
+    var enabled by remember(state.activeRevision, cfg, channelKind) {
+        mutableStateOf(channelView.enabled)
+    }
+    var tokenRef by remember(state.activeRevision, cfg, channelKind) {
+        mutableStateOf(channelView.botTokenRef)
     }
 
     ControlCard(
         title = "Messaging Channels",
-        subtitle = "Configure Discord, Telegram, and Email adapters using vault:// credential references.",
+        subtitle = "Configure Discord, Telegram, and Email adapters. Existing allowlists and extra accounts are preserved.",
     ) {
         AuraSegmentedControl(
             options = listOf(
@@ -741,11 +1632,23 @@ private fun ChannelsSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("Enable $channelKind adapter", style = MaterialTheme.typography.bodyMedium, color = LocalAuraColors.current.ink)
+            Text("Enable $channelKind adapter", style = MaterialTheme.typography.bodyMedium, color = c.ink)
             Switch(checked = enabled, onCheckedChange = { enabled = it })
         }
         if (channelKind != "email") {
-            WizardTextField("BOT TOKEN REF (vault://)", tokenRef, { tokenRef = it }, "vault://telegram_bot_token", useMono = true)
+            if (channelView.accountCount > 0) {
+                Text(
+                    "Account: ${channelView.accountName} (${channelView.accountCount} configured · ${channelView.allowedUserIds.size} allowed users)",
+                    style = TextStyle(fontFamily = mono, fontSize = 11.sp, color = c.ink3),
+                )
+            }
+            SecretRefPickerField(
+                label = "BOT TOKEN REF",
+                value = tokenRef,
+                onValueChange = { tokenRef = it },
+                secrets = state.secrets,
+                onOpenAddSecret = onOpenAddSecret,
+            )
         }
         state.lastTestConnection?.let { res ->
             StatusCard(
@@ -758,12 +1661,13 @@ private fun ChannelsSection(
                 label = "Test Connection",
                 leadingIcon = AuraIcons.Plug,
                 fullWidth = true,
+                enabled = channelKind != "email" && tokenRef.isNotBlank(),
                 onClick = {
                     onTestConnection(
                         TestConnectionRequest(
-                            kind = channelKind,
+                            kind = "channel",
                             provider = channelKind,
-                            credentialRef = tokenRef.takeIf { channelKind != "email" },
+                            credentialRef = tokenRef.trim().takeIf { channelKind != "email" && it.isNotEmpty() },
                         ),
                     )
                 },
@@ -777,7 +1681,8 @@ private fun ChannelsSection(
                     val patch = ConfigPatchBuilders.buildChannelPatch(
                         channelKind = channelKind,
                         enabled = enabled,
-                        tokenSecretRef = tokenRef.takeIf { channelKind != "email" },
+                        tokenSecretRef = tokenRef.trim().takeIf { channelKind != "email" && it.isNotEmpty() },
+                        existingConfig = cfg,
                     )
                     onValidateAndPreview(patch, "update $channelKind channel")
                 },
@@ -794,21 +1699,21 @@ private fun SecurityApprovalsSection(
     onOpenPairedDevices: () -> Unit,
 ) {
     val cfg = state.document?.config
-    val secObj = cfg?.get("security") as? JsonObject
-    val revObj = cfg?.get("reviewer") as? JsonObject
-    val accessObj = cfg?.get("access") as? JsonObject
+    val secView = remember(state.activeRevision, cfg) {
+        ConfigDocumentParsers.parseSecurity(cfg)
+    }
 
-    var approvalMode by remember(state.activeRevision) {
-        mutableStateOf(secObj?.get("approval_mode").asStr() ?: "auto_safe")
+    var approvalMode by remember(state.activeRevision, cfg) {
+        mutableStateOf(secView.approvalMode)
     }
-    var sandboxMode by remember(state.activeRevision) {
-        mutableStateOf(secObj?.get("sandbox_mode").asStr() ?: "enforce")
+    var sandboxMode by remember(state.activeRevision, cfg) {
+        mutableStateOf(secView.sandboxMode)
     }
-    var reviewerEnabled by remember(state.activeRevision) {
-        mutableStateOf((revObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: true)
+    var reviewerEnabled by remember(state.activeRevision, cfg) {
+        mutableStateOf(secView.reviewerEnabled)
     }
-    var standingGrantTtl by remember(state.activeRevision) {
-        mutableStateOf(accessObj?.get("standing_grant_ttl").asStr() ?: "24h")
+    var standingGrantTtl by remember(state.activeRevision, cfg) {
+        mutableStateOf(secView.standingGrantTtl)
     }
 
     ControlCard(
@@ -846,7 +1751,7 @@ private fun SecurityApprovalsSection(
             Text("Action Reviewer Active", style = MaterialTheme.typography.bodyMedium, color = LocalAuraColors.current.ink)
             Switch(checked = reviewerEnabled, onCheckedChange = { reviewerEnabled = it })
         }
-        WizardTextField("STANDING GRANT TTL", standingGrantTtl, { standingGrantTtl = it }, "24h", useMono = true)
+        WizardTextField("STANDING GRANT TTL", standingGrantTtl, { standingGrantTtl = it }, "168h", useMono = true)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             AuraActionButton(
                 label = "Paired Devices",
@@ -859,6 +1764,7 @@ private fun SecurityApprovalsSection(
                 label = "Preview Security",
                 variant = AuraButtonVariant.Primary,
                 fullWidth = true,
+                enabled = standingGrantTtl.isNotBlank(),
                 onClick = {
                     val patch = ConfigPatchBuilders.buildSecurityAndReviewerPatch(
                         approvalMode = approvalMode,
@@ -879,27 +1785,18 @@ private fun BroadcastQuietHoursSection(
     state: ConfigControlUiState,
     onValidateAndPreview: (JsonObject, String) -> Unit,
 ) {
-    val bcObj = state.document?.config?.get("broadcast") as? JsonObject
-    val qhObj = bcObj?.get("quiet_hours") as? JsonObject
+    val cfg = state.document?.config
+    val bcView = remember(state.activeRevision, cfg) {
+        ConfigDocumentParsers.parseBroadcast(cfg)
+    }
 
-    var timezone by remember(state.activeRevision) {
-        mutableStateOf(bcObj?.get("timezone").asStr() ?: "UTC")
-    }
-    var quietEnabled by remember(state.activeRevision) {
-        mutableStateOf((qhObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: true)
-    }
-    var quietStart by remember(state.activeRevision) {
-        mutableStateOf(qhObj?.get("start").asStr() ?: "22:00")
-    }
-    var quietEnd by remember(state.activeRevision) {
-        mutableStateOf(qhObj?.get("end").asStr() ?: "07:00")
-    }
-    var maxDigestItems by remember(state.activeRevision) {
-        mutableStateOf(((bcObj?.get("max_digest_items") as? JsonPrimitive)?.intOrNull ?: 20).toString())
-    }
-    var maxDeliveryAge by remember(state.activeRevision) {
-        mutableStateOf(bcObj?.get("max_delivery_age").asStr() ?: "24h")
-    }
+    var timezone by remember(state.activeRevision, cfg) { mutableStateOf(bcView.timezone) }
+    var quietEnabled by remember(state.activeRevision, cfg) { mutableStateOf(bcView.quietHoursEnabled) }
+    var quietStart by remember(state.activeRevision, cfg) { mutableStateOf(bcView.quietHoursStart) }
+    var quietEnd by remember(state.activeRevision, cfg) { mutableStateOf(bcView.quietHoursEnd) }
+    var maxDigestItems by remember(state.activeRevision, cfg) { mutableStateOf(bcView.maxDigestItems.toString()) }
+    var maxDeliveryAge by remember(state.activeRevision, cfg) { mutableStateOf(bcView.maxDeliveryAge) }
+    var minDispatchGap by remember(state.activeRevision, cfg) { mutableStateOf(bcView.minDispatchGap) }
 
     ControlCard(
         title = "Broadcast & Quiet Hours",
@@ -916,7 +1813,7 @@ private fun BroadcastQuietHoursSection(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(modifier = Modifier.weight(1f)) {
-                WizardTextField("START (HH:MM)", quietStart, { quietStart = it }, "22:00", useMono = true)
+                WizardTextField("START (HH:MM)", quietStart, { quietStart = it }, "23:00", useMono = true)
             }
             Box(modifier = Modifier.weight(1f)) {
                 WizardTextField("END (HH:MM)", quietEnd, { quietEnd = it }, "07:00", useMono = true)
@@ -930,11 +1827,12 @@ private fun BroadcastQuietHoursSection(
                 WizardTextField("MAX DELIVERY AGE", maxDeliveryAge, { maxDeliveryAge = it }, "24h", useMono = true)
             }
         }
+        WizardTextField("MIN DISPATCH GAP", minDispatchGap, { minDispatchGap = it }, "5s", useMono = true)
         AuraActionButton(
             label = "Preview Broadcast Update",
             variant = AuraButtonVariant.Primary,
             fullWidth = true,
-            enabled = timezone.isNotBlank(),
+            enabled = timezone.isNotBlank() && quietStart.isNotBlank() && quietEnd.isNotBlank(),
             onClick = {
                 val patch = ConfigPatchBuilders.buildBroadcastQuietHoursPatch(
                     timezone = timezone,
@@ -943,6 +1841,7 @@ private fun BroadcastQuietHoursSection(
                     quietHoursEnd = quietEnd,
                     maxDigestItems = maxDigestItems.toIntOrNull(),
                     maxDeliveryAge = maxDeliveryAge.ifBlank { null },
+                    minDispatchGap = minDispatchGap.ifBlank { null },
                 )
                 onValidateAndPreview(patch, "update broadcast quiet hours")
             },
@@ -1047,6 +1946,105 @@ private fun AdvancedInspectorSection(
                 )
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RevisionsSection(
+    revisions: List<ConfigRevisionEntry>,
+    activeRevision: Long,
+    onRollback: (Long) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    var pendingRollback by remember { mutableStateOf<ConfigRevisionEntry?>(null) }
+
+    ControlCard(
+        title = "Revision History (${revisions.size})",
+        subtitle = "Immutable configuration snapshots. Rolling back creates a forward revision verified by hardware biometrics.",
+    ) {
+        if (revisions.isEmpty()) {
+            Text(
+                "No committed control-plane revisions yet (active rev #$activeRevision).",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.ink3,
+            )
+        } else {
+            revisions.forEach { rev ->
+                val isActive = rev.revision == activeRevision
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.bg)
+                        .border(1.dp, if (isActive) c.ok.copy(alpha = 0.5f) else c.hairline, RoundedCornerShape(AuraRadius.Sm))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "rev #${rev.revision} · T${rev.tierApplied} · ${rev.meshScope}",
+                                style = TextStyle(fontFamily = mono, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = c.ink),
+                            )
+                            Text(
+                                rev.reason.ifBlank { "Configuration update" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.ink2,
+                            )
+                        }
+                        if (isActive) {
+                            InspectorBadge(text = "Active", accent = c.ok)
+                        } else {
+                            AuraActionButton(
+                                label = "Rollback",
+                                variant = AuraButtonVariant.Primary,
+                                dense = true,
+                                onClick = { pendingRollback = rev },
+                            )
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (rev.biometricVerified) {
+                            InspectorBadge(text = "Biometric", accent = c.ok)
+                        }
+                        if (rev.restartRequired) {
+                            InspectorBadge(text = "Restart", accent = c.warn)
+                        }
+                        if (rev.actorPrincipalId.isNotBlank()) {
+                            InspectorBadge(text = rev.actorPrincipalId, accent = c.ink3)
+                        }
+                        if (rev.createdAt.isNotBlank()) {
+                            InspectorBadge(text = rev.createdAt.take(19), accent = c.ink3)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingRollback?.let { target ->
+        AuraConfirmSheet(
+            visible = true,
+            title = "Rollback to Revision #${target.revision}?",
+            message = "Creates a new forward revision restoring snapshot #${target.revision} (${target.reason.ifBlank { "Configuration update" }}).",
+            confirmLabel = "Verify & Rollback",
+            confirmVariant = AuraButtonVariant.Primary,
+            onDismiss = { pendingRollback = null },
+            onConfirm = {
+                val revNum = target.revision
+                pendingRollback = null
+                onRollback(revNum)
+            },
+        )
     }
 }
 
@@ -1164,7 +2162,28 @@ private fun resolvePointerValue(root: JsonObject?, pointer: String): String {
     }
 }
 
-private fun JsonElement?.asStr(): String? = (this as? JsonPrimitive)?.contentOrNull
+private fun formatBudgetUsd(micros: Long?): String {
+    if (micros == null) return ""
+    val whole = micros / 1_000_000L
+    val rem = (micros % 1_000_000L).let { if (it < 0) -it else it }
+    if (rem == 0L) return whole.toString()
+    val frac = rem.toString().padStart(6, '0').trimEnd('0')
+    return "$whole.$frac"
+}
+
+private fun isLocalOrPrivateUrl(rawUrl: String): Boolean {
+    val host = rawUrl.trim()
+        .substringAfter("://", rawUrl.trim())
+        .substringBefore('/')
+        .substringBefore(':')
+        .lowercase()
+    return host == "localhost" ||
+        host == "127.0.0.1" ||
+        host == "::1" ||
+        host.startsWith("10.") ||
+        host.startsWith("192.168.") ||
+        host.startsWith("172.")
+}
 
 @Composable
 private fun InspectorBadge(text: String, accent: androidx.compose.ui.graphics.Color) {
@@ -1191,6 +2210,7 @@ private fun DryRunDiffSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1217,7 +2237,7 @@ private fun DryRunDiffSheetContent(
                 )
             }
         }
-        plan.diff.take(8).forEach { entry ->
+        plan.diff.take(12).forEach { entry ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1249,55 +2269,6 @@ private fun DryRunDiffSheetContent(
                 onClick = onConfirm,
                 modifier = Modifier.weight(1.3f),
             )
-        }
-    }
-}
-
-@Composable
-private fun RevisionHistorySheetContent(
-    revisions: List<ConfigRevisionEntry>,
-    activeRevision: Long,
-    onRollback: (Long) -> Unit,
-) {
-    val c = LocalAuraColors.current
-    val mono = LocalAuraMonoFont.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text("Revision History", style = MaterialTheme.typography.headlineSmall, color = c.ink)
-        revisions.take(10).forEach { rev ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                    .background(c.surface2)
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "rev #${rev.revision} · T${rev.tierApplied} · ${rev.meshScope}",
-                        style = TextStyle(fontFamily = mono, fontSize = 12.5.sp, color = c.ink),
-                    )
-                    Text(
-                        rev.reason.ifBlank { "Configuration update" },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.ink2,
-                    )
-                }
-                if (rev.revision != activeRevision) {
-                    AuraActionButton(
-                        label = "Rollback",
-                        variant = AuraButtonVariant.Primary,
-                        dense = true,
-                        onClick = { onRollback(rev.revision) },
-                    )
-                }
-            }
         }
     }
 }

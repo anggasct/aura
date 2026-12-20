@@ -88,6 +88,25 @@ fun PrivacyEdgeScreen(
             contentPadding = PaddingValues(AuraSpacing.Lg),
             verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
         ) {
+            if (!state.error.isNullOrBlank()) {
+                item(key = "privacy_error") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(AuraRadius.Lg))
+                            .background(c.dangerBg)
+                            .border(1.dp, c.danger.copy(alpha = 0.5f), RoundedCornerShape(AuraRadius.Lg))
+                            .padding(AuraSpacing.Md),
+                    ) {
+                        Text(
+                            text = state.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.danger,
+                        )
+                    }
+                }
+            }
+
             item(key = "privacy_overview") {
                 Column(
                     modifier = Modifier

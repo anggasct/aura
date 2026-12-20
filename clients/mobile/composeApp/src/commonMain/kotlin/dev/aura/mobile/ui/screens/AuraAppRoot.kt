@@ -639,7 +639,7 @@ fun AuraAppRoot(
                                 state = state,
                                 appVersion = appVersion,
                                 onBack = { controller.navigate(AppRoute.CHAT) },
-                                onOpenIntegrations = { controller.openIntegrationsHub() },
+                                onOpenIntegrations = { controller.openIntegrationsHub(returnTo = AppRoute.SETTINGS) },
                                 onSelectPalette = { controller.updatePalette(it) },
                                 onSelectThemeMode = { controller.updateThemeMode(it) },
                                 onToggleAppLock = { controller.setAppLockEnabled(it) },
@@ -654,9 +654,9 @@ fun AuraAppRoot(
                                 onRequestSignOut = { showSignOutConfirm = true },
                                 onOpenDevicesAndNodes = { controller.openDevicesAndNodes(returnTo = AppRoute.SETTINGS) },
                                 onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.SETTINGS) },
-                                onOpenConfigControl = { tab -> controller.openConfigControl(tab) },
+                                onOpenConfigControl = { tab -> controller.openConfigControl(tab, returnTo = AppRoute.SETTINGS) },
                                 onOpenFiduciaryCenter = { controller.openFiduciaryCenter(returnTo = AppRoute.SETTINGS) },
-                                onOpenPrivacyEdge = { controller.openPrivacyEdge() },
+                                onOpenPrivacyEdge = { controller.openPrivacyEdge(returnTo = AppRoute.SETTINGS) },
                                 onOpenMeshSync = { controller.openMeshSync(returnTo = AppRoute.SETTINGS) },
                             )
                         }
@@ -701,7 +701,7 @@ fun AuraAppRoot(
                         AppRoute.CONFIG_CONTROL -> {
                             ConfigControlScreen(
                                 state = state.configControl,
-                                onBack = { controller.navigate(AppRoute.SETTINGS) },
+                                onBack = { controller.navigateBack() },
                                 onSelectTab = { controller.selectConfigTab(it) },
                                 onRefresh = { controller.refreshConfigControl() },
                                 onValidateAndPreview = { patch, reason -> controller.validateConfigPatch(patch, reason) },

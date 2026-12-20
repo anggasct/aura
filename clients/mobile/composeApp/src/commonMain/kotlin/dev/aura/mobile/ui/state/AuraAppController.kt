@@ -1845,7 +1845,7 @@ class AuraAppController(
                 credentialStore.save(updated)
                 _state.update { it.copy(paired = updated, toastMessage = "Push notifications disabled") }
             } catch (e: Exception) {
-                showToast(e.message ?: "Failed to unregister push")
+                showToast(e.message ?: "Failed to unregister push", isError = true)
             }
         }
     }
@@ -2416,7 +2416,7 @@ class AuraAppController(
                 credentialStore.save(updated)
                 _state.update { it.copy(paired = updated, toastMessage = "Push notifications registered") }
             } catch (e: Exception) {
-                showToast(e.message ?: "Push registration failed")
+                showToast(e.message ?: "Push registration failed", isError = true)
             }
         }
     }
@@ -4455,12 +4455,16 @@ class AuraAppController(
         )
     }
 
-    fun openIntegrationsHub(tab: IntegrationsTab = _state.value.integrationsHub.activeTab) {
+    fun openIntegrationsHub(
+        tab: IntegrationsTab = _state.value.integrationsHub.activeTab,
+        returnTo: AppRoute? = AppRoute.SETTINGS,
+    ) {
         val fedAvail = _state.value.federationAvailable
         val effectiveTab = if (tab == IntegrationsTab.FEDERATION && !fedAvail) IntegrationsTab.PLUGINS else tab
         _state.update {
             it.copy(
                 route = AppRoute.INTEGRATIONS,
+                routeBackParents = updatedBackParents(it.routeBackParents, AppRoute.INTEGRATIONS, returnTo),
                 integrationsHub = it.integrationsHub.copy(
                     activeTab = effectiveTab,
                     federationAvailable = fedAvail,
@@ -7128,10 +7132,14 @@ class AuraAppController(
         }
     }
 
-    fun openConfigControl(initialTab: ConfigSectionTab = ConfigSectionTab.MODELS_BUDGET) {
+    fun openConfigControl(
+        initialTab: ConfigSectionTab = ConfigSectionTab.MODELS_BUDGET,
+        returnTo: AppRoute? = AppRoute.SETTINGS,
+    ) {
         _state.update {
             it.copy(
                 route = AppRoute.CONFIG_CONTROL,
+                routeBackParents = updatedBackParents(it.routeBackParents, AppRoute.CONFIG_CONTROL, returnTo),
                 configControl = it.configControl.copy(activeTab = initialTab, error = null),
             )
         }
@@ -7149,18 +7157,28 @@ class AuraAppController(
     fun refreshConfigControl() {
         val coord = configControlCoordinator ?: return
         scope.launch {
-            _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.LOADING, error = null)) }
+            _state.update {
+                it.copy(
+                    configControl = it.configControl.copy(
+                        phase = ConfigControlPhase.LOADING,
+                        error = null,
+                        missingConfigAdmin = false,
+                    ),
+                )
+            }
             runCatching {
                 val doc = coord.fetchConfig()
-                val schemaResult = coord.fetchSchema(_state.value.configControl.schemaEtag.ifBlank { null })
-                val secrets = coord.listSecrets()
-                val revisions = coord.listRevisions()
+                val schemaResult = runCatching {
+                    coord.fetchSchema(_state.value.configControl.schemaEtag.ifBlank { null })
+                }.getOrNull()
+                val secrets = runCatching { coord.listSecrets() }.getOrNull()
+                val revisions = runCatching { coord.listRevisions() }.getOrNull()
                 Triple(doc, schemaResult, secrets to revisions)
             }.onSuccess { (doc, schemaRes, secAndRev) ->
                 _state.update { st ->
                     val cur = st.configControl
                     val (nextEtag, nextSections) = when (schemaRes) {
-                        ConfigSchemaFetchResult.NotModified -> cur.schemaEtag to cur.schemaSections
+                        null, ConfigSchemaFetchResult.NotModified -> cur.schemaEtag to cur.schemaSections
                         is ConfigSchemaFetchResult.Updated -> schemaRes.etag to ConfigSchemaParser.parseSections(schemaRes.schema)
                     }
                     st.copy(
@@ -7168,16 +7186,34 @@ class AuraAppController(
                             document = doc,
                             schemaEtag = nextEtag,
                             schemaSections = nextSections,
-                            secrets = secAndRev.first,
-                            revisions = secAndRev.second,
+                            secrets = secAndRev.first ?: cur.secrets,
+                            revisions = secAndRev.second ?: cur.revisions,
                             phase = ConfigControlPhase.IDLE,
                             error = null,
+                            missingConfigAdmin = false,
                         ),
                     )
                 }
             }.onFailure { err ->
+                val apiErr = err as? AppApiException
+                val lackedAdmin = apiErr != null && apiErr.statusCode == 403 && (
+                    apiErr.errorCode.equals("capability_denied", ignoreCase = true) ||
+                        apiErr.errorCode.equals("forbidden", ignoreCase = true) ||
+                        apiErr.message.contains("config_admin", ignoreCase = true)
+                    )
+                val message = if (lackedAdmin) {
+                    "This device does not have the config_admin capability. Grant config_admin in Devices & Nodes or re-pair as an owner device."
+                } else {
+                    err.message ?: "Failed to load configuration"
+                }
                 _state.update {
-                    it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Failed to load configuration"))
+                    it.copy(
+                        configControl = it.configControl.copy(
+                            phase = ConfigControlPhase.IDLE,
+                            error = message,
+                            missingConfigAdmin = lackedAdmin,
+                        ),
+                    )
                 }
             }
         }
@@ -8099,10 +8135,11 @@ class AuraAppController(
         )
     }
 
-    fun openPrivacyEdge() {
+    fun openPrivacyEdge(returnTo: AppRoute? = AppRoute.SETTINGS) {
         _state.update {
             it.copy(
                 route = AppRoute.PRIVACY_EDGE,
+                routeBackParents = updatedBackParents(it.routeBackParents, AppRoute.PRIVACY_EDGE, returnTo),
                 privacyEdge = it.privacyEdge.copy(privacyAvailable = it.privacyAvailable),
             )
         }
