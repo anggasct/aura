@@ -33,6 +33,7 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
   const [token, setToken] = useState('');
   const [deviceName, setDeviceName] = useState('Operator Browser');
   const [passkeyRegistered, setPasskeyRegistered] = useState(false);
+  const [passkeyWarning, setPasskeyWarning] = useState<string | null>(null);
 
   const [provider, setProvider] = useState('anthropic');
   const [modelName, setModelName] = useState('claude-sonnet-4-5');
@@ -79,6 +80,7 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
 
   const handleClaimAndEnroll = async () => {
     setError(null);
+    setPasskeyWarning(null);
     setPhase('Generating non-extractable device key & claiming owner device');
     try {
       const key = await generateAndStoreDeviceKey();
@@ -95,10 +97,18 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
 
       if (isWebAuthnSupported()) {
         setPhase('Enrolling WebAuthn Passkey');
-        const creationOpts = await client.beginWebAuthnRegistration();
-        const attestation = await createWebAuthnCredential(creationOpts);
-        await client.finishWebAuthnRegistration(attestation);
-        setPasskeyRegistered(true);
+        try {
+          const creationOpts = await client.beginWebAuthnRegistration();
+          const attestation = await createWebAuthnCredential(creationOpts);
+          await client.finishWebAuthnRegistration(attestation);
+          setPasskeyRegistered(true);
+        } catch (pkErr) {
+          setPasskeyRegistered(false);
+          const detail = pkErr instanceof Error ? pkErr.message : 'Passkey prompt was cancelled or unavailable';
+          setPasskeyWarning(
+            `Owner device paired, but optional Passkey enrollment did not complete (${detail}). You can finish setup now and register a Passkey later in Settings → Security.`,
+          );
+        }
       }
       setPhase(null);
       setStep(2);
@@ -113,12 +123,41 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
     setProbeResult(null);
     setPhase('Probing provider connectivity');
     try {
-      const res = await client.testConnection({
-        kind: 'model',
-        provider,
-        transientCredential: apiKey.trim() || undefined,
-      });
-      setProbeResult(res);
+      if (provider === 'ollama') {
+        const baseUrl = 'http://127.0.0.1:11434/api/tags';
+        const payloadSHA = await sha256Hex(
+          canonicalJson({
+            action: 'test_connection',
+            allow_private_endpoint: true,
+            base_url: baseUrl,
+            credential_ref: '',
+          }),
+        );
+        const ch = await client.issueChallenge('config_apply', 0, payloadSHA);
+        const proof = await client.bridge.signUnlockChallenge({
+          domain: 'config',
+          nonce: ch.nonce,
+          deviceId: ch.device_id,
+          baseRevision: ch.base_revision,
+          payloadSha256: ch.payload_sha256,
+          webauthnOptions: ch.webauthn_options,
+        });
+        const res = await client.testConnection({
+          kind: 'model',
+          provider,
+          baseUrl,
+          allowPrivateEndpoint: true,
+          unlockProof: proof,
+        });
+        setProbeResult(res);
+      } else {
+        const res = await client.testConnection({
+          kind: 'model',
+          provider,
+          transientCredential: apiKey.trim() || undefined,
+        });
+        setProbeResult(res);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Provider probe failed');
     } finally {
@@ -386,6 +425,11 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
                   <CheckCircleIcon size={18} />
                   <span>Owner device paired via HttpOnly cookie and Passkey enrolled.</span>
                 </span>
+              </div>
+            )}
+            {passkeyWarning && (
+              <div className="banner banner-warn" role="status" data-testid="setup-passkey-warning">
+                <span>{passkeyWarning}</span>
               </div>
             )}
             <div className="grid-2">

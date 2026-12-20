@@ -14,14 +14,32 @@ import { PhaseProgress } from '../../components/PhaseProgress';
 interface ModelsScreenProps {
   doc: ConfigDocumentResponse;
   secrets: SecretMeta[];
-  onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<void>;
+  onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<boolean | void>;
   onTestConnection: (params: {
     kind: string;
     provider: string;
     baseUrl?: string;
     credentialRef?: string;
+    allowPrivateEndpoint?: boolean;
   }) => Promise<TestConnectionResponse>;
   onDiscoverModels?: (params: DiscoverModelsRequest) => Promise<DiscoverModelsResponse>;
+}
+
+function isPrivateOrLoopbackUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return false;
+    if (host === 'localhost' || host === '::1' || host.endsWith('.local')) return true;
+    if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    const match172 = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+    if (match172 && Number(match172[1]) >= 16 && Number(match172[1]) <= 31) return true;
+    if (/^(fc|fd)[0-9a-f]{2}:/i.test(host)) return true;
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 const BUILTIN_PROVIDER_OPTIONS = [
@@ -257,7 +275,20 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection, onD
       next[cleanKey] = { ...draft, key: cleanKey };
       return next;
     });
-    if (addingNew && !defaultCandidates.includes(cleanKey)) {
+    if (editingKey && editingKey !== cleanKey) {
+      const remapCandidates = (list: string[]) => {
+        const out: string[] = [];
+        for (const key of list) {
+          const mapped = key === editingKey ? cleanKey : key;
+          if (!out.includes(mapped)) {
+            out.push(mapped);
+          }
+        }
+        return out;
+      };
+      setDefaultCandidates(remapCandidates);
+      setAuxCandidates(remapCandidates);
+    } else if (addingNew && !defaultCandidates.includes(cleanKey)) {
       setDefaultCandidates((prev) => [...prev, cleanKey]);
     }
     setAddingNew(false);
@@ -322,22 +353,36 @@ export function ModelsScreen({ doc, secrets, onApplyPatch, onTestConnection, onD
         },
         'update multi-model definitions, fallback routes, and spend caps',
       );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save models configuration');
     } finally {
       setPhase(null);
     }
   };
 
   const handleProbe = async (target: ModelDefDraft) => {
+    setError(null);
     setProbe(null);
+    const resolvedBaseUrl =
+      target.baseUrl.trim() || (target.provider === 'ollama' ? 'http://127.0.0.1:11434/api/tags' : '');
+    if (target.provider === 'custom' && !resolvedBaseUrl) {
+      setError('Custom provider requires a Base URL to test connection.');
+      return;
+    }
+    const allowPrivateEndpoint =
+      target.provider === 'ollama' || (resolvedBaseUrl ? isPrivateOrLoopbackUrl(resolvedBaseUrl) : false);
     setPhase(`Probing ${target.provider} (${target.model})`);
     try {
       const res = await onTestConnection({
         kind: 'model',
         provider: target.provider,
-        baseUrl: target.baseUrl.trim() || undefined,
+        baseUrl: resolvedBaseUrl || undefined,
         credentialRef: target.apiKeyRef.trim() || undefined,
+        allowPrivateEndpoint: allowPrivateEndpoint || undefined,
       });
       setProbe(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Connection probe failed');
     } finally {
       setPhase(null);
     }

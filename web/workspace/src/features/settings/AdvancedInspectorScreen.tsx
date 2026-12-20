@@ -8,7 +8,11 @@ interface AdvancedInspectorScreenProps {
   schema: JsonSchemaNode | null;
   schemaETag: string | null;
   onValidatePatch: (patch: Record<string, unknown>, meshScope?: 'global' | 'node_local') => Promise<PatchPlan>;
-  onApplyPatch: (patch: Record<string, unknown>, reason: string, meshScope?: 'global' | 'node_local') => Promise<void>;
+  onApplyPatch: (
+    patch: Record<string, unknown>,
+    reason: string,
+    meshScope?: 'global' | 'node_local',
+  ) => Promise<boolean | void>;
   onExportYAML: () => Promise<string>;
   onImportYAML: (yaml: string) => Promise<void>;
 }
@@ -29,7 +33,7 @@ export function AdvancedInspectorScreen({
 
   const [query, setQuery] = useState('');
   const [selectedSection, setSelectedSection] = useState<string>('');
-  const [patchText, setPatchText] = useState('{}');
+  const [patchText, setPatchText] = useState<string | null>(null);
   const [meshScope, setMeshScope] = useState<'' | 'global' | 'node_local'>('');
   const [plan, setPlan] = useState<PatchPlan | null>(null);
   const [yamlText, setYamlText] = useState('');
@@ -52,6 +56,12 @@ export function AdvancedInspectorScreen({
   const activeSection = selectedSection || (filteredSections[0]?.[0] ?? '');
   const activeSchema = activeSection ? schema?.properties?.[activeSection] : undefined;
   const activeValue = activeSection ? doc.config[activeSection] : undefined;
+  const displayedPatchText =
+    patchText !== null
+      ? patchText
+      : activeSection && activeValue !== undefined
+        ? JSON.stringify({ [activeSection]: activeValue }, null, 2)
+        : '{}';
 
   const sectionProvenance = useMemo(() => {
     if (!activeSection) return [];
@@ -65,7 +75,7 @@ export function AdvancedInspectorScreen({
     setError(null);
     setPlan(null);
     try {
-      const parsed = JSON.parse(patchText) as Record<string, unknown>;
+      const parsed = JSON.parse(displayedPatchText) as Record<string, unknown>;
       setPhase('Running dry-run schema & policy validation');
       const res = await onValidatePatch(parsed, meshScope || undefined);
       setPlan(res);
@@ -79,7 +89,7 @@ export function AdvancedInspectorScreen({
   const handleApply = async () => {
     setError(null);
     try {
-      const parsed = JSON.parse(patchText) as Record<string, unknown>;
+      const parsed = JSON.parse(displayedPatchText) as Record<string, unknown>;
       setPhase('Applying validated patch');
       await onApplyPatch(parsed, `advanced inspector edit (${activeSection || 'patch'})`, meshScope || undefined);
       setPlan(null);
@@ -286,11 +296,7 @@ export function AdvancedInspectorScreen({
               id="inspector-patch-json"
               className="textarea mono"
               style={{ minHeight: 130 }}
-              value={
-                patchText === '{}' && activeValue !== undefined
-                  ? JSON.stringify({ [activeSection]: activeValue }, null, 2)
-                  : patchText
-              }
+              value={displayedPatchText}
               onChange={(e) => setPatchText(e.target.value)}
             />
           </div>

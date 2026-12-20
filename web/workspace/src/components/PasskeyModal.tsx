@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FieldDiff } from '../api/types';
 import { FingerprintIcon, ShieldLockIcon } from './Icons';
 import { PhaseProgress } from './PhaseProgress';
@@ -30,6 +30,13 @@ export function PasskeyModal({
 }: PasskeyModalProps) {
   const [phase, setPhase] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setError(null);
+      setPhase(null);
+    }
+  }, [open]);
 
   if (!open) {
     return null;

@@ -6,7 +6,7 @@ import { PhaseProgress } from '../../components/PhaseProgress';
 interface SecurityScreenProps {
   doc: ConfigDocumentResponse;
   passkeys: WebAuthnCredentialInfo[];
-  onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<void>;
+  onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<boolean | void>;
   onRegisterPasskey: () => Promise<void>;
 }
 
@@ -20,8 +20,10 @@ export function SecurityScreen({ doc, passkeys, onApplyPatch, onRegisterPasskey 
   const [reviewerEnabled, setReviewerEnabled] = useState(Boolean(reviewerCfg.enabled));
   const [standingGrantTTL, setStandingGrantTTL] = useState(String(accessCfg.standing_grant_ttl || '24h'));
   const [phase, setPhase] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSave = async () => {
+    setError(null);
     setPhase('Validating security policy → Checking Passkey requirement');
     try {
       await onApplyPatch(
@@ -39,8 +41,19 @@ export function SecurityScreen({ doc, passkeys, onApplyPatch, onRegisterPasskey 
         },
         'update security and approvals policy',
       );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save security policy');
     } finally {
       setPhase(null);
+    }
+  };
+
+  const handleRegisterPasskeyClick = async () => {
+    setError(null);
+    try {
+      await onRegisterPasskey();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to register passkey');
     }
   };
 
@@ -60,6 +73,11 @@ export function SecurityScreen({ doc, passkeys, onApplyPatch, onRegisterPasskey 
         </div>
 
         {phase && <PhaseProgress label={phase} />}
+        {error && (
+          <div className="banner banner-danger" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
 
         <div className="grid-2">
           <div className="field">
@@ -140,7 +158,7 @@ export function SecurityScreen({ doc, passkeys, onApplyPatch, onRegisterPasskey 
               enforcing <code className="mono">userVerification: required</code>.
             </p>
           </div>
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => void onRegisterPasskey()}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => void handleRegisterPasskeyClick()}>
             <PlusIcon size={15} />
             <span>Register Passkey</span>
           </button>

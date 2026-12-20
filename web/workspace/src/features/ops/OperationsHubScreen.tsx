@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
 import type { ApprovalCard, ClarificationItem, NodeTarget, WebMeResponse } from '../../api/types';
 import {
@@ -59,7 +59,9 @@ export function OperationsHubScreen({
   const [loadingNodes, setLoadingNodes] = useState(false);
   const [busyNodeId, setBusyNodeId] = useState<string | null>(null);
   const [resumeTarget, setResumeTarget] = useState<NodeTarget | null>(null);
-  const [panicSessionId, setPanicSessionId] = useState(activeSessionId || 'desktop_active');
+  const [panicSessionId, setPanicSessionId] = useState(() =>
+    activeSessionId && !activeSessionId.includes('/') ? activeSessionId : 'desktop_active',
+  );
   const [notice, setNotice] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
 
   useEffect(() => {
@@ -72,7 +74,7 @@ export function OperationsHubScreen({
     }
   }, [nodeTargets]);
 
-  const refreshNodes = async () => {
+  const refreshNodes = useCallback(async () => {
     setLoadingNodes(true);
     try {
       const list = await client.listNodeTargets();
@@ -83,10 +85,28 @@ export function OperationsHubScreen({
     } finally {
       setLoadingNodes(false);
     }
-  };
+  }, [client, onTargetsUpdated]);
+
+  const refreshReviewerStatus = useCallback(async () => {
+    try {
+      const res = await client.executeOperation('reviewer.status', { input: {} });
+      const data = res.data as { paused?: boolean } | undefined;
+      if (typeof data?.paused === 'boolean') {
+        setReviewerPaused(data.paused);
+      }
+    } catch {
+      return;
+    }
+  }, [client]);
 
   useEffect(() => {
-    if (tab === 'schedules') {
+    void refreshReviewerStatus();
+  }, [refreshReviewerStatus]);
+
+  useEffect(() => {
+    if (tab === 'reviewer') {
+      void refreshReviewerStatus();
+    } else if (tab === 'schedules') {
       void Promise.all([
         client.executeOperation('cron.list', { input: {} }).catch(() => ({ lines: [] })),
         client.executeOperation('workflow.runs', { input: {} }).catch(() => ({ lines: [] })),
@@ -101,7 +121,7 @@ export function OperationsHubScreen({
     } else if (tab === 'nodes') {
       void refreshNodes();
     }
-  }, [client, tab]);
+  }, [client, tab, refreshNodes, refreshReviewerStatus]);
 
   const handlePauseReviewer = async () => {
     setNotice(null);
@@ -192,13 +212,51 @@ export function OperationsHubScreen({
     setNotice({ kind: 'success', text: `Resumed remote execution on ${node.name}.` });
   };
 
+  const resolveValidDesktopSessionId = (): string | null => {
+    const trimmed = panicSessionId.trim();
+    if (!trimmed || trimmed.includes('/')) {
+      setNotice({
+        kind: 'danger',
+        text: 'Enter a valid desktop session ID (must be non-empty and must not contain "/").',
+      });
+      return null;
+    }
+    return trimmed;
+  };
+
   const handlePanic = async () => {
     setNotice(null);
+    const targetId = resolveValidDesktopSessionId();
+    if (!targetId) return;
     try {
-      await onDesktopPanic(panicSessionId);
+      await onDesktopPanic(targetId);
       setNotice({ kind: 'success', text: 'Emergency Panic Abort dispatched.' });
     } catch (err) {
       setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Panic abort failed' });
+    }
+  };
+
+  const handlePauseDesktopSession = async () => {
+    setNotice(null);
+    const targetId = resolveValidDesktopSessionId();
+    if (!targetId) return;
+    try {
+      await client.pauseDesktopSession(targetId);
+      setNotice({ kind: 'success', text: `Desktop session ${targetId} paused.` });
+    } catch (err) {
+      setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to pause desktop session' });
+    }
+  };
+
+  const handleResumeDesktopSession = async () => {
+    setNotice(null);
+    const targetId = resolveValidDesktopSessionId();
+    if (!targetId) return;
+    try {
+      await client.resumeDesktopSession(targetId);
+      setNotice({ kind: 'success', text: `Desktop session ${targetId} resumed.` });
+    } catch (err) {
+      setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to resume desktop session' });
     }
   };
 
@@ -494,14 +552,14 @@ export function OperationsHubScreen({
             <button
               type="button"
               className="btn"
-              onClick={() => void client.pauseDesktopSession(panicSessionId)}
+              onClick={() => void handlePauseDesktopSession()}
             >
               Pause Desktop Session
             </button>
             <button
               type="button"
               className="btn"
-              onClick={() => void client.resumeDesktopSession(panicSessionId)}
+              onClick={() => void handleResumeDesktopSession()}
             >
               Resume Desktop Session
             </button>
