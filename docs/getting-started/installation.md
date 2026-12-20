@@ -125,7 +125,28 @@ aura status --probe live
 
 ## Linux `systemd` Service Setup
 
-For a bare-metal or VM Linux installation:
+### One-Command User Service Install & Atomic Remote Updates
+
+For self-hosted Linux servers running Aura under a non-root user account (`~/.local/bin/aura`, `~/.config/aura/aura.yaml`, and `systemctl --user`), Aura ships two production scripts:
+
+```bash
+# First-time or idempotent install on the Linux host (SHA-256 verified)
+bash scripts/install-aura-server.sh --version latest
+# or from a prebuilt binary:
+bash scripts/install-aura-server.sh --binary ./dist/aura-linux-amd64
+
+# One-command atomic remote update with automatic rollback on readiness failure
+make deploy-station DEPLOY_HOST=station DEPLOY_PROFILE=native-linux
+
+# Manual rollback to the latest backup
+make rollback-station DEPLOY_HOST=station
+```
+
+Both scripts configure `Delegate=yes` for cgroup v2 containment, preserve existing configs/secrets, verify SHA-256 checksums before swapping binaries, and verify `aura status --probe ready`. See `deploy/README.md` for all flags, dry-run options, and backup pruning details.
+
+### Manual System-Wide Service Setup
+
+For a bare-metal or VM Linux installation using a dedicated system user:
 
 1. Create a dedicated system user and separate non-nested data and workspace directories:
 
