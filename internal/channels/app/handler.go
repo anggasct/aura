@@ -955,7 +955,9 @@ func (h *Handler) routeSessions(w http.ResponseWriter, r *http.Request, dev *app
 	case strings.HasSuffix(tail, "/cancel") && r.Method == http.MethodPost:
 		sessionID := strings.TrimSuffix(tail, "/cancel")
 		h.handleCancelSession(w, r, dev, sessionID)
-	case r.Method == http.MethodPatch && tail != "" && !strings.Contains(tail, "/"):
+	case strings.HasSuffix(tail, "/events") || strings.HasSuffix(tail, "/continue") || strings.HasSuffix(tail, "/messages") || strings.HasSuffix(tail, "/mode") || strings.HasSuffix(tail, "/title") || strings.HasSuffix(tail, "/cancel"):
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "session endpoint not found")
+	case r.Method == http.MethodPatch && tail != "":
 		h.handlePatchSession(w, r, dev, tail)
 	case r.Method == http.MethodDelete && tail != "":
 		h.handleDeleteSession(w, r, dev, tail)
@@ -1297,22 +1299,23 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
 		return
 	}
-	sess, err := h.sessions.Get(r.Context(), sessionID)
-	if err != nil {
-		writeFaultError(w, err)
-		return
-	}
-	if sess.OwnerID != dev.OwnerID {
-		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
-		return
-	}
 	var body struct {
 		ExecutionTarget *turn.ExecutionTarget `json:"execution_target"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
-	saved, err := h.sessions.SetSessionExecutionTarget(r.Context(), sess.ID, body.ExecutionTarget)
+	normalized, err := turn.ValidateExecutionTarget(body.ExecutionTarget)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	sess, err := h.ensureOwnerAppSession(r.Context(), sessionID, dev.OwnerID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	saved, err := h.sessions.SetSessionExecutionTarget(r.Context(), sess.ID, normalized)
 	if err != nil {
 		writeFaultError(w, err)
 		return

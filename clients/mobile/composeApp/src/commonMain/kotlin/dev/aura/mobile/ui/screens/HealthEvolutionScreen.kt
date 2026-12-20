@@ -332,6 +332,19 @@ private fun LimitationsTabContent(
     }
 }
 
+enum class ImproveProposalAction {
+    APPROVE,
+    REJECT,
+    UNDO,
+}
+
+fun improveProposalActionsFor(status: String): List<ImproveProposalAction> =
+    when (status.trim().lowercase()) {
+        "awaiting_approval" -> listOf(ImproveProposalAction.APPROVE, ImproveProposalAction.REJECT)
+        "promoted" -> listOf(ImproveProposalAction.UNDO)
+        else -> emptyList()
+    }
+
 @Composable
 private fun SelfImproveTabContent(
     status: ImproveStatusView,
@@ -465,7 +478,15 @@ private fun SelfImproveTabContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(prop.title.ifBlank { prop.id }, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = c.ink, modifier = Modifier.weight(1f))
-                    StatusChip(text = prop.status, fg = if (prop.status == "promoted") c.ok else c.warn, bg = c.surface2)
+                    StatusChip(
+                        text = prop.status,
+                        fg = when (prop.status.trim().lowercase()) {
+                            "promoted" -> c.ok
+                            "awaiting_approval" -> c.warn
+                            else -> c.ink3
+                        },
+                        bg = c.surface2,
+                    )
                 }
                 Text(
                     text = "${prop.zone} · ${prop.targetKey} · ${GovernanceParsers.formatMicrosUsd(prop.costMicros)}",
@@ -473,35 +494,41 @@ private fun SelfImproveTabContent(
                     fontSize = 11.sp,
                     color = c.ink3,
                 )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (prop.status == "awaiting_approval" || prop.requiresOwnerApproval) {
-                        AuraActionButton(
-                            label = "Approve",
-                            variant = AuraButtonVariant.Primary,
-                            compact = true,
-                            fullWidth = true,
-                            enabled = !busy,
-                            onClick = { onDecideProposal(prop.id, "approve") },
-                            modifier = Modifier.weight(1f),
-                        )
-                        AuraActionButton(
-                            label = "Reject",
-                            variant = AuraButtonVariant.Destructive,
-                            compact = true,
-                            fullWidth = true,
-                            enabled = !busy,
-                            onClick = { onDecideProposal(prop.id, "reject") },
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else if (prop.status == "promoted") {
-                        AuraActionButton(
-                            label = "Undo Applied Change",
-                            variant = AuraButtonVariant.Destructive,
-                            compact = true,
-                            fullWidth = true,
-                            enabled = !busy,
-                            onClick = { onUndoProposal(prop.id, "owner rollback from mobile") },
-                        )
+                val actions = improveProposalActionsFor(prop.status)
+                if (actions.isNotEmpty()) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (ImproveProposalAction.APPROVE in actions) {
+                            AuraActionButton(
+                                label = "Approve",
+                                variant = AuraButtonVariant.Primary,
+                                compact = true,
+                                fullWidth = true,
+                                enabled = !busy,
+                                onClick = { onDecideProposal(prop.id, "approve") },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (ImproveProposalAction.REJECT in actions) {
+                            AuraActionButton(
+                                label = "Reject",
+                                variant = AuraButtonVariant.Destructive,
+                                compact = true,
+                                fullWidth = true,
+                                enabled = !busy,
+                                onClick = { onDecideProposal(prop.id, "reject") },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (ImproveProposalAction.UNDO in actions) {
+                            AuraActionButton(
+                                label = "Undo Applied Change",
+                                variant = AuraButtonVariant.Destructive,
+                                compact = true,
+                                fullWidth = true,
+                                enabled = !busy,
+                                onClick = { onUndoProposal(prop.id, "owner rollback from mobile") },
+                            )
+                        }
                     }
                 }
             }
@@ -814,7 +841,8 @@ private fun ProposalDetailSheet(
                     .padding(top = AuraSpacing.Sm),
                 horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
             ) {
-                if (detail.status == "awaiting_approval") {
+                val detailActions = improveProposalActionsFor(detail.status)
+                if (ImproveProposalAction.APPROVE in detailActions) {
                     AuraActionButton(
                         label = "Approve",
                         variant = AuraButtonVariant.Primary,
@@ -823,6 +851,8 @@ private fun ProposalDetailSheet(
                         onClick = onApprove,
                         modifier = Modifier.weight(1f),
                     )
+                }
+                if (ImproveProposalAction.REJECT in detailActions) {
                     AuraActionButton(
                         label = "Reject",
                         variant = AuraButtonVariant.Destructive,
@@ -831,7 +861,8 @@ private fun ProposalDetailSheet(
                         onClick = onReject,
                         modifier = Modifier.weight(1f),
                     )
-                } else if (detail.status == "promoted") {
+                }
+                if (ImproveProposalAction.UNDO in detailActions) {
                     AuraActionButton(
                         label = "Undo",
                         variant = AuraButtonVariant.Destructive,

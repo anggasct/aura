@@ -3920,6 +3920,7 @@ class AuraAppController(
                     st.copy(nodeUiState = st.nodeUiState.copy(deviceId = resp.deviceId, capabilities = resp.capabilities, errorMessage = null))
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _state.update { st ->
                     st.copy(nodeUiState = st.nodeUiState.copy(errorMessage = err.message ?: "Failed to load capabilities"))
                 }
@@ -3936,6 +3937,13 @@ class AuraAppController(
                 _state.update { st ->
                     st.copy(nodeUiState = st.nodeUiState.copy(auditEntries = resp.entries, errorMessage = null))
                 }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val message = err.message ?: "Failed to load device audit log"
+                _state.update { st ->
+                    st.copy(nodeUiState = st.nodeUiState.copy(errorMessage = message))
+                }
+                showToast(message, isError = true)
             }
         }
     }
@@ -3962,6 +3970,13 @@ class AuraAppController(
                     }
                     st.copy(nodeUiState = st.nodeUiState.copy(capabilities = updated, pendingBiometricTokenId = resp.approvalTokenId, errorMessage = null))
                 }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val message = err.message ?: "Failed to enable capability"
+                _state.update { st ->
+                    st.copy(nodeUiState = st.nodeUiState.copy(errorMessage = message))
+                }
+                showToast(message, isError = true)
             }
         }
     }
@@ -3982,6 +3997,13 @@ class AuraAppController(
                     }
                     st.copy(nodeUiState = st.nodeUiState.copy(capabilities = updated, errorMessage = null))
                 }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val message = err.message ?: "Failed to disable capability"
+                _state.update { st ->
+                    st.copy(nodeUiState = st.nodeUiState.copy(errorMessage = message))
+                }
+                showToast(message, isError = true)
             }
         }
     }
@@ -4251,6 +4273,9 @@ class AuraAppController(
         refreshOperationsHub(tab)
     }
 
+    private fun asyncOutcomeMessage(outcome: OperationExecuteOutcome.Async, fallback: String): String =
+        outcome.accepted.lines.firstOrNull { it.isNotBlank() }?.trim() ?: fallback
+
     fun refreshOperationsHub(tab: OperationsHubTab = _state.value.operationsHub.activeTab) {
         val ops = operationCoordinator ?: return
         scope.launch {
@@ -4258,10 +4283,14 @@ class AuraAppController(
             try {
                 when (tab) {
                     OperationsHubTab.HANDOFFS -> {
-                        val res = ops.execute("handoff.list")
-                        if (res is OperationExecuteOutcome.Completed) {
-                            val items = OperationDataParser.parseHandoffs(res.result.data)
-                            _state.update { it.copy(operationsHub = it.operationsHub.copy(handoffs = items, loading = false)) }
+                        when (val res = ops.execute("handoff.list")) {
+                            is OperationExecuteOutcome.Completed -> {
+                                val items = OperationDataParser.parseHandoffs(res.result.data)
+                                _state.update { it.copy(operationsHub = it.operationsHub.copy(handoffs = items)) }
+                            }
+                            is OperationExecuteOutcome.Async -> {
+                                showToast(asyncOutcomeMessage(res, "Handoff list request queued in background"))
+                            }
                         }
                     }
                     OperationsHubTab.WORKFLOWS -> {
@@ -4281,32 +4310,41 @@ class AuraAppController(
                                 operationsHub = it.operationsHub.copy(
                                     workflowRuns = runs,
                                     workflowProposals = proposals,
-                                    loading = false,
                                 ),
                             )
                         }
                     }
                     OperationsHubTab.SCHEDULES -> {
-                        val res = ops.execute("cron.list")
-                        if (res is OperationExecuteOutcome.Completed) {
-                            val jobs = OperationDataParser.parseCronJobs(res.result.data)
-                            _state.update { it.copy(operationsHub = it.operationsHub.copy(cronJobs = jobs, loading = false)) }
+                        when (val res = ops.execute("cron.list")) {
+                            is OperationExecuteOutcome.Completed -> {
+                                val jobs = OperationDataParser.parseCronJobs(res.result.data)
+                                _state.update { it.copy(operationsHub = it.operationsHub.copy(cronJobs = jobs)) }
+                            }
+                            is OperationExecuteOutcome.Async -> {
+                                showToast(asyncOutcomeMessage(res, "Schedule list request queued in background"))
+                            }
                         }
                     }
                     OperationsHubTab.MEMORY_PROFILE -> {
                         val res = runCatching { ops.execute("profile.review") }.getOrElse { ops.execute("profile.list") }
-                        val facts = if (res is OperationExecuteOutcome.Completed) {
-                            OperationDataParser.parseProfileFacts(res.result.data)
-                        } else {
-                            emptyList()
+                        val facts = when (res) {
+                            is OperationExecuteOutcome.Completed -> OperationDataParser.parseProfileFacts(res.result.data)
+                            is OperationExecuteOutcome.Async -> {
+                                showToast(asyncOutcomeMessage(res, "Profile refresh queued in background"))
+                                _state.value.operationsHub.profileFacts
+                            }
                         }
-                        _state.update { it.copy(operationsHub = it.operationsHub.copy(profileFacts = facts, loading = false)) }
+                        _state.update { it.copy(operationsHub = it.operationsHub.copy(profileFacts = facts)) }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(operationsHub = it.operationsHub.copy(loading = false, error = e.message ?: "Failed to load"))
+                    it.copy(operationsHub = it.operationsHub.copy(error = e.message ?: "Failed to load"))
                 }
+            } finally {
+                _state.update { it.copy(operationsHub = it.operationsHub.copy(loading = false)) }
             }
         }
     }
@@ -4430,18 +4468,25 @@ class AuraAppController(
         scope.launch {
             _state.update { it.copy(operationsHub = it.operationsHub.copy(loadingCronRunsJobId = jobId)) }
             try {
-                val res = ops.execute("cron.runs", input = buildJsonObject { put("id", jobId) })
-                if (res is OperationExecuteOutcome.Completed) {
-                    val runs = OperationDataParser.parseCronRuns(res.result.data)
-                    _state.update { st ->
-                        val next = LinkedHashMap(st.operationsHub.cronRunsByJobId)
-                        next[jobId] = runs
-                        st.copy(operationsHub = st.operationsHub.copy(cronRunsByJobId = next, loadingCronRunsJobId = null))
+                when (val res = ops.execute("cron.runs", input = buildJsonObject { put("id", jobId) })) {
+                    is OperationExecuteOutcome.Completed -> {
+                        val runs = OperationDataParser.parseCronRuns(res.result.data)
+                        _state.update { st ->
+                            val next = LinkedHashMap(st.operationsHub.cronRunsByJobId)
+                            next[jobId] = runs
+                            st.copy(operationsHub = st.operationsHub.copy(cronRunsByJobId = next))
+                        }
+                    }
+                    is OperationExecuteOutcome.Async -> {
+                        showToast(asyncOutcomeMessage(res, "Run history request queued in background"))
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.update { it.copy(operationsHub = it.operationsHub.copy(loadingCronRunsJobId = null)) }
                 showToast(e.message ?: "Failed to load run history", isError = true)
+            } finally {
+                _state.update { it.copy(operationsHub = it.operationsHub.copy(loadingCronRunsJobId = null)) }
             }
         }
     }
@@ -4500,15 +4545,23 @@ class AuraAppController(
                 } else {
                     ops.execute("memory.search", input = buildJsonObject { put("query", clean) })
                 }
-                if (res is OperationExecuteOutcome.Completed) {
-                    val entries = OperationDataParser.parseMemoryEntries(res.result.data)
-                    _state.update {
-                        it.copy(operationsHub = it.operationsHub.copy(memoryEntries = entries, memorySearching = false))
+                when (res) {
+                    is OperationExecuteOutcome.Completed -> {
+                        val entries = OperationDataParser.parseMemoryEntries(res.result.data)
+                        _state.update {
+                            it.copy(operationsHub = it.operationsHub.copy(memoryEntries = entries))
+                        }
+                    }
+                    is OperationExecuteOutcome.Async -> {
+                        showToast(asyncOutcomeMessage(res, "Memory search queued in background"))
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.update { it.copy(operationsHub = it.operationsHub.copy(memorySearching = false)) }
                 showToast(e.message ?: "Memory search failed", isError = true)
+            } finally {
+                _state.update { it.copy(operationsHub = it.operationsHub.copy(memorySearching = false)) }
             }
         }
     }
@@ -4589,17 +4642,25 @@ class AuraAppController(
             try {
                 when (tab) {
                     IntegrationsTab.PLUGINS -> {
-                        val res = ops.execute("plugin.list")
-                        if (res is OperationExecuteOutcome.Completed) {
-                            val plugins = OperationDataParser.parsePlugins(res.result.data)
-                            _state.update { it.copy(integrationsHub = it.integrationsHub.copy(plugins = plugins, loading = false)) }
+                        when (val res = ops.execute("plugin.list")) {
+                            is OperationExecuteOutcome.Completed -> {
+                                val plugins = OperationDataParser.parsePlugins(res.result.data)
+                                _state.update { it.copy(integrationsHub = it.integrationsHub.copy(plugins = plugins)) }
+                            }
+                            is OperationExecuteOutcome.Async -> {
+                                showToast(asyncOutcomeMessage(res, "Plugin list request queued in background"))
+                            }
                         }
                     }
                     IntegrationsTab.MCP -> {
-                        val res = ops.execute("mcp.list")
-                        if (res is OperationExecuteOutcome.Completed) {
-                            val servers = OperationDataParser.parseMcpServers(res.result.data)
-                            _state.update { it.copy(integrationsHub = it.integrationsHub.copy(mcpServers = servers, loading = false)) }
+                        when (val res = ops.execute("mcp.list")) {
+                            is OperationExecuteOutcome.Completed -> {
+                                val servers = OperationDataParser.parseMcpServers(res.result.data)
+                                _state.update { it.copy(integrationsHub = it.integrationsHub.copy(mcpServers = servers)) }
+                            }
+                            is OperationExecuteOutcome.Async -> {
+                                showToast(asyncOutcomeMessage(res, "MCP server list request queued in background"))
+                            }
                         }
                     }
                     IntegrationsTab.FEDERATION -> {
@@ -4614,16 +4675,19 @@ class AuraAppController(
                                 integrationsHub = it.integrationsHub.copy(
                                     federationPeers = peers,
                                     federationTasks = tasks,
-                                    loading = false,
                                 ),
                             )
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(integrationsHub = it.integrationsHub.copy(loading = false, error = e.message ?: "Failed to load"))
+                    it.copy(integrationsHub = it.integrationsHub.copy(error = e.message ?: "Failed to load"))
                 }
+            } finally {
+                _state.update { it.copy(integrationsHub = it.integrationsHub.copy(loading = false)) }
             }
         }
     }
@@ -5056,19 +5120,27 @@ class AuraAppController(
                             if (filter.ruleEffectFilter != "all") put("effect", filter.ruleEffectFilter)
                             if (filter.ruleEnabledOnly) put("enabled_only", true)
                         }
-                        val out = ops.execute("reviewer.rule.list", input = input)
-                        if (out is OperationExecuteOutcome.Completed) {
-                            val rules = GovernanceParsers.parseReviewerRules(out.result.data)
-                            _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(rules = rules, loading = false)) }
+                        when (val out = ops.execute("reviewer.rule.list", input = input)) {
+                            is OperationExecuteOutcome.Completed -> {
+                                val rules = GovernanceParsers.parseReviewerRules(out.result.data)
+                                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(rules = rules)) }
+                            }
+                            is OperationExecuteOutcome.Async -> {
+                                showToast(asyncOutcomeMessage(out, "Reviewer rules request queued in background"))
+                            }
                         }
                     } else {
                         loadSecurityAndUsage(ops)
                     }
                     ReviewerSafetyTab.SUGGESTIONS -> if (avail) {
-                        val out = ops.execute("reviewer.suggestions")
-                        if (out is OperationExecuteOutcome.Completed) {
-                            val sugs = GovernanceParsers.parseReviewerSuggestions(out.result.data)
-                            _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(suggestions = sugs, loading = false)) }
+                        when (val out = ops.execute("reviewer.suggestions")) {
+                            is OperationExecuteOutcome.Completed -> {
+                                val sugs = GovernanceParsers.parseReviewerSuggestions(out.result.data)
+                                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(suggestions = sugs)) }
+                            }
+                            is OperationExecuteOutcome.Async -> {
+                                showToast(asyncOutcomeMessage(out, "Reviewer suggestions request queued in background"))
+                            }
                         }
                     } else {
                         loadSecurityAndUsage(ops)
@@ -5082,17 +5154,21 @@ class AuraAppController(
                             ?.let { GovernanceParsers.parseReviewerDigest(it.result.data) }
                             ?: _state.value.reviewerSafety.digest
                         _state.update {
-                            it.copy(reviewerSafety = it.reviewerSafety.copy(decisions = decisions, digest = digest, loading = false))
+                            it.copy(reviewerSafety = it.reviewerSafety.copy(decisions = decisions, digest = digest))
                         }
                     } else {
                         loadSecurityAndUsage(ops)
                     }
                     ReviewerSafetyTab.SECURITY_BUDGET -> loadSecurityAndUsage(ops)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(reviewerSafety = it.reviewerSafety.copy(loading = false, error = e.message ?: "Failed to load"))
+                    it.copy(reviewerSafety = it.reviewerSafety.copy(error = e.message ?: "Failed to load"))
                 }
+            } finally {
+                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(loading = false)) }
             }
         }
     }
@@ -5377,16 +5453,21 @@ class AuraAppController(
         scope.launch {
             _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = operationId, error = null)) }
             try {
-                val out = ops.execute(operationId, input = buildJsonObject { put("mode", mode) })
-                if (out is OperationExecuteOutcome.Completed) {
-                    val sec = GovernanceParsers.parseSecurityStatus(out.result.data)
-                    _state.update {
-                        it.copy(reviewerSafety = it.reviewerSafety.copy(securityStatus = sec, busyAction = null))
+                when (val out = ops.execute(operationId, input = buildJsonObject { put("mode", mode) })) {
+                    is OperationExecuteOutcome.Completed -> {
+                        val sec = GovernanceParsers.parseSecurityStatus(out.result.data)
+                        _state.update {
+                            it.copy(reviewerSafety = it.reviewerSafety.copy(securityStatus = sec))
+                        }
+                        showToast("Security mode updated")
                     }
-                    showToast("Security mode updated")
+                    is OperationExecuteOutcome.Async -> {
+                        showToast(asyncOutcomeMessage(out, "Security mode update queued in background"))
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: AppApiException) {
-                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = null)) }
                 if (e.errorCode == "unlock_proof_required") {
                     openOperationConfirm(
                         operationId = operationId,
@@ -5398,8 +5479,9 @@ class AuraAppController(
                     showToast(e.message ?: "Failed to update security mode", isError = true)
                 }
             } catch (e: Exception) {
-                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = null)) }
                 showToast(e.message ?: "Failed to update security mode", isError = true)
+            } finally {
+                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = null)) }
             }
         }
     }
@@ -5446,15 +5528,23 @@ class AuraAppController(
         scope.launch {
             _state.update { it.copy(pairedDevices = it.pairedDevices.copy(loading = true, error = null)) }
             try {
-                val out = ops.execute("devices.list")
-                if (out is OperationExecuteOutcome.Completed) {
-                    val list = GovernanceParsers.parsePairedDevices(out.result.data)
-                    _state.update { it.copy(pairedDevices = it.pairedDevices.copy(devices = list, loading = false)) }
+                when (val out = ops.execute("devices.list")) {
+                    is OperationExecuteOutcome.Completed -> {
+                        val list = GovernanceParsers.parsePairedDevices(out.result.data)
+                        _state.update { it.copy(pairedDevices = it.pairedDevices.copy(devices = list)) }
+                    }
+                    is OperationExecuteOutcome.Async -> {
+                        showToast(asyncOutcomeMessage(out, "Device list request queued in background"))
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(pairedDevices = it.pairedDevices.copy(loading = false, error = e.message ?: "Failed to load devices"))
+                    it.copy(pairedDevices = it.pairedDevices.copy(error = e.message ?: "Failed to load devices"))
                 }
+            } finally {
+                _state.update { it.copy(pairedDevices = it.pairedDevices.copy(loading = false)) }
             }
         }
     }
@@ -5970,22 +6060,28 @@ class AuraAppController(
                         })
                     }
                 }
-                val out = ops.execute("home.actuate", input = input)
-                if (out is OperationExecuteOutcome.Completed) {
-                    val result = GovernanceParsers.parseSmartHomeActuateResult(out.result.data)
-                    _state.update {
-                        it.copy(
-                            smartHome = it.smartHome.copy(
-                                recentOverriddenRules = result.overriddenRules,
-                                busyEntityId = null,
-                            ),
-                        )
+                when (val out = ops.execute("home.actuate", input = input)) {
+                    is OperationExecuteOutcome.Completed -> {
+                        val result = GovernanceParsers.parseSmartHomeActuateResult(out.result.data)
+                        _state.update {
+                            it.copy(
+                                smartHome = it.smartHome.copy(
+                                    recentOverriddenRules = result.overriddenRules,
+                                ),
+                            )
+                        }
+                        refreshSmartHome(silent = true)
                     }
-                    refreshSmartHome(silent = true)
+                    is OperationExecuteOutcome.Async -> {
+                        showToast(asyncOutcomeMessage(out, "Smart home command queued in background"))
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.update { it.copy(smartHome = it.smartHome.copy(busyEntityId = null)) }
                 showToast(e.message ?: "Actuation failed", isError = true)
+            } finally {
+                _state.update { it.copy(smartHome = it.smartHome.copy(busyEntityId = null)) }
             }
         }
     }
@@ -6178,7 +6274,7 @@ class AuraAppController(
                         nodeUiState = st.nodeUiState.copy(
                             visibleUse = nst.visibleUse,
                             capabilities = if (nst.capabilities.isNotEmpty()) nst.capabilities else st.nodeUiState.capabilities,
-                            errorMessage = nst.errorMessage ?: st.nodeUiState.errorMessage,
+                            errorMessage = nst.errorMessage,
                         ),
                     )
                 }
@@ -7200,8 +7296,19 @@ class AuraAppController(
         _state.update { it.copy(setupWizard = it.setupWizard.copy(inlineSoul = soul)) }
     }
 
-    fun updateSetupBudgetTokens(tokens: Int) {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(defaultBudgetTokens = tokens.coerceAtLeast(1000))) }
+    fun updateSetupBudgetTokens(raw: String) {
+        val digits = raw.filter(Char::isDigit).take(9)
+        val parsed = digits.toIntOrNull()
+        _state.update { st ->
+            val current = st.setupWizard
+            st.copy(
+                setupWizard = current.copy(
+                    budgetTokensDraft = digits,
+                    defaultBudgetTokens = if (parsed != null && parsed >= MIN_SETUP_BUDGET_TOKENS) parsed else current.defaultBudgetTokens,
+                    error = if (parsed != null && parsed >= MIN_SETUP_BUDGET_TOKENS) null else current.error,
+                ),
+            )
+        }
     }
 
     fun selectSetupSafetyPreset(preset: String) {
@@ -7209,7 +7316,28 @@ class AuraAppController(
     }
 
     fun continueSetupToChannels() {
-        _state.update { it.copy(setupWizard = it.setupWizard.copy(step = SetupWizardStep.OPTIONAL_CHANNELS, error = null)) }
+        val wiz = _state.value.setupWizard
+        val parsed = wiz.budgetTokensDraft.toIntOrNull()
+        if (parsed == null || parsed < MIN_SETUP_BUDGET_TOKENS) {
+            _state.update {
+                it.copy(
+                    setupWizard = it.setupWizard.copy(
+                        error = wiz.budgetTokensValidationError ?: "Minimum budget is 1,000 tokens",
+                    ),
+                )
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                setupWizard = it.setupWizard.copy(
+                    defaultBudgetTokens = parsed,
+                    budgetTokensDraft = parsed.toString(),
+                    step = SetupWizardStep.OPTIONAL_CHANNELS,
+                    error = null,
+                ),
+            )
+        }
     }
 
     fun selectSetupOptionalChannel(kind: String) {
@@ -7241,7 +7369,8 @@ class AuraAppController(
                         personaId = "main",
                         personaName = wiz.personaName,
                         inlineSoul = wiz.inlineSoul,
-                        budgetTokens = wiz.defaultBudgetTokens,
+                        budgetTokens = wiz.budgetTokensDraft.toIntOrNull()?.takeIf { it >= MIN_SETUP_BUDGET_TOKENS }
+                            ?: wiz.defaultBudgetTokens.coerceAtLeast(MIN_SETUP_BUDGET_TOKENS),
                         existingConfig = doc.config,
                     ),
                 )
