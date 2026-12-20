@@ -547,7 +547,7 @@ mod tests {
         let msg = build_unlock_message(&challenge).unwrap();
         assert_eq!(
             msg,
-            b"aura-reviewer-resume-v1\0dev-42\00123456789abcdef0123456789abcdef"
+            b"aura-reviewer-resume-v1\x00dev-42\x000123456789abcdef0123456789abcdef"
         );
 
         let keychain = KeychainService::new(Arc::new(MemorySecretStore::new()));
