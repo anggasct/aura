@@ -1,10 +1,11 @@
+use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aura_desktop_lib::daemon::DaemonSupervisor;
 use aura_desktop_lib::desktop_ops::{
     build_operator_notification, default_summon_hotkey_for_os, execute_panic_kill_switch,
-    HotkeyState, NotifyOperatorRequest, PanicKillSwitchRequest,
+    validate_path_within_workspaces, HotkeyState, NotifyOperatorRequest, PanicKillSwitchRequest,
 };
 use aura_desktop_lib::error::ErrorCode;
 use aura_desktop_lib::keychain::{KeychainService, MemorySecretStore};
@@ -23,11 +24,12 @@ use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 
 #[test]
-fn tray_states_and_hotkey_validation() {
+fn tray_states_hotkey_and_workspace_reveal_scoping() {
     let tray = TrayController::new();
     assert_eq!(tray.current().unwrap().state, TrayState::Idle);
 
@@ -48,6 +50,21 @@ fn tray_states_and_hotkey_validation() {
     assert_eq!(hotkeys.set("Ctrl+Alt+A").unwrap(), "Ctrl+Alt+A");
     assert_eq!(
         hotkeys.set("Space").unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+
+    let dir = tempdir().unwrap();
+    let ws = dir.path().join("allowed-ws");
+    let inside = ws.join("src");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&inside).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    validate_path_within_workspaces(&inside, std::slice::from_ref(&ws)).unwrap();
+    assert_eq!(
+        validate_path_within_workspaces(&outside, &[ws])
+            .unwrap_err()
+            .code,
         ErrorCode::InvalidArgument
     );
 }
@@ -90,7 +107,7 @@ fn notifications_deep_link_without_auto_approving() {
 }
 
 #[test]
-fn updater_rejects_tampered_unsigned_or_non_https_manifests() {
+fn updater_rejects_tampered_downgrade_unsigned_or_non_https_manifests() {
     let signing_key = SigningKey::generate(&mut OsRng);
     let pubkey = signing_key.verifying_key().to_bytes();
     let updater = UpdaterService::new(pubkey, "0.1.0");
@@ -108,6 +125,23 @@ fn updater_rejects_tampered_unsigned_or_non_https_manifests() {
         notes: "Security & craft release".to_string(),
         signature_b64: BASE64.encode(sig.to_bytes()),
     };
+
+    let downgrade_payload = build_update_manifest_payload("0.0.9", url, pub_date).unwrap();
+    let downgrade_sig = signing_key.sign(&downgrade_payload);
+    let downgrade = UpdateManifest {
+        version: "0.0.9".to_string(),
+        url: url.to_string(),
+        pub_date: pub_date.to_string(),
+        notes: "Downgrade attempt".to_string(),
+        signature_b64: BASE64.encode(downgrade_sig.to_bytes()),
+    };
+    assert_eq!(
+        updater
+            .stage_verified_manifest(&downgrade)
+            .unwrap_err()
+            .code,
+        ErrorCode::UpdateRejected
+    );
 
     let mut tampered = valid.clone();
     tampered.url = "https://evil.example/aura-0.2.0.tar.gz".to_string();
@@ -146,7 +180,7 @@ fn updater_rejects_tampered_unsigned_or_non_https_manifests() {
     assert_eq!(installed.version, "0.2.0");
 
     let mut raw_minisign = Vec::with_capacity(42);
-    raw_minisign.extend_from_slice(b"RW");
+    raw_minisign.extend_from_slice(b"Ed");
     raw_minisign.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
     raw_minisign.extend_from_slice(&pubkey);
     let minisign_text = format!(
@@ -155,6 +189,20 @@ fn updater_rejects_tampered_unsigned_or_non_https_manifests() {
     );
     let parsed = parse_minisign_pubkey(&BASE64.encode(minisign_text.as_bytes())).unwrap();
     assert_eq!(parsed, pubkey);
+
+    let mut bad_prefix = raw_minisign.clone();
+    bad_prefix[0] = b'R';
+    bad_prefix[1] = b'W';
+    let bad_minisign = format!(
+        "untrusted comment: minisign public key\n{}\n",
+        BASE64.encode(&bad_prefix)
+    );
+    assert_eq!(
+        parse_minisign_pubkey(&BASE64.encode(bad_minisign.as_bytes()))
+            .unwrap_err()
+            .code,
+        ErrorCode::UpdateRejected
+    );
 }
 
 struct NoopSink;
@@ -165,7 +213,7 @@ impl WsFrameSink for NoopSink {
 }
 
 #[tokio::test]
-async fn panic_kill_switch_broadcasts_abort_cancels_turns_and_stops_daemon() {
+async fn panic_kill_switch_broadcasts_valid_hub_frames_and_stops_daemon() {
     let mem = Arc::new(MemorySecretStore::new());
     let keychain = KeychainService::new(mem);
     let transport = TransportService::new(keychain.clone()).unwrap();
@@ -182,6 +230,8 @@ async fn panic_kill_switch_broadcasts_abort_cancels_turns_and_stops_daemon() {
     let base_url_clone = base_url.clone();
     let received_frames = Arc::new(Mutex::new(Vec::<String>::new()));
     let received_clone = received_frames.clone();
+    let frame_notify = Arc::new(Notify::new());
+    let frame_notify_clone = frame_notify.clone();
 
     let server = tokio::spawn(async move {
         let (mut id_sock, _) = listener.accept().await.unwrap();
@@ -224,6 +274,7 @@ async fn panic_kill_switch_broadcasts_abort_cancels_turns_and_stops_daemon() {
         let mut stream = accept_async(ws_sock).await.unwrap();
         while let Some(Ok(Message::Text(txt))) = stream.next().await {
             received_clone.lock().unwrap().push(txt.to_string());
+            frame_notify_clone.notify_waiters();
         }
     });
 
@@ -274,12 +325,26 @@ async fn panic_kill_switch_broadcasts_abort_cancels_turns_and_stops_daemon() {
     assert_eq!(report.cancelled_sessions, vec!["sess-alpha".to_string()]);
     assert!(report.local_daemon_stopped);
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if received_frames.lock().unwrap().len() >= 3 {
+                break;
+            }
+            frame_notify.notified().await;
+        }
+    })
+    .await
+    .unwrap();
+
     let frames = received_frames.lock().unwrap().clone();
-    assert!(frames.iter().any(|f| f.contains("desktop.control.abort")));
-    assert!(frames
-        .iter()
-        .any(|f| f.contains("chat.cancel") && f.contains("sess-alpha")));
+    assert!(frames.iter().any(|f| {
+        let v: serde_json::Value = serde_json::from_str(f).unwrap();
+        v["stream"] == "desktop" && v["type"] == "desktop.control.abort"
+    }));
+    assert!(frames.iter().any(|f| {
+        let v: serde_json::Value = serde_json::from_str(f).unwrap();
+        v["stream"] == "chat" && v["type"] == "turn.cancel" && v["session_id"] == "sess-alpha"
+    }));
 
     ws.close("p1").await.unwrap();
     server.abort();

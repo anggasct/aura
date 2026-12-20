@@ -116,10 +116,8 @@ impl HybridMeshConfig {
             .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode mesh url"))?;
         let node_json = serde_json::to_string(&self.node_name)
             .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode node name"))?;
-        let group_json = serde_json::to_string(&self.group_id)
-            .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode group id"))?;
         Ok(format!(
-            "mesh:\n  enabled: true\n  role: \"standby\"\n  envelope_version: \"mesh-envelope.v1\"\n  node_name: {node_json}\n  group_id: {group_json}\n  primary_url: {url_json}\n  allow_leader_lease: false\n"
+            "mesh:\n  enabled: true\n  node_name: {node_json}\n  role: \"standby\"\n  relay_url: {url_json}\n"
         ))
     }
 

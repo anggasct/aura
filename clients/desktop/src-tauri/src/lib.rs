@@ -8,41 +8,50 @@ pub mod transport;
 pub mod tray;
 pub mod updater;
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_dialog::DialogExt;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
-use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::daemon::{
-    honest_containment_profile, ContainmentProfileInfo, DaemonStartRequest, DaemonStatus,
-    DaemonSupervisor,
+    honest_containment_profile, perform_loopback_setup_claim, ContainmentProfileInfo,
+    DaemonStartIpcRequest, DaemonStartRequest, DaemonStatus, DaemonSupervisor, SetupClaimResult,
 };
 use crate::desktop_ops::{
-    build_operator_notification, execute_panic_kill_switch, reveal_path_in_os,
-    validate_workspace_folder, DispatchedNotification, HotkeyState, NotifyOperatorRequest,
-    PanicKillSwitchReport, PanicKillSwitchRequest,
+    build_operator_notification, default_summon_hotkey, execute_panic_kill_switch,
+    reveal_path_in_os, validate_hotkey, validate_workspace_folder, DispatchedNotification,
+    HotkeyState, NotifyOperatorRequest, PanicKillSwitchReport, PanicKillSwitchRequest,
 };
 use crate::error::{DesktopError, ErrorCode};
-use crate::keychain::{KeychainService, OsKeyringStore, UnlockChallenge, UnlockSignature};
+use crate::keychain::{
+    validate_profile_id, KeychainService, OsKeyringStore, UnlockChallenge, UnlockSignature,
+    UserPresencePrompter,
+};
 use crate::mesh::{HybridMeshConfig, MeshSyncStatus};
-use crate::profiles::{DesktopProfile, ProfileStore, ProfileUpsertInput, ProfilesSnapshot};
+use crate::profiles::{
+    ConnectionMode, DesktopProfile, ProfileStore, ProfileUpsertInput, ProfilesSnapshot,
+};
 use crate::transport::{
     ApiRequestInput, ApiResponseOutput, PairRemoteRequest, PairRemoteResult, TransportService,
     WsFrameSink, WsManager,
 };
 use crate::tray::{setup_system_tray, TrayController, TraySnapshot, TrayState, TRAY_ID};
 use crate::updater::{
-    parse_minisign_pubkey, UpdateInstallResult, UpdateManifest, UpdaterService, VerifiedUpdate,
+    ensure_strictly_newer_version, parse_minisign_pubkey, validate_https_update_url,
+    UpdateInstallResult, UpdaterService, VerifiedUpdate,
 };
 
 const DEFAULT_UPDATER_PUBKEY_B64: &str =
-    "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEwQTEyMzQ1Njc4OUFCQ0QKUldTUXJ4d2Z4ejFLZ2tVUnpWc1Z6VzV5Y0xRUnZ0N0h6b0t6Y1J0WTVsV05uM1R6R3B0Ugo=";
+    "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENEQUI4OTY3NDUyM0ExQTAKUldTZ29TTkZaNG1yelcyYnVYaVBQRU04b205MTRqUEcvT0J3M1V0VmpSNmpxKytDdjhNaTBoNVEK";
 
 pub struct AppState {
+    pub config_dir: PathBuf,
     pub profiles: ProfileStore,
     pub keychain: KeychainService,
     pub transport: TransportService,
@@ -51,6 +60,7 @@ pub struct AppState {
     pub tray: TrayController,
     pub hotkey: HotkeyState,
     pub updater: UpdaterService,
+    pub staged_tauri_update: tokio::sync::Mutex<Option<Update>>,
 }
 
 impl AppState {
@@ -62,9 +72,10 @@ impl AppState {
         let daemon = DaemonSupervisor::default();
         let tray = TrayController::new();
         let hotkey = HotkeyState::default();
-        let pubkey = parse_minisign_pubkey(DEFAULT_UPDATER_PUBKEY_B64).unwrap_or([0u8; 32]);
+        let pubkey = parse_minisign_pubkey(DEFAULT_UPDATER_PUBKEY_B64)?;
         let updater = UpdaterService::new(pubkey, env!("CARGO_PKG_VERSION"));
         Ok(Self {
+            config_dir,
             profiles,
             keychain,
             transport,
@@ -73,6 +84,7 @@ impl AppState {
             tray,
             hotkey,
             updater,
+            staged_tauri_update: tokio::sync::Mutex::new(None),
         })
     }
 }
@@ -131,6 +143,80 @@ impl WsFrameSink for TauriWsSink {
     }
 }
 
+struct TauriDialogPrompter {
+    app: AppHandle,
+}
+
+impl UserPresencePrompter for TauriDialogPrompter {
+    fn confirm(&self, summary: &str) -> Result<bool, DesktopError> {
+        let accepted = self
+            .app
+            .dialog()
+            .message(summary)
+            .title("Aura Security Confirmation")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel)
+            .blocking_show();
+        Ok(accepted)
+    }
+}
+
+fn resolve_bundled_sidecar_path(app: &AppHandle) -> Result<PathBuf, DesktopError> {
+    let exe = std::env::current_exe().map_err(|_| {
+        DesktopError::new(
+            ErrorCode::SidecarInvalid,
+            "failed to locate desktop executable directory",
+        )
+    })?;
+    let exe_dir = exe.parent().ok_or_else(|| {
+        DesktopError::new(
+            ErrorCode::SidecarInvalid,
+            "desktop executable has no parent directory",
+        )
+    })?;
+    let bin_name = if cfg!(windows) { "aura.exe" } else { "aura" };
+    let direct = exe_dir.join(bin_name);
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        let in_resources = resource_dir.join("binaries").join(bin_name);
+        if in_resources.is_file() {
+            return Ok(in_resources);
+        }
+    }
+    Err(DesktopError::new(
+        ErrorCode::SidecarInvalid,
+        "bundled aura sidecar binary not found in application bundle",
+    ))
+}
+
+fn register_summon_shortcut(app: &AppHandle, shortcut: &str) -> Result<(), DesktopError> {
+    app.global_shortcut()
+        .on_shortcut(shortcut, |app_handle, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let visible = win.is_visible().unwrap_or(false);
+                    let focused = win.is_focused().unwrap_or(false);
+                    if visible && focused {
+                        let _ = win.hide();
+                    } else {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                        let _ = app_handle.emit("aura://quick-summon", true);
+                    }
+                }
+            }
+        })
+        .map_err(|_| {
+            DesktopError::new(
+                ErrorCode::Internal,
+                "failed to register global quick-summon shortcut",
+            )
+        })
+}
+
 #[tauri::command]
 fn profiles_list(state: State<'_, AppState>) -> Result<ProfilesSnapshot, DesktopError> {
     state.profiles.list()
@@ -141,7 +227,10 @@ fn profile_upsert(
     state: State<'_, AppState>,
     input: ProfileUpsertInput,
 ) -> Result<DesktopProfile, DesktopError> {
-    state.profiles.upsert(input)
+    let profile_id = input.id.clone();
+    let result = state.profiles.upsert(input)?;
+    state.transport.invalidate_profile(&profile_id);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -149,6 +238,7 @@ fn profile_delete(
     state: State<'_, AppState>,
     profile_id: String,
 ) -> Result<ProfilesSnapshot, DesktopError> {
+    state.transport.invalidate_profile(&profile_id);
     state.profiles.delete(&profile_id, &state.keychain)
 }
 
@@ -173,10 +263,70 @@ async fn keychain_pair_remote(
 
 #[tauri::command]
 async fn daemon_start(
+    app: AppHandle,
     state: State<'_, AppState>,
-    request: DaemonStartRequest,
+    request: DaemonStartIpcRequest,
 ) -> Result<DaemonStatus, DesktopError> {
-    state.daemon.start(request).await
+    validate_profile_id(&request.profile_id)?;
+    let workspace_root = validate_workspace_folder(&request.workspace_root)?;
+    let expected_sha256 = DaemonSupervisor::compile_time_sidecar_sha256()
+        .ok_or_else(|| {
+            DesktopError::new(
+                ErrorCode::SidecarInvalid,
+                "sidecar SHA-256 digest is not pinned in this build",
+            )
+        })?
+        .to_string();
+    let sidecar_path = resolve_bundled_sidecar_path(&app)?;
+    let profile_dir = state.config_dir.join("profiles").join(&request.profile_id);
+    let internal_req = DaemonStartRequest {
+        profile_id: request.profile_id,
+        sidecar_path,
+        expected_sha256,
+        profile_dir,
+        workspace_root,
+        bind_address: request.bind_address,
+        safe_mode: request.safe_mode,
+        hybrid_mesh: request.hybrid_mesh,
+    };
+    state.daemon.start(internal_req).await
+}
+
+#[tauri::command]
+async fn daemon_setup_claim(
+    state: State<'_, AppState>,
+    profile_id: String,
+    setup_token: String,
+    device_name: String,
+) -> Result<SetupClaimResult, DesktopError> {
+    validate_profile_id(&profile_id)?;
+    let status = state.daemon.status()?;
+    let bind_raw = status.bind_address.ok_or_else(|| {
+        DesktopError::new(
+            ErrorCode::DaemonFailed,
+            "local daemon must be running before setup claim",
+        )
+    })?;
+    let bind_addr: SocketAddr = bind_raw.parse().map_err(|_| {
+        DesktopError::new(
+            ErrorCode::DaemonFailed,
+            "local daemon bind address is invalid",
+        )
+    })?;
+    let claimed = perform_loopback_setup_claim(
+        bind_addr,
+        &profile_id,
+        &setup_token,
+        &device_name,
+        &state.keychain,
+    )
+    .await?;
+    let _ = state.profiles.update_pairing_metadata(
+        &profile_id,
+        &claimed.device_id,
+        &claimed.server_fingerprint,
+    );
+    Ok(claimed)
 }
 
 #[tauri::command]
@@ -245,15 +395,24 @@ async fn ws_close(state: State<'_, AppState>, connection_id: String) -> Result<(
 }
 
 #[tauri::command]
-fn sign_unlock_challenge(
+async fn sign_unlock_challenge(
+    app: AppHandle,
     state: State<'_, AppState>,
     profile_id: String,
     challenge: UnlockChallenge,
-    user_presence_confirmed: bool,
 ) -> Result<UnlockSignature, DesktopError> {
-    state
-        .keychain
-        .sign_unlock_challenge(&profile_id, &challenge, user_presence_confirmed)
+    let keychain = state.keychain.clone();
+    tokio::task::spawn_blocking(move || {
+        let prompter = TauriDialogPrompter { app };
+        keychain.sign_unlock_challenge_with_prompter(&profile_id, &challenge, &prompter)
+    })
+    .await
+    .map_err(|_| {
+        DesktopError::new(
+            ErrorCode::Internal,
+            "user presence confirmation task failed",
+        )
+    })?
 }
 
 #[tauri::command]
@@ -274,8 +433,20 @@ async fn workspace_pick_folder(app: AppHandle) -> Result<Option<String>, Desktop
 }
 
 #[tauri::command]
-fn workspace_reveal_in_os(path: String) -> Result<(), DesktopError> {
-    reveal_path_in_os(&PathBuf::from(path))
+fn workspace_reveal_in_os(state: State<'_, AppState>, path: String) -> Result<(), DesktopError> {
+    let mut allowed_roots: Vec<PathBuf> = state
+        .profiles
+        .list()?
+        .profiles
+        .into_iter()
+        .filter_map(|p| p.workspace_path.map(PathBuf::from))
+        .collect();
+    if let Ok(status) = state.daemon.status() {
+        if let Some(ws) = status.workspace_root {
+            allowed_roots.push(PathBuf::from(ws));
+        }
+    }
+    reveal_path_in_os(&PathBuf::from(path), &allowed_roots)
 }
 
 #[tauri::command]
@@ -293,8 +464,18 @@ fn tray_update_state(
 }
 
 #[tauri::command]
-fn hotkey_set(state: State<'_, AppState>, shortcut: String) -> Result<String, DesktopError> {
-    state.hotkey.set(&shortcut)
+fn hotkey_set(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    shortcut: String,
+) -> Result<String, DesktopError> {
+    let normalized = validate_hotkey(&shortcut)?;
+    let previous = state.hotkey.current()?;
+    if previous != normalized {
+        let _ = app.global_shortcut().unregister(previous.as_str());
+    }
+    register_summon_shortcut(&app, &normalized)?;
+    state.hotkey.set(&normalized)
 }
 
 #[tauri::command]
@@ -327,22 +508,11 @@ async fn panic_kill_switch(
     Ok(report)
 }
 
-#[derive(Debug, Deserialize)]
-struct UpdaterCheckInput {
-    #[serde(default)]
-    manifest: Option<UpdateManifest>,
-}
-
 #[tauri::command]
 async fn updater_check(
     app: AppHandle,
     state: State<'_, AppState>,
-    input: Option<UpdaterCheckInput>,
 ) -> Result<Option<VerifiedUpdate>, DesktopError> {
-    if let Some(manifest) = input.and_then(|i| i.manifest) {
-        let verified = state.updater.stage_verified_manifest(&manifest)?;
-        return Ok(Some(verified));
-    }
     let updater = app
         .updater()
         .map_err(|_| DesktopError::new(ErrorCode::UpdateRejected, "updater plugin unavailable"))?;
@@ -350,13 +520,21 @@ async fn updater_check(
         .check()
         .await
         .map_err(|_| DesktopError::new(ErrorCode::UpdateRejected, "signed update check failed"))?;
-    Ok(maybe_update.map(|u| VerifiedUpdate {
-        version: u.version,
-        url: u.download_url.to_string(),
-        pub_date: u.date.map(|d| d.to_string()).unwrap_or_default(),
-        notes: u.body.unwrap_or_default(),
+    let Some(update) = maybe_update else {
+        *state.staged_tauri_update.lock().await = None;
+        return Ok(None);
+    };
+    let url = validate_https_update_url(update.download_url.as_str())?;
+    let _ = ensure_strictly_newer_version(&update.version, state.updater.current_version())?;
+    let summary = VerifiedUpdate {
+        version: update.version.clone(),
+        url,
+        pub_date: update.date.map(|d| d.to_string()).unwrap_or_default(),
+        notes: update.body.clone().unwrap_or_default(),
         verified: true,
-    }))
+    };
+    *state.staged_tauri_update.lock().await = Some(update);
+    Ok(Some(summary))
 }
 
 #[tauri::command]
@@ -364,7 +542,39 @@ async fn updater_install(
     state: State<'_, AppState>,
     confirmed_by_operator: bool,
 ) -> Result<UpdateInstallResult, DesktopError> {
-    state.updater.install_staged(confirmed_by_operator)
+    if !confirmed_by_operator {
+        return Err(DesktopError::new(
+            ErrorCode::UserPresenceRequired,
+            "explicit operator confirmation is required before installing an update",
+        ));
+    }
+    let update = state
+        .staged_tauri_update
+        .lock()
+        .await
+        .take()
+        .ok_or_else(|| {
+            DesktopError::new(
+                ErrorCode::UpdateRejected,
+                "no verified update staged for installation",
+            )
+        })?;
+    let version = update.version.clone();
+    let url = update.download_url.to_string();
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|_| {
+            DesktopError::new(
+                ErrorCode::UpdateRejected,
+                "signed update download or installation failed",
+            )
+        })?;
+    Ok(UpdateInstallResult {
+        version,
+        url,
+        installed: true,
+    })
 }
 
 #[tauri::command]
@@ -374,18 +584,32 @@ fn containment_profile() -> ContainmentProfileInfo {
 
 #[tauri::command]
 fn hybrid_mesh_status(
-    remote_primary_url: String,
-    node_name: String,
-    group_id: String,
-    fencing_epoch: u64,
-    pending_queue_count: u64,
+    state: State<'_, AppState>,
+    profile_id: Option<String>,
 ) -> Result<MeshSyncStatus, DesktopError> {
-    let cfg = HybridMeshConfig::new_standby(&remote_primary_url, &node_name, &group_id, false)?;
-    cfg.status_summary(fencing_epoch, pending_queue_count)
+    let profile = match profile_id {
+        Some(id) => state.profiles.get(&id)?,
+        None => state
+            .profiles
+            .active()?
+            .ok_or_else(|| DesktopError::new(ErrorCode::ProfileNotFound, "no active profile"))?,
+    };
+    if profile.mode != ConnectionMode::Hybrid {
+        return Err(DesktopError::new(
+            ErrorCode::MeshFencingViolation,
+            "profile is not configured for hybrid sync mode",
+        ));
+    }
+    let remote_url = profile.mesh_remote_url.as_deref().ok_or_else(|| {
+        DesktopError::invalid_argument("hybrid profile is missing mesh_remote_url")
+    })?;
+    let cfg = HybridMeshConfig::new_standby(remote_url, &profile.id, "mesh-default", false)?;
+    let _ = state.daemon.status()?;
+    cfg.status_summary(0, 0)
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -396,6 +620,7 @@ pub fn run() {
                 AppState::build(config_dir).map_err(|err| std::io::Error::other(err.message))?;
             app.manage(state);
             setup_system_tray(app)?;
+            let _ = register_summon_shortcut(app.handle(), default_summon_hotkey());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -405,6 +630,7 @@ pub fn run() {
             profile_switch,
             keychain_pair_remote,
             daemon_start,
+            daemon_setup_claim,
             daemon_stop,
             daemon_status,
             daemon_restart_safe_mode,
@@ -425,6 +651,15 @@ pub fn run() {
             containment_profile,
             hybrid_mesh_status,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Aura Desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building Aura Desktop");
+
+    app.run(|app_handle, event| {
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            let state = app_handle.state::<AppState>();
+            tauri::async_runtime::block_on(async {
+                let _ = state.daemon.stop().await;
+            });
+        }
+    });
 }

@@ -5,7 +5,9 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, Emitter, Manager};
 
+use crate::desktop_ops::{execute_panic_kill_switch, PanicKillSwitchRequest};
 use crate::error::{DesktopError, ErrorCode};
+use crate::AppState;
 
 pub const TRAY_ID: &str = "aura-tray";
 pub const TRAY_MENU_SUMMON: &str = "tray_summon";
@@ -121,13 +123,38 @@ pub fn setup_system_tray(app: &App) -> Result<(), tauri::Error> {
                 let _ = app_handle.emit("aura://tray-action", "profiles");
             }
             TRAY_MENU_PANIC => {
-                let _ = app_handle.emit("aura://tray-action", "panic_kill_switch");
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    let report = execute_panic_kill_switch(
+                        PanicKillSwitchRequest {
+                            stop_local_daemon: true,
+                            active_session_ids: vec![],
+                            reason: Some("tray_panic_kill_switch".to_string()),
+                        },
+                        &state.ws,
+                        &state.daemon,
+                    )
+                    .await;
+                    let _ = state
+                        .tray
+                        .update(TrayState::Idle, Some("Panic kill-switch executed"));
+                    if let Ok(ref rep) = report {
+                        let _ = handle.emit("aura://panic-executed", rep);
+                    }
+                    let _ = handle.emit("aura://tray-action", "panic_kill_switch");
+                });
             }
             TRAY_MENU_DIAGNOSTICS => {
                 let _ = app_handle.emit("aura://tray-action", "diagnostics");
             }
             TRAY_MENU_QUIT => {
-                app_handle.exit(0);
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    let _ = state.daemon.stop().await;
+                    handle.exit(0);
+                });
             }
             _ => {}
         })

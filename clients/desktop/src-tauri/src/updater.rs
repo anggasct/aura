@@ -3,10 +3,12 @@ use std::sync::Mutex;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::error::{DesktopError, ErrorCode};
+use crate::transport::is_small_order_ed25519;
 
 const UPDATE_MANIFEST_DOMAIN: &str = "aura-desktop-update-v1";
 
@@ -61,6 +63,31 @@ pub fn validate_https_update_url(raw: &str) -> Result<String, DesktopError> {
     Ok(parsed.to_string())
 }
 
+pub fn ensure_strictly_newer_version(
+    candidate: &str,
+    current: &str,
+) -> Result<Version, DesktopError> {
+    let next = Version::parse(candidate.trim().trim_start_matches('v')).map_err(|_| {
+        DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "update manifest version is not valid semver",
+        )
+    })?;
+    let curr = Version::parse(current.trim().trim_start_matches('v')).map_err(|_| {
+        DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "current desktop version is not valid semver",
+        )
+    })?;
+    if next <= curr {
+        return Err(DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "update version must be strictly greater than current version",
+        ));
+    }
+    Ok(next)
+}
+
 pub fn build_update_manifest_payload(
     version: &str,
     url: &str,
@@ -97,10 +124,11 @@ pub fn verify_update_manifest(
     current_version: &str,
 ) -> Result<VerifiedUpdate, DesktopError> {
     let url = validate_https_update_url(&manifest.url)?;
-    if manifest.version.trim().is_empty() || manifest.version.trim() == current_version.trim() {
+    let _ = ensure_strictly_newer_version(&manifest.version, current_version)?;
+    if is_small_order_ed25519(pinned_pubkey) {
         return Err(DesktopError::new(
             ErrorCode::UpdateRejected,
-            "update manifest does not offer a newer version",
+            "pinned updater Ed25519 public key is a small-order point",
         ));
     }
     let verifying_key = VerifyingKey::from_bytes(pinned_pubkey).map_err(|_| {
@@ -168,10 +196,10 @@ pub fn parse_minisign_pubkey(minisign_b64: &str) -> Result<[u8; 32], DesktopErro
             "minisign public key line is not valid base64",
         )
     })?;
-    if raw.len() != 42 || &raw[0..2] != b"RW" {
+    if raw.len() != 42 || &raw[0..2] != b"Ed" {
         return Err(DesktopError::new(
             ErrorCode::UpdateRejected,
-            "minisign public key must be 42-byte Ed25519 RW format",
+            "minisign public key must be 42-byte Ed25519 Ed format",
         ));
     }
     let key: [u8; 32] = raw[10..42].try_into().map_err(|_| {
@@ -180,6 +208,12 @@ pub fn parse_minisign_pubkey(minisign_b64: &str) -> Result<[u8; 32], DesktopErro
             "invalid minisign Ed25519 key slice",
         )
     })?;
+    if is_small_order_ed25519(&key) || VerifyingKey::from_bytes(&key).is_err() {
+        return Err(DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "minisign Ed25519 public key is invalid or small-order",
+        ));
+    }
     Ok(key)
 }
 
@@ -196,6 +230,10 @@ impl UpdaterService {
             current_version: current_version.into(),
             staged: Mutex::new(None),
         }
+    }
+
+    pub fn current_version(&self) -> &str {
+        &self.current_version
     }
 
     pub fn stage_verified_manifest(

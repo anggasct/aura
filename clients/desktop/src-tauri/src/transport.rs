@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,8 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
-use reqwest::{Client, Method};
+use reqwest::{Client, Method, Response};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -21,11 +23,15 @@ use url::Url;
 
 use crate::error::{DesktopError, ErrorCode};
 use crate::keychain::{is_valid_fingerprint, KeychainService};
-use crate::profiles::{canonicalize_base_url, is_loopback_url, DesktopProfile, ProfileStore};
+use crate::profiles::{
+    canonicalize_base_url, is_loopback_host, is_loopback_url, DesktopProfile, ProfileStore,
+};
 
 const IDENTITY_CHALLENGE_PREFIX: &str = "aura-app-identity-v1";
 const MAX_API_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_CONTROL_JSON_BYTES: usize = 64 * 1024;
 const WS_OUTBOUND_CHANNEL_CAP: usize = 256;
+const IDENTITY_CACHE_TTL: Duration = Duration::from_secs(300);
 
 const ED25519_SMALL_ORDER_POINTS: [[u8; 32]; 8] = [
     [
@@ -69,6 +75,34 @@ const ED25519_SMALL_ORDER_POINTS: [[u8; 32]; 8] = [
         0x03, 0xfa,
     ],
 ];
+
+pub fn is_small_order_ed25519(raw: &[u8; 32]) -> bool {
+    ED25519_SMALL_ORDER_POINTS.iter().any(|p| p == raw)
+}
+
+pub async fn read_bounded_json<T: DeserializeOwned>(
+    mut resp: Response,
+    max_bytes: usize,
+    parse_err_code: ErrorCode,
+    parse_err_msg: &'static str,
+) -> Result<T, DesktopError> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| {
+        DesktopError::new(
+            ErrorCode::TransportFailed,
+            "failed reading HTTP response body",
+        )
+    })? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(DesktopError::new(
+                ErrorCode::TransportFailed,
+                "HTTP response body exceeded maximum allowed size",
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|_| DesktopError::new(parse_err_code, parse_err_msg))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdentityProof {
@@ -215,7 +249,7 @@ pub fn verify_server_identity_proof(
             "server Ed25519 public key must be 32 bytes",
         )
     })?;
-    if ED25519_SMALL_ORDER_POINTS.iter().any(|p| p == &pub_arr) {
+    if is_small_order_ed25519(&pub_arr) {
         return Err(DesktopError::new(
             ErrorCode::IdentityMismatch,
             "server Ed25519 public key is a small-order point",
@@ -310,10 +344,32 @@ fn decode_identity_nonce(nonce_hex: &str) -> Result<Vec<u8>, DesktopError> {
         .map_err(|_| DesktopError::invalid_argument("identity nonce is not valid hex"))
 }
 
+fn is_forbidden_request_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "authorization"
+            | "cookie"
+            | "host"
+            | "origin"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "upgrade"
+    ) || lower.starts_with("x-forwarded-")
+        || lower.starts_with("sec-fetch-")
+        || lower.starts_with("proxy-")
+}
+
+struct CachedVerification {
+    fingerprint: String,
+    verified_at: Instant,
+}
+
 pub struct TransportService {
     client: Client,
     keychain: KeychainService,
-    verified_cache: Mutex<HashMap<String, String>>,
+    verified_cache: Mutex<HashMap<String, CachedVerification>>,
 }
 
 impl TransportService {
@@ -329,6 +385,42 @@ impl TransportService {
             keychain,
             verified_cache: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub fn invalidate_profile(&self, profile_id: &str) {
+        let prefix = format!("{profile_id}|");
+        if let Ok(mut guard) = self.verified_cache.lock() {
+            guard.retain(|k, _| !k.starts_with(&prefix));
+        }
+    }
+
+    pub fn resolve_authoritative_fingerprint(
+        &self,
+        profile: &DesktopProfile,
+    ) -> Result<String, DesktopError> {
+        let kc = self.keychain.load_pinned_fingerprint(&profile.id)?;
+        let prof = profile
+            .pinned_fingerprint
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        match (kc, prof) {
+            (Some(k), Some(p)) => {
+                if k.as_bytes().ct_eq(p.as_bytes()).unwrap_u8() != 1 {
+                    return Err(DesktopError::new(
+                        ErrorCode::FingerprintMismatch,
+                        "keychain pinned fingerprint disagrees with profile metadata",
+                    ));
+                }
+                Ok(k)
+            }
+            (Some(k), None) => Ok(k),
+            (None, Some(p)) => Ok(p),
+            (None, None) => Err(DesktopError::new(
+                ErrorCode::FingerprintMismatch,
+                "profile has no pinned server fingerprint",
+            )),
+        }
     }
 
     pub async fn verify_server_identity(
@@ -355,12 +447,13 @@ impl TransportService {
                 ),
             ));
         }
-        let proof: IdentityProof = resp.json().await.map_err(|_| {
-            DesktopError::new(
-                ErrorCode::IdentityMismatch,
-                "malformed server identity response",
-            )
-        })?;
+        let proof: IdentityProof = read_bounded_json(
+            resp,
+            MAX_CONTROL_JSON_BYTES,
+            ErrorCode::IdentityMismatch,
+            "malformed server identity response",
+        )
+        .await?;
         verify_server_identity_proof(&proof, &nonce, &canonical, pinned_fingerprint)
     }
 
@@ -423,12 +516,13 @@ impl TransportService {
                 ),
             ));
         }
-        let redeem: PairRedeemResponse = redeem_resp.json().await.map_err(|_| {
-            DesktopError::new(
-                ErrorCode::TransportFailed,
-                "malformed pairing redeem response",
-            )
-        })?;
+        let redeem: PairRedeemResponse = read_bounded_json(
+            redeem_resp,
+            MAX_CONTROL_JSON_BYTES,
+            ErrorCode::TransportFailed,
+            "malformed pairing redeem response",
+        )
+        .await?;
         if redeem.request_id.trim().is_empty() || redeem.poll_token.trim().is_empty() {
             return Err(DesktopError::new(
                 ErrorCode::TransportFailed,
@@ -459,12 +553,13 @@ impl TransportService {
                     ),
                 ));
             }
-            let status: PairStatusResponse = poll_resp.json().await.map_err(|_| {
-                DesktopError::new(
-                    ErrorCode::TransportFailed,
-                    "malformed pairing status response",
-                )
-            })?;
+            let status: PairStatusResponse = read_bounded_json(
+                poll_resp,
+                MAX_CONTROL_JSON_BYTES,
+                ErrorCode::TransportFailed,
+                "malformed pairing status response",
+            )
+            .await?;
             match status.state.as_str() {
                 "approved" => {
                     if status.credential.trim().is_empty() || status.device_id.trim().is_empty() {
@@ -521,16 +616,7 @@ impl TransportService {
         validate_relative_api_path(&input.path)?;
         let method = Method::from_bytes(input.method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| DesktopError::invalid_argument("invalid HTTP method"))?;
-        let pinned = self
-            .keychain
-            .load_pinned_fingerprint(&profile.id)?
-            .or_else(|| profile.pinned_fingerprint.clone())
-            .ok_or_else(|| {
-                DesktopError::new(
-                    ErrorCode::FingerprintMismatch,
-                    "profile has no pinned server fingerprint",
-                )
-            })?;
+        let pinned = self.resolve_authoritative_fingerprint(profile)?;
 
         self.ensure_identity_verified(
             &profile.id,
@@ -541,10 +627,10 @@ impl TransportService {
         .await?;
 
         let bearer = self.keychain.load_bearer_token(&profile.id)?;
-        let url = format!("{}{}", profile.base_url, input.path);
+        let url = join_same_origin_url(&profile.base_url, &input.path)?;
         let mut headers = HeaderMap::new();
         for (k, v) in &input.headers {
-            if k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("cookie") {
+            if is_forbidden_request_header(k) {
                 continue;
             }
             let name = HeaderName::from_bytes(k.as_bytes())
@@ -611,11 +697,13 @@ impl TransportService {
         if !force_refresh {
             if let Ok(guard) = self.verified_cache.lock() {
                 if let Some(cached) = guard.get(&cache_key) {
-                    if cached
-                        .as_bytes()
-                        .ct_eq(pinned_fingerprint.as_bytes())
-                        .unwrap_u8()
-                        == 1
+                    if cached.verified_at.elapsed() <= IDENTITY_CACHE_TTL
+                        && cached
+                            .fingerprint
+                            .as_bytes()
+                            .ct_eq(pinned_fingerprint.as_bytes())
+                            .unwrap_u8()
+                            == 1
                     {
                         return Ok(());
                     }
@@ -631,7 +719,13 @@ impl TransportService {
 
     fn record_verified(&self, profile_id: &str, base_url: &str, fingerprint: &str) {
         if let Ok(mut guard) = self.verified_cache.lock() {
-            guard.insert(format!("{profile_id}|{base_url}"), fingerprint.to_string());
+            guard.insert(
+                format!("{profile_id}|{base_url}"),
+                CachedVerification {
+                    fingerprint: fingerprint.to_string(),
+                    verified_at: Instant::now(),
+                },
+            );
         }
     }
 }
@@ -642,9 +736,9 @@ pub fn validate_relative_api_path(path: &str) -> Result<(), DesktopError> {
             "API path must be a relative path starting with /",
         ));
     }
-    if path.contains("..") || path.contains('\0') {
+    if path.contains("..") || path.contains('\0') || path.contains('\\') {
         return Err(DesktopError::invalid_argument(
-            "API path contains forbidden traversal or NUL byte",
+            "API path contains forbidden traversal or control characters",
         ));
     }
     if let Some((_, query)) = path.split_once('?') {
@@ -660,6 +754,22 @@ pub fn validate_relative_api_path(path: &str) -> Result<(), DesktopError> {
     Ok(())
 }
 
+pub fn join_same_origin_url(base_url: &str, path: &str) -> Result<String, DesktopError> {
+    let base = Url::parse(base_url)
+        .map_err(|_| DesktopError::invalid_argument("invalid profile base_url"))?;
+    let joined = Url::parse(&format!("{base_url}{path}"))
+        .map_err(|_| DesktopError::invalid_argument("invalid joined request URL"))?;
+    if base.scheme() != joined.scheme()
+        || base.host_str() != joined.host_str()
+        || base.port_or_known_default() != joined.port_or_known_default()
+    {
+        return Err(DesktopError::invalid_argument(
+            "API path escaped configured profile origin",
+        ));
+    }
+    Ok(joined.to_string())
+}
+
 pub trait WsFrameSink: Send + Sync {
     fn on_text(&self, connection_id: &str, text: String);
     fn on_binary(&self, connection_id: &str, bytes: Vec<u8>);
@@ -667,20 +777,23 @@ pub trait WsFrameSink: Send + Sync {
 }
 
 struct ActiveWsConnection {
+    generation: u64,
     tx: mpsc::Sender<Message>,
     task: JoinHandle<()>,
 }
 
 pub struct WsManager {
     keychain: KeychainService,
-    connections: Mutex<HashMap<String, ActiveWsConnection>>,
+    connections: Arc<Mutex<HashMap<String, ActiveWsConnection>>>,
+    next_gen: AtomicU64,
 }
 
 impl WsManager {
     pub fn new(keychain: KeychainService) -> Self {
         Self {
             keychain,
-            connections: Mutex::new(HashMap::new()),
+            connections: Arc::new(Mutex::new(HashMap::new())),
+            next_gen: AtomicU64::new(1),
         }
     }
 
@@ -693,16 +806,7 @@ impl WsManager {
         sink: Arc<dyn WsFrameSink>,
     ) -> Result<(), DesktopError> {
         validate_relative_api_path(path)?;
-        let pinned = self
-            .keychain
-            .load_pinned_fingerprint(&profile.id)?
-            .or_else(|| profile.pinned_fingerprint.clone())
-            .ok_or_else(|| {
-                DesktopError::new(
-                    ErrorCode::FingerprintMismatch,
-                    "profile has no pinned server fingerprint for WebSocket",
-                )
-            })?;
+        let pinned = transport.resolve_authoritative_fingerprint(profile)?;
         transport
             .ensure_identity_verified(&profile.id, &profile.base_url, &pinned, false)
             .await?;
@@ -722,6 +826,8 @@ impl WsManager {
         let (mut writer, mut reader) = ws_stream.split();
         let (tx, mut rx) = mpsc::channel::<Message>(WS_OUTBOUND_CHANNEL_CAP);
         let conn_id = connection_id.to_string();
+        let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        let registry = Arc::clone(&self.connections);
 
         let task = tokio::spawn(async move {
             loop {
@@ -761,13 +867,29 @@ impl WsManager {
                     }
                 }
             }
+            if let Ok(mut guard) = registry.lock() {
+                if guard
+                    .get(&conn_id)
+                    .map(|c| c.generation == generation)
+                    .unwrap_or(false)
+                {
+                    guard.remove(&conn_id);
+                }
+            }
         });
 
         let prev = {
             let mut guard = self.connections.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "WebSocket registry lock poisoned")
             })?;
-            guard.insert(connection_id.to_string(), ActiveWsConnection { tx, task })
+            guard.insert(
+                connection_id.to_string(),
+                ActiveWsConnection {
+                    generation,
+                    tx,
+                    task,
+                },
+            )
         };
         if let Some(old) = prev {
             old.task.abort();
@@ -846,14 +968,29 @@ impl WsManager {
         }
         Ok(())
     }
+
+    pub fn active_count(&self) -> usize {
+        self.connections.lock().map(|g| g.len()).unwrap_or(0)
+    }
 }
 
 pub fn build_ws_url(base_url: &str, path: &str) -> Result<String, DesktopError> {
     let mut parsed = Url::parse(base_url)
         .map_err(|_| DesktopError::invalid_argument("invalid base_url for WebSocket"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| DesktopError::invalid_argument("WebSocket base_url missing host"))?
+        .to_string();
     let ws_scheme = match parsed.scheme() {
         "https" => "wss",
-        "http" => "ws",
+        "http" => {
+            if !is_loopback_host(&host) {
+                return Err(DesktopError::invalid_argument(
+                    "wss:// is required for non-loopback WebSocket endpoints",
+                ));
+            }
+            "ws"
+        }
         _ => {
             return Err(DesktopError::invalid_argument(
                 "unsupported URL scheme for WebSocket",
@@ -864,5 +1001,15 @@ pub fn build_ws_url(base_url: &str, path: &str) -> Result<String, DesktopError> 
         .set_scheme(ws_scheme)
         .map_err(|_| DesktopError::invalid_argument("failed to derive WebSocket scheme"))?;
     let base = parsed.as_str().trim_end_matches('/');
-    Ok(format!("{base}{path}"))
+    let joined = Url::parse(&format!("{base}{path}"))
+        .map_err(|_| DesktopError::invalid_argument("invalid joined WebSocket URL"))?;
+    if joined.scheme() != ws_scheme
+        || joined.host_str() != parsed.host_str()
+        || joined.port_or_known_default() != parsed.port_or_known_default()
+    {
+        return Err(DesktopError::invalid_argument(
+            "WebSocket path escaped configured profile origin",
+        ));
+    }
+    Ok(joined.to_string())
 }

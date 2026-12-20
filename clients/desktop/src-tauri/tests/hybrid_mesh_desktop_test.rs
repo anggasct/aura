@@ -40,9 +40,13 @@ fn hybrid_mesh_standby_enforces_single_leader_fencing_invariant() {
 
     let yaml = cfg.render_yaml_section().unwrap();
     assert!(yaml.contains("enabled: true"));
+    assert!(yaml.contains("node_name: \"laptop-standby\""));
     assert!(yaml.contains("role: \"standby\""));
-    assert!(yaml.contains("envelope_version: \"mesh-envelope.v1\""));
-    assert!(yaml.contains("allow_leader_lease: false"));
+    assert!(yaml.contains("relay_url: \"https://aura.kirana.dev\""));
+    assert!(!yaml.contains("envelope_version:"));
+    assert!(!yaml.contains("group_id:"));
+    assert!(!yaml.contains("primary_url:"));
+    assert!(!yaml.contains("allow_leader_lease:"));
 }
 
 #[test]
@@ -122,7 +126,6 @@ async fn daemon_supervisor_writes_standby_mesh_config_and_blocks_primary_violati
             workspace_root: ws.clone(),
             bind_address: "127.0.0.1:0".to_string(),
             safe_mode: false,
-            extra_args: vec![],
             hybrid_mesh: Some(invalid_mesh),
         })
         .await
@@ -141,7 +144,6 @@ async fn daemon_supervisor_writes_standby_mesh_config_and_blocks_primary_violati
             workspace_root: ws,
             bind_address: "127.0.0.1:0".to_string(),
             safe_mode: false,
-            extra_args: vec![],
             hybrid_mesh: Some(valid_mesh),
         })
         .await
@@ -149,6 +151,6 @@ async fn daemon_supervisor_writes_standby_mesh_config_and_blocks_primary_violati
 
     let written = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
     assert!(written.contains("role: \"standby\""));
-    assert!(written.contains("allow_leader_lease: false"));
+    assert!(written.contains("relay_url: \"https://aura.kirana.dev\""));
     supervisor.stop().await.unwrap();
 }

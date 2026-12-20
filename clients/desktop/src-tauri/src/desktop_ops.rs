@@ -167,9 +167,14 @@ pub async fn execute_panic_kill_switch(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("operator_panic_kill_switch");
+
     let abort_payload = serde_json::json!({
+        "stream": "desktop",
         "type": "desktop.control.abort",
-        "reason": reason,
+        "session_id": "",
+        "payload": {
+            "reason": reason,
+        },
     })
     .to_string();
     let notified = ws.broadcast_text(&abort_payload).await;
@@ -180,10 +185,25 @@ pub async fn execute_panic_kill_switch(
         if trimmed.is_empty() {
             continue;
         }
-        let cancel_payload = serde_json::json!({
-            "type": "chat.cancel",
+        let desktop_abort = serde_json::json!({
+            "stream": "desktop",
+            "type": "desktop.control.abort",
             "session_id": trimmed,
-            "reason": reason,
+            "payload": {
+                "reason": reason,
+            },
+        })
+        .to_string();
+        let _ = ws.broadcast_text(&desktop_abort).await;
+
+        let cancel_payload = serde_json::json!({
+            "stream": "chat",
+            "type": "turn.cancel",
+            "session_id": trimmed,
+            "payload": {
+                "session_id": trimmed,
+                "reason": reason,
+            },
         })
         .to_string();
         let _ = ws.broadcast_text(&cancel_payload).await;
@@ -216,12 +236,46 @@ pub fn validate_workspace_folder(path: &Path) -> Result<PathBuf, DesktopError> {
     Ok(canonical)
 }
 
-pub fn reveal_path_in_os(path: &Path) -> Result<(), DesktopError> {
+pub fn validate_path_within_workspaces(
+    path: &Path,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf, DesktopError> {
+    if allowed_roots.is_empty() {
+        return Err(DesktopError::invalid_argument(
+            "no configured workspace root available for reveal",
+        ));
+    }
     let canonical = path
         .canonicalize()
         .map_err(|_| DesktopError::invalid_argument("path does not exist or cannot be resolved"))?;
+    let within_any = allowed_roots.iter().any(|root| {
+        root.canonicalize()
+            .map(|canon_root| canonical.starts_with(&canon_root))
+            .unwrap_or(false)
+    });
+    if !within_any {
+        return Err(DesktopError::invalid_argument(
+            "path is outside configured workspace roots",
+        ));
+    }
+    Ok(canonical)
+}
+
+pub fn reveal_path_in_os(path: &Path, allowed_roots: &[PathBuf]) -> Result<(), DesktopError> {
+    let canonical = validate_path_within_workspaces(path, allowed_roots)?;
+    let path_str = canonical.to_string_lossy();
+    if !canonical.is_absolute() || path_str.starts_with('-') {
+        return Err(DesktopError::invalid_argument(
+            "canonical path is not safe to reveal",
+        ));
+    }
+
     #[cfg(target_os = "macos")]
-    let status = Command::new("open").arg("-R").arg(&canonical).status();
+    let status = Command::new("open")
+        .arg("-R")
+        .arg("--")
+        .arg(&canonical)
+        .status();
     #[cfg(target_os = "windows")]
     let status = Command::new("explorer")
         .arg(format!("/select,{}", canonical.display()))
@@ -233,7 +287,7 @@ pub fn reveal_path_in_os(path: &Path) -> Result<(), DesktopError> {
         } else {
             canonical.parent().unwrap_or(canonical.as_path())
         };
-        Command::new("xdg-open").arg(target).status()
+        Command::new("xdg-open").arg("--").arg(target).status()
     };
 
     match status {

@@ -9,6 +9,11 @@ use aura_desktop_lib::daemon::{
 };
 use aura_desktop_lib::error::ErrorCode;
 use aura_desktop_lib::keychain::{KeychainService, MemorySecretStore};
+use aura_desktop_lib::transport::IdentityProof;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use ed25519_dalek::{Signer, SigningKey};
+use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -86,20 +91,44 @@ fn honest_containment_profile_differentiates_linux_vs_macos_windows() {
 }
 
 #[tokio::test]
-async fn loopback_setup_claim_stores_credentials_in_keychain() {
+async fn loopback_setup_claim_verifies_identity_and_stores_credentials_in_keychain() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let fp = format!("sha256:{}", "a".repeat(64));
+    let base_url = format!("http://{addr}");
+
+    let server_key = SigningKey::generate(&mut OsRng);
+    let pub_bytes = server_key.verifying_key().to_bytes();
+    let fp = format!("sha256:{}", hex::encode(Sha256::digest(pub_bytes)));
     let fp_clone = fp.clone();
 
     let server = tokio::spawn(async move {
-        for _ in 0..2 {
+        for _ in 0..3 {
             let (mut sock, _) = listener.accept().await.unwrap();
             let mut buf = vec![0u8; 4096];
             let n = sock.read(&mut buf).await.unwrap();
             let req = String::from_utf8_lossy(&buf[..n]);
             let first = req.lines().next().unwrap_or("");
-            let body = if first.starts_with("GET /v1/app/setup/status") {
+            let target = first.split_whitespace().nth(1).unwrap_or("");
+            let body = if target.starts_with("/v1/app/identity?nonce=") {
+                let nonce = target.trim_start_matches("/v1/app/identity?nonce=");
+                let nonce_bytes = hex::decode(nonce).unwrap();
+                let mut msg = Vec::new();
+                msg.extend_from_slice(b"aura-app-identity-v1");
+                msg.push(0);
+                msg.extend_from_slice(&nonce_bytes);
+                msg.push(0);
+                msg.extend_from_slice(base_url.as_bytes());
+                let sig = server_key.sign(&msg);
+                serde_json::to_string(&IdentityProof {
+                    protocol_version: 1,
+                    fingerprint: fp_clone.clone(),
+                    public_key_ed25519: BASE64.encode(pub_bytes),
+                    public_base_url: base_url.clone(),
+                    nonce: nonce.to_string(),
+                    signature: BASE64.encode(sig.to_bytes()),
+                })
+                .unwrap()
+            } else if target == "/v1/app/setup/status" {
                 serde_json::json!({
                     "unclaimed": true,
                     "server_fingerprint": fp_clone,
@@ -174,7 +203,6 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
             workspace_root: ws1.clone(),
             bind_address: "127.0.0.1:0".to_string(),
             safe_mode: false,
-            extra_args: vec![],
             hybrid_mesh: None,
         })
         .await
@@ -190,7 +218,6 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
             workspace_root: ws1.clone(),
             bind_address: "127.0.0.1:0".to_string(),
             safe_mode: false,
-            extra_args: vec![],
             hybrid_mesh: None,
         })
         .await
@@ -198,13 +225,15 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
     assert_eq!(started.state, DaemonLifecycleState::Running);
     let pid1 = started.pid.unwrap();
     let cfg1 = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
-    assert!(cfg1.contains(&ws1.to_string_lossy().to_string()));
-    assert!(cfg1.contains("127.0.0.1:"));
+    assert!(cfg1.contains("version: 1"));
+    assert!(cfg1.contains("public_base_url: \"http://127.0.0.1:"));
+    assert!(cfg1.contains(&format!("workspace: \"{}\"", ws1.to_string_lossy())));
+    assert!(!cfg1.contains("root:"));
 
     let switched = supervisor.switch_workspace_root(ws2.clone()).await.unwrap();
     assert_eq!(switched.state, DaemonLifecycleState::Running);
     let cfg2 = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
-    assert!(cfg2.contains(&ws2.to_string_lossy().to_string()));
+    assert!(cfg2.contains(&format!("workspace: \"{}\"", ws2.to_string_lossy())));
 
     let pid2 = switched.pid.unwrap();
     assert_ne!(pid1, pid2);
@@ -212,9 +241,18 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
     let stopped = supervisor.stop().await.unwrap();
     assert_eq!(stopped.state, DaemonLifecycleState::Stopped);
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let pgid_alive = unsafe { libc::kill(-(pid2 as libc::pid_t), 0) };
-    assert_eq!(pgid_alive, -1);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let pgid_alive = unsafe { libc::kill(-(pid2 as libc::pid_t), 0) };
+        if pgid_alive == -1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "process group did not exit cleanly"
+        );
+        tokio::task::yield_now().await;
+    }
 
     let now = Instant::now();
     supervisor.record_crash_at(now).unwrap();
@@ -235,7 +273,6 @@ async fn daemon_supervisor_workspace_switch_safe_mode_and_orphan_free_teardown()
             workspace_root: ws2,
             bind_address: "127.0.0.1:0".to_string(),
             safe_mode: false,
-            extra_args: vec![],
             hybrid_mesh: None,
         })
         .await

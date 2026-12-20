@@ -144,9 +144,11 @@ impl ProfileStore {
         }
         let base_url =
             canonicalize_base_url(&input.base_url, input.mode != ConnectionMode::Remote)?;
-        if input.mode == ConnectionMode::Local && !is_loopback_url(&base_url)? {
+        if matches!(input.mode, ConnectionMode::Local | ConnectionMode::Hybrid)
+            && !is_loopback_url(&base_url)?
+        {
             return Err(DesktopError::invalid_argument(
-                "local mode profile must bind to a loopback base_url",
+                "local and hybrid mode profiles must bind to a loopback base_url",
             ));
         }
         let mesh_remote_url = match (input.mode, input.mesh_remote_url) {
@@ -353,26 +355,39 @@ fn persist_atomic(path: &Path, data: &PersistedProfiles) -> Result<(), DesktopEr
         "profiles.json.tmp-{}",
         hex::encode(rand::random::<[u8; 8]>())
     ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|_| {
-            DesktopError::new(ErrorCode::Internal, "failed to create temp profiles file")
-        })?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|_| {
-                DesktopError::new(ErrorCode::Internal, "failed to set profiles permissions")
-            })?;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
-    file.write_all(&serialized)
+    let mut file = opts.open(&tmp_path).map_err(|_| {
+        DesktopError::new(ErrorCode::Internal, "failed to create temp profiles file")
+    })?;
+    if file
+        .write_all(&serialized)
         .and_then(|()| file.sync_all())
-        .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to write profiles file"))?;
+        .is_err()
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(DesktopError::new(
+            ErrorCode::Internal,
+            "failed to write profiles file",
+        ));
+    }
     drop(file);
-    fs::rename(&tmp_path, path)
-        .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to replace profiles file"))?;
+    if fs::rename(&tmp_path, path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(DesktopError::new(
+            ErrorCode::Internal,
+            "failed to replace profiles file",
+        ));
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }

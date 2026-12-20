@@ -2,14 +2,15 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use aura_desktop_lib::error::ErrorCode;
+use aura_desktop_lib::error::{DesktopError, ErrorCode};
 use aura_desktop_lib::keychain::{
-    build_unlock_message, KeychainService, MemorySecretStore, UnlockChallenge,
+    build_unlock_message, KeychainService, MemorySecretStore, UnlockChallenge, UserPresencePrompter,
 };
 use aura_desktop_lib::profiles::{ConnectionMode, ProfileStore, ProfileUpsertInput};
 use aura_desktop_lib::transport::{
-    verify_server_identity_proof, ApiRequestInput, IdentityProof, PairRemoteRequest,
+    build_ws_url, verify_server_identity_proof, ApiRequestInput, IdentityProof, PairRemoteRequest,
     TransportService, WsFrameSink, WsManager,
 };
 use aura_desktop_lib::updater::audit_capabilities_json;
@@ -22,9 +23,17 @@ use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tokio_tungstenite::accept_hdr_async;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::Message;
+
+struct FixedPrompter(bool);
+impl UserPresencePrompter for FixedPrompter {
+    fn confirm(&self, _summary: &str) -> Result<bool, DesktopError> {
+        Ok(self.0)
+    }
+}
 
 fn sign_identity_proof(signing_key: &SigningKey, nonce_hex: &str, base_url: &str) -> IdentityProof {
     let pub_bytes = signing_key.verifying_key().to_bytes();
@@ -119,7 +128,10 @@ async fn spawn_mock_aura_http(
                 let has_auth = req_text
                     .lines()
                     .any(|l| l.to_ascii_lowercase().trim() == expected_auth.to_ascii_lowercase());
-                if has_auth {
+                let has_spoofed = req_text
+                    .lines()
+                    .any(|l| l.to_ascii_lowercase().starts_with("x-forwarded-for:"));
+                if has_auth && !has_spoofed {
                     (
                         "200 OK",
                         serde_json::json!({
@@ -171,6 +183,20 @@ async fn keychain_zero_leak_pairing_and_proxied_api_request() {
     )
     .await;
 
+    let bad_hybrid = profiles
+        .upsert(ProfileUpsertInput {
+            id: "badhybrid".to_string(),
+            name: "Bad Hybrid".to_string(),
+            mode: ConnectionMode::Hybrid,
+            base_url: "https://remote.example.com".to_string(),
+            workspace_path: None,
+            mesh_remote_url: Some("https://aura.kirana.dev".to_string()),
+            device_id: None,
+            pinned_fingerprint: None,
+        })
+        .unwrap_err();
+    assert_eq!(bad_hybrid.code, ErrorCode::InvalidArgument);
+
     profiles
         .upsert(ProfileUpsertInput {
             id: "home".to_string(),
@@ -213,6 +239,8 @@ async fn keychain_zero_leak_pairing_and_proxied_api_request() {
     assert!(!profiles_disk.contains("ed25519_seed"));
 
     let profile = profiles.get("home").unwrap();
+    let mut spoof_headers = HashMap::new();
+    spoof_headers.insert("X-Forwarded-For".to_string(), "1.2.3.4".to_string());
     let resp = transport
         .api_request(
             &profile,
@@ -220,7 +248,7 @@ async fn keychain_zero_leak_pairing_and_proxied_api_request() {
                 profile_id: "home".to_string(),
                 method: "GET".to_string(),
                 path: "/v1/app/web/me".to_string(),
-                headers: HashMap::new(),
+                headers: spoof_headers,
                 body: None,
                 skip_identity_cache: false,
             },
@@ -247,6 +275,20 @@ async fn keychain_zero_leak_pairing_and_proxied_api_request() {
         .await
         .unwrap_err();
     assert_eq!(bad_query.code, ErrorCode::InvalidArgument);
+
+    let mut tampered_profile = profile.clone();
+    tampered_profile.pinned_fingerprint = Some(format!("sha256:{}", "0".repeat(64)));
+    let mismatch = transport
+        .resolve_authoritative_fingerprint(&tampered_profile)
+        .unwrap_err();
+    assert_eq!(mismatch.code, ErrorCode::FingerprintMismatch);
+
+    assert_eq!(
+        build_ws_url("http://aura.kirana.dev", "/v1/app/realtime")
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
 
     profiles.delete("home", &keychain).unwrap();
     assert!(mem_store.snapshot_keys().is_empty());
@@ -314,14 +356,17 @@ fn canonical_unlock_challenge_signing_requires_user_presence() {
         },
     ];
 
+    let deny = FixedPrompter(false);
+    let allow = FixedPrompter(true);
+
     for challenge in challenges {
         let denied = keychain
-            .sign_unlock_challenge("work", &challenge, false)
+            .sign_unlock_challenge_with_prompter("work", &challenge, &deny)
             .unwrap_err();
         assert_eq!(denied.code, ErrorCode::UserPresenceRequired);
 
         let signed = keychain
-            .sign_unlock_challenge("work", &challenge, true)
+            .sign_unlock_challenge_with_prompter("work", &challenge, &allow)
             .unwrap();
         assert_eq!(signed.sig_format, "ed25519");
         let sig_bytes: [u8; 64] = BASE64
@@ -356,18 +401,23 @@ fn capabilities_default_json_enforces_least_privilege() {
 struct RecordingSink {
     texts: Mutex<Vec<String>>,
     binaries: Mutex<Vec<Vec<u8>>>,
+    notify: Notify,
 }
 
 impl WsFrameSink for RecordingSink {
     fn on_text(&self, _connection_id: &str, text: String) {
         self.texts.lock().unwrap().push(text);
+        self.notify.notify_waiters();
     }
 
     fn on_binary(&self, _connection_id: &str, bytes: Vec<u8>) {
         self.binaries.lock().unwrap().push(bytes);
+        self.notify.notify_waiters();
     }
 
-    fn on_closed(&self, _connection_id: &str, _reason: String) {}
+    fn on_closed(&self, _connection_id: &str, _reason: String) {
+        self.notify.notify_waiters();
+    }
 }
 
 #[tokio::test]
@@ -463,6 +513,7 @@ async fn multiplexed_ws_attaches_keychain_bearer_and_relays_text_and_binary() {
     let sink = Arc::new(RecordingSink {
         texts: Mutex::new(Vec::new()),
         binaries: Mutex::new(Vec::new()),
+        notify: Notify::new(),
     });
 
     ws.connect(
@@ -474,6 +525,7 @@ async fn multiplexed_ws_attaches_keychain_bearer_and_relays_text_and_binary() {
     )
     .await
     .unwrap();
+    assert_eq!(ws.active_count(), 1);
     ws.send_text("conn-1", r#"{"type":"ping"}"#.to_string())
         .await
         .unwrap();
@@ -481,7 +533,19 @@ async fn multiplexed_ws_attaches_keychain_bearer_and_relays_text_and_binary() {
         .await
         .unwrap();
 
-    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let ready =
+                !sink.texts.lock().unwrap().is_empty() && !sink.binaries.lock().unwrap().is_empty();
+            if ready {
+                break;
+            }
+            sink.notify.notified().await;
+        }
+    })
+    .await
+    .unwrap();
+
     assert_eq!(
         sink.texts.lock().unwrap().as_slice(),
         &[r#"echo:{"type":"ping"}"#.to_string()]
@@ -492,5 +556,6 @@ async fn multiplexed_ws_attaches_keychain_bearer_and_relays_text_and_binary() {
     );
 
     ws.close("conn-1").await.unwrap();
+    assert_eq!(ws.active_count(), 0);
     server.abort();
 }

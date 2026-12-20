@@ -3,7 +3,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::Client;
@@ -11,15 +12,20 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::process::{Child, Command};
+use tokio::task::JoinHandle;
 
 use crate::error::{DesktopError, ErrorCode};
 use crate::keychain::KeychainService;
 use crate::mesh::HybridMeshConfig;
-use crate::transport::desktop_platform_name;
+use crate::transport::{
+    desktop_platform_name, generate_identity_nonce_hex, read_bounded_json,
+    verify_server_identity_proof, IdentityProof, MAX_CONTROL_JSON_BYTES,
+};
 
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 const MAX_CRASHES_IN_WINDOW: usize = 3;
 const DEFAULT_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainmentProfileInfo {
@@ -107,19 +113,26 @@ impl CrashBackoffTracker {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct DaemonStartRequest {
+pub struct DaemonStartIpcRequest {
     pub profile_id: String,
-    pub sidecar_path: PathBuf,
-    pub expected_sha256: String,
-    pub profile_dir: PathBuf,
     pub workspace_root: PathBuf,
     #[serde(default = "default_loopback_bind")]
     pub bind_address: String,
     #[serde(default)]
     pub safe_mode: bool,
     #[serde(default)]
-    pub extra_args: Vec<String>,
-    #[serde(default)]
+    pub hybrid_mesh: Option<HybridMeshConfig>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DaemonStartRequest {
+    pub profile_id: String,
+    pub sidecar_path: PathBuf,
+    pub expected_sha256: String,
+    pub profile_dir: PathBuf,
+    pub workspace_root: PathBuf,
+    pub bind_address: String,
+    pub safe_mode: bool,
     pub hybrid_mesh: Option<HybridMeshConfig>,
 }
 
@@ -264,8 +277,7 @@ pub fn write_local_daemon_config(
     let ws_json = serde_json::to_string(&workspace_root.to_string_lossy().as_ref())
         .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode workspace path"))?;
     let mut yaml = format!(
-        "channels:\n  app:\n    enabled: true\n    listen_address: \"{}\"\ntools:\n  workspace:\n    root: {}\n",
-        bind_addr, ws_json
+        "version: 1\nchannels:\n  app:\n    enabled: true\n    listen_address: \"{bind_addr}\"\n    public_base_url: \"http://{bind_addr}\"\ntools:\n  workspace: {ws_json}\n"
     );
     if let Some(mesh) = hybrid_mesh {
         yaml.push_str(&mesh.render_yaml_section()?);
@@ -276,34 +288,45 @@ pub fn write_local_daemon_config(
         "aura.yaml.tmp-{}",
         hex::encode(rand::random::<[u8; 8]>())
     ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|_| {
-            DesktopError::new(ErrorCode::DaemonFailed, "failed to create temp aura.yaml")
-        })?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|_| {
-                DesktopError::new(
-                    ErrorCode::DaemonFailed,
-                    "failed to set aura.yaml permissions",
-                )
-            })?;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
-    file.write_all(yaml.as_bytes())
+    let mut file = opts.open(&tmp_path).map_err(|_| {
+        DesktopError::new(ErrorCode::DaemonFailed, "failed to create temp aura.yaml")
+    })?;
+    if file
+        .write_all(yaml.as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|_| DesktopError::new(ErrorCode::DaemonFailed, "failed to write aura.yaml"))?;
+        .is_err()
+    {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(DesktopError::new(
+            ErrorCode::DaemonFailed,
+            "failed to write aura.yaml",
+        ));
+    }
     drop(file);
-    fs::rename(&tmp_path, &config_path)
-        .map_err(|_| DesktopError::new(ErrorCode::DaemonFailed, "failed to install aura.yaml"))?;
+    if fs::rename(&tmp_path, &config_path).is_err() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(DesktopError::new(
+            ErrorCode::DaemonFailed,
+            "failed to install aura.yaml",
+        ));
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(profile_dir) {
+        let _ = dir.sync_all();
+    }
     Ok(config_path)
 }
 
 struct RunningDaemon {
+    generation: u64,
     child: Child,
     pid: u32,
     bind_addr: SocketAddr,
@@ -312,6 +335,15 @@ struct RunningDaemon {
     last_request: DaemonStartRequest,
     #[cfg(windows)]
     _job_handle: WindowsJobGuard,
+}
+
+impl Drop for RunningDaemon {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(self.pid as libc::pid_t), libc::SIGTERM);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -333,14 +365,17 @@ impl Drop for WindowsJobGuard {
 
 struct SupervisorInner {
     running: Option<RunningDaemon>,
+    watcher: Option<JoinHandle<()>>,
     last_request: Option<DaemonStartRequest>,
     backoff: CrashBackoffTracker,
     safe_mode_required: bool,
     grace_timeout: Duration,
 }
 
+#[derive(Clone)]
 pub struct DaemonSupervisor {
-    inner: Mutex<SupervisorInner>,
+    inner: Arc<Mutex<SupervisorInner>>,
+    next_gen: Arc<AtomicU64>,
 }
 
 impl Default for DaemonSupervisor {
@@ -352,13 +387,15 @@ impl Default for DaemonSupervisor {
 impl DaemonSupervisor {
     pub fn new(grace_timeout: Duration) -> Self {
         Self {
-            inner: Mutex::new(SupervisorInner {
+            inner: Arc::new(Mutex::new(SupervisorInner {
                 running: None,
+                watcher: None,
                 last_request: None,
                 backoff: CrashBackoffTracker::new(),
                 safe_mode_required: false,
                 grace_timeout,
-            }),
+            })),
+            next_gen: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -395,16 +432,9 @@ impl DaemonSupervisor {
         self.stop().await?;
 
         let mut cmd = Command::new(&req.sidecar_path);
-        if req.extra_args.is_empty() {
-            cmd.arg("server").arg("--config").arg(&config_path);
-            if req.safe_mode {
-                cmd.arg("--safe-mode");
-            }
-        } else {
-            cmd.args(&req.extra_args);
-            if req.safe_mode {
-                cmd.arg("--safe-mode");
-            }
+        cmd.arg("server").arg("--config").arg(&config_path);
+        if req.safe_mode {
+            cmd.arg("--safe-mode");
         }
         cmd.env("AURA_LISTEN_ADDRESS", bind_addr.to_string());
         cmd.env("AURA_CONFIG_PATH", &config_path);
@@ -412,16 +442,13 @@ impl DaemonSupervisor {
         cmd.kill_on_drop(true);
 
         #[cfg(unix)]
-        {
-            // Place sidecar into its own process group so teardown signals the entire process tree.
-            unsafe {
-                cmd.pre_exec(|| {
-                    if libc::setpgid(0, 0) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
 
         let child = cmd.spawn().map_err(|_| {
@@ -434,34 +461,100 @@ impl DaemonSupervisor {
         #[cfg(windows)]
         let job_guard = assign_windows_job_object(pid)?;
 
-        let mut guard = self.inner.lock().map_err(|_| {
-            DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
-        })?;
-        if req.safe_mode {
-            guard.safe_mode_required = false;
-            guard.backoff.reset();
-        }
-        guard.last_request = Some(req.clone());
-        guard.running = Some(RunningDaemon {
-            child,
-            pid,
-            bind_addr,
-            workspace_root: req.workspace_root.clone(),
-            safe_mode: req.safe_mode,
-            last_request: req,
-            #[cfg(windows)]
-            _job_handle: job_guard,
-        });
-        Ok(build_status(&guard))
-    }
-
-    pub async fn stop(&self) -> Result<DaemonStatus, DesktopError> {
-        let (running, grace) = {
+        let generation = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        let status = {
             let mut guard = self.inner.lock().map_err(|_| {
                 DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
             })?;
-            (guard.running.take(), guard.grace_timeout)
+            if req.safe_mode {
+                guard.safe_mode_required = false;
+                guard.backoff.reset();
+            }
+            guard.last_request = Some(req.clone());
+            guard.running = Some(RunningDaemon {
+                generation,
+                child,
+                pid,
+                bind_addr,
+                workspace_root: req.workspace_root.clone(),
+                safe_mode: req.safe_mode,
+                last_request: req,
+                #[cfg(windows)]
+                _job_handle: job_guard,
+            });
+            build_status(&guard)
         };
+
+        self.spawn_exit_watcher(generation);
+        Ok(status)
+    }
+
+    fn spawn_exit_watcher(&self, watched_gen: u64) {
+        let supervisor = self.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(WATCHER_POLL_INTERVAL).await;
+                let restart_plan: Option<(Duration, DaemonStartRequest)> = {
+                    let Ok(mut guard) = supervisor.inner.lock() else {
+                        return;
+                    };
+                    let Some(ref mut proc) = guard.running else {
+                        return;
+                    };
+                    if proc.generation != watched_gen {
+                        return;
+                    }
+                    match proc.child.try_wait() {
+                        Ok(Some(_)) => {
+                            let req = proc.last_request.clone();
+                            guard.running = None;
+                            match guard.backoff.record_crash(Instant::now()) {
+                                BackoffDecision::RestartAfter(delay) => Some((delay, req)),
+                                BackoffDecision::RequireSafeMode => {
+                                    guard.safe_mode_required = true;
+                                    return;
+                                }
+                            }
+                        }
+                        Ok(None) => None,
+                        Err(_) => return,
+                    }
+                };
+                if let Some((delay, req)) = restart_plan {
+                    tokio::time::sleep(delay).await;
+                    let still_stopped = supervisor
+                        .inner
+                        .lock()
+                        .map(|g| g.running.is_none() && !g.safe_mode_required)
+                        .unwrap_or(false);
+                    if still_stopped {
+                        let _ = supervisor.start(req).await;
+                    }
+                    return;
+                }
+            }
+        });
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(prev) = guard.watcher.replace(handle) {
+                prev.abort();
+            }
+        }
+    }
+
+    pub async fn stop(&self) -> Result<DaemonStatus, DesktopError> {
+        let (running, watcher, grace) = {
+            let mut guard = self.inner.lock().map_err(|_| {
+                DesktopError::new(ErrorCode::Internal, "daemon supervisor lock poisoned")
+            })?;
+            (
+                guard.running.take(),
+                guard.watcher.take(),
+                guard.grace_timeout,
+            )
+        };
+        if let Some(handle) = watcher {
+            handle.abort();
+        }
         if let Some(mut proc) = running {
             terminate_process_group(&mut proc.child, proc.pid, grace).await;
         }
@@ -674,6 +767,32 @@ pub async fn perform_loopback_setup_claim(
         })?;
 
     let base = format!("http://{bind_addr}");
+    let nonce = generate_identity_nonce_hex();
+    let id_resp = client
+        .get(format!("{base}/v1/app/identity?nonce={nonce}"))
+        .send()
+        .await
+        .map_err(|_| {
+            DesktopError::new(
+                ErrorCode::TransportFailed,
+                "loopback identity proof request failed",
+            )
+        })?;
+    if !id_resp.status().is_success() {
+        return Err(DesktopError::new(
+            ErrorCode::IdentityMismatch,
+            "loopback server identity endpoint rejected request",
+        ));
+    }
+    let id_proof: IdentityProof = read_bounded_json(
+        id_resp,
+        MAX_CONTROL_JSON_BYTES,
+        ErrorCode::IdentityMismatch,
+        "malformed loopback server identity response",
+    )
+    .await?;
+    let verified_id = verify_server_identity_proof(&id_proof, &nonce, &base, None)?;
+
     let status_resp = client
         .get(format!("{base}/v1/app/setup/status"))
         .send()
@@ -690,16 +809,30 @@ pub async fn perform_loopback_setup_claim(
             "loopback setup is not unclaimed",
         ));
     }
-    let status: SetupStatusWire = status_resp.json().await.map_err(|_| {
-        DesktopError::new(
-            ErrorCode::TransportFailed,
-            "malformed setup status response",
-        )
-    })?;
+    let status: SetupStatusWire = read_bounded_json(
+        status_resp,
+        MAX_CONTROL_JSON_BYTES,
+        ErrorCode::TransportFailed,
+        "malformed setup status response",
+    )
+    .await?;
     if !status.unclaimed {
         return Err(DesktopError::new(
             ErrorCode::TransportFailed,
             "local daemon is already claimed",
+        ));
+    }
+    if status
+        .server_fingerprint
+        .to_ascii_lowercase()
+        .as_bytes()
+        .ct_eq(verified_id.fingerprint.as_bytes())
+        .unwrap_u8()
+        != 1
+    {
+        return Err(DesktopError::new(
+            ErrorCode::FingerprintMismatch,
+            "setup status server fingerprint does not match verified Ed25519 identity",
         ));
     }
 
@@ -732,14 +865,18 @@ pub async fn perform_loopback_setup_claim(
             ),
         ));
     }
-    let claimed: SetupClaimWireResponse = claim_resp.json().await.map_err(|_| {
-        DesktopError::new(ErrorCode::TransportFailed, "malformed setup claim response")
-    })?;
+    let claimed: SetupClaimWireResponse = read_bounded_json(
+        claim_resp,
+        MAX_CONTROL_JSON_BYTES,
+        ErrorCode::TransportFailed,
+        "malformed setup claim response",
+    )
+    .await?;
     if claimed
         .server_fingerprint
         .to_ascii_lowercase()
         .as_bytes()
-        .ct_eq(status.server_fingerprint.to_ascii_lowercase().as_bytes())
+        .ct_eq(verified_id.fingerprint.as_bytes())
         .unwrap_u8()
         != 1
     {
@@ -750,13 +887,13 @@ pub async fn perform_loopback_setup_claim(
     }
 
     keychain.store_bearer_token(profile_id, &claimed.credential)?;
-    keychain.store_pinned_fingerprint(profile_id, &claimed.server_fingerprint)?;
+    keychain.store_pinned_fingerprint(profile_id, &verified_id.fingerprint)?;
     keychain.store_device_id(profile_id, &claimed.device_id)?;
 
     Ok(SetupClaimResult {
         device_id: claimed.device_id,
         owner_id: claimed.owner_id,
-        server_fingerprint: claimed.server_fingerprint,
+        server_fingerprint: verified_id.fingerprint,
         capabilities: claimed.capabilities,
     })
 }

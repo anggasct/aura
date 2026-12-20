@@ -157,6 +157,46 @@ pub enum UnlockChallenge {
     },
 }
 
+pub trait UserPresencePrompter: Send + Sync {
+    fn confirm(&self, summary: &str) -> Result<bool, DesktopError>;
+}
+
+pub fn format_unlock_confirmation_summary(challenge: &UnlockChallenge) -> String {
+    match challenge {
+        UnlockChallenge::Approval {
+            token_id,
+            action,
+            arguments_digest,
+            ..
+        } => {
+            let prefix = &arguments_digest[..arguments_digest.len().min(12)];
+            format!(
+                "Confirm Aura approval unlock\nAction: {action}\nToken: {token_id}\nDigest: {prefix}..."
+            )
+        }
+        UnlockChallenge::Operation {
+            operation_id,
+            request_digest,
+            ..
+        } => {
+            let prefix = &request_digest[..request_digest.len().min(12)];
+            format!(
+                "Confirm Aura privileged operation\nOperation: {operation_id}\nDigest: {prefix}..."
+            )
+        }
+        UnlockChallenge::ConfigApply {
+            base_revision,
+            payload_sha256,
+            ..
+        } => {
+            let prefix = &payload_sha256[..payload_sha256.len().min(12)];
+            format!(
+                "Confirm Aura configuration change\nBase revision: {base_revision}\nDigest: {prefix}..."
+            )
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UnlockSignature {
     pub nonce: String,
@@ -250,19 +290,20 @@ impl KeychainService {
         Ok(BASE64.encode(signing.verifying_key().to_bytes()))
     }
 
-    pub fn sign_unlock_challenge(
+    pub fn sign_unlock_challenge_with_prompter(
         &self,
         profile_id: &str,
         challenge: &UnlockChallenge,
-        user_presence_confirmed: bool,
+        prompter: &dyn UserPresencePrompter,
     ) -> Result<UnlockSignature, DesktopError> {
-        if !user_presence_confirmed {
+        let message = build_unlock_message(challenge)?;
+        let summary = format_unlock_confirmation_summary(challenge);
+        if !prompter.confirm(&summary)? {
             return Err(DesktopError::new(
                 ErrorCode::UserPresenceRequired,
                 "explicit user presence confirmation is required to sign unlock challenge",
             ));
         }
-        let message = build_unlock_message(challenge)?;
         let key = Self::slot_key(profile_id, "ed25519_seed")?;
         let seed_hex = self.store.get(&key)?.ok_or_else(|| {
             DesktopError::new(
