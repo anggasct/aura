@@ -69,8 +69,7 @@ jobs:
           if [ -f web/workspace/package.json ]; then
             npm --prefix web/workspace ci
             npm --prefix web/workspace run build
-            npm --prefix clients/desktop install --no-audit --no-fund
-            npx --prefix clients/desktop tauri build --debug --no-bundle
+            (cd clients/desktop && npm install --no-audit --no-fund && npm run tauri -- build --debug --no-bundle)
           else
             cargo build --manifest-path clients/desktop/src-tauri/Cargo.toml
           fi

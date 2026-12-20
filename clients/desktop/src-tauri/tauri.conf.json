@@ -5,7 +5,7 @@
   "identifier": "dev.kirana.aura.desktop",
   "build": {
     "beforeBuildCommand": "npm --prefix ../../web/workspace run build",
-    "frontendDist": "../../web/workspace/dist",
+    "frontendDist": "../../../web/workspace/dist",
     "devUrl": "http://127.0.0.1:5173"
   },
   "app": {
