@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aura.mobile.network.RealtimeConnectionState
+import dev.aura.mobile.protocol.ProjectSummary
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.ui.components.AuraActionButton
 import dev.aura.mobile.ui.components.AuraBrandMark
@@ -76,17 +77,27 @@ import dev.aura.mobile.ui.components.currentEpochMillis
 import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.AuraUiState
+import dev.aura.mobile.ui.state.DrawerSessionSection
+import dev.aura.mobile.ui.state.PROJECT_FILTER_ALL
+import dev.aura.mobile.ui.state.PROJECT_FILTER_GENERAL
+import dev.aura.mobile.ui.state.SessionDrawerGroupingMode
 import dev.aura.mobile.ui.state.SessionDrawerSortMode
 import dev.aura.mobile.ui.state.SessionDrawerViewMode
 import dev.aura.mobile.ui.state.availableDrawerChannels
 import dev.aura.mobile.ui.state.buildDrawerSessionSections
+import dev.aura.mobile.ui.state.defaultDrawerGroupingMode
 import dev.aura.mobile.ui.state.displayName
+import dev.aura.mobile.ui.state.projectAccentColor
+import dev.aura.mobile.ui.state.projectIconVector
+import dev.aura.mobile.ui.state.sortProjectsForDisplay
 import dev.aura.mobile.ui.theme.AuraIconSize
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.AuraTouchTarget
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import kotlinx.coroutines.flow.distinctUntilChanged
+
+const val DRAWER_HUB_LABEL: String = "Hub"
 
 fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
     val onlineTargets = state.nodeTargets.count { it.online }
@@ -114,6 +125,9 @@ fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
 fun DrawerContent(
     state: AuraUiState,
     onNewSession: () -> Unit,
+    onNewSessionInProject: (String?) -> Unit = { onNewSession() },
+    onOpenAddProject: () -> Unit = {},
+    onSelectGroupingMode: (SessionDrawerGroupingMode) -> Unit = {},
     onOpenInbox: () -> Unit,
     onOpenWorkspaceHub: () -> Unit,
     onSelectSession: (SessionSummary) -> Unit,
@@ -129,7 +143,21 @@ fun DrawerContent(
     var channelFilter by remember { mutableStateOf("all") }
     var viewMode by remember { mutableStateOf(SessionDrawerViewMode.ALL) }
     var sortMode by remember { mutableStateOf(SessionDrawerSortMode.RECENT) }
+    var projectFilter by remember { mutableStateOf(PROJECT_FILTER_ALL) }
+    var collapsedSections by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showFilterSheet by remember { mutableStateOf(false) }
+
+    val activeProjects = remember(state.projects) {
+        sortProjectsForDisplay(state.projects.filter { !it.archived })
+    }
+    val groupingMode = state.drawerGroupingModeOverride ?: defaultDrawerGroupingMode(state.projects)
+    val effectiveProjectFilter = remember(activeProjects, projectFilter) {
+        if (projectFilter == PROJECT_FILTER_ALL || projectFilter == PROJECT_FILTER_GENERAL || activeProjects.any { it.id == projectFilter }) {
+            projectFilter
+        } else {
+            PROJECT_FILTER_ALL
+        }
+    }
 
     val availableChannels = remember(state.sessions) {
         availableDrawerChannels(state.sessions)
@@ -147,6 +175,7 @@ fun DrawerContent(
                 session.title.lowercase().contains(q) ||
                 session.id.lowercase().contains(q) ||
                 session.agentId.lowercase().contains(q) ||
+                session.projectName.orEmpty().lowercase().contains(q) ||
                 origin.contains(q)
             matchesChannel && matchesQuery
         }
@@ -176,6 +205,10 @@ fun DrawerContent(
         state.activeSessionId,
         state.runningTurnSessionIds,
         pendingActionSessionIds,
+        groupingMode,
+        activeProjects,
+        effectiveProjectFilter,
+        query,
     ) {
         buildDrawerSessionSections(
             sessions = filtered,
@@ -185,6 +218,10 @@ fun DrawerContent(
             activeSessionId = state.activeSessionId,
             runningTurnSessionIds = state.runningTurnSessionIds,
             pendingActionSessionIds = pendingActionSessionIds,
+            groupingMode = groupingMode,
+            projects = activeProjects,
+            selectedProjectFilter = effectiveProjectFilter,
+            includeEmptyProjects = query.isBlank() && effectiveChannelFilter == "all",
         )
     }
 
@@ -194,6 +231,7 @@ fun DrawerContent(
     val latestCanAutoPaginate by rememberUpdatedState(
         query.isBlank() &&
             effectiveChannelFilter == "all" &&
+            effectiveProjectFilter == PROJECT_FILTER_ALL &&
             viewMode == SessionDrawerViewMode.ALL &&
             sortMode == SessionDrawerSortMode.RECENT,
     )
@@ -347,7 +385,7 @@ fun DrawerContent(
 
         DrawerPrimaryNavRow(
             icon = AuraIcons.Layers,
-            label = "Workspace",
+            label = DRAWER_HUB_LABEL,
             badgeCount = workspaceAttention,
             badgeIsWarn = state.operationsBadgeCount > 0 || state.activity.waitingCount > 0,
             showChevron = true,
@@ -356,16 +394,68 @@ fun DrawerContent(
 
         HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
 
-        DrawerChatsHeaderBar(
-            viewMode = viewMode,
-            sortMode = sortMode,
-            selectedChannel = effectiveChannelFilter,
-            channelLabel = availableChannels.firstOrNull { it.first == effectiveChannelFilter }?.second ?: "All",
-            onOpenFilterSheet = { showFilterSheet = true },
-            onResetViewMode = { viewMode = SessionDrawerViewMode.ALL },
-            onResetSortMode = { sortMode = SessionDrawerSortMode.RECENT },
-            onResetChannel = { channelFilter = "all" },
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AuraSegmentedControl(
+                options = SessionDrawerGroupingMode.entries.map { AuraSegmentOption(it, it.label) },
+                selected = groupingMode,
+                compact = true,
+                onSelect = onSelectGroupingMode,
+                modifier = Modifier.weight(1f),
+            )
+            AuraIconAction(
+                icon = AuraIcons.Sliders,
+                contentDescription = "Sort and filter chats",
+                tint = if (viewMode != SessionDrawerViewMode.ALL || sortMode != SessionDrawerSortMode.RECENT || effectiveChannelFilter != "all") c.ink else c.ink3,
+                iconSize = AuraIconSize.Sm,
+                showDot = viewMode != SessionDrawerViewMode.ALL || sortMode != SessionDrawerSortMode.RECENT || effectiveChannelFilter != "all",
+                onClick = { showFilterSheet = true },
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AuraPillChip(
+                label = "All",
+                selected = effectiveProjectFilter == PROJECT_FILTER_ALL,
+                compact = true,
+                onClick = { projectFilter = PROJECT_FILTER_ALL },
+            )
+            AuraPillChip(
+                label = "General",
+                selected = effectiveProjectFilter == PROJECT_FILTER_GENERAL,
+                compact = true,
+                onClick = { projectFilter = PROJECT_FILTER_GENERAL },
+            )
+            activeProjects.forEach { proj ->
+                AuraPillChip(
+                    label = proj.name.ifBlank { proj.slug },
+                    selected = effectiveProjectFilter == proj.id,
+                    compact = true,
+                    leadingIcon = projectIconVector(proj.icon),
+                    accentColor = projectAccentColor(proj.color, c.isDark),
+                    onClick = { projectFilter = proj.id },
+                )
+            }
+            AuraPillChip(
+                label = "New",
+                compact = true,
+                leadingIcon = AuraIcons.Plus,
+                contentDescription = "New project",
+                onClick = onOpenAddProject,
+            )
+        }
 
         LazyColumn(
             state = drawerListState,
@@ -405,85 +495,121 @@ fun DrawerContent(
                 }
             } else {
                 sessionSections.forEach { section ->
+                    val isCollapsed = section.isCollapsible && section.key in collapsedSections
                     item(key = "hdr:${section.key}") {
-                        Text(
-                            text = section.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (section.isLiveActive) c.ok else c.ink3,
-                            modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 3.dp),
-                        )
+                        if (section.isCollapsible) {
+                            DrawerProjectSectionHeader(
+                                section = section,
+                                collapsed = isCollapsed,
+                                onToggleCollapse = {
+                                    collapsedSections = if (section.key in collapsedSections) {
+                                        collapsedSections - section.key
+                                    } else {
+                                        collapsedSections + section.key
+                                    }
+                                },
+                                onNewChatInSection = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onNewSessionInProject(section.projectId)
+                                },
+                            )
+                        } else {
+                            Text(
+                                text = section.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (section.isLiveActive) c.ok else c.ink3,
+                                modifier = Modifier.padding(start = 10.dp, top = 8.dp, bottom = 3.dp),
+                            )
+                        }
                     }
-                    items(items = section.sessions, key = { "${section.key}:${it.id}" }) { session ->
-                        val isCurrent = session.id == state.activeSessionId
-                        val isRunning = session.id in state.runningTurnSessionIds
-                        val hasPending = session.id in pendingActionSessionIds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .clip(RoundedCornerShape(AuraRadius.Sm))
-                                .background(if (isCurrent) c.surface2 else Color.Transparent)
-                                .combinedClickable(
-                                    onClick = { onSelectSession(session) },
-                                    onLongClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onOpenSessionActions(session)
-                                    },
-                                )
-                                .padding(start = 10.dp, end = if (isCurrent) 2.dp else 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            if (isRunning || hasPending) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (hasPending) c.warn else c.ok),
-                                )
+                    if (!isCollapsed) {
+                        items(items = section.sessions, key = { "${section.key}:${it.id}" }) { session ->
+                            val isCurrent = session.id == state.activeSessionId
+                            val isRunning = session.id in state.runningTurnSessionIds
+                            val hasPending = session.id in pendingActionSessionIds
+                            val projectTag = if (groupingMode == SessionDrawerGroupingMode.ALL && !session.projectId.isNullOrBlank()) {
+                                session.projectName?.takeIf { it.isNotBlank() }
+                                    ?: state.projects.firstOrNull { it.id == session.projectId }?.name
+                            } else {
+                                null
                             }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .clip(RoundedCornerShape(AuraRadius.Sm))
+                                    .background(if (isCurrent) c.surface2 else Color.Transparent)
+                                    .combinedClickable(
+                                        onClick = { onSelectSession(session) },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onOpenSessionActions(session)
+                                        },
+                                    )
+                                    .padding(start = 10.dp, end = if (isCurrent) 2.dp else 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text = sessionDisplayTitle(session),
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = c.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                if (isRunning || hasPending) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (hasPending) c.warn else c.ok),
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = session.origin.ifBlank { "app" }.replaceFirstChar { it.uppercase() },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = c.ink3,
-                                    )
-                                    Text(
-                                        text = state.personas
-                                            .firstOrNull { it.id.equals(session.agentId, ignoreCase = true) }
-                                            ?.displayName()
-                                            ?: session.agentId,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = c.ink3,
+                                        text = sessionDisplayTitle(session),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = c.ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (!projectTag.isNullOrBlank()) {
+                                            Text(
+                                                text = projectTag,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = c.ink2,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = session.origin.ifBlank { "app" }.replaceFirstChar { it.uppercase() },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.ink3,
+                                        )
+                                        Text(
+                                            text = state.personas
+                                                .firstOrNull { it.id.equals(session.agentId, ignoreCase = true) }
+                                                ?.displayName()
+                                                ?: session.agentId,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
-                            }
-                            if (isCurrent) {
-                                AuraIconAction(
-                                    icon = AuraIcons.MoreHorizontal,
-                                    contentDescription = "Session options",
-                                    tint = c.ink3,
-                                    iconSize = AuraIconSize.Sm,
-                                    onClick = { onOpenSessionActions(session) },
-                                )
+                                if (isCurrent) {
+                                    AuraIconAction(
+                                        icon = AuraIcons.MoreHorizontal,
+                                        contentDescription = "Session options",
+                                        tint = c.ink3,
+                                        iconSize = AuraIconSize.Sm,
+                                        onClick = { onOpenSessionActions(session) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -615,6 +741,118 @@ fun DrawerContent(
 }
 
 @Composable
+private fun DrawerProjectSectionHeader(
+    section: DrawerSessionSection,
+    collapsed: Boolean,
+    onToggleCollapse: () -> Unit,
+    onNewChatInSection: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val project = section.project
+    val accent = project?.let { projectAccentColor(it.color, c.isDark) } ?: c.ink2
+    val hostBadge = project?.hostBadgeLabel
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = AuraTouchTarget)
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = AuraTouchTarget)
+                .clip(RoundedCornerShape(AuraRadius.Sm))
+                .clickable(role = Role.Button, onClick = onToggleCollapse)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = if (collapsed) AuraIcons.ChevronRight else AuraIcons.ChevronDown,
+                contentDescription = if (collapsed) "Expand ${section.label}" else "Collapse ${section.label}",
+                tint = c.ink3,
+                modifier = Modifier.size(13.dp),
+            )
+            Icon(
+                imageVector = if (section.isGeneral) AuraIcons.Sparkles else projectIconVector(project?.icon.orEmpty()),
+                contentDescription = null,
+                tint = if (section.isGeneral) c.ink3 else accent,
+                modifier = Modifier.size(14.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = section.label,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (project?.pinned == true) {
+                        Icon(
+                            imageVector = AuraIcons.Pin,
+                            contentDescription = "Pinned",
+                            tint = c.ink3,
+                            modifier = Modifier.size(11.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(c.surface2)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = section.sessions.size.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.ink3,
+                        )
+                    }
+                }
+                if (!hostBadge.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (project?.isNodeHosted == true) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (project.online && !project.manifestDrift) c.ok else c.warn),
+                            )
+                        }
+                        Text(
+                            text = hostBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.ink3,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        AuraIconAction(
+            icon = AuraIcons.Plus,
+            contentDescription = "New chat in ${section.label}",
+            tint = c.ink2,
+            iconSize = AuraIconSize.Sm,
+            onClick = onNewChatInSection,
+        )
+    }
+}
+
+@Composable
 private fun DrawerPrimaryNavRow(
     icon: ImageVector,
     label: String,
@@ -679,86 +917,6 @@ private fun DrawerPrimaryNavRow(
                 tint = c.ink3,
                 modifier = Modifier.size(AuraIconSize.Sm),
             )
-        }
-    }
-}
-
-@Composable
-private fun DrawerChatsHeaderBar(
-    viewMode: SessionDrawerViewMode,
-    sortMode: SessionDrawerSortMode,
-    selectedChannel: String,
-    channelLabel: String,
-    onOpenFilterSheet: () -> Unit,
-    onResetViewMode: () -> Unit,
-    onResetSortMode: () -> Unit,
-    onResetChannel: () -> Unit,
-) {
-    val c = LocalAuraColors.current
-    val hasCustomFilter = viewMode != SessionDrawerViewMode.ALL ||
-        sortMode != SessionDrawerSortMode.RECENT ||
-        selectedChannel != "all"
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "CHATS",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = c.ink3,
-            )
-            AuraPillChip(
-                label = "Sort & Filter",
-                selected = hasCustomFilter,
-                compact = true,
-                leadingIcon = AuraIcons.Sliders,
-                onClick = onOpenFilterSheet,
-            )
-        }
-        if (hasCustomFilter) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (viewMode != SessionDrawerViewMode.ALL) {
-                    AuraPillChip(
-                        label = viewMode.label,
-                        selected = true,
-                        compact = true,
-                        trailingIcon = AuraIcons.Close,
-                        onClick = onResetViewMode,
-                    )
-                }
-                if (sortMode != SessionDrawerSortMode.RECENT) {
-                    AuraPillChip(
-                        label = sortMode.label,
-                        selected = true,
-                        compact = true,
-                        trailingIcon = AuraIcons.Close,
-                        onClick = onResetSortMode,
-                    )
-                }
-                if (selectedChannel != "all") {
-                    AuraPillChip(
-                        label = channelLabel,
-                        selected = true,
-                        compact = true,
-                        trailingIcon = AuraIcons.Close,
-                        onClick = onResetChannel,
-                    )
-                }
-            }
         }
     }
 }

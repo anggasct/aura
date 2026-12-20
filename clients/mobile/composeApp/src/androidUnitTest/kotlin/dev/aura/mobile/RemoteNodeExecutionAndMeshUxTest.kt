@@ -14,7 +14,6 @@ import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.ClarificationView
-import dev.aura.mobile.protocol.ExecutionTarget
 import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.IssuePairCodeRequest
 import dev.aura.mobile.protocol.NodePresenceChangedPayload
@@ -22,6 +21,8 @@ import dev.aura.mobile.protocol.NodeResumeRequest
 import dev.aura.mobile.protocol.NodeTargetItem
 import dev.aura.mobile.protocol.NodeWorkspaceSummary
 import dev.aura.mobile.protocol.PairedDeviceItem
+import dev.aura.mobile.protocol.ProjectFolderSummary
+import dev.aura.mobile.protocol.ProjectSummary
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.UnlockProof
@@ -48,14 +49,14 @@ import dev.aura.mobile.ui.state.AddNodeRoleOption
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
 import dev.aura.mobile.ui.state.AuraUiState
-import dev.aura.mobile.ui.state.RemoteTargetStatus
+import dev.aura.mobile.ui.state.ProjectTargetStatus
 import dev.aura.mobile.ui.state.SettingsDestinationId
 import dev.aura.mobile.ui.state.applyNodePresenceChanged
 import dev.aura.mobile.ui.state.buildSettingsNavigationDestinations
 import dev.aura.mobile.ui.state.defaultBackRouteFor
 import dev.aura.mobile.ui.state.parseApprovalTargetMetadata
+import dev.aura.mobile.ui.state.resolveActiveProjectTargetState
 import dev.aura.mobile.ui.state.resolveBackRoute
-import dev.aura.mobile.ui.state.resolveComposerTargetState
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -181,27 +182,34 @@ class RemoteNodeExecutionAndMeshUxTest {
                 ),
             ),
         )
-
-        assertFalse(hasActiveTurnOverrides(null, null, null, executionTarget = ExecutionTarget.Station))
-        assertTrue(buildActiveOverrideChips(null, null, null, executionTarget = ExecutionTarget.Station, nodeTargets = listOf(onlineMac)).isEmpty())
-
-        val remoteTarget = ExecutionTarget.node("dev_macbook01", "aura")
-        assertTrue(hasActiveTurnOverrides(null, null, null, executionTarget = remoteTarget))
-        val onlineChips = buildActiveOverrideChips(
-            selectedTierHint = null,
-            selectedEffortHint = null,
-            selectedSkill = null,
-            executionTarget = remoteTarget,
-            nodeTargets = listOf(onlineMac),
+        val macProject = ProjectSummary(
+            id = "proj_mac",
+            slug = "mac-aura",
+            name = "Aura Mac",
+            hostKind = ProjectSummary.HOST_NODE,
+            deviceId = "dev_macbook01",
+            deviceName = "MacBook Pro",
+            online = true,
+            folders = listOf(
+                ProjectFolderSummary(
+                    id = "fld_1",
+                    alias = "aura",
+                    location = ProjectFolderSummary.LOCATION_NODE,
+                    deviceId = "dev_macbook01",
+                    workspaceAlias = "aura",
+                    isPrimary = true,
+                ),
+            ),
         )
-        assertEquals(1, onlineChips.size)
-        assertEquals(TurnOverrideKind.EXECUTION_TARGET, onlineChips[0].kind)
-        assertEquals("MacBook Pro · aura", onlineChips[0].label)
-        assertEquals(RemoteTargetStatus.ONLINE, onlineChips[0].targetStatus)
 
-        val onlineResolved = resolveComposerTargetState(remoteTarget, listOf(onlineMac))
+        assertFalse(hasActiveTurnOverrides(null, null, null))
+        assertTrue(buildActiveOverrideChips(null, null, null).isEmpty())
+
+        val onlineResolved = resolveActiveProjectTargetState("proj_mac", listOf(macProject), listOf(onlineMac))
+        assertEquals(ProjectTargetStatus.NODE_ONLINE, onlineResolved.status)
         assertFalse(onlineResolved.sendBlocked)
         assertNull(onlineResolved.blockReason)
+        assertEquals("Aura Mac", onlineResolved.pillLabel)
 
         val offlineList = applyNodePresenceChanged(
             listOf(onlineMac),
@@ -214,10 +222,10 @@ class RemoteNodeExecutionAndMeshUxTest {
                 panicHalted = false,
             ),
         )
-        val offlineResolved = resolveComposerTargetState(remoteTarget, offlineList)
-        assertEquals(RemoteTargetStatus.OFFLINE, offlineResolved.status)
+        val offlineResolved = resolveActiveProjectTargetState("proj_mac", listOf(macProject), offlineList)
+        assertEquals(ProjectTargetStatus.NODE_OFFLINE, offlineResolved.status)
         assertTrue(offlineResolved.sendBlocked)
-        assertEquals("MacBook Pro · Offline", offlineResolved.chipLabel)
+        assertEquals("MacBook Pro · Offline", offlineResolved.pillBadge)
         assertNotNull(offlineResolved.blockReason)
 
         val haltedList = applyNodePresenceChanged(
@@ -231,14 +239,15 @@ class RemoteNodeExecutionAndMeshUxTest {
                 panicHalted = true,
             ),
         )
-        val haltedResolved = resolveComposerTargetState(remoteTarget, haltedList)
-        assertEquals(RemoteTargetStatus.HALTED, haltedResolved.status)
+        val haltedResolved = resolveActiveProjectTargetState("proj_mac", listOf(macProject), haltedList)
+        assertEquals(ProjectTargetStatus.NODE_HALTED, haltedResolved.status)
         assertTrue(haltedResolved.sendBlocked)
-        assertEquals("MacBook Pro · Halted", haltedResolved.chipLabel)
+        assertEquals("MacBook Pro · Halted", haltedResolved.pillBadge)
 
-        val stationResolved = resolveComposerTargetState(ExecutionTarget.Station, offlineList)
-        assertEquals(RemoteTargetStatus.STATION, stationResolved.status)
-        assertFalse(stationResolved.sendBlocked)
+        val generalResolved = resolveActiveProjectTargetState(null, listOf(macProject), offlineList)
+        assertEquals(ProjectTargetStatus.GENERAL, generalResolved.status)
+        assertFalse(generalResolved.sendBlocked)
+        assertEquals("General", generalResolved.pillLabel)
     }
 
     @Test
@@ -380,9 +389,45 @@ class RemoteNodeExecutionAndMeshUxTest {
                     }
                     """.trimIndent(),
                 )
+                req.url.encodedPath == "/v1/app/projects" -> respondJson(
+                    """
+                    {
+                      "projects": [
+                        {
+                          "id": "proj_linux_aura",
+                          "slug": "linux-aura",
+                          "name": "Linux Aura",
+                          "host_kind": "node",
+                          "device_id": "dev_linuxbox1",
+                          "device_name": "Linux Dev",
+                          "online": true,
+                          "manifest_drift": false,
+                          "folders": [
+                            {
+                              "id": "fld_1",
+                              "alias": "aura",
+                              "location": "node",
+                              "device_id": "dev_linuxbox1",
+                              "workspace_alias": "aura",
+                              "read_only": false,
+                              "is_primary": true,
+                              "sandbox_posture": "linux_landlock",
+                              "online": true
+                            }
+                          ]
+                        }
+                      ],
+                      "general_session_count": 0
+                    }
+                    """.trimIndent(),
+                )
+                req.method.value == "POST" && req.url.encodedPath == "/v1/app/sessions" -> respondJson(
+                    """{"session":{"id":"main/app/proj1","agent_id":"main","origin":"app","project_id":"proj_linux_aura","project_slug":"linux-aura","project_name":"Linux Aura"}}""",
+                    HttpStatusCode.Created,
+                )
                 req.method.value == "PATCH" && req.url.encodedPath.startsWith("/v1/app/sessions/") -> {
                     patchedBodies.add((req.body as TextContent).text)
-                    respondJson("""{"session_id":"main/app/abc","updated":true}""")
+                    respondJson("""{"session_id":"main/app/proj1","project_id":null,"updated":true}""")
                 }
                 req.method.value == "POST" && req.url.encodedPath.endsWith("/messages") -> {
                     sentMessageBodies.add((req.body as TextContent).text)
@@ -453,17 +498,14 @@ class RemoteNodeExecutionAndMeshUxTest {
         controller.chatOnNode("dev_linuxbox1", "aura")
         runCurrent()
         assertEquals(AppRoute.CHAT, controller.state.value.route)
-        assertEquals(ExecutionTarget.node("dev_linuxbox1", "aura"), controller.state.value.activeExecutionTarget)
-        assertTrue(patchedBodies.last().contains("dev_linuxbox1"))
+        assertEquals("proj_linux_aura", controller.state.value.activeProjectId)
 
         controller.sendMessage("Run git status")
         runCurrent()
         assertEquals(1, sentMessageBodies.size)
         val sentJson = AuraWireJson.parseToJsonElement(sentMessageBodies[0]).jsonObject
-        val targetObj = sentJson["execution_target"]!!.jsonObject
-        assertEquals("node", targetObj["mode"]?.jsonPrimitive?.contentOrNull)
-        assertEquals("dev_linuxbox1", targetObj["device_id"]?.jsonPrimitive?.contentOrNull)
-        assertEquals("aura", targetObj["workspace_alias"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("proj_linux_aura", sentJson["project_id"]?.jsonPrimitive?.contentOrNull)
+        assertNull(sentJson["execution_target"])
 
         controller.handleHubFrame(
             HubFrame(
@@ -551,17 +593,23 @@ class RemoteNodeExecutionAndMeshUxTest {
         runCurrent()
         assertTrue(calledPaths.contains("POST /v1/app/node/dev_linuxbox1/workspaces/aura/disable"))
 
-        controller.selectExecutionTarget(ExecutionTarget.Station)
+        controller.selectActiveProject(null)
         runCurrent()
-        assertEquals(ExecutionTarget.Station, controller.state.value.activeExecutionTarget)
-        assertFalse(resolveComposerTargetState(controller.state.value.activeExecutionTarget, controller.state.value.nodeTargets).sendBlocked)
+        assertNull(controller.state.value.activeProjectId)
+        assertFalse(
+            resolveActiveProjectTargetState(
+                controller.state.value.activeProjectId,
+                controller.state.value.projects,
+                controller.state.value.nodeTargets,
+            ).sendBlocked,
+        )
+        assertTrue(patchedBodies.last().contains("\"project_id\":null"))
 
-        controller.sendMessage("Back on station explicitly")
+        controller.sendMessage("Back in General explicitly")
         runCurrent()
-        val stationMsgJson = AuraWireJson.parseToJsonElement(sentMessageBodies.last()).jsonObject
-        val stationTargetObj = stationMsgJson["execution_target"]?.jsonObject
-        assertNotNull(stationTargetObj)
-        assertEquals("station", stationTargetObj!!["mode"]?.jsonPrimitive?.contentOrNull)
+        val generalMsgJson = AuraWireJson.parseToJsonElement(sentMessageBodies.last()).jsonObject
+        assertNull(generalMsgJson["project_id"])
+        assertNull(generalMsgJson["execution_target"])
     }
 
     @Test
@@ -600,11 +648,11 @@ class RemoteNodeExecutionAndMeshUxTest {
         for (bad in badSessions) {
             var rejected = false
             try {
-                api.patchSessionExecutionTarget("https://aura.example.com", "cred", bad, ExecutionTarget.Station)
+                api.updateSessionProject("https://aura.example.com", "cred", bad, null)
             } catch (_: IllegalArgumentException) {
                 rejected = true
             }
-            assertTrue("patchSessionExecutionTarget must reject '$bad'", rejected)
+            assertTrue("updateSessionProject must reject '$bad'", rejected)
         }
         val dummyResume = NodeResumeRequest(
             requestDigest = "1".repeat(64),

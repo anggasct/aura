@@ -36,14 +36,20 @@ import dev.aura.mobile.protocol.ConfigRevisionsResponse
 import dev.aura.mobile.protocol.ConfigRollbackRequest
 import dev.aura.mobile.protocol.ConfigSchemaFetchResult
 import dev.aura.mobile.protocol.ConfigValidateRequest
+import dev.aura.mobile.protocol.AddProjectFolderRequest
+import dev.aura.mobile.protocol.ArchiveProjectRequest
 import dev.aura.mobile.protocol.ContinueSessionResponse
+import dev.aura.mobile.protocol.CreateProjectRequest
+import dev.aura.mobile.protocol.CreateSessionRequest
+import dev.aura.mobile.protocol.CreateSessionResponse
+import dev.aura.mobile.protocol.DeleteProjectResponse
 import dev.aura.mobile.protocol.DeleteSessionResponse
-import dev.aura.mobile.protocol.ExecutionTarget
 import dev.aura.mobile.protocol.IdentityProof
 import dev.aura.mobile.protocol.IssuePairCodeRequest
 import dev.aura.mobile.protocol.IssuePairCodeResponse
 import dev.aura.mobile.protocol.ListApprovalsResponse
 import dev.aura.mobile.protocol.ListClarificationsResponse
+import dev.aura.mobile.protocol.ListProjectsResponse
 import dev.aura.mobile.protocol.ListSessionsResponse
 import dev.aura.mobile.protocol.NodeArtifactUploadResponse
 import dev.aura.mobile.protocol.NodeAuditResponse
@@ -72,10 +78,11 @@ import dev.aura.mobile.protocol.OperationResultView
 import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.PairRedeemResponse
 import dev.aura.mobile.protocol.PairStatusResponse
-import dev.aura.mobile.protocol.PatchSessionRequest
 import dev.aura.mobile.protocol.PatchSessionResponse
 import dev.aura.mobile.protocol.PersonasResponse
 import dev.aura.mobile.protocol.PreviewStaleEnvelope
+import dev.aura.mobile.protocol.ProjectEnvelopeResponse
+import dev.aura.mobile.protocol.ProjectFolderEnvelopeResponse
 import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.PushRegistrationResponse
 import dev.aura.mobile.protocol.ResolveApprovalRequest
@@ -100,14 +107,21 @@ import dev.aura.mobile.protocol.SetSessionTitleResponse
 import dev.aura.mobile.protocol.SetupClaimRequest
 import dev.aura.mobile.protocol.SetupClaimResponse
 import dev.aura.mobile.protocol.SetupStatusResponse
+import dev.aura.mobile.protocol.StationGrantChallengeRequest
+import dev.aura.mobile.protocol.StationGrantChallengeResponse
 import dev.aura.mobile.protocol.SystemRestartRequest
 import dev.aura.mobile.protocol.SystemRestartResponse
 import dev.aura.mobile.protocol.DiscoverModelsRequest
 import dev.aura.mobile.protocol.DiscoverModelsResponse
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.TestConnectionResponse
+import dev.aura.mobile.protocol.UpdateProjectFolderRequest
+import dev.aura.mobile.protocol.UpdateProjectRequest
+import dev.aura.mobile.protocol.ValidatePathRequest
+import dev.aura.mobile.protocol.ValidatePathResponse
 import dev.aura.mobile.protocol.VaultSecretMeta
 import dev.aura.mobile.protocol.VaultSecretsResponse
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -252,6 +266,7 @@ class AuraApiClient(
         agentId: String? = null,
         origin: String? = null,
         cursor: String? = null,
+        projectId: String? = null,
     ): ListSessionsResponse {
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions"
         val response = httpClient.get(url) {
@@ -260,6 +275,21 @@ class AuraApiClient(
             if (!agentId.isNullOrBlank()) parameter("agent_id", agentId)
             if (!origin.isNullOrBlank()) parameter("origin", origin)
             if (!cursor.isNullOrBlank()) parameter("cursor", cursor)
+            if (!projectId.isNullOrBlank()) parameter("project_id", projectId)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun createSession(
+        baseUrl: String,
+        credential: String,
+        request: CreateSessionRequest = CreateSessionRequest(),
+    ): CreateSessionResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(CreateSessionRequest.serializer(), request))
         }
         return decodeOrThrow(response)
     }
@@ -463,18 +493,173 @@ class AuraApiClient(
         }
     }
 
-    suspend fun patchSessionExecutionTarget(
+    suspend fun updateSessionProject(
         baseUrl: String,
         credential: String,
         sessionId: String,
-        executionTarget: ExecutionTarget,
+        projectId: String?,
     ): PatchSessionResponse {
         val encodedSession = encodeSafeSessionPath(sessionId)
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$encodedSession"
+        val cleanProjectId = projectId?.trim()?.takeIf { it.isNotEmpty() }
+        val payload = JsonObject(
+            mapOf("project_id" to if (cleanProjectId == null) JsonNull else JsonPrimitive(cleanProjectId)),
+        )
         val response = httpClient.patch(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)
-            setBody(AuraWireJson.encodeToString(PatchSessionRequest.serializer(), PatchSessionRequest(executionTarget)))
+            setBody(AuraWireJson.encodeToString(JsonObject.serializer(), payload))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun listProjects(
+        baseUrl: String,
+        credential: String,
+        includeArchived: Boolean = false,
+    ): ListProjectsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/projects"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (includeArchived) {
+                parameter("include_archived", "1")
+            }
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun validateProjectPath(
+        baseUrl: String,
+        credential: String,
+        request: ValidatePathRequest,
+    ): ValidatePathResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/projects/validate-path"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ValidatePathRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun requestStationGrantChallenge(
+        baseUrl: String,
+        credential: String,
+        request: StationGrantChallengeRequest,
+    ): StationGrantChallengeResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/projects/station-grant-challenge"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(StationGrantChallengeRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun createProject(
+        baseUrl: String,
+        credential: String,
+        request: CreateProjectRequest,
+    ): ProjectEnvelopeResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/projects"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(CreateProjectRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun updateProject(
+        baseUrl: String,
+        credential: String,
+        projectId: String,
+        request: UpdateProjectRequest,
+    ): ProjectEnvelopeResponse {
+        val safeId = requireSafePathSegment(projectId, "project_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/projects/$safeId"
+        val response = httpClient.patch(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(UpdateProjectRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun archiveProject(
+        baseUrl: String,
+        credential: String,
+        projectId: String,
+        archived: Boolean,
+    ): ProjectEnvelopeResponse {
+        val safeId = requireSafePathSegment(projectId, "project_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/projects/$safeId/archive"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ArchiveProjectRequest.serializer(), ArchiveProjectRequest(archived)))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun deleteProject(
+        baseUrl: String,
+        credential: String,
+        projectId: String,
+    ): DeleteProjectResponse {
+        val safeId = requireSafePathSegment(projectId, "project_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/projects/$safeId"
+        val response = httpClient.delete(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun addProjectFolder(
+        baseUrl: String,
+        credential: String,
+        projectId: String,
+        request: AddProjectFolderRequest,
+    ): ProjectFolderEnvelopeResponse {
+        val safeId = requireSafePathSegment(projectId, "project_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/projects/$safeId/folders"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(AddProjectFolderRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun updateProjectFolder(
+        baseUrl: String,
+        credential: String,
+        projectId: String,
+        folderId: String,
+        request: UpdateProjectFolderRequest,
+    ): ProjectFolderEnvelopeResponse {
+        val safeProjectId = requireSafePathSegment(projectId, "project_id")
+        val safeFolderId = requireSafePathSegment(folderId, "folder_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/projects/$safeProjectId/folders/$safeFolderId"
+        val response = httpClient.patch(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(UpdateProjectFolderRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun deleteProjectFolder(
+        baseUrl: String,
+        credential: String,
+        projectId: String,
+        folderId: String,
+    ): ProjectEnvelopeResponse {
+        val safeProjectId = requireSafePathSegment(projectId, "project_id")
+        val safeFolderId = requireSafePathSegment(folderId, "folder_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/projects/$safeProjectId/folders/$safeFolderId"
+        val response = httpClient.delete(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
         }
         return decodeOrThrow(response)
     }

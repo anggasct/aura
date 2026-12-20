@@ -39,6 +39,9 @@ import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 
+const val HUB_SCREEN_TITLE: String = "Hub"
+const val OPERATIONS_MODULE_LABEL: String = "Operations"
+
 enum class WorkspaceModuleId {
     LIVE_AGENTS,
     LIVE_CANVAS,
@@ -114,7 +117,7 @@ fun buildWorkspaceHubItems(state: WorkspaceHubState): List<WorkspaceHubItem> = b
         add(
             WorkspaceHubItem(
                 id = WorkspaceModuleId.OPERATIONS_HUB,
-                title = "Operations Hub",
+                title = OPERATIONS_MODULE_LABEL,
                 subtitle = if (state.pendingHandoffsCount > 0) {
                     "${state.pendingHandoffsCount} pending"
                 } else {
@@ -189,7 +192,7 @@ fun WorkspaceHubScreen(
             .navigationBarsPadding(),
     ) {
         AuraTopBar(
-            title = "Workspace",
+            title = HUB_SCREEN_TITLE,
             subtitle = "${items.size} active modules",
             onNavigateBack = onBack,
         )
@@ -217,7 +220,7 @@ fun WorkspaceHubScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "No workspace modules enabled for this server.",
+                            text = "No hub modules enabled for this server.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.ink3,
                         )

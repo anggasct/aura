@@ -496,7 +496,7 @@ private fun UnifiedDeviceNodeCard(
         if (workspaces.isNotEmpty()) {
             HorizontalDivider(color = c.hairline)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("WORKSPACES", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                Text("SHARED FOLDERS", style = MaterialTheme.typography.labelSmall, color = c.ink3)
                 workspaces.forEach { ws ->
                     Row(
                         modifier = Modifier

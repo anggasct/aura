@@ -109,7 +109,6 @@ import dev.aura.mobile.protocol.ActivityRunItem
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.ClarificationView
-import dev.aura.mobile.protocol.ExecutionTarget
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
 import dev.aura.mobile.storage.OutboxMessage
@@ -159,8 +158,10 @@ import dev.aura.mobile.ui.state.panelHudProgressFraction
 import dev.aura.mobile.ui.state.panelHudSubtitle
 import dev.aura.mobile.ui.state.panelsForSession
 import dev.aura.mobile.ui.state.parseApprovalTargetMetadata
-import dev.aura.mobile.ui.state.RemoteTargetStatus
-import dev.aura.mobile.ui.state.resolveComposerTargetState
+import dev.aura.mobile.ui.state.ProjectTargetStatus
+import dev.aura.mobile.ui.state.projectAccentColor
+import dev.aura.mobile.ui.state.projectIconVector
+import dev.aura.mobile.ui.state.resolveActiveProjectTargetState
 import dev.aura.mobile.ui.state.resolveLiveActivityBanner
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
@@ -203,8 +204,9 @@ fun ChatScreen(
     onSelectTierHint: (String?) -> Unit = {},
     onSelectEffortHint: (String?) -> Unit = {},
     onSelectDeliveryMode: (String) -> Unit = {},
-    onSelectExecutionTarget: (ExecutionTarget) -> Unit = {},
-    onCheckNodeTargets: () -> Unit = {},
+    onSelectProject: (String?) -> Unit = {},
+    onOpenAddProject: () -> Unit = {},
+    onCheckProjectStatus: () -> Unit = {},
     onOpenRewind: () -> Unit = {},
     onOpenLiveAgents: () -> Unit = {},
     onOpenRunDetail: (ActivityRunItem, RunDetailTab) -> Unit = { _, _ -> },
@@ -408,6 +410,9 @@ fun ChatScreen(
         a
     }
     var showTurnControlsSheet by remember { mutableStateOf(false) }
+    val activeProjectTarget = remember(state.activeProjectId, state.projects, state.nodeTargets) {
+        resolveActiveProjectTargetState(state.activeProjectId, state.projects, state.nodeTargets)
+    }
 
     Column(
         modifier = Modifier
@@ -421,51 +426,129 @@ fun ChatScreen(
             navigationContentDescription = "Menu",
             showBottomDivider = false,
             titleContent = {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(AuraRadius.Md))
-                        .clickable(role = Role.Button, onClick = onOpenPersonaSheet)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.Center,
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(AuraRadius.Md))
+                            .clickable(role = Role.Button, onClick = onOpenPersonaSheet)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .alpha(connDotAlpha)
-                                .clip(CircleShape)
-                                .background(
-                                    if (state.connectionState == RealtimeConnectionState.CONNECTED) c.ok else c.warn,
-                                ),
-                        )
-                        Text(
-                            text = personaTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = c.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Icon(
-                            AuraIcons.ChevronDown,
-                            contentDescription = "Switch persona",
-                            tint = c.ink3,
-                            modifier = Modifier.size(14.dp),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .alpha(connDotAlpha)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (state.connectionState == RealtimeConnectionState.CONNECTED) c.ok else c.warn,
+                                    ),
+                            )
+                            Text(
+                                text = personaTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                AuraIcons.ChevronDown,
+                                contentDescription = "Switch persona",
+                                tint = c.ink3,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        if (activeSessionTitle.isNotBlank()) {
+                            Text(
+                                text = activeSessionTitle,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                                color = c.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                    if (activeSessionTitle.isNotBlank()) {
-                        Text(
-                            text = activeSessionTitle,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
-                            color = c.ink3,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+
+                    val pillAccent = activeProjectTarget.project?.let { projectAccentColor(it.color, c.isDark) }
+                    val pillDotColor = when (activeProjectTarget.status) {
+                        ProjectTargetStatus.NODE_ONLINE -> c.ok
+                        ProjectTargetStatus.NODE_HALTED -> c.danger
+                        ProjectTargetStatus.NODE_OFFLINE, ProjectTargetStatus.NODE_DRIFT, ProjectTargetStatus.ARCHIVED -> c.warn
+                        else -> null
+                    }
+                    val pillBorder = when {
+                        activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED -> c.danger.copy(alpha = 0.55f)
+                        activeProjectTarget.isAlert -> c.warn.copy(alpha = 0.55f)
+                        pillAccent != null -> pillAccent.copy(alpha = 0.45f)
+                        else -> c.hairline
+                    }
+                    val pillBg = when {
+                        activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED -> c.dangerBg
+                        activeProjectTarget.isAlert -> c.warnBg
+                        else -> c.surface
+                    }
+                    val pillText = buildString {
+                        append(activeProjectTarget.pillLabel)
+                        activeProjectTarget.pillBadge?.let {
+                            append(" · ")
+                            append(it)
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable(role = Role.Button) { showTurnControlsSheet = true }
+                            .semantics { contentDescription = "Active project $pillText" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .height(30.dp)
+                                .widthIn(max = 156.dp)
+                                .clip(CircleShape)
+                                .background(pillBg)
+                                .border(1.dp, pillBorder, CircleShape)
+                                .padding(horizontal = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (pillDotColor != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(pillDotColor),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (activeProjectTarget.isGeneral) {
+                                        AuraIcons.Sparkles
+                                    } else {
+                                        projectIconVector(activeProjectTarget.project?.icon.orEmpty())
+                                    },
+                                    contentDescription = null,
+                                    tint = pillAccent ?: c.ink2,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                            Text(
+                                text = pillText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = if (activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED) c.danger else c.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             },
@@ -787,11 +870,8 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val hasInput = draft.isNotBlank() || state.pendingAttachments.isNotEmpty()
-                val composerTargetState = remember(state.activeExecutionTarget, state.nodeTargets) {
-                    resolveComposerTargetState(state.activeExecutionTarget, state.nodeTargets)
-                }
                 val submitCurrentDraft = {
-                    if (hasInput && !composerTargetState.sendBlocked) {
+                    if (hasInput && !activeProjectTarget.sendBlocked) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val textToSend = draft
                         onDraftChange("")
@@ -855,17 +935,14 @@ fun ChatScreen(
                     selectedEffortHint = state.selectedEffortHint,
                     selectedSkill = state.selectedSkill,
                     deliveryMode = state.deliveryMode,
-                    executionTarget = state.activeExecutionTarget,
-                    nodeTargets = state.nodeTargets,
                     onClearTier = { onSelectTierHint(null) },
                     onClearEffort = { onSelectEffortHint(null) },
                     onClearSkill = onClearSkill,
                     onClearDeliveryMode = { onSelectDeliveryMode(DeliveryModeOptions.first().mode) },
-                    onClearExecutionTarget = { onSelectExecutionTarget(ExecutionTarget.Station) },
                 )
 
-                if (composerTargetState.sendBlocked) {
-                    val isHalted = composerTargetState.status == RemoteTargetStatus.HALTED
+                if (activeProjectTarget.sendBlocked) {
+                    val isHalted = activeProjectTarget.status == ProjectTargetStatus.NODE_HALTED
                     val bannerAccent = if (isHalted) c.danger else c.warn
                     val bannerBg = if (isHalted) c.dangerBg else c.warnBg
                     Column(
@@ -888,7 +965,7 @@ fun ChatScreen(
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                text = composerTargetState.blockReason ?: "Selected node is unavailable.",
+                                text = activeProjectTarget.blockReason ?: "Selected project is unavailable.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.ink,
                                 modifier = Modifier.weight(1f),
@@ -899,16 +976,16 @@ fun ChatScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             AuraPillChip(
-                                label = "Switch to Station",
+                                label = "Switch to General",
                                 selected = true,
                                 compact = true,
-                                onClick = { onSelectExecutionTarget(ExecutionTarget.Station) },
+                                onClick = { onSelectProject(null) },
                             )
                             AuraPillChip(
-                                label = "Check Node",
+                                label = "Check Status",
                                 compact = true,
                                 leadingIcon = AuraIcons.Retry,
-                                onClick = onCheckNodeTargets,
+                                onClick = onCheckProjectStatus,
                             )
                         }
                     }
@@ -1045,11 +1122,10 @@ fun ChatScreen(
                             selectedEffortHint = state.selectedEffortHint,
                             selectedSkill = state.selectedSkill,
                             deliveryMode = state.deliveryMode,
-                            executionTarget = state.activeExecutionTarget,
                         ),
-                        dotColor = when (composerTargetState.status) {
-                            RemoteTargetStatus.HALTED -> c.danger
-                            RemoteTargetStatus.OFFLINE, RemoteTargetStatus.DRIFT, RemoteTargetStatus.UNAPPROVED -> c.warn
+                        dotColor = when (activeProjectTarget.status) {
+                            ProjectTargetStatus.NODE_HALTED -> c.danger
+                            ProjectTargetStatus.NODE_OFFLINE, ProjectTargetStatus.NODE_DRIFT, ProjectTargetStatus.ARCHIVED -> c.warn
                             else -> c.ok
                         },
                         onClick = { showTurnControlsSheet = true },
@@ -1110,7 +1186,7 @@ fun ChatScreen(
                     }
                     ComposerActionButton(
                         mode = actionMode,
-                        sendEnabled = !composerTargetState.sendBlocked,
+                        sendEnabled = !activeProjectTarget.sendBlocked,
                         onSend = submitCurrentDraft,
                         onLongPressSend = if (state.turnRunning) {
                             {
@@ -1143,13 +1219,21 @@ fun ChatScreen(
             selectedEffortHint = state.selectedEffortHint,
             selectedSkill = state.selectedSkill,
             deliveryMode = state.deliveryMode,
-            executionTarget = state.activeExecutionTarget,
+            activeProjectId = state.activeProjectId,
+            projects = state.projects,
             nodeTargets = state.nodeTargets,
             hasTimeline = !state.isReadOnlyCrossChannel && timeline.isNotEmpty(),
             onSelectTierHint = onSelectTierHint,
             onSelectEffortHint = onSelectEffortHint,
             onSelectDeliveryMode = onSelectDeliveryMode,
-            onSelectExecutionTarget = onSelectExecutionTarget,
+            onSelectProject = { pid ->
+                onSelectProject(pid)
+                showTurnControlsSheet = false
+            },
+            onOpenAddProject = {
+                showTurnControlsSheet = false
+                onOpenAddProject()
+            },
             onOpenSkillPicker = {
                 showTurnControlsSheet = false
                 onOpenSkillPicker()
@@ -1160,7 +1244,6 @@ fun ChatScreen(
                 onOpenRewind()
             },
             onResetAll = {
-                onSelectExecutionTarget(ExecutionTarget.Station)
                 onSelectTierHint(null)
                 onSelectEffortHint(null)
                 onSelectDeliveryMode(DeliveryModeOptions.first().mode)

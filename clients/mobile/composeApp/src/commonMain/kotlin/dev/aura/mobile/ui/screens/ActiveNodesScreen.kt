@@ -46,6 +46,8 @@ import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
+const val REMOTE_NODE_FOLDERS_LABEL: String = "Folders"
+
 @Composable
 fun ActiveNodesScreen(
     activeTab: ActiveNodesTab,
@@ -170,7 +172,7 @@ fun ActiveNodesScreen(
                         ) {
                             HubEmptyState(
                                 title = "No remote nodes paired yet",
-                                subtitle = "Pair an Executor laptop or Standalone Mesh workstation to run remote workspace tasks directly from chat.",
+                                subtitle = "Pair an Executor laptop or Standalone Mesh workstation to run remote folder tasks directly from chat.",
                             )
                             AuraActionButton(
                                 label = "Add / Pair Node",
@@ -291,6 +293,13 @@ private fun ActiveNodeOperationalCard(
             )
             if (node.meshNodeId.isNotBlank()) {
                 StatusChip(text = "Mesh · ${node.meshStatus.ifBlank { "standby" }}", fg = c.ink2, bg = c.surface2)
+            }
+            if (approvedWorkspaces.isNotEmpty()) {
+                StatusChip(
+                    text = "${approvedWorkspaces.size} ${if (approvedWorkspaces.size == 1) "Folder" else REMOTE_NODE_FOLDERS_LABEL}",
+                    fg = c.ink2,
+                    bg = c.surface2,
+                )
             }
             approvedWorkspaces.forEach { ws ->
                 StatusChip(

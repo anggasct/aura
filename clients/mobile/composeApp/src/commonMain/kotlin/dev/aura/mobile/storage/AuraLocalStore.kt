@@ -28,7 +28,7 @@ data class OutboxMessage(
     val tierHint: String? = null,
     val effortHint: String? = null,
     val skill: String? = null,
-    val executionTarget: dev.aura.mobile.protocol.ExecutionTarget? = null,
+    val projectId: String? = null,
     val state: OutboxState = OutboxState.QUEUED,
     val attempts: Int = 0,
     val createdAtMs: Long,

@@ -62,7 +62,9 @@ import dev.aura.mobile.protocol.CronRunItem
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.WsConfigRestartRequiredPayload
 import dev.aura.mobile.protocol.WsConfigUpdatedPayload
-import dev.aura.mobile.protocol.ExecutionTarget
+import dev.aura.mobile.protocol.AddProjectFolderRequest
+import dev.aura.mobile.protocol.CreateProjectRequest
+import dev.aura.mobile.protocol.CreateSessionRequest
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.GovernanceParsers
 import dev.aura.mobile.protocol.HubFrame
@@ -85,7 +87,15 @@ import dev.aura.mobile.protocol.NodePolicyUpdatedPayload
 import dev.aura.mobile.protocol.NodePresenceChangedPayload
 import dev.aura.mobile.protocol.NodeTargetItem
 import dev.aura.mobile.protocol.NodeUsageLogEntry
-import dev.aura.mobile.protocol.executionTarget
+import dev.aura.mobile.protocol.ProjectChangedPayload
+import dev.aura.mobile.protocol.ProjectFolderInput
+import dev.aura.mobile.protocol.ProjectFolderSummary
+import dev.aura.mobile.protocol.ProjectSummary
+import dev.aura.mobile.protocol.StationGrantChallengeRequest
+import dev.aura.mobile.protocol.StationGrantFolderSpec
+import dev.aura.mobile.protocol.UpdateProjectFolderRequest
+import dev.aura.mobile.protocol.UpdateProjectRequest
+import dev.aura.mobile.protocol.ValidatePathRequest
 import dev.aura.mobile.protocol.OperationDataParser
 import dev.aura.mobile.protocol.OperationExecuteOutcome
 import dev.aura.mobile.protocol.OperationPreviewStaleException
@@ -185,6 +195,7 @@ enum class AppRoute {
     SMART_HOME,
     VOICE,
     SETTINGS,
+    PROJECTS,
     CONFIG_CONTROL,
     DEVICES_AND_NODES,
     DEVICE_CAPABILITIES,
@@ -269,7 +280,12 @@ data class AuraUiState(
     val selectedTierHint: String? = null,
     val selectedEffortHint: String? = null,
     val selectedSkill: String? = null,
-    val activeExecutionTarget: ExecutionTarget = ExecutionTarget.Station,
+    val activeProjectId: String? = null,
+    val projects: List<ProjectSummary> = emptyList(),
+    val generalSessionCount: Int = 0,
+    val drawerGroupingModeOverride: SessionDrawerGroupingMode? = null,
+    val addProjectSheet: AddProjectSheetState = AddProjectSheetState(),
+    val projectsManagement: ProjectsManagementState = ProjectsManagementState(),
     val nodeTargets: List<NodeTargetItem> = emptyList(),
     val nodeTargetsLoading: Boolean = false,
     val nodeTargetsError: String? = null,
@@ -579,7 +595,7 @@ class AuraAppController(
                     activeSessionId = activeId,
                     activeSessionOrigin = firstSession?.origin?.ifBlank { "app" } ?: "app",
                     activeSessionTainted = firstSession?.tainted ?: false,
-                    activeExecutionTarget = firstSession?.executionTarget() ?: ExecutionTarget.Station,
+                    activeProjectId = firstSession?.projectId?.takeIf { pid -> pid.isNotBlank() },
                     deliveryMode = firstSession?.deliveryMode ?: paired.defaultDeliveryMode,
                     defaultDeliveryMode = paired.defaultDeliveryMode,
                     sessions = cachedSessions,
@@ -811,7 +827,7 @@ class AuraAppController(
                 activeSessionId = newSession,
                 activeSessionOrigin = "app",
                 activeSessionTainted = false,
-                activeExecutionTarget = ExecutionTarget.Station,
+                activeProjectId = null,
                 events = emptyList(),
                 outbox = emptyList(),
                 streamingBuffer = "",
@@ -974,7 +990,7 @@ class AuraAppController(
                 activeSessionId = newSession,
                 activeSessionOrigin = "app",
                 activeSessionTainted = false,
-                activeExecutionTarget = ExecutionTarget.Station,
+                activeProjectId = null,
                 events = emptyList(),
                 outbox = emptyList(),
                 streamingBuffer = "",
@@ -1011,7 +1027,7 @@ class AuraAppController(
                     activePersona = session.agentId.ifBlank { "main" },
                     activeSessionOrigin = session.origin.ifBlank { "app" },
                     activeSessionTainted = session.tainted,
-                    activeExecutionTarget = session.executionTarget(),
+                    activeProjectId = session.projectId?.takeIf { pid -> pid.isNotBlank() },
                     deliveryMode = session.deliveryMode.ifBlank { "queue" },
                     events = seeded.events,
                     sessionHasMoreBefore = nextHasMore,
@@ -1081,13 +1097,17 @@ class AuraAppController(
         val tierHint = _state.value.selectedTierHint
         val effortHint = _state.value.selectedEffortHint
         val pinnedSkill = _state.value.selectedSkill
-        val executionTarget = _state.value.activeExecutionTarget
+        val activeProjectId = _state.value.activeProjectId?.trim()?.takeIf { it.isNotEmpty() }
 
-        if (executionTarget.isRemoteNode) {
-            val targetState = resolveComposerTargetState(executionTarget, _state.value.nodeTargets)
+        if (activeProjectId != null) {
+            val targetState = resolveActiveProjectTargetState(
+                activeProjectId = activeProjectId,
+                projects = _state.value.projects,
+                nodeTargets = _state.value.nodeTargets,
+            )
             if (targetState.sendBlocked) {
                 showToast(
-                    targetState.blockReason ?: "Selected remote node is unavailable. Switch to Station to send.",
+                    targetState.blockReason ?: "Selected project is unavailable. Switch to General to send.",
                     isError = true,
                 )
                 return
@@ -1121,7 +1141,7 @@ class AuraAppController(
                                 text = clean,
                                 tierHint = tierHint,
                                 effortHint = effortHint,
-                                executionTarget = executionTarget,
+                                projectId = activeProjectId,
                             ),
                             idempotencyKey = key,
                         )
@@ -1158,7 +1178,7 @@ class AuraAppController(
                 tierHint = tierHint,
                 effortHint = effortHint,
                 skill = pinnedSkill,
-                executionTarget = executionTarget,
+                projectId = activeProjectId,
             )
             val isOnline = _state.value.connectionState != RealtimeConnectionState.DISCONNECTED
             _state.update {
@@ -2745,7 +2765,8 @@ class AuraAppController(
         } catch (e: AppApiException) {
             val remaining = if (targetSid.isNotBlank()) localStore.listOutboxForSession(targetSid) else emptyList()
             _state.update { st ->
-                val targetId = st.activeExecutionTarget.deviceId
+                val activeProj = st.activeProjectId?.let { pid -> st.projects.firstOrNull { it.id == pid } }
+                val targetId = activeProj?.deviceId
                 val updatedTargets = if (e.statusCode == 409 && !targetId.isNullOrBlank()) {
                     st.nodeTargets.map { node ->
                         if (node.deviceId != targetId) {
@@ -2754,6 +2775,8 @@ class AuraAppController(
                             node.copy(panicHalted = true)
                         } else if (e.errorCode == "remote_node_offline") {
                             node.copy(online = false)
+                        } else if (e.errorCode == "remote_node_manifest_drift") {
+                            node.copy(manifestDrift = true)
                         } else {
                             node
                         }
@@ -2765,16 +2788,26 @@ class AuraAppController(
                 val withTargets = tracked.copy(nodeTargets = updatedTargets)
                 if (withTargets.activeSessionId != targetSid) withTargets else withTargets.copy(outbox = remaining)
             }
-            if (e.statusCode == 409 && (e.errorCode == "remote_node_offline" || e.errorCode == "remote_node_halted")) {
+            if (e.statusCode == 409 && (
+                e.errorCode == "project_archived" ||
+                    e.errorCode == "project_root_unavailable" ||
+                    e.errorCode == "remote_node_offline" ||
+                    e.errorCode == "remote_node_halted" ||
+                    e.errorCode == "remote_node_manifest_drift"
+                )
+            ) {
                 showToast(
-                    if (e.errorCode == "remote_node_halted") {
-                        "Target node is halted. Resume it or switch to Station."
-                    } else {
-                        "Target node went offline. Switch to Station or check the node."
+                    when (e.errorCode) {
+                        "project_archived" -> "Project is archived. Switch to General or unarchive it."
+                        "project_root_unavailable" -> "Project folder is unavailable on Station."
+                        "remote_node_halted" -> "Target node is halted. Resume it or switch to General."
+                        "remote_node_manifest_drift" -> "Target node folders drifted. Re-approve in Devices & Nodes."
+                        else -> "Target node went offline. Switch to General or check the node."
                     },
                     isError = true,
                 )
                 refreshNodeTargets()
+                refreshProjects()
             }
         } catch (_: Exception) {
             _state.update { it.withTurnRunning(targetSid.ifBlank { it.activeSessionId }, false) }
@@ -2823,6 +2856,15 @@ class AuraAppController(
                         null
                     }
                 }
+                val projectsDeferred = async {
+                    try {
+                        api.listProjects(paired.baseUrl, paired.credential, includeArchived = _state.value.projectsManagement.showArchived)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
                 val sessionsResp = sessionsDeferred.await()
                 val approvals = approvalsDeferred.await()
                 val clarifications = clarificationsDeferred.await()
@@ -2830,6 +2872,16 @@ class AuraAppController(
                 val canvasResp = canvasDeferred.await()
                 val activityResp = activityDeferred.await()
                 val nodeTargetsResp = nodeTargetsDeferred.await()
+                val projectsResp = projectsDeferred.await()
+                if (projectsResp != null) {
+                    _state.update { st ->
+                        st.copy(
+                            projects = sortProjectsForDisplay(projectsResp.projects),
+                            generalSessionCount = projectsResp.generalSessionCount,
+                            projectsManagement = st.projectsManagement.copy(loading = false, error = null),
+                        )
+                    }
+                }
                 if (nodeTargetsResp != null) {
                     _state.update { st ->
                         st.copy(
@@ -3297,6 +3349,60 @@ class AuraAppController(
                         if (payload != null) {
                             _state.update { st ->
                                 st.copy(nodeTargets = applyNodePresenceChanged(st.nodeTargets, payload))
+                            }
+                        }
+                    }
+                    "project.changed" -> {
+                        val payload = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement(ProjectChangedPayload.serializer(), it) }.getOrNull()
+                        }
+                        if (payload != null) {
+                            val deletedId = if (payload.action.equals("deleted", ignoreCase = true)) {
+                                payload.projectId.ifBlank { payload.project?.id.orEmpty() }
+                            } else {
+                                ""
+                            }
+                            val updatedProject = if (deletedId.isBlank()) payload.project else null
+                            _state.update { st ->
+                                val nextProjects = applyProjectChanged(st.projects, payload)
+                                val nextSessions = when {
+                                    deletedId.isNotBlank() -> st.sessions.map { s ->
+                                        if (s.projectId == deletedId) {
+                                            s.copy(
+                                                projectId = null,
+                                                projectSlug = null,
+                                                projectName = null,
+                                                projectHostKind = null,
+                                                projectFolderCount = 0,
+                                            )
+                                        } else {
+                                            s
+                                        }
+                                    }
+                                    updatedProject != null -> st.sessions.map { s ->
+                                        if (s.projectId == updatedProject.id) {
+                                            s.copy(
+                                                projectSlug = updatedProject.slug,
+                                                projectName = updatedProject.name,
+                                                projectHostKind = updatedProject.hostKind,
+                                                projectFolderCount = updatedProject.folders.size,
+                                            )
+                                        } else {
+                                            s
+                                        }
+                                    }
+                                    else -> st.sessions
+                                }
+                                val nextActiveProjectId = if (deletedId.isNotBlank() && st.activeProjectId == deletedId) {
+                                    null
+                                } else {
+                                    st.activeProjectId
+                                }
+                                st.copy(
+                                    projects = nextProjects,
+                                    sessions = nextSessions,
+                                    activeProjectId = nextActiveProjectId,
+                                )
                             }
                         }
                     }
@@ -9261,82 +9367,128 @@ class AuraAppController(
         }
     }
 
-    fun selectExecutionTarget(target: ExecutionTarget) {
-        val normalized = if (target.isRemoteNode) {
-            val node = _state.value.nodeTargets.firstOrNull { it.deviceId == target.deviceId }
-            val resolvedWorkspace = target.workspaceAlias?.takeIf { it.isNotBlank() }
-                ?: node?.approvedWorkspaces?.singleOrNull()?.alias
-            ExecutionTarget.node(target.deviceId.orEmpty(), resolvedWorkspace)
-        } else {
-            ExecutionTarget.Station
+    fun selectActiveProject(projectId: String?) {
+        val cleanId = projectId?.trim()?.takeIf { it.isNotEmpty() }
+        val targetProject = cleanId?.let { id -> _state.value.projects.firstOrNull { it.id == id } }
+        val cur = _state.value
+        val sessionId = cur.activeSessionId
+        val prevActiveProjectId = cur.activeProjectId
+        val prevSession = cur.sessions.firstOrNull { it.id == sessionId }
+        _state.update { st ->
+            val updatedSessions = if (sessionId.isNotBlank()) {
+                st.sessions.map { s ->
+                    if (s.id == sessionId) {
+                        s.copy(
+                            projectId = cleanId,
+                            projectSlug = targetProject?.slug,
+                            projectName = targetProject?.name,
+                            projectHostKind = targetProject?.hostKind,
+                            projectFolderCount = targetProject?.folders?.size ?: 0,
+                        )
+                    } else {
+                        s
+                    }
+                }
+            } else {
+                st.sessions
+            }
+            st.copy(
+                activeProjectId = cleanId,
+                sessions = updatedSessions,
+            )
         }
-        _state.update { it.copy(activeExecutionTarget = normalized) }
         val paired = _state.value.paired ?: return
-        val sessionId = _state.value.activeSessionId
-        if (sessionId.isBlank() || _state.value.isReadOnlyCrossChannel) return
+        if (sessionId.isBlank() || cur.isReadOnlyCrossChannel) return
+        val sessionExistsOnServer = cur.sessions.any { it.id == sessionId }
+        if (!sessionExistsOnServer) return
+        val rollback = {
+            _state.update { st ->
+                val restoredSessions = if (prevSession != null) {
+                    st.sessions.map { s ->
+                        if (s.id == sessionId) {
+                            s.copy(
+                                projectId = prevSession.projectId,
+                                projectSlug = prevSession.projectSlug,
+                                projectName = prevSession.projectName,
+                                projectHostKind = prevSession.projectHostKind,
+                                projectFolderCount = prevSession.projectFolderCount,
+                            )
+                        } else {
+                            s
+                        }
+                    }
+                } else {
+                    st.sessions
+                }
+                st.copy(
+                    activeProjectId = if (st.activeSessionId == sessionId) prevActiveProjectId else st.activeProjectId,
+                    sessions = restoredSessions,
+                )
+            }
+        }
         scope.launch {
             try {
-                api.patchSessionExecutionTarget(
+                api.updateSessionProject(
                     baseUrl = paired.baseUrl,
                     credential = paired.credential,
                     sessionId = sessionId,
-                    executionTarget = normalized,
+                    projectId = cleanId,
                 )
             } catch (c: CancellationException) {
                 throw c
             } catch (e: AppApiException) {
+                rollback()
                 if (e.isRevokedOrExpired) {
                     handleRevoked()
                     return@launch
                 }
-                showToast(e.message.ifBlank { "Failed to persist execution target" }, isError = true)
+                showToast(e.message.ifBlank { "Failed to update session project" }, isError = true)
             } catch (e: Exception) {
-                showToast(e.message ?: "Failed to persist execution target", isError = true)
+                rollback()
+                showToast(e.message ?: "Failed to update session project", isError = true)
             }
         }
     }
 
     fun chatOnNode(deviceId: String, workspaceAlias: String? = null) {
+        val existingProject = _state.value.projects.firstOrNull { proj ->
+            !proj.archived &&
+                proj.isNodeHosted &&
+                proj.deviceId == deviceId &&
+                (workspaceAlias.isNullOrBlank() || proj.folders.any { it.workspaceAlias == workspaceAlias })
+        }
+        if (existingProject != null) {
+            createSessionInProject(existingProject.id)
+            return
+        }
         val node = _state.value.nodeTargets.firstOrNull { it.deviceId == deviceId }
-        val resolvedAlias = workspaceAlias?.takeIf { it.isNotBlank() }
-            ?: node?.approvedWorkspaces?.firstOrNull()?.alias
-        val target = ExecutionTarget.node(deviceId, resolvedAlias)
-        val cur = _state.value
-        val sessionId = if (cur.activeSessionId.isBlank() || cur.isReadOnlyCrossChannel) {
-            NativeSessionId.generate(cur.activePersona.ifBlank { "main" })
+        val ws = workspaceAlias?.let { alias -> node?.workspaces?.firstOrNull { it.alias == alias } }
+            ?: node?.approvedWorkspaces?.firstOrNull()
+        val draftFolders = if (ws != null && ws.ownerEnabled) {
+            listOf(
+                DraftProjectFolder(
+                    alias = ws.alias,
+                    location = ProjectFolderSummary.LOCATION_NODE,
+                    deviceId = deviceId,
+                    workspaceAlias = ws.alias,
+                    readOnly = ws.readOnly,
+                    isPrimary = true,
+                    sandboxPosture = ws.sandboxPosture,
+                ),
+            )
         } else {
-            cur.activeSessionId
+            emptyList()
         }
         _state.update {
             it.copy(
                 route = AppRoute.CHAT,
-                activeSessionId = sessionId,
-                activeSessionOrigin = "app",
-                activeExecutionTarget = target,
-                toastMessage = "Target: ${node?.displayName ?: deviceId}",
-                toastIsError = false,
+                addProjectSheet = AddProjectSheetState(
+                    visible = true,
+                    name = ws?.displayLabel ?: node?.displayName.orEmpty(),
+                    selectedHostOption = ProjectFolderHostOption.NODE,
+                    draftFolders = draftFolders,
+                ),
             )
-        }
-        val paired = _state.value.paired ?: return
-        scope.launch {
-            try {
-                api.patchSessionExecutionTarget(
-                    baseUrl = paired.baseUrl,
-                    credential = paired.credential,
-                    sessionId = sessionId,
-                    executionTarget = target,
-                )
-            } catch (c: CancellationException) {
-                throw c
-            } catch (e: AppApiException) {
-                if (e.isRevokedOrExpired) {
-                    handleRevoked()
-                    return@launch
-                }
-                showToast(e.message.ifBlank { "Failed to persist execution target" }, isError = true)
-            } catch (e: Exception) {
-                showToast(e.message ?: "Failed to persist execution target", isError = true)
-            }
         }
     }
 
@@ -9446,13 +9598,13 @@ class AuraAppController(
                     }
                     inspectApproval(resp.approvalTokenId)
                 } else {
-                    showToast("Workspace approval requested")
+                    showToast("Folder approval requested")
                     refreshNodeTargets()
                 }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
-                showToast(e.message ?: "Failed to request workspace approval", isError = true)
+                showToast(e.message ?: "Failed to request folder approval", isError = true)
             } finally {
                 _state.update { it.copy(busyNodeTargetId = null) }
             }
@@ -9480,12 +9632,12 @@ class AuraAppController(
                         },
                     )
                 }
-                showToast("Workspace disabled")
+                showToast("Folder disabled")
                 refreshNodeTargets()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
-                showToast(e.message ?: "Failed to disable workspace", isError = true)
+                showToast(e.message ?: "Failed to disable folder", isError = true)
             } finally {
                 _state.update { it.copy(busyNodeTargetId = null) }
             }
@@ -9540,6 +9692,1020 @@ class AuraAppController(
                 showToast(e.message ?: "Resume failed", isError = true)
             } finally {
                 _state.update { it.copy(busyNodeTargetId = null) }
+            }
+        }
+    }
+
+    fun openProjectsSettings(returnTo: AppRoute? = AppRoute.SETTINGS) {
+        navigate(AppRoute.PROJECTS, returnTo = returnTo)
+        refreshProjects(includeArchived = _state.value.projectsManagement.showArchived)
+        refreshNodeTargets()
+    }
+
+    fun setDrawerGroupingMode(mode: SessionDrawerGroupingMode) {
+        _state.update { it.copy(drawerGroupingModeOverride = mode) }
+    }
+
+    fun toggleShowArchivedProjects(showArchived: Boolean) {
+        _state.update {
+            it.copy(projectsManagement = it.projectsManagement.copy(showArchived = showArchived))
+        }
+        refreshProjects(includeArchived = showArchived)
+    }
+
+    fun refreshProjects(includeArchived: Boolean = _state.value.projectsManagement.showArchived) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update {
+                it.copy(projectsManagement = it.projectsManagement.copy(loading = true, error = null))
+            }
+            try {
+                val resp = api.listProjects(paired.baseUrl, paired.credential, includeArchived = includeArchived)
+                _state.update {
+                    it.copy(
+                        projects = sortProjectsForDisplay(resp.projects),
+                        generalSessionCount = resp.generalSessionCount,
+                        projectsManagement = it.projectsManagement.copy(loading = false, error = null),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        projectsManagement = it.projectsManagement.copy(
+                            loading = false,
+                            error = e.message.ifBlank { "Failed to load projects" },
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        projectsManagement = it.projectsManagement.copy(
+                            loading = false,
+                            error = e.message ?: "Failed to load projects",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun createSessionInProject(projectId: String?) {
+        val cleanProjectId = projectId?.trim()?.takeIf { it.isNotEmpty() }
+        val project = cleanProjectId?.let { pid -> _state.value.projects.firstOrNull { it.id == pid } }
+        val targetPersona = project?.defaultPersonaId?.takeIf { it.isNotBlank() }
+            ?: _state.value.activePersona.ifBlank { "main" }
+        val paired = _state.value.paired
+        if (paired == null) {
+            val localId = NativeSessionId.generate(targetPersona)
+            _state.update {
+                it.copy(
+                    route = AppRoute.CHAT,
+                    activePersona = targetPersona,
+                    activeSessionId = localId,
+                    activeSessionOrigin = "app",
+                    activeSessionTainted = false,
+                    activeProjectId = cleanProjectId,
+                    events = emptyList(),
+                    outbox = emptyList(),
+                    streamingBuffer = "",
+                    streamRefreshError = null,
+                    activeToolSteps = emptyList(),
+                )
+            }
+            return
+        }
+        scope.launch {
+            try {
+                val created = api.createSession(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = CreateSessionRequest(
+                        projectId = cleanProjectId,
+                        agentId = targetPersona,
+                    ),
+                ).session
+                localStore.upsertSessions(listOf(created))
+                _state.update { st ->
+                    val nextSessions = listOf(created) + st.sessions.filterNot { it.id == created.id }
+                    st.copy(
+                        route = AppRoute.CHAT,
+                        activePersona = created.agentId.ifBlank { targetPersona },
+                        activeSessionId = created.id,
+                        activeSessionOrigin = created.origin.ifBlank { "app" },
+                        activeSessionTainted = created.tainted,
+                        activeProjectId = created.projectId?.takeIf { it.isNotBlank() } ?: cleanProjectId,
+                        sessions = nextSessions,
+                        events = emptyList(),
+                        outbox = emptyList(),
+                        streamingBuffer = "",
+                        streamRefreshError = null,
+                        loadingSessionId = null,
+                        activeToolSteps = emptyList(),
+                        toastMessage = if (project != null) "New chat in ${project.name}" else "New chat in General",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                showToast(e.message.ifBlank { "Failed to start chat" }, isError = true)
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to start chat", isError = true)
+            }
+        }
+    }
+
+    fun moveSessionToProject(sessionId: String, projectId: String?) {
+        val paired = _state.value.paired ?: return
+        if (sessionId.isBlank()) return
+        val cleanProjectId = projectId?.trim()?.takeIf { it.isNotEmpty() }
+        val targetProject = cleanProjectId?.let { pid -> _state.value.projects.firstOrNull { it.id == pid } }
+        scope.launch {
+            try {
+                api.updateSessionProject(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    sessionId = sessionId,
+                    projectId = cleanProjectId,
+                )
+                val updatedList = _state.value.sessions.map { s ->
+                    if (s.id != sessionId) {
+                        s
+                    } else {
+                        s.copy(
+                            projectId = cleanProjectId,
+                            projectSlug = targetProject?.slug,
+                            projectName = targetProject?.name,
+                            projectHostKind = targetProject?.hostKind,
+                            projectFolderCount = targetProject?.folders?.size ?: 0,
+                        )
+                    }
+                }
+                updatedList.firstOrNull { it.id == sessionId }?.let { localStore.upsertSessions(listOf(it)) }
+                _state.update { st ->
+                    st.copy(
+                        sessions = updatedList,
+                        activeProjectId = if (st.activeSessionId == sessionId) cleanProjectId else st.activeProjectId,
+                        toastMessage = if (targetProject != null) "Moved to ${targetProject.name}" else "Moved to General",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                showToast(e.message.ifBlank { "Failed to move session" }, isError = true)
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to move session", isError = true)
+            }
+        }
+    }
+
+    fun openAddProjectSheet(editing: ProjectSummary? = null) {
+        _state.update {
+            it.copy(
+                addProjectSheet = if (editing == null) {
+                    AddProjectSheetState(visible = true)
+                } else {
+                    AddProjectSheetState(
+                        visible = true,
+                        editingProjectId = editing.id,
+                        name = editing.name,
+                        instructions = editing.instructions,
+                        defaultPersonaId = editing.defaultPersonaId.orEmpty(),
+                        defaultModelRoute = editing.defaultModelRoute.orEmpty(),
+                        color = editing.color,
+                        icon = editing.icon,
+                        pinned = editing.pinned,
+                    )
+                },
+            )
+        }
+    }
+
+    fun dismissAddProjectSheet() {
+        _state.update { it.copy(addProjectSheet = it.addProjectSheet.copy(visible = false)) }
+    }
+
+    fun updateAddProjectSheet(transform: (AddProjectSheetState) -> AddProjectSheetState) {
+        _state.update { st -> st.copy(addProjectSheet = transform(st.addProjectSheet)) }
+    }
+
+    fun validateDraftStationPath() {
+        val paired = _state.value.paired ?: return
+        val sheet = _state.value.addProjectSheet
+        val path = sheet.stationPathInput.trim()
+        if (path.isEmpty()) return
+        scope.launch {
+            _state.update {
+                it.copy(addProjectSheet = it.addProjectSheet.copy(validatingPath = true, error = null))
+            }
+            try {
+                val res = api.validateProjectPath(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = ValidatePathRequest(
+                        rootPath = path,
+                        projectId = sheet.editingProjectId,
+                    ),
+                )
+                _state.update { st ->
+                    val cur = st.addProjectSheet
+                    val nextName = if (cur.name.isBlank() && !res.suggestedName.isNullOrBlank()) {
+                        res.suggestedName
+                    } else {
+                        cur.name
+                    }
+                    val nextAlias = if (cur.stationAliasInput.isBlank() && !res.suggestedAlias.isNullOrBlank()) {
+                        res.suggestedAlias
+                    } else {
+                        cur.stationAliasInput
+                    }
+                    st.copy(
+                        addProjectSheet = cur.copy(
+                            name = nextName,
+                            stationAliasInput = nextAlias,
+                            validatingPath = false,
+                            pathValidation = res,
+                            error = if (!res.valid) (res.reason ?: res.errorCode ?: "Invalid path") else null,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        addProjectSheet = it.addProjectSheet.copy(
+                            validatingPath = false,
+                            error = e.message.ifBlank { "Path validation failed" },
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        addProjectSheet = it.addProjectSheet.copy(
+                            validatingPath = false,
+                            error = e.message ?: "Path validation failed",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun stageValidatedStationFolder() {
+        _state.update { st ->
+            val cur = st.addProjectSheet
+            val validation = cur.pathValidation
+            if (validation == null || !validation.valid) return@update st
+            if (cur.lockedHostLocation != null && cur.lockedHostLocation != ProjectFolderSummary.LOCATION_STATION) {
+                return@update st.copy(
+                    addProjectSheet = cur.copy(error = "All folders in one project must live on the same host."),
+                )
+            }
+            if (cur.draftFolders.size >= ProjectSummary.MAX_FOLDERS_PER_PROJECT) {
+                return@update st.copy(
+                    addProjectSheet = cur.copy(error = "Maximum ${ProjectSummary.MAX_FOLDERS_PER_PROJECT} folders per project."),
+                )
+            }
+            val canonical = validation.canonicalPath?.takeIf { it.isNotBlank() } ?: cur.stationPathInput.trim()
+            if (cur.draftFolders.any { it.rootPath == canonical }) {
+                return@update st.copy(
+                    addProjectSheet = cur.copy(error = "Folder already staged."),
+                )
+            }
+            val alias = cur.stationAliasInput.trim()
+                .ifBlank { validation.suggestedAlias.orEmpty() }
+                .ifBlank { canonical.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { "root" } }
+            val folder = DraftProjectFolder(
+                alias = alias,
+                location = ProjectFolderSummary.LOCATION_STATION,
+                rootPath = canonical,
+                readOnly = cur.stationReadOnly,
+                isPrimary = cur.draftFolders.isEmpty(),
+                sandboxPosture = validation.sandboxPosture,
+                isGitRepo = validation.isGitRepo,
+                requestDigest = validation.requestDigest,
+                rootDigestSha256 = validation.rootDigestSha256,
+                unlockChallenge = validation.unlockChallenge,
+            )
+            st.copy(
+                addProjectSheet = cur.copy(
+                    draftFolders = cur.draftFolders + folder,
+                    stationPathInput = "",
+                    stationAliasInput = "",
+                    stationReadOnly = false,
+                    pathValidation = null,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun stageRemoteNodeFolder(deviceId: String, workspaceAlias: String, readOnly: Boolean, sandboxPosture: String) {
+        _state.update { st ->
+            val cur = st.addProjectSheet
+            if (cur.lockedHostLocation != null && cur.lockedHostLocation != ProjectFolderSummary.LOCATION_NODE) {
+                return@update st.copy(
+                    addProjectSheet = cur.copy(error = "All folders in one project must live on the same host."),
+                )
+            }
+            if (cur.lockedDeviceId != null && cur.lockedDeviceId != deviceId) {
+                return@update st.copy(
+                    addProjectSheet = cur.copy(error = "All folders in one project must belong to the same Remote Node."),
+                )
+            }
+            if (cur.draftFolders.size >= ProjectSummary.MAX_FOLDERS_PER_PROJECT) {
+                return@update st.copy(
+                    addProjectSheet = cur.copy(error = "Maximum ${ProjectSummary.MAX_FOLDERS_PER_PROJECT} folders per project."),
+                )
+            }
+            if (cur.draftFolders.any { it.deviceId == deviceId && it.workspaceAlias == workspaceAlias }) {
+                return@update st
+            }
+            val folder = DraftProjectFolder(
+                alias = workspaceAlias,
+                location = ProjectFolderSummary.LOCATION_NODE,
+                deviceId = deviceId,
+                workspaceAlias = workspaceAlias,
+                readOnly = readOnly,
+                isPrimary = cur.draftFolders.isEmpty(),
+                sandboxPosture = sandboxPosture,
+            )
+            st.copy(
+                addProjectSheet = cur.copy(
+                    draftFolders = cur.draftFolders + folder,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun removeDraftFolder(index: Int) {
+        _state.update { st ->
+            val cur = st.addProjectSheet
+            if (index !in cur.draftFolders.indices) return@update st
+            val remaining = cur.draftFolders.filterIndexed { i, _ -> i != index }
+            val normalized = if (remaining.isNotEmpty() && remaining.none { it.isPrimary }) {
+                remaining.mapIndexed { i, f -> if (i == 0) f.copy(isPrimary = true) else f }
+            } else {
+                remaining
+            }
+            st.copy(addProjectSheet = cur.copy(draftFolders = normalized, error = null))
+        }
+    }
+
+    fun toggleDraftFolderReadOnly(index: Int) {
+        _state.update { st ->
+            val cur = st.addProjectSheet
+            if (index !in cur.draftFolders.indices) return@update st
+            val next = cur.draftFolders.mapIndexed { i, f ->
+                if (i == index) f.copy(readOnly = !f.readOnly) else f
+            }
+            st.copy(addProjectSheet = cur.copy(draftFolders = next))
+        }
+    }
+
+    fun setDraftFolderPrimary(index: Int) {
+        _state.update { st ->
+            val cur = st.addProjectSheet
+            if (index !in cur.draftFolders.indices) return@update st
+            val next = cur.draftFolders.mapIndexed { i, f -> f.copy(isPrimary = i == index) }
+            st.copy(addProjectSheet = cur.copy(draftFolders = next))
+        }
+    }
+
+    fun submitAddProjectSheet() {
+        val paired = _state.value.paired ?: return
+        val sheet = _state.value.addProjectSheet
+        val cleanName = sheet.name.trim()
+        if (cleanName.isEmpty()) {
+            _state.update { it.copy(addProjectSheet = it.addProjectSheet.copy(error = "Project name is required.")) }
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(addProjectSheet = it.addProjectSheet.copy(submitting = true, error = null)) }
+            try {
+                val editingId = sheet.editingProjectId
+                if (!editingId.isNullOrBlank()) {
+                    val updated = api.updateProject(
+                        baseUrl = paired.baseUrl,
+                        credential = paired.credential,
+                        projectId = editingId,
+                        request = UpdateProjectRequest(
+                            name = cleanName,
+                            instructions = sheet.instructions.trim(),
+                            defaultPersonaId = sheet.defaultPersonaId.trim(),
+                            defaultModelRoute = sheet.defaultModelRoute.trim(),
+                            color = sheet.color.trim(),
+                            icon = sheet.icon.trim(),
+                            pinned = sheet.pinned,
+                        ),
+                    ).project
+                    _state.update { st ->
+                        st.copy(
+                            projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated),
+                            addProjectSheet = AddProjectSheetState(visible = false),
+                            toastMessage = "Updated ${updated.name}",
+                            toastIsError = false,
+                        )
+                    }
+                    return@launch
+                }
+
+                val folderInputs = sheet.draftFolders.map { df ->
+                    ProjectFolderInput(
+                        alias = df.alias.trim().takeIf { it.isNotEmpty() },
+                        location = df.location,
+                        rootPath = df.rootPath,
+                        deviceId = df.deviceId,
+                        workspaceAlias = df.workspaceAlias,
+                        readOnly = df.readOnly,
+                        isPrimary = df.isPrimary,
+                    )
+                }.takeIf { it.isNotEmpty() }
+
+                val stationFolders = sheet.draftFolders.filter { it.isStation }
+                val singleStation = stationFolders.singleOrNull()
+                var requestDigest: String? = null
+                var previewDigest: String? = null
+                var unlockProof: dev.aura.mobile.protocol.UnlockProof? = null
+                if (stationFolders.isNotEmpty()) {
+                    val grant = api.requestStationGrantChallenge(
+                        baseUrl = paired.baseUrl,
+                        credential = paired.credential,
+                        request = StationGrantChallengeRequest(
+                            action = "create_project",
+                            folders = stationFolders.map { df ->
+                                StationGrantFolderSpec(
+                                    rootPath = df.rootPath.orEmpty(),
+                                    readOnly = df.readOnly,
+                                )
+                            },
+                        ),
+                    )
+                    val promptSubtitle = if (singleStation != null) {
+                        singleStation.rootPath ?: cleanName
+                    } else {
+                        val paths = stationFolders.mapNotNull { it.rootPath?.takeIf { p -> p.isNotBlank() } }
+                        "${stationFolders.size} Station folders: ${paths.joinToString(", ")}"
+                    }
+                    requestDigest = grant.requestDigest
+                    previewDigest = grant.previewDigest
+                    unlockProof = approvalCoordinator.signStationFolderUnlock(
+                        existingChallenge = grant.unlockChallenge,
+                        requestDigest = grant.requestDigest,
+                        previewDigest = grant.previewDigest,
+                        promptTitle = if (singleStation != null) {
+                            "Authorize Station Folder"
+                        } else {
+                            "Authorize ${stationFolders.size} Station Folders"
+                        },
+                        promptSubtitle = promptSubtitle,
+                    )
+                }
+
+                val created = api.createProject(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = CreateProjectRequest(
+                        name = cleanName,
+                        instructions = sheet.instructions.trim().takeIf { it.isNotEmpty() },
+                        defaultPersonaId = sheet.defaultPersonaId.trim().takeIf { it.isNotEmpty() },
+                        defaultModelRoute = sheet.defaultModelRoute.trim().takeIf { it.isNotEmpty() },
+                        color = sheet.color.trim().takeIf { it.isNotEmpty() },
+                        icon = sheet.icon.trim().takeIf { it.isNotEmpty() },
+                        pinned = sheet.pinned,
+                        folders = folderInputs,
+                        requestDigest = requestDigest,
+                        previewDigest = previewDigest,
+                        unlockProof = unlockProof,
+                    ),
+                ).project
+                _state.update { st ->
+                    st.copy(
+                        projects = sortProjectsForDisplay(st.projects.filterNot { it.id == created.id } + created),
+                        addProjectSheet = AddProjectSheetState(visible = false),
+                        toastMessage = "Created ${created.name}",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        addProjectSheet = it.addProjectSheet.copy(
+                            submitting = false,
+                            error = e.message.ifBlank { "Failed to save project" },
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        addProjectSheet = it.addProjectSheet.copy(
+                            submitting = false,
+                            error = e.message ?: "Failed to save project",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun togglePinProject(project: ProjectSummary) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyProjectId = project.id)) }
+            try {
+                val updated = api.updateProject(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    projectId = project.id,
+                    request = UpdateProjectRequest(pinned = !project.pinned),
+                ).project
+                _state.update { st ->
+                    st.copy(
+                        projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update project", isError = true)
+            } finally {
+                _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyProjectId = null)) }
+            }
+        }
+    }
+
+    fun setProjectArchived(projectId: String, archived: Boolean) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyProjectId = projectId)) }
+            try {
+                val updated = api.archiveProject(paired.baseUrl, paired.credential, projectId, archived).project
+                _state.update { st ->
+                    val nextList = if (archived && !st.projectsManagement.showArchived) {
+                        st.projects.filterNot { it.id == updated.id }
+                    } else {
+                        sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated)
+                    }
+                    st.copy(
+                        projects = nextList,
+                        toastMessage = if (archived) "Archived ${updated.name}" else "Restored ${updated.name}",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update archive status", isError = true)
+            } finally {
+                _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyProjectId = null)) }
+            }
+        }
+    }
+
+    fun deleteProject(projectId: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyProjectId = projectId)) }
+            try {
+                val resp = api.deleteProject(paired.baseUrl, paired.credential, projectId)
+                _state.update { st ->
+                    val nextSessions = st.sessions.map { s ->
+                        if (s.projectId == projectId) {
+                            s.copy(
+                                projectId = null,
+                                projectSlug = null,
+                                projectName = null,
+                                projectHostKind = null,
+                                projectFolderCount = 0,
+                            )
+                        } else {
+                            s
+                        }
+                    }
+                    val suffix = if (resp.detachedSessions > 0) {
+                        " · ${resp.detachedSessions} chat${if (resp.detachedSessions == 1) "" else "s"} moved to General"
+                    } else {
+                        ""
+                    }
+                    st.copy(
+                        projects = st.projects.filterNot { it.id == projectId },
+                        sessions = nextSessions,
+                        activeProjectId = if (st.activeProjectId == projectId) null else st.activeProjectId,
+                        toastMessage = "Project deleted$suffix",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to delete project", isError = true)
+            } finally {
+                _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyProjectId = null)) }
+            }
+        }
+    }
+
+    fun openAddFolderForProject(projectId: String?) {
+        _state.update {
+            it.copy(
+                projectsManagement = it.projectsManagement.copy(
+                    addingFolderForProjectId = projectId,
+                    folderPathInput = "",
+                    folderAliasInput = "",
+                    folderReadOnly = false,
+                    validatingFolderPath = false,
+                    folderPathValidation = null,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun updateProjectsManagement(transform: (ProjectsManagementState) -> ProjectsManagementState) {
+        _state.update { it.copy(projectsManagement = transform(it.projectsManagement)) }
+    }
+
+    fun validateProjectFolderPath(projectId: String) {
+        val paired = _state.value.paired ?: return
+        val path = _state.value.projectsManagement.folderPathInput.trim()
+        if (path.isEmpty()) return
+        scope.launch {
+            _state.update {
+                it.copy(projectsManagement = it.projectsManagement.copy(validatingFolderPath = true, error = null))
+            }
+            try {
+                val res = api.validateProjectPath(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = ValidatePathRequest(rootPath = path, projectId = projectId),
+                )
+                _state.update { st ->
+                    val pm = st.projectsManagement
+                    st.copy(
+                        projectsManagement = pm.copy(
+                            validatingFolderPath = false,
+                            folderPathValidation = res,
+                            folderAliasInput = pm.folderAliasInput.ifBlank { res.suggestedAlias.orEmpty() },
+                            error = if (!res.valid) (res.reason ?: res.errorCode ?: "Invalid path") else null,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        projectsManagement = it.projectsManagement.copy(
+                            validatingFolderPath = false,
+                            error = e.message ?: "Path validation failed",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun addStationFolderToProject(projectId: String) {
+        val paired = _state.value.paired ?: return
+        val pm = _state.value.projectsManagement
+        val validation = pm.folderPathValidation ?: return
+        if (!validation.valid) return
+        val canonical = validation.canonicalPath?.takeIf { it.isNotBlank() } ?: pm.folderPathInput.trim()
+        val alias = pm.folderAliasInput.trim().ifBlank { validation.suggestedAlias.orEmpty() }.takeIf { it.isNotEmpty() }
+        scope.launch {
+            _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyProjectId = projectId, error = null)) }
+            try {
+                val grant = api.requestStationGrantChallenge(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = StationGrantChallengeRequest(
+                        action = "add_folder",
+                        projectId = projectId,
+                        folders = listOf(
+                            StationGrantFolderSpec(
+                                rootPath = canonical,
+                                readOnly = pm.folderReadOnly,
+                            ),
+                        ),
+                    ),
+                )
+                val proof = approvalCoordinator.signStationFolderUnlock(
+                    existingChallenge = grant.unlockChallenge,
+                    requestDigest = grant.requestDigest,
+                    previewDigest = grant.previewDigest,
+                    promptTitle = "Authorize Station Folder",
+                    promptSubtitle = canonical,
+                )
+                val updated = api.addProjectFolder(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    projectId = projectId,
+                    request = AddProjectFolderRequest(
+                        alias = alias,
+                        location = ProjectFolderSummary.LOCATION_STATION,
+                        rootPath = canonical,
+                        readOnly = pm.folderReadOnly,
+                        requestDigest = grant.requestDigest,
+                        previewDigest = grant.previewDigest,
+                        unlockProof = proof,
+                    ),
+                ).project
+                _state.update { st ->
+                    st.copy(
+                        projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated),
+                        projectsManagement = st.projectsManagement.copy(
+                            busyProjectId = null,
+                            addingFolderForProjectId = null,
+                            folderPathInput = "",
+                            folderAliasInput = "",
+                            folderReadOnly = false,
+                            folderPathValidation = null,
+                        ),
+                        toastMessage = "Folder attached",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        projectsManagement = it.projectsManagement.copy(
+                            busyProjectId = null,
+                            error = e.message ?: "Failed to attach folder",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun addNodeFolderToProject(projectId: String, deviceId: String, workspaceAlias: String, readOnly: Boolean) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyProjectId = projectId, error = null)) }
+            try {
+                val updated = api.addProjectFolder(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    projectId = projectId,
+                    request = AddProjectFolderRequest(
+                        alias = workspaceAlias,
+                        location = ProjectFolderSummary.LOCATION_NODE,
+                        deviceId = deviceId,
+                        workspaceAlias = workspaceAlias,
+                        readOnly = readOnly,
+                    ),
+                ).project
+                _state.update { st ->
+                    st.copy(
+                        projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated),
+                        projectsManagement = st.projectsManagement.copy(
+                            busyProjectId = null,
+                            addingFolderForProjectId = null,
+                        ),
+                        toastMessage = "Remote folder attached",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to attach remote folder", isError = true)
+                _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyProjectId = null)) }
+            }
+        }
+    }
+
+    fun setProjectFolderPrimary(projectId: String, folderId: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = folderId)) }
+            try {
+                val updated = api.updateProjectFolder(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    projectId = projectId,
+                    folderId = folderId,
+                    request = UpdateProjectFolderRequest(isPrimary = true),
+                ).project
+                _state.update { st ->
+                    st.copy(projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated))
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to set primary folder", isError = true)
+            } finally {
+                _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = null)) }
+            }
+        }
+    }
+
+    fun toggleProjectFolderReadOnly(projectId: String, folder: ProjectFolderSummary) {
+        val paired = _state.value.paired ?: return
+        val nextReadOnly = !folder.readOnly
+        val wideningStation = folder.isStation && folder.readOnly && !nextReadOnly
+        scope.launch {
+            _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = folder.id)) }
+            try {
+                var requestDigest: String? = null
+                var previewDigest: String? = null
+                var unlockProof: dev.aura.mobile.protocol.UnlockProof? = null
+                if (wideningStation) {
+                    val path = folder.rootPath.orEmpty()
+                    val grant = api.requestStationGrantChallenge(
+                        baseUrl = paired.baseUrl,
+                        credential = paired.credential,
+                        request = StationGrantChallengeRequest(
+                            action = "update_folder",
+                            projectId = projectId,
+                            folderId = folder.id,
+                            folders = listOf(
+                                StationGrantFolderSpec(
+                                    rootPath = path,
+                                    readOnly = false,
+                                ),
+                            ),
+                        ),
+                    )
+                    requestDigest = grant.requestDigest
+                    previewDigest = grant.previewDigest
+                    unlockProof = approvalCoordinator.signStationFolderUnlock(
+                        existingChallenge = grant.unlockChallenge,
+                        requestDigest = grant.requestDigest,
+                        previewDigest = grant.previewDigest,
+                        promptTitle = "Enable Write Access",
+                        promptSubtitle = path.ifBlank { folder.alias },
+                    )
+                }
+                val updated = api.updateProjectFolder(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    projectId = projectId,
+                    folderId = folder.id,
+                    request = UpdateProjectFolderRequest(
+                        readOnly = nextReadOnly,
+                        requestDigest = requestDigest,
+                        previewDigest = previewDigest,
+                        unlockProof = unlockProof,
+                    ),
+                ).project
+                _state.update { st ->
+                    st.copy(
+                        projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated),
+                        toastMessage = if (nextReadOnly) "${folder.alias} set to Read-Only" else "${folder.alias} set to Read-Write",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update folder access", isError = true)
+            } finally {
+                _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = null)) }
+            }
+        }
+    }
+
+    fun updateStationFolderRootPath(projectId: String, folder: ProjectFolderSummary, newRootPath: String) {
+        val paired = _state.value.paired ?: return
+        val cleanPath = newRootPath.trim()
+        if (cleanPath.isEmpty()) return
+        scope.launch {
+            _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = folder.id)) }
+            try {
+                val grant = api.requestStationGrantChallenge(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = StationGrantChallengeRequest(
+                        action = "update_folder",
+                        projectId = projectId,
+                        folderId = folder.id,
+                        folders = listOf(
+                            StationGrantFolderSpec(
+                                rootPath = cleanPath,
+                                readOnly = folder.readOnly,
+                            ),
+                        ),
+                    ),
+                )
+                val proof = approvalCoordinator.signStationFolderUnlock(
+                    existingChallenge = grant.unlockChallenge,
+                    requestDigest = grant.requestDigest,
+                    previewDigest = grant.previewDigest,
+                    promptTitle = "Update Station Folder Path",
+                    promptSubtitle = cleanPath,
+                )
+                val updated = api.updateProjectFolder(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    projectId = projectId,
+                    folderId = folder.id,
+                    request = UpdateProjectFolderRequest(
+                        rootPath = cleanPath,
+                        requestDigest = grant.requestDigest,
+                        previewDigest = grant.previewDigest,
+                        unlockProof = proof,
+                    ),
+                ).project
+                _state.update { st ->
+                    st.copy(
+                        projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated),
+                        toastMessage = "Updated folder path",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update folder path", isError = true)
+            } finally {
+                _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = null)) }
+            }
+        }
+    }
+
+    fun renameProjectFolder(projectId: String, folderId: String, newAlias: String) {
+        val paired = _state.value.paired ?: return
+        val cleanAlias = newAlias.trim()
+        if (cleanAlias.isEmpty()) return
+        scope.launch {
+            _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = folderId)) }
+            try {
+                val updated = api.updateProjectFolder(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    projectId = projectId,
+                    folderId = folderId,
+                    request = UpdateProjectFolderRequest(alias = cleanAlias),
+                ).project
+                _state.update { st ->
+                    st.copy(
+                        projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated),
+                        toastMessage = "Renamed folder to $cleanAlias",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to rename folder", isError = true)
+            } finally {
+                _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = null)) }
+            }
+        }
+    }
+
+    fun removeProjectFolder(projectId: String, folderId: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = folderId)) }
+            try {
+                val updated = api.deleteProjectFolder(paired.baseUrl, paired.credential, projectId, folderId).project
+                _state.update { st ->
+                    st.copy(
+                        projects = sortProjectsForDisplay(st.projects.filterNot { it.id == updated.id } + updated),
+                        toastMessage = "Folder removed",
+                        toastIsError = false,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to remove folder", isError = true)
+            } finally {
+                _state.update { it.copy(projectsManagement = it.projectsManagement.copy(busyFolderId = null)) }
             }
         }
     }
