@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
 import type { WebAuthnRequestOptions } from '../../api/types';
-import { FingerprintIcon, QrCodeIcon, ShieldLockIcon } from '../../components/Icons';
+import { AuraBrandMark, FingerprintIcon, QrCodeIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import { getWebAuthnAssertion, isWebAuthnSupported } from '../../platform/webauthn';
 
@@ -51,7 +51,9 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
         </div>
 
         <div className="brand-mark">
-          <div className="brand-glyph">A</div>
+          <div className="brand-glyph">
+            <AuraBrandMark size={32} />
+          </div>
           <div>
             <div className="brand-title">Aura Workspace</div>
             <div className="brand-sub">Sign in with your hardware Passkey</div>

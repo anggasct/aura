@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
-import { CheckCircleIcon, FingerprintIcon, QrCodeIcon, ShieldLockIcon } from '../../components/Icons';
+import { AuraBrandMark, CheckCircleIcon, FingerprintIcon, QrCodeIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import {
   generateAndStoreDeviceKey,
@@ -128,7 +128,9 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
         </div>
 
         <div className="brand-mark">
-          <div className="brand-glyph">A</div>
+          <div className="brand-glyph">
+            <AuraBrandMark size={32} />
+          </div>
           <div>
             <div className="brand-title">Pair This Browser</div>
             <div className="brand-sub">Run aura app pair or use your Mobile App to generate a code</div>

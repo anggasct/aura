@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraBrandMark
 import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraIconAction
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
@@ -252,11 +253,17 @@ fun DrawerContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = "Aura",
-                style = MaterialTheme.typography.headlineSmall,
-                color = c.ink,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AuraBrandMark(size = 28.dp)
+                Text(
+                    text = "Aura",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = c.ink,
+                )
+            }
             AuraIconAction(
                 icon = AuraIcons.ComposeNew,
                 contentDescription = "New session",

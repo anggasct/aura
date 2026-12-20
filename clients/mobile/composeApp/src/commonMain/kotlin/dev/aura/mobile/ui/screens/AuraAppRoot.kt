@@ -92,6 +92,7 @@ import dev.aura.mobile.protocol.TalkPhase
 import dev.aura.mobile.protocol.TalkPreferences
 import dev.aura.mobile.protocol.TalkSessionState
 import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraBrandMark
 import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
 import dev.aura.mobile.ui.components.AuraTabItem
@@ -379,7 +380,13 @@ fun AuraAppRoot(
                     when (route) {
                         AppRoute.LOADING -> {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("Aura", style = MaterialTheme.typography.headlineSmall, color = c.ink)
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    AuraBrandMark(size = 56.dp)
+                                    Text("Aura", style = MaterialTheme.typography.headlineSmall, color = c.ink)
+                                }
                             }
                         }
 

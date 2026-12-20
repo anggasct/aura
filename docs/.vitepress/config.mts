@@ -10,7 +10,7 @@ export default withMermaid({
   lastUpdated: false,
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: `${base}logo.svg` }],
-    ['meta', { name: 'theme-color', content: '#3b82f6' }],
+    ['meta', { name: 'theme-color', content: '#0B1020' }],
   ],
   themeConfig: {
     logo: '/logo.svg',

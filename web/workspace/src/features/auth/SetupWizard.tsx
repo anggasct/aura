@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
 import type { SetupStatusResponse, TestConnectionResponse } from '../../api/types';
-import { CheckCircleIcon, FingerprintIcon, ShieldLockIcon } from '../../components/Icons';
+import { AuraBrandMark, CheckCircleIcon, FingerprintIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import { canonicalJson, generateAndStoreDeviceKey, sha256Hex } from '../../platform/crypto';
 import { createWebAuthnCredential, isWebAuthnSupported } from '../../platform/webauthn';
@@ -274,7 +274,9 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
     <div className="wizard-shell">
       <div className="card wizard-card">
         <div className="brand-mark">
-          <div className="brand-glyph">A</div>
+          <div className="brand-glyph">
+            <AuraBrandMark size={32} />
+          </div>
           <div>
             <div className="brand-title">Aura Zero-YAML Setup</div>
             <div className="brand-sub">
