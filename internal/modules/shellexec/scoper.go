@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -158,22 +157,7 @@ func checkGitConfigFileTainted(ctx context.Context, tracker *workspace.Tracker, 
 	if err != nil || n > maxGitConfigHashBytes {
 		return true
 	}
-	dev, ino := int64(-1), int64(-1)
-	if raw, ok := info.Sys().(*syscall.Stat_t); ok && raw != nil {
-		dev = statToInt64(raw.Dev)
-		ino = statToInt64(raw.Ino)
-	}
+	dev, ino := fileDevIno(info)
 	matched, checkErr := tracker.CheckReadFile(ctx, rel, hex.EncodeToString(hasher.Sum(nil)), dev, ino)
 	return checkErr != nil || matched
-}
-
-func statToInt64[T ~int32 | ~uint32 | ~int64 | ~uint64](v T) int64 {
-	if v < 0 {
-		return -1
-	}
-	u := uint64(v)
-	if u > math.MaxInt64 {
-		return math.MaxInt64
-	}
-	return int64(u)
 }

@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/secret"
@@ -224,7 +223,7 @@ func writeExportFileHardened(parentDir, baseName string, data []byte, overwrite 
 	}
 	tmpName := ".aura-export-" + hex.EncodeToString(suffix[:]) + ".tmp"
 
-	tmpFile, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	tmpFile, err := openExportTempFile(root, tmpName)
 	if err != nil {
 		return fmt.Errorf("create export temp file: %w", err)
 	}

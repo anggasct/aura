@@ -14,7 +14,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 )
@@ -26,8 +25,6 @@ const (
 	artifactKind     = "code_execute_output"
 	artifactIDPrefix = "art-"
 	artifactIDRandom = 8
-	openOutputFlags  = os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
-	soleLink         = 1
 )
 
 type Refusal string
@@ -218,12 +215,8 @@ func refuseInfo(info fs.FileInfo, maxBytes int64) Refusal {
 	if reason := refuseMode(info.Mode()); reason != "" {
 		return reason
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return RefusalUnreadable
-	}
-	if stat.Nlink != soleLink {
-		return RefusalHardLink
+	if reason := refuseLinkCount(info); reason != "" {
+		return reason
 	}
 	if info.Size() > maxBytes {
 		return RefusalTooLarge
@@ -231,30 +224,11 @@ func refuseInfo(info fs.FileInfo, maxBytes int64) Refusal {
 	return ""
 }
 
-func openOutput(target string) (*os.File, error) {
-	fd, err := syscall.Open(target, openOutputFlags|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), outputDirName), nil
-}
-
 func lstatRefusal(err error) Refusal {
 	if errors.Is(err, fs.ErrNotExist) {
 		return RefusalAbsent
 	}
 	return RefusalUnreadable
-}
-
-func openRefusal(err error) Refusal {
-	switch {
-	case errors.Is(err, syscall.ELOOP):
-		return RefusalSymlink
-	case errors.Is(err, fs.ErrNotExist):
-		return RefusalAbsent
-	default:
-		return RefusalUnreadable
-	}
 }
 
 func putRefusal(err error) Refusal {

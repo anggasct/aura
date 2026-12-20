@@ -10,7 +10,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 )
@@ -304,10 +303,6 @@ func (w *dirWalker) followLink(child string) {
 }
 
 func (w *dirWalker) readFile(child string, info fs.FileInfo) {
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Nlink > 1 {
-		w.fail(FindingHardLink)
-		return
-	}
 	if w.total+info.Size() > maxPackageTotalBytes {
 		w.fail(FindingPackageTooLarge)
 		return
@@ -315,6 +310,11 @@ func (w *dirWalker) readFile(child string, info fs.FileInfo) {
 	handle, ok := w.openFile(child)
 	if !ok {
 		w.fail(FindingSymlinkUnresolvable)
+		return
+	}
+	if isHardLinked(handle) {
+		_ = handle.Close()
+		w.fail(FindingHardLink)
 		return
 	}
 	content, ok := readCapped(handle)
