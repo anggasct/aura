@@ -24,17 +24,24 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -49,6 +56,7 @@ import dev.aura.mobile.ui.components.AuraTextField
 import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ConfigControlPhase
+import dev.aura.mobile.ui.state.MIN_SETUP_BUDGET_TOKENS
 import dev.aura.mobile.ui.state.SetupWizardStep
 import dev.aura.mobile.ui.state.SetupWizardUiState
 import dev.aura.mobile.ui.theme.AuraRadius
@@ -72,7 +80,7 @@ fun SetupWizardScreen(
     onSaveProviderAndContinue: () -> Unit,
     onUpdatePersonaName: (String) -> Unit,
     onUpdateInlineSoul: (String) -> Unit,
-    onUpdateBudgetTokens: (Int) -> Unit,
+    onUpdateBudgetTokens: (String) -> Unit,
     onSelectSafetyPreset: (String) -> Unit,
     onContinueToChannels: () -> Unit,
     onSelectOptionalChannel: (String) -> Unit,
@@ -319,15 +327,36 @@ fun SetupWizardScreen(
                             placeholder = "Describe Aura's voice, boundaries, and priorities…",
                             minLines = 3,
                         )
+                        var budgetHadFocus by remember { mutableStateOf(false) }
+                        val budgetError = state.budgetTokensValidationError
                         WizardTextField(
                             label = "DEFAULT BUDGET TOKENS",
-                            value = state.defaultBudgetTokens.toString(),
-                            onValueChange = { raw ->
-                                raw.filter(Char::isDigit).toIntOrNull()?.let(onUpdateBudgetTokens)
-                            },
+                            value = state.budgetTokensDraft,
+                            onValueChange = onUpdateBudgetTokens,
                             placeholder = "32000",
                             useMono = true,
+                            isError = budgetError != null,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.onFocusChanged { focusState ->
+                                if (budgetHadFocus && !focusState.isFocused) {
+                                    val parsed = state.budgetTokensDraft.toIntOrNull()
+                                    if (parsed != null && parsed >= MIN_SETUP_BUDGET_TOKENS) {
+                                        val normalized = parsed.toString()
+                                        if (normalized != state.budgetTokensDraft) {
+                                            onUpdateBudgetTokens(normalized)
+                                        }
+                                    }
+                                }
+                                budgetHadFocus = focusState.isFocused
+                            },
                         )
+                        if (budgetError != null) {
+                            Text(
+                                text = budgetError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.danger,
+                            )
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -353,7 +382,7 @@ fun SetupWizardScreen(
                             label = "Continue to Channels",
                             variant = AuraButtonVariant.Primary,
                             fullWidth = true,
-                            enabled = state.personaName.isNotBlank() && state.phase == ConfigControlPhase.IDLE,
+                            enabled = state.personaName.isNotBlank() && state.isBudgetTokensValid && state.phase == ConfigControlPhase.IDLE,
                             onClick = onContinueToChannels,
                         )
                     }
@@ -498,17 +527,23 @@ internal fun WizardTextField(
     useMono: Boolean = false,
     isSecret: Boolean = false,
     minLines: Int = 1,
+    isError: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    modifier: Modifier = Modifier,
 ) {
     AuraTextField(
         value = value,
         onValueChange = onValueChange,
+        modifier = modifier,
         label = label,
         placeholder = placeholder,
         singleLine = minLines == 1,
         minLines = minLines,
         maxLines = if (minLines == 1) 1 else (minLines + 4),
+        isError = isError,
         monospace = useMono,
         containerColor = LocalAuraColors.current.bg,
+        keyboardOptions = keyboardOptions,
         visualTransformation = if (isSecret) PasswordVisualTransformation() else VisualTransformation.None,
     )
 }

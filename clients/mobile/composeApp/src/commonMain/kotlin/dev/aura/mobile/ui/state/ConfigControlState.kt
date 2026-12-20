@@ -57,6 +57,8 @@ enum class ConfigControlPhase(val label: String) {
     RESTARTING("Restarting server…"),
 }
 
+const val MIN_SETUP_BUDGET_TOKENS = 1000
+
 data class SetupWizardUiState(
     val step: SetupWizardStep = SetupWizardStep.CLAIM_DEVICE,
     val setupUriInput: String = "",
@@ -72,13 +74,27 @@ data class SetupWizardUiState(
     val personaName: String = "Aura",
     val inlineSoul: String = "You are Aura, a calm, precise, and trustworthy personal AI assistant.",
     val defaultBudgetTokens: Int = 32000,
+    val budgetTokensDraft: String = defaultBudgetTokens.toString(),
     val safetyPreset: String = "auto_safe",
     val optionalChannelKind: String = "",
     val optionalChannelToken: String = "",
     val phase: ConfigControlPhase = ConfigControlPhase.IDLE,
     val error: String? = null,
     val committedRevision: Long = 0L,
-)
+) {
+    val budgetTokensValidationError: String?
+        get() {
+            val parsed = budgetTokensDraft.toIntOrNull()
+            return when {
+                budgetTokensDraft.isEmpty() -> "Enter a token budget of at least 1,000"
+                parsed == null || parsed < MIN_SETUP_BUDGET_TOKENS -> "Minimum budget is 1,000 tokens"
+                else -> null
+            }
+        }
+
+    val isBudgetTokensValid: Boolean
+        get() = budgetTokensValidationError == null
+}
 
 data class ModelDiscoveryUiState(
     val loading: Boolean = false,
