@@ -5,8 +5,8 @@ import type {
   ClarificationItem,
   CommandCatalogResponse,
   DeliveryMode,
-  ExecutionTarget,
   NodeTarget,
+  ProjectView,
 } from '../../api/types';
 import { TerminalIcon } from '../../components/Icons';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
@@ -36,9 +36,11 @@ interface ChatWorkspaceProps {
   turnActive: boolean;
   deliveryMode: DeliveryMode;
   catalog: CommandCatalogResponse;
+  projects: ProjectView[];
+  activeProject: ProjectView | null;
   nodeTargets: NodeTarget[];
-  executionTarget: ExecutionTarget;
-  onChangeExecutionTarget: (target: ExecutionTarget) => Promise<void> | void;
+  onChangeProject: (projectId: string | null) => Promise<void> | void;
+  onOpenNewProject: () => void;
   onCheckNode: (deviceId: string) => void;
   approvals: ApprovalCard[];
   clarifications: ClarificationItem[];
@@ -68,9 +70,11 @@ export function ChatWorkspace({
   turnActive,
   deliveryMode,
   catalog,
+  projects,
+  activeProject,
   nodeTargets,
-  executionTarget,
-  onChangeExecutionTarget,
+  onChangeProject,
+  onOpenNewProject,
   onCheckNode,
   approvals,
   clarifications,
@@ -171,9 +175,11 @@ export function ChatWorkspace({
           turnActive={turnActive}
           deliveryMode={deliveryMode}
           catalog={catalog}
+          projects={projects}
+          activeProject={activeProject}
           nodeTargets={nodeTargets}
-          executionTarget={executionTarget}
-          onChangeExecutionTarget={onChangeExecutionTarget}
+          onChangeProject={onChangeProject}
+          onOpenNewProject={onOpenNewProject}
           onCheckNode={onCheckNode}
           onChangeDeliveryMode={onChangeDeliveryMode}
           onUploadAttachment={onUploadAttachment}

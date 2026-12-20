@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AuraWorkspaceClient } from '../api/client';
-import type { CanvasPanel } from '../api/types';
+import type { CanvasPanel, ProjectView } from '../api/types';
 import { CanvasSurface } from '../features/canvas/CanvasSurface';
 import { CodingWorkbench } from '../features/workbench/CodingWorkbench';
 import { MockRuntimeBridge } from './mockBridge';
@@ -186,10 +186,44 @@ describe('Interactive Canvas (A2UI v1 + Sandboxed MCP Apps) & Coding Workbench',
     const client = new AuraWorkspaceClient(bridge);
     const onConfirmRewind = vi.fn(async () => undefined);
 
+    const activeProject: ProjectView = {
+      id: 'proj_aura',
+      slug: 'aura',
+      name: 'Aura',
+      instructions: '',
+      color: 'cobalt',
+      icon: 'code',
+      pinned: true,
+      archived: false,
+      host_kind: 'station',
+      online: true,
+      manifest_drift: false,
+      folders: [
+        {
+          id: 'fld_code',
+          alias: 'code',
+          location: 'station',
+          root_path: '/srv/repos/aura',
+          read_only: false,
+          is_primary: true,
+          sandbox_posture: 'linux_landlock',
+          online: true,
+          manifest_drift: false,
+          sort_order: 0,
+          created_at: '2026-12-20T08:00:00Z',
+          updated_at: '2026-12-20T08:00:00Z',
+        },
+      ],
+      session_count: 1,
+      created_at: '2026-12-20T08:00:00Z',
+      updated_at: '2026-12-20T08:00:00Z',
+    };
+
     render(
       <CodingWorkbench
         client={client}
         sessionId="main/app/s1"
+        activeProject={activeProject}
         toolLogs={[{ id: 't1', role: 'tool', toolName: 'go_test', content: 'PASS ok ./...' }]}
         onConfirmRewind={onConfirmRewind}
       />,

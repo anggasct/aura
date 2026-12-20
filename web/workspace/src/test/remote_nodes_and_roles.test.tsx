@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest';
 import { App } from '../App';
 import { AuraWorkspaceClient } from '../api/client';
-import type { ApprovalCard, NodeTarget } from '../api/types';
+import type { ApprovalCard, NodeTarget, ProjectView } from '../api/types';
 import { TrustedApprovalOverlay } from '../components/TrustedApprovalOverlay';
 import { SettingsHub } from '../features/settings/SettingsHub';
 import { AuraApiError } from '../platform/bridge';
@@ -64,12 +64,89 @@ function makeSampleTargets(): NodeTarget[] {
   ];
 }
 
+function makeSampleNodeProjects(): ProjectView[] {
+  return [
+    {
+      id: 'proj_mac_aura',
+      slug: 'mac-aura',
+      name: 'Mac Aura',
+      instructions: 'Work on MacBook Pro checkout',
+      color: 'cobalt',
+      icon: 'code',
+      pinned: true,
+      archived: false,
+      host_kind: 'node',
+      device_id: 'dev_mac_01',
+      device_name: 'MacBook Pro',
+      online: true,
+      manifest_drift: false,
+      folders: [
+        {
+          id: 'fld_mac_aura',
+          alias: 'aura',
+          location: 'node',
+          device_id: 'dev_mac_01',
+          workspace_alias: 'aura',
+          read_only: false,
+          is_primary: true,
+          sandbox_posture: 'host_os_core',
+          online: true,
+          manifest_drift: false,
+          sort_order: 0,
+          created_at: '2026-12-20T08:00:00Z',
+          updated_at: '2026-12-20T08:00:00Z',
+        },
+      ],
+      session_count: 1,
+      created_at: '2026-12-20T08:00:00Z',
+      updated_at: '2026-12-20T08:00:00Z',
+    },
+    {
+      id: 'proj_linux_infra',
+      slug: 'linux-infra',
+      name: 'Linux Infra',
+      instructions: '',
+      color: 'emerald',
+      icon: 'terminal',
+      pinned: false,
+      archived: false,
+      host_kind: 'node',
+      device_id: 'dev_linux_02',
+      device_name: 'Linux Workstation',
+      online: true,
+      manifest_drift: false,
+      folders: [
+        {
+          id: 'fld_linux_infra',
+          alias: 'infra',
+          location: 'node',
+          device_id: 'dev_linux_02',
+          workspace_alias: 'infra',
+          read_only: false,
+          is_primary: true,
+          sandbox_posture: 'linux_landlock',
+          online: true,
+          manifest_drift: false,
+          sort_order: 0,
+          created_at: '2026-12-20T08:00:00Z',
+          updated_at: '2026-12-20T08:00:00Z',
+        },
+      ],
+      session_count: 0,
+      created_at: '2026-12-20T08:00:00Z',
+      updated_at: '2026-12-20T08:00:00Z',
+    },
+  ];
+}
+
 function createWorkspaceBridge(opts?: {
   targets?: NodeTarget[];
+  projects?: ProjectView[];
   approvals?: ApprovalCard[];
   sendMessageError?: AuraApiError;
 }) {
   const targets = opts?.targets ? [...opts.targets] : makeSampleTargets();
+  const projects = opts?.projects ? [...opts.projects] : makeSampleNodeProjects();
   const approvals = opts?.approvals || [];
 
   return new MockRuntimeBridge((path, method, body) => {
@@ -126,12 +203,35 @@ function createWorkspaceBridge(opts?: {
     if (path.startsWith('/v1/app/workspace/tree')) {
       return { root_label: 'aura', path: '', entries: [], truncated: false };
     }
+    if (path.startsWith('/v1/app/projects') && method === 'GET') {
+      return { projects, general_session_count: 1 };
+    }
+    if (path === '/v1/app/sessions' && method === 'POST') {
+      const payload = body as { project_id?: string; agent_id?: string };
+      const proj = projects.find((p) => p.id === payload.project_id);
+      return {
+        session: {
+          id: 'main/app/sess2222222222222222222222',
+          agent_id: payload.agent_id || 'main',
+          origin: 'app',
+          title: proj ? `Chat in ${proj.name}` : 'New Session',
+          created_at: '2026-12-20T08:20:00Z',
+          updated_at: '2026-12-20T08:20:00Z',
+          delivery_mode: 'queue',
+          project_id: payload.project_id || null,
+          project_name: proj?.name,
+          project_slug: proj?.slug,
+          project_host_kind: proj?.host_kind,
+          project_folder_count: proj?.folders.length,
+        },
+      };
+    }
     if (path === '/v1/app/node/targets' && method === 'GET') {
       return { targets };
     }
     if (path.startsWith('/v1/app/sessions/') && method === 'PATCH' && !path.endsWith('/title') && !path.endsWith('/mode')) {
-      const payload = body as { execution_target?: unknown };
-      return { session_id: 'main/app/sess1111111111111111111111', execution_target: payload.execution_target };
+      const payload = body as { project_id?: string | null };
+      return { session_id: 'main/app/sess1111111111111111111111', project_id: payload.project_id ?? null };
     }
     if (path.endsWith('/messages') && method === 'POST') {
       if (opts?.sendMessageError) {
@@ -207,34 +307,32 @@ function createWorkspaceBridge(opts?: {
   });
 }
 
-describe('Remote Node Execution, Target Picker, Offline Fail-Closed, Add Node Modal & Active Nodes', () => {
-  it('supports Tune target picker, removable active target pill, session/turn execution_target, and live node.presence.changed fail-closed offline banner', async () => {
+describe('Remote Node Execution, Unified Project Picker, Offline Fail-Closed, Add Node Modal & Active Nodes', () => {
+  it('supports unified Tune Project picker, top-bar active project pill, zero idle composer chrome, and live node.presence.changed fail-closed offline banner', async () => {
     window.history.replaceState({}, '', '/');
+    window.localStorage.clear();
     const bridge = createWorkspaceBridge();
     const client = new AuraWorkspaceClient(bridge);
 
     render(<App initialClient={client} />);
     await waitFor(() => expect(screen.getByTestId('chat-workspace')).toBeInTheDocument());
 
-    expect(screen.queryByTestId('active-target-pill')).not.toBeInTheDocument();
     expect(screen.queryByTestId('active-override-chips')).not.toBeInTheDocument();
+    expect(screen.getByTestId('active-project-pill')).toHaveTextContent('General');
 
     fireEvent.click(screen.getByRole('button', { name: 'Tune' }));
-    expect(screen.getByTestId('tune-execution-target')).toBeInTheDocument();
+    expect(screen.getByTestId('tune-project-picker')).toBeInTheDocument();
+    expect(screen.queryByTestId('tune-execution-target')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('target-option-dev_mac_01'));
-    await waitFor(() => expect(screen.getByTestId('active-target-pill')).toHaveTextContent('MacBook Pro'));
-
-    fireEvent.change(screen.getByLabelText('Target Workspace'), { target: { value: 'aura' } });
-    await waitFor(() =>
-      expect(screen.getByTestId('active-target-pill')).toHaveTextContent('MacBook Pro · aura'),
-    );
+    fireEvent.click(screen.getByTestId('project-option-proj_mac_aura'));
+    await waitFor(() => expect(screen.getByTestId('active-project-pill')).toHaveTextContent('Mac Aura'));
+    expect(screen.queryByTestId('active-override-chips')).not.toBeInTheDocument();
 
     const patchCall = bridge.calls
       .filter((c) => c.method === 'PATCH' && c.path.includes('/v1/app/sessions/'))
       .pop();
     expect(patchCall?.body).toEqual({
-      execution_target: { mode: 'node', device_id: 'dev_mac_01', workspace_alias: 'aura' },
+      project_id: 'proj_mac_aura',
     });
 
     const input = screen.getByLabelText('Message Aura');
@@ -247,8 +345,9 @@ describe('Remote Node Execution, Target Picker, Offline Fail-Closed, Add Node Mo
     const sendCall = bridge.calls.find((c) => c.path.endsWith('/messages') && c.method === 'POST');
     expect(sendCall?.body).toMatchObject({
       text: 'Check git status on laptop',
-      execution_target: { mode: 'node', device_id: 'dev_mac_01', workspace_alias: 'aura' },
+      project_id: 'proj_mac_aura',
     });
+    expect('execution_target' in (sendCall?.body as Record<string, unknown>)).toBe(false);
 
     act(() => {
       bridge.emitFrame({
@@ -265,15 +364,15 @@ describe('Remote Node Execution, Target Picker, Offline Fail-Closed, Add Node Mo
       });
     });
 
-    await waitFor(() => expect(screen.getByTestId('remote-target-unavailable-banner')).toBeInTheDocument());
-    expect(screen.getByTestId('active-target-pill')).toHaveTextContent('Offline');
+    await waitFor(() => expect(screen.getByTestId('project-unavailable-banner')).toBeInTheDocument());
+    expect(screen.getByTestId('active-project-pill')).toHaveTextContent('Offline');
 
     fireEvent.change(input, { target: { value: 'Should be blocked fail-closed' } });
     expect(screen.getByLabelText('Send message')).toBeDisabled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Switch to Station' }));
-    await waitFor(() => expect(screen.queryByTestId('active-target-pill')).not.toBeInTheDocument());
-    expect(screen.queryByTestId('remote-target-unavailable-banner')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to General' }));
+    await waitFor(() => expect(screen.getByTestId('active-project-pill')).toHaveTextContent('General'));
+    expect(screen.queryByTestId('project-unavailable-banner')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Send message')).not.toBeDisabled();
 
     fireEvent.click(screen.getByLabelText('Send message'));
@@ -282,13 +381,14 @@ describe('Remote Node Execution, Target Picker, Offline Fail-Closed, Add Node Mo
       expect(msgCalls.length).toBeGreaterThanOrEqual(2);
       expect(msgCalls[msgCalls.length - 1].body).toMatchObject({
         text: 'Should be blocked fail-closed',
-        execution_target: { mode: 'station' },
       });
+      expect((msgCalls[msgCalls.length - 1].body as { project_id?: string }).project_id).toBeUndefined();
     });
   });
 
   it('handles 409 remote_node_offline fail-closed without falling back to Station', async () => {
     window.history.replaceState({}, '', '/');
+    window.localStorage.clear();
     const bridge = createWorkspaceBridge({
       sendMessageError: new AuraApiError(409, 'remote_node_offline', 'Target node went offline'),
     });
@@ -298,13 +398,13 @@ describe('Remote Node Execution, Target Picker, Offline Fail-Closed, Add Node Mo
     await waitFor(() => expect(screen.getByTestId('chat-workspace')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: 'Tune' }));
-    fireEvent.click(screen.getByTestId('target-option-dev_linux_02'));
-    await waitFor(() => expect(screen.getByTestId('active-target-pill')).toHaveTextContent('Linux Workstation'));
+    fireEvent.click(screen.getByTestId('project-option-proj_linux_infra'));
+    await waitFor(() => expect(screen.getByTestId('active-project-pill')).toHaveTextContent('Linux Infra'));
 
     fireEvent.change(screen.getByLabelText('Message Aura'), { target: { value: 'Run remote task' } });
     fireEvent.click(screen.getByLabelText('Send message'));
 
-    await waitFor(() => expect(screen.getByTestId('remote-target-unavailable-banner')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('project-unavailable-banner')).toBeInTheDocument());
     expect(screen.getByLabelText('Send message')).toBeDisabled();
   });
 
@@ -490,6 +590,7 @@ describe('Remote Node Execution, Target Picker, Offline Fail-Closed, Add Node Mo
 
     fireEvent.click(screen.getByTestId('chat-on-node-dev_linux_02'));
     await waitFor(() => expect(screen.getByTestId('chat-workspace')).toBeInTheDocument());
-    expect(screen.getByTestId('active-target-pill')).toHaveTextContent('Linux Workstation · infra');
+    expect(screen.getByTestId('active-project-pill')).toHaveTextContent('Linux Infra');
+    expect(screen.getByTestId('active-project-pill')).toHaveTextContent('Linux Workstation');
   });
 });

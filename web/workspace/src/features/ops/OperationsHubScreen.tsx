@@ -377,7 +377,7 @@ export function OperationsHubScreen({
                       </span>
                       {enabledWorkspaces.length > 0 && (
                         <span className="mono field-hint">
-                          Workspaces: {enabledWorkspaces.map((w) => w.workspace_alias).join(', ')}
+                          Folders: {enabledWorkspaces.map((w) => w.workspace_alias).join(', ')}
                         </span>
                       )}
                     </div>

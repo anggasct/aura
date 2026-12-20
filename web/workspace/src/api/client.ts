@@ -1,6 +1,7 @@
 import type {
   ActivityRunsResponse,
   ActivityTraceResponse,
+  AddFolderInput,
   ApprovalCard,
   ApprovalChallengeResponse,
   AttachmentUploadResponse,
@@ -14,12 +15,13 @@ import type {
   ConfigChallengeResponse,
   ConfigDocumentResponse,
   ConfigRevision,
+  CreateProjectInput,
   DeliveryMode,
   DiscoverModelsRequest,
   DiscoverModelsResponse,
-  ExecutionTarget,
   IdentityProofResponse,
   JsonSchemaNode,
+  ListProjectsResponse,
   NodeTarget,
   OperationChallenge,
   OperationExecuteResponse,
@@ -30,6 +32,8 @@ import type {
   PairStatusResponse,
   PatchPlan,
   PersonaSummary,
+  ProjectFolderView,
+  ProjectView,
   SecretMeta,
   SendMessageRequest,
   SendMessageResponse,
@@ -37,8 +41,13 @@ import type {
   SessionListItem,
   SetupClaimResponse,
   SetupStatusResponse,
+  StationGrantChallengeRequest,
+  StationGrantChallengeResponse,
   TestConnectionResponse,
   UnlockProof,
+  UpdateFolderInput,
+  UpdateProjectInput,
+  ValidatePathResponse,
   WebAuthLoginBeginResponse,
   WebAuthnAssertion,
   WebAuthnCreationOptions,
@@ -179,13 +188,124 @@ export class AuraWorkspaceClient {
     });
   }
 
+  async listProjects(includeArchived = false): Promise<ListProjectsResponse> {
+    const q = includeArchived ? '?include_archived=1' : '?include_archived=0';
+    const res = await this.bridge.request<ListProjectsResponse>(`/v1/app/projects${q}`, {
+      method: 'GET',
+    });
+    return {
+      projects: res.projects || [],
+      general_session_count: res.general_session_count ?? 0,
+    };
+  }
+
+  async validateProjectPath(rootPath: string, projectId?: string): Promise<ValidatePathResponse> {
+    return this.bridge.request<ValidatePathResponse>('/v1/app/projects/validate-path', {
+      method: 'POST',
+      body: JSON.stringify({
+        root_path: rootPath,
+        ...(projectId ? { project_id: projectId } : {}),
+      }),
+    });
+  }
+
+  async requestStationGrantChallenge(
+    input: StationGrantChallengeRequest,
+  ): Promise<StationGrantChallengeResponse> {
+    return this.bridge.request<StationGrantChallengeResponse>('/v1/app/projects/station-grant-challenge', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  async createProject(input: CreateProjectInput): Promise<{ project: ProjectView }> {
+    return this.bridge.request<{ project: ProjectView }>('/v1/app/projects', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  async updateProject(projectId: string, input: UpdateProjectInput): Promise<{ project: ProjectView }> {
+    return this.bridge.request<{ project: ProjectView }>(
+      `/v1/app/projects/${encodeURIComponent(projectId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async archiveProject(projectId: string, archived: boolean): Promise<{ project: ProjectView }> {
+    return this.bridge.request<{ project: ProjectView }>(
+      `/v1/app/projects/${encodeURIComponent(projectId)}/archive`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ archived }),
+      },
+    );
+  }
+
+  async deleteProject(projectId: string): Promise<{ deleted: boolean; detached_sessions: number }> {
+    return this.bridge.request<{ deleted: boolean; detached_sessions: number }>(
+      `/v1/app/projects/${encodeURIComponent(projectId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async addProjectFolder(
+    projectId: string,
+    input: AddFolderInput,
+  ): Promise<{ project: ProjectView; folder: ProjectFolderView }> {
+    return this.bridge.request<{ project: ProjectView; folder: ProjectFolderView }>(
+      `/v1/app/projects/${encodeURIComponent(projectId)}/folders`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async updateProjectFolder(
+    projectId: string,
+    folderId: string,
+    input: UpdateFolderInput,
+  ): Promise<{ project: ProjectView; folder: ProjectFolderView }> {
+    return this.bridge.request<{ project: ProjectView; folder: ProjectFolderView }>(
+      `/v1/app/projects/${encodeURIComponent(projectId)}/folders/${encodeURIComponent(folderId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async deleteProjectFolder(projectId: string, folderId: string): Promise<{ project: ProjectView }> {
+    return this.bridge.request<{ project: ProjectView }>(
+      `/v1/app/projects/${encodeURIComponent(projectId)}/folders/${encodeURIComponent(folderId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async createSession(input?: {
+    project_id?: string;
+    agent_id?: string;
+    title?: string;
+  }): Promise<{ session: SessionListItem }> {
+    return this.bridge.request<{ session: SessionListItem }>('/v1/app/sessions', {
+      method: 'POST',
+      body: JSON.stringify(input || {}),
+    });
+  }
+
   async listSessions(params?: {
     agentId?: string;
+    projectId?: string;
     cursor?: string;
     limit?: number;
   }): Promise<{ sessions: SessionListItem[]; next_cursor?: string; has_more: boolean }> {
     const q = new URLSearchParams();
     if (params?.agentId) q.set('agent_id', params.agentId);
+    if (params?.projectId) q.set('project_id', params.projectId);
     if (params?.cursor) q.set('cursor', params.cursor);
     if (params?.limit) q.set('limit', String(params.limit));
     const qs = q.toString();
@@ -246,13 +366,13 @@ export class AuraWorkspaceClient {
     });
   }
 
-  async updateSessionTarget(
+  async updateSessionProject(
     sessionId: string,
-    executionTarget: ExecutionTarget,
-  ): Promise<{ session_id: string; execution_target: ExecutionTarget }> {
+    projectId: string | null,
+  ): Promise<{ session_id: string; project_id: string | null }> {
     return this.bridge.request(`/v1/app/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'PATCH',
-      body: JSON.stringify({ execution_target: executionTarget }),
+      body: JSON.stringify({ project_id: projectId }),
     });
   }
 
@@ -429,8 +549,15 @@ export class AuraWorkspaceClient {
     });
   }
 
-  async getWorkspaceTree(path = '', depth = 3): Promise<WorkspaceTreeResponse> {
+  async getWorkspaceTree(
+    path = '',
+    depth = 3,
+    scope?: { projectId?: string; sessionId?: string; folder?: string },
+  ): Promise<WorkspaceTreeResponse> {
     const q = new URLSearchParams();
+    if (scope?.projectId) q.set('project_id', scope.projectId);
+    if (scope?.sessionId) q.set('session_id', scope.sessionId);
+    if (scope?.folder) q.set('folder', scope.folder);
     if (path) q.set('path', path);
     q.set('depth', String(depth));
     return this.bridge.request<WorkspaceTreeResponse>(`/v1/app/workspace/tree?${q.toString()}`, {
@@ -438,14 +565,31 @@ export class AuraWorkspaceClient {
     });
   }
 
-  async getWorkspaceFile(path: string): Promise<WorkspaceFileResponse> {
-    return this.bridge.request<WorkspaceFileResponse>(`/v1/app/workspace/file?path=${encodeURIComponent(path)}`, {
+  async getWorkspaceFile(
+    path: string,
+    scope?: { projectId?: string; sessionId?: string; folder?: string },
+  ): Promise<WorkspaceFileResponse> {
+    const q = new URLSearchParams();
+    q.set('path', path);
+    if (scope?.projectId) q.set('project_id', scope.projectId);
+    if (scope?.sessionId) q.set('session_id', scope.sessionId);
+    if (scope?.folder) q.set('folder', scope.folder);
+    return this.bridge.request<WorkspaceFileResponse>(`/v1/app/workspace/file?${q.toString()}`, {
       method: 'GET',
     });
   }
 
-  async getWorkspaceDiff(params?: { checkpointId?: string; worktree?: string }): Promise<WorkspaceDiffResponse> {
+  async getWorkspaceDiff(params?: {
+    checkpointId?: string;
+    worktree?: string;
+    projectId?: string;
+    sessionId?: string;
+    folder?: string;
+  }): Promise<WorkspaceDiffResponse> {
     const q = new URLSearchParams();
+    if (params?.projectId) q.set('project_id', params.projectId);
+    if (params?.sessionId) q.set('session_id', params.sessionId);
+    if (params?.folder) q.set('folder', params.folder);
     if (params?.checkpointId) q.set('checkpoint_id', params.checkpointId);
     if (params?.worktree) q.set('worktree', params.worktree);
     const qs = q.toString();
@@ -454,9 +598,16 @@ export class AuraWorkspaceClient {
     });
   }
 
-  async listWorkspaceCheckpoints(sessionId: string): Promise<WorkspaceCheckpoint[]> {
+  async listWorkspaceCheckpoints(
+    sessionId: string,
+    scope?: { projectId?: string; folder?: string },
+  ): Promise<WorkspaceCheckpoint[]> {
+    const q = new URLSearchParams();
+    q.set('session_id', sessionId);
+    if (scope?.projectId) q.set('project_id', scope.projectId);
+    if (scope?.folder) q.set('folder', scope.folder);
     const res = await this.bridge.request<{ checkpoints: WorkspaceCheckpoint[] }>(
-      `/v1/app/workspace/checkpoints?session_id=${encodeURIComponent(sessionId)}`,
+      `/v1/app/workspace/checkpoints?${q.toString()}`,
       { method: 'GET' },
     );
     return res.checkpoints || [];
