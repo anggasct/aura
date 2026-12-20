@@ -92,6 +92,62 @@ type HelloResult struct {
 	ManifestDrifted bool
 }
 
+func nodeClassForPlatform(platform string) string {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "ios", "android":
+		return NodeClassMobile
+	default:
+		return NodeClassDesktop
+	}
+}
+
+func (s *Store) SeedPairedNode(ctx context.Context, deviceID, ownerID, platform, deviceRole, meshNodeID string) error {
+	if s == nil || s.db == nil {
+		return newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	ownerID = strings.TrimSpace(ownerID)
+	if deviceID == "" || ownerID == "" {
+		return newErr(ErrorCodeInvalidArgument, "device_id and owner_id are required")
+	}
+	role := strings.TrimSpace(deviceRole)
+	if role == "" {
+		role = RoleCompanion
+	}
+	if !ValidDeviceRole(role) {
+		return errorf(ErrorCodeInvalidArgument, "unsupported device_role %q", role)
+	}
+	osPlatform := strings.ToLower(strings.TrimSpace(platform))
+	if !ValidOSPlatform(osPlatform) {
+		return nil
+	}
+	remoteExec := 0
+	if role == RoleExecutor {
+		remoteExec = 1
+	}
+	nowStr := formatUTCNano(s.nowUTC())
+	_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT INTO device_node (
+			device_id, owner_id, protocol_version, node_class, os_platform, os_version, app_version,
+			device_role, remote_exec_enabled, execution_profile_json, execution_manifest_sha256,
+			panic_halted, lease_expires_at, last_heartbeat_at, mesh_node_id,
+			capabilities_manifest_json, capabilities_sha256, actions_sha256, edge_features_json,
+			app_foreground, active_surface_at, online, last_hello_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, '', '', ?, ?, '{}', '', 0, '', '', ?, '{}', '', '', '{}', 0, '', 0, '', ?, ?)
+		ON CONFLICT(device_id) DO UPDATE SET
+			device_role = excluded.device_role,
+			remote_exec_enabled = CASE WHEN excluded.remote_exec_enabled = 1 THEN 1 ELSE device_node.remote_exec_enabled END,
+			mesh_node_id = CASE WHEN excluded.mesh_node_id <> '' THEN excluded.mesh_node_id ELSE device_node.mesh_node_id END,
+			updated_at = excluded.updated_at`,
+		deviceID, ownerID, ProtocolVersionV1, nodeClassForPlatform(osPlatform), osPlatform,
+		role, remoteExec, strings.TrimSpace(meshNodeID), nowStr, nowStr,
+	)
+	if err != nil {
+		return classifyDBErr("seed paired device node", err)
+	}
+	return nil
+}
+
 func (s *Store) UpsertHello(ctx context.Context, deviceID, ownerID string, manifest *NodeManifest) (HelloResult, error) {
 	if s == nil || s.db == nil {
 		return HelloResult{}, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
@@ -113,12 +169,23 @@ func (s *Store) UpsertHello(ctx context.Context, deviceID, ownerID string, manif
 	if !ValidOSPlatform(manifest.OSPlatform) {
 		return HelloResult{}, errorf(ErrorCodeInvalidArgument, "unsupported os_platform %q", manifest.OSPlatform)
 	}
+	deviceRole := strings.TrimSpace(manifest.DeviceRole)
+	if deviceRole != "" && !ValidDeviceRole(deviceRole) {
+		return HelloResult{}, errorf(ErrorCodeInvalidArgument, "unsupported device_role %q", deviceRole)
+	}
+	if deviceRole == "" {
+		deviceRole = RoleCompanion
+	}
 
 	capDigest, err := CanonicalCapabilitiesDigest(manifest)
 	if err != nil {
 		return HelloResult{}, err
 	}
 	actionsDigest, err := CanonicalActionsDigest(manifest.DesktopActions)
+	if err != nil {
+		return HelloResult{}, err
+	}
+	execDigest, err := CanonicalExecutionManifestDigest(manifest)
 	if err != nil {
 		return HelloResult{}, err
 	}
@@ -130,8 +197,18 @@ func (s *Store) UpsertHello(ctx context.Context, deviceID, ownerID string, manif
 	if err != nil {
 		return HelloResult{}, fmt.Errorf("encode edge features: %w", err)
 	}
+	execProfileJSON := "{}"
+	if manifest.ExecutionProfile != nil {
+		rawExec, mErr := json.Marshal(manifest.ExecutionProfile)
+		if mErr != nil {
+			return HelloResult{}, fmt.Errorf("encode execution profile: %w", mErr)
+		}
+		execProfileJSON = string(rawExec)
+	}
 
-	nowStr := formatUTCNano(s.nowUTC())
+	now := s.nowUTC()
+	nowStr := formatUTCNano(now)
+	leaseExpStr := formatUTCNano(now.Add(DefaultHeartbeatLeaseTTL))
 	activeSurface := ""
 	if manifest.AppForeground {
 		activeSurface = nowStr
@@ -143,9 +220,11 @@ func (s *Store) UpsertHello(ctx context.Context, deviceID, ownerID string, manif
 		if _, execErr := conn.ExecContext(txCtx, `
 			INSERT INTO device_node (
 				device_id, owner_id, protocol_version, node_class, os_platform, os_version, app_version,
+				device_role, remote_exec_enabled, execution_profile_json, execution_manifest_sha256,
+				panic_halted, lease_expires_at, last_heartbeat_at, mesh_node_id,
 				capabilities_manifest_json, capabilities_sha256, actions_sha256, edge_features_json,
 				app_foreground, active_surface_at, online, last_hello_at, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
 			ON CONFLICT(device_id) DO UPDATE SET
 				owner_id = excluded.owner_id,
 				protocol_version = excluded.protocol_version,
@@ -153,6 +232,13 @@ func (s *Store) UpsertHello(ctx context.Context, deviceID, ownerID string, manif
 				os_platform = excluded.os_platform,
 				os_version = excluded.os_version,
 				app_version = excluded.app_version,
+				device_role = CASE WHEN ? <> '' THEN excluded.device_role ELSE device_node.device_role END,
+				remote_exec_enabled = excluded.remote_exec_enabled,
+				execution_profile_json = excluded.execution_profile_json,
+				execution_manifest_sha256 = excluded.execution_manifest_sha256,
+				lease_expires_at = excluded.lease_expires_at,
+				last_heartbeat_at = excluded.last_heartbeat_at,
+				mesh_node_id = CASE WHEN excluded.mesh_node_id <> '' THEN excluded.mesh_node_id ELSE device_node.mesh_node_id END,
 				capabilities_manifest_json = excluded.capabilities_manifest_json,
 				capabilities_sha256 = excluded.capabilities_sha256,
 				actions_sha256 = excluded.actions_sha256,
@@ -164,17 +250,24 @@ func (s *Store) UpsertHello(ctx context.Context, deviceID, ownerID string, manif
 				updated_at = excluded.updated_at`,
 			deviceID, ownerID, manifest.ProtocolVersion, manifest.NodeClass, manifest.OSPlatform,
 			strings.TrimSpace(manifest.OSVersion), strings.TrimSpace(manifest.AppVersion),
+			deviceRole, boolToInt(manifest.RemoteExecEnabled), execProfileJSON, execDigest,
+			leaseExpStr, nowStr, strings.TrimSpace(manifest.MeshNodeID),
 			string(manifestJSON), capDigest, actionsDigest, string(edgeJSON),
 			boolToInt(manifest.AppForeground), activeSurface, nowStr, nowStr, nowStr,
+			strings.TrimSpace(manifest.DeviceRole),
 		); execErr != nil {
 			return classifyDBErr("upsert device node", execErr)
 		}
 
-		syncDrifted, syncErr := s.syncCapabilitiesTx(txCtx, deviceID, manifest.Capabilities, actionsDigest, nowStr)
+		syncDrifted, syncErr := s.syncCapabilitiesTx(txCtx, deviceID, manifest.Capabilities, actionsDigest, execDigest, nowStr)
 		if syncErr != nil {
 			return syncErr
 		}
-		drifted = syncDrifted
+		wsDrifted, wsErr := s.syncWorkspacesTx(txCtx, deviceID, manifest.ExecutionProfile, execDigest, nowStr)
+		if wsErr != nil {
+			return wsErr
+		}
+		drifted = syncDrifted || wsDrifted
 		return nil
 	})
 	if err != nil {
@@ -227,6 +320,10 @@ func (s *Store) UpdateCapabilities(ctx context.Context, deviceID string, caps []
 	if err != nil {
 		return false, err
 	}
+	execDigest, err := CanonicalExecutionManifestDigest(&manifest)
+	if err != nil {
+		return false, err
+	}
 	manifestJSON, err := json.Marshal(&manifest)
 	if err != nil {
 		return false, fmt.Errorf("encode node manifest: %w", err)
@@ -242,13 +339,13 @@ func (s *Store) UpdateCapabilities(ctx context.Context, deviceID string, caps []
 		if _, execErr := conn.ExecContext(txCtx, `
 			UPDATE device_node
 			SET capabilities_manifest_json = ?, capabilities_sha256 = ?, actions_sha256 = ?,
-			    edge_features_json = ?, updated_at = ?
+			    execution_manifest_sha256 = ?, edge_features_json = ?, updated_at = ?
 			WHERE device_id = ?`,
-			string(manifestJSON), capDigest, actionsDigest, string(edgeJSON), nowStr, deviceID,
+			string(manifestJSON), capDigest, actionsDigest, execDigest, string(edgeJSON), nowStr, deviceID,
 		); execErr != nil {
 			return classifyDBErr("update device node capabilities", execErr)
 		}
-		syncDrifted, syncErr := s.syncCapabilitiesTx(txCtx, deviceID, caps, actionsDigest, nowStr)
+		syncDrifted, syncErr := s.syncCapabilitiesTx(txCtx, deviceID, caps, actionsDigest, execDigest, nowStr)
 		if syncErr != nil {
 			return syncErr
 		}
@@ -258,7 +355,7 @@ func (s *Store) UpdateCapabilities(ctx context.Context, deviceID string, caps []
 	return drifted, err
 }
 
-func (s *Store) syncCapabilitiesTx(ctx context.Context, deviceID string, caps []ManifestCapability, actionsDigest, nowStr string) (bool, error) {
+func (s *Store) syncCapabilitiesTx(ctx context.Context, deviceID string, caps []ManifestCapability, actionsDigest, execDigest, nowStr string) (bool, error) {
 	conn := dbsqlite.Conn(ctx, s.db)
 	seen := make(map[string]bool, len(caps))
 	for _, c := range caps {
@@ -307,6 +404,7 @@ func (s *Store) syncCapabilitiesTx(ctx context.Context, deviceID string, caps []
 		}
 	}
 
+	drifted := false
 	var ownerEnabled int
 	var pinnedDigest string
 	err = conn.QueryRowContext(ctx, `
@@ -324,12 +422,126 @@ func (s *Store) syncCapabilitiesTx(ctx context.Context, deviceID string, caps []
 		); execErr != nil {
 			return false, classifyDBErr("disable drifted desktop action capability", execErr)
 		}
-		return true, nil
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		drifted = true
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, classifyDBErr("check desktop action drift", err)
 	}
-	return false, nil
+
+	res, execErr := conn.ExecContext(ctx, `
+		UPDATE device_node_capability
+		SET owner_enabled = 0, updated_at = ?
+		WHERE device_id = ?
+		  AND capability_id IN ('remote.workspace_read', 'remote.workspace_write', 'remote.exec', 'remote.browser_desktop')
+		  AND owner_enabled = 1
+		  AND manifest_sha256 <> ?`,
+		nowStr, deviceID, execDigest,
+	)
+	if execErr != nil {
+		return false, classifyDBErr("disable drifted remote execution capabilities", execErr)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		drifted = true
+	}
+	return drifted, nil
+}
+
+func (s *Store) syncWorkspacesTx(ctx context.Context, deviceID string, profile *ExecutionProfile, execDigest, nowStr string) (bool, error) {
+	conn := dbsqlite.Conn(ctx, s.db)
+	posture := SandboxPostureHostOSCore
+	var workspaces []ExecutionWorkspace
+	if profile != nil {
+		if ValidSandboxPosture(strings.TrimSpace(profile.SandboxPosture)) {
+			posture = strings.TrimSpace(profile.SandboxPosture)
+		}
+		workspaces = profile.Workspaces
+	}
+	drifted := false
+	seen := make(map[string]bool, len(workspaces))
+	for _, ws := range workspaces {
+		alias := strings.TrimSpace(ws.Alias)
+		label := strings.TrimSpace(ws.Label)
+		rootPath := strings.TrimSpace(ws.RootPath)
+		if alias == "" || rootPath == "" {
+			continue
+		}
+		if label == "" {
+			label = alias
+		}
+		seen[alias] = true
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO device_node_workspace (
+				device_id, workspace_alias, label, root_path, read_only, sandbox_posture,
+				owner_enabled, manifest_sha256, approved_at, approved_by, approval_token_id, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, 0, '', '', '', '', ?)
+			ON CONFLICT(device_id, workspace_alias) DO UPDATE SET
+				label = excluded.label,
+				root_path = excluded.root_path,
+				read_only = excluded.read_only,
+				sandbox_posture = excluded.sandbox_posture,
+				updated_at = excluded.updated_at`,
+			deviceID, alias, label, rootPath, boolToInt(ws.ReadOnly), posture, nowStr,
+		); err != nil {
+			return false, classifyDBErr("upsert device workspace", err)
+		}
+	}
+
+	existing, err := s.listExistingWorkspacesTx(ctx, deviceID)
+	if err != nil {
+		return false, err
+	}
+
+	for _, item := range existing {
+		if !seen[item.alias] {
+			if item.enabled {
+				drifted = true
+			}
+			if _, delErr := conn.ExecContext(ctx, `DELETE FROM device_node_workspace WHERE device_id = ? AND workspace_alias = ?`, deviceID, item.alias); delErr != nil {
+				return false, classifyDBErr("delete removed workspace", delErr)
+			}
+			continue
+		}
+		if item.enabled && item.manifestSHA != execDigest {
+			drifted = true
+			if _, updErr := conn.ExecContext(ctx, `
+				UPDATE device_node_workspace
+				SET owner_enabled = 0, updated_at = ?
+				WHERE device_id = ? AND workspace_alias = ?`,
+				nowStr, deviceID, item.alias,
+			); updErr != nil {
+				return false, classifyDBErr("disable drifted workspace", updErr)
+			}
+		}
+	}
+	return drifted, nil
+}
+
+type existingWorkspaceState struct {
+	alias       string
+	enabled     bool
+	manifestSHA string
+}
+
+func (s *Store) listExistingWorkspacesTx(ctx context.Context, deviceID string) ([]existingWorkspaceState, error) {
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `SELECT workspace_alias, owner_enabled, manifest_sha256 FROM device_node_workspace WHERE device_id = ?`, deviceID)
+	if err != nil {
+		return nil, classifyDBErr("list device workspaces for sync", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var existing []existingWorkspaceState
+	for rows.Next() {
+		var item existingWorkspaceState
+		var en int
+		if scanErr := rows.Scan(&item.alias, &en, &item.manifestSHA); scanErr != nil {
+			return nil, classifyDBErr("scan existing workspace", scanErr)
+		}
+		item.enabled = en == 1
+		existing = append(existing, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyDBErr("iterate existing workspaces", err)
+	}
+	return existing, nil
 }
 
 func (s *Store) SetForeground(ctx context.Context, deviceID string, foreground bool, activeSurfaceAt string) error {
@@ -388,35 +600,169 @@ func (s *Store) ResetAllOnline(ctx context.Context) error {
 	return nil
 }
 
+func (s *Store) RecordHeartbeat(ctx context.Context, deviceID string, leaseTTL time.Duration) (NodeRecord, error) {
+	if s == nil || s.db == nil {
+		return NodeRecord{}, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return NodeRecord{}, newErr(ErrorCodeInvalidArgument, "device_id is required")
+	}
+	if leaseTTL <= 0 {
+		leaseTTL = DefaultHeartbeatLeaseTTL
+	}
+	now := s.nowUTC()
+	nowStr := formatUTCNano(now)
+	leaseExpStr := formatUTCNano(now.Add(leaseTTL))
+	res, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE device_node
+		SET online = 1, last_heartbeat_at = ?, lease_expires_at = ?, updated_at = ?
+		WHERE device_id = ?`,
+		nowStr, leaseExpStr, nowStr, deviceID,
+	)
+	if err != nil {
+		return NodeRecord{}, classifyDBErr("record node heartbeat", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return NodeRecord{}, newErr(ErrorCodeNotFound, "device node not found")
+	}
+	node, _, err := s.GetNode(ctx, deviceID)
+	return node, err
+}
+
+func (s *Store) listExpiredLeasesTx(ctx context.Context, nowStr string) ([]NodeRecord, error) {
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT `+nodeSelectColumns+`
+		FROM device_node
+		WHERE online = 1 AND lease_expires_at <> '' AND lease_expires_at <= ?`,
+		nowStr,
+	)
+	if err != nil {
+		return nil, classifyDBErr("query expired node leases", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var expired []NodeRecord
+	for rows.Next() {
+		rec, scanErr := scanNodeRecord(rows)
+		if scanErr != nil {
+			return nil, classifyDBErr("scan expired node lease", scanErr)
+		}
+		expired = append(expired, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyDBErr("iterate expired node leases", err)
+	}
+	return expired, nil
+}
+
+func (s *Store) ExpireStaleLeases(ctx context.Context) ([]NodeRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	nowStr := formatUTCNano(s.nowUTC())
+	var expired []NodeRecord
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		found, qErr := s.listExpiredLeasesTx(txCtx, nowStr)
+		if qErr != nil {
+			return qErr
+		}
+		expired = found
+		for i := range expired {
+			if _, uErr := conn.ExecContext(txCtx, `
+				UPDATE device_node
+				SET online = 0, app_foreground = 0, updated_at = ?
+				WHERE device_id = ? AND online = 1`,
+				nowStr, expired[i].DeviceID,
+			); uErr != nil {
+				return classifyDBErr("expire stale node lease", uErr)
+			}
+			expired[i].Online = false
+			expired[i].AppForeground = false
+			expired[i].UpdatedAt = nowStr
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return expired, nil
+}
+
+func (s *Store) SetPanicHalted(ctx context.Context, deviceID string, halted bool) (NodeRecord, error) {
+	if s == nil || s.db == nil {
+		return NodeRecord{}, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return NodeRecord{}, newErr(ErrorCodeInvalidArgument, "device_id is required")
+	}
+	nowStr := formatUTCNano(s.nowUTC())
+	res, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE device_node
+		SET panic_halted = ?, updated_at = ?
+		WHERE device_id = ?`,
+		boolToInt(halted), nowStr, deviceID,
+	)
+	if err != nil {
+		return NodeRecord{}, classifyDBErr("update node panic state", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return NodeRecord{}, newErr(ErrorCodeNotFound, "device node not found")
+	}
+	node, _, err := s.GetNode(ctx, deviceID)
+	return node, err
+}
+
+const nodeSelectColumns = `
+	device_id, owner_id, protocol_version, node_class, os_platform, os_version, app_version,
+	device_role, remote_exec_enabled, execution_profile_json, execution_manifest_sha256,
+	panic_halted, lease_expires_at, last_heartbeat_at, mesh_node_id,
+	capabilities_manifest_json, capabilities_sha256, actions_sha256, edge_features_json,
+	app_foreground, active_surface_at, online, last_hello_at, created_at, updated_at`
+
+func scanNodeRecord(scanner interface{ Scan(dest ...any) error }) (NodeRecord, error) {
+	var rec NodeRecord
+	var execProfStr, manifestStr, edgeStr string
+	var remoteExec, panicHalted, fg, online int
+	if err := scanner.Scan(
+		&rec.DeviceID, &rec.OwnerID, &rec.ProtocolVersion, &rec.NodeClass, &rec.OSPlatform,
+		&rec.OSVersion, &rec.AppVersion,
+		&rec.DeviceRole, &remoteExec, &execProfStr, &rec.ExecutionManifestSHA256,
+		&panicHalted, &rec.LeaseExpiresAt, &rec.LastHeartbeatAt, &rec.MeshNodeID,
+		&manifestStr, &rec.CapabilitiesSHA256, &rec.ActionsSHA256,
+		&edgeStr, &fg, &rec.ActiveSurfaceAt, &online, &rec.LastHelloAt, &rec.CreatedAt, &rec.UpdatedAt,
+	); err != nil {
+		return NodeRecord{}, err
+	}
+	rec.RemoteExecEnabled = remoteExec == 1
+	rec.PanicHalted = panicHalted == 1
+	rec.ExecutionProfileJSON = json.RawMessage(execProfStr)
+	rec.CapabilitiesManifestJSON = json.RawMessage(manifestStr)
+	rec.EdgeFeaturesJSON = json.RawMessage(edgeStr)
+	rec.AppForeground = fg == 1
+	rec.Online = online == 1
+	return rec, nil
+}
+
 func (s *Store) GetNode(ctx context.Context, deviceID string) (NodeRecord, bool, error) {
 	if s == nil || s.db == nil {
 		return NodeRecord{}, false, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
 	}
-	var rec NodeRecord
-	var manifestStr, edgeStr string
-	var fg, online int
-	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT device_id, owner_id, protocol_version, node_class, os_platform, os_version, app_version,
-		       capabilities_manifest_json, capabilities_sha256, actions_sha256, edge_features_json,
-		       app_foreground, active_surface_at, online, last_hello_at, created_at, updated_at
+	row := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT `+nodeSelectColumns+`
 		FROM device_node
 		WHERE device_id = ?`,
 		strings.TrimSpace(deviceID),
-	).Scan(
-		&rec.DeviceID, &rec.OwnerID, &rec.ProtocolVersion, &rec.NodeClass, &rec.OSPlatform,
-		&rec.OSVersion, &rec.AppVersion, &manifestStr, &rec.CapabilitiesSHA256, &rec.ActionsSHA256,
-		&edgeStr, &fg, &rec.ActiveSurfaceAt, &online, &rec.LastHelloAt, &rec.CreatedAt, &rec.UpdatedAt,
 	)
+	rec, err := scanNodeRecord(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return NodeRecord{}, false, nil
 	}
 	if err != nil {
 		return NodeRecord{}, false, classifyDBErr("get device node", err)
 	}
-	rec.CapabilitiesManifestJSON = json.RawMessage(manifestStr)
-	rec.EdgeFeaturesJSON = json.RawMessage(edgeStr)
-	rec.AppForeground = fg == 1
-	rec.Online = online == 1
 	return rec, true, nil
 }
 
@@ -425,9 +771,7 @@ func (s *Store) ListNodes(ctx context.Context, ownerID string) ([]NodeRecord, er
 		return nil, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
 	}
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
-		SELECT device_id, owner_id, protocol_version, node_class, os_platform, os_version, app_version,
-		       capabilities_manifest_json, capabilities_sha256, actions_sha256, edge_features_json,
-		       app_foreground, active_surface_at, online, last_hello_at, created_at, updated_at
+		SELECT `+nodeSelectColumns+`
 		FROM device_node
 		WHERE owner_id = ?
 		ORDER BY online DESC, app_foreground DESC, device_id ASC`,
@@ -440,20 +784,10 @@ func (s *Store) ListNodes(ctx context.Context, ownerID string) ([]NodeRecord, er
 
 	var out []NodeRecord
 	for rows.Next() {
-		var rec NodeRecord
-		var manifestStr, edgeStr string
-		var fg, online int
-		if scanErr := rows.Scan(
-			&rec.DeviceID, &rec.OwnerID, &rec.ProtocolVersion, &rec.NodeClass, &rec.OSPlatform,
-			&rec.OSVersion, &rec.AppVersion, &manifestStr, &rec.CapabilitiesSHA256, &rec.ActionsSHA256,
-			&edgeStr, &fg, &rec.ActiveSurfaceAt, &online, &rec.LastHelloAt, &rec.CreatedAt, &rec.UpdatedAt,
-		); scanErr != nil {
+		rec, scanErr := scanNodeRecord(rows)
+		if scanErr != nil {
 			return nil, classifyDBErr("scan device node", scanErr)
 		}
-		rec.CapabilitiesManifestJSON = json.RawMessage(manifestStr)
-		rec.EdgeFeaturesJSON = json.RawMessage(edgeStr)
-		rec.AppForeground = fg == 1
-		rec.Online = online == 1
 		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
@@ -469,11 +803,11 @@ func (s *Store) GetCapability(ctx context.Context, deviceID, capabilityID string
 	var rec CapabilityRecord
 	var osSupp, ownerEn int
 	var cfgStr string
-	var actionsSHA string
+	var actionsSHA, execSHA string
 	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
 		SELECT c.device_id, c.capability_id, c.os_supported, c.os_permission, c.owner_enabled,
 		       c.policy, c.hazard_class, c.config_json, c.manifest_sha256, c.approved_at,
-		       c.approved_by, c.approval_token_id, c.updated_at, n.actions_sha256
+		       c.approved_by, c.approval_token_id, c.updated_at, n.actions_sha256, n.execution_manifest_sha256
 		FROM device_node_capability c
 		JOIN device_node n ON n.device_id = c.device_id
 		WHERE c.device_id = ? AND c.capability_id = ?`,
@@ -481,7 +815,7 @@ func (s *Store) GetCapability(ctx context.Context, deviceID, capabilityID string
 	).Scan(
 		&rec.DeviceID, &rec.CapabilityID, &osSupp, &rec.OSPermission, &ownerEn,
 		&rec.Policy, &rec.HazardClass, &cfgStr, &rec.ManifestSHA256, &rec.ApprovedAt,
-		&rec.ApprovedBy, &rec.ApprovalTokenID, &rec.UpdatedAt, &actionsSHA,
+		&rec.ApprovedBy, &rec.ApprovalTokenID, &rec.UpdatedAt, &actionsSHA, &execSHA,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CapabilityRecord{}, false, nil
@@ -497,6 +831,9 @@ func (s *Store) GetCapability(ctx context.Context, deviceID, capabilityID string
 	if rec.CapabilityID == CapCommandsDesktopAction && rec.ManifestSHA256 != "" && rec.ManifestSHA256 != actionsSHA {
 		rec.ManifestDrift = true
 	}
+	if IsRemoteExecutionCapability(rec.CapabilityID) && rec.ManifestSHA256 != "" && rec.ManifestSHA256 != execSHA {
+		rec.ManifestDrift = true
+	}
 	return rec, true, nil
 }
 
@@ -508,7 +845,7 @@ func (s *Store) ListCapabilities(ctx context.Context, deviceID string) ([]Capabi
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
 		SELECT c.device_id, c.capability_id, c.os_supported, c.os_permission, c.owner_enabled,
 		       c.policy, c.hazard_class, c.config_json, c.manifest_sha256, c.approved_at,
-		       c.approved_by, c.approval_token_id, c.updated_at, n.actions_sha256,
+		       c.approved_by, c.approval_token_id, c.updated_at, n.actions_sha256, n.execution_manifest_sha256,
 		       COALESCE((
 		           SELECT r.approval_token_id
 		           FROM device_node_enable_request r
@@ -531,11 +868,11 @@ func (s *Store) ListCapabilities(ctx context.Context, deviceID string) ([]Capabi
 	for rows.Next() {
 		var rec CapabilityRecord
 		var osSupp, ownerEn int
-		var cfgStr, actionsSHA string
+		var cfgStr, actionsSHA, execSHA string
 		if scanErr := rows.Scan(
 			&rec.DeviceID, &rec.CapabilityID, &osSupp, &rec.OSPermission, &ownerEn,
 			&rec.Policy, &rec.HazardClass, &cfgStr, &rec.ManifestSHA256, &rec.ApprovedAt,
-			&rec.ApprovedBy, &rec.ApprovalTokenID, &rec.UpdatedAt, &actionsSHA, &rec.PendingTokenID,
+			&rec.ApprovedBy, &rec.ApprovalTokenID, &rec.UpdatedAt, &actionsSHA, &execSHA, &rec.PendingTokenID,
 		); scanErr != nil {
 			return nil, classifyDBErr("scan device capability", scanErr)
 		}
@@ -545,6 +882,9 @@ func (s *Store) ListCapabilities(ctx context.Context, deviceID string) ([]Capabi
 		rec.DefaultPolicy = spec.DefaultPolicy
 		rec.ConfigJSON = json.RawMessage(cfgStr)
 		if rec.CapabilityID == CapCommandsDesktopAction && rec.ManifestSHA256 != "" && rec.ManifestSHA256 != actionsSHA {
+			rec.ManifestDrift = true
+		}
+		if IsRemoteExecutionCapability(rec.CapabilityID) && rec.ManifestSHA256 != "" && rec.ManifestSHA256 != execSHA {
 			rec.ManifestDrift = true
 		}
 		out = append(out, rec)
@@ -607,6 +947,9 @@ func validateCapabilityEnableInput(capID, policy string, cfgRaw json.RawMessage)
 func manifestDigestForCapability(node *NodeRecord, capID string) string {
 	if capID == CapCommandsDesktopAction {
 		return node.ActionsSHA256
+	}
+	if IsRemoteExecutionCapability(capID) {
+		return node.ExecutionManifestSHA256
 	}
 	return node.CapabilitiesSHA256
 }
@@ -896,6 +1239,256 @@ func (s *Store) DisableCapability(ctx context.Context, deviceID, capabilityID st
 	return nil
 }
 
+type workspaceDigestPayload struct {
+	DeviceID       string `json:"device_id"`
+	WorkspaceAlias string `json:"workspace_alias"`
+	RootPath       string `json:"root_path"`
+	ReadOnly       bool   `json:"read_only"`
+	ManifestSHA256 string `json:"manifest_sha256"`
+}
+
+func WorkspaceApprovalDigest(deviceID, alias, rootPath string, readOnly bool, manifestSHA string) (digest, rawJSON string, err error) {
+	raw, err := json.Marshal(workspaceDigestPayload{
+		DeviceID:       deviceID,
+		WorkspaceAlias: alias,
+		RootPath:       rootPath,
+		ReadOnly:       readOnly,
+		ManifestSHA256: manifestSHA,
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("encode workspace approval digest: %w", err)
+	}
+	return sha256Hex(raw), string(raw), nil
+}
+
+func (s *Store) GetWorkspace(ctx context.Context, deviceID, alias string) (WorkspaceRecord, bool, error) {
+	if s == nil || s.db == nil {
+		return WorkspaceRecord{}, false, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	var rec WorkspaceRecord
+	var ro, en int
+	var execSHA string
+	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT w.device_id, w.workspace_alias, w.label, w.root_path, w.read_only, w.sandbox_posture,
+		       w.owner_enabled, w.manifest_sha256, w.approved_at, w.approved_by, w.approval_token_id,
+		       w.updated_at, n.execution_manifest_sha256
+		FROM device_node_workspace w
+		JOIN device_node n ON n.device_id = w.device_id
+		WHERE w.device_id = ? AND w.workspace_alias = ?`,
+		strings.TrimSpace(deviceID), strings.TrimSpace(alias),
+	).Scan(
+		&rec.DeviceID, &rec.WorkspaceAlias, &rec.Label, &rec.RootPath, &ro, &rec.SandboxPosture,
+		&en, &rec.ManifestSHA256, &rec.ApprovedAt, &rec.ApprovedBy, &rec.ApprovalTokenID,
+		&rec.UpdatedAt, &execSHA,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WorkspaceRecord{}, false, nil
+	}
+	if err != nil {
+		return WorkspaceRecord{}, false, classifyDBErr("get device workspace", err)
+	}
+	rec.ReadOnly = ro == 1
+	rec.OwnerEnabled = en == 1
+	if rec.ManifestSHA256 != "" && rec.ManifestSHA256 != execSHA {
+		rec.ManifestDrift = true
+	}
+	return rec, true, nil
+}
+
+func (s *Store) ListWorkspaces(ctx context.Context, deviceID string) ([]WorkspaceRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT w.device_id, w.workspace_alias, w.label, w.root_path, w.read_only, w.sandbox_posture,
+		       w.owner_enabled, w.manifest_sha256, w.approved_at, w.approved_by, w.approval_token_id,
+		       w.updated_at, n.execution_manifest_sha256
+		FROM device_node_workspace w
+		JOIN device_node n ON n.device_id = w.device_id
+		WHERE w.device_id = ?
+		ORDER BY w.workspace_alias ASC`,
+		strings.TrimSpace(deviceID),
+	)
+	if err != nil {
+		return nil, classifyDBErr("list device workspaces", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []WorkspaceRecord
+	for rows.Next() {
+		var rec WorkspaceRecord
+		var ro, en int
+		var execSHA string
+		if scanErr := rows.Scan(
+			&rec.DeviceID, &rec.WorkspaceAlias, &rec.Label, &rec.RootPath, &ro, &rec.SandboxPosture,
+			&en, &rec.ManifestSHA256, &rec.ApprovedAt, &rec.ApprovedBy, &rec.ApprovalTokenID,
+			&rec.UpdatedAt, &execSHA,
+		); scanErr != nil {
+			return nil, classifyDBErr("scan device workspace", scanErr)
+		}
+		rec.ReadOnly = ro == 1
+		rec.OwnerEnabled = en == 1
+		if rec.ManifestSHA256 != "" && rec.ManifestSHA256 != execSHA {
+			rec.ManifestDrift = true
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyDBErr("iterate device workspaces", err)
+	}
+	return out, nil
+}
+
+func (s *Store) CreateWorkspaceApprovalRequest(ctx context.Context, deviceID, alias, requestedBy string) (*WorkspaceRecord, *durable.ApprovalCard, error) {
+	if s == nil || s.db == nil {
+		return nil, nil, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	alias = strings.TrimSpace(alias)
+	requestedBy = strings.TrimSpace(requestedBy)
+	if deviceID == "" || alias == "" || requestedBy == "" {
+		return nil, nil, newErr(ErrorCodeInvalidArgument, "device_id, alias, and requested_by are required")
+	}
+	node, found, err := s.GetNode(ctx, deviceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !found {
+		return nil, nil, newErr(ErrorCodeNotFound, "device node not found")
+	}
+	ws, wsFound, err := s.GetWorkspace(ctx, deviceID, alias)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !wsFound {
+		return nil, nil, newErr(ErrorCodeNotFound, "device workspace not found")
+	}
+	argsDigest, fullArgs, err := WorkspaceApprovalDigest(deviceID, alias, ws.RootPath, ws.ReadOnly, node.ExecutionManifestSHA256)
+	if err != nil {
+		return nil, nil, err
+	}
+	reqID := newID("nws_")
+	tokenID := newID("aprnws_")
+	now := s.nowUTC()
+	expiresAt := now.Add(defaultEnableRequestTTL)
+	modeStr := "read-write"
+	if ws.ReadOnly {
+		modeStr = "read-only"
+	}
+	card := &durable.ApprovalCard{
+		TokenID:           tokenID,
+		ApprovalID:        WorkspaceApprovalToolPrefix + reqID,
+		Kind:              durable.ApprovalKindDeviceGrant,
+		RiskClass:         durable.ApprovalRiskTrustGrant,
+		FreshApproval:     true,
+		SignalName:        WorkspaceApprovalToolPrefix + reqID,
+		SessionID:         "system/node_ws/" + reqID,
+		TurnID:            reqID,
+		ToolName:          WorkspaceApprovalToolPrefix + alias,
+		ToolVersion:       "v1",
+		ArgumentsDigest:   argsDigest,
+		Requester:         node.OwnerID,
+		RequesterClass:    string(principal.ClassOwner),
+		PersonaID:         "main",
+		Channel:           durable.ApprovalChannelApp,
+		CardText:          fmt.Sprintf("Approve workspace %s (%s, %s) on device %s\nContainment: %s", alias, ws.RootPath, modeStr, deviceID, ws.SandboxPosture),
+		FullArgumentsText: &fullArgs,
+		State:             durable.ApprovalCardStatePending,
+		CreatedAt:         now,
+		ExpiresAt:         expiresAt,
+	}
+	nowStr := formatUTCNano(now)
+	err = dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		if _, execErr := conn.ExecContext(txCtx, `
+			UPDATE device_node_workspace
+			SET approval_token_id = ?, updated_at = ?
+			WHERE device_id = ? AND workspace_alias = ?`,
+			tokenID, nowStr, deviceID, alias,
+		); execErr != nil {
+			return classifyDBErr("attach workspace approval token", execErr)
+		}
+		if s.approvalCards != nil {
+			if cardErr := s.approvalCards.CreateCard(txCtx, card); cardErr != nil {
+				return cardErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	ws.ApprovalTokenID = tokenID
+	ws.UpdatedAt = nowStr
+	return &ws, card, nil
+}
+
+func (s *Store) ApproveWorkspaceSync(ctx context.Context, deviceID, alias, approvedBy string) (WorkspaceRecord, error) {
+	if s == nil || s.db == nil {
+		return WorkspaceRecord{}, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	alias = strings.TrimSpace(alias)
+	approvedBy = strings.TrimSpace(approvedBy)
+	if deviceID == "" || alias == "" || approvedBy == "" {
+		return WorkspaceRecord{}, newErr(ErrorCodeInvalidArgument, "device_id, alias, and approved_by are required")
+	}
+	node, found, err := s.GetNode(ctx, deviceID)
+	if err != nil {
+		return WorkspaceRecord{}, err
+	}
+	if !found {
+		return WorkspaceRecord{}, newErr(ErrorCodeNotFound, "device node not found")
+	}
+	nowStr := formatUTCNano(s.nowUTC())
+	res, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE device_node_workspace
+		SET owner_enabled = 1, manifest_sha256 = ?, approved_at = ?, approved_by = ?, approval_token_id = '', updated_at = ?
+		WHERE device_id = ? AND workspace_alias = ?`,
+		node.ExecutionManifestSHA256, nowStr, approvedBy, nowStr, deviceID, alias,
+	)
+	if err != nil {
+		return WorkspaceRecord{}, classifyDBErr("approve device workspace", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return WorkspaceRecord{}, newErr(ErrorCodeNotFound, "device workspace not found")
+	}
+	if s.onPolicyUpdated != nil {
+		s.onPolicyUpdated(ctx, deviceID, "workspace_approved")
+	}
+	ws, _, err := s.GetWorkspace(ctx, deviceID, alias)
+	return ws, err
+}
+
+func (s *Store) DisableWorkspace(ctx context.Context, deviceID, alias string) (WorkspaceRecord, error) {
+	if s == nil || s.db == nil {
+		return WorkspaceRecord{}, newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	alias = strings.TrimSpace(alias)
+	if deviceID == "" || alias == "" {
+		return WorkspaceRecord{}, newErr(ErrorCodeInvalidArgument, "device_id and alias are required")
+	}
+	nowStr := formatUTCNano(s.nowUTC())
+	res, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE device_node_workspace
+		SET owner_enabled = 0, updated_at = ?
+		WHERE device_id = ? AND workspace_alias = ?`,
+		nowStr, deviceID, alias,
+	)
+	if err != nil {
+		return WorkspaceRecord{}, classifyDBErr("disable device workspace", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return WorkspaceRecord{}, newErr(ErrorCodeNotFound, "device workspace not found")
+	}
+	if s.onPolicyUpdated != nil {
+		s.onPolicyUpdated(ctx, deviceID, "workspace_disabled")
+	}
+	ws, _, err := s.GetWorkspace(ctx, deviceID, alias)
+	return ws, err
+}
+
 func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, decision string) error {
 	if s == nil || s.db == nil {
 		return newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
@@ -905,6 +1498,9 @@ func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, deci
 	}
 	if card.EffectiveKind() != durable.ApprovalKindDeviceGrant {
 		return nil
+	}
+	if strings.HasPrefix(card.ApprovalID, WorkspaceApprovalToolPrefix) || strings.HasPrefix(card.ToolName, WorkspaceApprovalToolPrefix) {
+		return s.onWorkspaceApprovalResolved(ctx, card, decision)
 	}
 	nowStr := formatUTCNano(s.nowUTC())
 	actor := strings.TrimSpace(card.ResolvedBy)
@@ -972,6 +1568,71 @@ func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, deci
 	return nil
 }
 
+func (s *Store) onWorkspaceApprovalResolved(ctx context.Context, card *durable.ApprovalCard, decision string) error {
+	nowStr := formatUTCNano(s.nowUTC())
+	actor := strings.TrimSpace(card.ResolvedBy)
+	if actor == "" {
+		actor = principal.OwnerID
+	}
+	approved := strings.EqualFold(decision, "approve") ||
+		strings.EqualFold(decision, "always") ||
+		strings.EqualFold(decision, "approved")
+	var payload workspaceDigestPayload
+	if card.FullArgumentsText != nil && strings.TrimSpace(*card.FullArgumentsText) != "" {
+		_ = json.Unmarshal([]byte(*card.FullArgumentsText), &payload)
+	}
+	var targetDeviceID string
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		conn := dbsqlite.Conn(txCtx, s.db)
+		var deviceID, alias string
+		scanErr := conn.QueryRowContext(txCtx, `
+			SELECT device_id, workspace_alias
+			FROM device_node_workspace
+			WHERE approval_token_id = ?`,
+			card.TokenID,
+		).Scan(&deviceID, &alias)
+		if errors.Is(scanErr, sql.ErrNoRows) {
+			return nil
+		}
+		if scanErr != nil {
+			return classifyDBErr("load workspace approval for settlement", scanErr)
+		}
+		targetDeviceID = deviceID
+		if !approved {
+			_, execErr := conn.ExecContext(txCtx, `
+				UPDATE device_node_workspace
+				SET approval_token_id = '', updated_at = ?
+				WHERE device_id = ? AND workspace_alias = ?`,
+				nowStr, deviceID, alias,
+			)
+			if execErr != nil {
+				return classifyDBErr("reject workspace approval", execErr)
+			}
+			return nil
+		}
+		manifestSHA := payload.ManifestSHA256
+		if manifestSHA == "" {
+			_ = conn.QueryRowContext(txCtx, `SELECT execution_manifest_sha256 FROM device_node WHERE device_id = ?`, deviceID).Scan(&manifestSHA)
+		}
+		if _, execErr := conn.ExecContext(txCtx, `
+			UPDATE device_node_workspace
+			SET owner_enabled = 1, manifest_sha256 = ?, approved_at = ?, approved_by = ?, approval_token_id = ?, updated_at = ?
+			WHERE device_id = ? AND workspace_alias = ?`,
+			manifestSHA, nowStr, actor, card.TokenID, nowStr, deviceID, alias,
+		); execErr != nil {
+			return classifyDBErr("activate approved workspace", execErr)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if approved && targetDeviceID != "" && s.onPolicyUpdated != nil {
+		s.onPolicyUpdated(ctx, targetDeviceID, "workspace_approved")
+	}
+	return nil
+}
+
 func (s *Store) OnTerminal(ctx context.Context, card *durable.ApprovalCard, state string) error {
 	if s == nil || s.db == nil {
 		return newErr(ErrorCodeInvalidArgument, "nodes store must not be nil")
@@ -980,6 +1641,19 @@ func (s *Store) OnTerminal(ctx context.Context, card *durable.ApprovalCard, stat
 		return nil
 	}
 	if card.EffectiveKind() != durable.ApprovalKindDeviceGrant {
+		return nil
+	}
+	if strings.HasPrefix(card.ApprovalID, WorkspaceApprovalToolPrefix) || strings.HasPrefix(card.ToolName, WorkspaceApprovalToolPrefix) {
+		nowStr := formatUTCNano(s.nowUTC())
+		_, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
+			UPDATE device_node_workspace
+			SET approval_token_id = '', updated_at = ?
+			WHERE approval_token_id = ? AND owner_enabled = 0`,
+			nowStr, card.TokenID,
+		)
+		if err != nil {
+			return classifyDBErr("clear terminal workspace approval token", err)
+		}
 		return nil
 	}
 	targetState := EnableStateExpired

@@ -67,34 +67,42 @@ type eventRateWindow struct {
 }
 
 type ServiceOptions struct {
-	Config          Config
-	Store           *Store
-	Devices         DeviceLookup
-	Transport       Transport
-	Signer          Signer
-	Artifacts       storage.ArtifactStore
-	EdgeTriage      EdgeTriageHandler
-	PersonaAudience PersonaAudienceLookup
-	HaltGate        HaltGate
-	Secrets         func() []string
-	Clock           func() time.Time
-	Logger          *slog.Logger
+	Config             Config
+	Store              *Store
+	Devices            DeviceLookup
+	Transport          Transport
+	Signer             Signer
+	Artifacts          storage.ArtifactStore
+	EdgeTriage         EdgeTriageHandler
+	PersonaAudience    PersonaAudienceLookup
+	HaltGate           HaltGate
+	PresencePublisher  func(ownerID string, frame *turn.HubFrame)
+	MeshStatusLookup   func(ctx context.Context, ownerID, meshNodeID string) string
+	HeartbeatLeaseTTL  time.Duration
+	LeaseSweepInterval time.Duration
+	Secrets            func() []string
+	Clock              func() time.Time
+	Logger             *slog.Logger
 }
 
 type Service struct {
-	cfg             Config
-	store           *Store
-	devices         DeviceLookup
-	transport       Transport
-	signer          Signer
-	artifacts       storage.ArtifactStore
-	edgeTriage      EdgeTriageHandler
-	personaAudience PersonaAudienceLookup
-	haltGate        HaltGate
-	secrets         func() []string
-	clock           func() time.Time
-	logger          *slog.Logger
-	metrics         *telemetry
+	cfg                Config
+	store              *Store
+	devices            DeviceLookup
+	transport          Transport
+	signer             Signer
+	artifacts          storage.ArtifactStore
+	edgeTriage         EdgeTriageHandler
+	personaAudience    PersonaAudienceLookup
+	haltGate           HaltGate
+	presencePublisher  func(ownerID string, frame *turn.HubFrame)
+	meshStatusLookup   func(ctx context.Context, ownerID, meshNodeID string) string
+	heartbeatLeaseTTL  time.Duration
+	leaseSweepInterval time.Duration
+	secrets            func() []string
+	clock              func() time.Time
+	logger             *slog.Logger
+	metrics            *telemetry
 
 	mu         sync.Mutex
 	inflight   map[string]*inflightCommand
@@ -117,22 +125,34 @@ func NewService(opts *ServiceOptions) (*Service, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	leaseTTL := opts.HeartbeatLeaseTTL
+	if leaseTTL <= 0 {
+		leaseTTL = DefaultHeartbeatLeaseTTL
+	}
+	sweepTick := opts.LeaseSweepInterval
+	if sweepTick <= 0 {
+		sweepTick = DefaultLeaseSweepTick
+	}
 	return &Service{
-		cfg:             cfg,
-		store:           opts.Store,
-		devices:         opts.Devices,
-		transport:       opts.Transport,
-		signer:          opts.Signer,
-		artifacts:       opts.Artifacts,
-		edgeTriage:      opts.EdgeTriage,
-		personaAudience: opts.PersonaAudience,
-		haltGate:        opts.HaltGate,
-		secrets:         opts.Secrets,
-		clock:           clock,
-		logger:          logger,
-		metrics:         newTelemetry(),
-		inflight:        map[string]*inflightCommand{},
-		eventRates:      map[string]*eventRateWindow{},
+		cfg:                cfg,
+		store:              opts.Store,
+		devices:            opts.Devices,
+		transport:          opts.Transport,
+		signer:             opts.Signer,
+		artifacts:          opts.Artifacts,
+		edgeTriage:         opts.EdgeTriage,
+		personaAudience:    opts.PersonaAudience,
+		haltGate:           opts.HaltGate,
+		presencePublisher:  opts.PresencePublisher,
+		meshStatusLookup:   opts.MeshStatusLookup,
+		heartbeatLeaseTTL:  leaseTTL,
+		leaseSweepInterval: sweepTick,
+		secrets:            opts.Secrets,
+		clock:              clock,
+		logger:             logger,
+		metrics:            newTelemetry(),
+		inflight:           map[string]*inflightCommand{},
+		eventRates:         map[string]*eventRateWindow{},
 	}, nil
 }
 
@@ -182,29 +202,64 @@ func (s *Service) PushPolicyUpdated(ctx context.Context, deviceID, reason string
 	}
 }
 
-func (s *Service) OnDeviceConnected(ctx context.Context, deviceID string) {
-	if s == nil || s.store == nil {
-		return
-	}
-	node, found, err := s.store.GetNode(ctx, deviceID)
-	if err != nil || !found {
-		return
-	}
-	if err := s.store.SetOnline(ctx, deviceID, true); err == nil {
-		s.metrics.addOnline(ctx, node.NodeClass, 1)
-	}
-}
-
-func (s *Service) OnDeviceDisconnected(ctx context.Context, deviceID string) {
-	if s == nil {
-		return
-	}
-	if s.store != nil {
-		if node, found, err := s.store.GetNode(ctx, deviceID); err == nil && found && node.Online {
-			_ = s.store.SetOnline(ctx, deviceID, false)
-			s.metrics.addOnline(ctx, node.NodeClass, -1)
+func sandboxPostureFromNode(node *NodeRecord) string {
+	if node != nil && len(node.ExecutionProfileJSON) > 0 {
+		var prof ExecutionProfile
+		if json.Unmarshal(node.ExecutionProfileJSON, &prof) == nil && ValidSandboxPosture(prof.SandboxPosture) {
+			return prof.SandboxPosture
 		}
 	}
+	if node != nil && node.OSPlatform == "linux" {
+		return SandboxPostureLinuxLandlock
+	}
+	return SandboxPostureHostOSCore
+}
+
+func (s *Service) broadcastPresence(ctx context.Context, node *NodeRecord) {
+	if s == nil || s.presencePublisher == nil || node == nil {
+		return
+	}
+	name := node.DeviceID
+	if s.devices != nil {
+		if dev, found, err := s.devices.GetDevice(ctx, node.DeviceID); err == nil && found && dev != nil && strings.TrimSpace(dev.Name) != "" {
+			name = dev.Name
+		}
+	}
+	wsList, _ := s.store.ListWorkspaces(ctx, node.DeviceID)
+	wsViews := make([]PresenceWorkspaceView, 0, len(wsList))
+	for i := range wsList {
+		ws := &wsList[i]
+		wsViews = append(wsViews, PresenceWorkspaceView{
+			Alias:          ws.WorkspaceAlias,
+			Label:          ws.Label,
+			RootPath:       ws.RootPath,
+			ReadOnly:       ws.ReadOnly,
+			SandboxPosture: ws.SandboxPosture,
+			OwnerEnabled:   ws.OwnerEnabled,
+			ManifestDrift:  ws.ManifestDrift,
+		})
+	}
+	payload, err := json.Marshal(PresenceChangedFrame{
+		DeviceID:          node.DeviceID,
+		Name:              name,
+		DeviceRole:        node.DeviceRole,
+		Online:            node.Online,
+		RemoteExecEnabled: node.RemoteExecEnabled,
+		PanicHalted:       node.PanicHalted,
+		SandboxPosture:    sandboxPostureFromNode(node),
+		Workspaces:        wsViews,
+	})
+	if err != nil {
+		return
+	}
+	s.presencePublisher(node.OwnerID, &turn.HubFrame{
+		Stream:  turn.HubStreamSystem,
+		Type:    FrameNodePresenceChanged,
+		Payload: payload,
+	})
+}
+
+func (s *Service) failInflightForDevice(deviceID, reason string) {
 	s.mu.Lock()
 	var dropped []*inflightCommand
 	for key, cmd := range s.inflight {
@@ -216,10 +271,40 @@ func (s *Service) OnDeviceDisconnected(ctx context.Context, deviceID string) {
 	s.mu.Unlock()
 	for _, cmd := range dropped {
 		select {
-		case cmd.resultCh <- inflightOutcome{err: newErr(ErrorCodeOutcomeUnknown, "device disconnected while command was in flight")}:
+		case cmd.resultCh <- inflightOutcome{err: newErr(ErrorCodeOutcomeUnknown, reason)}:
 		default:
 		}
 	}
+}
+
+func (s *Service) OnDeviceConnected(ctx context.Context, deviceID string) {
+	if s == nil || s.store == nil {
+		return
+	}
+	node, found, err := s.store.GetNode(ctx, deviceID)
+	if err != nil || !found {
+		return
+	}
+	if err := s.store.SetOnline(ctx, deviceID, true); err == nil {
+		s.metrics.addOnline(ctx, node.NodeClass, 1)
+		node.Online = true
+		s.broadcastPresence(ctx, &node)
+	}
+}
+
+func (s *Service) OnDeviceDisconnected(ctx context.Context, deviceID string) {
+	if s == nil {
+		return
+	}
+	if s.store != nil {
+		if node, found, err := s.store.GetNode(ctx, deviceID); err == nil && found && node.Online {
+			_ = s.store.SetOnline(ctx, deviceID, false)
+			s.metrics.addOnline(ctx, node.NodeClass, -1)
+			node.Online = false
+			s.broadcastPresence(ctx, &node)
+		}
+	}
+	s.failInflightForDevice(deviceID, "device disconnected while command was in flight")
 }
 
 func (s *Service) HandleNodeFrame(ctx context.Context, dev *appdevice.Device, frame *turn.HubFrame) error {
@@ -241,6 +326,34 @@ func (s *Service) HandleNodeFrame(ctx context.Context, dev *appdevice.Device, fr
 			reason = "manifest_drift"
 		}
 		s.PushPolicyUpdated(ctx, dev.ID, reason)
+		s.broadcastPresence(ctx, &res.Node)
+		return nil
+
+	case FrameNodeHeartbeat:
+		var hb HeartbeatFrame
+		if len(frame.Payload) > 0 {
+			if err := json.Unmarshal(frame.Payload, &hb); err != nil {
+				return newErr(ErrorCodeInvalidArgument, "invalid node.heartbeat payload")
+			}
+		}
+		node, err := s.store.RecordHeartbeat(ctx, dev.ID, s.heartbeatLeaseTTL)
+		if err != nil {
+			return err
+		}
+		if s.transport != nil {
+			ackPayload, mErr := json.Marshal(HeartbeatAckFrame{
+				ServerTime:     formatUTCNano(s.clock()),
+				LeaseExpiresAt: node.LeaseExpiresAt,
+				PanicHalted:    node.PanicHalted,
+			})
+			if mErr == nil {
+				_ = s.transport.SendToDevice(ctx, dev.ID, &turn.HubFrame{
+					Stream:  turn.HubStreamNode,
+					Type:    FrameNodeHeartbeatAck,
+					Payload: ackPayload,
+				})
+			}
+		}
 		return nil
 
 	case FrameNodeCapabilitiesUpdate:
@@ -579,6 +692,9 @@ func (s *Service) validateCapabilityOnNode(ctx context.Context, node *NodeRecord
 	}
 	if !active {
 		return nil, newErr(ErrorCodeDeviceRevoked, "device is revoked, expired, or lacks nodes capability")
+	}
+	if node.PanicHalted {
+		return nil, errorf(ErrorCodeNodeHalted, "device %q is panic halted", node.DeviceID)
 	}
 	capRec, found, err := s.store.GetCapability(ctx, node.DeviceID, capID)
 	if err != nil {
@@ -985,6 +1101,207 @@ func (s *Service) ListAuditAppAPI(ctx context.Context, dev *appdevice.Device, de
 		CapabilityID: capabilityID,
 		Limit:        limit,
 	})
+}
+
+func (s *Service) SweepExpiredLeases(ctx context.Context) int {
+	if s == nil || s.store == nil {
+		return 0
+	}
+	expired, err := s.store.ExpireStaleLeases(ctx)
+	if err != nil {
+		s.logger.WarnContext(ctx, "failed to sweep expired node leases", "component", "nodes", "error", err)
+		return 0
+	}
+	for i := range expired {
+		node := &expired[i]
+		s.metrics.addOnline(ctx, node.NodeClass, -1)
+		s.failInflightForDevice(node.DeviceID, "device heartbeat lease expired while command was in flight")
+		s.broadcastPresence(ctx, node)
+	}
+	return len(expired)
+}
+
+func (s *Service) RunLeaseSweeper(ctx context.Context) {
+	if s == nil || s.store == nil {
+		return
+	}
+	interval := s.leaseSweepInterval
+	if interval <= 0 {
+		interval = DefaultLeaseSweepTick
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.SweepExpiredLeases(ctx)
+		}
+	}
+}
+
+func (s *Service) PanicDevice(ctx context.Context, ownerID, deviceID string) (NodeRecord, error) {
+	if s == nil || s.store == nil {
+		return NodeRecord{}, newErr(ErrorCodeInvalidArgument, "nodes service is not initialized")
+	}
+	node, found, err := s.store.GetNode(ctx, deviceID)
+	if err != nil {
+		return NodeRecord{}, err
+	}
+	if !found || node.OwnerID != strings.TrimSpace(ownerID) {
+		return NodeRecord{}, newErr(ErrorCodeNotFound, "device node not found")
+	}
+	updated, err := s.store.SetPanicHalted(ctx, node.DeviceID, true)
+	if err != nil {
+		return NodeRecord{}, err
+	}
+	if s.transport != nil && s.transport.IsDeviceOnline(node.DeviceID) && s.signer != nil {
+		now := s.clock()
+		abortFrame := &AbortFrame{
+			DeviceID:  node.DeviceID,
+			Scope:     AbortScopeAll,
+			IssuedAt:  formatUTCNano(now),
+			ExpiresAt: formatUTCNano(now.Add(MaxCommandLeaseTTL)),
+		}
+		if err := SignAbortFrame(abortFrame, s.signer.Sign); err == nil {
+			if payload, mErr := json.Marshal(abortFrame); mErr == nil {
+				_ = s.transport.SendToDevice(ctx, node.DeviceID, &turn.HubFrame{
+					Stream:  turn.HubStreamNode,
+					Type:    FrameNodeAbort,
+					Payload: payload,
+				})
+			}
+		}
+	}
+	s.failInflightForDevice(node.DeviceID, "device halted by owner panic switch")
+	s.broadcastPresence(ctx, &updated)
+	return updated, nil
+}
+
+func (s *Service) ResumeDevice(ctx context.Context, ownerID, deviceID string) (NodeRecord, error) {
+	if s == nil || s.store == nil {
+		return NodeRecord{}, newErr(ErrorCodeInvalidArgument, "nodes service is not initialized")
+	}
+	node, found, err := s.store.GetNode(ctx, deviceID)
+	if err != nil {
+		return NodeRecord{}, err
+	}
+	if !found || node.OwnerID != strings.TrimSpace(ownerID) {
+		return NodeRecord{}, newErr(ErrorCodeNotFound, "device node not found")
+	}
+	updated, err := s.store.SetPanicHalted(ctx, node.DeviceID, false)
+	if err != nil {
+		return NodeRecord{}, err
+	}
+	s.PushPolicyUpdated(ctx, node.DeviceID, "resumed")
+	s.broadcastPresence(ctx, &updated)
+	return updated, nil
+}
+
+func (s *Service) ListTargets(ctx context.Context, ownerID string) ([]NodeTargetView, error) {
+	if s == nil || s.store == nil {
+		return nil, newErr(ErrorCodeInvalidArgument, "nodes service is not initialized")
+	}
+	allNodes, err := s.store.ListNodes(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]NodeTargetView, 0, len(allNodes))
+	for i := range allNodes {
+		n := &allNodes[i]
+		active, aErr := s.isDeviceActive(ctx, n.DeviceID)
+		if aErr != nil || !active {
+			continue
+		}
+		name := n.DeviceID
+		if s.devices != nil {
+			if dev, found, dErr := s.devices.GetDevice(ctx, n.DeviceID); dErr == nil && found && dev != nil && strings.TrimSpace(dev.Name) != "" {
+				name = dev.Name
+			}
+		}
+		caps, _ := s.store.ListCapabilities(ctx, n.DeviceID)
+		approvedCaps := make([]string, 0, len(caps))
+		manifestDrift := false
+		for j := range caps {
+			c := &caps[j]
+			if c.ManifestDrift {
+				manifestDrift = true
+			}
+			if c.OwnerEnabled && c.OSSupported && !c.ManifestDrift {
+				approvedCaps = append(approvedCaps, c.CapabilityID)
+			}
+		}
+		workspaces, _ := s.store.ListWorkspaces(ctx, n.DeviceID)
+		if workspaces == nil {
+			workspaces = []WorkspaceRecord{}
+		}
+		for j := range workspaces {
+			if workspaces[j].ManifestDrift {
+				manifestDrift = true
+			}
+		}
+		meshStatus := ""
+		if n.MeshNodeID != "" && s.meshStatusLookup != nil {
+			meshStatus = s.meshStatusLookup(ctx, ownerID, n.MeshNodeID)
+		}
+		out = append(out, NodeTargetView{
+			DeviceID:             n.DeviceID,
+			Name:                 name,
+			DeviceRole:           n.DeviceRole,
+			OSPlatform:           n.OSPlatform,
+			Online:               s.isOnline(n) && n.Online,
+			RemoteExecEnabled:    n.RemoteExecEnabled,
+			PanicHalted:          n.PanicHalted,
+			SandboxPosture:       sandboxPostureFromNode(n),
+			ManifestDrift:        manifestDrift,
+			LastHeartbeatAt:      n.LastHeartbeatAt,
+			MeshNodeID:           n.MeshNodeID,
+			MeshStatus:           meshStatus,
+			ApprovedCapabilities: approvedCaps,
+			Workspaces:           workspaces,
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) ListTargetsAppAPI(ctx context.Context, dev *appdevice.Device) ([]NodeTargetView, error) {
+	if dev == nil {
+		return nil, newErr(ErrorCodeInvalidArgument, "device is required")
+	}
+	return s.ListTargets(ctx, dev.OwnerID)
+}
+
+func (s *Service) ApproveWorkspaceAppAPI(ctx context.Context, dev *appdevice.Device, targetDeviceID, alias string) (*WorkspaceRecord, *durable.ApprovalCard, error) {
+	deviceID, err := s.resolveOwnedTargetDeviceID(ctx, dev, targetDeviceID, "managing another device requires approvals capability")
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.store.CreateWorkspaceApprovalRequest(ctx, deviceID, alias, dev.OwnerID)
+}
+
+func (s *Service) DisableWorkspaceAppAPI(ctx context.Context, dev *appdevice.Device, targetDeviceID, alias string) (WorkspaceRecord, error) {
+	deviceID, err := s.resolveOwnedTargetDeviceID(ctx, dev, targetDeviceID, "managing another device requires approvals capability")
+	if err != nil {
+		return WorkspaceRecord{}, err
+	}
+	return s.store.DisableWorkspace(ctx, deviceID, alias)
+}
+
+func (s *Service) PanicAppAPI(ctx context.Context, dev *appdevice.Device, targetDeviceID string) (NodeRecord, error) {
+	deviceID, err := s.resolveOwnedTargetDeviceID(ctx, dev, targetDeviceID, "halting another device requires approvals capability")
+	if err != nil {
+		return NodeRecord{}, err
+	}
+	return s.PanicDevice(ctx, dev.OwnerID, deviceID)
+}
+
+func (s *Service) ResumeAppAPI(ctx context.Context, dev *appdevice.Device, targetDeviceID string) (NodeRecord, error) {
+	deviceID, err := s.resolveOwnedTargetDeviceID(ctx, dev, targetDeviceID, "resuming another device requires approvals capability")
+	if err != nil {
+		return NodeRecord{}, err
+	}
+	return s.ResumeDevice(ctx, dev.OwnerID, deviceID)
 }
 
 func (s *Service) RunRetentionLoop(ctx context.Context) {

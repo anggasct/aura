@@ -38,31 +38,35 @@ const (
 var tokenBase32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 type StoreOptions struct {
-	DB                 *sql.DB
-	Identity           *ServerIdentity
-	ApprovalCards      durable.ApprovalCardStore
-	Clock              func() time.Time
-	MaxDevices         int
-	PairingCodeTTL     time.Duration
-	PairingRequestTTL  time.Duration
-	DeviceIdleExpiry   time.Duration
-	TokenRotationGrace time.Duration
-	OnDeviceRevoked    func(deviceID string)
-	WebAuthnVerifier   WebAuthnAssertionVerifier
+	DB                  *sql.DB
+	Identity            *ServerIdentity
+	ApprovalCards       durable.ApprovalCardStore
+	Clock               func() time.Time
+	MaxDevices          int
+	PairingCodeTTL      time.Duration
+	PairingRequestTTL   time.Duration
+	DeviceIdleExpiry    time.Duration
+	TokenRotationGrace  time.Duration
+	OnDeviceRevoked     func(deviceID string)
+	WebAuthnVerifier    WebAuthnAssertionVerifier
+	MeshEnrollValidator func(ctx context.Context, req *MeshEnrollRequest) error
+	OnPairingSettled    func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
 }
 
 type Store struct {
-	db                 *sql.DB
-	identity           *ServerIdentity
-	approvalCards      durable.ApprovalCardStore
-	clock              func() time.Time
-	maxDevices         int
-	pairingCodeTTL     time.Duration
-	pairingRequestTTL  time.Duration
-	deviceIdleExpiry   time.Duration
-	tokenRotationGrace time.Duration
-	onDeviceRevoked    func(deviceID string)
-	webauthnVerifier   WebAuthnAssertionVerifier
+	db                  *sql.DB
+	identity            *ServerIdentity
+	approvalCards       durable.ApprovalCardStore
+	clock               func() time.Time
+	maxDevices          int
+	pairingCodeTTL      time.Duration
+	pairingRequestTTL   time.Duration
+	deviceIdleExpiry    time.Duration
+	tokenRotationGrace  time.Duration
+	onDeviceRevoked     func(deviceID string)
+	webauthnVerifier    WebAuthnAssertionVerifier
+	meshEnrollValidator func(ctx context.Context, req *MeshEnrollRequest) error
+	onPairingSettled    func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
 }
 
 func NewStore(opts *StoreOptions) *Store {
@@ -101,17 +105,19 @@ func NewStore(opts *StoreOptions) *Store {
 		rotGrace = defaultTokenRotationGrace
 	}
 	return &Store{
-		db:                 opts.DB,
-		identity:           opts.Identity,
-		approvalCards:      opts.ApprovalCards,
-		clock:              clock,
-		maxDevices:         maxDev,
-		pairingCodeTTL:     codeTTL,
-		pairingRequestTTL:  reqTTL,
-		deviceIdleExpiry:   idleExp,
-		tokenRotationGrace: rotGrace,
-		onDeviceRevoked:    opts.OnDeviceRevoked,
-		webauthnVerifier:   opts.WebAuthnVerifier,
+		db:                  opts.DB,
+		identity:            opts.Identity,
+		approvalCards:       opts.ApprovalCards,
+		clock:               clock,
+		maxDevices:          maxDev,
+		pairingCodeTTL:      codeTTL,
+		pairingRequestTTL:   reqTTL,
+		deviceIdleExpiry:    idleExp,
+		tokenRotationGrace:  rotGrace,
+		onDeviceRevoked:     opts.OnDeviceRevoked,
+		webauthnVerifier:    opts.WebAuthnVerifier,
+		meshEnrollValidator: opts.MeshEnrollValidator,
+		onPairingSettled:    opts.OnPairingSettled,
 	}
 }
 
@@ -145,6 +151,10 @@ func constantTimeHexEqual(a, b string) bool {
 }
 
 func (s *Store) CreatePairingCode(ctx context.Context, ownerID, createdBy string) (setupCode string, rec *PairingCode, err error) {
+	return s.CreatePairingCodeWithOptions(ctx, ownerID, createdBy, RoleCompanion, false)
+}
+
+func (s *Store) CreatePairingCodeWithOptions(ctx context.Context, ownerID, createdBy, requestedRole string, includeMesh bool) (setupCode string, rec *PairingCode, err error) {
 	if s == nil || s.db == nil {
 		return "", nil, invalidArg("app device store requires a database")
 	}
@@ -152,6 +162,16 @@ func (s *Store) CreatePairingCode(ctx context.Context, ownerID, createdBy string
 	createdBy = strings.TrimSpace(createdBy)
 	if ownerID == "" || createdBy == "" {
 		return "", nil, invalidArg("owner_id and created_by are required")
+	}
+	if strings.TrimSpace(requestedRole) == "" {
+		requestedRole = RoleCompanion
+	}
+	role, err := ValidateDeviceRole(requestedRole)
+	if err != nil {
+		return "", nil, err
+	}
+	if includeMesh && role != RoleStandalone {
+		return "", nil, invalidArg("include_mesh requires requested_role standalone")
 	}
 	id, err := randomBase32Lower(8)
 	if err != nil {
@@ -163,20 +183,28 @@ func (s *Store) CreatePairingCode(ctx context.Context, ownerID, createdBy string
 	}
 	now := s.nowUTC()
 	expiresAt := now.Add(s.pairingCodeTTL)
+	includeMeshInt := 0
+	if includeMesh {
+		includeMeshInt = 1
+	}
 	if _, err := dbsqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		INSERT INTO app_pairing_code (id, secret_sha256, owner_id, created_by, failed_attempts, locked_until, consumed_at, expires_at, created_at)
-		VALUES (?, ?, ?, ?, 0, '', '', ?, ?)`,
-		id, sha256Hex(secret), ownerID, createdBy,
+		INSERT INTO app_pairing_code (
+			id, secret_sha256, owner_id, created_by, requested_role, include_mesh,
+			failed_attempts, locked_until, consumed_at, expires_at, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, 0, '', '', ?, ?)`,
+		id, sha256Hex(secret), ownerID, createdBy, role, includeMeshInt,
 		formatUTCNano(expiresAt), formatUTCNano(now),
 	); err != nil {
 		return "", nil, fmt.Errorf("create pairing code: %w", err)
 	}
 	return id + "-" + secret, &PairingCode{
-		ID:        id,
-		OwnerID:   ownerID,
-		CreatedBy: createdBy,
-		ExpiresAt: expiresAt,
-		CreatedAt: now,
+		ID:            id,
+		OwnerID:       ownerID,
+		CreatedBy:     createdBy,
+		RequestedRole: role,
+		IncludeMesh:   includeMesh,
+		ExpiresAt:     expiresAt,
+		CreatedAt:     now,
 	}, nil
 }
 
@@ -187,6 +215,8 @@ type RedeemPairingRequest struct {
 	PublicKeyAlg          string
 	PublicKeyB64          string
 	RequestedCapabilities []string
+	RequestedRole         string
+	MeshEnroll            *MeshEnrollRequest
 }
 
 type RedeemPairingResult struct {
@@ -196,12 +226,62 @@ type RedeemPairingResult struct {
 }
 
 type pairingDigestPayload struct {
-	DeviceName            string   `json:"device_name"`
-	Platform              string   `json:"platform"`
-	PublicKeyAlg          string   `json:"public_key_alg"`
-	PublicKeyB64          string   `json:"public_key_b64"`
-	RequestID             string   `json:"request_id"`
-	RequestedCapabilities []string `json:"requested_capabilities"`
+	DeviceName            string             `json:"device_name"`
+	Platform              string             `json:"platform"`
+	PublicKeyAlg          string             `json:"public_key_alg"`
+	PublicKeyB64          string             `json:"public_key_b64"`
+	RequestID             string             `json:"request_id"`
+	RequestedCapabilities []string           `json:"requested_capabilities"`
+	RequestedRole         string             `json:"requested_role,omitempty"`
+	MeshEnroll            *MeshEnrollRequest `json:"mesh_enroll,omitempty"`
+}
+
+func normalizeMeshEnroll(req *MeshEnrollRequest) (*MeshEnrollRequest, error) {
+	if req == nil {
+		return nil, invalidArg("mesh_enroll must not be nil")
+	}
+	out := &MeshEnrollRequest{
+		NodeID:       strings.TrimSpace(req.NodeID),
+		NodeName:     strings.TrimSpace(req.NodeName),
+		MeshRole:     strings.ToLower(strings.TrimSpace(req.MeshRole)),
+		SigAlg:       strings.ToLower(strings.TrimSpace(req.SigAlg)),
+		PubKeySigB64: strings.TrimSpace(req.PubKeySigB64),
+		KEMAlg:       strings.ToLower(strings.TrimSpace(req.KEMAlg)),
+		PubKeyKEMB64: strings.TrimSpace(req.PubKeyKEMB64),
+		Endpoint:     strings.TrimSpace(req.Endpoint),
+	}
+	if out.MeshRole == "" {
+		out.MeshRole = MeshRoleStandby
+	}
+	if out.MeshRole != MeshRoleStandby {
+		return nil, fault.New(ErrorCodeRoleEscalationDenied, "mesh_role must be standby during pairing enrollment")
+	}
+	if out.NodeID == "" || out.NodeName == "" || out.SigAlg == "" || out.PubKeySigB64 == "" || out.KEMAlg == "" || out.PubKeyKEMB64 == "" {
+		return nil, invalidArg("mesh_enroll requires node_id, node_name, sig_alg, pubkey_sig_b64, kem_alg, and pubkey_kem_b64")
+	}
+	return out, nil
+}
+
+func formatRoleDisplay(role string, hasMesh bool) string {
+	switch role {
+	case RoleExecutor:
+		return "Executor Node"
+	case RoleStandalone:
+		if hasMesh {
+			return "Standalone + E2EE Mesh Standby"
+		}
+		return "Standalone Node"
+	default:
+		return "Companion"
+	}
+}
+
+func shortFingerprint(raw string) string {
+	h := sha256Hex(raw)
+	if len(h) > 16 {
+		return h[:16]
+	}
+	return h
 }
 
 func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest) (*RedeemPairingResult, error) {
@@ -232,17 +312,31 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 	if err != nil {
 		return nil, err
 	}
+	var meshEnroll *MeshEnrollRequest
+	if req.MeshEnroll != nil {
+		meshEnroll, err = normalizeMeshEnroll(req.MeshEnroll)
+		if err != nil {
+			return nil, err
+		}
+		if s.meshEnrollValidator != nil {
+			if err := s.meshEnrollValidator(ctx, meshEnroll); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	now := s.nowUTC()
-	var ownerID string
+	var ownerID, codeRole string
+	var codeIncludeMesh bool
 	var verifyErr error
 	txErr := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 		conn := dbsqlite.Conn(txCtx, s.db)
 		var secretHash, lockedUntilRaw, consumedAtRaw, expiresAtRaw string
+		var includeMeshInt int
 		err := conn.QueryRowContext(txCtx, `
-			SELECT secret_sha256, owner_id, locked_until, consumed_at, expires_at
+			SELECT secret_sha256, owner_id, requested_role, include_mesh, locked_until, consumed_at, expires_at
 			FROM app_pairing_code
-			WHERE id = ?`, codeID).Scan(&secretHash, &ownerID, &lockedUntilRaw, &consumedAtRaw, &expiresAtRaw)
+			WHERE id = ?`, codeID).Scan(&secretHash, &ownerID, &codeRole, &includeMeshInt, &lockedUntilRaw, &consumedAtRaw, &expiresAtRaw)
 		if errors.Is(err, sql.ErrNoRows) {
 			verifyErr = fault.New(ErrorCodePairingInvalid, "invalid setup code")
 			return nil
@@ -250,6 +344,7 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 		if err != nil {
 			return fmt.Errorf("read pairing code: %w", err)
 		}
+		codeIncludeMesh = includeMeshInt == 1
 		if consumedAtRaw != "" {
 			verifyErr = fault.New(ErrorCodePairingInvalid, "setup code was already used")
 			return nil
@@ -291,6 +386,21 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 		return nil, verifyErr
 	}
 
+	reqRole := strings.TrimSpace(req.RequestedRole)
+	if reqRole == "" {
+		reqRole = codeRole
+	}
+	reqRole, err = ValidateDeviceRole(reqRole)
+	if err != nil {
+		return nil, err
+	}
+	if DeviceRoleRank(reqRole) > DeviceRoleRank(codeRole) {
+		return nil, fault.New(ErrorCodeRoleEscalationDenied, "requested_role exceeds pairing code role")
+	}
+	if meshEnroll != nil && (!codeIncludeMesh || reqRole != RoleStandalone) {
+		return nil, fault.New(ErrorCodeRoleEscalationDenied, "mesh enrollment is not permitted by this pairing code")
+	}
+
 	reqTok, err := randomBase32Lower(20)
 	if err != nil {
 		return nil, err
@@ -310,6 +420,14 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 	if err != nil {
 		return nil, fmt.Errorf("encode capabilities: %w", err)
 	}
+	meshEnrollJSON := "{}"
+	if meshEnroll != nil {
+		rawMesh, mErr := json.Marshal(meshEnroll)
+		if mErr != nil {
+			return nil, fmt.Errorf("encode mesh_enroll: %w", mErr)
+		}
+		meshEnrollJSON = string(rawMesh)
+	}
 	digestRaw, err := json.Marshal(pairingDigestPayload{
 		DeviceName:            deviceName,
 		Platform:              platform,
@@ -317,6 +435,8 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 		PublicKeyB64:          normalizedPub,
 		RequestID:             requestID,
 		RequestedCapabilities: caps,
+		RequestedRole:         reqRole,
+		MeshEnroll:            meshEnroll,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode pairing digest payload: %w", err)
@@ -324,6 +444,25 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 	argsDigest := sha256Hex(string(digestRaw))
 	fullArgs := string(digestRaw)
 	reqExpires := now.Add(s.pairingRequestTTL)
+
+	cardText := fmt.Sprintf(
+		"Approve app device pairing for %s (%s)\nRole: %s\nCapabilities: %s",
+		deviceName,
+		platform,
+		formatRoleDisplay(reqRole, meshEnroll != nil),
+		strings.Join(caps, ", "),
+	)
+	if meshEnroll != nil {
+		cardText += fmt.Sprintf(
+			"\nMesh Node: %s (role: %s, sig: %s/%s, kem: %s/%s)\nSingle-leader fencing remains active for cron and bots.",
+			meshEnroll.NodeID,
+			meshEnroll.MeshRole,
+			meshEnroll.SigAlg,
+			shortFingerprint(meshEnroll.PubKeySigB64),
+			meshEnroll.KEMAlg,
+			shortFingerprint(meshEnroll.PubKeyKEMB64),
+		)
+	}
 
 	card := &durable.ApprovalCard{
 		TokenID:           approvalTokenID,
@@ -341,7 +480,7 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 		RequesterClass:    string(principal.ClassOwner),
 		PersonaID:         "main",
 		Channel:           durable.ApprovalChannelApp,
-		CardText:          fmt.Sprintf("Approve app device pairing for %s (%s)\nCapabilities: %s", deviceName, platform, strings.Join(caps, ", ")),
+		CardText:          cardText,
 		FullArgumentsText: &fullArgs,
 		State:             durable.ApprovalCardStatePending,
 		CreatedAt:         now,
@@ -373,11 +512,13 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 			INSERT INTO app_pairing_request (
 				id, pairing_code_id, poll_token_sha256, device_name, platform,
 				public_key_alg, public_key_b64, requested_capabilities_json,
+				requested_role, mesh_enroll_json,
 				approval_token_id, state, device_id, issued_credential_enc,
 				expires_at, created_at, decided_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, '')`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?, '')`,
 			requestID, codeID, sha256Hex(pollToken), deviceName, platform,
 			keyAlg, normalizedPub, string(capsJSON),
+			reqRole, meshEnrollJSON,
 			approvalTokenID, formatUTCNano(reqExpires), nowStr,
 		); execErr != nil {
 			return fmt.Errorf("insert pairing request: %w", execErr)
@@ -402,6 +543,8 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 			PublicKeyAlg:          keyAlg,
 			PublicKeyB64:          normalizedPub,
 			RequestedCapabilities: caps,
+			RequestedRole:         reqRole,
+			MeshEnroll:            meshEnroll,
 			ApprovalTokenID:       approvalTokenID,
 			State:                 PairingStatePending,
 			ExpiresAt:             reqExpires,
@@ -413,10 +556,16 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 }
 
 type PairingStatusResult struct {
-	RequestID  string `json:"request_id"`
-	State      string `json:"state"`
-	DeviceID   string `json:"device_id,omitempty"`
-	Credential string `json:"credential,omitempty"`
+	RequestID     string               `json:"request_id"`
+	State         string               `json:"state"`
+	DeviceID      string               `json:"device_id,omitempty"`
+	Credential    string               `json:"credential,omitempty"`
+	MeshBootstrap *MeshBootstrapBundle `json:"mesh_bootstrap,omitempty"`
+}
+
+type sealedPairingClaim struct {
+	Credential    string               `json:"credential"`
+	MeshBootstrap *MeshBootstrapBundle `json:"mesh_bootstrap,omitempty"`
 }
 
 func (s *Store) ClaimPairingStatus(ctx context.Context, requestID, pollToken string) (*PairingStatusResult, error) {
@@ -478,9 +627,18 @@ func (s *Store) ClaimPairingStatus(ctx context.Context, requestID, pollToken str
 			if s.identity == nil {
 				return invalidArg("server identity is required to decrypt pairing credential")
 			}
-			plainCred, decErr := s.identity.DecryptPairingCredential(requestID, deviceID, encCred)
+			plainPayload, decErr := s.identity.DecryptPairingCredential(requestID, deviceID, encCred)
 			if decErr != nil {
 				return fmt.Errorf("decrypt issued credential: %w", decErr)
+			}
+			plainCred := plainPayload
+			var meshBootstrap *MeshBootstrapBundle
+			if strings.HasPrefix(strings.TrimSpace(plainPayload), "{") {
+				var claim sealedPairingClaim
+				if uErr := json.Unmarshal([]byte(plainPayload), &claim); uErr == nil && claim.Credential != "" {
+					plainCred = claim.Credential
+					meshBootstrap = claim.MeshBootstrap
+				}
 			}
 			res, execErr := dbsqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
 				UPDATE app_pairing_request
@@ -498,10 +656,11 @@ func (s *Store) ClaimPairingStatus(ctx context.Context, requestID, pollToken str
 				return fault.New(ErrorCodePairingClaimed, "pairing credential was already claimed")
 			}
 			out = &PairingStatusResult{
-				RequestID:  requestID,
-				State:      PairingStateApproved,
-				DeviceID:   deviceID,
-				Credential: plainCred,
+				RequestID:     requestID,
+				State:         PairingStateApproved,
+				DeviceID:      deviceID,
+				Credential:    plainCred,
+				MeshBootstrap: meshBootstrap,
 			}
 			return nil
 		default:
@@ -640,79 +799,128 @@ func (s *Store) OnResolved(ctx context.Context, card *durable.ApprovalCard, deci
 
 	switch card.EffectiveKind() {
 	case durable.ApprovalKindPairing:
-		var reqID, codeID, devName, platform, keyAlg, keyB64, capsJSON, state string
-		err := conn.QueryRowContext(ctx, `
-			SELECT id, pairing_code_id, device_name, platform, public_key_alg, public_key_b64, requested_capabilities_json, state
-			FROM app_pairing_request
-			WHERE approval_token_id = ?`, card.TokenID).Scan(&reqID, &codeID, &devName, &platform, &keyAlg, &keyB64, &capsJSON, &state)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("load pairing request for settlement: %w", err)
-		}
-		if state != PairingStatePending {
-			return nil
-		}
-		if !durable.IsApprovedDecision(decision) {
-			if _, err := conn.ExecContext(ctx, `
+		return dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+			txConn := dbsqlite.Conn(txCtx, s.db)
+			var reqID, codeID, devName, platform, keyAlg, keyB64, capsJSON, reqRole, meshEnrollJSON, state string
+			err := txConn.QueryRowContext(txCtx, `
+				SELECT id, pairing_code_id, device_name, platform, public_key_alg, public_key_b64,
+				       requested_capabilities_json, requested_role, mesh_enroll_json, state
+				FROM app_pairing_request
+				WHERE approval_token_id = ?`, card.TokenID).Scan(
+				&reqID, &codeID, &devName, &platform, &keyAlg, &keyB64,
+				&capsJSON, &reqRole, &meshEnrollJSON, &state,
+			)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("load pairing request for settlement: %w", err)
+			}
+			if state != PairingStatePending {
+				return nil
+			}
+			if !durable.IsApprovedDecision(decision) {
+				if _, err := txConn.ExecContext(txCtx, `
+					UPDATE app_pairing_request
+					SET state = 'rejected', decided_at = ?
+					WHERE id = ? AND state = 'pending'`, nowStr, reqID); err != nil {
+					return fmt.Errorf("reject pairing request: %w", err)
+				}
+				return nil
+			}
+			var ownerID string
+			if err := txConn.QueryRowContext(txCtx, `SELECT owner_id FROM app_pairing_code WHERE id = ?`, codeID).Scan(&ownerID); err != nil {
+				return fmt.Errorf("load pairing code owner: %w", err)
+			}
+			var activeCount int
+			if err := txConn.QueryRowContext(txCtx, `SELECT COUNT(*) FROM app_device WHERE owner_id = ? AND revoked_at = ''`, ownerID).Scan(&activeCount); err != nil {
+				return fmt.Errorf("count active devices: %w", err)
+			}
+			if activeCount >= s.maxDevices {
+				return fault.New(ErrorCodeDeviceLimitReached, fmt.Sprintf("active device limit (%d) reached", s.maxDevices))
+			}
+			if s.identity == nil {
+				return invalidArg("server identity is required to issue device credential")
+			}
+			deviceID, err := randomBase32Lower(12)
+			if err != nil {
+				return err
+			}
+			secret, err := randomBase32Lower(52)
+			if err != nil {
+				return err
+			}
+			fullCred := DeviceCredentialPrefix + deviceID + "_" + secret
+			idleExp := formatUTCNano(now.Add(s.deviceIdleExpiry))
+			if _, err := txConn.ExecContext(txCtx, `
+				INSERT INTO app_device (
+					id, owner_id, principal_id, principal_class, name, platform,
+					public_key_alg, public_key_b64, capabilities_json,
+					secret_sha256, prev_secret_sha256, prev_secret_expires_at, last_rotate_key,
+					credential_version, push_provider, push_target, push_environment,
+					paired_at, last_seen_at, idle_expires_at, revoked_at
+				) VALUES (?, ?, ?, 'owner', ?, ?, ?, ?, ?, ?, '', '', '', 1, '', '', '', ?, ?, ?, '')`,
+				deviceID, ownerID, ownerID, devName, platform,
+				keyAlg, keyB64, capsJSON, sha256Hex(secret),
+				nowStr, nowStr, idleExp,
+			); err != nil {
+				return fmt.Errorf("insert paired device: %w", err)
+			}
+
+			var caps []string
+			_ = json.Unmarshal([]byte(capsJSON), &caps)
+			var meshEnroll *MeshEnrollRequest
+			if trimmed := strings.TrimSpace(meshEnrollJSON); trimmed != "" && trimmed != "{}" && trimmed != "null" {
+				var parsed MeshEnrollRequest
+				if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+					return fmt.Errorf("decode mesh_enroll_json: %w", err)
+				}
+				if parsed.NodeID != "" {
+					meshEnroll = &parsed
+				}
+			}
+
+			var meshBootstrap *MeshBootstrapBundle
+			if s.onPairingSettled != nil {
+				bundle, settleErr := s.onPairingSettled(txCtx, &PairingSettledEvent{
+					DeviceID:      deviceID,
+					OwnerID:       ownerID,
+					DeviceName:    devName,
+					Platform:      platform,
+					RequestedRole: reqRole,
+					Capabilities:  caps,
+					MeshEnroll:    meshEnroll,
+				})
+				if settleErr != nil {
+					return settleErr
+				}
+				meshBootstrap = bundle
+			}
+
+			secretPayload := fullCred
+			if meshBootstrap != nil {
+				encodedClaim, mErr := json.Marshal(sealedPairingClaim{
+					Credential:    fullCred,
+					MeshBootstrap: meshBootstrap,
+				})
+				if mErr != nil {
+					return fmt.Errorf("encode pairing claim bundle: %w", mErr)
+				}
+				secretPayload = string(encodedClaim)
+			}
+			encCred, err := s.identity.EncryptPairingCredential(reqID, deviceID, secretPayload)
+			if err != nil {
+				return err
+			}
+			if _, err := txConn.ExecContext(txCtx, `
 				UPDATE app_pairing_request
-				SET state = 'rejected', decided_at = ?
-				WHERE id = ? AND state = 'pending'`, nowStr, reqID); err != nil {
-				return fmt.Errorf("reject pairing request: %w", err)
+				SET state = 'approved', device_id = ?, issued_credential_enc = ?, decided_at = ?
+				WHERE id = ? AND state = 'pending'`,
+				deviceID, encCred, nowStr, reqID); err != nil {
+				return fmt.Errorf("approve pairing request: %w", err)
 			}
 			return nil
-		}
-		var ownerID string
-		if err := conn.QueryRowContext(ctx, `SELECT owner_id FROM app_pairing_code WHERE id = ?`, codeID).Scan(&ownerID); err != nil {
-			return fmt.Errorf("load pairing code owner: %w", err)
-		}
-		var activeCount int
-		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_device WHERE owner_id = ? AND revoked_at = ''`, ownerID).Scan(&activeCount); err != nil {
-			return fmt.Errorf("count active devices: %w", err)
-		}
-		if activeCount >= s.maxDevices {
-			return fault.New(ErrorCodeDeviceLimitReached, fmt.Sprintf("active device limit (%d) reached", s.maxDevices))
-		}
-		if s.identity == nil {
-			return invalidArg("server identity is required to issue device credential")
-		}
-		deviceID, err := randomBase32Lower(12)
-		if err != nil {
-			return err
-		}
-		secret, err := randomBase32Lower(52)
-		if err != nil {
-			return err
-		}
-		fullCred := DeviceCredentialPrefix + deviceID + "_" + secret
-		encCred, err := s.identity.EncryptPairingCredential(reqID, deviceID, fullCred)
-		if err != nil {
-			return err
-		}
-		idleExp := formatUTCNano(now.Add(s.deviceIdleExpiry))
-		if _, err := conn.ExecContext(ctx, `
-			INSERT INTO app_device (
-				id, owner_id, principal_id, principal_class, name, platform,
-				public_key_alg, public_key_b64, capabilities_json,
-				secret_sha256, prev_secret_sha256, prev_secret_expires_at, last_rotate_key,
-				credential_version, push_provider, push_target, push_environment,
-				paired_at, last_seen_at, idle_expires_at, revoked_at
-			) VALUES (?, ?, ?, 'owner', ?, ?, ?, ?, ?, ?, '', '', '', 1, '', '', '', ?, ?, ?, '')`,
-			deviceID, ownerID, ownerID, devName, platform,
-			keyAlg, keyB64, capsJSON, sha256Hex(secret),
-			nowStr, nowStr, idleExp,
-		); err != nil {
-			return fmt.Errorf("insert paired device: %w", err)
-		}
-		if _, err := conn.ExecContext(ctx, `
-			UPDATE app_pairing_request
-			SET state = 'approved', device_id = ?, issued_credential_enc = ?, decided_at = ?
-			WHERE id = ? AND state = 'pending'`,
-			deviceID, encCred, nowStr, reqID); err != nil {
-			return fmt.Errorf("approve pairing request: %w", err)
-		}
-		return nil
+		})
 
 	case durable.ApprovalKindDeviceGrant:
 		var grantID, deviceID, reqCapsJSON, state string

@@ -14555,7 +14555,10 @@ func (c *compositeApprovalSettlementHook) targetFor(card *durable.ApprovalCard) 
 			return c.selfImprove
 		}
 		if card.EffectiveKind() == durable.ApprovalKindDeviceGrant &&
-			(strings.HasPrefix(card.ApprovalID, "node_cap:") || strings.HasPrefix(card.ToolName, "node_cap:")) {
+			(strings.HasPrefix(card.ApprovalID, "node_cap:") ||
+				strings.HasPrefix(card.ToolName, "node_cap:") ||
+				strings.HasPrefix(card.ApprovalID, "node_ws:") ||
+				strings.HasPrefix(card.ToolName, "node_ws:")) {
 			return c.nodes
 		}
 		if card.EffectiveKind() == durable.ApprovalKindDeviceGrant &&
@@ -17624,18 +17627,20 @@ func (l *appPersonaAudienceLookup) IsOwnerAudience(personaID string) bool {
 }
 
 type nodesModuleWiring struct {
-	cfg           nodes.Config
-	db            *sql.DB
-	devices       *appdevice.Store
-	identity      *appdevice.ServerIdentity
-	transport     nodes.Transport
-	approvalCards durable.ApprovalCardStore
-	artifacts     storage.ArtifactStore
-	registry      *auraagent.Registry
-	haltGate      nodes.HaltGate
-	secrets       func() []string
-	clock         func() time.Time
-	logger        *slog.Logger
+	cfg               nodes.Config
+	db                *sql.DB
+	devices           *appdevice.Store
+	identity          *appdevice.ServerIdentity
+	transport         nodes.Transport
+	approvalCards     durable.ApprovalCardStore
+	artifacts         storage.ArtifactStore
+	registry          *auraagent.Registry
+	haltGate          nodes.HaltGate
+	presencePublisher func(ownerID string, frame *turn.HubFrame)
+	meshStatusLookup  func(ctx context.Context, ownerID, meshNodeID string) string
+	secrets           func() []string
+	clock             func() time.Time
+	logger            *slog.Logger
 }
 
 func buildNodesModule(w *nodesModuleWiring) (*nodes.Module, error) {
@@ -17680,18 +17685,20 @@ func buildNodesModule(w *nodesModuleWiring) (*nodes.Module, error) {
 		personaAudience = &appPersonaAudienceLookup{registry: w.registry}
 	}
 	svc, err := nodes.NewService(&nodes.ServiceOptions{
-		Config:          w.cfg,
-		Store:           store,
-		Devices:         devLookup,
-		Transport:       w.transport,
-		Signer:          signer,
-		Artifacts:       w.artifacts,
-		PersonaAudience: personaAudience,
-		HaltGate:        w.haltGate,
-		Secrets:         w.secrets,
-		EdgeTriage:      edgeTriage,
-		Clock:           w.clock,
-		Logger:          w.logger,
+		Config:            w.cfg,
+		Store:             store,
+		Devices:           devLookup,
+		Transport:         w.transport,
+		Signer:            signer,
+		Artifacts:         w.artifacts,
+		PersonaAudience:   personaAudience,
+		HaltGate:          w.haltGate,
+		PresencePublisher: w.presencePublisher,
+		MeshStatusLookup:  w.meshStatusLookup,
+		Secrets:           w.secrets,
+		EdgeTriage:        edgeTriage,
+		Clock:             w.clock,
+		Logger:            w.logger,
 	})
 	if err != nil {
 		return nil, err
@@ -17767,6 +17774,131 @@ func (a *appNodeServiceAdapter) IngestEventBatch(ctx context.Context, dev *appde
 		return nil, err
 	}
 	return json.Marshal(results)
+}
+
+func (a *appNodeServiceAdapter) ListTargets(ctx context.Context, dev *appdevice.Device) (json.RawMessage, error) {
+	targets, err := a.svc.ListTargetsAppAPI(ctx, dev)
+	if err != nil {
+		return nil, err
+	}
+	if targets == nil {
+		targets = []nodes.NodeTargetView{}
+	}
+	return json.Marshal(targets)
+}
+
+func (a *appNodeServiceAdapter) ApproveWorkspace(ctx context.Context, dev *appdevice.Device, targetDeviceID, alias string) (json.RawMessage, error) {
+	ws, card, err := a.svc.ApproveWorkspaceAppAPI(ctx, dev, targetDeviceID, alias)
+	if err != nil {
+		return nil, err
+	}
+	tokenID := ""
+	var expiresAt time.Time
+	if card != nil {
+		tokenID = card.TokenID
+		expiresAt = card.ExpiresAt
+	}
+	return json.Marshal(struct {
+		DeviceID        string    `json:"device_id"`
+		WorkspaceAlias  string    `json:"workspace_alias"`
+		ApprovalTokenID string    `json:"approval_token_id"`
+		ExpiresAt       time.Time `json:"expires_at"`
+	}{
+		DeviceID:        ws.DeviceID,
+		WorkspaceAlias:  ws.WorkspaceAlias,
+		ApprovalTokenID: tokenID,
+		ExpiresAt:       expiresAt,
+	})
+}
+
+func (a *appNodeServiceAdapter) DisableWorkspace(ctx context.Context, dev *appdevice.Device, targetDeviceID, alias string) (json.RawMessage, error) {
+	ws, err := a.svc.DisableWorkspaceAppAPI(ctx, dev, targetDeviceID, alias)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(struct {
+		DeviceID       string `json:"device_id"`
+		WorkspaceAlias string `json:"workspace_alias"`
+		OwnerEnabled   bool   `json:"owner_enabled"`
+	}{
+		DeviceID:       ws.DeviceID,
+		WorkspaceAlias: ws.WorkspaceAlias,
+		OwnerEnabled:   ws.OwnerEnabled,
+	})
+}
+
+func (a *appNodeServiceAdapter) PanicNode(ctx context.Context, dev *appdevice.Device, targetDeviceID string) (json.RawMessage, error) {
+	node, err := a.svc.PanicAppAPI(ctx, dev, targetDeviceID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(struct {
+		DeviceID    string `json:"device_id"`
+		PanicHalted bool   `json:"panic_halted"`
+	}{
+		DeviceID:    node.DeviceID,
+		PanicHalted: node.PanicHalted,
+	})
+}
+
+func (a *appNodeServiceAdapter) ResumeNode(ctx context.Context, dev *appdevice.Device, targetDeviceID string) (json.RawMessage, error) {
+	node, err := a.svc.ResumeAppAPI(ctx, dev, targetDeviceID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(struct {
+		DeviceID    string `json:"device_id"`
+		PanicHalted bool   `json:"panic_halted"`
+	}{
+		DeviceID:    node.DeviceID,
+		PanicHalted: node.PanicHalted,
+	})
+}
+
+func settleUnifiedDevicePairing(ctx context.Context, nodesMod *nodes.Module, meshMod *mesh.Module, ev *appdevice.PairingSettledEvent) (*appdevice.MeshBootstrapBundle, error) {
+	if ev == nil {
+		return nil, fault.New(appdevice.ErrorCodeInvalidArgument, "pairing settled event is required")
+	}
+	meshNodeID := ""
+	var bootstrap *appdevice.MeshBootstrapBundle
+	if ev.MeshEnroll != nil {
+		if meshMod == nil || meshMod.Service() == nil {
+			return nil, fault.New(appdevice.ErrorCodeInvalidArgument, "mesh module is not enabled on this station")
+		}
+		meshNodeID = ev.MeshEnroll.NodeID
+		b, err := meshMod.Service().EnrollStandbyPeerWithBootstrap(ctx, ev.OwnerID, &mesh.ApprovePeerRequest{
+			NodeID:       ev.MeshEnroll.NodeID,
+			Name:         ev.MeshEnroll.NodeName,
+			Role:         mesh.RoleStandby,
+			SigAlg:       ev.MeshEnroll.SigAlg,
+			PubKeySigB64: ev.MeshEnroll.PubKeySigB64,
+			KEMAlg:       ev.MeshEnroll.KEMAlg,
+			PubKeyKEMB64: ev.MeshEnroll.PubKeyKEMB64,
+			Endpoint:     ev.MeshEnroll.Endpoint,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if b != nil {
+			bootstrap = &appdevice.MeshBootstrapBundle{
+				RelayGroupID:        b.RelayGroupID,
+				RelayURL:            b.RelayURL,
+				KeyEpoch:            b.KeyEpoch,
+				PrimaryNodeID:       b.PrimaryNodeID,
+				PrimarySigAlg:       b.PrimarySigAlg,
+				PrimaryPubKeySigB64: b.PrimaryPubKeySigB64,
+				PrimaryKEMAlg:       b.PrimaryKEMAlg,
+				PrimaryPubKeyKEMB64: b.PrimaryPubKeyKEMB64,
+				WrappedEpochKey:     b.WrappedEpochKey,
+			}
+		}
+	}
+	if nodesMod != nil && nodesMod.Service() != nil && slices.Contains(ev.Capabilities, appdevice.CapabilityNodes) {
+		if err := nodesMod.Service().Store().SeedPairedNode(ctx, ev.DeviceID, ev.OwnerID, ev.Platform, ev.RequestedRole, meshNodeID); err != nil {
+			return nil, err
+		}
+	}
+	return bootstrap, nil
 }
 
 func newAppNodeFrameHandler(svc *nodes.Service) appchannel.StreamFrameHandler {

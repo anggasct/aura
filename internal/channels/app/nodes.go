@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 )
 
 type NodeLifecycleHandler interface {
@@ -24,6 +26,11 @@ type NodeService interface {
 	ListAudit(ctx context.Context, dev *appdevice.Device, deviceID, capabilityID string, limit int) (json.RawMessage, error)
 	UploadCaptureArtifact(ctx context.Context, dev *appdevice.Device, intentID, commandID, mediaType string, body io.Reader) (json.RawMessage, error)
 	IngestEventBatch(ctx context.Context, dev *appdevice.Device, rawEvents json.RawMessage) (json.RawMessage, error)
+	ListTargets(ctx context.Context, dev *appdevice.Device) (json.RawMessage, error)
+	ApproveWorkspace(ctx context.Context, dev *appdevice.Device, targetDeviceID, alias string) (json.RawMessage, error)
+	DisableWorkspace(ctx context.Context, dev *appdevice.Device, targetDeviceID, alias string) (json.RawMessage, error)
+	PanicNode(ctx context.Context, dev *appdevice.Device, targetDeviceID string) (json.RawMessage, error)
+	ResumeNode(ctx context.Context, dev *appdevice.Device, targetDeviceID string) (json.RawMessage, error)
 }
 
 func (h *Handler) routeNodes(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, rest string) {
@@ -32,7 +39,27 @@ func (h *Handler) routeNodes(w http.ResponseWriter, r *http.Request, dev *appdev
 		return
 	}
 	switch {
+	case rest == "targets" && r.Method == http.MethodGet:
+		if dev == nil || dev.PrincipalClass != string(principal.ClassOwner) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			if dev == nil || dev.PrincipalClass != string(principal.ClassOwner) {
+				writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "listing node targets is owner-only")
+			}
+			return
+		}
+		targetsRaw, err := h.nodes.ListTargets(r.Context(), dev)
+		if err != nil {
+			writeNodeServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			Targets json.RawMessage `json:"targets"`
+		}{Targets: targetsRaw})
+		return
+
 	case rest == "capabilities" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityNodes) {
+			return
+		}
 		targetID := strings.TrimSpace(r.URL.Query().Get("device_id"))
 		deviceID, capsRaw, err := h.nodes.ListCapabilities(r.Context(), dev, targetID)
 		if err != nil {
@@ -46,6 +73,9 @@ func (h *Handler) routeNodes(w http.ResponseWriter, r *http.Request, dev *appdev
 		return
 
 	case strings.HasPrefix(rest, "capabilities/") && r.Method == http.MethodPost:
+		if !requireCap(w, dev, appdevice.CapabilityNodes) {
+			return
+		}
 		tail := strings.TrimPrefix(rest, "capabilities/")
 		capID, action, ok := strings.Cut(tail, "/")
 		if !ok || strings.Contains(action, "/") || strings.TrimSpace(capID) == "" {
@@ -93,6 +123,9 @@ func (h *Handler) routeNodes(w http.ResponseWriter, r *http.Request, dev *appdev
 		}
 
 	case rest == "audit" && r.Method == http.MethodGet:
+		if !requireCap(w, dev, appdevice.CapabilityNodes) {
+			return
+		}
 		deviceID := strings.TrimSpace(r.URL.Query().Get("device_id"))
 		capID := strings.TrimSpace(r.URL.Query().Get("capability"))
 		limit := 50
@@ -115,6 +148,9 @@ func (h *Handler) routeNodes(w http.ResponseWriter, r *http.Request, dev *appdev
 		return
 
 	case rest == "artifacts" && r.Method == http.MethodPost:
+		if !requireCap(w, dev, appdevice.CapabilityNodes) {
+			return
+		}
 		intentID := strings.TrimSpace(r.Header.Get("X-Aura-Intent-ID"))
 		commandID := strings.TrimSpace(r.Header.Get("X-Aura-Command-ID"))
 		mediaType := strings.TrimSpace(r.Header.Get("Content-Type"))
@@ -127,6 +163,9 @@ func (h *Handler) routeNodes(w http.ResponseWriter, r *http.Request, dev *appdev
 		return
 
 	case rest == "events" && r.Method == http.MethodPost:
+		if !requireCap(w, dev, appdevice.CapabilityNodes) {
+			return
+		}
 		var body struct {
 			Events json.RawMessage `json:"events"`
 		}
@@ -144,7 +183,105 @@ func (h *Handler) routeNodes(w http.ResponseWriter, r *http.Request, dev *appdev
 		return
 
 	default:
+		if h.routeNodeTargetActions(w, r, dev, rest) {
+			return
+		}
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "node endpoint not found")
+	}
+}
+
+func (h *Handler) routeNodeTargetActions(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, rest string) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	targetDeviceID, tail, ok := strings.Cut(rest, "/")
+	targetDeviceID = strings.TrimSpace(targetDeviceID)
+	if !ok || targetDeviceID == "" {
+		return false
+	}
+	if tail == "panic" || tail == "resume" || strings.HasPrefix(tail, "workspaces/") {
+		if dev == nil || dev.PrincipalClass != string(principal.ClassOwner) {
+			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "node control is owner-only")
+			return true
+		}
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return true
+		}
+	}
+	switch {
+	case tail == "panic":
+		respRaw, err := h.nodes.PanicNode(r.Context(), dev, targetDeviceID)
+		if err != nil {
+			writeNodeServiceError(w, err)
+			return true
+		}
+		writeRawJSON(w, http.StatusOK, respRaw)
+		return true
+
+	case tail == "resume":
+		var body struct {
+			RequestDigest string                       `json:"request_digest"`
+			PreviewDigest string                       `json:"preview_digest"`
+			UnlockProof   *durable.ApprovalUnlockProof `json:"unlock_proof"`
+		}
+		if !decodeJSONBody(w, r, &body) {
+			return true
+		}
+		if body.UnlockProof == nil || strings.TrimSpace(body.RequestDigest) == "" {
+			writeAppError(w, http.StatusForbidden, ErrorCodeUnlockProofRequired, "resuming a halted node requires a fresh hardware unlock proof")
+			return true
+		}
+		if h.store == nil {
+			writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "device store is unavailable")
+			return true
+		}
+		if err := h.store.VerifyAndConsumeOperationUnlock(r.Context(), &appdevice.OperationUnlockRequest{
+			OperationID:   "nodes.resume",
+			DeviceID:      dev.ID,
+			RequestDigest: strings.TrimSpace(body.RequestDigest),
+			PreviewDigest: strings.TrimSpace(body.PreviewDigest),
+			Proof:         body.UnlockProof,
+		}); err != nil {
+			writeAppError(w, http.StatusForbidden, ErrorCodeUnlockProofInvalid, "unlock proof is invalid, expired, or already used")
+			return true
+		}
+		respRaw, err := h.nodes.ResumeNode(r.Context(), dev, targetDeviceID)
+		if err != nil {
+			writeNodeServiceError(w, err)
+			return true
+		}
+		writeRawJSON(w, http.StatusOK, respRaw)
+		return true
+
+	case strings.HasPrefix(tail, "workspaces/"):
+		wsTail := strings.TrimPrefix(tail, "workspaces/")
+		alias, action, hasAction := strings.Cut(wsTail, "/")
+		alias = strings.TrimSpace(alias)
+		if !hasAction || alias == "" || strings.Contains(action, "/") {
+			return false
+		}
+		switch action {
+		case "approve":
+			respRaw, err := h.nodes.ApproveWorkspace(r.Context(), dev, targetDeviceID, alias)
+			if err != nil {
+				writeNodeServiceError(w, err)
+				return true
+			}
+			writeRawJSON(w, http.StatusAccepted, respRaw)
+			return true
+		case "disable":
+			respRaw, err := h.nodes.DisableWorkspace(r.Context(), dev, targetDeviceID, alias)
+			if err != nil {
+				writeNodeServiceError(w, err)
+				return true
+			}
+			writeRawJSON(w, http.StatusOK, respRaw)
+			return true
+		default:
+			return false
+		}
+	default:
+		return false
 	}
 }
 

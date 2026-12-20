@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -14,15 +15,25 @@ import (
 	"net/url"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/coder/websocket"
 )
 
-const maxHTTPResponseBytes = 1 << 20
+const (
+	maxHTTPResponseBytes     = 1 << 20
+	wsCloseDeviceRevoked     = websocket.StatusCode(4001)
+	defaultHeartbeatInterval = 15 * time.Second
+	defaultReconnectBackoff  = time.Second
+	defaultReconnectMaxDelay = 30 * time.Second
+	defaultPairPollInterval  = time.Second
+)
 
 type BufferedEvent struct {
 	ProtocolVersion string          `json:"protocol_version"`
@@ -112,6 +123,8 @@ type PairURI struct {
 	BaseURL     string
 	Code        string
 	Fingerprint string
+	Role        string
+	IncludeMesh bool
 }
 
 func ParsePairURI(raw string) (PairURI, error) {
@@ -126,7 +139,21 @@ func ParsePairURI(raw string) (PairURI, error) {
 	if baseURL == "" || code == "" || fp == "" {
 		return PairURI{}, newErr(ErrorCodeInvalidArgument, "pair uri requires url, code, and fp query parameters")
 	}
-	return PairURI{BaseURL: strings.TrimRight(baseURL, "/"), Code: code, Fingerprint: fp}, nil
+	role := strings.ToLower(strings.TrimSpace(q.Get("role")))
+	if role != "" {
+		if _, rErr := appdevice.ValidateDeviceRole(role); rErr != nil {
+			return PairURI{}, newErr(ErrorCodeInvalidArgument, "pair uri contains unsupported role")
+		}
+	}
+	meshRaw := strings.ToLower(strings.TrimSpace(q.Get("mesh")))
+	includeMesh := meshRaw == "1" || meshRaw == "true"
+	return PairURI{
+		BaseURL:     strings.TrimRight(baseURL, "/"),
+		Code:        code,
+		Fingerprint: fp,
+		Role:        role,
+		IncludeMesh: includeMesh,
+	}, nil
 }
 
 func nodeOSPlatform() string {
@@ -195,23 +222,57 @@ func VerifyServerIdentity(ctx context.Context, client *http.Client, baseURL, exp
 	return proof.PublicKeyEd25519, nil
 }
 
+type PairOptions struct {
+	DeviceName   string
+	Role         string
+	MeshEnroll   *appdevice.MeshEnrollRequest
+	PollInterval time.Duration
+}
+
 func CompletePairing(ctx context.Context, client *http.Client, parsed PairURI, serverPubB64 string) (*Credentials, error) {
+	return CompletePairingWithOptions(ctx, client, parsed, serverPubB64, nil)
+}
+
+func CompletePairingWithOptions(ctx context.Context, client *http.Client, parsed PairURI, serverPubB64 string, opts *PairOptions) (*Credentials, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	hostName, _ := os.Hostname()
-	if strings.TrimSpace(hostName) == "" {
-		hostName = "Aura Desktop Node"
+	hostName := ""
+	role := parsed.Role
+	var meshEnroll *appdevice.MeshEnrollRequest
+	pollInterval := defaultPairPollInterval
+	if opts != nil {
+		hostName = strings.TrimSpace(opts.DeviceName)
+		if strings.TrimSpace(opts.Role) != "" {
+			role = strings.ToLower(strings.TrimSpace(opts.Role))
+		}
+		meshEnroll = opts.MeshEnroll
+		if opts.PollInterval > 0 {
+			pollInterval = opts.PollInterval
+		}
 	}
-	redeemBody, err := json.Marshal(map[string]any{
-		"code":                   parsed.Code,
+	if hostName == "" {
+		hostName, _ = os.Hostname()
+		if strings.TrimSpace(hostName) == "" {
+			hostName = "Aura Desktop Node"
+		}
+	}
+	payloadMap := map[string]any{
+		"setup_code":             parsed.Code,
 		"device_name":            hostName,
 		"platform":               nodeOSPlatform(),
 		"public_key_alg":         "ed25519",
 		"public_key_b64":         base64.StdEncoding.EncodeToString(pub),
 		"requested_capabilities": []string{"nodes"},
-	})
+	}
+	if role != "" {
+		payloadMap["requested_role"] = role
+	}
+	if meshEnroll != nil {
+		payloadMap["mesh_enroll"] = meshEnroll
+	}
+	redeemBody, err := json.Marshal(payloadMap)
 	if err != nil {
 		return nil, err
 	}
@@ -232,26 +293,27 @@ func CompletePairing(ctx context.Context, client *http.Client, parsed PairURI, s
 	if readErr != nil {
 		return nil, wrapErr(ErrorCodeNetworkFailed, "read redeem response", readErr)
 	}
+	if redeemResp.StatusCode == http.StatusForbidden {
+		return nil, errorf(ErrorCodePermissionDenied, "pair redeem denied with status %d", redeemResp.StatusCode)
+	}
 	if redeemResp.StatusCode < 200 || redeemResp.StatusCode >= 300 {
 		return nil, errorf(ErrorCodeNetworkFailed, "pair redeem returned status %d", redeemResp.StatusCode)
 	}
 	var redeemOut struct {
-		RequestID  string `json:"request_id"`
-		PollSecret string `json:"poll_secret"`
+		RequestID string `json:"request_id"`
+		PollToken string `json:"poll_token"`
 	}
-	if err := json.Unmarshal(redeemRaw, &redeemOut); err != nil || strings.TrimSpace(redeemOut.RequestID) == "" {
+	if err := json.Unmarshal(redeemRaw, &redeemOut); err != nil || strings.TrimSpace(redeemOut.RequestID) == "" || strings.TrimSpace(redeemOut.PollToken) == "" {
 		return nil, newErr(ErrorCodeNetworkFailed, "invalid pair redeem response")
 	}
 
 	statusURL := strings.TrimRight(parsed.BaseURL, "/") + "/v1/app/pair/status/" + url.PathEscape(redeemOut.RequestID)
-	for range 60 {
+	for range 120 {
 		stReq, err := http.NewRequestWithContext(ctx, http.MethodGet, statusURL, http.NoBody)
 		if err != nil {
 			return nil, err
 		}
-		if redeemOut.PollSecret != "" {
-			stReq.Header.Set("X-Aura-Pair-Secret", redeemOut.PollSecret)
-		}
+		stReq.Header.Set("Authorization", "Bearer "+redeemOut.PollToken)
 		stResp, err := client.Do(stReq)
 		if err != nil {
 			return nil, wrapErr(ErrorCodeNetworkFailed, "poll pairing status", err)
@@ -265,19 +327,24 @@ func CompletePairing(ctx context.Context, client *http.Client, parsed PairURI, s
 			return nil, errorf(ErrorCodeNetworkFailed, "pair status returned status %d", stResp.StatusCode)
 		}
 		var stOut struct {
-			State       string `json:"state"`
-			DeviceID    string `json:"device_id"`
-			BearerToken string `json:"bearer_token"`
-			Credential  string `json:"credential"`
+			State         string                         `json:"state"`
+			DeviceID      string                         `json:"device_id"`
+			BearerToken   string                         `json:"bearer_token"`
+			Credential    string                         `json:"credential"`
+			MeshBootstrap *appdevice.MeshBootstrapBundle `json:"mesh_bootstrap,omitempty"`
 		}
 		if err := json.Unmarshal(stRaw, &stOut); err != nil {
 			return nil, wrapErr(ErrorCodeNetworkFailed, "decode pairing status", err)
 		}
 		switch stOut.State {
 		case "approved", "claimed":
-			tok := stOut.BearerToken
+			tok := stOut.Credential
 			if tok == "" {
-				tok = stOut.Credential
+				tok = stOut.BearerToken
+			}
+			meshNodeID := ""
+			if meshEnroll != nil {
+				meshNodeID = meshEnroll.NodeID
 			}
 			return &Credentials{
 				ServerURL:       parsed.BaseURL,
@@ -287,11 +354,14 @@ func CompletePairing(ctx context.Context, client *http.Client, parsed PairURI, s
 				BearerToken:     tok,
 				DevicePubKeyB64: base64.StdEncoding.EncodeToString(pub),
 				DevicePrivB64:   base64.StdEncoding.EncodeToString(priv),
+				Role:            role,
+				MeshNodeID:      meshNodeID,
+				MeshBootstrap:   stOut.MeshBootstrap,
 			}, nil
 		case "rejected", "expired":
 			return nil, errorf(ErrorCodePermissionDenied, "pairing request %s", stOut.State)
 		}
-		timer := time.NewTimer(time.Second)
+		timer := time.NewTimer(pollInterval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -303,12 +373,94 @@ func CompletePairing(ctx context.Context, client *http.Client, parsed PairURI, s
 }
 
 type Runner struct {
-	Creds      *Credentials
-	Actions    *ActionsFile
-	Replay     *ReplayCache
-	Outbox     *EventOutbox
-	HTTPClient *http.Client
-	Clock      func() time.Time
+	Creds             *Credentials
+	Config            *NodeConfig
+	Actions           *ActionsFile
+	Replay            *ReplayCache
+	Outbox            *EventOutbox
+	HTTPClient        *http.Client
+	Clock             func() time.Time
+	HeartbeatInterval time.Duration
+	BackoffBase       time.Duration
+	BackoffMax        time.Duration
+	OnAbort           func(scope, commandID string)
+
+	panicHalted atomic.Bool
+	mu          sync.Mutex
+	activeCmds  map[string]context.CancelFunc
+}
+
+func (r *Runner) IsPanicHalted() bool {
+	return r != nil && r.panicHalted.Load()
+}
+
+func (r *Runner) nowUTC() time.Time {
+	if r != nil && r.Clock != nil {
+		return r.Clock().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (r *Runner) activeTaskCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.activeCmds)
+}
+
+func (r *Runner) registerActiveCmd(commandID string, cancel context.CancelFunc) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.activeCmds == nil {
+		r.activeCmds = map[string]context.CancelFunc{}
+	}
+	r.activeCmds[commandID] = cancel
+}
+
+func (r *Runner) unregisterActiveCmd(commandID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.activeCmds, commandID)
+}
+
+func (r *Runner) HandleAbort(abort *AbortFrame) error {
+	if r == nil || r.Creds == nil {
+		return newErr(ErrorCodeInvalidArgument, "runner credentials are required")
+	}
+	pub, err := r.serverPubKey()
+	if err != nil {
+		return err
+	}
+	if r.Creds.DeviceID != "" && abort != nil && abort.DeviceID != r.Creds.DeviceID {
+		return newErr(ErrorCodeInvalidSignature, "abort device_id does not match paired device")
+	}
+	if err := VerifyAbortFrame(abort, pub, r.nowUTC()); err != nil {
+		return err
+	}
+	if abort.Scope == AbortScopeAll {
+		r.panicHalted.Store(true)
+		r.mu.Lock()
+		cancels := make([]context.CancelFunc, 0, len(r.activeCmds))
+		for k, fn := range r.activeCmds {
+			cancels = append(cancels, fn)
+			delete(r.activeCmds, k)
+		}
+		r.mu.Unlock()
+		for _, fn := range cancels {
+			fn()
+		}
+	} else {
+		r.mu.Lock()
+		fn := r.activeCmds[abort.CommandID]
+		delete(r.activeCmds, abort.CommandID)
+		r.mu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+	if r.OnAbort != nil {
+		r.OnAbort(abort.Scope, abort.CommandID)
+	}
+	return nil
 }
 
 func (r *Runner) serverPubKey() (ed25519.PublicKey, error) {
@@ -320,6 +472,9 @@ func (r *Runner) serverPubKey() (ed25519.PublicKey, error) {
 }
 
 func (r *Runner) HandleCommand(ctx context.Context, cmd *CommandFrame) (status, errCode, errMsg string, data json.RawMessage) {
+	if r.IsPanicHalted() {
+		return "halted", string(ErrorCodeNodeHalted), "node is panic halted", nil
+	}
 	pub, err := r.serverPubKey()
 	if err != nil {
 		return "denied", string(ErrorCodeInvalidSignature), err.Error(), nil
@@ -366,31 +521,68 @@ func (r *Runner) HandleCommand(ctx context.Context, cmd *CommandFrame) (status, 
 	return "succeeded", "", "", encoded
 }
 
-func (r *Runner) RunOnce(ctx context.Context) error {
+func jitterDuration(limit time.Duration) time.Duration {
+	if limit <= 0 {
+		return 0
+	}
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return limit
+	}
+	n := binary.LittleEndian.Uint64(buf[:]) & ((uint64(1) << 63) - 1)
+	return time.Duration(int64(n) % int64(limit))
+}
+
+func (r *Runner) Run(ctx context.Context) error {
 	if r == nil || r.Creds == nil {
 		return newErr(ErrorCodeInvalidArgument, "runner credentials are required")
 	}
-	if r.Replay == nil {
-		r.Replay = NewReplayCache()
+	base := r.BackoffBase
+	if base <= 0 {
+		base = defaultReconnectBackoff
 	}
-	if r.Outbox == nil {
-		r.Outbox = NewEventOutbox()
+	maxDelay := r.BackoffMax
+	if maxDelay <= 0 {
+		maxDelay = defaultReconnectMaxDelay
 	}
-	wsURL := strings.Replace(strings.TrimRight(r.Creds.ServerURL, "/"), "http://", "ws://", 1)
-	wsURL = strings.Replace(wsURL, "https://", "wss://", 1) + "/v1/app/realtime"
-	headers := http.Header{}
-	headers.Set("Authorization", "Bearer "+r.Creds.BearerToken)
-	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: headers})
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
+	if maxDelay < base {
+		maxDelay = base
 	}
-	if err != nil {
-		return wrapErr(ErrorCodeNetworkFailed, "dial node websocket", err)
+	attempt := 0
+	for {
+		err := r.RunOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return nil
+		default:
+		}
+		if err != nil && (fault.HasCode(err, ErrorCodeDeviceRevoked) || fault.HasCode(err, ErrorCodeInvalidSignature)) {
+			return err
+		}
+		delay := base
+		for range attempt {
+			if delay >= maxDelay/2 {
+				delay = maxDelay
+				break
+			}
+			delay *= 2
+		}
+		attempt++
+		wait := jitterDuration(delay)
+		if wait < base/4 {
+			wait = base / 4
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
 	}
-	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "shutdown") }()
+}
 
-	_, _ = r.Outbox.FlushHTTP(ctx, r.HTTPClient, r.Creds.ServerURL, r.Creds.BearerToken)
-
+func (r *Runner) buildHelloPayload() ([]byte, error) {
 	type desktopActionManifest struct {
 		ActionID    string         `json:"action_id"`
 		Summary     string         `json:"summary"`
@@ -410,37 +602,190 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 			})
 		}
 	}
-	helloPayload, err := json.Marshal(map[string]any{
-		"protocol_version": ProtocolVersionV1,
-		"node_class":       "desktop",
-		"os_platform":      nodeOSPlatform(),
-		"os_version":       runtime.GOARCH,
-		"app_version":      "0.9.0",
-		"app_foreground":   true,
-		"edge_features":    map[string]any{"local_slm": false, "offline_triage": false, "models": []string{}},
-		"capabilities": []map[string]any{
-			{"id": "commands.desktop_action", "os_supported": true, "os_permission": "granted", "hazard_class": "reversible_env"},
-		},
-		"desktop_actions": manifestActions,
-	})
+	role := strings.TrimSpace(r.Creds.Role)
+	remoteExec := false
+	meshNodeID := strings.TrimSpace(r.Creds.MeshNodeID)
+	maxTasks := DefaultMaxConcurrentTasks
+	var workspaces []map[string]any
+	var capNames []string
+	if r.Config != nil {
+		if strings.TrimSpace(r.Config.Role) != "" {
+			role = strings.TrimSpace(r.Config.Role)
+		}
+		remoteExec = r.Config.RemoteExecEnabled || role == appdevice.RoleExecutor
+		if strings.TrimSpace(r.Config.MeshNodeID) != "" {
+			meshNodeID = strings.TrimSpace(r.Config.MeshNodeID)
+		}
+		if r.Config.MaxConcurrentTasks > 0 {
+			maxTasks = r.Config.MaxConcurrentTasks
+		}
+		for _, ws := range r.Config.Workspaces {
+			workspaces = append(workspaces, map[string]any{
+				"alias":     ws.Alias,
+				"label":     ws.Label,
+				"root_path": ws.Path,
+				"read_only": ws.ReadOnly,
+			})
+		}
+		capNames = append(capNames, r.Config.Capabilities...)
+	}
+	if role == "" {
+		role = appdevice.RoleCompanion
+	}
+	if role == appdevice.RoleExecutor {
+		remoteExec = true
+	}
+	if !slices.Contains(capNames, "commands.desktop_action") {
+		capNames = append(capNames, "commands.desktop_action")
+	}
+	capsPayload := make([]map[string]any, 0, len(capNames))
+	for _, id := range capNames {
+		capsPayload = append(capsPayload, map[string]any{
+			"id":            id,
+			"os_supported":  true,
+			"os_permission": "granted",
+		})
+	}
+	hello := map[string]any{
+		"protocol_version":    ProtocolVersionV1,
+		"node_class":          "desktop",
+		"os_platform":         nodeOSPlatform(),
+		"os_version":          runtime.GOARCH,
+		"app_version":         "0.9.0",
+		"app_foreground":      true,
+		"device_role":         role,
+		"remote_exec_enabled": remoteExec,
+		"mesh_node_id":        meshNodeID,
+		"edge_features":       map[string]any{"local_slm": false, "offline_triage": false, "models": []string{}},
+		"capabilities":        capsPayload,
+		"desktop_actions":     manifestActions,
+	}
+	if remoteExec || len(workspaces) > 0 {
+		if workspaces == nil {
+			workspaces = []map[string]any{}
+		}
+		hello["execution_profile"] = map[string]any{
+			"sandbox_posture":      LocalSandboxPosture(),
+			"max_concurrent_tasks": maxTasks,
+			"workspaces":           workspaces,
+		}
+	}
+	return json.Marshal(hello)
+}
+
+func (r *Runner) RunOnce(ctx context.Context) error {
+	if r == nil || r.Creds == nil {
+		return newErr(ErrorCodeInvalidArgument, "runner credentials are required")
+	}
+	if r.Replay == nil {
+		r.Replay = NewReplayCache()
+	}
+	if r.Outbox == nil {
+		r.Outbox = NewEventOutbox()
+	}
+	if strings.TrimSpace(r.Creds.Fingerprint) == "" || strings.TrimSpace(r.Creds.ServerPubKeyB64) == "" {
+		return newErr(ErrorCodeInvalidSignature, "pinned server fingerprint and public key are required")
+	}
+	verifiedPub, err := VerifyServerIdentity(ctx, r.HTTPClient, r.Creds.ServerURL, r.Creds.Fingerprint)
 	if err != nil {
 		return err
 	}
-	helloFrame, err := json.Marshal(map[string]any{
-		"stream":  "node",
-		"type":    "node.hello",
-		"payload": json.RawMessage(helloPayload),
+	if verifiedPub != r.Creds.ServerPubKeyB64 {
+		return newErr(ErrorCodeInvalidSignature, "server public key does not match pinned credentials")
+	}
+
+	wsURL := strings.Replace(strings.TrimRight(r.Creds.ServerURL, "/"), "http://", "ws://", 1)
+	wsURL = strings.Replace(wsURL, "https://", "wss://", 1) + "/v1/app/realtime"
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+r.Creds.BearerToken)
+	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPClient: r.HTTPClient,
+		HTTPHeader: headers,
 	})
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			return newErr(ErrorCodeDeviceRevoked, "device credential rejected by server")
+		}
+		return wrapErr(ErrorCodeNetworkFailed, "dial node websocket", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "shutdown") }()
+
+	var writeMu sync.Mutex
+	writeFrame := func(wctx context.Context, frameType string, payload []byte) error {
+		raw, mErr := json.Marshal(map[string]any{
+			"stream":  "node",
+			"type":    frameType,
+			"payload": json.RawMessage(payload),
+		})
+		if mErr != nil {
+			return mErr
+		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return conn.Write(wctx, websocket.MessageText, raw)
+	}
+
+	_, _ = r.Outbox.FlushHTTP(ctx, r.HTTPClient, r.Creds.ServerURL, r.Creds.BearerToken)
+
+	helloPayload, err := r.buildHelloPayload()
 	if err != nil {
 		return err
 	}
-	if err := conn.Write(ctx, websocket.MessageText, helloFrame); err != nil {
+	if err := writeFrame(ctx, "node.hello", helloPayload); err != nil {
 		return wrapErr(ErrorCodeNetworkFailed, "send node.hello", err)
 	}
 
+	startedAt := r.nowUTC()
+	hbInterval := r.HeartbeatInterval
+	if hbInterval <= 0 {
+		hbInterval = defaultHeartbeatInterval
+	}
+	connCtx, connCancel := context.WithCancel(ctx)
+	defer connCancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(hbInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-connCtx.Done():
+				return
+			case <-ticker.C:
+				now := r.nowUTC()
+				uptime := int64(now.Sub(startedAt).Seconds())
+				if uptime < 0 {
+					uptime = 0
+				}
+				hbPayload, mErr := json.Marshal(map[string]any{
+					"uptime_s":     uptime,
+					"active_tasks": r.activeTaskCount(),
+					"panic_halted": r.IsPanicHalted(),
+					"sent_at":      now.Format(time.RFC3339Nano),
+				})
+				if mErr != nil {
+					continue
+				}
+				if wErr := writeFrame(connCtx, "node.heartbeat", hbPayload); wErr != nil {
+					connCancel()
+					return
+				}
+			}
+		}
+	}()
+	defer wg.Wait()
+
 	for {
-		_, msg, err := conn.Read(ctx)
+		_, msg, err := conn.Read(connCtx)
 		if err != nil {
+			if websocket.CloseStatus(err) == wsCloseDeviceRevoked {
+				return newErr(ErrorCodeDeviceRevoked, "device revoked by server")
+			}
 			return err
 		}
 		var env struct {
@@ -448,34 +793,52 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 			Type    string          `json:"type"`
 			Payload json.RawMessage `json:"payload"`
 		}
-		if err := json.Unmarshal(msg, &env); err != nil || env.Stream != "node" || env.Type != "node.cmd.v1" {
+		if err := json.Unmarshal(msg, &env); err != nil || env.Stream != "node" {
 			continue
 		}
-		var cmd CommandFrame
-		if err := json.Unmarshal(env.Payload, &cmd); err != nil {
-			continue
+		switch env.Type {
+		case "node.abort":
+			var abort AbortFrame
+			if json.Unmarshal(env.Payload, &abort) == nil {
+				_ = r.HandleAbort(&abort)
+			}
+		case "node.policy.updated":
+			var policyUpdate struct {
+				Reason string `json:"reason"`
+			}
+			if json.Unmarshal(env.Payload, &policyUpdate) == nil && policyUpdate.Reason == "resumed" {
+				r.panicHalted.Store(false)
+			}
+		case "node.heartbeat.ack":
+			var ack struct {
+				PanicHalted bool `json:"panic_halted"`
+			}
+			if json.Unmarshal(env.Payload, &ack) == nil {
+				r.panicHalted.Store(ack.PanicHalted)
+			}
+		case "node.cmd.v1":
+			var cmd CommandFrame
+			if err := json.Unmarshal(env.Payload, &cmd); err != nil {
+				continue
+			}
+			cmdCtx, cmdCancel := context.WithCancel(connCtx)
+			r.registerActiveCmd(cmd.CommandID, cmdCancel)
+			status, errCode, errMsg, data := r.HandleCommand(cmdCtx, &cmd)
+			r.unregisterActiveCmd(cmd.CommandID)
+			cmdCancel()
+			resPayload, err := json.Marshal(map[string]any{
+				"command_id":              cmd.CommandID,
+				"intent_id":               cmd.IntentID,
+				"status":                  status,
+				"error_code":              errCode,
+				"error_message":           errMsg,
+				"visible_indicator_shown": cmd.VisibleIndicator,
+				"data":                    data,
+			})
+			if err != nil {
+				continue
+			}
+			_ = writeFrame(connCtx, "node.cmd.result", resPayload)
 		}
-		status, errCode, errMsg, data := r.HandleCommand(ctx, &cmd)
-		resPayload, err := json.Marshal(map[string]any{
-			"command_id":              cmd.CommandID,
-			"intent_id":               cmd.IntentID,
-			"status":                  status,
-			"error_code":              errCode,
-			"error_message":           errMsg,
-			"visible_indicator_shown": cmd.VisibleIndicator,
-			"data":                    data,
-		})
-		if err != nil {
-			continue
-		}
-		resFrame, err := json.Marshal(map[string]any{
-			"stream":  "node",
-			"type":    "node.cmd.result",
-			"payload": json.RawMessage(resPayload),
-		})
-		if err != nil {
-			continue
-		}
-		_ = conn.Write(ctx, websocket.MessageText, resFrame)
 	}
 }

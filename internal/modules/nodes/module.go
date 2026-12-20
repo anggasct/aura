@@ -32,6 +32,10 @@ func (m *Module) Bindings() []operation.Binding {
 		{ID: opCapabilityEnable, Handle: m.handleCapabilityEnable, Preview: m.previewCapabilityEnable},
 		{ID: opCapabilityPolicy, Handle: m.handleCapabilityPolicy, Preview: m.previewCapabilityPolicy},
 		{ID: opCapabilityDisable, Handle: m.handleCapabilityDisable},
+		{ID: opWorkspaceApprove, Handle: m.handleWorkspaceApprove, Preview: m.previewWorkspaceApprove},
+		{ID: opWorkspaceDisable, Handle: m.handleWorkspaceDisable},
+		{ID: opPanic, Handle: m.handlePanic},
+		{ID: opResume, Handle: m.handleResume, Preview: m.previewResume},
 		{ID: opAudit, Handle: m.handleAudit},
 		{ID: opList, Handle: m.handleList, DynamicPolicy: m.policyOwnerAudienceOnly},
 		{ID: opCapture, Handle: m.handleCapture, DynamicPolicy: m.policyCapture},
@@ -252,6 +256,154 @@ func (m *Module) handleCapabilityDisable(ctx context.Context, call *operation.Ca
 		DeviceID:     in.DeviceID,
 		CapabilityID: in.Capability,
 		OwnerEnabled: false,
+	})
+}
+
+func (m *Module) previewWorkspaceApprove(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	var in struct {
+		DeviceID string `json:"device_id"`
+		Alias    string `json:"alias"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Preview{}, newErr(ErrorCodeInvalidArgument, "invalid workspace approve input")
+	}
+	node, found, err := m.svc.store.GetNode(ctx, in.DeviceID)
+	if err != nil {
+		return operation.Preview{}, err
+	}
+	if !found {
+		return operation.Preview{}, newErr(ErrorCodeNotFound, "device node not found")
+	}
+	ws, wsFound, err := m.svc.store.GetWorkspace(ctx, in.DeviceID, in.Alias)
+	if err != nil {
+		return operation.Preview{}, err
+	}
+	if !wsFound {
+		return operation.Preview{}, newErr(ErrorCodeNotFound, "device workspace not found")
+	}
+	digest, _, err := WorkspaceApprovalDigest(in.DeviceID, in.Alias, ws.RootPath, ws.ReadOnly, node.ExecutionManifestSHA256)
+	if err != nil {
+		return operation.Preview{}, err
+	}
+	return operation.Preview{
+		Digest: digest,
+		Lines: []string{
+			fmt.Sprintf("Device: %s (%s/%s)", in.DeviceID, node.DeviceRole, node.OSPlatform),
+			fmt.Sprintf("Workspace: %s (%s)", ws.WorkspaceAlias, ws.RootPath),
+			"Containment: " + ws.SandboxPosture,
+			"Manifest digest: " + node.ExecutionManifestSHA256,
+		},
+	}, nil
+}
+
+func (m *Module) handleWorkspaceApprove(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		DeviceID string `json:"device_id"`
+		Alias    string `json:"alias"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Result{}, newErr(ErrorCodeInvalidArgument, "invalid workspace approve input")
+	}
+	rec, err := m.svc.store.ApproveWorkspaceSync(ctx, in.DeviceID, in.Alias, ownerIDOf(call))
+	if err != nil {
+		return operation.Result{}, err
+	}
+	return marshalResult(struct {
+		DeviceID       string `json:"device_id"`
+		WorkspaceAlias string `json:"workspace_alias"`
+		OwnerEnabled   bool   `json:"owner_enabled"`
+		ManifestSHA256 string `json:"manifest_sha256"`
+	}{
+		DeviceID:       rec.DeviceID,
+		WorkspaceAlias: rec.WorkspaceAlias,
+		OwnerEnabled:   rec.OwnerEnabled,
+		ManifestSHA256: rec.ManifestSHA256,
+	})
+}
+
+func (m *Module) handleWorkspaceDisable(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		DeviceID string `json:"device_id"`
+		Alias    string `json:"alias"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Result{}, newErr(ErrorCodeInvalidArgument, "invalid workspace disable input")
+	}
+	rec, err := m.svc.store.DisableWorkspace(ctx, in.DeviceID, in.Alias)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	return marshalResult(struct {
+		DeviceID       string `json:"device_id"`
+		WorkspaceAlias string `json:"workspace_alias"`
+		OwnerEnabled   bool   `json:"owner_enabled"`
+	}{
+		DeviceID:       rec.DeviceID,
+		WorkspaceAlias: rec.WorkspaceAlias,
+		OwnerEnabled:   rec.OwnerEnabled,
+	})
+}
+
+func (m *Module) handlePanic(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		DeviceID string `json:"device_id"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Result{}, newErr(ErrorCodeInvalidArgument, "invalid panic input")
+	}
+	rec, err := m.svc.PanicDevice(ctx, ownerIDOf(call), in.DeviceID)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	return marshalResult(struct {
+		DeviceID    string `json:"device_id"`
+		PanicHalted bool   `json:"panic_halted"`
+	}{
+		DeviceID:    rec.DeviceID,
+		PanicHalted: rec.PanicHalted,
+	})
+}
+
+func (m *Module) previewResume(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	var in struct {
+		DeviceID string `json:"device_id"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Preview{}, newErr(ErrorCodeInvalidArgument, "invalid resume input")
+	}
+	node, found, err := m.svc.store.GetNode(ctx, in.DeviceID)
+	if err != nil {
+		return operation.Preview{}, err
+	}
+	if !found {
+		return operation.Preview{}, newErr(ErrorCodeNotFound, "device node not found")
+	}
+	return operation.Preview{
+		Digest: sha256Hex([]byte("nodes.resume:" + node.DeviceID + ":" + node.ExecutionManifestSHA256)),
+		Lines: []string{
+			fmt.Sprintf("Resume remote execution on device %s (%s/%s)", node.DeviceID, node.DeviceRole, node.OSPlatform),
+			"Manifest digest: " + node.ExecutionManifestSHA256,
+		},
+	}, nil
+}
+
+func (m *Module) handleResume(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		DeviceID string `json:"device_id"`
+	}
+	if err := json.Unmarshal(call.Input, &in); err != nil {
+		return operation.Result{}, newErr(ErrorCodeInvalidArgument, "invalid resume input")
+	}
+	rec, err := m.svc.ResumeDevice(ctx, ownerIDOf(call), in.DeviceID)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	return marshalResult(struct {
+		DeviceID    string `json:"device_id"`
+		PanicHalted bool   `json:"panic_halted"`
+	}{
+		DeviceID:    rec.DeviceID,
+		PanicHalted: rec.PanicHalted,
 	})
 }
 

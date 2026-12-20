@@ -29,6 +29,12 @@ const (
 	PlatformWindows = "windows"
 	PlatformWeb     = "web"
 
+	RoleCompanion  = "companion"
+	RoleExecutor   = "executor"
+	RoleStandalone = "standalone"
+
+	MeshRoleStandby = "standby"
+
 	KeyAlgEd25519   = "ed25519"
 	KeyAlgECDSAP256 = "ecdsa_p256"
 
@@ -143,6 +149,29 @@ func ValidatePlatform(raw string) (string, error) {
 	return p, nil
 }
 
+func ValidateDeviceRole(raw string) (string, error) {
+	role := strings.ToLower(strings.TrimSpace(raw))
+	switch role {
+	case RoleCompanion, RoleExecutor, RoleStandalone:
+		return role, nil
+	default:
+		return "", invalidArg("unsupported device role: " + raw)
+	}
+}
+
+func DeviceRoleRank(role string) int {
+	switch role {
+	case RoleCompanion:
+		return 0
+	case RoleExecutor:
+		return 1
+	case RoleStandalone:
+		return 2
+	default:
+		return -1
+	}
+}
+
 type Device struct {
 	ID                  string    `json:"id"`
 	OwnerID             string    `json:"owner_id"`
@@ -182,6 +211,8 @@ type PairingCode struct {
 	ID             string    `json:"id"`
 	OwnerID        string    `json:"owner_id"`
 	CreatedBy      string    `json:"created_by"`
+	RequestedRole  string    `json:"requested_role"`
+	IncludeMesh    bool      `json:"include_mesh"`
 	FailedAttempts int       `json:"failed_attempts"`
 	LockedUntil    time.Time `json:"locked_until,omitempty"`
 	ConsumedAt     time.Time `json:"consumed_at,omitempty"`
@@ -189,20 +220,55 @@ type PairingCode struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
+type MeshEnrollRequest struct {
+	NodeID       string `json:"node_id"`
+	NodeName     string `json:"node_name"`
+	MeshRole     string `json:"mesh_role"`
+	SigAlg       string `json:"sig_alg"`
+	PubKeySigB64 string `json:"pubkey_sig_b64"`
+	KEMAlg       string `json:"kem_alg"`
+	PubKeyKEMB64 string `json:"pubkey_kem_b64"`
+	Endpoint     string `json:"endpoint,omitempty"`
+}
+
+type MeshBootstrapBundle struct {
+	RelayGroupID        string          `json:"relay_group_id"`
+	RelayURL            string          `json:"relay_url,omitempty"`
+	KeyEpoch            int64           `json:"key_epoch"`
+	PrimaryNodeID       string          `json:"primary_node_id"`
+	PrimarySigAlg       string          `json:"primary_sig_alg"`
+	PrimaryPubKeySigB64 string          `json:"primary_pubkey_sig_b64"`
+	PrimaryKEMAlg       string          `json:"primary_kem_alg"`
+	PrimaryPubKeyKEMB64 string          `json:"primary_pubkey_kem_b64"`
+	WrappedEpochKey     json.RawMessage `json:"wrapped_epoch_key,omitempty"`
+}
+
+type PairingSettledEvent struct {
+	DeviceID      string
+	OwnerID       string
+	DeviceName    string
+	Platform      string
+	RequestedRole string
+	Capabilities  []string
+	MeshEnroll    *MeshEnrollRequest
+}
+
 type PairingRequest struct {
-	ID                    string    `json:"id"`
-	PairingCodeID         string    `json:"pairing_code_id"`
-	DeviceName            string    `json:"device_name"`
-	Platform              string    `json:"platform"`
-	PublicKeyAlg          string    `json:"public_key_alg"`
-	PublicKeyB64          string    `json:"public_key_b64"`
-	RequestedCapabilities []string  `json:"requested_capabilities"`
-	ApprovalTokenID       string    `json:"approval_token_id,omitempty"`
-	State                 string    `json:"state"`
-	DeviceID              string    `json:"device_id,omitempty"`
-	ExpiresAt             time.Time `json:"expires_at"`
-	CreatedAt             time.Time `json:"created_at"`
-	DecidedAt             time.Time `json:"decided_at,omitempty"`
+	ID                    string             `json:"id"`
+	PairingCodeID         string             `json:"pairing_code_id"`
+	DeviceName            string             `json:"device_name"`
+	Platform              string             `json:"platform"`
+	PublicKeyAlg          string             `json:"public_key_alg"`
+	PublicKeyB64          string             `json:"public_key_b64"`
+	RequestedCapabilities []string           `json:"requested_capabilities"`
+	RequestedRole         string             `json:"requested_role"`
+	MeshEnroll            *MeshEnrollRequest `json:"mesh_enroll,omitempty"`
+	ApprovalTokenID       string             `json:"approval_token_id,omitempty"`
+	State                 string             `json:"state"`
+	DeviceID              string             `json:"device_id,omitempty"`
+	ExpiresAt             time.Time          `json:"expires_at"`
+	CreatedAt             time.Time          `json:"created_at"`
+	DecidedAt             time.Time          `json:"decided_at,omitempty"`
 }
 
 type GrantRequest struct {

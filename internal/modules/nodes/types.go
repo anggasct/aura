@@ -22,6 +22,13 @@ const (
 	NodeClassSmartHome     = "smart_home"
 	NodeClassEmbodiedRobot = "embodied_robot"
 
+	RoleCompanion  = "companion"
+	RoleExecutor   = "executor"
+	RoleStandalone = "standalone"
+
+	SandboxPostureLinuxLandlock = "linux_landlock"
+	SandboxPostureHostOSCore    = "host_os_core"
+
 	SigAlgEd25519 = "ed25519"
 
 	CapCameraCapture         = "camera.capture"
@@ -39,6 +46,10 @@ const (
 	CapCommandsDevice        = "commands.device"
 	CapCommandsDesktopAction = "commands.desktop_action"
 	CapAudioMeetingCapture   = "audio.meeting_capture"
+	CapRemoteWorkspaceRead   = "remote.workspace_read"
+	CapRemoteWorkspaceWrite  = "remote.workspace_write"
+	CapRemoteExec            = "remote.exec"
+	CapRemoteBrowserDesktop  = "remote.browser_desktop"
 
 	PolicyAskEachTime = "ask_each_time"
 	PolicyWhileInUse  = "while_in_use"
@@ -84,11 +95,25 @@ const (
 	FrameNodeEventV1            = "node.event.v1"
 	FrameNodeEventAck           = "node.event.ack"
 	FrameEdgeTriageResult       = "device.edge_triage_result"
+	FrameNodeHeartbeat          = "node.heartbeat"
+	FrameNodeHeartbeatAck       = "node.heartbeat.ack"
+	FrameNodeAbort              = "node.abort"
+	FrameNodePresenceChanged    = "node.presence.changed"
+	FrameNodeExecV1             = "node.exec.v1"
+	FrameNodeExecStream         = "node.exec.stream"
+	FrameNodeExecResult         = "node.exec.result"
 
-	ApprovalToolPrefix = "node_cap:"
+	ApprovalToolPrefix          = "node_cap:"
+	WorkspaceApprovalToolPrefix = "node_ws:"
 
-	MaxCommandLeaseTTL = 60 * time.Second
-	MaxEventPayloadLen = 16384
+	AbortScopeAll     = "all"
+	AbortScopeCommand = "command"
+
+	MaxCommandLeaseTTL       = 60 * time.Second
+	DefaultHeartbeatInterval = 15 * time.Second
+	DefaultHeartbeatLeaseTTL = 45 * time.Second
+	DefaultLeaseSweepTick    = 10 * time.Second
+	MaxEventPayloadLen       = 16384
 )
 
 type CapabilitySpec struct {
@@ -116,6 +141,34 @@ var capabilityCatalog = map[string]CapabilitySpec{
 	CapCommandsDevice:        {ID: CapCommandsDevice, DefaultPolicy: PolicyAllowed, HazardClass: HazardReversibleEnv},
 	CapCommandsDesktopAction: {ID: CapCommandsDesktopAction, DefaultPolicy: PolicyAskEachTime, HazardClass: HazardReversibleEnv},
 	CapAudioMeetingCapture:   {ID: CapAudioMeetingCapture, DefaultPolicy: PolicyAskEachTime, HazardClass: HazardSecurityCritical, VisibleIndicator: true, ForbidAllowedPolicy: true},
+	CapRemoteWorkspaceRead:   {ID: CapRemoteWorkspaceRead, DefaultPolicy: PolicyAllowed, HazardClass: HazardInformational},
+	CapRemoteWorkspaceWrite:  {ID: CapRemoteWorkspaceWrite, DefaultPolicy: PolicyAskEachTime, HazardClass: HazardReversibleEnv},
+	CapRemoteExec:            {ID: CapRemoteExec, DefaultPolicy: PolicyAskEachTime, HazardClass: HazardSecurityCritical},
+	CapRemoteBrowserDesktop:  {ID: CapRemoteBrowserDesktop, DefaultPolicy: PolicyAskEachTime, HazardClass: HazardSecurityCritical, VisibleIndicator: true, ForbidAllowedPolicy: true},
+}
+
+func IsRemoteExecutionCapability(id string) bool {
+	switch id {
+	case CapRemoteWorkspaceRead, CapRemoteWorkspaceWrite, CapRemoteExec, CapRemoteBrowserDesktop:
+		return true
+	}
+	return false
+}
+
+func ValidDeviceRole(role string) bool {
+	switch role {
+	case RoleCompanion, RoleExecutor, RoleStandalone:
+		return true
+	}
+	return false
+}
+
+func ValidSandboxPosture(posture string) bool {
+	switch posture {
+	case SandboxPostureLinuxLandlock, SandboxPostureHostOSCore:
+		return true
+	}
+	return false
 }
 
 func LookupCapability(id string) (CapabilitySpec, bool) {
@@ -210,6 +263,20 @@ type CapabilitiesFlags struct {
 	LocalSLM bool `json:"local_slm"`
 }
 
+type ExecutionWorkspace struct {
+	Alias    string `json:"alias"`
+	Label    string `json:"label"`
+	RootPath string `json:"root_path"`
+	ReadOnly bool   `json:"read_only"`
+}
+
+type ExecutionProfile struct {
+	SandboxPosture      string               `json:"sandbox_posture"`
+	MaxConcurrentTasks  int                  `json:"max_concurrent_tasks"`
+	Workspaces          []ExecutionWorkspace `json:"workspaces"`
+	SupportedToolGroups []string             `json:"supported_tool_groups,omitempty"`
+}
+
 type NodeManifest struct {
 	ProtocolVersion   string               `json:"protocol_version"`
 	NodeClass         string               `json:"node_class"`
@@ -217,6 +284,10 @@ type NodeManifest struct {
 	OSVersion         string               `json:"os_version,omitempty"`
 	AppVersion        string               `json:"app_version,omitempty"`
 	AppForeground     bool                 `json:"app_foreground"`
+	DeviceRole        string               `json:"device_role,omitempty"`
+	RemoteExecEnabled bool                 `json:"remote_exec_enabled,omitempty"`
+	MeshNodeID        string               `json:"mesh_node_id,omitempty"`
+	ExecutionProfile  *ExecutionProfile    `json:"execution_profile,omitempty"`
 	EdgeFeatures      EdgeFeatures         `json:"edge_features"`
 	CapabilitiesFlags *CapabilitiesFlags   `json:"capabilities_flags,omitempty"`
 	Capabilities      []ManifestCapability `json:"capabilities"`
@@ -283,6 +354,82 @@ func CanonicalActionsDigest(actions []DesktopAction) (string, error) {
 		return "", nil
 	}
 	raw, err := canonicalJSON(sortedActions(actions))
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+type canonicalExecManifest struct {
+	DeviceRole          string               `json:"device_role"`
+	SandboxPosture      string               `json:"sandbox_posture"`
+	MaxConcurrentTasks  int                  `json:"max_concurrent_tasks"`
+	Workspaces          []ExecutionWorkspace `json:"workspaces"`
+	SupportedToolGroups []string             `json:"supported_tool_groups"`
+	RemoteCapabilities  []canonicalCap       `json:"remote_capabilities"`
+}
+
+func CanonicalExecutionManifestDigest(m *NodeManifest) (string, error) {
+	if m == nil {
+		return "", newErr(ErrorCodeInvalidArgument, "manifest must not be nil")
+	}
+	if m.ExecutionProfile == nil && !m.RemoteExecEnabled {
+		return "", nil
+	}
+	role := strings.TrimSpace(m.DeviceRole)
+	if role == "" {
+		role = RoleCompanion
+	}
+	posture := SandboxPostureHostOSCore
+	maxTasks := 0
+	var workspaces []ExecutionWorkspace
+	var toolGroups []string
+	if m.ExecutionProfile != nil {
+		if ValidSandboxPosture(strings.TrimSpace(m.ExecutionProfile.SandboxPosture)) {
+			posture = strings.TrimSpace(m.ExecutionProfile.SandboxPosture)
+		}
+		maxTasks = m.ExecutionProfile.MaxConcurrentTasks
+		workspaces = make([]ExecutionWorkspace, 0, len(m.ExecutionProfile.Workspaces))
+		for _, ws := range m.ExecutionProfile.Workspaces {
+			workspaces = append(workspaces, ExecutionWorkspace{
+				Alias:    strings.TrimSpace(ws.Alias),
+				Label:    strings.TrimSpace(ws.Label),
+				RootPath: strings.TrimSpace(ws.RootPath),
+				ReadOnly: ws.ReadOnly,
+			})
+		}
+		slices.SortFunc(workspaces, func(a, b ExecutionWorkspace) int { return strings.Compare(a.Alias, b.Alias) })
+		toolGroups = slices.Clone(m.ExecutionProfile.SupportedToolGroups)
+		slices.Sort(toolGroups)
+	}
+	if workspaces == nil {
+		workspaces = []ExecutionWorkspace{}
+	}
+	if toolGroups == nil {
+		toolGroups = []string{}
+	}
+	remoteCaps := make([]canonicalCap, 0)
+	for _, c := range m.Capabilities {
+		if !IsRemoteExecutionCapability(c.ID) {
+			continue
+		}
+		remoteCaps = append(remoteCaps, canonicalCap{
+			ID:          c.ID,
+			OSSupported: c.OSSupported,
+			HazardClass: c.HazardClass,
+			Constraints: normalizeRawJSON(c.Constraints),
+		})
+	}
+	slices.SortFunc(remoteCaps, func(a, b canonicalCap) int { return strings.Compare(a.ID, b.ID) })
+	raw, err := canonicalJSON(canonicalExecManifest{
+		DeviceRole:          role,
+		SandboxPosture:      posture,
+		MaxConcurrentTasks:  maxTasks,
+		Workspaces:          workspaces,
+		SupportedToolGroups: toolGroups,
+		RemoteCapabilities:  remoteCaps,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -403,6 +550,123 @@ type PolicyUpdatedFrame struct {
 	Reason       string                    `json:"reason"`
 }
 
+type HeartbeatFrame struct {
+	UptimeS     int64  `json:"uptime_s"`
+	ActiveTasks int    `json:"active_tasks"`
+	PanicHalted bool   `json:"panic_halted"`
+	LoadHint    string `json:"load_hint,omitempty"`
+	SentAt      string `json:"sent_at"`
+}
+
+type HeartbeatAckFrame struct {
+	ServerTime     string `json:"server_time"`
+	LeaseExpiresAt string `json:"lease_expires_at"`
+	PanicHalted    bool   `json:"panic_halted"`
+}
+
+type AbortFrame struct {
+	DeviceID           string `json:"device_id"`
+	Scope              string `json:"scope"`
+	CommandID          string `json:"command_id,omitempty"`
+	IssuedAt           string `json:"issued_at"`
+	ExpiresAt          string `json:"expires_at"`
+	SigAlg             string `json:"sig_alg"`
+	ServerSignatureB64 string `json:"server_signature_b64"`
+}
+
+type PresenceWorkspaceView struct {
+	Alias          string `json:"workspace_alias"`
+	Label          string `json:"label"`
+	RootPath       string `json:"root_path"`
+	ReadOnly       bool   `json:"read_only"`
+	SandboxPosture string `json:"sandbox_posture"`
+	OwnerEnabled   bool   `json:"owner_enabled"`
+	ManifestDrift  bool   `json:"manifest_drift"`
+}
+
+type PresenceChangedFrame struct {
+	DeviceID          string                  `json:"device_id"`
+	Name              string                  `json:"name"`
+	DeviceRole        string                  `json:"device_role"`
+	Online            bool                    `json:"online"`
+	RemoteExecEnabled bool                    `json:"remote_exec_enabled"`
+	PanicHalted       bool                    `json:"panic_halted"`
+	SandboxPosture    string                  `json:"sandbox_posture"`
+	Workspaces        []PresenceWorkspaceView `json:"workspaces"`
+}
+
+func CanonicalAbortSigningPayload(abort *AbortFrame) ([]byte, error) {
+	if abort == nil {
+		return nil, newErr(ErrorCodeInvalidArgument, "abort frame must not be nil")
+	}
+	parts := []string{
+		"aura-node-abort-v1",
+		abort.DeviceID,
+		abort.Scope,
+		abort.CommandID,
+		abort.IssuedAt,
+		abort.ExpiresAt,
+	}
+	return []byte(strings.Join(parts, "\x00")), nil
+}
+
+func SignAbortFrame(abort *AbortFrame, sign func(payload []byte) []byte) error {
+	if abort == nil || sign == nil {
+		return newErr(ErrorCodeInvalidArgument, "abort frame and signer are required")
+	}
+	payload, err := CanonicalAbortSigningPayload(abort)
+	if err != nil {
+		return err
+	}
+	abort.SigAlg = SigAlgEd25519
+	abort.ServerSignatureB64 = base64.StdEncoding.EncodeToString(sign(payload))
+	return nil
+}
+
+func VerifyAbortFrame(abort *AbortFrame, serverPubKey ed25519.PublicKey, now time.Time) error {
+	if abort == nil {
+		return newErr(ErrorCodeInvalidArgument, "abort frame must not be nil")
+	}
+	if strings.TrimSpace(abort.DeviceID) == "" || (abort.Scope != AbortScopeAll && abort.Scope != AbortScopeCommand) {
+		return newErr(ErrorCodeInvalidCommandLease, "abort frame missing valid device_id or scope")
+	}
+	if abort.Scope == AbortScopeCommand && strings.TrimSpace(abort.CommandID) == "" {
+		return newErr(ErrorCodeInvalidCommandLease, "command_id is required for command-scoped abort")
+	}
+	issuedAt, err := parseUTCNano(abort.IssuedAt)
+	if err != nil {
+		return newErr(ErrorCodeInvalidCommandLease, "invalid abort issued_at timestamp")
+	}
+	expiresAt, err := parseUTCNano(abort.ExpiresAt)
+	if err != nil {
+		return newErr(ErrorCodeInvalidCommandLease, "invalid abort expires_at timestamp")
+	}
+	ttl := expiresAt.Sub(issuedAt)
+	if ttl <= 0 || ttl > MaxCommandLeaseTTL {
+		return newErr(ErrorCodeInvalidCommandLease, "abort ttl exceeds maximum 60s")
+	}
+	if !now.Before(expiresAt) {
+		return newErr(ErrorCodeLeaseExpired, "abort frame has expired")
+	}
+	payload, err := CanonicalAbortSigningPayload(abort)
+	if err != nil {
+		return err
+	}
+	sig, err := base64.StdEncoding.DecodeString(abort.ServerSignatureB64)
+	if err != nil {
+		return newErr(ErrorCodeInvalidSignature, "invalid base64 abort signature")
+	}
+	switch abort.SigAlg {
+	case SigAlgEd25519:
+		if len(serverPubKey) != ed25519.PublicKeySize || !ed25519.Verify(serverPubKey, payload, sig) {
+			return newErr(ErrorCodeInvalidSignature, "ed25519 abort signature verification failed")
+		}
+		return nil
+	default:
+		return errorf(ErrorCodeUnsupportedSigAlg, "unsupported abort signature algorithm %q", abort.SigAlg)
+	}
+}
+
 func CanonicalCommandSigningPayload(cmd *CommandFrame) ([]byte, error) {
 	if cmd == nil {
 		return nil, newErr(ErrorCodeInvalidArgument, "command frame must not be nil")
@@ -490,6 +754,14 @@ type NodeRecord struct {
 	OSPlatform               string          `json:"os_platform"`
 	OSVersion                string          `json:"os_version"`
 	AppVersion               string          `json:"app_version"`
+	DeviceRole               string          `json:"device_role"`
+	RemoteExecEnabled        bool            `json:"remote_exec_enabled"`
+	ExecutionProfileJSON     json.RawMessage `json:"execution_profile_json"`
+	ExecutionManifestSHA256  string          `json:"execution_manifest_sha256"`
+	PanicHalted              bool            `json:"panic_halted"`
+	LeaseExpiresAt           string          `json:"lease_expires_at"`
+	LastHeartbeatAt          string          `json:"last_heartbeat_at"`
+	MeshNodeID               string          `json:"mesh_node_id"`
 	CapabilitiesManifestJSON json.RawMessage `json:"capabilities_manifest_json"`
 	CapabilitiesSHA256       string          `json:"capabilities_sha256"`
 	ActionsSHA256            string          `json:"actions_sha256"`
@@ -500,6 +772,39 @@ type NodeRecord struct {
 	LastHelloAt              string          `json:"last_hello_at"`
 	CreatedAt                string          `json:"created_at"`
 	UpdatedAt                string          `json:"updated_at"`
+}
+
+type WorkspaceRecord struct {
+	DeviceID        string `json:"device_id"`
+	WorkspaceAlias  string `json:"workspace_alias"`
+	Label           string `json:"label"`
+	RootPath        string `json:"root_path"`
+	ReadOnly        bool   `json:"read_only"`
+	SandboxPosture  string `json:"sandbox_posture"`
+	OwnerEnabled    bool   `json:"owner_enabled"`
+	ManifestSHA256  string `json:"manifest_sha256"`
+	ManifestDrift   bool   `json:"manifest_drift"`
+	ApprovedAt      string `json:"approved_at,omitempty"`
+	ApprovedBy      string `json:"approved_by,omitempty"`
+	ApprovalTokenID string `json:"approval_token_id,omitempty"`
+	UpdatedAt       string `json:"updated_at"`
+}
+
+type NodeTargetView struct {
+	DeviceID             string            `json:"device_id"`
+	Name                 string            `json:"name"`
+	DeviceRole           string            `json:"device_role"`
+	OSPlatform           string            `json:"os_platform"`
+	Online               bool              `json:"online"`
+	RemoteExecEnabled    bool              `json:"remote_exec_enabled"`
+	PanicHalted          bool              `json:"panic_halted"`
+	SandboxPosture       string            `json:"sandbox_posture"`
+	ManifestDrift        bool              `json:"manifest_drift"`
+	LastHeartbeatAt      string            `json:"last_heartbeat_at,omitempty"`
+	MeshNodeID           string            `json:"mesh_node_id,omitempty"`
+	MeshStatus           string            `json:"mesh_status,omitempty"`
+	ApprovedCapabilities []string          `json:"approved_capabilities"`
+	Workspaces           []WorkspaceRecord `json:"workspaces"`
 }
 
 type CapabilityRecord struct {

@@ -19,6 +19,8 @@ const (
 	ErrorCodeActionNotFound    ErrorCode = "action_not_found"
 	ErrorCodeExecutionFailed   ErrorCode = "execution_failed"
 	ErrorCodeNetworkFailed     ErrorCode = "network_failed"
+	ErrorCodeDeviceRevoked     ErrorCode = "device_revoked"
+	ErrorCodeNodeHalted        ErrorCode = "remote_node_halted"
 )
 
 func newErr(code ErrorCode, detail string) error {

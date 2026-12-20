@@ -6,16 +6,21 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/anggasct/aura/internal/platform/appdevice"
 )
 
 type Credentials struct {
-	ServerURL       string `json:"server_url"`
-	ServerPubKeyB64 string `json:"server_pubkey_b64"`
-	Fingerprint     string `json:"fingerprint"`
-	DeviceID        string `json:"device_id"`
-	BearerToken     string `json:"bearer_token"`
-	DevicePubKeyB64 string `json:"device_pubkey_b64"`
-	DevicePrivB64   string `json:"device_privkey_b64"`
+	ServerURL       string                         `json:"server_url"`
+	ServerPubKeyB64 string                         `json:"server_pubkey_b64"`
+	Fingerprint     string                         `json:"fingerprint"`
+	DeviceID        string                         `json:"device_id"`
+	BearerToken     string                         `json:"bearer_token"`
+	DevicePubKeyB64 string                         `json:"device_pubkey_b64"`
+	DevicePrivB64   string                         `json:"device_privkey_b64"`
+	Role            string                         `json:"role,omitempty"`
+	MeshNodeID      string                         `json:"mesh_node_id,omitempty"`
+	MeshBootstrap   *appdevice.MeshBootstrapBundle `json:"mesh_bootstrap,omitempty"`
 }
 
 func DefaultCredentialsPath() (string, error) {
