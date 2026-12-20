@@ -216,6 +216,15 @@ describe('Zero-localStorage Auth, CSRF, Strict Unlock Proofs, WS Resume & Tauri 
     });
     expect('signature_b64' in configProof).toBe(false);
 
+    bridge.notify('Approval Required', 'Confirm tool run', '/ops/inbox');
+    expect(invoke).toHaveBeenCalledWith('notify_operator', {
+      request: {
+        title: 'Approval Required',
+        body: 'Confirm tool run',
+        deep_link_route: '/ops/inbox',
+      },
+    });
+
     delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   });
 });

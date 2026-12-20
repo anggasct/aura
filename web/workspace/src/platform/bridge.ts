@@ -481,9 +481,11 @@ export class TauriRuntimeBridge implements RuntimeBridge {
   }
 
   notify(title: string, body: string, deepLink?: string) {
-    void this.internals.invoke('notify_operator', {
-      request: { title, body, deep_link: deepLink || '/' },
-    });
+    void this.internals
+      .invoke('notify_operator', {
+        request: { title, body, deep_link_route: deepLink || '/' },
+      })
+      .catch(() => undefined);
   }
 
   listProfiles = async (): Promise<DesktopProfile[]> => {
