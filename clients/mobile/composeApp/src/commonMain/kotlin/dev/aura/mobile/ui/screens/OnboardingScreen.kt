@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.ui.components.AuraActionButton
+import dev.aura.mobile.ui.components.AuraBrandMark
 import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraTextField
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
@@ -73,7 +74,13 @@ fun OnboardingScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Pair Device", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AuraBrandMark(size = 26.dp)
+                Text("Pair Device", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            }
             Text("${state.onboardingStep} / 3", style = MaterialTheme.typography.labelMedium, color = c.ink3)
         }
         HorizontalDivider(color = c.hairline)

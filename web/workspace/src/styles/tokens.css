@@ -226,15 +226,17 @@ textarea {
 .brand-glyph {
   width: 32px;
   height: 32px;
-  border-radius: 9px;
-  background: var(--accent-bg);
-  color: var(--accent-ink);
-  display: grid;
-  place-items: center;
-  font-weight: 700;
-  font-size: 15px;
-  letter-spacing: -0.02em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
   flex-shrink: 0;
+}
+
+.brand-glyph svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .brand-title {

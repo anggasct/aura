@@ -1,4 +1,4 @@
-import type { SVGProps } from 'react';
+import { useId, type SVGProps } from 'react';
 
 type IconProps = SVGProps<SVGSVGElement> & { size?: number };
 
@@ -399,5 +399,81 @@ export function ShieldAlertIcon(props: IconProps) {
       <path d="M12 3l7 3v5.5c0 4.5-3 8.2-7 9.5-4-1.3-7-5-7-9.5V6l7-3z" />
       <path d="M12 8v4M12 16h.01" />
     </BaseIcon>
+  );
+}
+
+export function AuraBrandMark({ size = 32, ...props }: IconProps) {
+  const uid = useId().replace(/:/g, '');
+  const bgId = `aura-bg-${uid}`;
+  const sheenId = `aura-sheen-${uid}`;
+  const ambientId = `aura-ambient-${uid}`;
+  const outerArcId = `aura-outer-${uid}`;
+  const innerArcId = `aura-inner-${uid}`;
+  const coreGlowId = `aura-core-glow-${uid}`;
+  const coreFillId = `aura-core-fill-${uid}`;
+  const nodeGlowId = `aura-node-glow-${uid}`;
+  const nodeFillId = `aura-node-fill-${uid}`;
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      fill="none"
+      aria-hidden="true"
+      {...props}
+    >
+      <defs>
+        <linearGradient id={bgId} x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#0B1020" />
+          <stop offset="100%" stopColor="#141D34" />
+        </linearGradient>
+        <radialGradient id={sheenId} cx="18" cy="15" r="36" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#1A2744" stopOpacity="0.85" />
+          <stop offset="100%" stopColor="#1A2744" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={ambientId} cx="32" cy="32" r="24" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#2DD4BF" stopOpacity="0.16" />
+          <stop offset="100%" stopColor="#2DD4BF" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={outerArcId} x1="14" y1="14" x2="50" y2="50" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#2DD4BF" />
+          <stop offset="52%" stopColor="#38BDF8" />
+          <stop offset="100%" stopColor="#818CF8" />
+        </linearGradient>
+        <linearGradient id={innerArcId} x1="20" y1="18" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#5EEAD4" />
+          <stop offset="100%" stopColor="#38BDF8" />
+        </linearGradient>
+        <radialGradient id={coreGlowId} cx="32" cy="32" r="10" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#5EEAD4" stopOpacity="0.52" />
+          <stop offset="55%" stopColor="#38BDF8" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={coreFillId} cx="30.6" cy="30.6" r="6.4" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="68%" stopColor="#F8FAFC" />
+          <stop offset="100%" stopColor="#E0F2FE" />
+        </radialGradient>
+        <radialGradient id={nodeGlowId} cx="45.75" cy="19.62" r="7.2" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#5EEAD4" stopOpacity="0.48" />
+          <stop offset="100%" stopColor="#5EEAD4" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={nodeFillId} cx="44.85" cy="18.72" r="4.2" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F8FAFC" />
+          <stop offset="100%" stopColor="#5EEAD4" />
+        </radialGradient>
+      </defs>
+      <rect x="4" y="4" width="56" height="56" rx="15" fill={`url(#${bgId})`} />
+      <rect x="4" y="4" width="56" height="56" rx="15" fill={`url(#${sheenId})`} />
+      <rect x="4" y="4" width="56" height="56" rx="15" fill={`url(#${ambientId})`} />
+      <rect x="4.5" y="4.5" width="55" height="55" rx="14.5" stroke="#FFFFFF" strokeOpacity="0.08" strokeWidth="1" />
+      <path d="M48.33 40.69 A18.5 18.5 0 1 1 25.07 14.85" stroke={`url(#${outerArcId})`} strokeWidth="4.5" strokeLinecap="round" />
+      <path d="M21.51 28.08 A11.2 11.2 0 1 1 34.80 42.84" stroke={`url(#${innerArcId})`} strokeWidth="3.3" strokeLinecap="round" />
+      <circle cx="32" cy="32" r="10" fill={`url(#${coreGlowId})`} />
+      <circle cx="32" cy="32" r="4.85" fill={`url(#${coreFillId})`} />
+      <circle cx="45.75" cy="19.62" r="7.2" fill={`url(#${nodeGlowId})`} />
+      <circle cx="45.75" cy="19.62" r="3.45" fill={`url(#${nodeFillId})`} />
+    </svg>
   );
 }

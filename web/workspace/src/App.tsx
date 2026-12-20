@@ -22,6 +22,7 @@ import type {
 } from './api/types';
 import {
   ActivityIcon,
+  AuraBrandMark,
   EditIcon,
   GitBranchIcon,
   InboxIcon,
@@ -955,7 +956,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       <aside className="left-rail" aria-label="Workspace Navigation">
         <div className="rail-header">
           <div className="brand-mark">
-            <div className="brand-glyph">A</div>
+            <div className="brand-glyph">
+              <AuraBrandMark size={32} />
+            </div>
             {!railCollapsed && (
               <div>
                 <div className="brand-title">Aura</div>
