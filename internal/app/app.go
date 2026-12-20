@@ -668,6 +668,7 @@ type toolWiring struct {
 	observeReadCache         func(ctx context.Context, outcome, domain string)
 	actionReviewer           toolbroker.ActionReviewer
 	policyPreGate            toolbroker.PolicyPreGate
+	remoteExecutor           toolbroker.RemoteExecutor
 	observeOutputOffloaded   func(ctx context.Context, toolName string, stored bool)
 	observeArtifactInspect   func(ctx context.Context, toolName, outcome string)
 }
@@ -762,6 +763,7 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 		ObserveReadCache:         wiring.observeReadCache,
 		ActionReviewer:           wiring.actionReviewer,
 		PolicyPreGate:            wiring.policyPreGate,
+		RemoteExecutor:           wiring.remoteExecutor,
 		SpillPreview:             in.result.Config.Tools.SpillPreview,
 		ObserveOutputOffloaded:   wiring.observeOutputOffloaded,
 	}
@@ -971,6 +973,7 @@ type serverBuild struct {
 	constitutionPreGate      *lateConstitutionPreGate
 	constitutionHaltGate     *lateConstitutionHaltGate
 	constitutionToolObserver *lateConstitutionToolObserver
+	remoteExecutor           *lateRemoteExecutor
 	meshMod                  *mesh.Module
 	attachmentsMod           *attachments.Module
 	emailMailboxes           []*email.Adapter
@@ -2035,6 +2038,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		actionReviewer = s.actionReviewer
 	}
 	s.constitutionPreGate = &lateConstitutionPreGate{required: cfg.Constitution.Required}
+	s.remoteExecutor = &lateRemoteExecutor{}
 	return toolWiring{
 		observer:                 b.fanoutToolObserver(toolObserver(toolRecorder)),
 		decider:                  approval.Decider(approvalTargets),
@@ -2048,6 +2052,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		observeReadCache:         toolRecorder.RecordReadCacheEvent,
 		actionReviewer:           actionReviewer,
 		policyPreGate:            s.constitutionPreGate,
+		remoteExecutor:           s.remoteExecutor,
 		observeOutputOffloaded:   toolRecorder.RecordOutputOffloaded,
 		observeArtifactInspect:   toolRecorder.RecordArtifactInspect,
 	}, nil
@@ -2592,6 +2597,9 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		return err
 	}
 	s.nodesMod = nodesMod
+	if s.remoteExecutor != nil {
+		s.remoteExecutor.Bind(s.nodesMod.Service().RemoteExecutor())
+	}
 	if s.approvalSettlement != nil {
 		s.approvalSettlement.BindNodes(s.nodesMod.Service().Store())
 	}
@@ -2602,6 +2610,9 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		return err
 	}
 	if err := b.group.Add(server.Background("nodes_lease_sweeper", s.nodesMod.Service().RunLeaseSweeper)); err != nil {
+		return err
+	}
+	if err := b.maybeStartStandaloneNodeTunnel(ctx, cfg, logger); err != nil {
 		return err
 	}
 	var desktopMeter metric.Meter

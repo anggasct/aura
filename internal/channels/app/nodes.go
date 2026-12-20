@@ -20,6 +20,12 @@ type NodeLifecycleHandler interface {
 	OnDeviceDisconnected(ctx context.Context, deviceID string)
 }
 
+type NodePreflightResult struct {
+	DeviceID   string `json:"device_id"`
+	DeviceName string `json:"device_name"`
+	Reason     string `json:"reason,omitempty"`
+}
+
 type NodeService interface {
 	ListCapabilities(ctx context.Context, dev *appdevice.Device, targetDeviceID string) (string, json.RawMessage, error)
 	EnableCapability(ctx context.Context, dev *appdevice.Device, targetDeviceID, capabilityID, policy string, cfg json.RawMessage) (json.RawMessage, error)
@@ -32,6 +38,7 @@ type NodeService interface {
 	DisableWorkspace(ctx context.Context, dev *appdevice.Device, targetDeviceID, alias string) (json.RawMessage, error)
 	PanicNode(ctx context.Context, dev *appdevice.Device, targetDeviceID string) (json.RawMessage, error)
 	ResumeNode(ctx context.Context, dev *appdevice.Device, targetDeviceID string) (json.RawMessage, error)
+	PreflightTarget(ctx context.Context, dev *appdevice.Device, deviceID, workspaceAlias string) (*NodePreflightResult, error)
 }
 
 func (h *Handler) routeNodes(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, rest string) {

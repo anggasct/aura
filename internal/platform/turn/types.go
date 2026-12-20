@@ -55,18 +55,78 @@ type Budget struct {
 	MaxTools  int
 }
 
+const (
+	ExecutionTargetModeStation = "station"
+	ExecutionTargetModeNode    = "node"
+)
+
+type ExecutionTarget struct {
+	Mode           string `json:"mode"`
+	DeviceID       string `json:"device_id,omitempty"`
+	WorkspaceAlias string `json:"workspace_alias,omitempty"`
+}
+
+func (t *ExecutionTarget) Clone() *ExecutionTarget {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	return &cp
+}
+
+func (t *ExecutionTarget) IsNode() bool {
+	return t != nil && strings.EqualFold(strings.TrimSpace(t.Mode), ExecutionTargetModeNode)
+}
+
+func ValidateExecutionTarget(t *ExecutionTarget) (*ExecutionTarget, error) {
+	if t == nil {
+		return &ExecutionTarget{Mode: ExecutionTargetModeStation}, nil
+	}
+	mode := strings.ToLower(strings.TrimSpace(t.Mode))
+	if mode == "" || mode == ExecutionTargetModeStation {
+		return &ExecutionTarget{Mode: ExecutionTargetModeStation}, nil
+	}
+	if mode != ExecutionTargetModeNode {
+		return nil, invalidArgument("execution_target.mode must be station or node")
+	}
+	deviceID := strings.TrimSpace(t.DeviceID)
+	if deviceID == "" {
+		return nil, invalidArgument("execution_target.device_id is required when mode is node")
+	}
+	wsAlias := strings.TrimSpace(t.WorkspaceAlias)
+	if len(wsAlias) > 64 {
+		return nil, invalidArgument("execution_target.workspace_alias exceeds 64 characters")
+	}
+	return &ExecutionTarget{
+		Mode:           ExecutionTargetModeNode,
+		DeviceID:       deviceID,
+		WorkspaceAlias: wsAlias,
+	}, nil
+}
+
+func ResolveExecutionTarget(turnOverride, sessionDefault *ExecutionTarget) *ExecutionTarget {
+	if turnOverride != nil && strings.TrimSpace(turnOverride.Mode) != "" {
+		return turnOverride.Clone()
+	}
+	if sessionDefault != nil && strings.TrimSpace(sessionDefault.Mode) != "" {
+		return sessionDefault.Clone()
+	}
+	return &ExecutionTarget{Mode: ExecutionTargetModeStation}
+}
+
 type DelegationContext struct {
-	ChildID           string          `json:"child_id"`
-	ParentSessionID   string          `json:"parent_session_id"`
-	ParentAgentID     string          `json:"parent_agent_id,omitempty"`
-	SpecialistAgentID string          `json:"specialist_agent_id"`
-	SpecialistName    string          `json:"specialist_name,omitempty"`
-	TaskSummary       string          `json:"task_summary,omitempty"`
-	ParentOrigin      Origin          `json:"parent_origin,omitempty"`
-	ParentReplyCtx    json.RawMessage `json:"parent_reply_context,omitempty"`
-	AllowedTools      []string        `json:"allowed_tools,omitempty"`
-	WorkspaceRoot     string          `json:"workspace_root,omitempty"`
-	WorktreeBranch    string          `json:"worktree_branch,omitempty"`
+	ChildID           string           `json:"child_id"`
+	ParentSessionID   string           `json:"parent_session_id"`
+	ParentAgentID     string           `json:"parent_agent_id,omitempty"`
+	SpecialistAgentID string           `json:"specialist_agent_id"`
+	SpecialistName    string           `json:"specialist_name,omitempty"`
+	TaskSummary       string           `json:"task_summary,omitempty"`
+	ParentOrigin      Origin           `json:"parent_origin,omitempty"`
+	ParentReplyCtx    json.RawMessage  `json:"parent_reply_context,omitempty"`
+	AllowedTools      []string         `json:"allowed_tools,omitempty"`
+	WorkspaceRoot     string           `json:"workspace_root,omitempty"`
+	WorktreeBranch    string           `json:"worktree_branch,omitempty"`
+	ExecutionTarget   *ExecutionTarget `json:"execution_target,omitempty"`
 }
 
 func (d *DelegationContext) Clone() *DelegationContext {
@@ -80,6 +140,7 @@ func (d *DelegationContext) Clone() *DelegationContext {
 	if len(d.AllowedTools) > 0 {
 		copied.AllowedTools = slices.Clone(d.AllowedTools)
 	}
+	copied.ExecutionTarget = d.ExecutionTarget.Clone()
 	return &copied
 }
 
@@ -116,6 +177,7 @@ type TurnRequest struct {
 	BudgetPool           string
 	BudgetScopeKey       string
 	Delegation           *DelegationContext
+	ExecutionTarget      *ExecutionTarget
 }
 
 type ToolRestriction struct {

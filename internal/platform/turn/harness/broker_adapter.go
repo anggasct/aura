@@ -151,6 +151,7 @@ func (e *BrokerExecutor) Execute(ctx context.Context, request *BuiltinToolReques
 		Origin: request.Origin, ReplyContext: slices.Clone(request.ReplyContext), WakeupDepth: request.WakeupDepth,
 		TurnBudget:          request.TurnBudget,
 		Delegation:          request.Delegation.Clone(),
+		ExecutionTarget:     request.ExecutionTarget.Clone(),
 		ContentTaintTracked: request.ContentTaintTracked,
 		VisionSupported:     request.VisionSupported,
 		ForceApprovalReason: request.ForceApprovalReason,

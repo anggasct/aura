@@ -73,6 +73,7 @@ type BuiltinToolRequest struct {
 	WakeupDepth       int
 	TurnBudget        turn.Budget
 	Delegation        *turn.DelegationContext
+	ExecutionTarget   *turn.ExecutionTarget
 
 	ContentTaintTracked bool
 	VisionSupported     bool
@@ -121,6 +122,7 @@ type turnAccess struct {
 	budgetScopeKey      string
 	turnBudget          turn.Budget
 	delegation          *turn.DelegationContext
+	executionTarget     *turn.ExecutionTarget
 	restriction         *turn.ToolRestriction
 }
 
@@ -128,6 +130,10 @@ func (x *Executor) withTurnAccess(ctx context.Context, req *turn.TurnRequest, ag
 	knowledge := slices.Clone(req.Knowledge)
 	if req.WebOnly {
 		knowledge = nil
+	}
+	execTarget := req.ExecutionTarget.Clone()
+	if execTarget == nil && req.Delegation != nil && req.Delegation.ExecutionTarget != nil {
+		execTarget = req.Delegation.ExecutionTarget.Clone()
 	}
 	access := turnAccess{
 		principalID:         req.PrincipalID,
@@ -144,6 +150,7 @@ func (x *Executor) withTurnAccess(ctx context.Context, req *turn.TurnRequest, ag
 		budgetScopeKey:      req.BudgetScopeKey,
 		turnBudget:          req.Budget,
 		delegation:          req.Delegation.Clone(),
+		executionTarget:     execTarget,
 		restriction:         req.ToolRestriction,
 	}
 	return context.WithValue(ctx, turnAccessContextKey{}, access)

@@ -50,6 +50,7 @@ type SessionStore interface {
 	ForkSession(ctx context.Context, req *turnstore.ForkRequest) (*turnstore.ForkResult, error)
 	SetSessionDeliveryMode(ctx context.Context, sessionID string, mode turn.DeliveryMode) error
 	SetSessionTitle(ctx context.Context, sessionID, title string, manual bool) (updated bool, saved string, err error)
+	SetSessionExecutionTarget(ctx context.Context, sessionID string, target *turn.ExecutionTarget) (*turn.ExecutionTarget, error)
 	DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error)
 }
 
@@ -954,6 +955,8 @@ func (h *Handler) routeSessions(w http.ResponseWriter, r *http.Request, dev *app
 	case strings.HasSuffix(tail, "/cancel") && r.Method == http.MethodPost:
 		sessionID := strings.TrimSuffix(tail, "/cancel")
 		h.handleCancelSession(w, r, dev, sessionID)
+	case r.Method == http.MethodPatch && tail != "" && !strings.Contains(tail, "/"):
+		h.handlePatchSession(w, r, dev, tail)
 	case r.Method == http.MethodDelete && tail != "":
 		h.handleDeleteSession(w, r, dev, tail)
 	default:
@@ -1289,12 +1292,60 @@ func (h *Handler) handleContinueSession(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
+func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, sessionID string) {
+	if h.sessions == nil {
+		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "session store is unavailable")
+		return
+	}
+	sess, err := h.sessions.Get(r.Context(), sessionID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if sess.OwnerID != dev.OwnerID {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
+		return
+	}
+	var body struct {
+		ExecutionTarget *turn.ExecutionTarget `json:"execution_target"`
+	}
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	saved, err := h.sessions.SetSessionExecutionTarget(r.Context(), sess.ID, body.ExecutionTarget)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		SessionID       string                `json:"session_id"`
+		ExecutionTarget *turn.ExecutionTarget `json:"execution_target"`
+	}{
+		SessionID:       sess.ID,
+		ExecutionTarget: saved,
+	})
+}
+
 type sendMessagePayload struct {
-	Text          string   `json:"text"`
-	AttachmentIDs []string `json:"attachment_ids,omitempty"`
-	TierHint      string   `json:"tier_hint,omitempty"`
-	EffortHint    string   `json:"effort_hint,omitempty"`
-	Skill         string   `json:"skill,omitempty"`
+	Text            string                `json:"text"`
+	AttachmentIDs   []string              `json:"attachment_ids,omitempty"`
+	TierHint        string                `json:"tier_hint,omitempty"`
+	EffortHint      string                `json:"effort_hint,omitempty"`
+	Skill           string                `json:"skill,omitempty"`
+	ExecutionTarget *turn.ExecutionTarget `json:"execution_target,omitempty"`
+}
+
+type remoteTargetPreflightError struct {
+	status     int
+	code       string
+	message    string
+	deviceID   string
+	deviceName string
+	reason     string
+}
+
+func (e *remoteTargetPreflightError) Error() string {
+	return e.message
 }
 
 type turnOverrides struct {
@@ -1347,6 +1398,60 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 	if err != nil {
 		return SubmitResult{}, "", err
 	}
+	var turnTarget *turn.ExecutionTarget
+	if body.ExecutionTarget != nil {
+		validatedTarget, vErr := turn.ValidateExecutionTarget(body.ExecutionTarget)
+		if vErr != nil {
+			return SubmitResult{}, "", vErr
+		}
+		turnTarget = validatedTarget
+	}
+	effectiveTarget := turn.ResolveExecutionTarget(turnTarget, turnstore.GetSessionExecutionTarget(&sess))
+	if effectiveTarget.IsNode() {
+		if h.nodes == nil {
+			return SubmitResult{}, "", &remoteTargetPreflightError{
+				status:     http.StatusConflict,
+				code:       "remote_node_offline",
+				message:    "remote nodes service is unavailable",
+				deviceID:   effectiveTarget.DeviceID,
+				deviceName: effectiveTarget.DeviceID,
+				reason:     "remote nodes service is unavailable",
+			}
+		}
+		preflight, pErr := h.nodes.PreflightTarget(ctx, dev, effectiveTarget.DeviceID, effectiveTarget.WorkspaceAlias)
+		if pErr != nil {
+			code, _ := fault.CodeString(pErr)
+			if code == "" {
+				code = "remote_node_offline"
+			}
+			status := http.StatusConflict
+			if code == "remote_node_capability_disabled" {
+				status = http.StatusForbidden
+			}
+			devID := effectiveTarget.DeviceID
+			devName := effectiveTarget.DeviceID
+			reason := pErr.Error()
+			if preflight != nil {
+				if preflight.DeviceID != "" {
+					devID = preflight.DeviceID
+				}
+				if preflight.DeviceName != "" {
+					devName = preflight.DeviceName
+				}
+				if preflight.Reason != "" {
+					reason = preflight.Reason
+				}
+			}
+			return SubmitResult{}, "", &remoteTargetPreflightError{
+				status:     status,
+				code:       code,
+				message:    pErr.Error(),
+				deviceID:   devID,
+				deviceName: devName,
+				reason:     reason,
+			}
+		}
+	}
 
 	parts := make([]runtimeingress.InputPart, 0, 1+len(body.AttachmentIDs))
 	if trimmed := strings.TrimSpace(body.Text); trimmed != "" {
@@ -1389,19 +1494,20 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 		return SubmitResult{}, "", err
 	}
 	submitted, err := h.turns.Submit(ctx, &turn.TurnRequest{
-		TurnID:         reqTurnID,
-		SessionID:      sess.ID,
-		PrincipalID:    dev.OwnerID,
-		PrincipalClass: principal.ClassOwner,
-		Origin:         turn.OriginApp,
-		ReplyContext:   replyCtx,
-		Parts:          parts,
-		IdempotencyKey: strings.TrimSpace(idempotencyKey),
-		AgentID:        sess.AgentID,
-		TierHint:       resolved.tierHint,
-		EffortHint:     resolved.effortHint,
-		Skill:          resolved.skill,
-		StreamPartial:  true,
+		TurnID:          reqTurnID,
+		SessionID:       sess.ID,
+		PrincipalID:     dev.OwnerID,
+		PrincipalClass:  principal.ClassOwner,
+		Origin:          turn.OriginApp,
+		ReplyContext:    replyCtx,
+		Parts:           parts,
+		IdempotencyKey:  strings.TrimSpace(idempotencyKey),
+		AgentID:         sess.AgentID,
+		TierHint:        resolved.tierHint,
+		EffortHint:      resolved.effortHint,
+		Skill:           resolved.skill,
+		ExecutionTarget: effectiveTarget,
+		StreamPartial:   true,
 	})
 	if err != nil {
 		return SubmitResult{}, "", err
@@ -1425,6 +1531,32 @@ func (h *Handler) handleSendMessage(w http.ResponseWriter, r *http.Request, dev 
 	}
 	submitted, resolvedSess, err := h.submitAppMessage(r.Context(), dev, sessionID, r.Header.Get("Idempotency-Key"), &body, resolved)
 	if err != nil {
+		var preErr *remoteTargetPreflightError
+		if errors.As(err, &preErr) {
+			writeJSON(w, preErr.status, struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+				DeviceID           string `json:"device_id"`
+				DeviceName         string `json:"device_name"`
+				Reason             string `json:"reason"`
+				CanSwitchToStation bool   `json:"can_switch_to_station"`
+			}{
+				Error: struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				}{
+					Code:    preErr.code,
+					Message: preErr.message,
+				},
+				DeviceID:           preErr.deviceID,
+				DeviceName:         preErr.deviceName,
+				Reason:             preErr.reason,
+				CanSwitchToStation: true,
+			})
+			return
+		}
 		writeFaultError(w, err)
 		return
 	}
