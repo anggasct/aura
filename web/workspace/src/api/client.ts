@@ -1,0 +1,766 @@
+import type {
+  ActivityRunsResponse,
+  ActivityTraceResponse,
+  ApprovalCard,
+  ApprovalChallengeResponse,
+  AttachmentUploadResponse,
+  CanvasActionInput,
+  CanvasInteractInput,
+  CanvasInteractResponse,
+  CanvasPanel,
+  ClarificationItem,
+  CommandCatalogResponse,
+  ConfigApplyResponse,
+  ConfigChallengeResponse,
+  ConfigDocumentResponse,
+  ConfigRevision,
+  DeliveryMode,
+  IdentityProofResponse,
+  JsonSchemaNode,
+  OperationChallenge,
+  OperationExecuteResponse,
+  OperationPreviewResponse,
+  PairRedeemResponse,
+  PairStatusResponse,
+  PatchPlan,
+  PersonaSummary,
+  SecretMeta,
+  SendMessageRequest,
+  SendMessageResponse,
+  SessionEventsPage,
+  SessionListItem,
+  SetupClaimResponse,
+  SetupStatusResponse,
+  TestConnectionResponse,
+  UnlockProof,
+  WebAuthLoginBeginResponse,
+  WebAuthnAssertion,
+  WebAuthnCreationOptions,
+  WebAuthnCredentialInfo,
+  WebMeResponse,
+  WebSessionResponse,
+  WorkspaceCheckpoint,
+  WorkspaceDiffResponse,
+  WorkspaceFileResponse,
+  WorkspaceTreeResponse,
+} from './types';
+import {
+  AuraApiError,
+  createRuntimeBridge,
+  type RuntimeBridge,
+} from '../platform/bridge';
+import { generateIdempotencyKey, sha256Hex } from '../platform/crypto';
+
+export { AuraApiError };
+
+export class AuraWorkspaceClient {
+  readonly bridge: RuntimeBridge;
+  private cachedSchema: JsonSchemaNode | null = null;
+  private cachedSchemaETag: string | null = null;
+  private cachedCommands: CommandCatalogResponse | null = null;
+  private cachedCommandsETag: string | null = null;
+
+  constructor(bridge?: RuntimeBridge) {
+    this.bridge = bridge || createRuntimeBridge();
+  }
+
+  async getMe(): Promise<WebMeResponse> {
+    const me = await this.bridge.request<WebMeResponse>('/v1/app/web/me', { method: 'GET' });
+    if (me.csrf_token) {
+      this.bridge.setCsrfToken(me.csrf_token);
+    }
+    return me;
+  }
+
+  async exchangeWebSession(oneTimeBearer: string): Promise<WebSessionResponse> {
+    const res = await this.bridge.request<WebSessionResponse>('/v1/app/web/session', {
+      method: 'POST',
+      oneTimeBearer,
+    });
+    if (res.csrf_token) {
+      this.bridge.setCsrfToken(res.csrf_token);
+    }
+    return res;
+  }
+
+  async beginPasskeyLogin(deviceId?: string): Promise<WebAuthLoginBeginResponse> {
+    return this.bridge.request<WebAuthLoginBeginResponse>('/v1/app/web/auth/login/begin', {
+      method: 'POST',
+      body: JSON.stringify(deviceId ? { device_id: deviceId } : {}),
+    });
+  }
+
+  async finishPasskeyLogin(assertion: WebAuthnAssertion, challenge?: string): Promise<WebSessionResponse> {
+    const res = await this.bridge.request<WebSessionResponse>('/v1/app/web/auth/login/finish', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(challenge ? { challenge } : {}),
+        credential_id: assertion.credential_id,
+        client_data_json: assertion.client_data_json,
+        authenticator_data: assertion.authenticator_data,
+        signature: assertion.signature,
+        ...(assertion.user_handle ? { user_handle: assertion.user_handle } : {}),
+      }),
+    });
+    if (res.csrf_token) {
+      this.bridge.setCsrfToken(res.csrf_token);
+    }
+    return res;
+  }
+
+  async logout(): Promise<void> {
+    try {
+      await this.bridge.request('/v1/app/web/logout', { method: 'POST' });
+    } finally {
+      this.bridge.setCsrfToken(null);
+    }
+  }
+
+  async getIdentity(nonce: string): Promise<IdentityProofResponse> {
+    return this.bridge.request<IdentityProofResponse>(`/v1/app/identity?nonce=${encodeURIComponent(nonce)}`, {
+      method: 'GET',
+    });
+  }
+
+  async redeemPairing(payload: {
+    setup_code: string;
+    device_name: string;
+    platform: 'web';
+    public_key_alg: string;
+    public_key_b64: string;
+    requested_capabilities: string[];
+  }): Promise<PairRedeemResponse> {
+    return this.bridge.request<PairRedeemResponse>('/v1/app/pair/redeem', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async pollPairingStatus(requestId: string, pollToken: string): Promise<PairStatusResponse> {
+    return this.bridge.request<PairStatusResponse>(`/v1/app/pair/status/${encodeURIComponent(requestId)}`, {
+      method: 'GET',
+      oneTimeBearer: pollToken,
+    });
+  }
+
+  async getSetupStatus(): Promise<SetupStatusResponse> {
+    return this.bridge.request<SetupStatusResponse>('/v1/app/setup/status', { method: 'GET' });
+  }
+
+  async claimSetup(payload: {
+    setup_token: string;
+    device_name: string;
+    platform: 'web';
+    public_key_alg: string;
+    public_key_b64: string;
+  }): Promise<SetupClaimResponse> {
+    return this.bridge.request<SetupClaimResponse>('/v1/app/setup/claim', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async listPersonas(): Promise<{ default_agent_id: string; personas: PersonaSummary[] }> {
+    return this.bridge.request<{ default_agent_id: string; personas: PersonaSummary[] }>('/v1/app/personas', {
+      method: 'GET',
+    });
+  }
+
+  async listSessions(params?: {
+    agentId?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{ sessions: SessionListItem[]; next_cursor?: string; has_more: boolean }> {
+    const q = new URLSearchParams();
+    if (params?.agentId) q.set('agent_id', params.agentId);
+    if (params?.cursor) q.set('cursor', params.cursor);
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return this.bridge.request(`/v1/app/sessions${qs ? `?${qs}` : ''}`, { method: 'GET' });
+  }
+
+  async listSessionEvents(
+    sessionId: string,
+    params?: { afterSeq?: number; beforeSeq?: number; tail?: boolean; limit?: number },
+  ): Promise<SessionEventsPage> {
+    const q = new URLSearchParams();
+    if (params?.afterSeq !== undefined) q.set('after_seq', String(params.afterSeq));
+    if (params?.beforeSeq !== undefined) q.set('before_seq', String(params.beforeSeq));
+    if (params?.tail) q.set('tail', 'true');
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return this.bridge.request<SessionEventsPage>(
+      `/v1/app/sessions/${encodeURIComponent(sessionId)}/events${qs ? `?${qs}` : ''}`,
+      { method: 'GET' },
+    );
+  }
+
+  async sendMessage(
+    sessionId: string,
+    payload: SendMessageRequest,
+    idempotencyKey?: string,
+  ): Promise<SendMessageResponse> {
+    return this.bridge.request<SendMessageResponse>(
+      `/v1/app/sessions/${encodeURIComponent(sessionId)}/messages`,
+      {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey || generateIdempotencyKey('msg') },
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  async cancelSession(sessionId: string): Promise<{ session_id: string; cancelled: boolean }> {
+    return this.bridge.request(`/v1/app/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+      method: 'POST',
+    });
+  }
+
+  async setSessionTitle(sessionId: string, title: string): Promise<{ session_id: string; title: string }> {
+    return this.bridge.request(`/v1/app/sessions/${encodeURIComponent(sessionId)}/title`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    });
+  }
+
+  async setSessionMode(
+    sessionId: string,
+    mode: DeliveryMode | 'default',
+  ): Promise<{ session_id: string; effective_mode: DeliveryMode }> {
+    return this.bridge.request(`/v1/app/sessions/${encodeURIComponent(sessionId)}/mode`, {
+      method: 'PATCH',
+      body: JSON.stringify({ mode }),
+    });
+  }
+
+  async forkSession(sessionId: string): Promise<{ session_id: string; fork_id: string }> {
+    return this.bridge.request(`/v1/app/sessions/${encodeURIComponent(sessionId)}/continue`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': generateIdempotencyKey('fork') },
+    });
+  }
+
+  async deleteSession(sessionId: string, cascadeForks = false): Promise<{ deleted: boolean }> {
+    return this.bridge.request(
+      `/v1/app/sessions/${encodeURIComponent(sessionId)}?cascade_forks=${cascadeForks ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async getCommandCatalog(): Promise<CommandCatalogResponse> {
+    const headers: Record<string, string> = {};
+    if (this.cachedCommandsETag) {
+      headers['If-None-Match'] = this.cachedCommandsETag;
+    }
+    const resp = await this.bridge.requestRaw('/v1/app/commands', { method: 'GET', headers });
+    if (resp.status === 304 && this.cachedCommands) {
+      return this.cachedCommands;
+    }
+    if (resp.status < 200 || resp.status >= 300) {
+      return { commands: [], groups: [] };
+    }
+    const data = await resp.json<CommandCatalogResponse>();
+    this.cachedCommands = data;
+    this.cachedCommandsETag = resp.headers.get('ETag');
+    return data;
+  }
+
+  async uploadAttachment(sessionId: string, file: File): Promise<AttachmentUploadResponse> {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const sha = await sha256Hex(bytes);
+    const res = await this.bridge.request<AttachmentUploadResponse>('/v1/app/attachments', {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-Aura-Session': sessionId,
+        'X-Aura-Upload-Key': generateIdempotencyKey('att'),
+        'X-Aura-Content-SHA256': sha,
+        'X-Aura-Filename': file.name,
+      },
+      body: bytes,
+    });
+    return {
+      ...res,
+      filename: res.filename || file.name,
+      media_type: res.media_type || file.type || 'application/octet-stream',
+      size_bytes: res.size_bytes ?? file.size,
+    };
+  }
+
+  async listApprovals(): Promise<ApprovalCard[]> {
+    const res = await this.bridge.request<{ approvals: ApprovalCard[] }>('/v1/app/approvals', { method: 'GET' });
+    return res.approvals || [];
+  }
+
+  async getApproval(tokenId: string): Promise<ApprovalCard> {
+    return this.bridge.request<ApprovalCard>(`/v1/app/approvals/${encodeURIComponent(tokenId)}`, { method: 'GET' });
+  }
+
+  async challengeApproval(
+    tokenId: string,
+    action: 'approve' | 'allow_standing' | 'allow_scoped' = 'approve',
+  ): Promise<ApprovalChallengeResponse> {
+    return this.bridge.request<ApprovalChallengeResponse>(
+      `/v1/app/approvals/${encodeURIComponent(tokenId)}/challenge`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      },
+    );
+  }
+
+  async resolveApproval(
+    tokenId: string,
+    payload: {
+      action: 'approve' | 'deny' | 'allow_standing' | 'allow_scoped';
+      arguments_digest: string;
+      preview_digest?: string;
+      unlock_proof?: UnlockProof;
+    },
+  ): Promise<{ token_id: string; decision: string }> {
+    return this.bridge.request(`/v1/app/approvals/${encodeURIComponent(tokenId)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async listClarifications(): Promise<ClarificationItem[]> {
+    const res = await this.bridge.request<{ clarifications: ClarificationItem[] }>('/v1/app/clarifications', {
+      method: 'GET',
+    });
+    return res.clarifications || [];
+  }
+
+  async answerClarification(
+    tokenId: string,
+    payload: {
+      status?: string;
+      free_text?: string;
+      answers?: Array<{ question_id?: string; selected?: string[]; other_text?: string }>;
+      op?: string;
+      question_index?: number;
+      option_index?: number;
+    },
+  ): Promise<{ clarification: ClarificationItem; terminal: boolean }> {
+    return this.bridge.request(`/v1/app/clarifications/${encodeURIComponent(tokenId)}/answer`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async listActivityRuns(params?: {
+    kind?: 'all' | 'center' | 'staff' | 'child';
+    sessionId?: string;
+    includeTerminal?: boolean;
+    limit?: number;
+  }): Promise<ActivityRunsResponse> {
+    const q = new URLSearchParams();
+    if (params?.kind) q.set('kind', params.kind);
+    if (params?.sessionId) q.set('session_id', params.sessionId);
+    if (params?.includeTerminal !== undefined) q.set('include_terminal', String(params.includeTerminal));
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return this.bridge.request<ActivityRunsResponse>(`/v1/app/activity/runs${qs ? `?${qs}` : ''}`, {
+      method: 'GET',
+    });
+  }
+
+  async getActivityTrace(kind: string, id: string, limit = 100): Promise<ActivityTraceResponse> {
+    return this.bridge.request<ActivityTraceResponse>(
+      `/v1/app/activity/runs/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/trace?limit=${limit}`,
+      { method: 'GET' },
+    );
+  }
+
+  async listCanvasPanels(sessionId?: string): Promise<CanvasPanel[]> {
+    const q = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
+    const res = await this.bridge.request<{ panels: CanvasPanel[] }>(`/v1/app/canvas/panels${q}`, {
+      method: 'GET',
+    });
+    return res.panels || [];
+  }
+
+  async interactCanvasPanel(panelId: string, input: CanvasInteractInput): Promise<CanvasInteractResponse> {
+    const idempotencyKey = input.idempotency_key || generateIdempotencyKey('canvas');
+    return this.bridge.request<CanvasInteractResponse>(
+      `/v1/app/canvas/panels/${encodeURIComponent(panelId)}/interact`,
+      {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey },
+        body: JSON.stringify({ ...input, idempotency_key: idempotencyKey }),
+      },
+    );
+  }
+
+  async actionCanvasPanel(panelId: string, input: CanvasActionInput): Promise<{ panel: CanvasPanel; submitted_turn: boolean }> {
+    return this.bridge.request(`/v1/app/canvas/panels/${encodeURIComponent(panelId)}/action`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  async dismissCanvasPanel(panelId: string): Promise<void> {
+    await this.bridge.request(`/v1/app/canvas/panels/${encodeURIComponent(panelId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async getWorkspaceTree(path = '', depth = 3): Promise<WorkspaceTreeResponse> {
+    const q = new URLSearchParams();
+    if (path) q.set('path', path);
+    q.set('depth', String(depth));
+    return this.bridge.request<WorkspaceTreeResponse>(`/v1/app/workspace/tree?${q.toString()}`, {
+      method: 'GET',
+    });
+  }
+
+  async getWorkspaceFile(path: string): Promise<WorkspaceFileResponse> {
+    return this.bridge.request<WorkspaceFileResponse>(`/v1/app/workspace/file?path=${encodeURIComponent(path)}`, {
+      method: 'GET',
+    });
+  }
+
+  async getWorkspaceDiff(params?: { checkpointId?: string; worktree?: string }): Promise<WorkspaceDiffResponse> {
+    const q = new URLSearchParams();
+    if (params?.checkpointId) q.set('checkpoint_id', params.checkpointId);
+    if (params?.worktree) q.set('worktree', params.worktree);
+    const qs = q.toString();
+    return this.bridge.request<WorkspaceDiffResponse>(`/v1/app/workspace/diff${qs ? `?${qs}` : ''}`, {
+      method: 'GET',
+    });
+  }
+
+  async listWorkspaceCheckpoints(sessionId: string): Promise<WorkspaceCheckpoint[]> {
+    const res = await this.bridge.request<{ checkpoints: WorkspaceCheckpoint[] }>(
+      `/v1/app/workspace/checkpoints?session_id=${encodeURIComponent(sessionId)}`,
+      { method: 'GET' },
+    );
+    return res.checkpoints || [];
+  }
+
+  async previewOperation(
+    operationId: string,
+    input: unknown,
+    sessionId?: string,
+  ): Promise<OperationPreviewResponse> {
+    return this.bridge.request<OperationPreviewResponse>(
+      `/v1/app/operations/${encodeURIComponent(operationId)}/preview`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ input, ...(sessionId ? { session_id: sessionId } : {}) }),
+      },
+    );
+  }
+
+  async challengeOperation(
+    operationId: string,
+    requestDigest: string,
+    previewDigest: string,
+  ): Promise<OperationChallenge> {
+    return this.bridge.request<OperationChallenge>(
+      `/v1/app/operations/${encodeURIComponent(operationId)}/challenge`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ request_digest: requestDigest, preview_digest: previewDigest }),
+      },
+    );
+  }
+
+  async executeOperation(
+    operationId: string,
+    payload: {
+      input?: unknown;
+      session_id?: string;
+      preview_digest?: string;
+      unlock_proof?: UnlockProof;
+    },
+  ): Promise<OperationExecuteResponse> {
+    return this.bridge.request<OperationExecuteResponse>(
+      `/v1/app/operations/${encodeURIComponent(operationId)}`,
+      {
+        method: 'POST',
+        headers: { 'Idempotency-Key': generateIdempotencyKey('op') },
+        body: JSON.stringify(payload),
+      },
+    );
+  }
+
+  async pauseReviewer(): Promise<{ paused: boolean; paused_at?: string }> {
+    return this.bridge.request('/v1/app/reviewer/pause', { method: 'POST' });
+  }
+
+  async challengeReviewerResume(): Promise<{ device_id: string; nonce: string; expires_at: string }> {
+    return this.bridge.request('/v1/app/reviewer/resume/challenge', { method: 'POST' });
+  }
+
+  async resumeReviewer(unlockProof: UnlockProof): Promise<{ paused: boolean }> {
+    return this.bridge.request('/v1/app/reviewer/resume', {
+      method: 'POST',
+      body: JSON.stringify({ unlock_proof: unlockProof }),
+    });
+  }
+
+  async undoReviewerRule(ruleId: string, reason: string): Promise<{ rule_id: string; enabled: boolean }> {
+    return this.bridge.request(`/v1/app/reviewer/rules/${encodeURIComponent(ruleId)}/undo`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  }
+
+  async listNodeCapabilities(deviceId?: string): Promise<{ device_id: string; capabilities: unknown[] }> {
+    const q = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : '';
+    return this.bridge.request(`/v1/app/node/capabilities${q}`, { method: 'GET' });
+  }
+
+  async toggleNodeCapability(
+    capabilityId: string,
+    enabled: boolean,
+    deviceId?: string,
+  ): Promise<unknown> {
+    const action = enabled ? 'enable' : 'disable';
+    return this.bridge.request(`/v1/app/node/capabilities/${encodeURIComponent(capabilityId)}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify(deviceId ? { device_id: deviceId } : {}),
+    });
+  }
+
+  async abortDesktopSession(sessionId: string, reason = 'owner_remote_panic'): Promise<unknown> {
+    return this.bridge.request(`/v1/app/desktop/sessions/${encodeURIComponent(sessionId)}/abort`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  }
+
+  async pauseDesktopSession(sessionId: string): Promise<unknown> {
+    return this.bridge.request(`/v1/app/desktop/sessions/${encodeURIComponent(sessionId)}/pause`, {
+      method: 'POST',
+    });
+  }
+
+  async resumeDesktopSession(sessionId: string): Promise<unknown> {
+    return this.bridge.request(`/v1/app/desktop/sessions/${encodeURIComponent(sessionId)}/resume`, {
+      method: 'POST',
+    });
+  }
+
+  async getConfig(section?: string): Promise<ConfigDocumentResponse> {
+    const q = section ? `?section=${encodeURIComponent(section)}` : '';
+    return this.bridge.request<ConfigDocumentResponse>(`/v1/app/config${q}`, { method: 'GET' });
+  }
+
+  async getSchema(): Promise<{ schema: JsonSchemaNode; etag: string | null }> {
+    const headers: Record<string, string> = {};
+    if (this.cachedSchemaETag) {
+      headers['If-None-Match'] = this.cachedSchemaETag;
+    }
+    const resp = await this.bridge.requestRaw('/v1/app/config/schema', { method: 'GET', headers });
+    if (resp.status === 304 && this.cachedSchema) {
+      return { schema: this.cachedSchema, etag: this.cachedSchemaETag };
+    }
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new AuraApiError(resp.status, 'schema_unavailable', 'Failed to load configuration schema');
+    }
+    const schema = await resp.json<JsonSchemaNode>();
+    this.cachedSchema = schema;
+    this.cachedSchemaETag = resp.headers.get('ETag');
+    return { schema, etag: this.cachedSchemaETag };
+  }
+
+  async validatePatch(
+    baseRevision: number,
+    patch: Record<string, unknown>,
+    meshScope?: 'global' | 'node_local',
+  ): Promise<PatchPlan> {
+    return this.bridge.request<PatchPlan>('/v1/app/config/validate', {
+      method: 'POST',
+      body: JSON.stringify({ base_revision: baseRevision, patch, mesh_scope: meshScope }),
+    });
+  }
+
+  async issueChallenge(
+    actionKind: string,
+    baseRevision: number,
+    payloadSHA256: string,
+  ): Promise<ConfigChallengeResponse> {
+    return this.bridge.request<ConfigChallengeResponse>('/v1/app/config/challenge', {
+      method: 'POST',
+      body: JSON.stringify({
+        action_kind: actionKind,
+        base_revision: baseRevision,
+        payload_sha256: payloadSHA256,
+      }),
+    });
+  }
+
+  async applyPatch(params: {
+    baseRevision: number;
+    patch: Record<string, unknown>;
+    meshScope?: 'global' | 'node_local';
+    reason?: string;
+    unlockProof?: UnlockProof;
+  }): Promise<ConfigApplyResponse> {
+    return this.bridge.request<ConfigApplyResponse>('/v1/app/config/apply', {
+      method: 'POST',
+      body: JSON.stringify({
+        base_revision: params.baseRevision,
+        patch: params.patch,
+        mesh_scope: params.meshScope,
+        reason: params.reason,
+        unlock_proof: params.unlockProof,
+      }),
+    });
+  }
+
+  async listRevisions(limit = 50): Promise<ConfigRevision[]> {
+    const res = await this.bridge.request<{ revisions: ConfigRevision[] }>(
+      `/v1/app/config/revisions?limit=${limit}`,
+      { method: 'GET' },
+    );
+    return res.revisions || [];
+  }
+
+  async rollback(params: {
+    baseRevision: number;
+    targetRevision: number;
+    reason?: string;
+    unlockProof?: UnlockProof;
+  }): Promise<ConfigApplyResponse> {
+    return this.bridge.request<ConfigApplyResponse>('/v1/app/config/rollback', {
+      method: 'POST',
+      body: JSON.stringify({
+        base_revision: params.baseRevision,
+        target_revision: params.targetRevision,
+        reason: params.reason,
+        unlock_proof: params.unlockProof,
+      }),
+    });
+  }
+
+  async exportYAML(): Promise<{ yaml: string; revision: string | null }> {
+    const resp = await this.bridge.requestRaw('/v1/app/config/export', { method: 'GET' });
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new AuraApiError(resp.status, 'export_failed', 'Failed to export YAML');
+    }
+    return {
+      yaml: await resp.text(),
+      revision: resp.headers.get('X-Aura-Config-Revision'),
+    };
+  }
+
+  async importYAML(params: {
+    baseRevision: number;
+    yaml: string;
+    reason?: string;
+    unlockProof?: UnlockProof;
+  }): Promise<ConfigApplyResponse> {
+    return this.bridge.request<ConfigApplyResponse>('/v1/app/config/import', {
+      method: 'POST',
+      body: JSON.stringify({
+        base_revision: params.baseRevision,
+        yaml: params.yaml,
+        reason: params.reason,
+        unlock_proof: params.unlockProof,
+      }),
+    });
+  }
+
+  async listSecrets(): Promise<SecretMeta[]> {
+    const res = await this.bridge.request<{ secrets: SecretMeta[] }>('/v1/app/secrets', { method: 'GET' });
+    return res.secrets || [];
+  }
+
+  async putSecret(params: {
+    name: string;
+    value: string;
+    meshScope?: 'global' | 'node_local';
+    unlockProof: UnlockProof;
+  }): Promise<SecretMeta> {
+    return this.bridge.request<SecretMeta>('/v1/app/secrets', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: params.name,
+        value: params.value,
+        mesh_scope: params.meshScope || 'global',
+        unlock_proof: params.unlockProof,
+      }),
+    });
+  }
+
+  async deleteSecret(name: string, force: boolean, unlockProof: UnlockProof): Promise<void> {
+    await this.bridge.request(`/v1/app/secrets/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ force, unlock_proof: unlockProof }),
+    });
+  }
+
+  async testConnection(params: {
+    kind: string;
+    provider?: string;
+    baseUrl?: string;
+    credentialRef?: string;
+    transientCredential?: string;
+    allowPrivateEndpoint?: boolean;
+    unlockProof?: UnlockProof;
+  }): Promise<TestConnectionResponse> {
+    return this.bridge.request<TestConnectionResponse>('/v1/app/config/test-connection', {
+      method: 'POST',
+      body: JSON.stringify({
+        kind: params.kind,
+        provider: params.provider,
+        base_url: params.baseUrl,
+        credential_ref: params.credentialRef,
+        transient_credential: params.transientCredential,
+        allow_private_endpoint: params.allowPrivateEndpoint,
+        unlock_proof: params.unlockProof,
+      }),
+    });
+  }
+
+  async restartSystem(reason: string, unlockProof: UnlockProof): Promise<{ restarting: boolean }> {
+    return this.bridge.request<{ restarting: boolean }>('/v1/app/system/restart', {
+      method: 'POST',
+      body: JSON.stringify({ reason, unlock_proof: unlockProof }),
+    });
+  }
+
+  async setAvatarProfile(
+    agentId: string,
+    payload: {
+      preset_id: string;
+      display_scope: string;
+      render_quality: string;
+      accent_token: string;
+    },
+  ): Promise<{ profile: Record<string, unknown> }> {
+    return this.bridge.request(`/v1/app/avatars/profiles/${encodeURIComponent(agentId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async beginWebAuthnRegistration(): Promise<WebAuthnCreationOptions> {
+    return this.bridge.request<WebAuthnCreationOptions>('/v1/app/webauthn/register/begin', {
+      method: 'POST',
+    });
+  }
+
+  async finishWebAuthnRegistration(payload: {
+    id: string;
+    rawId: string;
+    type: 'public-key';
+    response: { clientDataJSON: string; attestationObject: string; transports?: string[] };
+  }): Promise<WebAuthnCredentialInfo> {
+    return this.bridge.request<WebAuthnCredentialInfo>('/v1/app/webauthn/register/finish', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async listWebAuthnCredentials(): Promise<WebAuthnCredentialInfo[]> {
+    const res = await this.bridge.request<{ credentials: WebAuthnCredentialInfo[] }>('/v1/app/webauthn/credentials', {
+      method: 'GET',
+    });
+    return res.credentials || [];
+  }
+}

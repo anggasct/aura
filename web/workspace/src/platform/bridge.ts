@@ -1,0 +1,517 @@
+import type {
+  ApprovalUnlockProof,
+  ConfigUnlockProof,
+  DesktopProfile,
+  HubFrame,
+  UnlockProof,
+  WebAuthnRequestOptions,
+} from '../api/types';
+import {
+  buildApprovalUnlockMessage,
+  buildConfigApplyMessage,
+  buildOperationUnlockMessage,
+  buildReviewerResumeMessage,
+  bytesToBase64,
+  generateRandomHex,
+  signPayloadP256,
+} from './crypto';
+import { getWebAuthnUnlockProof, isWebAuthnSupported } from './webauthn';
+import {
+  AUDIO_TAG_OUT,
+  WebSocketRealtimeClient,
+  decodeBinaryAudioFrame,
+  type RealtimeListeners,
+  type RealtimeTransport,
+} from './ws';
+
+export class AuraApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'AuraApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface BridgeRequestOptions {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: BodyInit | null;
+  rawResponse?: boolean;
+  oneTimeBearer?: string;
+}
+
+export interface UnlockSignRequest {
+  domain: 'approval' | 'operation' | 'config' | 'reviewer_resume';
+  nonce: string;
+  deviceId: string;
+  tokenId?: string;
+  action?: string;
+  argumentsDigest?: string;
+  operationId?: string;
+  requestDigest?: string;
+  previewDigest?: string;
+  baseRevision?: number;
+  payloadSha256?: string;
+  webauthnOptions?: WebAuthnRequestOptions;
+}
+
+export interface RuntimeBridge {
+  readonly mode: 'web' | 'tauri';
+  getCsrfToken(): string | null;
+  setCsrfToken(token: string | null): void;
+  request<T>(path: string, options?: BridgeRequestOptions): Promise<T>;
+  requestRaw(
+    path: string,
+    options?: BridgeRequestOptions,
+  ): Promise<{ status: number; headers: Headers; text: () => Promise<string>; json: <T>() => Promise<T> }>;
+  connectRealtime(listeners: RealtimeListeners): RealtimeTransport;
+  signUnlockChallenge(req: UnlockSignRequest): Promise<UnlockProof>;
+  notify(title: string, body: string, deepLink?: string): void;
+  listProfiles?: () => Promise<DesktopProfile[]>;
+  switchProfile?: (profileId: string) => Promise<void>;
+  pickWorkspaceFolder?: () => Promise<string | null>;
+  triggerPanicKillSwitch?: () => Promise<void>;
+}
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+export class WebRuntimeBridge implements RuntimeBridge {
+  readonly mode = 'web' as const;
+  private csrfToken: string | null = null;
+
+  getCsrfToken(): string | null {
+    return this.csrfToken;
+  }
+
+  setCsrfToken(token: string | null) {
+    this.csrfToken = token;
+  }
+
+  async requestRaw(
+    path: string,
+    options: BridgeRequestOptions = {},
+  ): Promise<{ status: number; headers: Headers; text: () => Promise<string>; json: <T>() => Promise<T> }> {
+    const method = (options.method || 'GET').toUpperCase();
+    const headers = new Headers(options.headers);
+    if (options.oneTimeBearer) {
+      headers.set('Authorization', `Bearer ${options.oneTimeBearer}`);
+    }
+    if (MUTATING_METHODS.has(method) && this.csrfToken && !options.oneTimeBearer) {
+      headers.set('X-Aura-CSRF', this.csrfToken);
+    }
+    if (options.body && typeof options.body === 'string' && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const resp = await fetch(path, {
+      method,
+      headers,
+      body: options.body ?? undefined,
+      credentials: 'include',
+    });
+    return {
+      status: resp.status,
+      headers: resp.headers,
+      text: () => resp.text(),
+      json: <T>() => resp.json() as Promise<T>,
+    };
+  }
+
+  async request<T>(path: string, options: BridgeRequestOptions = {}): Promise<T> {
+    const resp = await this.requestRaw(path, options);
+    if (resp.status < 200 || resp.status >= 300) {
+      let code = 'request_failed';
+      let message = `Request failed (${resp.status})`;
+      try {
+        const body = (await resp.json()) as {
+          error?: { code?: string; message?: string } | string;
+          code?: string;
+          message?: string;
+        };
+        if (typeof body.error === 'object' && body.error) {
+          code = body.error.code || code;
+          message = body.error.message || message;
+        } else {
+          code = body.code || code;
+          message = body.message || (typeof body.error === 'string' ? body.error : message);
+        }
+      } catch {
+        message = `HTTP ${resp.status}`;
+      }
+      throw new AuraApiError(resp.status, code, message);
+    }
+    if (resp.status === 204) {
+      return undefined as T;
+    }
+    return resp.json<T>();
+  }
+
+  connectRealtime(listeners: RealtimeListeners): RealtimeTransport {
+    return new WebSocketRealtimeClient(listeners);
+  }
+
+  async signUnlockChallenge(req: UnlockSignRequest): Promise<UnlockProof> {
+    if (req.webauthnOptions && isWebAuthnSupported()) {
+      return getWebAuthnUnlockProof(req.nonce, req.webauthnOptions);
+    }
+    if (req.domain === 'config') {
+      const msg = buildConfigApplyMessage({
+        deviceId: req.deviceId,
+        nonce: req.nonce,
+        baseRevision: req.baseRevision ?? 0,
+        payloadSha256: req.payloadSha256 || '',
+      });
+      const sig = await signPayloadP256(msg);
+      const proof: ConfigUnlockProof = {
+        nonce: req.nonce,
+        sig_format: sig.sig_format,
+        signature: sig.signature_b64,
+      };
+      return proof;
+    }
+    let message: Uint8Array;
+    if (req.domain === 'approval') {
+      message = buildApprovalUnlockMessage({
+        tokenId: req.tokenId || '',
+        deviceId: req.deviceId,
+        argumentsDigest: req.argumentsDigest || '',
+        previewDigest: req.previewDigest || '',
+        nonce: req.nonce,
+        action: req.action || 'approve',
+      });
+    } else if (req.domain === 'operation') {
+      message = buildOperationUnlockMessage({
+        operationId: req.operationId || '',
+        deviceId: req.deviceId,
+        requestDigest: req.requestDigest || '',
+        previewDigest: req.previewDigest || '',
+        nonce: req.nonce,
+      });
+    } else {
+      message = buildReviewerResumeMessage(req.deviceId, req.nonce);
+    }
+    const sig = await signPayloadP256(message);
+    const proof: ApprovalUnlockProof = {
+      nonce: req.nonce,
+      sig_format: sig.sig_format,
+      signature_b64: sig.signature_b64,
+    };
+    return proof;
+  }
+
+  notify(title: string, body: string) {
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      new Notification(title, { body });
+    }
+  }
+}
+
+interface TauriEventAPI {
+  listen?: <T>(event: string, handler: (event: { payload: T }) => void) => Promise<() => void>;
+}
+
+interface TauriInternals {
+  invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  transformCallback?: (callback: (payload: unknown) => void, once?: boolean) => number;
+}
+
+interface ProfilesSnapshot {
+  active_profile_id: string | null;
+  profiles: DesktopProfile[];
+}
+
+function getTauriInternals(): TauriInternals | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as { __TAURI_INTERNALS__?: TauriInternals };
+  return win.__TAURI_INTERNALS__ || null;
+}
+
+function getTauriEventApi(): TauriEventAPI | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as { __TAURI__?: { event?: TauriEventAPI } };
+  return win.__TAURI__?.event || null;
+}
+
+export class TauriRuntimeBridge implements RuntimeBridge {
+  readonly mode = 'tauri' as const;
+  private readonly internals: TauriInternals;
+  private csrfToken: string | null = null;
+  private activeProfileId: string | null = null;
+
+  constructor(internals: TauriInternals) {
+    this.internals = internals;
+  }
+
+  getCsrfToken(): string | null {
+    return this.csrfToken;
+  }
+
+  setCsrfToken(token: string | null) {
+    this.csrfToken = token;
+  }
+
+  private async resolveActiveProfileId(): Promise<string> {
+    if (this.activeProfileId) return this.activeProfileId;
+    const snap = await this.internals.invoke<ProfilesSnapshot>('profiles_list');
+    const resolved = snap?.active_profile_id || snap?.profiles?.[0]?.id || 'default';
+    this.activeProfileId = resolved;
+    return resolved;
+  }
+
+  async requestRaw(
+    path: string,
+    options: BridgeRequestOptions = {},
+  ): Promise<{ status: number; headers: Headers; text: () => Promise<string>; json: <T>() => Promise<T> }> {
+    const profileId = await this.resolveActiveProfileId();
+    const method = (options.method || 'GET').toUpperCase();
+    let body: string | null = null;
+    if (typeof options.body === 'string') {
+      body = options.body;
+    } else if (options.body instanceof Uint8Array) {
+      body = bytesToBase64(options.body);
+    } else if (options.body instanceof ArrayBuffer) {
+      body = bytesToBase64(options.body);
+    }
+    const res = await this.internals.invoke<{
+      status: number;
+      headers?: Record<string, string>;
+      body: string;
+    }>('api_request', {
+      input: {
+        profile_id: profileId,
+        method,
+        path,
+        headers: options.headers || {},
+        body,
+      },
+    });
+    const headers = new Headers(res.headers || {});
+    return {
+      status: res.status,
+      headers,
+      text: async () => res.body,
+      json: async <T>() => JSON.parse(res.body) as T,
+    };
+  }
+
+  async request<T>(path: string, options: BridgeRequestOptions = {}): Promise<T> {
+    const resp = await this.requestRaw(path, options);
+    if (resp.status < 200 || resp.status >= 300) {
+      let code = 'request_failed';
+      let message = `HTTP ${resp.status}`;
+      try {
+        const parsed = await resp.json<{
+          error?: { code?: string; message?: string };
+          code?: string;
+          message?: string;
+        }>();
+        code = parsed.error?.code || parsed.code || code;
+        message = parsed.error?.message || parsed.message || message;
+      } catch {
+        message = `HTTP ${resp.status}`;
+      }
+      throw new AuraApiError(resp.status, code, message);
+    }
+    if (resp.status === 204) {
+      return undefined as T;
+    }
+    return resp.json<T>();
+  }
+
+  connectRealtime(listeners: RealtimeListeners): RealtimeTransport {
+    const connectionId = `ws_${generateRandomHex(8)}`;
+    let hubEpoch = '';
+    let lastWSSeq = 0;
+    const unlisteners: Array<() => void> = [];
+
+    const handleTextPayload = (payload: { connection_id?: string; text?: string } | string) => {
+      const text = typeof payload === 'string' ? payload : payload.text || '';
+      if (typeof payload !== 'string' && payload.connection_id && payload.connection_id !== connectionId) return;
+      try {
+        const frame = JSON.parse(text) as HubFrame;
+        if (frame.hub_epoch) hubEpoch = frame.hub_epoch;
+        if (typeof frame.ws_seq === 'number' && frame.ws_seq > lastWSSeq) lastWSSeq = frame.ws_seq;
+        if (frame.type === 'sync.required') listeners.onSyncRequired?.(frame);
+        listeners.onFrame(frame);
+      } catch {
+        return;
+      }
+    };
+
+    const handleBinaryPayload = (payload: { connection_id?: string; bytes?: number[] } | number[]) => {
+      const rawBytes = Array.isArray(payload) ? payload : payload.bytes || [];
+      if (!Array.isArray(payload) && payload.connection_id && payload.connection_id !== connectionId) return;
+      const decoded = decodeBinaryAudioFrame(new Uint8Array(rawBytes));
+      if (decoded && decoded.tag === AUDIO_TAG_OUT) {
+        listeners.onAudio?.(decoded);
+      }
+    };
+
+    const handleClosedPayload = (payload: { connection_id?: string; reason?: string }) => {
+      if (payload.connection_id && payload.connection_id !== connectionId) return;
+      listeners.onStatusChange?.(payload.reason === 'device_revoked' ? 'revoked' : 'closed');
+    };
+
+    const tauriEvents = getTauriEventApi();
+    if (tauriEvents?.listen) {
+      void tauriEvents
+        .listen<{ connection_id: string; text: string }>('aura://ws-text', (e) => handleTextPayload(e.payload))
+        .then((u) => unlisteners.push(u));
+      void tauriEvents
+        .listen<{ connection_id: string; bytes: number[] }>('aura://ws-binary', (e) => handleBinaryPayload(e.payload))
+        .then((u) => unlisteners.push(u));
+      void tauriEvents
+        .listen<{ connection_id: string; reason: string }>('aura://ws-closed', (e) => handleClosedPayload(e.payload))
+        .then((u) => unlisteners.push(u));
+    } else if (typeof this.internals.transformCallback === 'function') {
+      const registerNative = <T,>(event: string, fn: (payload: T) => void) => {
+        const handlerId = this.internals.transformCallback!((evt) => {
+          const wrapped = evt as { payload?: T };
+          fn((wrapped?.payload !== undefined ? wrapped.payload : (evt as T)));
+        }, false);
+        void this.internals
+          .invoke<number>('plugin:event|listen', { event, target: { kind: 'Any' }, handler: handlerId })
+          .then((eventId) => {
+            unlisteners.push(() => {
+              void this.internals.invoke('plugin:event|unlisten', { event, eventId });
+            });
+          })
+          .catch(() => undefined);
+      };
+      registerNative<{ connection_id: string; text: string }>('aura://ws-text', handleTextPayload);
+      registerNative<{ connection_id: string; bytes: number[] }>('aura://ws-binary', handleBinaryPayload);
+      registerNative<{ connection_id: string; reason: string }>('aura://ws-closed', handleClosedPayload);
+    }
+
+    const onDomText = (evt: Event) => handleTextPayload((evt as CustomEvent<{ connection_id?: string; text?: string } | string>).detail);
+    const onDomBinary = (evt: Event) => handleBinaryPayload((evt as CustomEvent<{ connection_id?: string; bytes?: number[] } | number[]>).detail);
+    const onDomClosed = (evt: Event) => handleClosedPayload((evt as CustomEvent<{ connection_id?: string; reason?: string }>).detail || {});
+    window.addEventListener('aura://ws-text', onDomText);
+    window.addEventListener('aura://ws-binary', onDomBinary);
+    window.addEventListener('aura://ws-closed', onDomClosed);
+    unlisteners.push(() => {
+      window.removeEventListener('aura://ws-text', onDomText);
+      window.removeEventListener('aura://ws-binary', onDomBinary);
+      window.removeEventListener('aura://ws-closed', onDomClosed);
+    });
+
+    listeners.onStatusChange?.('connecting');
+    void this.resolveActiveProfileId()
+      .then((profileId) =>
+        this.internals.invoke('ws_connect', {
+          connectionId,
+          profileId,
+          path: '/v1/app/realtime',
+        }),
+      )
+      .then(() => listeners.onStatusChange?.('connected'))
+      .catch(() => listeners.onStatusChange?.('reconnecting'));
+
+    return {
+      sendFrame: (frame) => {
+        void this.internals.invoke('ws_send_text', { connectionId, text: JSON.stringify(frame) });
+      },
+      sendBinary: (data) => {
+        void this.internals.invoke('ws_send_binary', { connectionId, bytes: Array.from(data) });
+      },
+      close: () => {
+        for (const unlisten of unlisteners) {
+          unlisten();
+        }
+        unlisteners.length = 0;
+        void this.internals.invoke('ws_close', { connectionId });
+        listeners.onStatusChange?.('closed');
+      },
+      getResumeState: () => ({ hubEpoch, lastWSSeq }),
+    };
+  }
+
+  async signUnlockChallenge(req: UnlockSignRequest): Promise<UnlockProof> {
+    const profileId = await this.resolveActiveProfileId();
+    let challenge: Record<string, unknown>;
+    if (req.domain === 'config') {
+      challenge = {
+        domain: 'aura-config-apply-v1',
+        device_id: req.deviceId,
+        nonce: req.nonce,
+        base_revision: req.baseRevision ?? 0,
+        payload_sha256: req.payloadSha256 || '',
+      };
+    } else if (req.domain === 'operation') {
+      challenge = {
+        domain: 'aura-operation-unlock-v1',
+        operation_id: req.operationId || '',
+        device_id: req.deviceId,
+        request_digest: req.requestDigest || '',
+        preview_digest: req.previewDigest || '',
+        nonce: req.nonce,
+      };
+    } else {
+      challenge = {
+        domain: 'aura-approval-unlock-v1',
+        token_id: req.tokenId || '',
+        device_id: req.deviceId,
+        arguments_digest: req.argumentsDigest || '',
+        preview_digest: req.previewDigest || '',
+        nonce: req.nonce,
+        action: req.action || 'approve',
+      };
+    }
+    const sig = await this.internals.invoke<{ nonce: string; sig_format: string; signature_b64: string }>(
+      'sign_unlock_challenge',
+      { profileId, challenge },
+    );
+    if (req.domain === 'config') {
+      const configProof: ConfigUnlockProof = {
+        nonce: sig.nonce,
+        sig_format: sig.sig_format,
+        signature: sig.signature_b64,
+      };
+      return configProof;
+    }
+    const approvalProof: ApprovalUnlockProof = {
+      nonce: sig.nonce,
+      sig_format: sig.sig_format,
+      signature_b64: sig.signature_b64,
+    };
+    return approvalProof;
+  }
+
+  notify(title: string, body: string, deepLink?: string) {
+    void this.internals
+      .invoke('notify_operator', {
+        request: { title, body, deep_link_route: deepLink || '/' },
+      })
+      .catch(() => undefined);
+  }
+
+  listProfiles = async (): Promise<DesktopProfile[]> => {
+    const snap = await this.internals.invoke<ProfilesSnapshot>('profiles_list');
+    this.activeProfileId = snap.active_profile_id || snap.profiles?.[0]?.id || null;
+    return snap.profiles || [];
+  };
+
+  switchProfile = async (profileId: string): Promise<void> => {
+    await this.internals.invoke('profile_switch', { profileId });
+    this.activeProfileId = profileId;
+  };
+
+  pickWorkspaceFolder = () => this.internals.invoke<string | null>('workspace_pick_folder');
+
+  triggerPanicKillSwitch = async (): Promise<void> => {
+    await this.internals.invoke('panic_kill_switch', {
+      request: { reason: 'operator_panic', stop_local_daemon: false },
+    });
+  };
+}
+
+export function createRuntimeBridge(): RuntimeBridge {
+  const tauri = getTauriInternals();
+  if (tauri) {
+    return new TauriRuntimeBridge(tauri);
+  }
+  return new WebRuntimeBridge();
+}
