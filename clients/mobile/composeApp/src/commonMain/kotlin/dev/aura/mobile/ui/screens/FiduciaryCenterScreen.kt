@@ -72,7 +72,7 @@ fun FiduciaryCenterScreen(
     onDismissEstateCheckinSheet: () -> Unit,
     onConfigureEstate: (thresholdK: Int, totalN: Int, deadManDays: Int, preserve: List<String>, shred: List<String>, postMortem: String) -> Unit,
     onCascadeRevokeGrant: (grantId: String) -> Unit,
-    onIssueGrant: (actorId: String, audience: String, scopes: List<String>, maxUses: Int) -> Unit,
+    onIssueGrant: (actorId: String, audience: String, scopes: List<String>, taskId: String) -> Unit,
     onInspectReceipt: (ActionReceiptPayload) -> Unit,
     onDismissReceiptSheet: () -> Unit,
     onShareReceiptJson: (ActionReceiptPayload) -> Unit,
@@ -211,6 +211,16 @@ fun FiduciaryCenterScreen(
                             if (doc.constraints.forbiddenDomains.isNotEmpty()) {
                                 Text(
                                     text = "Forbidden domains: ${doc.constraints.forbiddenDomains.joinToString(", ")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.ink2,
+                                )
+                            }
+                            if (doc.constraints.quietWindows.isNotEmpty()) {
+                                val formattedWindows = doc.constraints.quietWindows.joinToString(", ") { w ->
+                                    if (w.timezone.isNotBlank()) "${w.startHhmm}–${w.endHhmm} (${w.timezone})" else "${w.startHhmm}–${w.endHhmm}"
+                                }
+                                Text(
+                                    text = "Quiet windows: $formattedWindows",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = c.ink2,
                                 )
@@ -529,25 +539,24 @@ fun FiduciaryCenterScreen(
         var actorId by remember { mutableStateOf("") }
         var audience by remember { mutableStateOf("tool:read") }
         var scopesText by remember { mutableStateOf("read") }
-        var maxUsesText by remember { mutableStateOf("5") }
+        var taskId by remember { mutableStateOf("") }
+        val parsedScopes = scopesText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         AuraConfirmSheet(
             visible = true,
             title = "Issue Scoped Delegation Grant",
-            message = "Grants are least-privilege and can be cascade-revoked in 1 tap.",
+            message = "Grants are least-privilege, bound to a task ID, and can be cascade-revoked in 1 tap.",
             confirmLabel = "Preview & Issue",
-            confirmEnabled = actorId.isNotBlank(),
+            confirmEnabled = actorId.isNotBlank() && audience.isNotBlank() && taskId.isNotBlank() && parsedScopes.isNotEmpty(),
             onDismiss = { showIssueGrantSheet = false },
             onConfirm = {
-                val scopes = scopesText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                val uses = (maxUsesText.toIntOrNull() ?: 5).coerceAtLeast(1)
                 showIssueGrantSheet = false
-                onIssueGrant(actorId.trim(), audience.trim(), scopes, uses)
+                onIssueGrant(actorId.trim(), audience.trim(), parsedScopes, taskId.trim())
             },
         ) {
             AuraTextField(value = actorId, onValueChange = { actorId = it }, label = "Grantee actor ID", placeholder = "agent:researcher")
             AuraTextField(value = audience, onValueChange = { audience = it }, label = "Audience", placeholder = "tool:read")
             AuraTextField(value = scopesText, onValueChange = { scopesText = it }, label = "Scopes (comma-separated)")
-            AuraTextField(value = maxUsesText, onValueChange = { maxUsesText = it }, label = "Max uses", monospace = true)
+            AuraTextField(value = taskId, onValueChange = { taskId = it }, label = "Task ID", placeholder = "task:research-1", monospace = true)
         }
     }
 
@@ -783,8 +792,14 @@ private fun DelegationGrantCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val metaParts = buildList {
+                    add("Depth ${grant.depth}")
+                    if (grant.taskId.isNotBlank()) add("Task ${grant.taskId}")
+                    if (grant.maxUses > 0) add("Uses ${grant.useCount}/${grant.maxUses}")
+                    if (grant.expiresAt.isNotBlank()) add("Exp ${grant.expiresAt}")
+                }
                 Text(
-                    text = "Depth ${grant.depth} · Uses ${grant.useCount}/${grant.maxUses} · Exp ${grant.expiresAt}",
+                    text = metaParts.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
                     color = c.ink3,
                 )

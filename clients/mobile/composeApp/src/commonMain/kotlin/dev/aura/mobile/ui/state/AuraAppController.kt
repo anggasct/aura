@@ -7841,12 +7841,38 @@ class AuraAppController(
 
     fun requestBiometricResume() {
         val c = _state.value.fiduciaryCenter.constitution
+        if (c.haltEventId.isNotBlank() && c.challengeNonce.isNotBlank()) {
+            openBiometricResumeConfirm(c.haltEventId, c.challengeNonce)
+            return
+        }
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            runCatching {
+                (ops.execute("constitution.show", buildJsonObject {}) as? OperationExecuteOutcome.Completed)
+                    ?.let { SovereignParsers.parseConstitutionShow(it.result.data) }
+            }.onSuccess { fresh ->
+                if (fresh != null) {
+                    _state.update { st -> st.copy(fiduciaryCenter = st.fiduciaryCenter.copy(constitution = fresh)) }
+                }
+                val latest = fresh ?: _state.value.fiduciaryCenter.constitution
+                if (latest.haltEventId.isBlank() || latest.challengeNonce.isBlank()) {
+                    showToast("No active halt challenge found", isError = true)
+                } else {
+                    openBiometricResumeConfirm(latest.haltEventId, latest.challengeNonce)
+                }
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to load halt challenge", isError = true)
+            }
+        }
+    }
+
+    private fun openBiometricResumeConfirm(haltEventId: String, challengeNonce: String) {
         openOperationConfirm(
             operationId = "constitution.resume",
             title = "Biometric Resume from Halt",
             input = buildJsonObject {
-                put("halt_event_id", c.haltEventId)
-                put("challenge_nonce", c.challengeNonce)
+                put("halt_event_id", haltEventId)
+                put("challenge_nonce", challengeNonce)
                 put("reason", "Owner biometric resume from mobile")
             },
             refreshTarget = "fiduciary",
@@ -7854,30 +7880,27 @@ class AuraAppController(
     }
 
     fun requestSaveConstitution(maxTxUsd: Double, maxDailyUsd: Double, forbiddenDomains: List<String>) {
+        val current = _state.value.fiduciaryCenter.constitution
+        val document = SovereignParsers.buildConstitutionSetDocument(
+            current = current,
+            maxTxUsd = maxTxUsd,
+            maxDailyUsd = maxDailyUsd,
+            forbiddenDomains = forbiddenDomains,
+        )
         openOperationConfirm(
             operationId = "constitution.set",
             title = "Sign Owner Constitution",
             input = buildJsonObject {
-                put(
-                    "document",
-                    buildJsonObject {
-                        put("format_version", "constitution.v1")
-                        put("max_tx_usd", maxTxUsd)
-                        put("max_daily_spend_usd", maxDailyUsd)
-                        put("never_cross_circle", true)
-                        put(
-                            "forbidden_domains",
-                            buildJsonArray { forbiddenDomains.forEach { add(JsonPrimitive(it)) } },
-                        )
-                    },
-                )
+                put("document", document)
             },
             refreshTarget = "fiduciary",
         )
     }
 
     fun requestPromoteTrustClass(operationClass: String, targetLevel: String) {
-        if (SovereignParsers.isPermanentlyPinnedL0(operationClass)) {
+        if (SovereignParsers.isPermanentlyPinnedL0(operationClass) ||
+            operationClass.trim().lowercase().startsWith("constitution.")
+        ) {
             showToast("Class $operationClass is permanently pinned to L0", isError = true)
             return
         }
@@ -7968,16 +7991,30 @@ class AuraAppController(
         return result
     }
 
-    fun requestIssueGrant(actorId: String, audience: String, scopes: List<String>, maxUses: Int) {
+    fun requestIssueGrant(
+        actorId: String,
+        audience: String,
+        scopes: List<String>,
+        taskId: String,
+        ttl: String = "",
+        parentGrantId: String = "",
+    ) {
+        val cleanTaskId = taskId.trim()
+        if (actorId.isBlank() || audience.isBlank() || cleanTaskId.isBlank() || scopes.none { it.isNotBlank() }) {
+            showToast("Actor ID, audience, task ID, and at least one scope are required", isError = true)
+            return
+        }
         openOperationConfirm(
             operationId = "delegation.grant-issue",
             title = "Issue Scoped Delegation Grant",
-            input = buildJsonObject {
-                put("actor_id", actorId)
-                put("audience", audience)
-                put("scopes", buildJsonArray { scopes.forEach { add(JsonPrimitive(it)) } })
-                put("max_uses", maxUses)
-            },
+            input = SovereignParsers.buildDelegationGrantIssueInput(
+                actorId = actorId,
+                audience = audience,
+                scopes = scopes,
+                taskId = cleanTaskId,
+                ttl = ttl,
+                parentGrantId = parentGrantId,
+            ),
             refreshTarget = "fiduciary",
         )
     }

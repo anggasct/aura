@@ -8,9 +8,12 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 
 @Serializable
 data class MemoryGraphRelationItem(
@@ -69,14 +72,24 @@ data class ArchiveTombstoneReceipt(
 )
 
 @Serializable
+data class ConstitutionQuietWindow(
+    val startHhmm: String = "",
+    val endHhmm: String = "",
+    val timezone: String = "",
+)
+
+@Serializable
 data class ConstitutionConstraintsView(
     val maxTxUsd: Double = 0.0,
     val maxDailySpendUsd: Double = 0.0,
     val forbiddenDomains: List<String> = emptyList(),
     val forbiddenRecipients: List<String> = emptyList(),
-    val quietWindows: List<String> = emptyList(),
+    val quietWindows: List<ConstitutionQuietWindow> = emptyList(),
     val immutableL0Classes: List<String> = emptyList(),
     val neverCrossCircle: Boolean = true,
+    val l1MinCleanRuns: Int = 0,
+    val l2MinCleanRuns: Int = 0,
+    val notes: String = "",
 )
 
 @Serializable
@@ -187,7 +200,10 @@ data class PrivacyStatusView(
     val localModelHealthy: Boolean = false,
     val localModelName: String = "",
     val egressScrubEnabled: Boolean = false,
+    val localNerEnabled: Boolean = false,
     val scrubbedReplacementsTotal: Long = 0L,
+    val replacementCounts: Map<String, Long> = emptyMap(),
+    val egressZones: Map<String, String> = emptyMap(),
     val personas: List<PrivacyPersonaStatusItem> = emptyList(),
 )
 
@@ -323,14 +339,20 @@ object SovereignParsers {
     fun parseConstitutionShow(data: JsonElement?): ConstitutionStatusView {
         val obj = data as? JsonObject ?: return ConstitutionStatusView()
         val doc = obj["document"] as? JsonObject
+        val spendLimits = doc?.get("spend_limits") as? JsonObject
+        val trustThresholds = doc?.get("trust_thresholds") as? JsonObject
+        val quietWindows = parseQuietWindows(doc?.get("quiet_windows") ?: doc?.get("no_outbound_windows"))
         val constraints = ConstitutionConstraintsView(
-            maxTxUsd = doc?.dbl("max_tx_usd") ?: 0.0,
-            maxDailySpendUsd = doc?.dbl("max_daily_spend_usd") ?: 0.0,
+            maxTxUsd = spendLimits?.dbl("max_tx_usd") ?: doc?.dbl("max_tx_usd") ?: 0.0,
+            maxDailySpendUsd = spendLimits?.dbl("max_daily_spend_usd") ?: doc?.dbl("max_daily_spend_usd") ?: 0.0,
             forbiddenDomains = doc?.strList("forbidden_domains") ?: emptyList(),
             forbiddenRecipients = doc?.strList("forbidden_recipients") ?: emptyList(),
-            quietWindows = doc?.strList("quiet_windows", "no_outbound_windows") ?: emptyList(),
+            quietWindows = quietWindows,
             immutableL0Classes = doc?.strList("immutable_l0_classes") ?: emptyList(),
             neverCrossCircle = doc?.boolVal("never_cross_circle") ?: true,
+            l1MinCleanRuns = trustThresholds?.intVal("l1_min_clean_runs") ?: 0,
+            l2MinCleanRuns = trustThresholds?.intVal("l2_min_clean_runs") ?: 0,
+            notes = doc?.str("notes").orEmpty(),
         )
         val circlesRaw = doc?.get("circles") as? JsonArray
         val circles = circlesRaw?.mapNotNull { ce ->
@@ -380,6 +402,131 @@ object SovereignParsers {
             circles = circles,
             estate = estate,
         )
+    }
+
+    fun parseConstitutionQuietWindows(element: JsonElement?): List<ConstitutionQuietWindow> = parseQuietWindows(element)
+
+    private fun parseQuietWindows(element: JsonElement?): List<ConstitutionQuietWindow> {
+        val arr = element as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { item ->
+            when (item) {
+                is JsonObject -> {
+                    val start = item.str("start_hhmm")
+                    val end = item.str("end_hhmm")
+                    if (start.isBlank() || end.isBlank()) {
+                        null
+                    } else {
+                        ConstitutionQuietWindow(
+                            startHhmm = start,
+                            endHhmm = end,
+                            timezone = item.str("timezone"),
+                        )
+                    }
+                }
+                is JsonPrimitive -> {
+                    val raw = item.content.trim()
+                    val parts = raw.split("-", limit = 2).map { it.trim() }
+                    if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                        ConstitutionQuietWindow(startHhmm = parts[0], endHhmm = parts[1])
+                    } else {
+                        null
+                    }
+                }
+                else -> null
+            }
+        }
+    }
+
+    fun buildConstitutionSetDocument(
+        current: ConstitutionStatusView,
+        maxTxUsd: Double,
+        maxDailyUsd: Double,
+        forbiddenDomains: List<String>,
+        quietWindows: List<ConstitutionQuietWindow> = current.constraints.quietWindows,
+    ): JsonObject = buildJsonObject {
+        put("format_version", "constitution.v1")
+        put(
+            "spend_limits",
+            buildJsonObject {
+                put("max_tx_usd", maxTxUsd)
+                put("max_daily_spend_usd", maxDailyUsd)
+            },
+        )
+        val cleanDomains = forbiddenDomains.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanDomains.isNotEmpty()) {
+            put("forbidden_domains", buildJsonArray { cleanDomains.forEach { add(JsonPrimitive(it)) } })
+        }
+        val cleanRecipients = current.constraints.forbiddenRecipients.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanRecipients.isNotEmpty()) {
+            put("forbidden_recipients", buildJsonArray { cleanRecipients.forEach { add(JsonPrimitive(it)) } })
+        }
+        put("never_cross_circle", current.constraints.neverCrossCircle)
+        val validWindows = quietWindows.filter { it.startHhmm.isNotBlank() && it.endHhmm.isNotBlank() }
+        if (validWindows.isNotEmpty()) {
+            put(
+                "quiet_windows",
+                buildJsonArray {
+                    validWindows.forEach { w ->
+                        add(
+                            buildJsonObject {
+                                put("start_hhmm", w.startHhmm.trim())
+                                put("end_hhmm", w.endHhmm.trim())
+                                if (w.timezone.isNotBlank()) put("timezone", w.timezone.trim())
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        if (current.constraints.l1MinCleanRuns > 0 || current.constraints.l2MinCleanRuns > 0) {
+            put(
+                "trust_thresholds",
+                buildJsonObject {
+                    if (current.constraints.l1MinCleanRuns > 0) put("l1_min_clean_runs", current.constraints.l1MinCleanRuns)
+                    if (current.constraints.l2MinCleanRuns > 0) put("l2_min_clean_runs", current.constraints.l2MinCleanRuns)
+                },
+            )
+        }
+        val configuredCircles = current.circles.filter { it.circle.isNotBlank() && it.members.isNotEmpty() }
+        if (configuredCircles.isNotEmpty()) {
+            put(
+                "circles",
+                buildJsonArray {
+                    configuredCircles.forEach { c ->
+                        add(
+                            buildJsonObject {
+                                put("circle", c.circle.trim())
+                                put("members", buildJsonArray { c.members.filter { it.isNotBlank() }.forEach { add(JsonPrimitive(it.trim())) } })
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        if (current.constraints.notes.isNotBlank()) {
+            put("notes", current.constraints.notes)
+        }
+    }
+
+    fun buildDelegationGrantIssueInput(
+        actorId: String,
+        audience: String,
+        scopes: List<String>,
+        taskId: String,
+        ttl: String = "",
+        parentGrantId: String = "",
+    ): JsonObject = buildJsonObject {
+        put("actor_id", actorId.trim())
+        put("audience", audience.trim())
+        put(
+            "scopes",
+            buildJsonArray {
+                scopes.map { it.trim() }.filter { it.isNotEmpty() }.forEach { add(JsonPrimitive(it)) }
+            },
+        )
+        put("task_id", taskId.trim())
+        if (parentGrantId.isNotBlank()) put("parent_grant_id", parentGrantId.trim())
+        if (ttl.isNotBlank()) put("ttl", ttl.trim())
     }
 
     fun parseTrustLadder(data: JsonElement?): List<TrustLadderRowItem> {
@@ -519,7 +666,42 @@ object SovereignParsers {
 
     fun parsePrivacyStatus(data: JsonElement?): PrivacyStatusView {
         val obj = data as? JsonObject ?: return PrivacyStatusView()
-        val personas = extractArray(obj["personas"], "personas", "rows").mapNotNull { elem ->
+        val egressZones = (obj["egress_zones"] as? JsonObject)
+            ?.entries
+            ?.sortedBy { it.key }
+            ?.mapNotNull { (modelName, zoneElem) ->
+                val zone = (zoneElem as? JsonPrimitive)?.content?.trim().orEmpty()
+                if (modelName.isBlank() || zone.isBlank() || zone == "null") null else modelName to zone
+            }
+            ?.toMap()
+            ?: emptyMap()
+        val replacementCounts = (obj["replacement_counts"] as? JsonObject)
+            ?.entries
+            ?.sortedBy { it.key }
+            ?.mapNotNull { (cls, countElem) ->
+                val count = (countElem as? JsonPrimitive)?.longOrNull ?: return@mapNotNull null
+                if (cls.isBlank() || count < 0L) null else cls to count
+            }
+            ?.toMap()
+            ?: emptyMap()
+        val personasFromMap = (obj["persona_modes"] as? JsonObject)
+            ?.entries
+            ?.sortedBy { it.key }
+            ?.mapNotNull { (personaId, modeElem) ->
+                val mode = (modeElem as? JsonPrimitive)?.content?.trim().orEmpty()
+                if (personaId.isBlank() || mode.isBlank() || mode == "null") {
+                    null
+                } else {
+                    val zone = egressZones[personaId]
+                        ?: if (mode.equals("local_only", ignoreCase = true)) "local" else "cloud"
+                    PrivacyPersonaStatusItem(
+                        personaId = personaId,
+                        effectiveMode = mode,
+                        egressZone = zone,
+                    )
+                }
+            }
+        val personas = personasFromMap ?: extractArray(obj["personas"], "personas", "rows").mapNotNull { elem ->
             val p = elem as? JsonObject ?: return@mapNotNull null
             PrivacyPersonaStatusItem(
                 personaId = p.str("persona_id", "persona", "id"),
@@ -527,11 +709,19 @@ object SovereignParsers {
                 egressZone = p.str("egress_zone").ifBlank { "cloud" },
             )
         }
+        val replacementsTotal = if (obj["replacement_counts"] is JsonObject) {
+            replacementCounts.values.sum()
+        } else {
+            obj.longVal("scrubbed_replacements_total", "replacements_total")
+        }
         return PrivacyStatusView(
-            localModelHealthy = obj.boolVal("local_model_healthy", "local_healthy") ?: false,
-            localModelName = obj.str("local_model", "local_model_name"),
-            egressScrubEnabled = obj.boolVal("egress_scrub_enabled", "egress_scrub") ?: false,
-            scrubbedReplacementsTotal = obj.longVal("scrubbed_replacements_total", "replacements_total"),
+            localModelHealthy = obj.boolVal("edge_healthy", "local_model_healthy", "local_healthy") ?: false,
+            localModelName = obj.str("edge_route", "local_model", "local_model_name"),
+            egressScrubEnabled = obj.boolVal("egress_scrub", "egress_scrub_enabled") ?: false,
+            localNerEnabled = obj.boolVal("local_ner_enabled") ?: false,
+            scrubbedReplacementsTotal = replacementsTotal,
+            replacementCounts = replacementCounts,
+            egressZones = egressZones,
             personas = personas,
         )
     }

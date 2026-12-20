@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/anggasct/aura/internal/platform/delegation"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -159,6 +160,109 @@ func TestDelegationListOperationsThroughRegistry(t *testing.T) {
 		receiptsCLI := runCLIWithRegistry(t, delegation.Catalog(), rig.Registry, "delegation", "receipts-list")
 		if !strings.Contains(receiptsCLI, receipt.ID) || !strings.Contains(receiptsCLI, "intent-list-1") {
 			t.Fatalf("CLI receipts-list output missing receipt %s: %q", receipt.ID, receiptsCLI)
+		}
+	})
+}
+
+func TestDelegationGrantIssueAndRevokeThroughRegistry(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	db := operationtest.OpenDatabase(t, delegation.Schema())
+	store, err := delegation.NewStore(&delegation.StoreOptions{
+		DB:     db,
+		Config: delegation.Default(),
+		Clock:  func() time.Time { return now },
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{delegation.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return store.Bindings() },
+	})
+	caller := operation.Caller{
+		Surface:     operation.SurfaceChat,
+		PrincipalID: principal.OwnerID,
+		Class:       principal.ClassOwner,
+		Channel:     "app",
+		Direct:      true,
+	}
+
+	t.Run("missing task_id and unknown max_uses fail validation", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			input string
+		}{
+			{
+				name:  "missing_task_id",
+				input: `{"actor_id":"agent:researcher","audience":"tool:read","scopes":["read"]}`,
+			},
+			{
+				name:  "unknown_max_uses",
+				input: `{"actor_id":"agent:researcher","audience":"tool:read","scopes":["read"],"task_id":"task-1","max_uses":5}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, prevErr := rig.Registry.Preview(t.Context(), delegation.OperationGrantIssue, &operation.Call{
+					Caller: caller,
+					Input:  json.RawMessage(tc.input),
+				}); !fault.HasCode(prevErr, operation.ErrorCodeInputInvalid) {
+					t.Fatalf("Preview(%s) = %v, want operation input_invalid", tc.name, prevErr)
+				}
+			})
+		}
+	})
+
+	t.Run("valid grant-issue and revoke commit through registry", func(t *testing.T) {
+		input := json.RawMessage(`{
+			"actor_id": "agent:researcher",
+			"audience": "tool:read",
+			"scopes": ["read"],
+			"task_id": "task:research-1",
+			"ttl": "15m"
+		}`)
+		preview, prevErr := rig.Registry.Preview(t.Context(), delegation.OperationGrantIssue, &operation.Call{
+			Caller: caller,
+			Input:  input,
+		})
+		if prevErr != nil {
+			t.Fatalf("Preview(delegation.grant-issue): %v", prevErr)
+		}
+		res, invErr := rig.Registry.Invoke(t.Context(), delegation.OperationGrantIssue, &operation.Call{
+			Caller:        caller,
+			Input:         input,
+			PreviewDigest: preview.Digest,
+		})
+		if invErr != nil {
+			t.Fatalf("Invoke(delegation.grant-issue): %v", invErr)
+		}
+		var issued delegation.Grant
+		if uErr := json.Unmarshal(res.Data, &issued); uErr != nil {
+			t.Fatalf("unmarshal grant: %v", uErr)
+		}
+		if issued.ID == "" || issued.ActorID != "agent:researcher" || issued.Audience != "tool:read" || issued.TaskID != "task:research-1" {
+			t.Fatalf("unexpected issued grant: %+v", issued)
+		}
+
+		revokeInput, mErr := json.Marshal(map[string]any{"grant_id": issued.ID})
+		if mErr != nil {
+			t.Fatalf("marshal revoke input: %v", mErr)
+		}
+		revRes, revErr := rig.Registry.Invoke(t.Context(), delegation.OperationRevoke, &operation.Call{
+			Caller: caller,
+			Input:  revokeInput,
+		})
+		if revErr != nil {
+			t.Fatalf("Invoke(delegation.revoke): %v", revErr)
+		}
+		var revoked delegation.RevokeResult
+		if uErr := json.Unmarshal(revRes.Data, &revoked); uErr != nil {
+			t.Fatalf("unmarshal revoke result: %v", uErr)
+		}
+		if revoked.GrantID != issued.ID || len(revoked.RevokedGrantIDs) != 1 {
+			t.Fatalf("unexpected revoke result: %+v", revoked)
 		}
 	})
 }

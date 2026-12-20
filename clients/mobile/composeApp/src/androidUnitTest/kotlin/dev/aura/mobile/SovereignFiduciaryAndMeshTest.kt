@@ -38,6 +38,12 @@ import dev.aura.mobile.ui.screens.buildWorkspaceHubItems
 import dev.aura.mobile.ui.screens.workspaceAttentionCount
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.put
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
 import org.junit.Assert.assertEquals
@@ -550,5 +556,152 @@ class SovereignFiduciaryAndMeshTest {
         assertTrue(dev.aura.mobile.ui.state.SettingsDestinationId.FIDUCIARY_CENTER in settingsDests)
         assertTrue(dev.aura.mobile.ui.state.SettingsDestinationId.PRIVACY_EDGE in settingsDests)
         assertTrue(dev.aura.mobile.ui.state.SettingsDestinationId.MESH_SYNC in settingsDests)
+    }
+
+    @Test
+    fun constitutionShowAndSetRoundTripPreservesSpendLimitsAndQuietWindows() {
+        val showJson = Json.parseToJsonElement(
+            """{
+                "owner_id": "owner",
+                "version": 3,
+                "document_sha256": "abc123",
+                "sig_alg": "ed25519",
+                "signer_key_id": "owner-ed25519-1",
+                "halted": false,
+                "document": {
+                    "format_version": "constitution.v1",
+                    "spend_limits": {
+                        "max_tx_usd": 50.25,
+                        "max_daily_spend_usd": 250.5
+                    },
+                    "forbidden_domains": ["evil.example"],
+                    "forbidden_recipients": ["blocked@example.com"],
+                    "never_cross_circle": true,
+                    "quiet_windows": [
+                        {"start_hhmm": "22:00", "end_hhmm": "07:00", "timezone": "UTC"},
+                        {"start_hhmm": "12:30", "end_hhmm": "13:30", "timezone": "Asia/Jakarta"}
+                    ],
+                    "trust_thresholds": {
+                        "l1_min_clean_runs": 5,
+                        "l2_min_clean_runs": 20
+                    },
+                    "circles": [
+                        {"circle": "spouse_family", "members": ["spouse-1"]}
+                    ],
+                    "notes": "Owner baseline"
+                }
+            }""",
+        )
+        val parsed = SovereignParsers.parseConstitutionShow(showJson)
+        assertEquals(3, parsed.version)
+        assertEquals(50.25, parsed.constraints.maxTxUsd, 0.0001)
+        assertEquals(250.5, parsed.constraints.maxDailySpendUsd, 0.0001)
+        assertEquals(listOf("evil.example"), parsed.constraints.forbiddenDomains)
+        assertEquals(listOf("blocked@example.com"), parsed.constraints.forbiddenRecipients)
+        assertEquals(2, parsed.constraints.quietWindows.size)
+        assertEquals("22:00", parsed.constraints.quietWindows[0].startHhmm)
+        assertEquals("07:00", parsed.constraints.quietWindows[0].endHhmm)
+        assertEquals("UTC", parsed.constraints.quietWindows[0].timezone)
+        assertEquals("Asia/Jakarta", parsed.constraints.quietWindows[1].timezone)
+        assertEquals(5, parsed.constraints.l1MinCleanRuns)
+        assertEquals(20, parsed.constraints.l2MinCleanRuns)
+        assertEquals("Owner baseline", parsed.constraints.notes)
+
+        val updatedDoc = SovereignParsers.buildConstitutionSetDocument(
+            current = parsed,
+            maxTxUsd = 75.0,
+            maxDailyUsd = 300.0,
+            forbiddenDomains = listOf("evil.example", "phish.test"),
+        )
+        assertFalse("max_tx_usd" in updatedDoc)
+        assertFalse("max_daily_spend_usd" in updatedDoc)
+        val spendObj = updatedDoc["spend_limits"] as JsonObject
+        assertEquals(75.0, (spendObj["max_tx_usd"] as JsonPrimitive).doubleOrNull!!, 0.0001)
+        assertEquals(300.0, (spendObj["max_daily_spend_usd"] as JsonPrimitive).doubleOrNull!!, 0.0001)
+        val qwArr = updatedDoc["quiet_windows"] as JsonArray
+        assertEquals(2, qwArr.size)
+        val firstQw = qwArr[0] as JsonObject
+        assertEquals("22:00", (firstQw["start_hhmm"] as JsonPrimitive).content)
+        assertEquals("07:00", (firstQw["end_hhmm"] as JsonPrimitive).content)
+        assertEquals("UTC", (firstQw["timezone"] as JsonPrimitive).content)
+
+        val roundTripped = SovereignParsers.parseConstitutionShow(
+            buildJsonObject {
+                put("owner_id", "owner")
+                put("version", 4)
+                put("document", updatedDoc)
+            },
+        )
+        assertEquals(75.0, roundTripped.constraints.maxTxUsd, 0.0001)
+        assertEquals(300.0, roundTripped.constraints.maxDailySpendUsd, 0.0001)
+        assertEquals(listOf("evil.example", "phish.test"), roundTripped.constraints.forbiddenDomains)
+        assertEquals(listOf("blocked@example.com"), roundTripped.constraints.forbiddenRecipients)
+        assertEquals(parsed.constraints.quietWindows, roundTripped.constraints.quietWindows)
+        assertEquals(5, roundTripped.constraints.l1MinCleanRuns)
+        assertEquals(20, roundTripped.constraints.l2MinCleanRuns)
+        assertEquals("Owner baseline", roundTripped.constraints.notes)
+    }
+
+    @Test
+    fun delegationGrantIssueInputIncludesTaskIdAndOmitsMaxUses() {
+        val payload = SovereignParsers.buildDelegationGrantIssueInput(
+            actorId = " agent:researcher ",
+            audience = " tool:read ",
+            scopes = listOf(" read ", "", "mcp:list"),
+            taskId = " task:daily-brief ",
+            ttl = "15m",
+            parentGrantId = "grant-parent-1",
+        )
+        assertEquals("agent:researcher", (payload["actor_id"] as JsonPrimitive).content)
+        assertEquals("tool:read", (payload["audience"] as JsonPrimitive).content)
+        assertEquals("task:daily-brief", (payload["task_id"] as JsonPrimitive).content)
+        assertEquals("15m", (payload["ttl"] as JsonPrimitive).content)
+        assertEquals("grant-parent-1", (payload["parent_grant_id"] as JsonPrimitive).content)
+        assertEquals(
+            listOf("read", "mcp:list"),
+            (payload["scopes"] as JsonArray).map { (it as JsonPrimitive).content },
+        )
+        assertFalse("max_uses" in payload)
+        assertFalse("owner_id" in payload)
+    }
+
+    @Test
+    fun parsePrivacyStatusMatchesBackendContractFields() {
+        val backendJson = Json.parseToJsonElement(
+            """{
+                "egress_scrub": true,
+                "local_ner_enabled": true,
+                "edge_route": "local-edge-gemma",
+                "edge_healthy": true,
+                "egress_zones": {
+                    "claude-sonnet": "cloud",
+                    "local-edge-gemma": "local"
+                },
+                "persona_modes": {
+                    "main": "scrub_cloud",
+                    "private": "local_only"
+                },
+                "replacement_counts": {
+                    "email": 7,
+                    "phone": 4,
+                    "ssn": 1
+                }
+            }""",
+        )
+        val status = SovereignParsers.parsePrivacyStatus(backendJson)
+        assertTrue(status.egressScrubEnabled)
+        assertTrue(status.localNerEnabled)
+        assertTrue(status.localModelHealthy)
+        assertEquals("local-edge-gemma", status.localModelName)
+        assertEquals(12L, status.scrubbedReplacementsTotal)
+        assertEquals(mapOf("email" to 7L, "phone" to 4L, "ssn" to 1L), status.replacementCounts)
+        assertEquals(mapOf("claude-sonnet" to "cloud", "local-edge-gemma" to "local"), status.egressZones)
+        assertEquals(2, status.personas.size)
+        assertEquals("main", status.personas[0].personaId)
+        assertEquals("scrub_cloud", status.personas[0].effectiveMode)
+        assertEquals("cloud", status.personas[0].egressZone)
+        assertEquals("private", status.personas[1].personaId)
+        assertEquals("local_only", status.personas[1].effectiveMode)
+        assertEquals("local", status.personas[1].egressZone)
     }
 }

@@ -118,13 +118,14 @@ fun PrivacyEdgeScreen(
                     verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
                 ) {
                     Text("Pre-Egress PII Scrubbing", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                    val routeLabel = state.status.localModelName.ifBlank { "edge" }
                     Text(
-                        text = "Local egress model: ${if (state.status.localModelHealthy) "Healthy (${state.status.localModelName})" else "Unavailable"}",
+                        text = "Local egress model: ${if (state.status.localModelHealthy) "Healthy ($routeLabel)" else if (state.status.localModelName.isNotBlank()) "Unavailable ($routeLabel)" else "Unavailable"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (state.status.localModelHealthy) c.ok else c.ink3,
                     )
                     Text(
-                        text = "Scrubbed replacements (aggregate): ${state.status.scrubbedReplacementsTotal}",
+                        text = "Scrubbed replacements (aggregate): ${state.status.scrubbedReplacementsTotal}${if (state.status.localNerEnabled) " · Local NER ON" else ""}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
                         color = c.ink2,
                     )
@@ -145,6 +146,29 @@ fun PrivacyEdgeScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = c.ink2,
                                 )
+                            }
+                        }
+                    }
+                    if (state.status.egressZones.isNotEmpty()) {
+                        Text("Model Egress Zones", style = MaterialTheme.typography.labelMedium, color = c.ink2)
+                        state.status.egressZones.entries.forEach { (modelName, zone) ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(modelName, style = MaterialTheme.typography.bodySmall.copy(fontFamily = mono), color = c.ink)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(c.surface2)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = if (zone.equals("local", ignoreCase = true)) "Local" else "Cloud",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (zone.equals("local", ignoreCase = true)) c.ok else c.ink2,
+                                    )
+                                }
                             }
                         }
                     }

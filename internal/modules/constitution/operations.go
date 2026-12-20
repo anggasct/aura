@@ -83,6 +83,31 @@ func escapeStrings(items []string) string {
 	return "[" + strings.Join(escaped, ", ") + "]"
 }
 
+const verifiedAppBiometricChannel = "app"
+
+func isAppBiometricPreviewCaller(call *operation.Call) bool {
+	if call == nil {
+		return false
+	}
+	return call.Caller.Surface == operation.SurfaceChat &&
+		call.Caller.Class == principal.ClassOwner &&
+		call.Caller.Direct &&
+		strings.TrimSpace(call.Caller.Channel) == verifiedAppBiometricChannel
+}
+
+func hasVerifiedAppBiometricUnlock(call *operation.Call, requireConfirmationCode bool) bool {
+	if !isAppBiometricPreviewCaller(call) {
+		return false
+	}
+	if strings.TrimSpace(call.PreviewDigest) == "" {
+		return false
+	}
+	if requireConfirmationCode && strings.TrimSpace(call.Confirmation) == "" {
+		return false
+	}
+	return true
+}
+
 func callerOwnerID(call *operation.Call) (string, error) {
 	if call == nil {
 		return "", errorf(ErrorCodeForbidden, "constitution caller is required")
@@ -216,6 +241,9 @@ func (o *Operations) previewResume(ctx context.Context, call *operation.Call) (o
 	if err != nil {
 		return operation.Preview{}, err
 	}
+	if strings.TrimSpace(in.SignatureB64) == "" && !isAppBiometricPreviewCaller(call) {
+		return operation.Preview{}, preEffectFailure(errorf(ErrorCodeSignatureInvalid, "resume requires an explicit owner biometric signature"))
+	}
 	res, err := o.service.PreviewResume(ctx, ownerID, &in)
 	if err != nil {
 		return operation.Preview{}, preEffectFailure(err)
@@ -233,11 +261,12 @@ func (o *Operations) previewResume(ctx context.Context, call *operation.Call) (o
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
+	signerLabel := cmp.Or(res.SignerKeyID, "owner biometric unlock")
 	return operation.Preview{
 		Lines: []string{
 			fmt.Sprintf("would resume from halt %s with biometric signature by %s",
 				tools.EscapeDisplayText(res.HaltEventID),
-				tools.EscapeDisplayText(res.SignerKeyID)),
+				tools.EscapeDisplayText(signerLabel)),
 		},
 		Digest: digest,
 	}, nil
@@ -249,11 +278,12 @@ func (o *Operations) resume(ctx context.Context, call *operation.Call) (operatio
 	if err != nil {
 		return operation.Result{}, err
 	}
+	allowVerifiedBiometricSign := hasVerifiedAppBiometricUnlock(call, true)
 	var out ResumeResult
 	applied := false
 	res, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
 		var txErr error
-		out, txErr = o.service.ResumeTx(txCtx, ownerID, &in)
+		out, txErr = o.service.resumeTxWithAuthority(txCtx, ownerID, &in, allowVerifiedBiometricSign)
 		if txErr != nil {
 			return operation.Result{}, txErr
 		}
@@ -290,6 +320,9 @@ func (o *Operations) previewTrustPromote(_ context.Context, call *operation.Call
 	if err != nil {
 		return operation.Preview{}, err
 	}
+	if strings.TrimSpace(in.SignatureB64) == "" && !isAppBiometricPreviewCaller(call) {
+		return operation.Preview{}, preEffectFailure(errorf(ErrorCodeSignatureInvalid, "trust promotion requires an explicit owner cryptographic signature"))
+	}
 	digest, err := canonicalPreviewDigest(map[string]any{
 		"op":              operationTrustPromote,
 		"owner_id":        ownerID,
@@ -320,8 +353,9 @@ func (o *Operations) trustPromote(ctx context.Context, call *operation.Call) (op
 	if err != nil {
 		return operation.Result{}, err
 	}
+	allowVerifiedBiometricSign := hasVerifiedAppBiometricUnlock(call, false)
 	res, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
-		out, txErr := o.service.TrustPromote(txCtx, ownerID, &in)
+		out, txErr := o.service.trustPromoteWithAuthority(txCtx, ownerID, &in, allowVerifiedBiometricSign)
 		if txErr != nil {
 			return operation.Result{}, txErr
 		}

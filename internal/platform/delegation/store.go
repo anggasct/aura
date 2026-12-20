@@ -770,12 +770,21 @@ WHERE t.jti = ?`, jti).Scan(&tokRevoked, &tokExpStr, &useCount, &maxUses, &grant
 }
 
 func (s *Store) RevokeGrant(ctx context.Context, grantID string) (RevokeResult, error) {
+	res, ownerID, err := s.revokeGrantTx(ctx, grantID)
+	if err != nil {
+		return RevokeResult{}, err
+	}
+	s.notifyRevokedGrants(ctx, ownerID, res.GrantID, res.RevokedGrantIDs, res.RevokedAt)
+	return res, nil
+}
+
+func (s *Store) revokeGrantTx(ctx context.Context, grantID string) (RevokeResult, string, error) {
 	if s == nil {
-		return RevokeResult{}, errorf(ErrorCodeInvalidArgument, "store must not be nil")
+		return RevokeResult{}, "", errorf(ErrorCodeInvalidArgument, "store must not be nil")
 	}
 	grantID = strings.TrimSpace(grantID)
 	if grantID == "" {
-		return RevokeResult{}, errorf(ErrorCodeInvalidArgument, "grant_id must not be empty")
+		return RevokeResult{}, "", errorf(ErrorCodeInvalidArgument, "grant_id must not be empty")
 	}
 	now := s.clock().UTC()
 	nowStr := formatTime(now)
@@ -845,18 +854,7 @@ WHERE grant_id IN (SELECT id FROM descendants)
 		return nil
 	})
 	if err != nil {
-		return RevokeResult{}, err
-	}
-
-	if s.cancelHook != nil && len(revokedGrantIDs) > 0 {
-		if hookErr := s.cancelHook.OnGrantsRevoked(ctx, revokedGrantIDs); hookErr != nil {
-			s.logger.WarnContext(ctx, "delegation revoke cancel hook failed", "component", "delegation", "grant_id", grantID, "error", hookErr)
-		}
-	}
-	if s.meshRevoker != nil && len(revokedGrantIDs) > 0 {
-		if meshErr := s.meshRevoker.PublishDelegationRevocation(ctx, ownerID, revokedGrantIDs, now); meshErr != nil {
-			s.logger.WarnContext(ctx, "delegation mesh revocation publish failed", "component", "delegation", "grant_id", grantID, "error", meshErr)
-		}
+		return RevokeResult{}, "", err
 	}
 
 	return RevokeResult{
@@ -864,7 +862,20 @@ WHERE grant_id IN (SELECT id FROM descendants)
 		RevokedGrantIDs: revokedGrantIDs,
 		RevokedTokens:   revokedTokens,
 		RevokedAt:       now,
-	}, nil
+	}, ownerID, nil
+}
+
+func (s *Store) notifyRevokedGrants(ctx context.Context, ownerID, grantID string, revokedGrantIDs []string, revokedAt time.Time) {
+	if s.cancelHook != nil && len(revokedGrantIDs) > 0 {
+		if hookErr := s.cancelHook.OnGrantsRevoked(ctx, revokedGrantIDs); hookErr != nil {
+			s.logger.WarnContext(ctx, "delegation revoke cancel hook failed", "component", "delegation", "grant_id", grantID, "error", hookErr)
+		}
+	}
+	if s.meshRevoker != nil && len(revokedGrantIDs) > 0 {
+		if meshErr := s.meshRevoker.PublishDelegationRevocation(ctx, ownerID, revokedGrantIDs, revokedAt); meshErr != nil {
+			s.logger.WarnContext(ctx, "delegation mesh revocation publish failed", "component", "delegation", "grant_id", grantID, "error", meshErr)
+		}
+	}
 }
 
 type rowScanner interface {

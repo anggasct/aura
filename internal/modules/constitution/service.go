@@ -574,6 +574,10 @@ func (s *Service) Resume(ctx context.Context, ownerID string, req *ResumeRequest
 }
 
 func (s *Service) ResumeTx(ctx context.Context, ownerID string, req *ResumeRequest) (ResumeResult, error) {
+	return s.resumeTxWithAuthority(ctx, ownerID, req, false)
+}
+
+func (s *Service) resumeTxWithAuthority(ctx context.Context, ownerID string, req *ResumeRequest, allowVerifiedBiometricSign bool) (ResumeResult, error) {
 	if strings.TrimSpace(ownerID) == "" {
 		return ResumeResult{}, errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
 	}
@@ -596,16 +600,27 @@ func (s *Service) ResumeTx(ctx context.Context, ownerID string, req *ResumeReque
 	if strings.TrimSpace(req.ChallengeNonce) != activeHalt.ChallengeNonce {
 		return ResumeResult{}, errorf(ErrorCodeSignatureInvalid, "challenge_nonce does not match active halt challenge")
 	}
-	if strings.TrimSpace(req.SignatureB64) == "" {
-		return ResumeResult{}, errorf(ErrorCodeSignatureInvalid, "resume requires an explicit owner biometric signature")
-	}
 
 	payload, err := ResumeSigningPayload(ownerID, activeHalt.ID, activeHalt.ChallengeNonce)
 	if err != nil {
 		return ResumeResult{}, err
 	}
-	if err := s.verifyExplicitSignature(req.SigAlg, req.SignerKeyID, req.SignatureB64, payload); err != nil {
-		return ResumeResult{}, err
+	var sigAlg, signerKeyID, sigB64 string
+	switch {
+	case strings.TrimSpace(req.SignatureB64) != "":
+		if err := s.verifyExplicitSignature(req.SigAlg, req.SignerKeyID, req.SignatureB64, payload); err != nil {
+			return ResumeResult{}, err
+		}
+		sigAlg = strings.TrimSpace(req.SigAlg)
+		signerKeyID = strings.TrimSpace(req.SignerKeyID)
+		sigB64 = strings.TrimSpace(req.SignatureB64)
+	case allowVerifiedBiometricSign:
+		sigAlg, signerKeyID, sigB64, err = s.signOrVerifyOwnerPayload(req.SigAlg, req.SignerKeyID, "", payload)
+		if err != nil {
+			return ResumeResult{}, err
+		}
+	default:
+		return ResumeResult{}, errorf(ErrorCodeSignatureInvalid, "resume requires an explicit owner biometric signature")
 	}
 
 	eventID := "resume-" + randomHex(8)
@@ -619,9 +634,9 @@ func (s *Service) ResumeTx(ctx context.Context, ownerID string, req *ResumeReque
 		HaltEventID:    activeHalt.ID,
 		ChallengeNonce: activeHalt.ChallengeNonce,
 		Reason:         strings.TrimSpace(req.Reason),
-		SigAlg:         strings.TrimSpace(req.SigAlg),
-		SignerKeyID:    strings.TrimSpace(req.SignerKeyID),
-		SignatureB64:   strings.TrimSpace(req.SignatureB64),
+		SigAlg:         sigAlg,
+		SignerKeyID:    signerKeyID,
+		SignatureB64:   sigB64,
 		CreatedAt:      nowStr,
 	}
 	if err := s.store.AppendHaltEvent(ctx, &rec); err != nil {
@@ -975,6 +990,10 @@ type TrustPromoteResult struct {
 }
 
 func (s *Service) TrustPromote(ctx context.Context, ownerID string, req *TrustPromoteRequest) (TrustPromoteResult, error) {
+	return s.trustPromoteWithAuthority(ctx, ownerID, req, false)
+}
+
+func (s *Service) trustPromoteWithAuthority(ctx context.Context, ownerID string, req *TrustPromoteRequest, allowVerifiedBiometricSign bool) (TrustPromoteResult, error) {
 	if strings.TrimSpace(ownerID) == "" {
 		return TrustPromoteResult{}, errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
 	}
@@ -1041,20 +1060,31 @@ func (s *Service) TrustPromote(ctx context.Context, ownerID string, req *TrustPr
 	if err != nil {
 		return TrustPromoteResult{}, err
 	}
-	if strings.TrimSpace(req.SignatureB64) == "" {
+	var sigAlg, signerKeyID, sigB64 string
+	switch {
+	case strings.TrimSpace(req.SignatureB64) != "":
+		if err := s.verifyExplicitSignature(req.SigAlg, req.SignerKeyID, req.SignatureB64, payload); err != nil {
+			return TrustPromoteResult{}, err
+		}
+		sigAlg = strings.TrimSpace(req.SigAlg)
+		signerKeyID = strings.TrimSpace(req.SignerKeyID)
+		sigB64 = strings.TrimSpace(req.SignatureB64)
+	case allowVerifiedBiometricSign:
+		sigAlg, signerKeyID, sigB64, err = s.signOrVerifyOwnerPayload(req.SigAlg, req.SignerKeyID, "", payload)
+		if err != nil {
+			return TrustPromoteResult{}, err
+		}
+	default:
 		return TrustPromoteResult{}, errorf(ErrorCodeSignatureInvalid, "trust promotion requires an explicit owner cryptographic signature")
-	}
-	if err := s.verifyExplicitSignature(req.SigAlg, req.SignerKeyID, req.SignatureB64, payload); err != nil {
-		return TrustPromoteResult{}, err
 	}
 
 	nowStr := s.now().UTC().Format(time.RFC3339Nano)
 	rec.Level = req.TargetLevel
 	rec.ConstitutionVersion = head.Version
 	rec.PromotedAt = promotedAt
-	rec.SigAlg = strings.TrimSpace(req.SigAlg)
-	rec.SignerKeyID = strings.TrimSpace(req.SignerKeyID)
-	rec.SignatureB64 = strings.TrimSpace(req.SignatureB64)
+	rec.SigAlg = sigAlg
+	rec.SignerKeyID = signerKeyID
+	rec.SignatureB64 = sigB64
 	rec.LastEvaluatedAt = nowStr
 	rec.UpdatedAt = nowStr
 	if err := s.store.UpsertTrustState(ctx, &rec); err != nil {
