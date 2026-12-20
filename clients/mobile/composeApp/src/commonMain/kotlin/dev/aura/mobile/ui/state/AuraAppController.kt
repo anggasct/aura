@@ -58,9 +58,11 @@ import dev.aura.mobile.protocol.ConfigSchemaParser
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.WsConfigRestartRequiredPayload
 import dev.aura.mobile.protocol.WsConfigUpdatedPayload
+import dev.aura.mobile.protocol.ExecutionTarget
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.GovernanceParsers
 import dev.aura.mobile.protocol.HubFrame
+import dev.aura.mobile.protocol.IssuePairCodeRequest
 import dev.aura.mobile.protocol.NativeSessionId
 import dev.aura.mobile.protocol.NodeArtifactUploadResponse
 import dev.aura.mobile.protocol.NodeCapabilitiesResponse
@@ -76,7 +78,10 @@ import dev.aura.mobile.protocol.NodeEventFrame
 import dev.aura.mobile.protocol.NodeForegroundUpdatePayload
 import dev.aura.mobile.protocol.NodeManifestPayload
 import dev.aura.mobile.protocol.NodePolicyUpdatedPayload
+import dev.aura.mobile.protocol.NodePresenceChangedPayload
+import dev.aura.mobile.protocol.NodeTargetItem
 import dev.aura.mobile.protocol.NodeUsageLogEntry
+import dev.aura.mobile.protocol.executionTarget
 import dev.aura.mobile.protocol.OperationDataParser
 import dev.aura.mobile.protocol.OperationExecuteOutcome
 import dev.aura.mobile.protocol.OperationPreviewStaleException
@@ -176,9 +181,11 @@ enum class AppRoute {
     VOICE,
     SETTINGS,
     CONFIG_CONTROL,
+    DEVICES_AND_NODES,
     DEVICE_CAPABILITIES,
     DEVICE_ACTIVITY_LOG,
     FIDUCIARY_CENTER,
+    ACTIVE_NODES,
     AMBIENT_FLEET,
     PRIVACY_EDGE,
     MESH_SYNC,
@@ -204,6 +211,7 @@ data class SharedFileInput(
 
 data class AuraUiState(
     val route: AppRoute = AppRoute.LOADING,
+    val routeBackParents: Map<AppRoute, AppRoute> = emptyMap(),
     val appLocked: Boolean = false,
     val paired: PairedDeviceState? = null,
     val connectionState: RealtimeConnectionState = RealtimeConnectionState.DISCONNECTED,
@@ -256,6 +264,14 @@ data class AuraUiState(
     val selectedTierHint: String? = null,
     val selectedEffortHint: String? = null,
     val selectedSkill: String? = null,
+    val activeExecutionTarget: ExecutionTarget = ExecutionTarget.Station,
+    val nodeTargets: List<NodeTargetItem> = emptyList(),
+    val nodeTargetsLoading: Boolean = false,
+    val nodeTargetsError: String? = null,
+    val busyNodeTargetId: String? = null,
+    val devicesAndNodesTab: DevicesAndNodesTab = DevicesAndNodesTab.ALL_NODES,
+    val activeNodesTab: ActiveNodesTab = ActiveNodesTab.REMOTE_TARGETS,
+    val addNodeWizard: AddNodeWizardState = AddNodeWizardState(),
     val availableSkills: List<SkillListItem> = emptyList(),
     val skillsLoading: Boolean = false,
     val commandEntriesBySession: Map<String, List<CommandTimelineEntry>> = emptyMap(),
@@ -542,6 +558,7 @@ class AuraAppController(
                     activeSessionId = activeId,
                     activeSessionOrigin = firstSession?.origin?.ifBlank { "app" } ?: "app",
                     activeSessionTainted = firstSession?.tainted ?: false,
+                    activeExecutionTarget = firstSession?.executionTarget() ?: ExecutionTarget.Station,
                     deliveryMode = firstSession?.deliveryMode ?: paired.defaultDeliveryMode,
                     defaultDeliveryMode = paired.defaultDeliveryMode,
                     sessions = cachedSessions,
@@ -598,8 +615,34 @@ class AuraAppController(
         flushPendingShare()
     }
 
-    fun navigate(route: AppRoute) {
-        _state.update { it.copy(route = route) }
+    private fun updatedBackParents(
+        current: Map<AppRoute, AppRoute>,
+        route: AppRoute,
+        returnTo: AppRoute?,
+    ): Map<AppRoute, AppRoute> = if (returnTo != null && returnTo != route) {
+        current + (route to returnTo)
+    } else {
+        current - route
+    }
+
+    fun navigate(route: AppRoute, returnTo: AppRoute? = null) {
+        _state.update { st ->
+            st.copy(
+                route = route,
+                routeBackParents = updatedBackParents(st.routeBackParents, route, returnTo),
+            )
+        }
+    }
+
+    fun navigateBack() {
+        val st = _state.value
+        val target = resolveBackRoute(st.route, st.routeBackParents[st.route])
+        _state.update {
+            it.copy(
+                route = target,
+                routeBackParents = it.routeBackParents - st.route,
+            )
+        }
     }
 
     fun clearToast() {
@@ -751,6 +794,7 @@ class AuraAppController(
                 activeSessionId = newSession,
                 activeSessionOrigin = "app",
                 activeSessionTainted = false,
+                activeExecutionTarget = ExecutionTarget.Station,
                 events = emptyList(),
                 outbox = emptyList(),
                 streamingBuffer = "",
@@ -787,6 +831,7 @@ class AuraAppController(
                     activePersona = session.agentId.ifBlank { "main" },
                     activeSessionOrigin = session.origin.ifBlank { "app" },
                     activeSessionTainted = session.tainted,
+                    activeExecutionTarget = session.executionTarget(),
                     deliveryMode = session.deliveryMode.ifBlank { "queue" },
                     events = seeded.events,
                     sessionHasMoreBefore = nextHasMore,
@@ -856,6 +901,18 @@ class AuraAppController(
         val tierHint = _state.value.selectedTierHint
         val effortHint = _state.value.selectedEffortHint
         val pinnedSkill = _state.value.selectedSkill
+        val executionTarget = _state.value.activeExecutionTarget
+
+        if (executionTarget.isRemoteNode) {
+            val targetState = resolveComposerTargetState(executionTarget, _state.value.nodeTargets)
+            if (targetState.sendBlocked) {
+                showToast(
+                    targetState.blockReason ?: "Selected remote node is unavailable. Switch to Station to send.",
+                    isError = true,
+                )
+                return
+            }
+        }
 
         if (attachments.isEmpty() && pinnedSkill.isNullOrBlank() && clean.equals("/rewind", ignoreCase = true)) {
             _state.update { st ->
@@ -884,6 +941,7 @@ class AuraAppController(
                                 text = clean,
                                 tierHint = tierHint,
                                 effortHint = effortHint,
+                                executionTarget = executionTarget,
                             ),
                             idempotencyKey = key,
                         )
@@ -920,6 +978,7 @@ class AuraAppController(
                 tierHint = tierHint,
                 effortHint = effortHint,
                 skill = pinnedSkill,
+                executionTarget = executionTarget,
             )
             val isOnline = _state.value.connectionState != RealtimeConnectionState.DISCONNECTED
             _state.update {
@@ -2456,6 +2515,40 @@ class AuraAppController(
             }
         } catch (c: CancellationException) {
             throw c
+        } catch (e: AppApiException) {
+            val remaining = if (targetSid.isNotBlank()) localStore.listOutboxForSession(targetSid) else emptyList()
+            _state.update { st ->
+                val targetId = st.activeExecutionTarget.deviceId
+                val updatedTargets = if (e.statusCode == 409 && !targetId.isNullOrBlank()) {
+                    st.nodeTargets.map { node ->
+                        if (node.deviceId != targetId) {
+                            node
+                        } else if (e.errorCode == "remote_node_halted") {
+                            node.copy(panicHalted = true)
+                        } else if (e.errorCode == "remote_node_offline") {
+                            node.copy(online = false)
+                        } else {
+                            node
+                        }
+                    }
+                } else {
+                    st.nodeTargets
+                }
+                val tracked = st.withTurnRunning(targetSid.ifBlank { st.activeSessionId }, false)
+                val withTargets = tracked.copy(nodeTargets = updatedTargets)
+                if (withTargets.activeSessionId != targetSid) withTargets else withTargets.copy(outbox = remaining)
+            }
+            if (e.statusCode == 409 && (e.errorCode == "remote_node_offline" || e.errorCode == "remote_node_halted")) {
+                showToast(
+                    if (e.errorCode == "remote_node_halted") {
+                        "Target node is halted. Resume it or switch to Station."
+                    } else {
+                        "Target node went offline. Switch to Station or check the node."
+                    },
+                    isError = true,
+                )
+                refreshNodeTargets()
+            }
         } catch (_: Exception) {
             _state.update { it.withTurnRunning(targetSid.ifBlank { it.activeSessionId }, false) }
         }
@@ -2494,12 +2587,31 @@ class AuraAppController(
                         null
                     }
                 }
+                val nodeTargetsDeferred = async {
+                    try {
+                        api.listNodeTargets(paired.baseUrl, paired.credential)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
                 val sessionsResp = sessionsDeferred.await()
                 val approvals = approvalsDeferred.await()
                 val clarifications = clarificationsDeferred.await()
                 val personasResp = personasDeferred.await()
                 val canvasResp = canvasDeferred.await()
                 val activityResp = activityDeferred.await()
+                val nodeTargetsResp = nodeTargetsDeferred.await()
+                if (nodeTargetsResp != null) {
+                    _state.update { st ->
+                        st.copy(
+                            nodeTargets = nodeTargetsResp.targets,
+                            nodeTargetsLoading = false,
+                            nodeTargetsError = null,
+                        )
+                    }
+                }
                 if (activityResp != null) {
                     localStore.saveActivitySnapshot(activityResp, nowMs())
                     _state.update { st ->
@@ -2933,6 +3045,16 @@ class AuraAppController(
                                         statusNotice = "Synced config revision #${payload.revision}",
                                     ),
                                 )
+                            }
+                        }
+                    }
+                    "node.presence.changed" -> {
+                        val payload = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement(NodePresenceChangedPayload.serializer(), it) }.getOrNull()
+                        }
+                        if (payload != null) {
+                            _state.update { st ->
+                                st.copy(nodeTargets = applyNodePresenceChanged(st.nodeTargets, payload))
                             }
                         }
                     }
@@ -4760,7 +4882,10 @@ class AuraAppController(
                 refreshIntegrationsHub(tab)
             }
             target == "reviewer" -> refreshReviewerSafety()
-            target == "paired_devices" -> refreshPairedDevices()
+            target == "paired_devices" -> {
+                refreshPairedDevices()
+                refreshNodeTargets()
+            }
             target.startsWith("health:") -> {
                 val tabName = target.removePrefix("health:")
                 val tab = HealthEvolutionTab.entries.firstOrNull { it.name == tabName } ?: _state.value.healthEvolution.activeTab
@@ -4780,13 +4905,17 @@ class AuraAppController(
         }
     }
 
-    fun openReviewerSafety(tab: ReviewerSafetyTab = _state.value.reviewerSafety.activeTab) {
+    fun openReviewerSafety(
+        tab: ReviewerSafetyTab = _state.value.reviewerSafety.activeTab,
+        returnTo: AppRoute? = null,
+    ) {
         val avail = _state.value.reviewerAvailable
         val effectiveTab = if (avail) tab else ReviewerSafetyTab.SECURITY_BUDGET
-        _state.update {
-            it.copy(
+        _state.update { st ->
+            st.copy(
                 route = AppRoute.REVIEWER_SAFETY,
-                reviewerSafety = it.reviewerSafety.copy(
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.REVIEWER_SAFETY, returnTo),
+                reviewerSafety = st.reviewerSafety.copy(
                     activeTab = effectiveTab,
                     reviewerAvailable = avail,
                 ),
@@ -6185,8 +6314,13 @@ class AuraAppController(
         )
     }
 
-    fun openLiveAgents() {
-        _state.update { it.copy(route = AppRoute.LIVE_AGENTS) }
+    fun openLiveAgents(returnTo: AppRoute? = null) {
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.LIVE_AGENTS,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.LIVE_AGENTS, returnTo),
+            )
+        }
         refreshActivityRuns()
     }
 
@@ -7520,13 +7654,15 @@ class AuraAppController(
     fun openFiduciaryCenter(
         tab: FiduciaryTab = _state.value.fiduciaryCenter.activeTab,
         openCheckinSheet: Boolean = false,
+        returnTo: AppRoute? = null,
     ) {
-        _state.update {
-            it.copy(
+        _state.update { st ->
+            st.copy(
                 route = AppRoute.FIDUCIARY_CENTER,
-                fiduciaryCenter = it.fiduciaryCenter.copy(
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.FIDUCIARY_CENTER, returnTo),
+                fiduciaryCenter = st.fiduciaryCenter.copy(
                     activeTab = tab,
-                    showEstateCheckinSheet = openCheckinSheet || it.fiduciaryCenter.showEstateCheckinSheet,
+                    showEstateCheckinSheet = openCheckinSheet || st.fiduciaryCenter.showEstateCheckinSheet,
                 ),
             )
         }
@@ -8085,11 +8221,12 @@ class AuraAppController(
         }
     }
 
-    fun openMeshSync() {
-        _state.update {
-            it.copy(
+    fun openMeshSync(returnTo: AppRoute? = AppRoute.SETTINGS) {
+        _state.update { st ->
+            st.copy(
                 route = AppRoute.MESH_SYNC,
-                meshSync = it.meshSync.copy(meshAvailable = it.meshAvailable),
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.MESH_SYNC, returnTo),
+                meshSync = st.meshSync.copy(meshAvailable = st.meshAvailable),
             )
         }
         refreshMeshSync()
@@ -8165,5 +8302,382 @@ class AuraAppController(
             input = buildJsonObject { put("target_node_id", targetNodeId) },
             refreshTarget = "mesh",
         )
+    }
+
+    fun openDevicesAndNodes(
+        tab: DevicesAndNodesTab = _state.value.devicesAndNodesTab,
+        returnTo: AppRoute? = AppRoute.SETTINGS,
+    ) {
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.DEVICES_AND_NODES,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.DEVICES_AND_NODES, returnTo),
+                devicesAndNodesTab = tab,
+            )
+        }
+        refreshNodeTargets()
+        refreshPairedDevices()
+        refreshNodeCapabilities()
+        if (tab == DevicesAndNodesTab.ACTIVITY_LOG) {
+            refreshNodeAudit()
+        }
+    }
+
+    fun selectDevicesAndNodesTab(tab: DevicesAndNodesTab) {
+        _state.update { it.copy(devicesAndNodesTab = tab) }
+        when (tab) {
+            DevicesAndNodesTab.ALL_NODES -> {
+                refreshNodeTargets()
+                refreshPairedDevices()
+            }
+            DevicesAndNodesTab.THIS_DEVICE -> refreshNodeCapabilities()
+            DevicesAndNodesTab.ACTIVITY_LOG -> refreshNodeAudit()
+        }
+    }
+
+    fun openActiveNodes(
+        tab: ActiveNodesTab = _state.value.activeNodesTab,
+        returnTo: AppRoute? = AppRoute.WORKSPACE_HUB,
+    ) {
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.ACTIVE_NODES,
+                routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.ACTIVE_NODES, returnTo),
+                activeNodesTab = tab,
+            )
+        }
+        refreshNodeTargets()
+        if (_state.value.ambientFleetAvailable) {
+            refreshAmbientFleet()
+        }
+    }
+
+    fun selectActiveNodesTab(tab: ActiveNodesTab) {
+        _state.update { it.copy(activeNodesTab = tab) }
+        if (tab == ActiveNodesTab.SPATIAL_BUS && _state.value.ambientFleetAvailable) {
+            refreshAmbientFleet()
+        } else {
+            refreshNodeTargets()
+        }
+    }
+
+    fun refreshNodeTargets() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(nodeTargetsLoading = true, nodeTargetsError = null) }
+            try {
+                val resp = api.listNodeTargets(paired.baseUrl, paired.credential)
+                _state.update {
+                    it.copy(
+                        nodeTargets = resp.targets,
+                        nodeTargetsLoading = false,
+                        nodeTargetsError = null,
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        nodeTargetsLoading = false,
+                        nodeTargetsError = e.message.ifBlank { "Failed to load node targets" },
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        nodeTargetsLoading = false,
+                        nodeTargetsError = e.message ?: "Failed to load node targets",
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectExecutionTarget(target: ExecutionTarget) {
+        val normalized = if (target.isRemoteNode) {
+            val node = _state.value.nodeTargets.firstOrNull { it.deviceId == target.deviceId }
+            val resolvedWorkspace = target.workspaceAlias?.takeIf { it.isNotBlank() }
+                ?: node?.approvedWorkspaces?.singleOrNull()?.alias
+            ExecutionTarget.node(target.deviceId.orEmpty(), resolvedWorkspace)
+        } else {
+            ExecutionTarget.Station
+        }
+        _state.update { it.copy(activeExecutionTarget = normalized) }
+        val paired = _state.value.paired ?: return
+        val sessionId = _state.value.activeSessionId
+        if (sessionId.isBlank() || _state.value.isReadOnlyCrossChannel) return
+        scope.launch {
+            try {
+                api.patchSessionExecutionTarget(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    sessionId = sessionId,
+                    executionTarget = normalized,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                showToast(e.message.ifBlank { "Failed to persist execution target" }, isError = true)
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to persist execution target", isError = true)
+            }
+        }
+    }
+
+    fun chatOnNode(deviceId: String, workspaceAlias: String? = null) {
+        val node = _state.value.nodeTargets.firstOrNull { it.deviceId == deviceId }
+        val resolvedAlias = workspaceAlias?.takeIf { it.isNotBlank() }
+            ?: node?.approvedWorkspaces?.firstOrNull()?.alias
+        val target = ExecutionTarget.node(deviceId, resolvedAlias)
+        val cur = _state.value
+        val sessionId = if (cur.activeSessionId.isBlank() || cur.isReadOnlyCrossChannel) {
+            NativeSessionId.generate(cur.activePersona.ifBlank { "main" })
+        } else {
+            cur.activeSessionId
+        }
+        _state.update {
+            it.copy(
+                route = AppRoute.CHAT,
+                activeSessionId = sessionId,
+                activeSessionOrigin = "app",
+                activeExecutionTarget = target,
+                toastMessage = "Target: ${node?.displayName ?: deviceId}",
+                toastIsError = false,
+            )
+        }
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            try {
+                api.patchSessionExecutionTarget(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    sessionId = sessionId,
+                    executionTarget = target,
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                showToast(e.message.ifBlank { "Failed to persist execution target" }, isError = true)
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to persist execution target", isError = true)
+            }
+        }
+    }
+
+    fun openAddNodeWizard(initialRole: AddNodeRoleOption = AddNodeRoleOption.EXECUTOR) {
+        _state.update {
+            it.copy(
+                addNodeWizard = AddNodeWizardState(
+                    visible = true,
+                    selectedRole = initialRole,
+                ),
+            )
+        }
+    }
+
+    fun dismissAddNodeWizard() {
+        _state.update { it.copy(addNodeWizard = it.addNodeWizard.copy(visible = false)) }
+    }
+
+    fun selectAddNodeRole(role: AddNodeRoleOption) {
+        _state.update {
+            it.copy(
+                addNodeWizard = it.addNodeWizard.copy(
+                    selectedRole = role,
+                    error = null,
+                    issuedCode = null,
+                ),
+            )
+        }
+    }
+
+    fun updateAddNodeSuggestedName(name: String) {
+        _state.update {
+            it.copy(
+                addNodeWizard = it.addNodeWizard.copy(
+                    suggestedName = name.take(64),
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun issueNodePairCode() {
+        val paired = _state.value.paired ?: return
+        val wizard = _state.value.addNodeWizard
+        scope.launch {
+            _state.update {
+                it.copy(addNodeWizard = it.addNodeWizard.copy(loading = true, error = null))
+            }
+            try {
+                val resp = api.issuePairCode(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = IssuePairCodeRequest(
+                        requestedRole = wizard.selectedRole.requestedRole,
+                        includeMesh = wizard.selectedRole.includeMesh,
+                        suggestedName = wizard.suggestedName.trim().takeIf { it.isNotEmpty() },
+                    ),
+                )
+                _state.update {
+                    it.copy(
+                        addNodeWizard = it.addNodeWizard.copy(
+                            loading = false,
+                            error = null,
+                            issuedCode = resp,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        addNodeWizard = it.addNodeWizard.copy(
+                            loading = false,
+                            error = e.message.ifBlank { "Failed to generate pairing code" },
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        addNodeWizard = it.addNodeWizard.copy(
+                            loading = false,
+                            error = e.message ?: "Failed to generate pairing code",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun approveNodeWorkspace(deviceId: String, workspaceAlias: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(busyNodeTargetId = deviceId) }
+            try {
+                val resp = api.approveNodeWorkspace(paired.baseUrl, paired.credential, deviceId, workspaceAlias)
+                if (resp.approvalTokenId.isNotBlank()) {
+                    runCatching {
+                        val approvals = api.listApprovals(paired.baseUrl, paired.credential).approvals
+                        localStore.replaceOpenApprovals(approvals)
+                        _state.update { it.copy(approvals = localStore.listApprovals()) }
+                    }
+                    inspectApproval(resp.approvalTokenId)
+                } else {
+                    showToast("Workspace approval requested")
+                    refreshNodeTargets()
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to request workspace approval", isError = true)
+            } finally {
+                _state.update { it.copy(busyNodeTargetId = null) }
+            }
+        }
+    }
+
+    fun disableNodeWorkspace(deviceId: String, workspaceAlias: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(busyNodeTargetId = deviceId) }
+            try {
+                api.disableNodeWorkspace(paired.baseUrl, paired.credential, deviceId, workspaceAlias)
+                _state.update { st ->
+                    st.copy(
+                        nodeTargets = st.nodeTargets.map { node ->
+                            if (node.deviceId != deviceId) {
+                                node
+                            } else {
+                                node.copy(
+                                    workspaces = node.workspaces.map { ws ->
+                                        if (ws.alias == workspaceAlias) ws.copy(ownerEnabled = false) else ws
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
+                showToast("Workspace disabled")
+                refreshNodeTargets()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to disable workspace", isError = true)
+            } finally {
+                _state.update { it.copy(busyNodeTargetId = null) }
+            }
+        }
+    }
+
+    fun panicHaltNode(deviceId: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            _state.update { it.copy(busyNodeTargetId = deviceId) }
+            try {
+                api.panicNode(paired.baseUrl, paired.credential, deviceId)
+                _state.update { st ->
+                    st.copy(
+                        nodeTargets = st.nodeTargets.map { node ->
+                            if (node.deviceId == deviceId) node.copy(panicHalted = true) else node
+                        },
+                    )
+                }
+                showToast("Panic Halt sent to node")
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Panic Halt failed", isError = true)
+            } finally {
+                _state.update { it.copy(busyNodeTargetId = null) }
+            }
+        }
+    }
+
+    fun resumeNodeTarget(deviceId: String) {
+        val nodeName = _state.value.nodeTargets.firstOrNull { it.deviceId == deviceId }?.displayName ?: deviceId
+        scope.launch {
+            _state.update { it.copy(busyNodeTargetId = deviceId) }
+            try {
+                approvalCoordinator.resumeNodeWithBiometric(
+                    deviceId = deviceId,
+                    deviceDisplayName = nodeName,
+                )
+                _state.update { st ->
+                    st.copy(
+                        nodeTargets = st.nodeTargets.map { node ->
+                            if (node.deviceId == deviceId) node.copy(panicHalted = false) else node
+                        },
+                    )
+                }
+                showToast("Resumed $nodeName")
+                refreshNodeTargets()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                showToast(e.message ?: "Resume failed", isError = true)
+            } finally {
+                _state.update { it.copy(busyNodeTargetId = null) }
+            }
+        }
     }
 }

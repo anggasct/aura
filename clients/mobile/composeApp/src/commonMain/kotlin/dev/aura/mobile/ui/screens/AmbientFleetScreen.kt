@@ -64,6 +64,7 @@ fun AmbientFleetScreen(
     onRevokeNode: (nodeId: String) -> Unit,
     onActuateNode: (nodeId: String, hazardClass: String, action: String) -> Unit,
     onUpsertRule: (name: String, triggerEvent: String, actionKind: String, targetNodeId: String, hazardClass: String) -> Unit,
+    showTopBar: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
@@ -73,20 +74,22 @@ fun AmbientFleetScreen(
         modifier = modifier
             .fillMaxSize()
             .background(c.bg)
-            .navigationBarsPadding(),
+            .then(if (showTopBar) Modifier.navigationBarsPadding() else Modifier),
     ) {
-        AuraTopBar(
-            title = "Devices & Ambient Fleet",
-            subtitle = "${fleetState.nodes.size} fleet nodes",
-            onNavigateBack = onBack,
-            actions = {
-                AuraIconAction(
-                    icon = AuraIcons.Retry,
-                    contentDescription = "Refresh",
-                    onClick = onRefresh,
-                )
-            },
-        )
+        if (showTopBar) {
+            AuraTopBar(
+                title = "Devices & Ambient Fleet",
+                subtitle = "${fleetState.nodes.size} fleet nodes",
+                onNavigateBack = onBack,
+                actions = {
+                    AuraIconAction(
+                        icon = AuraIcons.Retry,
+                        contentDescription = "Refresh",
+                        onClick = onRefresh,
+                    )
+                },
+            )
+        }
 
         AuraTabStrip(
             tabs = AmbientFleetTab.entries.map { tab ->

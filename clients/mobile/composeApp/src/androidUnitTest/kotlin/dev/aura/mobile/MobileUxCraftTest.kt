@@ -53,15 +53,16 @@ class MobileUxCraftTest {
         val state = WorkspaceHubState(
             showLiveAgents = true,
             liveAgentsCount = 2,
-            showOperationsHub = true,
-            pendingHandoffsCount = 3,
             showLiveCanvas = true,
             canvasPanelCount = 1,
-            showIntegrations = true,
-            showReviewerSafety = false,
-            reviewerAlertCount = 5,
-            showHealthEvolution = true,
+            showOperationsHub = true,
+            pendingHandoffsCount = 3,
+            showActiveNodes = true,
+            onlineNodesCount = 2,
+            totalNodesCount = 3,
+            haltedNodesCount = 1,
             showSmartHome = false,
+            showHealthEvolution = true,
             openApprovalsCount = 4,
         )
 
@@ -70,14 +71,14 @@ class MobileUxCraftTest {
         assertEquals(
             listOf(
                 WorkspaceModuleId.LIVE_AGENTS,
-                WorkspaceModuleId.OPERATIONS_HUB,
                 WorkspaceModuleId.LIVE_CANVAS,
-                WorkspaceModuleId.INTEGRATIONS,
+                WorkspaceModuleId.OPERATIONS_HUB,
+                WorkspaceModuleId.ACTIVE_NODES,
                 WorkspaceModuleId.HEALTH_EVOLUTION,
             ),
             ids,
         )
-        assertEquals(6, workspaceAttentionCount(state))
+        assertEquals(7, workspaceAttentionCount(state))
     }
 
     @Test
@@ -110,7 +111,7 @@ class MobileUxCraftTest {
         val hubState = buildWorkspaceHubState(uiState)
         assertTrue(hubState.showLiveCanvas)
         assertEquals(1, hubState.canvasPanelCount)
-        assertTrue(hubState.showReviewerSafety)
+        assertTrue(hubState.showActiveNodes)
         assertFalse(hubState.showHealthEvolution)
         assertTrue(hubState.showSmartHome)
         assertEquals(AppRoute.WORKSPACE_HUB, uiState.route)

@@ -8,6 +8,11 @@ import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
 import dev.aura.mobile.protocol.AppApiException
 import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.ExecutionTarget
+import dev.aura.mobile.protocol.NodeResumeRequest
+import dev.aura.mobile.protocol.NodeResumeResponse
+import dev.aura.mobile.protocol.OperationChallengeRequest
+import dev.aura.mobile.protocol.OperationPreviewRequest
 import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.ResolveApprovalRequest
 import dev.aura.mobile.protocol.ResolveApprovalResponse
@@ -22,6 +27,8 @@ import dev.aura.mobile.storage.OutboxState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 data class VerifiedPairingServer(
     val uri: PairingUri,
@@ -155,6 +162,7 @@ class OutboxCoordinator(
         tierHint: String? = null,
         effortHint: String? = null,
         skill: String? = null,
+        executionTarget: ExecutionTarget? = null,
     ): OutboxMessage {
         val key = "msg_${HexCodec.encodeLower(PlatformCrypto.randomBytes(16))}"
         val message = OutboxMessage(
@@ -165,6 +173,7 @@ class OutboxCoordinator(
             tierHint = tierHint,
             effortHint = effortHint,
             skill = skill,
+            executionTarget = executionTarget,
             state = OutboxState.QUEUED,
             attempts = 0,
             createdAtMs = nowMs(),
@@ -191,6 +200,7 @@ class OutboxCoordinator(
                         tierHint = item.tierHint,
                         effortHint = item.effortHint,
                         skill = item.skill,
+                        executionTarget = item.executionTarget,
                     ),
                     idempotencyKey = item.idempotencyKey,
                 )
@@ -200,13 +210,25 @@ class OutboxCoordinator(
                 if (e.isRevokedOrExpired) {
                     throw e
                 }
+                val isRemoteTargetConflict = e.statusCode == 409 && (
+                    e.errorCode == "remote_node_offline" ||
+                        e.errorCode == "remote_node_halted"
+                    )
                 val terminal = e.statusCode in 400..499 && e.statusCode != 429
+                val errorText = when {
+                    e.errorCode == "remote_node_offline" -> "Target node is offline. Switch to Station or reconnect the node."
+                    e.errorCode == "remote_node_halted" -> "Target node is halted by Panic Kill-Switch. Resume the node or switch to Station."
+                    else -> e.message
+                }
                 localStore.markOutboxState(
                     idempotencyKey = item.idempotencyKey,
                     state = if (terminal) OutboxState.FAILED else OutboxState.QUEUED,
                     attempts = nextAttempts,
-                    lastError = e.message,
+                    lastError = errorText,
                 )
+                if (isRemoteTargetConflict) {
+                    throw e
+                }
                 if (!terminal) break
             } catch (e: Exception) {
                 localStore.markOutboxState(
@@ -297,6 +319,63 @@ class ApprovalCoordinator(
         )
         localStore.upsertApproval(card.copy(state = "resolved", decision = response.decision))
         return response
+    }
+
+    suspend fun resumeNodeWithBiometric(
+        deviceId: String,
+        deviceDisplayName: String = deviceId,
+    ): NodeResumeResponse {
+        val paired = requireNotNull(credentialStore.load()) { "device not paired" }
+        val preview = api.previewOperation(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            operationId = "nodes.resume",
+            request = OperationPreviewRequest(
+                input = buildJsonObject { put("device_id", deviceId) },
+            ),
+        )
+        require(preview.requestDigest.length == 64 && preview.previewDigest.length == 64) {
+            "nodes.resume preview missing canonical digests"
+        }
+        val challenge = preview.unlockChallenge ?: api.createOperationChallenge(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            operationId = "nodes.resume",
+            request = OperationChallengeRequest(
+                requestDigest = preview.requestDigest,
+                previewDigest = preview.previewDigest,
+            ),
+        )
+        require(challenge.nonce.length >= 32) {
+            "nodes.resume server challenge missing nonce"
+        }
+        val canonicalBytes = AuraCrypto.buildOperationUnlockMessage(
+            operationId = challenge.operationId.ifBlank { "nodes.resume" },
+            deviceId = challenge.deviceId.ifBlank { paired.deviceId },
+            requestDigest = challenge.requestDigest.ifBlank { preview.requestDigest },
+            previewDigest = challenge.previewDigest.ifBlank { preview.previewDigest },
+            nonce = challenge.nonce,
+        )
+        val sig = hardwareKeyStore.signApprovalUnlock(
+            canonicalMessage = canonicalBytes,
+            promptTitle = "Resume $deviceDisplayName",
+            promptSubtitle = "Verify biometrics to clear Panic Halt on this node",
+        )
+        val proof = UnlockProof(
+            nonce = challenge.nonce,
+            sigFormat = sig.sigFormat,
+            signatureB64 = sig.signatureB64,
+        )
+        return api.resumeNode(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            deviceId = deviceId,
+            request = NodeResumeRequest(
+                requestDigest = preview.requestDigest,
+                previewDigest = preview.previewDigest,
+                unlockProof = proof,
+            ),
+        )
     }
 }
 

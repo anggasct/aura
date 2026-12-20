@@ -2,10 +2,12 @@ package dev.aura.mobile.protocol
 
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -213,6 +215,138 @@ data class NodeNotificationFilter(
     @SerialName("package_name") val packageName: String,
     val mode: String,
     @SerialName("updated_at_ms") val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+data class IssuePairCodeRequest(
+    @SerialName("requested_role") val requestedRole: String = "companion",
+    @SerialName("include_mesh") val includeMesh: Boolean = false,
+    @SerialName("suggested_name") val suggestedName: String? = null,
+)
+
+@Serializable
+data class IssuePairCodeResponse(
+    val code: String = "",
+    val uri: String = "",
+    @SerialName("cli_command") val cliCommand: String = "",
+    @SerialName("requested_role") val requestedRole: String = "companion",
+    @SerialName("include_mesh") val includeMesh: Boolean = false,
+    val fingerprint: String = "",
+    @SerialName("expires_at") val expiresAt: String = "",
+)
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class NodeWorkspaceSummary(
+    @JsonNames("alias")
+    @SerialName("workspace_alias") val alias: String = "",
+    val label: String = "",
+    @SerialName("root_path") val rootPath: String = "",
+    @SerialName("read_only") val readOnly: Boolean = false,
+    @SerialName("sandbox_posture") val sandboxPosture: String = "host_os_core",
+    @SerialName("owner_enabled") val ownerEnabled: Boolean = false,
+    @SerialName("manifest_sha256") val manifestSha256: String = "",
+) {
+    val displayLabel: String
+        get() = label.ifBlank { alias }
+}
+
+@Serializable
+data class NodeTargetItem(
+    @SerialName("device_id") val deviceId: String,
+    val name: String = "",
+    @SerialName("device_role") val deviceRole: String = "companion",
+    @SerialName("os_platform") val osPlatform: String = "",
+    val online: Boolean = false,
+    @SerialName("remote_exec_enabled") val remoteExecEnabled: Boolean = false,
+    @SerialName("panic_halted") val panicHalted: Boolean = false,
+    @SerialName("sandbox_posture") val sandboxPosture: String = "host_os_core",
+    @SerialName("manifest_drift") val manifestDrift: Boolean = false,
+    @SerialName("last_heartbeat_at") val lastHeartbeatAt: String = "",
+    @SerialName("mesh_node_id") val meshNodeId: String = "",
+    @SerialName("mesh_status") val meshStatus: String = "",
+    @SerialName("approved_capabilities") val approvedCapabilities: List<String> = emptyList(),
+    val workspaces: List<NodeWorkspaceSummary> = emptyList(),
+) {
+    val displayName: String
+        get() = name.ifBlank { deviceId }
+
+    val normalizedRole: String
+        get() = when (deviceRole.trim().lowercase()) {
+            "executor" -> "executor"
+            "standalone" -> "standalone"
+            else -> "companion"
+        }
+
+    val roleLabel: String
+        get() = when (normalizedRole) {
+            "executor" -> "Executor"
+            "standalone" -> "Standalone"
+            else -> "Companion"
+        }
+
+    val isSelectableRemoteTarget: Boolean
+        get() = remoteExecEnabled || normalizedRole == "executor" || normalizedRole == "standalone"
+
+    val approvedWorkspaces: List<NodeWorkspaceSummary>
+        get() = workspaces.filter { it.ownerEnabled }
+
+    val isReadyForExecution: Boolean
+        get() = online && !panicHalted && remoteExecEnabled && !manifestDrift
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class NodeTargetsResponse(
+    @JsonNames("nodes")
+    val targets: List<NodeTargetItem> = emptyList(),
+)
+
+@Serializable
+data class NodePresenceChangedPayload(
+    @SerialName("device_id") val deviceId: String,
+    val name: String = "",
+    @SerialName("device_role") val deviceRole: String = "",
+    val online: Boolean = false,
+    @SerialName("remote_exec_enabled") val remoteExecEnabled: Boolean = false,
+    @SerialName("panic_halted") val panicHalted: Boolean = false,
+    @SerialName("sandbox_posture") val sandboxPosture: String = "",
+    @SerialName("manifest_drift") val manifestDrift: Boolean? = null,
+    val workspaces: List<NodeWorkspaceSummary>? = null,
+)
+
+@Serializable
+data class NodeWorkspaceApproveResponse(
+    @SerialName("approval_token_id") val approvalTokenId: String = "",
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("workspace_alias") val workspaceAlias: String = "",
+    val state: String = "pending",
+)
+
+@Serializable
+data class NodeWorkspaceDisableResponse(
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("workspace_alias") val workspaceAlias: String = "",
+    @SerialName("owner_enabled") val ownerEnabled: Boolean = false,
+)
+
+@Serializable
+data class NodePanicResponse(
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("panic_halted") val panicHalted: Boolean = true,
+)
+
+@Serializable
+data class NodeResumeRequest(
+    @SerialName("request_digest") val requestDigest: String,
+    @SerialName("preview_digest") val previewDigest: String,
+    @SerialName("unlock_proof") val unlockProof: UnlockProof,
+)
+
+@Serializable
+data class NodeResumeResponse(
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("panic_halted") val panicHalted: Boolean = false,
 )
 
 fun canonicalizeJsonElement(element: JsonElement?): String {

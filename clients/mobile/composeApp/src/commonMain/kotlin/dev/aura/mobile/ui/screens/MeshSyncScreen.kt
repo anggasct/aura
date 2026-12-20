@@ -45,6 +45,7 @@ fun MeshSyncScreen(
     onApprovePeer: (nodeId: String) -> Unit,
     onRevokePeer: (nodeId: String) -> Unit,
     onFailoverLeader: (targetNodeId: String) -> Unit,
+    onPairMeshNode: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
@@ -131,14 +132,28 @@ fun MeshSyncScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = c.ink3,
                     )
-                    AuraActionButton(
-                        label = if (state.syncing) "Syncing…" else "Sync Now",
-                        onClick = onSyncNow,
-                        variant = AuraButtonVariant.Primary,
-                        fullWidth = true,
-                        enabled = !state.syncing,
-                        leadingIcon = AuraIcons.Retry,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+                    ) {
+                        AuraActionButton(
+                            label = if (state.syncing) "Syncing…" else "Sync Now",
+                            onClick = onSyncNow,
+                            variant = AuraButtonVariant.Secondary,
+                            fullWidth = true,
+                            enabled = !state.syncing,
+                            leadingIcon = AuraIcons.Retry,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AuraActionButton(
+                            label = "+ Pair Mesh Node",
+                            onClick = onPairMeshNode,
+                            variant = AuraButtonVariant.Primary,
+                            fullWidth = true,
+                            leadingIcon = AuraIcons.Plus,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
 

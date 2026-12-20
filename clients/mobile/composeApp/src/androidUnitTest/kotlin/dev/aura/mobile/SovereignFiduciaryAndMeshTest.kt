@@ -538,18 +538,17 @@ class SovereignFiduciaryAndMeshTest {
         assertTrue(store.listMeshPendingCausal().isEmpty())
 
         val hubState = WorkspaceHubState(
-            showFiduciaryCenter = true,
-            fiduciaryAlertCount = 2,
-            showAmbientFleet = true,
-            showPrivacyEdge = true,
-            showMeshSync = true,
-            meshAlertCount = 1,
+            showActiveNodes = true,
+            onlineNodesCount = 2,
+            totalNodesCount = 3,
+            haltedNodesCount = 1,
         )
-        assertEquals(3, workspaceAttentionCount(hubState))
+        assertEquals(1, workspaceAttentionCount(hubState))
         val ids = buildWorkspaceHubItems(hubState).map { it.id }
-        assertTrue(WorkspaceModuleId.FIDUCIARY_CENTER in ids)
-        assertTrue(WorkspaceModuleId.AMBIENT_FLEET in ids)
-        assertTrue(WorkspaceModuleId.PRIVACY_EDGE in ids)
-        assertTrue(WorkspaceModuleId.MESH_SYNC in ids)
+        assertTrue(WorkspaceModuleId.ACTIVE_NODES in ids)
+        val settingsDests = dev.aura.mobile.ui.state.buildSettingsNavigationDestinations()
+        assertTrue(dev.aura.mobile.ui.state.SettingsDestinationId.FIDUCIARY_CENTER in settingsDests)
+        assertTrue(dev.aura.mobile.ui.state.SettingsDestinationId.PRIVACY_EDGE in settingsDests)
+        assertTrue(dev.aura.mobile.ui.state.SettingsDestinationId.MESH_SYNC in settingsDests)
     }
 }

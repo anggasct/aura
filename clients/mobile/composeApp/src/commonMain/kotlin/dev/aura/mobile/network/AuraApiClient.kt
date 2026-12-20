@@ -38,7 +38,10 @@ import dev.aura.mobile.protocol.ConfigSchemaFetchResult
 import dev.aura.mobile.protocol.ConfigValidateRequest
 import dev.aura.mobile.protocol.ContinueSessionResponse
 import dev.aura.mobile.protocol.DeleteSessionResponse
+import dev.aura.mobile.protocol.ExecutionTarget
 import dev.aura.mobile.protocol.IdentityProof
+import dev.aura.mobile.protocol.IssuePairCodeRequest
+import dev.aura.mobile.protocol.IssuePairCodeResponse
 import dev.aura.mobile.protocol.ListApprovalsResponse
 import dev.aura.mobile.protocol.ListClarificationsResponse
 import dev.aura.mobile.protocol.ListSessionsResponse
@@ -52,6 +55,12 @@ import dev.aura.mobile.protocol.NodeCapabilityEnableResponse
 import dev.aura.mobile.protocol.NodeEventBatchRequest
 import dev.aura.mobile.protocol.NodeEventBatchResponse
 import dev.aura.mobile.protocol.NodeEventFrame
+import dev.aura.mobile.protocol.NodePanicResponse
+import dev.aura.mobile.protocol.NodeResumeRequest
+import dev.aura.mobile.protocol.NodeResumeResponse
+import dev.aura.mobile.protocol.NodeTargetsResponse
+import dev.aura.mobile.protocol.NodeWorkspaceApproveResponse
+import dev.aura.mobile.protocol.NodeWorkspaceDisableResponse
 import dev.aura.mobile.protocol.OperationChallengeRequest
 import dev.aura.mobile.protocol.OperationChallengeView
 import dev.aura.mobile.protocol.OperationExecuteOutcome
@@ -63,6 +72,8 @@ import dev.aura.mobile.protocol.OperationResultView
 import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.PairRedeemResponse
 import dev.aura.mobile.protocol.PairStatusResponse
+import dev.aura.mobile.protocol.PatchSessionRequest
+import dev.aura.mobile.protocol.PatchSessionResponse
 import dev.aura.mobile.protocol.PersonasResponse
 import dev.aura.mobile.protocol.PreviewStaleEnvelope
 import dev.aura.mobile.protocol.PushRegistrationRequest
@@ -116,6 +127,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 
@@ -145,6 +157,20 @@ class AuraApiClient(
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/identity"
         val response = httpClient.get(url) {
             parameter("nonce", nonceHex)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun issuePairCode(
+        baseUrl: String,
+        credential: String,
+        request: IssuePairCodeRequest,
+    ): IssuePairCodeResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/pair/code"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(IssuePairCodeRequest.serializer(), request))
         }
         return decodeOrThrow(response)
     }
@@ -435,6 +461,22 @@ class AuraApiClient(
         }
     }
 
+    suspend fun patchSessionExecutionTarget(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        executionTarget: ExecutionTarget,
+    ): PatchSessionResponse {
+        val encodedSession = encodeSafeSessionPath(sessionId)
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$encodedSession"
+        val response = httpClient.patch(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(PatchSessionRequest.serializer(), PatchSessionRequest(executionTarget)))
+        }
+        return decodeOrThrow(response)
+    }
+
     suspend fun setDeliveryMode(
         baseUrl: String,
         credential: String,
@@ -672,6 +714,76 @@ class AuraApiClient(
             header(HttpHeaders.Authorization, "Bearer $credential")
         }
         return decodeOrThrow<CanvasPanelEnvelope>(response).panel
+    }
+
+    suspend fun listNodeTargets(
+        baseUrl: String,
+        credential: String,
+    ): NodeTargetsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/targets"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun approveNodeWorkspace(
+        baseUrl: String,
+        credential: String,
+        deviceId: String,
+        workspaceAlias: String,
+    ): NodeWorkspaceApproveResponse {
+        val safeDeviceId = requireSafePathSegment(deviceId, "device_id")
+        val safeAlias = requireSafePathSegment(workspaceAlias, "workspace_alias")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$safeDeviceId/workspaces/$safeAlias/approve"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun disableNodeWorkspace(
+        baseUrl: String,
+        credential: String,
+        deviceId: String,
+        workspaceAlias: String,
+    ): NodeWorkspaceDisableResponse {
+        val safeDeviceId = requireSafePathSegment(deviceId, "device_id")
+        val safeAlias = requireSafePathSegment(workspaceAlias, "workspace_alias")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$safeDeviceId/workspaces/$safeAlias/disable"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun panicNode(
+        baseUrl: String,
+        credential: String,
+        deviceId: String,
+    ): NodePanicResponse {
+        val safeDeviceId = requireSafePathSegment(deviceId, "device_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$safeDeviceId/panic"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun resumeNode(
+        baseUrl: String,
+        credential: String,
+        deviceId: String,
+        request: NodeResumeRequest,
+    ): NodeResumeResponse {
+        val safeDeviceId = requireSafePathSegment(deviceId, "device_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/node/$safeDeviceId/resume"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(NodeResumeRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
     }
 
     suspend fun getNodeCapabilities(
@@ -1080,6 +1192,42 @@ class AuraApiClient(
             setBody(AuraWireJson.encodeToString(SystemRestartRequest.serializer(), request))
         }
         return decodeOrThrow(response)
+    }
+
+    private fun requireSafePathSegment(raw: String, label: String): String {
+        require(raw.isNotEmpty() && raw.length <= 128) { "invalid $label" }
+        require(raw != "." && raw != "..") { "invalid $label" }
+        for (ch in raw) {
+            require(
+                ch.code > 0x20 &&
+                    ch.code != 0x7F &&
+                    ch != '/' &&
+                    ch != '\\' &&
+                    ch != '?' &&
+                    ch != '#' &&
+                    ch != '%',
+            ) { "invalid $label" }
+        }
+        return raw.encodeURLPathPart()
+    }
+
+    private fun encodeSafeSessionPath(raw: String): String {
+        require(raw.isNotEmpty() && raw.length <= 256) { "invalid session_id" }
+        for (ch in raw) {
+            require(
+                ch.code > 0x20 &&
+                    ch.code != 0x7F &&
+                    ch != '\\' &&
+                    ch != '?' &&
+                    ch != '#' &&
+                    ch != '%',
+            ) { "invalid session_id" }
+        }
+        val segments = raw.split('/')
+        require(segments.isNotEmpty() && segments.all { it.isNotEmpty() && it != "." && it != ".." }) {
+            "invalid session_id"
+        }
+        return segments.joinToString("/") { it.encodeURLPathPart() }
     }
 
     private suspend inline fun <reified T> decodeOrThrow(response: HttpResponse): T {
