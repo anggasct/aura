@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/anggasct/aura/internal/modules/devices"
 	"github.com/anggasct/aura/internal/platform/appdevice"
@@ -41,6 +44,7 @@ func (b *syncBuffer) String() string {
 }
 
 type testDevicesRig struct {
+	db          *sql.DB
 	mod         *devices.Module
 	store       *appdevice.Store
 	identity    *appdevice.ServerIdentity
@@ -98,6 +102,7 @@ func newTestDevicesRig(t *testing.T) *testDevicesRig {
 		t.Fatalf("devices.New: %v", err)
 	}
 	return &testDevicesRig{
+		db:          db,
 		mod:         mod,
 		store:       store,
 		identity:    identity,
@@ -212,16 +217,18 @@ func TestDevicesStatusPairRenameGrantRevoke(t *testing.T) {
 	}
 
 	listRes := invokeDevicesOp(t, mod, operation.SurfaceChat, "devices.list", map[string]any{})
-	var listRows []struct {
-		ID     string `json:"id"`
-		Name   string `json:"name"`
-		Status string `json:"status"`
+	var listPayload struct {
+		Rows []struct {
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		} `json:"rows"`
 	}
-	if err := json.Unmarshal(listRes.Data, &listRows); err != nil {
+	if err := json.Unmarshal(listRes.Data, &listPayload); err != nil {
 		t.Fatalf("unmarshal list: %v", err)
 	}
-	if len(listRows) != 1 || listRows[0].ID != polled.DeviceID || listRows[0].Name != "Pixel 9" || listRows[0].Status != "active" {
-		t.Fatalf("unexpected list: %+v", listRows)
+	if len(listPayload.Rows) != 1 || listPayload.Rows[0].ID != polled.DeviceID || listPayload.Rows[0].Name != "Pixel 9" || listPayload.Rows[0].Status != "active" {
+		t.Fatalf("unexpected list: %+v", listPayload.Rows)
 	}
 
 	renameRes := invokeDevicesOp(t, mod, operation.SurfaceCLI, "devices.rename", map[string]any{
@@ -361,4 +368,124 @@ func TestDevicesPairWaitBootstrapsViaCLI(t *testing.T) {
 	if err != nil || claimed.State != appdevice.PairingStateApproved || claimed.Credential == "" {
 		t.Fatalf("ClaimPairingStatus = %+v, %v", claimed, err)
 	}
+}
+
+func runDevicesCLI(t *testing.T, reg *operation.Registry, args ...string) string {
+	t.Helper()
+	open := func(_ *cobra.Command, _ *operation.Descriptor, run func(context.Context, operation.Invoker) error) error {
+		return run(t.Context(), reg)
+	}
+	cmds, err := operation.Commands([]operation.Catalog{devices.Catalog()}, open)
+	if err != nil {
+		t.Fatalf("operation.Commands: %v", err)
+	}
+	root := &cobra.Command{Use: "aura", SilenceUsage: true, SilenceErrors: true}
+	root.AddCommand(cmds...)
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetArgs(args)
+	if err := root.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("CLI %v failed: %v", args, err)
+	}
+	return out.String()
+}
+
+func TestDevicesListThroughOperationRegistry(t *testing.T) {
+	t.Parallel()
+	rig := newTestDevicesRig(t)
+	opRig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       rig.db,
+		Catalogs: []operation.Catalog{devices.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return rig.mod.Bindings() },
+	})
+	caller := operation.Caller{
+		Surface:     operation.SurfaceChat,
+		PrincipalID: principal.OwnerID,
+		Class:       principal.ClassOwner,
+		Direct:      true,
+	}
+
+	t.Run("empty paired devices return rows array and render table", func(t *testing.T) {
+		res, err := opRig.Registry.Invoke(t.Context(), "devices.list", &operation.Call{
+			Caller: caller,
+			Input:  json.RawMessage(`{}`),
+		})
+		if err != nil {
+			t.Fatalf("Invoke(devices.list) empty failed: %v", err)
+		}
+		var env map[string]json.RawMessage
+		if err := json.Unmarshal(res.Data, &env); err != nil {
+			t.Fatalf("result is not a JSON object (%s): %v", string(res.Data), err)
+		}
+		rawRows, ok := env["rows"]
+		if !ok || string(bytes.TrimSpace(rawRows)) != "[]" {
+			t.Fatalf("expected empty rows array, got %s", string(res.Data))
+		}
+		rendered := runDevicesCLI(t, opRig.Registry, "devices", "list")
+		if !strings.Contains(rendered, "ID\tNAME\tPLATFORM") {
+			t.Fatalf("CLI devices list rendered %q, want header", rendered)
+		}
+	})
+
+	setupCode, _, err := rig.store.CreatePairingCode(t.Context(), principal.OwnerID, "cli:"+principal.OwnerID)
+	if err != nil {
+		t.Fatalf("CreatePairingCode: %v", err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	redeemRes, err := rig.store.RedeemPairingCode(t.Context(), &appdevice.RedeemPairingRequest{
+		SetupCode:             setupCode,
+		DeviceName:            "Pixel 10",
+		Platform:              appdevice.PlatformAndroid,
+		PublicKeyAlg:          appdevice.KeyAlgEd25519,
+		PublicKeyB64:          base64.StdEncoding.EncodeToString(pub),
+		RequestedCapabilities: []string{appdevice.CapabilityChat},
+	})
+	if err != nil {
+		t.Fatalf("RedeemPairingCode: %v", err)
+	}
+	if _, err := rig.resolver.Resolve(t.Context(), &durable.ResolveApprovalCardRequest{
+		TokenID:         redeemRes.ApprovalCard.TokenID,
+		Action:          durable.ApprovalActionApprove,
+		Channel:         "cli",
+		Actor:           principal.OwnerID,
+		ResolvedBy:      principal.OwnerID,
+		ArgumentsDigest: redeemRes.ApprovalCard.ArgumentsDigest,
+		CheckDigest:     true,
+	}); err != nil {
+		t.Fatalf("Resolve pairing card: %v", err)
+	}
+	polled, err := rig.store.ClaimPairingStatus(t.Context(), redeemRes.Request.ID, redeemRes.PollToken)
+	if err != nil || polled.DeviceID == "" {
+		t.Fatalf("ClaimPairingStatus = (%+v, %v)", polled, err)
+	}
+
+	t.Run("non-empty paired devices return populated rows and render table", func(t *testing.T) {
+		res, err := opRig.Registry.Invoke(t.Context(), "devices.list", &operation.Call{
+			Caller: caller,
+			Input:  json.RawMessage(`{}`),
+		})
+		if err != nil {
+			t.Fatalf("Invoke(devices.list) populated failed: %v", err)
+		}
+		var payload struct {
+			Rows []struct {
+				ID     string `json:"id"`
+				Name   string `json:"name"`
+				Status string `json:"status"`
+			} `json:"rows"`
+		}
+		if err := json.Unmarshal(res.Data, &payload); err != nil {
+			t.Fatalf("unmarshal devices.list rows: %v (%s)", err, string(res.Data))
+		}
+		if len(payload.Rows) != 1 || payload.Rows[0].ID != polled.DeviceID || payload.Rows[0].Name != "Pixel 10" || payload.Rows[0].Status != "active" {
+			t.Fatalf("unexpected devices.list rows: %+v", payload.Rows)
+		}
+		rendered := runDevicesCLI(t, opRig.Registry, "devices", "list")
+		if !strings.Contains(rendered, polled.DeviceID) || !strings.Contains(rendered, "Pixel 10") {
+			t.Fatalf("CLI devices list missing device %s: %q", polled.DeviceID, rendered)
+		}
+	})
 }

@@ -178,7 +178,7 @@ func (m *Module) runList(ctx context.Context, _ *operation.Call) (operation.Resu
 			Status:       status,
 		})
 	}
-	return operation.JSONResult(rows)
+	return operation.JSONResult(map[string]any{"rows": rows})
 }
 
 func (m *Module) runPair(ctx context.Context, call *operation.Call) (operation.Result, error) {

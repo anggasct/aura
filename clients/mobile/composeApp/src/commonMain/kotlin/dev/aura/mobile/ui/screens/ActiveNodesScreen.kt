@@ -173,7 +173,7 @@ fun ActiveNodesScreen(
                                 subtitle = "Pair an Executor laptop or Standalone Mesh workstation to run remote workspace tasks directly from chat.",
                             )
                             AuraActionButton(
-                                label = "+ Add / Pair Node",
+                                label = "Add / Pair Node",
                                 variant = AuraButtonVariant.Primary,
                                 fullWidth = true,
                                 leadingIcon = AuraIcons.Plus,

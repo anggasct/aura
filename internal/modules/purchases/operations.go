@@ -174,7 +174,10 @@ func (o *Operations) handleList(ctx context.Context, call *operation.Call) (oper
 	if err != nil {
 		return operation.Result{}, err
 	}
-	return marshalOpResult(orders)
+	if orders == nil {
+		orders = []Order{}
+	}
+	return marshalOpResult(map[string]any{"rows": orders})
 }
 
 func (o *Operations) handleShow(ctx context.Context, call *operation.Call) (operation.Result, error) {

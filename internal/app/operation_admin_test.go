@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"log/slog"
 	"strings"
@@ -138,7 +139,8 @@ func TestAdministrationChatCommandsOnlyInDirectChatsForTheOwner(t *testing.T) {
 
 		for _, text := range ownerCommands {
 			lines := chatRig.say(t, ownerDM, text)
-			if len(lines) == 0 || strings.Contains(strings.Join(lines, "\n"), "command_denied") || strings.Contains(strings.Join(lines, "\n"), "command_scope") {
+			joined := strings.Join(lines, "\n")
+			if len(lines) == 0 || strings.Contains(joined, "command_denied") || strings.Contains(joined, "command_scope") || strings.Contains(joined, "operation_failed") {
 				t.Errorf("%s owner DM %q = %v, want success", channel, text, lines)
 			}
 			nonDirect := chatRig.say(t, ownerGroup, text)
@@ -298,4 +300,58 @@ func TestAdministrationTransactionalOperationsWriteOnlyInsideCommit(t *testing.T
 			Input:    json.RawMessage(`{}`),
 		})
 	})
+}
+
+func TestOutputTableReadOperationsReturnJSONObjectWithRows(t *testing.T) {
+	t.Parallel()
+	rig := newRegistryRig(t, nil)
+	caller := operation.Caller{
+		Surface:     operation.SurfaceCLI,
+		PrincipalID: principal.OwnerID,
+		Class:       principal.ClassOwner,
+	}
+	checked := 0
+	for _, desc := range rig.Registry.Descriptors() {
+		if desc.Output.Kind != operation.OutputTable || desc.Risk != operation.RiskRead {
+			continue
+		}
+		hasRequired := false
+		for _, p := range desc.Params {
+			if p.Required {
+				hasRequired = true
+				break
+			}
+		}
+		if hasRequired {
+			continue
+		}
+		t.Run(desc.ID, func(t *testing.T) {
+			res, err := rig.Registry.Invoke(t.Context(), desc.ID, &operation.Call{
+				Caller: caller,
+				Input:  json.RawMessage(`{}`),
+			})
+			if err != nil {
+				if strings.Contains(err.Error(), "not a JSON object") {
+					t.Fatalf("Invoke(%s) returned non-object result: %v", desc.ID, err)
+				}
+				return
+			}
+			var env map[string]json.RawMessage
+			if uErr := json.Unmarshal(res.Data, &env); uErr != nil {
+				t.Fatalf("Invoke(%s) data is not a JSON object (%s): %v", desc.ID, string(res.Data), uErr)
+			}
+			rawRows, ok := env["rows"]
+			if !ok {
+				return
+			}
+			trimmed := bytes.TrimSpace(rawRows)
+			if len(trimmed) == 0 || trimmed[0] != '[' {
+				t.Fatalf("Invoke(%s) rows field is not a JSON array: %s", desc.ID, string(res.Data))
+			}
+		})
+		checked++
+	}
+	if checked == 0 {
+		t.Fatal("expected at least one zero-arg OutputTable read operation in registry")
+	}
 }

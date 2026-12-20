@@ -432,7 +432,7 @@ func (m *Module) handleList(ctx context.Context, call *operation.Call) (operatio
 			"updated_at":              p.UpdatedAt.UTC().Format(time.RFC3339),
 		})
 	}
-	return operation.JSONResult(rows)
+	return operation.JSONResult(map[string]any{"rows": rows})
 }
 
 func (m *Module) handleShow(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -494,7 +494,7 @@ func (m *Module) handleRuns(ctx context.Context, call *operation.Call) (operatio
 			"created_at":            entry.CreatedAt.UTC().Format(time.RFC3339),
 		})
 	}
-	return operation.JSONResult(rows)
+	return operation.JSONResult(map[string]any{"rows": rows})
 }
 
 func (m *Module) previewZone(ctx context.Context, call *operation.Call) (operation.Preview, error) {

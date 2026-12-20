@@ -205,7 +205,7 @@ fun DevicesAndNodesScreen(
                 ) {
                     item(key = "add_node_cta") {
                         AuraActionButton(
-                            label = "+ Add / Pair Node",
+                            label = "Add / Pair Node",
                             variant = AuraButtonVariant.Primary,
                             fullWidth = true,
                             leadingIcon = AuraIcons.Plus,
@@ -235,7 +235,7 @@ fun DevicesAndNodesScreen(
                         item(key = "empty") {
                             HubEmptyState(
                                 title = "No devices or nodes paired",
-                                subtitle = "Tap + Add / Pair Node to connect an Executor laptop, Standalone Mesh workstation, or Companion device.",
+                                subtitle = "Tap Add / Pair Node to connect an Executor laptop, Standalone Mesh workstation, or Companion device.",
                             )
                         }
                     } else {
