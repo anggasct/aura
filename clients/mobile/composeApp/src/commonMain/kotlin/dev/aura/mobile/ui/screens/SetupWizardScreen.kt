@@ -47,6 +47,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.domain.LlmProviderPreset
+import dev.aura.mobile.protocol.DiscoveredModel
 import dev.aura.mobile.ui.components.AuraActionButton
 import dev.aura.mobile.ui.components.AuraButtonVariant
 import dev.aura.mobile.ui.components.AuraPillChip
@@ -57,6 +58,7 @@ import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ConfigControlPhase
 import dev.aura.mobile.ui.state.MIN_SETUP_BUDGET_TOKENS
+import dev.aura.mobile.ui.state.ModelDiscoveryHelpers
 import dev.aura.mobile.ui.state.SetupWizardStep
 import dev.aura.mobile.ui.state.SetupWizardUiState
 import dev.aura.mobile.ui.theme.AuraRadius
@@ -73,6 +75,9 @@ fun SetupWizardScreen(
     onUpdateDeviceName: (String) -> Unit,
     onClaimDevice: () -> Unit,
     onSelectProvider: (LlmProviderPreset) -> Unit,
+    onSelectDiscoveredModel: (DiscoveredModel) -> Unit = {},
+    onToggleCustomModelFallback: (Boolean) -> Unit = {},
+    onUpdateModelQuery: (String) -> Unit = {},
     onUpdateModelId: (String) -> Unit,
     onUpdateBaseUrl: (String) -> Unit,
     onUpdateApiKey: (String) -> Unit,
@@ -240,13 +245,6 @@ fun SetupWizardScreen(
                         }
 
                         WizardTextField(
-                            label = "MODEL ID",
-                            value = state.modelId,
-                            onValueChange = onUpdateModelId,
-                            placeholder = state.selectedProvider.defaultModel,
-                            useMono = true,
-                        )
-                        WizardTextField(
                             label = "BASE URL",
                             value = state.baseUrl,
                             onValueChange = onUpdateBaseUrl,
@@ -275,7 +273,16 @@ fun SetupWizardScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    if (res.ok) "Connection verified (${res.status})" else (res.message ?: "Probe failed"),
+                                    if (res.ok) {
+                                        val countNote = if (res.discoveredModels.isNotEmpty()) {
+                                            " · ${res.discoveredModels.size} models discovered"
+                                        } else {
+                                            ""
+                                        }
+                                        "Connected (${res.status})$countNote"
+                                    } else {
+                                        res.message ?: "Probe failed"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (res.ok) c.ok else c.danger,
                                 )
@@ -286,12 +293,89 @@ fun SetupWizardScreen(
                             }
                         }
 
+                        if (state.discoveredModels.isNotEmpty()) {
+                            val filtered = remember(state.discoveredModels, state.modelQuery) {
+                                ModelDiscoveryHelpers.filterModels(state.discoveredModels, state.modelQuery)
+                            }
+                            if (state.discoveredModels.size > 5) {
+                                WizardTextField(
+                                    label = "SEARCH DISCOVERED MODELS",
+                                    value = state.modelQuery,
+                                    onValueChange = onUpdateModelQuery,
+                                    placeholder = "Filter models…",
+                                    useMono = true,
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                filtered.take(12).forEach { model ->
+                                    val selected = state.modelId == model.id
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(AuraRadius.Sm))
+                                            .background(if (selected) c.surface2 else c.bg)
+                                            .border(
+                                                if (selected) 1.5.dp else 1.dp,
+                                                if (selected) c.ok else c.hairline,
+                                                RoundedCornerShape(AuraRadius.Sm),
+                                            )
+                                            .clickable(role = Role.Button) { onSelectDiscoveredModel(model) }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                model.displayName?.takeIf { it.isNotBlank() } ?: model.id,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = c.ink,
+                                            )
+                                            val caps = buildList {
+                                                ModelDiscoveryHelpers.formatContextTokensBadge(model.contextTokens)?.let(::add)
+                                                if (model.capabilities?.vision == true) add("Vision")
+                                                if (model.capabilities?.tools == true) add("Tools")
+                                                if (model.capabilities?.reasoning == true) add("Reasoning")
+                                            }.joinToString(" · ")
+                                            if (caps.isNotBlank()) {
+                                                Text(caps, style = TextStyle(fontFamily = mono, fontSize = 11.sp, color = c.ink3))
+                                            }
+                                        }
+                                        AuraPillChip(
+                                            label = if (selected) "Primary" else "Select",
+                                            compact = true,
+                                            selected = selected,
+                                            accentColor = c.ok,
+                                            onClick = { onSelectDiscoveredModel(model) },
+                                        )
+                                    }
+                                }
+                            }
+                            AuraPillChip(
+                                label = if (state.showCustomModelFallback) "Hide Custom Model ID" else "+ Custom Model ID…",
+                                compact = true,
+                                onClick = { onToggleCustomModelFallback(!state.showCustomModelFallback) },
+                            )
+                        }
+
+                        if (state.showCustomModelFallback || !state.discoverySupported || (state.connectionTest != null && state.discoveredModels.isEmpty())) {
+                            if (!state.discoveryNote.isNullOrBlank()) {
+                                Text(state.discoveryNote, style = MaterialTheme.typography.bodySmall, color = c.ink3)
+                            }
+                            WizardTextField(
+                                label = "CUSTOM MODEL ID",
+                                value = state.modelId,
+                                onValueChange = onUpdateModelId,
+                                placeholder = state.selectedProvider.defaultModel,
+                                useMono = true,
+                            )
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             AuraActionButton(
-                                label = "Test Connection",
+                                label = "Connect & Discover",
                                 leadingIcon = AuraIcons.Plug,
                                 fullWidth = true,
                                 onClick = onTestProviderConnection,

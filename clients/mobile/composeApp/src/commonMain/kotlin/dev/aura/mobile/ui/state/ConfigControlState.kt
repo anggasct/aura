@@ -9,6 +9,8 @@ import dev.aura.mobile.protocol.ConfigSchemaFieldMeta
 import dev.aura.mobile.protocol.DiscoverModelsRequest
 import dev.aura.mobile.protocol.DiscoverModelsResponse
 import dev.aura.mobile.protocol.DiscoveredModel
+import dev.aura.mobile.protocol.LegacyFileSecretItem
+import dev.aura.mobile.protocol.SecretMigrateResponse
 import dev.aura.mobile.protocol.TestConnectionResponse
 import dev.aura.mobile.protocol.VaultSecretMeta
 import kotlinx.serialization.json.JsonArray
@@ -27,15 +29,130 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import kotlin.math.roundToLong
 
-enum class ConfigSectionTab(val label: String, val subtitle: String) {
-    MODELS_BUDGET("Models & Budget", "Providers, models, routes & spend caps"),
-    PERSONAS_STAFF("Personas & Staff", "Inline soul, token budgets, routes & bindings"),
-    SECRETS_VAULT("Secrets Vault", "Write-only encrypted vault:// credentials"),
-    CHANNELS("Channels", "Discord, Telegram, Email & App push"),
-    SECURITY_APPROVALS("Security & Approvals", "Approval mode, sandbox, reviewer & devices"),
-    BROADCAST_QUIET_HOURS("Broadcast & Quiet Hours", "Timezone, quiet hours, digests & routing"),
-    ADVANCED_INSPECTOR("Advanced Inspector", "All schema sections, provenance, diffs & YAML"),
-    REVISIONS("Revisions", "Audit history, snapshots & forward rollback"),
+enum class ConfigSectionTab(
+    val label: String,
+    val subtitle: String,
+    val sectionKeys: List<String> = emptyList(),
+) {
+    MODELS_BUDGET(
+        label = "Models & Budget",
+        subtitle = "Connected providers, 1-tap roles, adaptive routing & spend caps",
+        sectionKeys = listOf("models", "model_routes", "usage"),
+    ),
+    PERSONAS_STAFF(
+        label = "Personas & Staff",
+        subtitle = "Personas, bindings, Chief of Staff, subagents & Command Center",
+        sectionKeys = listOf("agents", "bindings", "staff", "children", "command_center"),
+    ),
+    SECRETS_VAULT(
+        label = "Secrets Vault",
+        subtitle = "Encrypted vault:// credentials & legacy file:// migration",
+    ),
+    CHANNELS(
+        label = "Channels",
+        subtitle = "Discord, Telegram, Slack, Matrix, Email multi-account, App & HTTP",
+        sectionKeys = listOf("channels"),
+    ),
+    SELF_IMPROVEMENT(
+        label = "Self-Improvement",
+        subtitle = "Live hot-reload cycles, per-zone autonomy, budgets & limitations",
+        sectionKeys = listOf("self_improvement", "limitations"),
+    ),
+    MEMORY_KNOWLEDGE(
+        label = "Memory & Knowledge",
+        subtitle = "Owner profile, memory, embeddings, context, skills & plans",
+        sectionKeys = listOf("owner", "memory", "profile", "context", "knowledge", "skills", "plan"),
+    ),
+    VOICE_MEDIA(
+        label = "Voice & Media",
+        subtitle = "Speech STT/TTS, live talk, vision, image generation, meetings & telephony",
+        sectionKeys = listOf("speech", "talk", "vision", "image_generation", "meetings", "telephony"),
+    ),
+    TOOLS_EXTENSIONS(
+        label = "Tools & Sandboxes",
+        subtitle = "Tools, workflows, MCP, plugins, browser, desktop, LSP & code execution",
+        sectionKeys = listOf(
+            "tools",
+            "workflows",
+            "mcp",
+            "mcp_server",
+            "federation",
+            "plugins",
+            "registry",
+            "interpreter",
+            "browser",
+            "desktop",
+            "lsp",
+            "code_mode",
+        ),
+    ),
+    BROADCAST_QUIET_HOURS(
+        label = "Proactive & Broadcast",
+        subtitle = "Broadcast destinations, quiet hours, proactive briefs, scheduler & goals",
+        sectionKeys = listOf("broadcast", "proactive", "scheduler", "goals"),
+    ),
+    SECURITY_APPROVALS(
+        label = "Security & Governance",
+        subtitle = "Approval mode, sandbox, reviewer, access, delegation, hooks & purchases",
+        sectionKeys = listOf("security", "reviewer", "access", "capabilities", "delegation", "constitution", "hooks", "purchases"),
+    ),
+    SMART_HOME_PRIVACY(
+        label = "Smart Home & Privacy",
+        subtitle = "Nodes, ambient, canvas, smart home, PII privacy, mesh, archive & sync",
+        sectionKeys = listOf("nodes", "ambient", "canvas", "smarthome", "privacy", "mesh", "archive", "sync"),
+    ),
+    OPERATIONS_RUNTIME(
+        label = "Operations & Runtime",
+        subtitle = "Logging, resilience, health, telemetry, server, webhooks, runtime & storage",
+        sectionKeys = listOf("logging", "resilience", "terminal", "health", "telemetry", "server", "webhook", "runtime", "replay", "storage", "diagnostics"),
+    ),
+    ADVANCED_INSPECTOR(
+        label = "All Settings",
+        subtitle = "Recursive schema form inspector for all 70 sections, provenance & YAML",
+    ),
+    REVISIONS(
+        label = "Revisions",
+        subtitle = "Audit history, snapshots & forward rollback",
+    ),
+}
+
+object ControlPlaneDomainCatalog {
+    val TIER3_BOOTSTRAP_SECTIONS: Set<String> = setOf(
+        "version",
+        "config_mode",
+        "master_key_ref",
+        "bootstrap_listen",
+    )
+
+    val DOMAIN_TABS: List<ConfigSectionTab> = ConfigSectionTab.entries.filter { it.sectionKeys.isNotEmpty() }
+
+    private val sectionToTab: Map<String, ConfigSectionTab> = buildMap {
+        for (tab in DOMAIN_TABS) {
+            for (key in tab.sectionKeys) {
+                put(key, tab)
+            }
+        }
+    }
+
+    fun tabForSection(sectionKey: String, group: String = ""): ConfigSectionTab {
+        sectionToTab[sectionKey]?.let { return it }
+        return when (group.trim().lowercase()) {
+            "models" -> ConfigSectionTab.MODELS_BUDGET
+            "personas" -> ConfigSectionTab.PERSONAS_STAFF
+            "channels" -> ConfigSectionTab.CHANNELS
+            "self_improvement" -> ConfigSectionTab.SELF_IMPROVEMENT
+            "cognition" -> ConfigSectionTab.MEMORY_KNOWLEDGE
+            "media" -> ConfigSectionTab.VOICE_MEDIA
+            "tools", "extensions", "sandbox" -> ConfigSectionTab.TOOLS_EXTENSIONS
+            "broadcast" -> ConfigSectionTab.BROADCAST_QUIET_HOURS
+            "security" -> ConfigSectionTab.SECURITY_APPROVALS
+            "nodes", "smarthome", "canvas", "privacy" -> ConfigSectionTab.SMART_HOME_PRIVACY
+            "operations", "network", "runtime" -> ConfigSectionTab.OPERATIONS_RUNTIME
+            else -> ConfigSectionTab.ADVANCED_INSPECTOR
+        }
+    }
+
+    fun allMappedMutableSections(): Set<String> = sectionToTab.keys
 }
 
 enum class SetupWizardStep(val stepNumber: Int, val title: String) {
@@ -71,6 +188,14 @@ data class SetupWizardUiState(
     val apiKey: String = "",
     val savedSecretRef: String = "",
     val connectionTest: TestConnectionResponse? = null,
+    val discoveredModels: List<DiscoveredModel> = emptyList(),
+    val discoverySupported: Boolean = true,
+    val discoveryNote: String? = null,
+    val showCustomModelFallback: Boolean = false,
+    val modelQuery: String = "",
+    val selectedDiscoveredModel: DiscoveredModel? = null,
+    val fallbackModelId: String = "",
+    val fastModelId: String = "",
     val personaName: String = "Aura",
     val inlineSoul: String = "You are Aura, a calm, precise, and trustworthy personal AI assistant.",
     val defaultBudgetTokens: Int = 32000,
@@ -163,18 +288,35 @@ object ModelDiscoveryHelpers {
     }
 }
 
+data class ProviderDiscoveryCache(
+    val loading: Boolean = false,
+    val ok: Boolean = false,
+    val status: Int = 0,
+    val latencyMs: Long = 0,
+    val message: String? = null,
+    val discoverySupported: Boolean = true,
+    val discoveryNote: String? = null,
+    val models: List<DiscoveredModel> = emptyList(),
+    val error: String? = null,
+)
+
 data class ConfigControlUiState(
     val activeTab: ConfigSectionTab = ConfigSectionTab.MODELS_BUDGET,
     val document: ConfigDocumentResponse? = null,
     val schemaEtag: String = "",
     val schemaSections: List<ConfigSchemaFieldMeta> = emptyList(),
     val secrets: List<VaultSecretMeta> = emptyList(),
+    val legacySecrets: List<LegacyFileSecretItem> = emptyList(),
+    val migrationInProgress: Boolean = false,
+    val migrationResult: SecretMigrateResponse? = null,
+    val migrationError: String? = null,
     val revisions: List<ConfigRevisionEntry> = emptyList(),
     val pendingPlan: ConfigPatchPlan? = null,
     val pendingPatch: JsonObject? = null,
     val pendingPatchReason: String = "",
     val lastTestConnection: TestConnectionResponse? = null,
     val modelDiscovery: ModelDiscoveryUiState = ModelDiscoveryUiState(),
+    val providerDiscovery: Map<String, ProviderDiscoveryCache> = emptyMap(),
     val exportedYaml: String? = null,
     val exportedYamlRevision: Long = 0L,
     val inspectorQuery: String = "",
@@ -191,15 +333,30 @@ data class ConfigControlUiState(
 
     fun provenanceFor(pointer: String): ConfigProvenanceEntry? = document?.provenance?.get(pointer)
 
+    fun sectionsForTab(tab: ConfigSectionTab): List<ConfigSchemaFieldMeta> {
+        if (tab.sectionKeys.isEmpty()) return schemaSections
+        val byKey = schemaSections.associateBy { it.key }
+        return tab.sectionKeys.mapNotNull { byKey[it] }
+    }
+
     fun filteredSchemaSections(): List<ConfigSchemaFieldMeta> {
         val q = inspectorQuery.trim().lowercase()
         if (q.isEmpty()) return schemaSections
-        return schemaSections.filter { section ->
-            section.key.lowercase().contains(q) ||
-                section.title.lowercase().contains(q) ||
-                section.group.lowercase().contains(q) ||
-                section.children.any { it.key.lowercase().contains(q) || it.pointer.lowercase().contains(q) }
+        fun matchesNode(node: ConfigSchemaFieldMeta): Boolean {
+            if (node.key.lowercase().contains(q) ||
+                node.displayLabel.lowercase().contains(q) ||
+                node.pointer.lowercase().contains(q) ||
+                node.group.lowercase().contains(q) ||
+                node.displayHelp.lowercase().contains(q)
+            ) {
+                return true
+            }
+            if (node.children.any(::matchesNode)) return true
+            if (node.items != null && matchesNode(node.items)) return true
+            if (node.additionalProperties != null && matchesNode(node.additionalProperties)) return true
+            return false
         }
+        return schemaSections.filter(::matchesNode)
     }
 }
 
@@ -258,6 +415,10 @@ data class ModelsBudgetSnapshot(
     val auxiliaryRouteCandidates: List<String> = emptyList(),
     val dailyBudgetMicros: Long? = null,
     val monthlyBudgetMicros: Long? = null,
+    val adaptiveEnabled: Boolean = false,
+    val adaptiveFastRoute: String = "",
+    val adaptiveDeepRoute: String = "",
+    val adaptiveEdgeRoute: String = "",
 ) {
     val defaultRoutingKey: String
         get() = when {
@@ -268,7 +429,91 @@ data class ModelsBudgetSnapshot(
 
     val defaultRoutingTarget: String
         get() = routing[defaultRoutingKey].orEmpty()
+
+    val primaryDefinitionKey: String
+        get() = defaultRouteCandidates.firstOrNull().orEmpty()
+
+    val fallbackDefinitionKeys: List<String>
+        get() = defaultRouteCandidates.drop(1)
+
+    val fastDefinitionKey: String
+        get() = adaptiveFastRoute.ifBlank { auxiliaryRouteCandidates.firstOrNull().orEmpty() }
 }
+
+enum class ModelRole(val label: String) {
+    PRIMARY("Primary"),
+    FALLBACK("Fallback"),
+    FAST("Fast"),
+}
+
+val SELF_IMPROVE_ZONE_LEVELS: List<String> = listOf(
+    "off",
+    "propose_only",
+    "build_and_approve",
+    "auto_if_proven",
+)
+
+val SELF_IMPROVE_CONFIG_ZONE_LEVELS: List<String> = listOf(
+    "off",
+    "propose_only",
+)
+
+data class SelfImprovementConfigView(
+    val enabled: Boolean = false,
+    val benchmarkGateEnabled: Boolean = true,
+    val cycleInterval: String = "24h",
+    val curationInterval: String = "168h",
+    val passInterval: String = "5m",
+    val approvalTtl: String = "168h",
+    val maxProposalsPerCycle: Int = 2,
+    val perProposalBudgetMicros: Long = 500_000L,
+    val proposerModelRoute: String = "",
+    val reviewerModelRoute: String = "",
+    val destinationAlias: String = "",
+    val staleSkillDays: Int = 30,
+    val staleRoutineDays: Int = 30,
+    val rejectCooldownOccurrences: Int = 3,
+    val logRetention: String = "720h",
+    val zoneSkills: String = "propose_only",
+    val zoneRoutines: String = "propose_only",
+    val zoneInstructions: String = "propose_only",
+    val zoneCuration: String = "propose_only",
+    val zoneConfiguration: String = "off",
+    val limitationsEnabled: Boolean = true,
+    val limitationsJudgeRoute: String = "",
+)
+
+data class EmailAccountConfigView(
+    val name: String = "default",
+    val persona: String = "main",
+    val fromAddress: String = "",
+    val imapHost: String = "",
+    val imapPort: Int = 993,
+    val imapUsername: String = "",
+    val imapPasswordRef: String = "",
+    val smtpHost: String = "",
+    val smtpPort: Int = 587,
+    val smtpUsername: String = "",
+    val smtpPasswordRef: String = "",
+)
+
+data class ExtendedChannelConfigView(
+    val kind: String,
+    val enabled: Boolean = false,
+    val accountName: String = "default",
+    val botTokenRef: String = "",
+    val appTokenRef: String = "",
+    val signingSecretRef: String = "",
+    val mode: String = "",
+    val homeserverUrl: String = "",
+    val userId: String = "",
+    val accessTokenRef: String = "",
+    val listenAddress: String = "",
+    val publicBaseUrl: String = "",
+    val allowedUserIds: List<String> = emptyList(),
+    val accountCount: Int = 0,
+    val emailAccounts: List<EmailAccountConfigView> = emptyList(),
+)
 
 val VALID_MODEL_ROUTING_TASKS: List<String> = listOf(
     "agent",
@@ -428,6 +673,7 @@ object ConfigDocumentParsers {
 
         val dailyMicros = (usageObj?.get("daily_budget_micros") as? JsonPrimitive)?.longOrNull
         val monthlyMicros = (usageObj?.get("monthly_budget_micros") as? JsonPrimitive)?.longOrNull
+        val adaptiveObj = modelsObj?.get("adaptive") as? JsonObject
 
         return ModelsBudgetSnapshot(
             providers = providers,
@@ -437,6 +683,102 @@ object ConfigDocumentParsers {
             auxiliaryRouteCandidates = auxiliaryCandidates,
             dailyBudgetMicros = dailyMicros,
             monthlyBudgetMicros = monthlyMicros,
+            adaptiveEnabled = (adaptiveObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: false,
+            adaptiveFastRoute = adaptiveObj?.get("fast_route").asStr().orEmpty(),
+            adaptiveDeepRoute = adaptiveObj?.get("deep_route").asStr().orEmpty(),
+            adaptiveEdgeRoute = adaptiveObj?.get("edge_route").asStr().orEmpty(),
+        )
+    }
+
+    fun parseSelfImprovement(config: JsonObject?): SelfImprovementConfigView {
+        val si = config?.get("self_improvement") as? JsonObject
+        val zones = si?.get("zones") as? JsonObject
+        val lim = config?.get("limitations") as? JsonObject
+        val evalObj = lim?.get("eval") as? JsonObject
+        val rawConfigZone = zones?.get("configuration").asStr().orEmpty().ifBlank { "off" }
+        val safeConfigZone = if (rawConfigZone in SELF_IMPROVE_CONFIG_ZONE_LEVELS) rawConfigZone else "propose_only"
+        return SelfImprovementConfigView(
+            enabled = (si?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: false,
+            benchmarkGateEnabled = (si?.get("benchmark_gate_enabled") as? JsonPrimitive)?.booleanOrNull ?: true,
+            cycleInterval = si?.get("cycle_interval").asStr().orEmpty().ifBlank { "24h" },
+            curationInterval = si?.get("curation_interval").asStr().orEmpty().ifBlank { "168h" },
+            passInterval = si?.get("pass_interval").asStr().orEmpty().ifBlank { "5m" },
+            approvalTtl = si?.get("approval_ttl").asStr().orEmpty().ifBlank { "168h" },
+            maxProposalsPerCycle = (si?.get("max_proposals_per_cycle") as? JsonPrimitive)?.intOrNull ?: 2,
+            perProposalBudgetMicros = (si?.get("per_proposal_budget_micros") as? JsonPrimitive)?.longOrNull ?: 500_000L,
+            proposerModelRoute = si?.get("proposer_model_route").asStr().orEmpty(),
+            reviewerModelRoute = si?.get("reviewer_model_route").asStr().orEmpty(),
+            destinationAlias = si?.get("destination_alias").asStr().orEmpty(),
+            staleSkillDays = (si?.get("stale_skill_days") as? JsonPrimitive)?.intOrNull ?: 30,
+            staleRoutineDays = (si?.get("stale_routine_days") as? JsonPrimitive)?.intOrNull ?: 30,
+            rejectCooldownOccurrences = (si?.get("reject_cooldown_occurrences") as? JsonPrimitive)?.intOrNull ?: 3,
+            logRetention = si?.get("log_retention").asStr().orEmpty().ifBlank { "720h" },
+            zoneSkills = zones?.get("skills").asStr().orEmpty().ifBlank { "propose_only" },
+            zoneRoutines = zones?.get("routines").asStr().orEmpty().ifBlank { "propose_only" },
+            zoneInstructions = zones?.get("instructions").asStr().orEmpty().ifBlank { "propose_only" },
+            zoneCuration = zones?.get("curation").asStr().orEmpty().ifBlank { "propose_only" },
+            zoneConfiguration = safeConfigZone,
+            limitationsEnabled = (lim?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: true,
+            limitationsJudgeRoute = evalObj?.get("judge_route").asStr().orEmpty(),
+        )
+    }
+
+    fun parseExtendedChannel(config: JsonObject?, kind: String): ExtendedChannelConfigView {
+        val normalized = kind.trim().lowercase()
+        val channelObj = (config?.get("channels") as? JsonObject)?.get(normalized) as? JsonObject
+        val enabled = (channelObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: false
+        val accounts = channelObj?.get("accounts") as? JsonArray
+        val firstAccount = accounts?.firstOrNull() as? JsonObject
+        val allowed = (firstAccount?.get("allowed_user_ids") as? JsonArray)
+            ?.mapNotNull { it.asStr() }
+            .orEmpty()
+        val emailAccounts = if (normalized == "email") {
+            accounts?.mapNotNull { it as? JsonObject }?.map { acc ->
+                val imap = acc["imap"] as? JsonObject
+                val smtp = acc["smtp"] as? JsonObject
+                EmailAccountConfigView(
+                    name = acc["name"].asStr().orEmpty().ifBlank { "default" },
+                    persona = acc["persona"].asStr().orEmpty().ifBlank { "main" },
+                    fromAddress = acc["from_address"].asStr().orEmpty(),
+                    imapHost = imap?.get("host").asStr().orEmpty(),
+                    imapPort = (imap?.get("port") as? JsonPrimitive)?.intOrNull ?: 993,
+                    imapUsername = imap?.get("username").asStr().orEmpty(),
+                    imapPasswordRef = imap?.get("password_ref").asStr().orEmpty(),
+                    smtpHost = smtp?.get("host").asStr().orEmpty(),
+                    smtpPort = (smtp?.get("port") as? JsonPrimitive)?.intOrNull ?: 587,
+                    smtpUsername = smtp?.get("username").asStr().orEmpty(),
+                    smtpPasswordRef = smtp?.get("password_ref").asStr().orEmpty(),
+                )
+            }.orEmpty()
+        } else {
+            emptyList()
+        }
+        return ExtendedChannelConfigView(
+            kind = normalized,
+            enabled = enabled,
+            accountName = firstAccount?.get("name").asStr().orEmpty().ifBlank { "default" },
+            botTokenRef = when (normalized) {
+                "slack" -> channelObj?.get("bot_token_ref").asStr().orEmpty()
+                else -> firstAccount?.get("bot_token_ref").asStr().orEmpty()
+            },
+            appTokenRef = channelObj?.get("app_token_ref").asStr().orEmpty(),
+            signingSecretRef = channelObj?.get("signing_secret_ref").asStr().orEmpty(),
+            mode = when (normalized) {
+                "slack" -> channelObj?.get("mode").asStr().orEmpty().ifBlank { "socket" }
+                "telegram" -> firstAccount?.get("mode").asStr().orEmpty().ifBlank { "polling" }
+                else -> ""
+            },
+            homeserverUrl = firstAccount?.get("homeserver_url").asStr().orEmpty()
+                .ifBlank { channelObj?.get("homeserver_url").asStr().orEmpty() },
+            userId = firstAccount?.get("user_id").asStr().orEmpty()
+                .ifBlank { channelObj?.get("user_id").asStr().orEmpty() },
+            accessTokenRef = firstAccount?.get("access_token_ref").asStr().orEmpty()
+                .ifBlank { channelObj?.get("access_token_ref").asStr().orEmpty() },
+            listenAddress = channelObj?.get("listen_address").asStr().orEmpty(),
+            publicBaseUrl = channelObj?.get("public_base_url").asStr().orEmpty(),
+            allowedUserIds = allowed,
+            accountCount = accounts?.size ?: 0,
+            emailAccounts = emailAccounts,
         )
     }
 
@@ -528,12 +870,53 @@ object ConfigPatchBuilders {
     private fun stripJsonNullsObj(obj: JsonObject?): Map<String, JsonElement> =
         if (obj == null) emptyMap() else (stripJsonNulls(obj) as JsonObject)
 
+    fun slugifyModelKey(
+        providerId: String,
+        modelId: String,
+        existingKeys: Set<String> = emptySet(),
+    ): String {
+        val raw = "${providerId.trim().lowercase()}_${modelId.trim().lowercase()}"
+        val collapsed = buildString(raw.length) {
+            var prevUnderscore = false
+            for (ch in raw) {
+                val mapped = when {
+                    ch in 'a'..'z' || ch in '0'..'9' -> ch
+                    ch == '-' || ch == '_' -> '_'
+                    else -> '_'
+                }
+                if (mapped == '_') {
+                    if (!prevUnderscore) append('_')
+                    prevUnderscore = true
+                } else {
+                    append(mapped)
+                    prevUnderscore = false
+                }
+            }
+        }.trim('_')
+        val prefixed = when {
+            collapsed.isEmpty() -> "m_model"
+            collapsed[0] !in 'a'..'z' -> "m_$collapsed"
+            else -> collapsed
+        }
+        val base = prefixed.take(44).trimEnd('_').ifBlank { "m_model" }
+        val normalizedBase = if (base.length < 2) "${base}_m" else base
+        if (normalizedBase !in existingKeys) return normalizedBase
+        var suffix = 2
+        while (true) {
+            val tag = "_$suffix"
+            val candidate = normalizedBase.take(48 - tag.length).trimEnd('_') + tag
+            if (candidate !in existingKeys) return candidate
+            suffix++
+        }
+    }
+
     fun buildUpsertProviderPatch(
         providerId: String,
         protocol: String,
         baseUrl: String,
         authScheme: String = "bearer",
         sessionBehavior: String = "none",
+        apiKeyRef: String? = null,
         originalProviderId: String? = null,
         existingConfig: JsonObject? = null,
     ): JsonObject {
@@ -542,9 +925,15 @@ object ConfigPatchBuilders {
         val cleanBaseUrl = baseUrl.trim()
         val cleanAuth = authScheme.trim().ifBlank { "bearer" }
         val cleanSession = sessionBehavior.trim().ifBlank { "none" }
+        val cleanApiKeyRef = apiKeyRef?.trim().orEmpty()
         require(isValidModelKey(cleanId)) { "Provider ID must start with a lowercase letter and use a-z, 0-9, _ or -" }
         require(cleanProtocol.isNotBlank()) { "Protocol is required" }
         require(cleanBaseUrl.isNotBlank()) { "Base URL is required" }
+        if (cleanApiKeyRef.isNotBlank()) {
+            require(!cleanApiKeyRef.startsWith("file://", ignoreCase = true)) {
+                "Control Plane requires vault:// secret references; file:// is blocked"
+            }
+        }
         val origId = originalProviderId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != cleanId }
         val existingProviders = (existingConfig?.get("models") as? JsonObject)?.get("providers") as? JsonObject
         val sourceKey = origId ?: cleanId
@@ -555,6 +944,16 @@ object ConfigPatchBuilders {
             put("base_url", JsonPrimitive(cleanBaseUrl))
             put("auth_scheme", JsonPrimitive(cleanAuth))
             put("session_behavior", JsonPrimitive(cleanSession))
+            if (apiKeyRef != null) {
+                if (cleanApiKeyRef.isNotBlank()) {
+                    put("api_key_ref", JsonPrimitive(cleanApiKeyRef))
+                } else {
+                    remove("api_key_ref")
+                    if (baseProvider?.containsKey("api_key_ref") == true) {
+                        put("api_key_ref", JsonNull)
+                    }
+                }
+            }
         }
         return buildJsonObject {
             putJsonObject("models") {
@@ -570,6 +969,420 @@ object ConfigPatchBuilders {
                     put(cleanId, JsonObject(mergedProvider))
                 }
             }
+        }
+    }
+
+    fun buildToggleModelRolePatch(
+        providerId: String,
+        model: DiscoveredModel,
+        role: ModelRole,
+        existingConfig: JsonObject? = null,
+        explicitApiKeyRef: String? = null,
+    ): JsonObject {
+        val cleanProvider = providerId.trim().lowercase()
+        val cleanModelId = model.id.trim()
+        require(cleanProvider.isNotBlank()) { "Provider ID is required" }
+        require(cleanModelId.isNotBlank()) { "Model ID is required" }
+
+        val modelsObj = existingConfig?.get("models") as? JsonObject
+        val existingDefs = modelsObj?.get("definitions") as? JsonObject
+        val existingProviders = modelsObj?.get("providers") as? JsonObject
+        val existingRoutes = existingConfig?.get("model_routes") as? JsonObject
+        val existingRouting = modelsObj?.get("routing") as? JsonObject
+        val existingAdaptive = modelsObj?.get("adaptive") as? JsonObject
+
+        val existingMatchKey = existingDefs?.entries?.firstOrNull { (_, elem) ->
+            val obj = elem as? JsonObject ?: return@firstOrNull false
+            val p = (obj["provider"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val m = (obj["model"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            p.equals(cleanProvider, ignoreCase = true) && m == cleanModelId
+        }?.key
+
+        val existingKeys = existingDefs?.keys.orEmpty()
+        val defKey = existingMatchKey ?: slugifyModelKey(cleanProvider, cleanModelId, existingKeys)
+
+        val currentDefault = ((existingRoutes?.get("default") as? JsonObject)?.get("candidates") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        val currentAux = ((existingRoutes?.get("auxiliary") as? JsonObject)?.get("candidates") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+
+        var nextDefault = currentDefault.toMutableList()
+        var nextAux = currentAux.toMutableList()
+        var nextAdaptiveEnabled = (existingAdaptive?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: false
+        var nextAdaptiveFast = (existingAdaptive?.get("fast_route") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        var nextAdaptiveDeep = (existingAdaptive?.get("deep_route") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val nextRouting = LinkedHashMap<String, JsonElement>().apply {
+            existingRouting?.forEach { (k, v) ->
+                if (v !is JsonNull) put(k, v)
+            }
+        }
+
+        var needsDefinition = true
+        when (role) {
+            ModelRole.PRIMARY -> {
+                nextDefault.remove(defKey)
+                nextDefault.add(0, defKey)
+                if (nextDefault.size > 4) {
+                    nextDefault = nextDefault.take(4).toMutableList()
+                }
+                if (nextAdaptiveEnabled) {
+                    nextAdaptiveDeep = defKey
+                }
+                if (!nextRouting.containsKey("agent")) {
+                    nextRouting["agent"] = JsonPrimitive("primary")
+                }
+            }
+            ModelRole.FALLBACK -> {
+                val primaryKey = nextDefault.firstOrNull()
+                if (primaryKey == defKey) {
+                    needsDefinition = true
+                } else if (defKey in nextDefault) {
+                    nextDefault.remove(defKey)
+                    needsDefinition = false
+                } else {
+                    if (nextDefault.isEmpty()) {
+                        nextDefault.add(defKey)
+                    } else {
+                        nextDefault.add(defKey)
+                        if (nextDefault.size > 4) {
+                            nextDefault = (listOf(nextDefault.first()) + nextDefault.drop(1).takeLast(3)).toMutableList()
+                        }
+                    }
+                }
+            }
+            ModelRole.FAST -> {
+                val isCurrentlyFast = nextAux.firstOrNull() == defKey && nextAdaptiveFast == defKey
+                if (isCurrentlyFast) {
+                    nextAux.remove(defKey)
+                    nextAdaptiveFast = nextAux.firstOrNull().orEmpty()
+                    if (nextAdaptiveFast.isBlank()) {
+                        nextAdaptiveEnabled = false
+                    }
+                    needsDefinition = false
+                } else {
+                    nextAux.remove(defKey)
+                    nextAux.add(0, defKey)
+                    if (nextAux.size > 4) {
+                        nextAux = nextAux.take(4).toMutableList()
+                    }
+                    nextAdaptiveEnabled = true
+                    nextAdaptiveFast = defKey
+                    for (task in listOf("summarize", "title", "curation", "compression", "profiling")) {
+                        nextRouting[task] = JsonPrimitive("auxiliary")
+                    }
+                }
+            }
+        }
+
+        val stillReferenced = defKey in nextDefault ||
+            defKey in nextAux ||
+            nextAdaptiveFast == defKey ||
+            nextAdaptiveDeep == defKey
+
+        val providerHasKeyRef = !((existingProviders?.get(cleanProvider) as? JsonObject)?.get("api_key_ref") as? JsonPrimitive)
+            ?.contentOrNull.isNullOrBlank()
+        val caps = model.capabilities
+        val ctxTokens = if (model.contextTokens > 0) model.contextTokens else 128_000
+        val tokenizer = caps?.tokenizer?.takeIf { it.isNotBlank() } ?: when (cleanProvider) {
+            "anthropic" -> "claude"
+            "gemini" -> "gemini"
+            "openai" -> "o200k_base"
+            "ollama" -> "heuristic"
+            else -> "cl100k_base"
+        }
+        val egressZone = caps?.egressZone?.takeIf { it.isNotBlank() }
+            ?: if (cleanProvider == "ollama") "local" else "cloud"
+
+        val builtDef = buildJsonObject {
+            if (cleanProvider == "ollama" && existingProviders?.containsKey("ollama") != true) {
+                put("protocol", model.recommendedProtocol.ifBlank { "openai_chat_compat" })
+                put("base_url", "http://127.0.0.1:11434/v1")
+            } else {
+                put("provider", cleanProvider)
+            }
+            put("model", cleanModelId)
+            val cleanRef = explicitApiKeyRef?.trim().orEmpty()
+            if (cleanRef.isNotBlank() && !providerHasKeyRef) {
+                require(!cleanRef.startsWith("file://", ignoreCase = true)) {
+                    "Control Plane requires vault:// secret references; file:// is blocked"
+                }
+                put("api_key_ref", cleanRef)
+            }
+            putJsonObject("capabilities") {
+                put("streaming", caps?.streaming ?: true)
+                put("tools", caps?.tools ?: true)
+                put("structured_output", caps?.structuredOutput ?: false)
+                put("vision", caps?.vision ?: false)
+                put("reasoning", caps?.reasoning ?: false)
+                put("context_tokens", ctxTokens)
+                put("tokenizer", tokenizer)
+                put("egress_zone", egressZone)
+                model.pricing?.let { p ->
+                    if (p.microsPerInputToken > 0) put("micros_per_input_token", p.microsPerInputToken)
+                    if (p.microsPerOutputToken > 0) put("micros_per_output_token", p.microsPerOutputToken)
+                }
+            }
+        }
+
+        val shouldDeleteAutoDef = !needsDefinition && !stillReferenced && existingMatchKey != null && existingMatchKey != "primary" && existingMatchKey != "auxiliary"
+
+        return buildJsonObject {
+            putJsonObject("models") {
+                putJsonObject("definitions") {
+                    existingDefs?.forEach { (k, v) ->
+                        if (k != defKey && v !is JsonNull) {
+                            put(k, stripJsonNulls(v))
+                        }
+                    }
+                    val matchedDefElem = existingDefs?.get(defKey)
+                    if (shouldDeleteAutoDef) {
+                        put(defKey, JsonNull)
+                    } else if (existingMatchKey != null && matchedDefElem != null) {
+                        put(defKey, stripJsonNulls(matchedDefElem))
+                    } else if (stillReferenced) {
+                        put(defKey, builtDef)
+                    }
+                }
+                if (nextRouting.isNotEmpty()) {
+                    put("routing", JsonObject(nextRouting))
+                }
+                putJsonObject("adaptive") {
+                    existingAdaptive?.forEach { (k, v) ->
+                        if (k != "enabled" && k != "fast_route" && k != "deep_route" && v !is JsonNull) {
+                            put(k, stripJsonNulls(v))
+                        }
+                    }
+                    put("enabled", nextAdaptiveEnabled)
+                    if (nextAdaptiveFast.isNotBlank() || existingAdaptive?.containsKey("fast_route") == true) {
+                        put("fast_route", nextAdaptiveFast)
+                    }
+                    if (nextAdaptiveDeep.isNotBlank() || existingAdaptive?.containsKey("deep_route") == true) {
+                        put("deep_route", nextAdaptiveDeep)
+                    }
+                }
+            }
+            putJsonObject("model_routes") {
+                existingRoutes?.forEach { (routeName, routeElem) ->
+                    if (routeName != "default" && routeName != "primary" && routeName != "auxiliary" && routeElem !is JsonNull) {
+                        put(routeName, stripJsonNulls(routeElem))
+                    }
+                }
+                if (nextDefault.isNotEmpty()) {
+                    val baseDefault = existingRoutes?.get("default") as? JsonObject
+                    val mergedDefault = LinkedHashMap<String, JsonElement>().apply {
+                        putAll(stripJsonNullsObj(baseDefault))
+                        put("candidates", buildJsonArray { nextDefault.forEach { add(JsonPrimitive(it)) } })
+                    }
+                    put("default", JsonObject(mergedDefault))
+                    if (existingRoutes?.containsKey("primary") == true) {
+                        val basePrimary = existingRoutes["primary"] as? JsonObject
+                        val mergedPrimary = LinkedHashMap<String, JsonElement>().apply {
+                            putAll(stripJsonNullsObj(basePrimary))
+                            put("candidates", buildJsonArray { nextDefault.forEach { add(JsonPrimitive(it)) } })
+                        }
+                        put("primary", JsonObject(mergedPrimary))
+                    }
+                } else {
+                    existingRoutes?.get("default")?.takeIf { it !is JsonNull }?.let {
+                        put("default", stripJsonNulls(it))
+                    }
+                }
+                if (nextAux.isNotEmpty()) {
+                    val baseAux = existingRoutes?.get("auxiliary") as? JsonObject
+                    val mergedAux = LinkedHashMap<String, JsonElement>().apply {
+                        putAll(stripJsonNullsObj(baseAux))
+                        put("candidates", buildJsonArray { nextAux.forEach { add(JsonPrimitive(it)) } })
+                    }
+                    put("auxiliary", JsonObject(mergedAux))
+                } else if (role == ModelRole.FAST && existingRoutes?.containsKey("auxiliary") == true) {
+                    val baseAux = existingRoutes["auxiliary"] as? JsonObject
+                    val mergedAux = LinkedHashMap<String, JsonElement>().apply {
+                        putAll(stripJsonNullsObj(baseAux))
+                        put("candidates", buildJsonArray {})
+                    }
+                    put("auxiliary", JsonObject(mergedAux))
+                } else {
+                    existingRoutes?.get("auxiliary")?.takeIf { it !is JsonNull }?.let {
+                        put("auxiliary", stripJsonNulls(it))
+                    }
+                }
+            }
+        }
+    }
+
+    fun buildSelfImprovementPatch(
+        view: SelfImprovementConfigView,
+        existingConfig: JsonObject? = null,
+        includeLimitations: Boolean = true,
+    ): JsonObject {
+        val safeConfigZone = if (view.zoneConfiguration in SELF_IMPROVE_CONFIG_ZONE_LEVELS) {
+            view.zoneConfiguration
+        } else {
+            "propose_only"
+        }
+        fun safeZone(raw: String): String =
+            if (raw in SELF_IMPROVE_ZONE_LEVELS) raw else "propose_only"
+
+        return buildJsonObject {
+            putJsonObject("self_improvement") {
+                put("enabled", view.enabled)
+                put("benchmark_gate_enabled", view.benchmarkGateEnabled)
+                if (view.cycleInterval.isNotBlank()) put("cycle_interval", view.cycleInterval.trim())
+                if (view.curationInterval.isNotBlank()) put("curation_interval", view.curationInterval.trim())
+                if (view.passInterval.isNotBlank()) put("pass_interval", view.passInterval.trim())
+                if (view.approvalTtl.isNotBlank()) put("approval_ttl", view.approvalTtl.trim())
+                put("max_proposals_per_cycle", view.maxProposalsPerCycle.coerceIn(1, 5))
+                put("per_proposal_budget_micros", view.perProposalBudgetMicros.coerceIn(50_000L, 5_000_000L))
+                put("proposer_model_route", view.proposerModelRoute.trim())
+                put("reviewer_model_route", view.reviewerModelRoute.trim())
+                put("destination_alias", view.destinationAlias.trim())
+                put("stale_skill_days", view.staleSkillDays.coerceIn(7, 365))
+                put("stale_routine_days", view.staleRoutineDays.coerceIn(7, 365))
+                put("reject_cooldown_occurrences", view.rejectCooldownOccurrences.coerceIn(1, 1000))
+                if (view.logRetention.isNotBlank()) put("log_retention", view.logRetention.trim())
+                putJsonObject("zones") {
+                    put("skills", safeZone(view.zoneSkills))
+                    put("routines", safeZone(view.zoneRoutines))
+                    put("instructions", safeZone(view.zoneInstructions))
+                    put("curation", safeZone(view.zoneCuration))
+                    put("configuration", safeConfigZone)
+                }
+            }
+            if (includeLimitations) {
+                putJsonObject("limitations") {
+                    put("enabled", view.limitationsEnabled)
+                    if (view.limitationsJudgeRoute.isNotBlank()) {
+                        putJsonObject("eval") {
+                            put("judge_route", view.limitationsJudgeRoute.trim())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun buildExtendedChannelPatch(
+        view: ExtendedChannelConfigView,
+        existingConfig: JsonObject? = null,
+    ): JsonObject {
+        val kind = view.kind.trim().lowercase()
+        val existingChannel = (existingConfig?.get("channels") as? JsonObject)?.get(kind) as? JsonObject
+        fun requireNotFileRef(ref: String) {
+            if (ref.trim().startsWith("file://", ignoreCase = true)) {
+                throw IllegalArgumentException("Control Plane requires vault:// secret references; file:// is blocked")
+            }
+        }
+        requireNotFileRef(view.botTokenRef)
+        requireNotFileRef(view.appTokenRef)
+        requireNotFileRef(view.signingSecretRef)
+        requireNotFileRef(view.accessTokenRef)
+        view.emailAccounts.forEach {
+            requireNotFileRef(it.imapPasswordRef)
+            requireNotFileRef(it.smtpPasswordRef)
+        }
+        return when (kind) {
+            "telegram", "discord" -> buildChannelPatch(
+                channelKind = kind,
+                enabled = view.enabled,
+                tokenSecretRef = view.botTokenRef.trim().ifBlank { null },
+                allowlist = view.allowedUserIds.takeIf { it.isNotEmpty() },
+                existingConfig = existingConfig,
+            )
+            "slack" -> buildJsonObject {
+                putJsonObject("channels") {
+                    putJsonObject("slack") {
+                        put("enabled", view.enabled)
+                        if (view.mode.isNotBlank()) put("mode", view.mode.trim())
+                        if (view.botTokenRef.isNotBlank()) put("bot_token_ref", view.botTokenRef.trim())
+                        if (view.appTokenRef.isNotBlank()) put("app_token_ref", view.appTokenRef.trim())
+                        if (view.signingSecretRef.isNotBlank()) put("signing_secret_ref", view.signingSecretRef.trim())
+                    }
+                }
+            }
+            "matrix" -> {
+                val existingAccounts = existingChannel?.get("accounts") as? JsonArray
+                val firstExisting = existingAccounts?.firstOrNull() as? JsonObject
+                buildJsonObject {
+                    putJsonObject("channels") {
+                        putJsonObject("matrix") {
+                            put("enabled", view.enabled)
+                            if (view.homeserverUrl.isNotBlank() || view.accessTokenRef.isNotBlank() || view.userId.isNotBlank()) {
+                                val mergedFirst = LinkedHashMap<String, JsonElement>().apply {
+                                    if (firstExisting != null) putAll(stripJsonNullsObj(firstExisting))
+                                    if (!containsKey("name")) put("name", JsonPrimitive(view.accountName.ifBlank { "default" }))
+                                    if (!containsKey("persona")) put("persona", JsonPrimitive("main"))
+                                    if (view.homeserverUrl.isNotBlank()) put("homeserver_url", JsonPrimitive(view.homeserverUrl.trim()))
+                                    if (view.userId.isNotBlank()) put("user_id", JsonPrimitive(view.userId.trim()))
+                                    if (view.accessTokenRef.isNotBlank()) put("access_token_ref", JsonPrimitive(view.accessTokenRef.trim()))
+                                }
+                                val mergedAccounts = ArrayList<JsonElement>()
+                                mergedAccounts.add(JsonObject(mergedFirst))
+                                if (existingAccounts != null && existingAccounts.size > 1) {
+                                    for (i in 1 until existingAccounts.size) mergedAccounts.add(existingAccounts[i])
+                                }
+                                put("accounts", JsonArray(mergedAccounts))
+                            }
+                        }
+                    }
+                }
+            }
+            "email" -> buildJsonObject {
+                putJsonObject("channels") {
+                    putJsonObject("email") {
+                        put("enabled", view.enabled)
+                        if (view.emailAccounts.isNotEmpty()) {
+                            put(
+                                "accounts",
+                                buildJsonArray {
+                                    for (acc in view.emailAccounts) {
+                                        add(
+                                            buildJsonObject {
+                                                put("name", acc.name.trim().ifBlank { "default" })
+                                                put("persona", acc.persona.trim().ifBlank { "main" })
+                                                if (acc.fromAddress.isNotBlank()) put("from_address", acc.fromAddress.trim())
+                                                putJsonObject("imap") {
+                                                    put("host", acc.imapHost.trim())
+                                                    put("port", acc.imapPort.coerceIn(1, 65535))
+                                                    if (acc.imapUsername.isNotBlank()) put("username", acc.imapUsername.trim())
+                                                    if (acc.imapPasswordRef.isNotBlank()) put("password_ref", acc.imapPasswordRef.trim())
+                                                }
+                                                putJsonObject("smtp") {
+                                                    put("host", acc.smtpHost.trim())
+                                                    put("port", acc.smtpPort.coerceIn(1, 65535))
+                                                    if (acc.smtpUsername.isNotBlank()) put("username", acc.smtpUsername.trim())
+                                                    if (acc.smtpPasswordRef.isNotBlank()) put("password_ref", acc.smtpPasswordRef.trim())
+                                                }
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            "app" -> buildJsonObject {
+                putJsonObject("channels") {
+                    putJsonObject("app") {
+                        put("enabled", view.enabled)
+                        if (view.listenAddress.isNotBlank()) put("listen_address", view.listenAddress.trim())
+                        if (view.publicBaseUrl.isNotBlank()) put("public_base_url", view.publicBaseUrl.trim())
+                    }
+                }
+            }
+            "http" -> buildJsonObject {
+                putJsonObject("channels") {
+                    putJsonObject("http") {
+                        put("enabled", view.enabled)
+                        if (view.listenAddress.isNotBlank()) put("listen_address", view.listenAddress.trim())
+                    }
+                }
+            }
+            else -> buildChannelPatch(kind, view.enabled, existingConfig = existingConfig)
         }
     }
 

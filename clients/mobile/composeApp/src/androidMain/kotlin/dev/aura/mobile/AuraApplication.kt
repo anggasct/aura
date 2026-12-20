@@ -77,6 +77,9 @@ class AuraAppContainer(
 
             val apiClient = AuraApiClient(
                 onDeviceRevoked = { appController.handleRevoked() },
+                onUnexpectedError = { statusCode, errorCode, path, message ->
+                    appController.reportClientApiError(statusCode, errorCode, path, message)
+                },
             )
             val realtimeClient = AuraRealtimeClient(
                 httpClient = apiClient.httpClient,
@@ -119,6 +122,7 @@ class AuraAppContainer(
                 onOutboundAudioFrame = { frame -> voicePlayer.playFrame(frame) },
                 onStopAudioPlayback = { voicePlayer.stopAndFlush() },
                 deviceSpeechSynthesizer = deviceSpeechSynthesizer,
+                pendingCrashStore = AndroidCrashReporter.pendingCrashStore(appContext),
                 nowMs = { System.currentTimeMillis() },
             )
 

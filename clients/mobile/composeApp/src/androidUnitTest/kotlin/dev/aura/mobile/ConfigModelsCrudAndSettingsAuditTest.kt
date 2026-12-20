@@ -555,7 +555,8 @@ class ConfigModelsCrudAndSettingsAuditTest {
     fun allOtherControlPlaneTabsParseRealConfigAndPreserveUntouchedFields() {
         val cfg = sampleRouter9LiveConfig()
 
-        assertEquals(8, ConfigSectionTab.entries.size)
+        assertEquals(14, ConfigSectionTab.entries.size)
+        assertTrue(ConfigSectionTab.SELF_IMPROVEMENT in ConfigSectionTab.entries)
         assertTrue(ConfigSectionTab.REVISIONS in ConfigSectionTab.entries)
 
         val personas = ConfigDocumentParsers.parsePersonas(cfg)

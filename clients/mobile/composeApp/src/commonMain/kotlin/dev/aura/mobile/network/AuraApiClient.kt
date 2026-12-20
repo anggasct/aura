@@ -119,6 +119,18 @@ import dev.aura.mobile.protocol.UpdateProjectFolderRequest
 import dev.aura.mobile.protocol.UpdateProjectRequest
 import dev.aura.mobile.protocol.ValidatePathRequest
 import dev.aura.mobile.protocol.ValidatePathResponse
+import dev.aura.mobile.protocol.ClientErrorDeleteResponse
+import dev.aura.mobile.protocol.ClientErrorDetailResponse
+import dev.aura.mobile.protocol.ClientErrorIntakeRequest
+import dev.aura.mobile.protocol.ClientErrorIntakeResponse
+import dev.aura.mobile.protocol.ClientErrorListResponse
+import dev.aura.mobile.protocol.ClientErrorPromoteRequest
+import dev.aura.mobile.protocol.ClientErrorPromoteResponse
+import dev.aura.mobile.protocol.ClientErrorStatusUpdateRequest
+import dev.aura.mobile.protocol.ClientErrorStatusUpdateResponse
+import dev.aura.mobile.protocol.LegacySecretsResponse
+import dev.aura.mobile.protocol.SecretMigrateRequest
+import dev.aura.mobile.protocol.SecretMigrateResponse
 import dev.aura.mobile.protocol.VaultSecretMeta
 import dev.aura.mobile.protocol.VaultSecretsResponse
 import kotlinx.serialization.json.JsonNull
@@ -151,6 +163,7 @@ expect fun createPlatformHttpEngine(): HttpClientEngine
 
 class AuraApiClient(
     engine: HttpClientEngine = createPlatformHttpEngine(),
+    private val onUnexpectedError: ((statusCode: Int, errorCode: String, path: String, message: String) -> Unit)? = null,
     private val onDeviceRevoked: suspend () -> Unit = {},
 ) {
     companion object {
@@ -1381,6 +1394,124 @@ class AuraApiClient(
         return decodeOrThrow(response)
     }
 
+    suspend fun listLegacySecrets(
+        baseUrl: String,
+        credential: String,
+    ): LegacySecretsResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/secrets/legacy"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun migrateLegacySecrets(
+        baseUrl: String,
+        credential: String,
+        request: SecretMigrateRequest,
+    ): SecretMigrateResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/secrets/migrate"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(SecretMigrateRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun reportClientErrors(
+        baseUrl: String,
+        credential: String,
+        request: ClientErrorIntakeRequest,
+    ): ClientErrorIntakeResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/diagnostics/client-errors"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ClientErrorIntakeRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun listClientErrors(
+        baseUrl: String,
+        credential: String,
+        status: String? = null,
+        platform: String? = null,
+        severity: String? = null,
+        limit: Int = 50,
+        cursor: String? = null,
+    ): ClientErrorListResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/diagnostics/client-errors"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (!status.isNullOrBlank()) parameter("status", status)
+            if (!platform.isNullOrBlank() && platform != "all") parameter("platform", platform)
+            if (!severity.isNullOrBlank() && severity != "all") parameter("severity", severity)
+            parameter("limit", limit.coerceIn(1, 200))
+            if (!cursor.isNullOrBlank()) parameter("cursor", cursor)
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getClientErrorDetail(
+        baseUrl: String,
+        credential: String,
+        groupId: String,
+    ): ClientErrorDetailResponse {
+        val safeId = requireSafePathSegment(groupId, "group_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/diagnostics/client-errors/$safeId"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun updateClientErrorStatus(
+        baseUrl: String,
+        credential: String,
+        groupId: String,
+        status: String,
+    ): ClientErrorStatusUpdateResponse {
+        val safeId = requireSafePathSegment(groupId, "group_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/diagnostics/client-errors/$safeId"
+        val response = httpClient.patch(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ClientErrorStatusUpdateRequest.serializer(), ClientErrorStatusUpdateRequest(status)))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun promoteClientErrorToLimitation(
+        baseUrl: String,
+        credential: String,
+        groupId: String,
+        note: String? = null,
+    ): ClientErrorPromoteResponse {
+        val safeId = requireSafePathSegment(groupId, "group_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/diagnostics/client-errors/$safeId/promote-limitation"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(ClientErrorPromoteRequest.serializer(), ClientErrorPromoteRequest(note)))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun deleteClientError(
+        baseUrl: String,
+        credential: String,
+        groupId: String,
+    ): ClientErrorDeleteResponse {
+        val safeId = requireSafePathSegment(groupId, "group_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/diagnostics/client-errors/$safeId"
+        val response = httpClient.delete(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
     suspend fun requestSystemRestart(
         baseUrl: String,
         credential: String,
@@ -1448,6 +1579,10 @@ class AuraApiClient(
         val code = parsed?.error?.code ?: "http_$status"
         val msg = parsed?.error?.message ?: raw.ifBlank { "HTTP $status" }
         val ex = AppApiException(statusCode = status, errorCode = code, message = msg)
+        val reqPath = runCatching { response.call.request.url.encodedPath }.getOrDefault("")
+        if (status >= 500 && !reqPath.contains("/diagnostics/client-errors")) {
+            runCatching { onUnexpectedError?.invoke(status, code, reqPath, msg) }
+        }
         if (ex.isRevokedOrExpired) {
             onDeviceRevoked()
         }
