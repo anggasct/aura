@@ -119,6 +119,9 @@ export class WebSocketRealtimeClient implements RealtimeTransport {
         try {
           const frame = JSON.parse(event.data) as HubFrame;
           if (frame.hub_epoch) {
+            if (this.hubEpoch && frame.hub_epoch !== this.hubEpoch) {
+              this.lastWSSeq = 0;
+            }
             this.hubEpoch = frame.hub_epoch;
           }
           if (typeof frame.ws_seq === 'number' && frame.ws_seq > this.lastWSSeq) {

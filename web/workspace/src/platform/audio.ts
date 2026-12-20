@@ -63,6 +63,7 @@ export class TalkAudioEngine {
   private nextPlayTime = 0;
   private muted = false;
   private workletUrl: string | null = null;
+  private readonly activeSources = new Set<AudioBufferSourceNode>();
   private readonly onEncodedFrame: (frame: Uint8Array) => void;
   private readonly onLevel?: (rms: number) => void;
 
@@ -131,6 +132,15 @@ export class TalkAudioEngine {
     const src = this.audioCtx.createBufferSource();
     src.buffer = buffer;
     src.connect(this.audioCtx.destination);
+    this.activeSources.add(src);
+    src.onended = () => {
+      this.activeSources.delete(src);
+      try {
+        src.disconnect();
+      } catch {
+        return;
+      }
+    };
     const now = this.audioCtx.currentTime;
     const startAt = Math.max(now, this.nextPlayTime);
     src.start(startAt);
@@ -145,12 +155,26 @@ export class TalkAudioEngine {
   }
 
   clearPlaybackQueue() {
+    for (const src of this.activeSources) {
+      try {
+        src.stop();
+      } catch {
+        void 0;
+      }
+      try {
+        src.disconnect();
+      } catch {
+        void 0;
+      }
+    }
+    this.activeSources.clear();
     if (this.audioCtx) {
       this.nextPlayTime = this.audioCtx.currentTime;
     }
   }
 
   stop() {
+    this.clearPlaybackQueue();
     if (this.workletNode) {
       this.workletNode.disconnect();
       this.workletNode = null;

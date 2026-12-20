@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AttachmentUploadResponse,
   CommandCatalogResponse,
@@ -54,6 +54,7 @@ interface ComposerProps {
 }
 
 export function Composer({
+  sessionId,
   turnActive,
   deliveryMode,
   catalog,
@@ -81,6 +82,11 @@ export function Composer({
   const [slashIndex, setSlashIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setAttachments([]);
+    setError(null);
+  }, [sessionId]);
 
   const activeProjects = useMemo(
     () => sortProjects(projects.filter((p) => !p.archived)),

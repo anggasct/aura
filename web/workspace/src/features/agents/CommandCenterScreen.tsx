@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
 import type {
   ActivityRunItem,
@@ -44,25 +44,26 @@ export function CommandCenterScreen({
       const res = await client.listActivityRuns({ kind: kindFilter, includeTerminal: true, limit: 50 });
       setRuns(res.runs || []);
       setStaffClarifications(res.pending_staff_clarifications || []);
-      if (!selectedRunKey && res.runs.length > 0) {
-        setSelectedRunKey(`${res.runs[0].kind}:${res.runs[0].id}`);
-      }
+      setSelectedRunKey((curr) => curr || (res.runs.length > 0 ? `${res.runs[0].kind}:${res.runs[0].id}` : ''));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load live agent runs');
     } finally {
       setLoading(false);
     }
-  }, [client, kindFilter, selectedRunKey]);
+  }, [client, kindFilter]);
 
   useEffect(() => {
     void loadRuns();
   }, [loadRuns]);
 
   const selectedRun = runs.find((r) => `${r.kind}:${r.id}` === selectedRunKey) || runs[0] || null;
+  const selectedRunIdRef = useRef<string>('');
+  selectedRunIdRef.current = selectedRun?.id || '';
 
   useEffect(() => {
     if (!selectedRun) {
       setTrace(null);
+      setLiveBoardMessages([]);
       return;
     }
     let cancelled = false;
@@ -142,7 +143,7 @@ export function CommandCenterScreen({
       });
     } else if (latestActivityFrame.type === 'activity.center.message') {
       const msg = payload as unknown as BoardMessage;
-      if (msg && msg.body) {
+      if (msg && msg.body && selectedRunIdRef.current && msg.run_id === selectedRunIdRef.current) {
         setLiveBoardMessages((prev) => {
           if (prev.some((m) => m.run_id === msg.run_id && m.seq === msg.seq)) return prev;
           return [...prev, msg];
@@ -152,7 +153,15 @@ export function CommandCenterScreen({
       const item = payload as unknown as StaffClarificationItem;
       if (item && item.token_id) {
         setStaffClarifications((prev) => {
-          if (prev.some((c) => c.token_id === item.token_id)) return prev;
+          if (item.state && item.state !== 'pending') {
+            return prev.filter((c) => c.token_id !== item.token_id);
+          }
+          const idx = prev.findIndex((c) => c.token_id === item.token_id);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = item;
+            return next;
+          }
           return [item, ...prev];
         });
       }
@@ -164,7 +173,7 @@ export function CommandCenterScreen({
     if (!answer) return;
     setError(null);
     try {
-      await client.answerClarification(item.token_id, { free_text: answer, status: 'answered' });
+      await client.answerClarification(item.token_id, { status: 'free_text', free_text: answer });
       setStaffClarifications((prev) => prev.filter((c) => c.token_id !== item.token_id));
       setClarificationAnswers((prev) => ({ ...prev, [item.token_id]: '' }));
     } catch (err) {
