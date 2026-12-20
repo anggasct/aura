@@ -150,17 +150,56 @@ data class DelegationGrantItem(
 )
 
 @Serializable
+data class AmbientActuatorItem(
+    val actuatorId: String = "",
+    val hazardClass: String = "informational",
+    val osPermissionGranted: Boolean = true,
+    val supportedActions: List<String> = emptyList(),
+)
+
+@Serializable
+data class AmbientPreconditionSpec(
+    val name: String = "",
+    @SerialName("source_node_id") val sourceNodeId: String = "",
+    @SerialName("expected_state") val expectedState: String = "",
+    @SerialName("actual_state") val actualState: String = "",
+    val verified: Boolean = true,
+    @SerialName("verified_at") val verifiedAt: String = "",
+)
+
+@Serializable
+data class AmbientActuationSpec(
+    @SerialName("actuator_id") val actuatorId: String = "",
+    val action: String = "",
+    val preconditions: List<AmbientPreconditionSpec> = emptyList(),
+)
+
+@Serializable
+data class AmbientRuleUpsertSpec(
+    @SerialName("node_filter_ids") val nodeFilterIds: List<String> = emptyList(),
+    @SerialName("target_node_id") val targetNodeId: String = "",
+    @SerialName("actuator_id") val actuatorId: String = "",
+    val action: String = "",
+    val message: String = "",
+    val priority: String = "",
+    val prompt: String = "",
+    @SerialName("cooldown_seconds") val cooldownSeconds: Int = 60,
+)
+
+@Serializable
 data class AmbientNodeItem(
     val nodeId: String = "",
     val displayName: String = "",
     val nodeClass: String = "mobile",
     val pubkeyAlg: String = "",
     val capabilitiesSha256: String = "",
+    val status: String = "pending",
     val ownerApproved: Boolean = false,
     val osPermissionGranted: Boolean = false,
     val online: Boolean = false,
     val lastSeenAt: String = "",
     val hazardClasses: List<String> = emptyList(),
+    val actuators: List<AmbientActuatorItem> = emptyList(),
 )
 
 @Serializable
@@ -170,6 +209,8 @@ data class AmbientRuleItem(
     val triggerEvent: String = "",
     val actionKind: String = "noop",
     val targetNodeId: String = "",
+    val actuatorId: String = "",
+    val action: String = "",
     val hazardClass: String = "informational",
     val cooldownSeconds: Int = 0,
     val enabled: Boolean = true,
@@ -208,12 +249,17 @@ data class MeshPeerItem(
     val status: String = "pending",
     val lastSyncAt: String = "",
     val pubkeyFingerprint: String = "",
+    val pubkeySigB64: String = "",
+    val pubkeyKemB64: String = "",
+    val endpoint: String = "",
 )
 
 @Serializable
 data class MeshStatusView(
+    val enabled: Boolean = true,
     val localNodeId: String = "",
     val localRole: String = "mobile_edge",
+    val relayGroupId: String = "",
     val leaderNodeId: String = "",
     val fencingEpoch: Long = 0L,
     val leaseExpiresAt: String = "",
@@ -485,36 +531,272 @@ object SovereignParsers {
         val rows = extractArray(data, "nodes", "rows", "items")
         return rows.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
+            val rawStatus = obj.str("status").lowercase()
+            val ownerApproved = obj.boolVal("owner_approved")
+                ?: (rawStatus == "active" || rawStatus == "approved")
+            val normalizedStatus = when {
+                rawStatus.isNotBlank() -> rawStatus
+                ownerApproved -> "active"
+                else -> "pending"
+            }
+            val capsObj = obj["capabilities"] as? JsonObject
+            val actuatorsSource = obj["actuators"] ?: capsObj?.get("actuators")
+            val actuators = extractArray(actuatorsSource, "actuators", "rows", "items").mapNotNull { actElem ->
+                val act = actElem as? JsonObject ?: return@mapNotNull null
+                val actId = act.str("actuator_id", "id")
+                if (actId.isBlank()) return@mapNotNull null
+                AmbientActuatorItem(
+                    actuatorId = actId,
+                    hazardClass = act.str("hazard_class").ifBlank { "informational" },
+                    osPermissionGranted = act.boolVal("os_permission_granted") ?: true,
+                    supportedActions = parseSupportedActions(act),
+                )
+            }
+            val hazardClasses = obj.strList("hazard_classes").ifEmpty {
+                actuators.map { it.hazardClass }.filter { it.isNotBlank() }.distinct()
+            }
+            val osPermissionGranted = obj.boolVal("os_permission_granted") ?: if (actuators.isNotEmpty()) {
+                actuators.any { it.osPermissionGranted }
+            } else {
+                true
+            }
+            val lastSeenAt = obj.str("last_seen_at")
+            val isActive = normalizedStatus == "active" || normalizedStatus == "approved"
+            val online = obj.boolVal("online")
+                ?: (obj.str("state") == "online" || (isActive && lastSeenAt.isNotBlank()))
             AmbientNodeItem(
                 nodeId = obj.str("node_id", "id"),
                 displayName = obj.str("display_name", "name").ifBlank { obj.str("node_id", "id") },
                 nodeClass = obj.str("node_class", "class").ifBlank { "mobile" },
                 pubkeyAlg = obj.str("pubkey_alg", "sig_alg"),
                 capabilitiesSha256 = obj.str("capabilities_sha256"),
-                ownerApproved = obj.boolVal("owner_approved") ?: (obj.str("status") == "approved"),
-                osPermissionGranted = obj.boolVal("os_permission_granted") ?: true,
-                online = obj.boolVal("online") ?: (obj.str("state") == "online"),
-                lastSeenAt = obj.str("last_seen_at"),
-                hazardClasses = obj.strList("hazard_classes"),
+                status = normalizedStatus,
+                ownerApproved = ownerApproved && normalizedStatus != "revoked",
+                osPermissionGranted = osPermissionGranted,
+                online = online && normalizedStatus != "revoked",
+                lastSeenAt = lastSeenAt,
+                hazardClasses = hazardClasses,
+                actuators = actuators,
             )
         }
+    }
+
+    private fun parseSupportedActions(act: JsonObject): List<String> {
+        val direct = act.strList("supported_actions", "actions")
+        if (direct.isNotEmpty()) return direct.distinct()
+        val schema = act["action_schema"] as? JsonObject ?: return emptyList()
+        val fromSchema = schema.strList("actions", "enum")
+        if (fromSchema.isNotEmpty()) return fromSchema.distinct()
+        val props = schema["properties"] as? JsonObject ?: return emptyList()
+        val actionProp = props["action"] as? JsonObject ?: return emptyList()
+        return actionProp.strList("enum").distinct()
     }
 
     fun parseAmbientRules(data: JsonElement?): List<AmbientRuleItem> {
         val rows = extractArray(data, "rules", "rows", "items")
         return rows.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
+            val actionCfg = obj["action_config"] as? JsonObject
             AmbientRuleItem(
                 id = obj.str("id", "rule_id"),
                 name = obj.str("name", "id"),
-                triggerEvent = obj.str("trigger_event", "event_kind"),
+                triggerEvent = obj.str("event_kind", "trigger_event"),
                 actionKind = obj.str("action_kind", "action").ifBlank { "noop" },
-                targetNodeId = obj.str("target_node_id", "node_id"),
+                targetNodeId = obj.str("target_node_id", "node_id")
+                    .ifBlank { actionCfg?.str("target_node_id").orEmpty() },
+                actuatorId = obj.str("actuator_id")
+                    .ifBlank { actionCfg?.str("actuator_id").orEmpty() },
+                action = obj.str("action")
+                    .ifBlank { actionCfg?.str("action").orEmpty() },
                 hazardClass = obj.str("hazard_class").ifBlank { "informational" },
                 cooldownSeconds = obj.intVal("cooldown_seconds", "cooldown_sec"),
                 enabled = obj.boolVal("enabled") ?: true,
             )
         }
+    }
+
+    fun encodeAmbientActuationSpec(spec: AmbientActuationSpec): String =
+        AuraWireJson.encodeToString(AmbientActuationSpec.serializer(), spec)
+
+    fun decodeAmbientActuationSpec(rawAction: String): AmbientActuationSpec {
+        val trimmed = rawAction.trim()
+        if (trimmed.startsWith("{")) {
+            val decoded = runCatching {
+                AuraWireJson.decodeFromString(AmbientActuationSpec.serializer(), trimmed)
+            }.getOrNull()
+            if (decoded != null) return decoded
+        }
+        return AmbientActuationSpec(action = trimmed)
+    }
+
+    fun buildAmbientActuateInput(
+        nodeId: String,
+        hazardClass: String,
+        rawAction: String,
+        node: AmbientNodeItem?,
+        nowEpochMs: Long,
+    ): Pair<String, JsonObject>? {
+        val cleanNodeId = nodeId.trim()
+        if (cleanNodeId.isBlank()) return null
+        val spec = decodeAmbientActuationSpec(rawAction)
+        val matchedActuator = node?.actuators?.firstOrNull { it.actuatorId == spec.actuatorId.trim() }
+            ?: node?.actuators?.firstOrNull { it.hazardClass == hazardClass }
+            ?: node?.actuators?.firstOrNull()
+        val actuatorId = spec.actuatorId.trim().ifBlank { matchedActuator?.actuatorId.orEmpty() }
+        val actionName = spec.action.trim()
+        if (actuatorId.isBlank() || actionName.isBlank()) return null
+
+        val effectiveHazard = matchedActuator?.hazardClass?.ifBlank { hazardClass } ?: hazardClass
+        val isCritical = effectiveHazard == "security_critical" || effectiveHazard == "physical_irreversible"
+        val fields = linkedMapOf<String, JsonElement>(
+            "node_id" to JsonPrimitive(cleanNodeId),
+            "actuator_id" to JsonPrimitive(actuatorId),
+            "action" to JsonPrimitive(actionName),
+        )
+        if (!isCritical) {
+            return "ambient.actuate" to JsonObject(fields)
+        }
+        if (spec.preconditions.isEmpty()) return null
+        val verifiedTs = epochMsToUtcRfc3339(nowEpochMs)
+        val precondJson = spec.preconditions.map { pc ->
+            val pcName = pc.name.trim()
+            val srcNode = pc.sourceNodeId.trim()
+            if (pcName.isBlank() || srcNode.isBlank() || srcNode == cleanNodeId) return null
+            val ts = pc.verifiedAt.trim().ifBlank { verifiedTs }
+            val pcFields = linkedMapOf<String, JsonElement>(
+                "name" to JsonPrimitive(pcName),
+                "source_node_id" to JsonPrimitive(srcNode),
+                "expected_state" to JsonPrimitive(pc.expectedState.trim()),
+                "actual_state" to JsonPrimitive(pc.actualState.trim()),
+                "verified" to JsonPrimitive(pc.verified),
+            )
+            if (ts.isNotBlank()) {
+                pcFields["verified_at"] = JsonPrimitive(ts)
+            }
+            JsonObject(pcFields)
+        }
+        fields["preconditions"] = JsonArray(precondJson)
+        return "ambient.actuate-critical" to JsonObject(fields)
+    }
+
+    fun encodeAmbientRuleUpsertSpec(spec: AmbientRuleUpsertSpec): String =
+        AuraWireJson.encodeToString(AmbientRuleUpsertSpec.serializer(), spec)
+
+    fun decodeAmbientRuleUpsertSpec(rawTargetNodeOrSpec: String): AmbientRuleUpsertSpec {
+        val trimmed = rawTargetNodeOrSpec.trim()
+        if (trimmed.startsWith("{")) {
+            val decoded = runCatching {
+                AuraWireJson.decodeFromString(AmbientRuleUpsertSpec.serializer(), trimmed)
+            }.getOrNull()
+            if (decoded != null) return decoded
+        }
+        return AmbientRuleUpsertSpec(targetNodeId = trimmed)
+    }
+
+    fun buildAmbientRuleUpsertInput(
+        name: String,
+        eventKind: String,
+        actionKind: String,
+        rawTargetNodeOrSpec: String,
+        hazardClass: String,
+        nodes: List<AmbientNodeItem>,
+    ): JsonObject? {
+        val cleanName = name.trim()
+        val cleanEventKind = eventKind.trim()
+        val cleanActionKind = actionKind.trim()
+        if (cleanName.isBlank() || cleanEventKind.isBlank()) return null
+        if (cleanActionKind !in setOf("noop", "direct_notify", "direct_actuate", "escalate_turn")) return null
+
+        val spec = decodeAmbientRuleUpsertSpec(rawTargetNodeOrSpec)
+        val fields = linkedMapOf<String, JsonElement>(
+            "name" to JsonPrimitive(cleanName),
+            "event_kind" to JsonPrimitive(cleanEventKind),
+            "action_kind" to JsonPrimitive(cleanActionKind),
+            "cooldown_seconds" to JsonPrimitive(spec.cooldownSeconds.coerceIn(0, 86_400)),
+            "enabled" to JsonPrimitive(true),
+        )
+
+        val filterIds = spec.nodeFilterIds.map { it.trim() }.filter { it.isNotBlank() }.ifEmpty {
+            if (cleanActionKind != "direct_actuate" && spec.targetNodeId.isNotBlank() && !rawTargetNodeOrSpec.trim().startsWith("{")) {
+                listOf(spec.targetNodeId.trim())
+            } else {
+                emptyList()
+            }
+        }
+        if (filterIds.isNotEmpty()) {
+            fields["node_filter"] = JsonObject(
+                mapOf("node_ids" to JsonArray(filterIds.map { JsonPrimitive(it) })),
+            )
+        }
+
+        when (cleanActionKind) {
+            "direct_actuate" -> {
+                val targetNodeId = spec.targetNodeId.trim()
+                val targetNode = nodes.firstOrNull { it.nodeId == targetNodeId }
+                val matchedActuator = targetNode?.actuators?.firstOrNull { it.actuatorId == spec.actuatorId.trim() }
+                    ?: targetNode?.actuators?.firstOrNull {
+                        it.hazardClass != "security_critical" && it.hazardClass != "physical_irreversible"
+                    }
+                val actuatorId = spec.actuatorId.trim().ifBlank { matchedActuator?.actuatorId.orEmpty() }
+                val effectiveHazard = matchedActuator?.hazardClass?.ifBlank { hazardClass } ?: hazardClass
+                if (effectiveHazard == "security_critical" || effectiveHazard == "physical_irreversible") {
+                    return null
+                }
+                val action = spec.action.trim().ifBlank {
+                    matchedActuator?.supportedActions?.firstOrNull().orEmpty()
+                }
+                if (targetNodeId.isBlank() || actuatorId.isBlank() || action.isBlank()) return null
+                fields["action_config"] = JsonObject(
+                    linkedMapOf(
+                        "target_node_id" to JsonPrimitive(targetNodeId),
+                        "actuator_id" to JsonPrimitive(actuatorId),
+                        "action" to JsonPrimitive(action),
+                    ),
+                )
+            }
+
+            "direct_notify" -> {
+                val cfg = linkedMapOf<String, JsonElement>()
+                if (spec.message.isNotBlank()) cfg["message"] = JsonPrimitive(spec.message.trim())
+                if (spec.priority.isNotBlank()) cfg["priority"] = JsonPrimitive(spec.priority.trim())
+                if (cfg.isNotEmpty()) fields["action_config"] = JsonObject(cfg)
+            }
+
+            "escalate_turn" -> {
+                if (spec.prompt.isNotBlank()) {
+                    fields["action_config"] = JsonObject(
+                        mapOf("prompt" to JsonPrimitive(spec.prompt.trim())),
+                    )
+                }
+            }
+        }
+        return JsonObject(fields)
+    }
+
+    fun epochMsToUtcRfc3339(epochMs: Long): String {
+        if (epochMs <= 0L) return ""
+        val totalSeconds = epochMs / 1000L
+        var days = totalSeconds / 86_400L
+        var remSeconds = totalSeconds % 86_400L
+        if (remSeconds < 0L) {
+            remSeconds += 86_400L
+            days -= 1L
+        }
+        val hour = (remSeconds / 3_600L).toInt()
+        val minute = ((remSeconds % 3_600L) / 60L).toInt()
+        val second = (remSeconds % 60L).toInt()
+        val z = days + 719_468L
+        val era = (if (z >= 0L) z else z - 146_096L) / 146_097L
+        val doe = z - era * 146_097L
+        val yoe = (doe - doe / 1_460L + doe / 36_524L - doe / 146_096L) / 365L
+        var year = (yoe + era * 400L).toInt()
+        val doy = (doe - (365L * yoe + yoe / 4L - yoe / 100L)).toInt()
+        val mp = (5 * doy + 2) / 153
+        val day = doy - (153 * mp + 2) / 5 + 1
+        val month = mp + if (mp < 10) 3 else -9
+        if (month <= 2) year += 1
+        return "${year.toString().padStart(4, '0')}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}T" +
+            "${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}:${second.toString().padStart(2, '0')}Z"
     }
 
     fun parsePrivacyStatus(data: JsonElement?): PrivacyStatusView {
@@ -556,25 +838,55 @@ object SovereignParsers {
                 role = p.str("role").ifBlank { "standby" },
                 sigAlg = p.str("sig_alg"),
                 kemAlg = p.str("kem_alg"),
-                status = p.str("status").ifBlank { "pending" },
+                status = p.str("status").lowercase().ifBlank { "pending" },
                 lastSyncAt = p.str("last_sync_at"),
                 pubkeyFingerprint = p.str("pubkey_fingerprint", "sig_pubkey_sha256"),
+                pubkeySigB64 = p.str("pubkey_sig_b64"),
+                pubkeyKemB64 = p.str("pubkey_kem_b64"),
+                endpoint = p.str("endpoint"),
             )
         }
+        val enabled = obj.boolVal("enabled") ?: true
+        val relayGroupId = obj.str("relay_group_id")
+        val relayConfigured = obj.boolVal("relay_configured")
+            ?: (obj.str("relay_url").isNotBlank() || (enabled && relayGroupId.isNotBlank()))
         return MeshStatusView(
+            enabled = enabled,
             localNodeId = obj.str("local_node_id", "node_id"),
-            localRole = "mobile_edge",
+            localRole = obj.str("local_role", "role").ifBlank { "mobile_edge" },
+            relayGroupId = relayGroupId,
             leaderNodeId = obj.str("leader_node_id", "leader"),
             fencingEpoch = obj.longVal("fencing_epoch"),
             leaseExpiresAt = obj.str("lease_expires_at"),
-            keyEpoch = obj.longVal("key_epoch"),
+            keyEpoch = obj.longVal("current_key_epoch", "key_epoch"),
             cryptoSuite = obj.str("crypto_suite"),
-            syncLagEntries = obj.longVal("sync_lag_entries", "lag"),
-            relayConfigured = obj.boolVal("relay_configured") ?: obj.str("relay_url").isNotBlank(),
+            syncLagEntries = obj.longVal("pending_entries", "sync_lag_entries", "lag"),
+            relayConfigured = relayConfigured,
             relayReachable = obj.boolVal("relay_reachable") ?: false,
             withholdingSuspected = obj.boolVal("withholding_suspected", "mesh_relay_withholding_suspected") ?: false,
             peers = peers,
         )
+    }
+
+    fun buildMeshApprovePeerInput(peer: MeshPeerItem): JsonObject? {
+        val nodeId = peer.nodeId.trim()
+        val name = peer.displayName.trim().ifBlank { nodeId }
+        val pubSig = peer.pubkeySigB64.trim()
+        val pubKem = peer.pubkeyKemB64.trim()
+        if (nodeId.isBlank() || peer.status.equals("revoked", ignoreCase = true) || pubSig.isBlank() || pubKem.isBlank()) {
+            return null
+        }
+        val fields = linkedMapOf<String, JsonElement>(
+            "node_id" to JsonPrimitive(nodeId),
+            "name" to JsonPrimitive(name),
+            "pubkey_sig_b64" to JsonPrimitive(pubSig),
+            "pubkey_kem_b64" to JsonPrimitive(pubKem),
+        )
+        if (peer.role.isNotBlank()) fields["role"] = JsonPrimitive(peer.role.trim())
+        if (peer.sigAlg.isNotBlank()) fields["sig_alg"] = JsonPrimitive(peer.sigAlg.trim())
+        if (peer.kemAlg.isNotBlank()) fields["kem_alg"] = JsonPrimitive(peer.kemAlg.trim())
+        if (peer.endpoint.isNotBlank()) fields["endpoint"] = JsonPrimitive(peer.endpoint.trim())
+        return JsonObject(fields)
     }
 
     private fun extractArray(data: JsonElement?, vararg keys: String): List<JsonElement> = when (data) {

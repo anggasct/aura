@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -135,16 +136,108 @@ func (o *Operations) handleNodesList(ctx context.Context, call *operation.Call) 
 	for i := range nodes {
 		n := &nodes[i]
 		rows = append(rows, map[string]any{
-			"id":                  n.ID,
-			"name":                n.Name,
-			"node_class":          n.NodeClass,
-			"pubkey_alg":          n.PubKeyAlg,
-			"status":              n.Status,
-			"capabilities_sha256": n.CapabilitiesSHA256,
-			"last_seen_at":        formatTime(n.LastSeenAt),
+			"id":                    n.ID,
+			"name":                  n.Name,
+			"node_class":            n.NodeClass,
+			"pubkey_alg":            n.PubKeyAlg,
+			"status":                n.Status,
+			"capabilities_sha256":   n.CapabilitiesSHA256,
+			"last_seen_at":          formatTime(n.LastSeenAt),
+			"online":                o.service.NodeOnline(ctx, n),
+			"os_permission_granted": nodeOSPermissionGranted(n),
+			"hazard_classes":        nodeHazardClasses(n),
+			"actuators":             actuatorDescriptorRows(n.Capabilities.Actuators),
 		})
 	}
 	return marshalResult(map[string]any{"rows": rows})
+}
+
+func nodeOSPermissionGranted(node *NodeRecord) bool {
+	if node == nil {
+		return false
+	}
+	if len(node.Capabilities.Actuators) == 0 && len(node.Capabilities.Sensors) == 0 {
+		return true
+	}
+	for i := range node.Capabilities.Actuators {
+		if node.Capabilities.Actuators[i].OSPermissionGranted {
+			return true
+		}
+	}
+	for i := range node.Capabilities.Sensors {
+		if node.Capabilities.Sensors[i].OSPermissionGranted {
+			return true
+		}
+	}
+	return false
+}
+
+func nodeHazardClasses(node *NodeRecord) []string {
+	if node == nil || len(node.Capabilities.Actuators) == 0 {
+		return []string{}
+	}
+	classes := make([]string, 0, len(node.Capabilities.Actuators))
+	for i := range node.Capabilities.Actuators {
+		hc := string(node.Capabilities.Actuators[i].HazardClass)
+		if hc != "" && !slices.Contains(classes, hc) {
+			classes = append(classes, hc)
+		}
+	}
+	return classes
+}
+
+func actuatorDescriptorRows(actuators []ActuatorDescriptor) []map[string]any {
+	rows := make([]map[string]any, 0, len(actuators))
+	for i := range actuators {
+		act := &actuators[i]
+		row := map[string]any{
+			"id":                    act.ID,
+			"actuator_id":           act.ID,
+			"hazard_class":          act.HazardClass,
+			"os_permission_granted": act.OSPermissionGranted,
+		}
+		if actions := extractSupportedActions(act.ActionSchema); len(actions) > 0 {
+			row["supported_actions"] = actions
+		}
+		if len(act.ActionSchema) > 0 && json.Valid(act.ActionSchema) {
+			row["action_schema"] = act.ActionSchema
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func extractSupportedActions(schema json.RawMessage) []string {
+	if len(schema) == 0 {
+		return nil
+	}
+	var parsed struct {
+		Actions    []string `json:"actions"`
+		Enum       []string `json:"enum"`
+		Properties struct {
+			Action struct {
+				Enum []string `json:"enum"`
+			} `json:"action"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(schema, &parsed); err != nil {
+		return nil
+	}
+	raw := parsed.Actions
+	if len(raw) == 0 {
+		raw = parsed.Properties.Action.Enum
+	}
+	if len(raw) == 0 {
+		raw = parsed.Enum
+	}
+	out := make([]string, 0, len(raw))
+	for _, a := range raw {
+		trimmed := strings.TrimSpace(a)
+		if trimmed != "" && !slices.Contains(out, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func (o *Operations) previewNodesApprove(ctx context.Context, call *operation.Call) (operation.Preview, error) {
@@ -329,6 +422,11 @@ func (o *Operations) handleRulesList(ctx context.Context, call *operation.Call) 
 			"action_kind":      r.ActionKind,
 			"cooldown_seconds": r.CooldownSeconds,
 			"enabled":          r.Enabled,
+			"node_filter":      r.NodeFilter,
+			"action_config":    r.ActionConfig,
+			"target_node_id":   r.ActionConfig.TargetNodeID,
+			"actuator_id":      r.ActionConfig.ActuatorID,
+			"action":           r.ActionConfig.Action,
 		})
 	}
 	return marshalResult(map[string]any{"rows": rows})

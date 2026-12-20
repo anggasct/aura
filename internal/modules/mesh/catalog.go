@@ -147,8 +147,8 @@ func Catalog() operation.Catalog {
 				Params: []operation.Param{
 					{Name: "node_id", Kind: operation.KindString, Required: true, Summary: "peer node identifier to revoke"},
 					{Name: "owner_sig_alg", Kind: operation.KindString, Summary: "owner root signing algorithm"},
-					{Name: "owner_sig_b64", Kind: operation.KindString, Required: true, Summary: "fresh owner signature over revocation payload"},
-					{Name: "created_at", Kind: operation.KindString, Required: true, Summary: "RFC3339 timestamp bound to the owner signature"},
+					{Name: "owner_sig_b64", Kind: operation.KindString, Summary: "fresh owner signature over revocation payload"},
+					{Name: "created_at", Kind: operation.KindString, Summary: "RFC3339 timestamp bound to the owner signature"},
 				},
 				Output: recordOutput(
 					"revoked_node_id",
@@ -189,7 +189,7 @@ func Catalog() operation.Catalog {
 					{Name: "fencing_epoch", Kind: operation.KindInteger, Minimum: &epochMin, Summary: "strictly greater monotonic fencing epoch"},
 					{Name: "lease_expires_at", Kind: operation.KindString, Summary: "RFC3339 lease expiration timestamp"},
 					{Name: "owner_sig_alg", Kind: operation.KindString, Summary: "owner root signing algorithm"},
-					{Name: "owner_sig_b64", Kind: operation.KindString, Required: true, Summary: "fresh owner signature over the leader lease payload"},
+					{Name: "owner_sig_b64", Kind: operation.KindString, Summary: "fresh owner signature over the leader lease payload"},
 				},
 				Output: recordOutput(
 					"owner_id",

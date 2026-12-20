@@ -8228,15 +8228,30 @@ class AuraAppController(
     }
 
     fun actuateAmbientNode(nodeId: String, hazardClass: String, action: String) {
-        val isCritical = hazardClass == "security_critical" || hazardClass == "physical_irreversible"
-        val input = buildJsonObject {
-            put("node_id", nodeId)
-            put("hazard_class", hazardClass)
-            put("action", action)
+        val node = _state.value.ambientFleet.nodes.firstOrNull { it.nodeId == nodeId }
+        val built = SovereignParsers.buildAmbientActuateInput(
+            nodeId = nodeId,
+            hazardClass = hazardClass,
+            rawAction = action,
+            node = node,
+            nowEpochMs = nowMs(),
+        )
+        if (built == null) {
+            val isCritical = hazardClass == "security_critical" || hazardClass == "physical_irreversible"
+            showToast(
+                if (isCritical) {
+                    "Critical actuation requires an actuator ID, action, and independent pre-condition"
+                } else {
+                    "Select a valid actuator ID and action"
+                },
+                isError = true,
+            )
+            return
         }
-        if (isCritical) {
+        val (operationId, input) = built
+        if (operationId == "ambient.actuate-critical") {
             openOperationConfirm(
-                operationId = "ambient.actuate-critical",
+                operationId = operationId,
                 title = "Critical Ambient Actuation",
                 input = input,
                 refreshTarget = "ambient",
@@ -8245,7 +8260,7 @@ class AuraAppController(
         }
         val ops = operationCoordinator ?: return
         scope.launch {
-            runCatching { ops.execute("ambient.actuate", input) }
+            runCatching { ops.execute(operationId, input) }
                 .onSuccess { showToast("Actuation dispatched") }
                 .onFailure { err -> showToast(err.message ?: "Actuation failed", isError = true) }
         }
@@ -8264,17 +8279,22 @@ class AuraAppController(
             showToast("direct_actuate is blocked for critical hazards", isError = true)
             return
         }
+        val input = SovereignParsers.buildAmbientRuleUpsertInput(
+            name = name,
+            eventKind = triggerEvent,
+            actionKind = actionKind,
+            rawTargetNodeOrSpec = targetNodeId,
+            hazardClass = hazardClass,
+            nodes = _state.value.ambientFleet.nodes,
+        )
+        if (input == null) {
+            showToast("Provide rule name, event kind, and required action config", isError = true)
+            return
+        }
         openOperationConfirm(
             operationId = "ambient.rules-upsert",
             title = "Save Ambient Rule",
-            input = buildJsonObject {
-                put("name", name)
-                put("trigger_event", triggerEvent)
-                put("action_kind", actionKind)
-                put("target_node_id", targetNodeId)
-                put("hazard_class", hazardClass)
-                put("enabled", true)
-            },
+            input = input,
             refreshTarget = "ambient",
         )
     }
@@ -8459,15 +8479,34 @@ class AuraAppController(
     }
 
     fun approveMeshPeer(nodeId: String) {
+        val peer = _state.value.meshSync.status.peers.firstOrNull { it.nodeId == nodeId }
+        if (peer == null) {
+            showToast("Mesh peer not found; refresh peers and retry", isError = true)
+            return
+        }
+        if (peer.status.equals("revoked", ignoreCase = true)) {
+            showToast("Revoked mesh peer cannot be approved", isError = true)
+            return
+        }
+        val input = SovereignParsers.buildMeshApprovePeerInput(peer)
+        if (input == null) {
+            showToast("Peer signing and KEM public keys are unavailable; refresh peers and retry", isError = true)
+            return
+        }
         openOperationConfirm(
             operationId = "mesh.peers-approve",
             title = "Approve Mesh Peer",
-            input = buildJsonObject { put("node_id", nodeId) },
+            input = input,
             refreshTarget = "mesh",
         )
     }
 
     fun revokeMeshPeer(nodeId: String) {
+        val peer = _state.value.meshSync.status.peers.firstOrNull { it.nodeId == nodeId }
+        if (peer != null && peer.status.equals("revoked", ignoreCase = true)) {
+            showToast("Mesh peer is already revoked", isError = true)
+            return
+        }
         openOperationConfirm(
             operationId = "mesh.peers-revoke",
             title = "Revoke Peer & Rotate Epoch",
@@ -8477,6 +8516,11 @@ class AuraAppController(
     }
 
     fun failoverMeshLeader(targetNodeId: String) {
+        val peer = _state.value.meshSync.status.peers.firstOrNull { it.nodeId == targetNodeId }
+        if (peer != null && peer.status.lowercase() !in setOf("active", "approved")) {
+            showToast("Only active peers can become mesh leader", isError = true)
+            return
+        }
         openOperationConfirm(
             operationId = "mesh.failover",
             title = "Failover Mesh Leader",
