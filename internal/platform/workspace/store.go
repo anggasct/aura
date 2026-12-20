@@ -408,7 +408,10 @@ func (s *TaintStore) List(ctx context.Context, pathFilter string) ([]TaintRecord
 }
 
 func (s *TaintStore) DeleteIDs(ctx context.Context, ids []string) (int64, error) {
-	if s == nil || s.db == nil || len(ids) == 0 {
+	if s == nil || s.db == nil {
+		return 0, errors.New("workspace: taint store requires a database")
+	}
+	if len(ids) == 0 {
 		return 0, nil
 	}
 	encoded, err := json.Marshal(ids)
@@ -426,7 +429,10 @@ func (s *TaintStore) DeleteIDs(ctx context.Context, ids []string) (int64, error)
 }
 
 func (s *TaintStore) NullSessionIDs(ctx context.Context, sessionIDs []string) (int64, error) {
-	if s == nil || s.db == nil || len(sessionIDs) == 0 {
+	if s == nil || s.db == nil {
+		return 0, errors.New("workspace: taint store requires a database")
+	}
+	if len(sessionIDs) == 0 {
 		return 0, nil
 	}
 	encoded, err := json.Marshal(sessionIDs)

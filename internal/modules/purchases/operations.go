@@ -49,7 +49,7 @@ func Behaviors() []operation.Behavior {
 }
 
 func (o *Operations) Behaviors() []operation.Behavior {
-	if o == nil || o.service == nil || !o.service.Enabled() {
+	if !o.service.Enabled() {
 		return nil
 	}
 	return Behaviors()

@@ -105,8 +105,8 @@ func (w *WakeupSweeper) Nudge() {
 }
 
 func (w *WakeupSweeper) Run(ctx context.Context) error {
-	if w == nil {
-		return nil
+	if w == nil || w.store == nil || w.admitter == nil {
+		return Errorf(ErrorCodeInvalidArgument, "staff wakeup sweeper is not initialized")
 	}
 	ticker := time.NewTicker(w.pollInterval)
 	defer ticker.Stop()
@@ -125,7 +125,7 @@ func (w *WakeupSweeper) Run(ctx context.Context) error {
 
 func (w *WakeupSweeper) SweepOnce(ctx context.Context) (int, error) {
 	if w == nil || w.store == nil || w.admitter == nil {
-		return 0, nil
+		return 0, Errorf(ErrorCodeInvalidArgument, "staff wakeup sweeper is not initialized")
 	}
 	var excludeChildren []string
 	if w.bus != nil {
@@ -227,8 +227,8 @@ func NewReconciler(clarifications *ClarificationService, logger *slog.Logger, in
 }
 
 func (r *Reconciler) Run(ctx context.Context) error {
-	if r == nil {
-		return nil
+	if r == nil || r.clarifications == nil {
+		return Errorf(ErrorCodeInvalidArgument, "staff clarification reconciler is not initialized")
 	}
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
@@ -246,7 +246,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 
 func (r *Reconciler) ReconcileOnce(ctx context.Context) (int, error) {
 	if r == nil || r.clarifications == nil {
-		return 0, nil
+		return 0, Errorf(ErrorCodeInvalidArgument, "staff clarification reconciler is not initialized")
 	}
 	return r.clarifications.ExpireOverdueAndSignal(ctx, r.batchSize)
 }

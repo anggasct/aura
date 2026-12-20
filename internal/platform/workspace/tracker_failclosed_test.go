@@ -106,3 +106,29 @@ func TestBeginEffectFailsClosedOnHasRecordsError(t *testing.T) {
 		t.Fatalf("BeginEffect scope = %+v, want an active fail-closed scope", scope)
 	}
 }
+
+func TestTrackerAndStoreFailClosedWhenUninitialized(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	tracker := &Tracker{root: t.TempDir()}
+	if tainted, err := tracker.CheckReadFile(ctx, "a.txt", "hash", 1, 1); !tainted || err == nil {
+		t.Fatalf("CheckReadFile without backend = (%v, %v), want (true, error)", tainted, err)
+	}
+	if tainted, err := tracker.CheckListDir(ctx, nil); !tainted || err == nil {
+		t.Fatalf("CheckListDir without backend = (%v, %v), want (true, error)", tainted, err)
+	}
+
+	var nilStore *TaintStore
+	if _, err := nilStore.DeleteIDs(ctx, []string{"1"}); err == nil {
+		t.Fatal("nil TaintStore.DeleteIDs returned nil error, want error")
+	}
+	if _, err := nilStore.NullSessionIDs(ctx, []string{"s1"}); err == nil {
+		t.Fatal("nil TaintStore.NullSessionIDs returned nil error, want error")
+	}
+
+	var nilEraser *TaintEraser
+	if err := nilEraser.ErasePrincipal(ctx, nil); err == nil {
+		t.Fatal("nil TaintEraser.ErasePrincipal returned nil error, want error")
+	}
+}

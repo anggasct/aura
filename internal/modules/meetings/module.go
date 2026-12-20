@@ -102,7 +102,7 @@ func (m *Module) Behaviors() []operation.Behavior {
 
 func (m *Module) RunRetentionReaper(ctx context.Context) error {
 	if m == nil || m.service == nil {
-		return nil
+		return newErr(ErrorCodeInvalidArgument, "meetings module is not initialized")
 	}
 	return m.service.RunRetentionReaper(ctx)
 }

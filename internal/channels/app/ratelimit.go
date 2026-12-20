@@ -40,7 +40,7 @@ func newFixedWindowLimiter(limit int, window time.Duration, clock func() time.Ti
 
 func (l *fixedWindowLimiter) Allow(key string) bool {
 	if l == nil {
-		return true
+		return false
 	}
 	now := l.clock().UTC()
 	l.mu.Lock()

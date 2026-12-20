@@ -66,7 +66,7 @@ func (o *Operations) Bindings() []operation.Binding {
 
 func (o *Operations) answerRateLimit(_ context.Context, call *operation.Call) error {
 	if o == nil || call == nil {
-		return nil
+		return Errorf(ErrorCodeInvalidArgument, "staff answer rate limit requires initialized operations and call")
 	}
 	key := strings.TrimSpace(call.Caller.SessionID)
 	if key == "" {

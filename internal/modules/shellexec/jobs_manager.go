@@ -607,7 +607,7 @@ func (m *JobManager) Stop(ctx context.Context, id string) (*Job, bool, error) {
 
 func (m *JobManager) ReconcileOnStart(ctx context.Context) (int, error) {
 	if m == nil || m.store == nil {
-		return 0, nil
+		return 0, fault.New(ErrorCodeExecJobStorageFailed, "exec job manager requires a store")
 	}
 	reconciled, err := m.store.ReconcileRunningOnStart(ctx, "process terminated when aura server restarted")
 	if err == nil && reconciled > 0 {

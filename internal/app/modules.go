@@ -17510,7 +17510,7 @@ type appPersonaAudienceLookup struct {
 
 func (l *appPersonaAudienceLookup) IsOwnerAudience(personaID string) bool {
 	if l == nil || l.registry == nil || strings.TrimSpace(personaID) == "" {
-		return true
+		return false
 	}
 	def, ok := l.registry.Lookup(personaID)
 	return ok && def.Audience == auraagent.AudienceOwner
@@ -17568,6 +17568,10 @@ func buildNodesModule(w *nodesModuleWiring) (*nodes.Module, error) {
 		}
 		return nil
 	})
+	var personaAudience nodes.PersonaAudienceLookup
+	if w.registry != nil {
+		personaAudience = &appPersonaAudienceLookup{registry: w.registry}
+	}
 	svc, err := nodes.NewService(&nodes.ServiceOptions{
 		Config:          w.cfg,
 		Store:           store,
@@ -17575,7 +17579,7 @@ func buildNodesModule(w *nodesModuleWiring) (*nodes.Module, error) {
 		Transport:       w.transport,
 		Signer:          signer,
 		Artifacts:       w.artifacts,
-		PersonaAudience: &appPersonaAudienceLookup{registry: w.registry},
+		PersonaAudience: personaAudience,
 		HaltGate:        w.haltGate,
 		Secrets:         w.secrets,
 		EdgeTriage:      edgeTriage,
@@ -19354,7 +19358,12 @@ func (l *lateConstitutionPreGate) Bind(mod *constitution.Module) {
 
 func (l *lateConstitutionPreGate) EvaluatePreGate(ctx context.Context, req *toolbroker.ToolRequest, def *tools.Definition) (toolbroker.PreGateDecision, error) {
 	if l == nil {
-		return toolbroker.PreGateDecision{Outcome: toolbroker.PreGateAllow, MaxTrustLevel: toolbroker.TrustLevelL2}, nil
+		return toolbroker.PreGateDecision{
+			Outcome:       toolbroker.PreGateDeny,
+			MaxTrustLevel: toolbroker.TrustLevelL0,
+			ReasonCode:    string(constitution.ErrorCodeUnavailable),
+			Reason:        "constitution pre-gate is not initialized",
+		}, nil
 	}
 	l.mu.RLock()
 	pg := l.preGate
@@ -19395,7 +19404,7 @@ func (l *lateConstitutionHaltGate) Bind(mod *constitution.Module) {
 
 func (l *lateConstitutionHaltGate) IsHalted(ctx context.Context, ownerID string) (bool, error) {
 	if l == nil {
-		return false, nil
+		return true, fault.New(constitution.ErrorCodeUnavailable, "constitution halt gate is not initialized")
 	}
 	l.mu.RLock()
 	g := l.gate
@@ -19458,7 +19467,7 @@ type appConstitutionArchiveAdapter struct {
 // bundle containing ONLY resources explicitly bound to preserve_circles.
 func (a *appConstitutionArchiveAdapter) ExportPreserveCircles(ctx context.Context, ownerID, outputPath string, preserveCircles []string, preserveBindings []constitution.ResourceBindingRecord) (string, error) {
 	if a == nil {
-		return "", nil
+		return "", fault.New(constitution.ErrorCodeUnavailable, "constitution archive adapter is not initialized")
 	}
 	outPath := strings.TrimSpace(outputPath)
 	if outPath == "" {
@@ -19511,7 +19520,7 @@ func (a *appConstitutionArchiveAdapter) ExportPreserveCircles(ctx context.Contex
 
 func (a *appConstitutionArchiveAdapter) ForgetResource(ctx context.Context, ownerID, targetKind, targetID, reason string) error {
 	if a == nil || a.svc == nil {
-		return nil
+		return fault.New(constitution.ErrorCodeUnavailable, "constitution archive service is not initialized")
 	}
 	_, err := a.svc.Forget(ctx, ownerID, &archive.ForgetRequest{
 		TargetKind: targetKind,
@@ -19579,7 +19588,7 @@ type appConstitutionDailySpendTracker struct {
 
 func (t *appConstitutionDailySpendTracker) DailySpendUSD(ctx context.Context, _ string) (float64, error) {
 	if t == nil || t.db == nil {
-		return 0, nil
+		return 0, fault.New(constitution.ErrorCodeUnavailable, "constitution daily spend tracker requires a database")
 	}
 	clock := t.now
 	if clock == nil {
@@ -19607,7 +19616,7 @@ type appConstitutionInFlightCanceller struct {
 
 func (c *appConstitutionInFlightCanceller) CancelOwnerInFlight(ctx context.Context, ownerID, reason string) (constitution.InFlightCancelResult, error) {
 	if c == nil || c.db == nil {
-		return constitution.InFlightCancelResult{}, nil
+		return constitution.InFlightCancelResult{}, fault.New(constitution.ErrorCodeUnavailable, "constitution in-flight canceller requires a database")
 	}
 	clock := c.now
 	if clock == nil {

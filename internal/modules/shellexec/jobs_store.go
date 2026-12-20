@@ -350,7 +350,7 @@ func loadRunningJobsForReconcile(ctx context.Context, db *sql.DB) ([]staleRunnin
 
 func (s *JobStore) ReconcileRunningOnStart(ctx context.Context, reason string) (int, error) {
 	if s == nil || s.db == nil {
-		return 0, nil
+		return 0, fault.New(ErrorCodeExecJobStorageFailed, "exec job store requires a database")
 	}
 	if reason == "" {
 		reason = "process terminated when aura server restarted"
@@ -392,7 +392,7 @@ func (s *JobStore) ReconcileRunningOnStart(ctx context.Context, reason string) (
 
 func (s *JobStore) PruneTerminal(ctx context.Context, cutoff time.Time) (int64, error) {
 	if s == nil || s.db == nil {
-		return 0, nil
+		return 0, fault.New(ErrorCodeExecJobStorageFailed, "exec job store requires a database")
 	}
 	cutoffStr := cutoff.UTC().Format(jobTimeFormat)
 	conn := sqlite.Conn(ctx, s.db)

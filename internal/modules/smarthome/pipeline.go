@@ -277,8 +277,7 @@ func (s *Service) SetBridgeOnline(online bool, reason string) {
 
 func (s *Service) Run(ctx context.Context) error {
 	if s == nil || s.bridge == nil {
-		<-ctx.Done()
-		return ctx.Err()
+		return errorf(ErrorCodeUnavailable, "smarthome service requires an initialized bridge")
 	}
 	pruneTicker := time.NewTicker(defaultPruneInterval)
 	defer pruneTicker.Stop()

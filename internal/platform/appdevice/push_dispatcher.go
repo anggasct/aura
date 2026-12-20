@@ -341,7 +341,7 @@ func (d *PushDispatcher) markFailedAndMaybeFallback(ctx context.Context, item *P
 
 func (d *PushDispatcher) Run(ctx context.Context) error {
 	if d == nil {
-		return nil
+		return invalidArg("app push dispatcher is not initialized")
 	}
 	pollTicker := time.NewTicker(pushPollInterval)
 	defer pollTicker.Stop()

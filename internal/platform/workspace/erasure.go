@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -25,8 +26,11 @@ func NewTaintEraser(db *sql.DB, sessions SessionLister) *TaintEraser {
 }
 
 func (e *TaintEraser) ErasePrincipal(ctx context.Context, state *principal.ErasureState) error {
-	if e == nil || e.store == nil || e.sessions == nil || state == nil {
-		return nil
+	if e == nil || e.store == nil || e.sessions == nil {
+		return errors.New("workspace: taint eraser is not initialized")
+	}
+	if state == nil {
+		return errors.New("workspace: taint eraser requires erasure state")
 	}
 	scope := state.Scope()
 	if !scope.Apply {

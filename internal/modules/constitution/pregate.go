@@ -28,7 +28,12 @@ func NewToolBrokerPreGate(service *Service, ownerID string) *ToolBrokerPreGate {
 
 func (g *ToolBrokerPreGate) EvaluatePreGate(ctx context.Context, req *toolbroker.ToolRequest, def *tools.Definition) (toolbroker.PreGateDecision, error) {
 	if g == nil || g.service == nil {
-		return toolbroker.PreGateDecision{Outcome: toolbroker.PreGateAllow, MaxTrustLevel: toolbroker.TrustLevelL2}, nil
+		return toolbroker.PreGateDecision{
+			Outcome:       toolbroker.PreGateDeny,
+			MaxTrustLevel: toolbroker.TrustLevelL0,
+			ReasonCode:    string(ErrorCodeUnavailable),
+			Reason:        "constitution pre-gate is not initialized",
+		}, nil
 	}
 	act := buildActionContext(g.ownerID, req, def)
 	verdict, err := g.service.Evaluate(ctx, act)

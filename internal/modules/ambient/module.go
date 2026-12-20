@@ -125,8 +125,7 @@ func (m *Module) Behaviors() []operation.Behavior {
 
 func (m *Module) Run(ctx context.Context) error {
 	if m == nil || m.service == nil {
-		<-ctx.Done()
-		return ctx.Err()
+		return errorf(ErrorCodeInvalidArgument, "ambient module is not initialized")
 	}
 	return m.service.Run(ctx)
 }

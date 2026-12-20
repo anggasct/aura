@@ -169,7 +169,10 @@ func WithLeaderGate(gate durable.LeaderGate) JournalOption {
 }
 
 func (j *Journal) checkLeaderEpoch(ctx context.Context) (int64, error) {
-	if j == nil || j.leaderGate == nil {
+	if j == nil {
+		return 0, codedError(ErrorCodeInvalidArgument, "effect: journal is not initialized", nil)
+	}
+	if j.leaderGate == nil {
 		return 0, nil
 	}
 	epoch, active, err := j.leaderGate.LeaderFencingEpoch(ctx)

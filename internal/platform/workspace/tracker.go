@@ -170,15 +170,21 @@ func (t *Tracker) OnModifyFile(ctx context.Context, relative string, turnTainted
 }
 
 func (t *Tracker) CheckReadFile(ctx context.Context, relative, sha256Hex string, device, inode int64) (bool, error) {
-	if t == nil || t.backend == nil {
+	if t == nil {
 		return false, nil
+	}
+	if t.backend == nil {
+		return true, errors.New("workspace: taint tracker backend is not initialized")
 	}
 	return t.backend.MatchesFile(ctx, relative, sha256Hex, device, inode)
 }
 
 func (t *Tracker) CheckListDir(ctx context.Context, entries []DirEntryStat) (bool, error) {
-	if t == nil || t.backend == nil {
+	if t == nil {
 		return false, nil
+	}
+	if t.backend == nil {
+		return true, errors.New("workspace: taint tracker backend is not initialized")
 	}
 	has, err := t.backend.HasRecords(ctx)
 	if err != nil {

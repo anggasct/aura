@@ -100,7 +100,10 @@ func (m *Module) Behaviors() []operation.Behavior {
 }
 
 func (m *Module) Run(ctx context.Context) error {
-	if m == nil || m.service == nil || !m.cfg.Enabled {
+	if m == nil || m.service == nil {
+		return errorf(ErrorCodeInvalidArgument, "purchases module is not initialized")
+	}
+	if !m.cfg.Enabled {
 		<-ctx.Done()
 		return nil
 	}
