@@ -1,5 +1,9 @@
 package dev.aura.mobile.ui.state
 
+import dev.aura.mobile.protocol.ClientErrorDetailResponse
+import dev.aura.mobile.protocol.ClientErrorGroupView
+import dev.aura.mobile.protocol.ClientErrorSummary
+import dev.aura.mobile.protocol.DiagnosticsHealthFinding
 import dev.aura.mobile.protocol.EvalCaseItem
 import dev.aura.mobile.protocol.EvalCompareView
 import dev.aura.mobile.protocol.EvalRunItem
@@ -72,6 +76,7 @@ enum class HealthEvolutionTab(val label: String) {
     LIMITATIONS("Limitations"),
     SELF_IMPROVEMENT("Self-Improvement"),
     EVALS("Evals"),
+    CLIENT_ERRORS("Diagnostics"),
 }
 
 data class HealthEvolutionState(
@@ -92,6 +97,12 @@ data class HealthEvolutionState(
     val evalCases: List<EvalCaseItem> = emptyList(),
     val evalRuns: List<EvalRunItem> = emptyList(),
     val evalCompare: EvalCompareView? = null,
+    val clientErrorStatusFilter: String = "open",
+    val clientErrorPlatformFilter: String = "all",
+    val clientErrorSummary: ClientErrorSummary = ClientErrorSummary(),
+    val diagnosticsHealthFindings: List<DiagnosticsHealthFinding> = emptyList(),
+    val clientErrorGroups: List<ClientErrorGroupView> = emptyList(),
+    val selectedClientErrorDetail: ClientErrorDetailResponse? = null,
 )
 
 enum class SmartHomeTab(val label: String) {

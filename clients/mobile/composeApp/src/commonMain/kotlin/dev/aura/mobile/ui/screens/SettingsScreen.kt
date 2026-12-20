@@ -204,6 +204,20 @@ fun SettingsScreen(
                     onClick = { onOpenConfigControl(ConfigSectionTab.MODELS_BUDGET) },
                 )
                 HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.Sparkles,
+                    title = "Self-Improvement & Autonomy",
+                    subtitle = "Live hot-reload cycles, per-zone autonomy & budgets",
+                    onClick = { onOpenConfigControl(ConfigSectionTab.SELF_IMPROVEMENT) },
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                SettingsNavigationRow(
+                    icon = AuraIcons.Layers,
+                    title = "All Settings (Zero-YAML)",
+                    subtitle = "All 66 mutable sections, Revisions, Rollback & YAML Export",
+                    onClick = { onOpenConfigControl(ConfigSectionTab.ADVANCED_INSPECTOR) },
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
                 val activeProjectCount = state.projects.count { !it.archived }
                 val projectSubtitle = if (activeProjectCount > 0) {
                     "$activeProjectCount active · Instructions, defaults & attached folders"

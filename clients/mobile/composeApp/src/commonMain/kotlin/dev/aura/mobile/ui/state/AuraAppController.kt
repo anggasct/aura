@@ -52,6 +52,10 @@ import dev.aura.mobile.protocol.ChildDiffOutput
 import dev.aura.mobile.protocol.ClarificationAnswerEntry
 import dev.aura.mobile.protocol.ClarificationSettledPayload
 import dev.aura.mobile.protocol.ClarificationView
+import dev.aura.mobile.protocol.ClientDiagnosticsScrubber
+import dev.aura.mobile.protocol.ClientErrorBreadcrumb
+import dev.aura.mobile.protocol.ClientErrorIntakeRequest
+import dev.aura.mobile.protocol.ClientErrorReport
 import dev.aura.mobile.protocol.CommandCatalog
 import dev.aura.mobile.protocol.CommandProgressPayload
 import dev.aura.mobile.protocol.CommandResponsePayload
@@ -59,9 +63,13 @@ import dev.aura.mobile.protocol.ConfigSchemaFetchResult
 import dev.aura.mobile.protocol.ConfigSchemaParser
 import dev.aura.mobile.protocol.CronJobItem
 import dev.aura.mobile.protocol.CronRunItem
+import dev.aura.mobile.protocol.DiscoveredModel
+import dev.aura.mobile.protocol.PendingCrashStore
+import dev.aura.mobile.protocol.SecretMigrateItemRequest
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.WsConfigRestartRequiredPayload
 import dev.aura.mobile.protocol.WsConfigUpdatedPayload
+import dev.aura.mobile.protocol.WsDiagnosticsClientErrorPayload
 import dev.aura.mobile.protocol.AddProjectFolderRequest
 import dev.aura.mobile.protocol.CreateProjectRequest
 import dev.aura.mobile.protocol.CreateSessionRequest
@@ -436,6 +444,7 @@ class AuraAppController(
     },
     private val cronPollIntervalMs: Long = DEFAULT_CRON_POLL_INTERVAL_MS,
     private val cronPollMaxDurationMs: Long = DEFAULT_CRON_POLL_MAX_DURATION_MS,
+    private val pendingCrashStore: PendingCrashStore? = null,
 ) {
     private val pinnedReceiptSigners = mutableMapOf<String, Pair<String, ByteArray>>()
     private val edgeSlmCoordinator = EdgeSlmCoordinator(
@@ -498,6 +507,8 @@ class AuraAppController(
     private var nodeCapabilityGranted: Boolean? = null
     private val sessionEventWindowLimits = mutableMapOf<String, Int>()
     private var sessionsPaginatedBeyondFirstPage: Boolean = false
+    private val diagnosticBreadcrumbs = ArrayDeque<ClientErrorBreadcrumb>(16)
+    private val diagnosticDedupeWindowMs = mutableMapOf<String, Long>()
 
     private data class SeededEventWindow(
         val events: List<TurnEvent>,
@@ -619,6 +630,7 @@ class AuraAppController(
             }
 
             connectAndSync(paired)
+            flushPendingCrashReport(paired)
             if (!paired.appLockEnabled) {
                 flushPendingDeepLink()
                 flushPendingShare()
@@ -3339,6 +3351,28 @@ class AuraAppController(
                                         statusNotice = "Synced config revision #${payload.revision}",
                                     ),
                                 )
+                            }
+                        }
+                    }
+                    "diagnostics.client_error" -> {
+                        val payload = frame.payload?.let {
+                            runCatching { AuraWireJson.decodeFromJsonElement(WsDiagnosticsClientErrorPayload.serializer(), it) }.getOrNull()
+                        }
+                        if (payload != null) {
+                            _state.update { st ->
+                                val cur = st.healthEvolution
+                                st.copy(
+                                    healthEvolution = cur.copy(
+                                        clientErrorSummary = cur.clientErrorSummary.copy(
+                                            openGroups = payload.openGroupsCount,
+                                        ),
+                                    ),
+                                )
+                            }
+                            if (_state.value.route == AppRoute.HEALTH_EVOLUTION &&
+                                _state.value.healthEvolution.activeTab == HealthEvolutionTab.CLIENT_ERRORS
+                            ) {
+                                refreshHealthEvolution(HealthEvolutionTab.CLIENT_ERRORS)
                             }
                         }
                     }
@@ -6121,11 +6155,16 @@ class AuraAppController(
     }
 
     fun refreshHealthEvolution(tab: HealthEvolutionTab = _state.value.healthEvolution.activeTab) {
+        if (tab == HealthEvolutionTab.CLIENT_ERRORS) {
+            refreshDiagnosticsClientErrors()
+            return
+        }
         val ops = operationCoordinator ?: return
         scope.launch {
             _state.update { it.copy(healthEvolution = it.healthEvolution.copy(loading = true, error = null)) }
             try {
                 when (tab) {
+                    HealthEvolutionTab.CLIENT_ERRORS -> Unit
                     HealthEvolutionTab.LIMITATIONS -> {
                         val sumOut = ops.execute("limitations.summary")
                         val listOut = ops.execute(
@@ -6201,6 +6240,297 @@ class AuraAppController(
     fun filterLimitationsStatus(status: String) {
         _state.update { it.copy(healthEvolution = it.healthEvolution.copy(limitationStatusFilter = status)) }
         refreshHealthEvolution(HealthEvolutionTab.LIMITATIONS)
+    }
+
+    fun recordDiagnosticBreadcrumb(category: String, message: String) {
+        if (diagnosticBreadcrumbs.size >= 15) {
+            diagnosticBreadcrumbs.removeFirst()
+        }
+        diagnosticBreadcrumbs.addLast(
+            ClientErrorBreadcrumb(
+                ts = nowMs().toString(),
+                category = ClientDiagnosticsScrubber.scrubText(category, 48),
+                message = ClientDiagnosticsScrubber.scrubText(message, 200),
+            ),
+        )
+    }
+
+    private fun flushPendingCrashReport(paired: PairedDeviceState) {
+        val store = pendingCrashStore ?: return
+        val pending = runCatching { store.readPendingCrash() }.getOrNull() ?: return
+        scope.launch {
+            try {
+                val scrubbed = ClientDiagnosticsScrubber.scrubReport(pending)
+                api.reportClientErrors(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = ClientErrorIntakeRequest(events = listOf(scrubbed)),
+                )
+                runCatching { store.clearPendingCrash() }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun reportClientApiError(
+        statusCode: Int,
+        errorCode: String,
+        path: String,
+        message: String,
+    ) {
+        reportClientDiagnostic(
+            kind = "api_error",
+            severity = "error",
+            title = "HTTP $statusCode $errorCode",
+            message = message,
+            component = "AuraApiClient",
+            errorCode = errorCode,
+            routeOrScreen = path,
+            httpStatus = statusCode,
+        )
+    }
+
+    fun reportClientDiagnostic(
+        kind: String,
+        severity: String = "error",
+        title: String,
+        message: String,
+        component: String? = null,
+        errorCode: String? = null,
+        routeOrScreen: String? = null,
+        httpStatus: Int? = null,
+        operationId: String? = null,
+        stackTrace: String? = null,
+    ) {
+        val paired = _state.value.paired ?: return
+        val dedupeKey = "$kind|${errorCode.orEmpty()}|${component.orEmpty()}|${title.take(80)}"
+        val now = nowMs()
+        val lastSent = diagnosticDedupeWindowMs[dedupeKey]
+        if (lastSent != null && now > 0L && (now - lastSent) < 10_000L) {
+            return
+        }
+        if (now > 0L) {
+            diagnosticDedupeWindowMs[dedupeKey] = now
+            if (diagnosticDedupeWindowMs.size > 64) {
+                diagnosticDedupeWindowMs.clear()
+                diagnosticDedupeWindowMs[dedupeKey] = now
+            }
+        }
+        val scrubbed = ClientDiagnosticsScrubber.scrubReport(
+            ClientErrorReport(
+                clientPlatform = platformName.trim().lowercase().ifBlank { "android" },
+                kind = kind,
+                severity = severity,
+                title = title,
+                message = message,
+                component = component,
+                errorCode = errorCode,
+                routeOrScreen = routeOrScreen ?: _state.value.route.name.lowercase(),
+                httpStatus = httpStatus,
+                operationId = operationId,
+                stackTrace = stackTrace,
+                breadcrumbs = diagnosticBreadcrumbs.toList(),
+            ),
+        )
+        scope.launch {
+            try {
+                api.reportClientErrors(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    request = ClientErrorIntakeRequest(events = listOf(scrubbed)),
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun refreshDiagnosticsClientErrors() {
+        val paired = _state.value.paired ?: return
+        val cur = _state.value.healthEvolution
+        scope.launch {
+            _state.update { it.copy(healthEvolution = it.healthEvolution.copy(loading = true, error = null)) }
+            try {
+                val res = api.listClientErrors(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    status = cur.clientErrorStatusFilter,
+                    platform = cur.clientErrorPlatformFilter.takeIf { it != "all" },
+                )
+                _state.update {
+                    it.copy(
+                        healthEvolution = it.healthEvolution.copy(
+                            clientErrorSummary = res.summary,
+                            diagnosticsHealthFindings = res.healthFindings,
+                            clientErrorGroups = res.groups,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                _state.update {
+                    it.copy(
+                        healthEvolution = it.healthEvolution.copy(
+                            error = err.message ?: "Failed to load client diagnostics",
+                        ),
+                    )
+                }
+            } finally {
+                _state.update { it.copy(healthEvolution = it.healthEvolution.copy(loading = false)) }
+            }
+        }
+    }
+
+    fun filterClientErrorsStatus(status: String) {
+        _state.update { it.copy(healthEvolution = it.healthEvolution.copy(clientErrorStatusFilter = status)) }
+        refreshDiagnosticsClientErrors()
+    }
+
+    fun filterClientErrorsPlatform(platform: String) {
+        _state.update { it.copy(healthEvolution = it.healthEvolution.copy(clientErrorPlatformFilter = platform)) }
+        refreshDiagnosticsClientErrors()
+    }
+
+    fun inspectClientError(groupId: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            try {
+                val detail = api.getClientErrorDetail(paired.baseUrl, paired.credential, groupId)
+                _state.update { it.copy(healthEvolution = it.healthEvolution.copy(selectedClientErrorDetail = detail)) }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                showToast(err.message ?: "Failed to load error details", isError = true)
+            }
+        }
+    }
+
+    fun dismissClientErrorDetail() {
+        _state.update { it.copy(healthEvolution = it.healthEvolution.copy(selectedClientErrorDetail = null)) }
+    }
+
+    fun updateClientErrorStatus(groupId: String, status: String) {
+        val paired = _state.value.paired ?: return
+        val busyKey = "diag.status.$groupId"
+        scope.launch {
+            _state.update { it.copy(healthEvolution = it.healthEvolution.copy(busyAction = busyKey)) }
+            var succeeded = false
+            try {
+                val res = api.updateClientErrorStatus(paired.baseUrl, paired.credential, groupId, status)
+                _state.update { st ->
+                    val cur = st.healthEvolution
+                    st.copy(
+                        healthEvolution = cur.copy(
+                            selectedClientErrorDetail = cur.selectedClientErrorDetail?.takeIf { it.group.id == groupId }
+                                ?.copy(group = res.group),
+                            asyncNotice = "Marked ${status.replace('_', ' ')}",
+                        ),
+                    )
+                }
+                succeeded = true
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                _state.update {
+                    it.copy(healthEvolution = it.healthEvolution.copy(error = err.message ?: "Update failed"))
+                }
+            } finally {
+                _state.update { st ->
+                    if (st.healthEvolution.busyAction == busyKey) {
+                        st.copy(healthEvolution = st.healthEvolution.copy(busyAction = null))
+                    } else {
+                        st
+                    }
+                }
+            }
+            if (succeeded) {
+                refreshDiagnosticsClientErrors()
+            }
+        }
+    }
+
+    fun promoteClientErrorToLimitation(groupId: String, note: String? = null) {
+        val paired = _state.value.paired ?: return
+        val busyKey = "diag.promote.$groupId"
+        scope.launch {
+            _state.update { it.copy(healthEvolution = it.healthEvolution.copy(busyAction = busyKey)) }
+            var succeeded = false
+            try {
+                val res = api.promoteClientErrorToLimitation(paired.baseUrl, paired.credential, groupId, note)
+                _state.update { st ->
+                    val cur = st.healthEvolution
+                    st.copy(
+                        healthEvolution = cur.copy(
+                            selectedClientErrorDetail = cur.selectedClientErrorDetail?.takeIf { it.group.id == groupId }
+                                ?.copy(group = res.group),
+                            asyncNotice = "Promoted to Limitation ${res.limitationEntryId}",
+                        ),
+                    )
+                }
+                succeeded = true
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                _state.update {
+                    it.copy(healthEvolution = it.healthEvolution.copy(error = err.message ?: "Promotion failed"))
+                }
+            } finally {
+                _state.update { st ->
+                    if (st.healthEvolution.busyAction == busyKey) {
+                        st.copy(healthEvolution = st.healthEvolution.copy(busyAction = null))
+                    } else {
+                        st
+                    }
+                }
+            }
+            if (succeeded) {
+                refreshDiagnosticsClientErrors()
+            }
+        }
+    }
+
+    fun deleteClientError(groupId: String) {
+        val paired = _state.value.paired ?: return
+        val busyKey = "diag.delete.$groupId"
+        scope.launch {
+            _state.update { it.copy(healthEvolution = it.healthEvolution.copy(busyAction = busyKey)) }
+            var succeeded = false
+            try {
+                api.deleteClientError(paired.baseUrl, paired.credential, groupId)
+                _state.update { st ->
+                    val cur = st.healthEvolution
+                    st.copy(
+                        healthEvolution = cur.copy(
+                            selectedClientErrorDetail = if (cur.selectedClientErrorDetail?.group?.id == groupId) null else cur.selectedClientErrorDetail,
+                            asyncNotice = "Deleted error group",
+                        ),
+                    )
+                }
+                succeeded = true
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                _state.update {
+                    it.copy(healthEvolution = it.healthEvolution.copy(error = err.message ?: "Delete failed"))
+                }
+            } finally {
+                _state.update { st ->
+                    if (st.healthEvolution.busyAction == busyKey) {
+                        st.copy(healthEvolution = st.healthEvolution.copy(busyAction = null))
+                    } else {
+                        st
+                    }
+                }
+            }
+            if (succeeded) {
+                refreshDiagnosticsClientErrors()
+            }
+        }
     }
 
     fun inspectLimitation(id: String) {
@@ -7730,10 +8060,37 @@ class AuraAppController(
                     modelId = preset.defaultModel,
                     baseUrl = preset.defaultBaseUrl,
                     connectionTest = null,
+                    discoveredModels = emptyList(),
+                    discoverySupported = true,
+                    discoveryNote = null,
+                    showCustomModelFallback = false,
+                    modelQuery = "",
+                    selectedDiscoveredModel = null,
                     error = null,
                 ),
             )
         }
+    }
+
+    fun selectSetupDiscoveredModel(model: DiscoveredModel) {
+        _state.update {
+            it.copy(
+                setupWizard = it.setupWizard.copy(
+                    modelId = model.id,
+                    selectedDiscoveredModel = model,
+                    showCustomModelFallback = false,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun toggleSetupCustomModelFallback(show: Boolean) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(showCustomModelFallback = show)) }
+    }
+
+    fun updateSetupModelQuery(query: String) {
+        _state.update { it.copy(setupWizard = it.setupWizard.copy(modelQuery = query)) }
     }
 
     fun updateSetupModelId(modelId: String) {
@@ -7765,9 +8122,33 @@ class AuraAppController(
                     ),
                 )
             }.onSuccess { res ->
-                _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, connectionTest = res)) }
+                val discovered = res.discoveredModels
+                val picked = discovered.firstOrNull { it.id == wiz.modelId } ?: discovered.firstOrNull()
+                val shouldShowFallback = !res.discoverySupported || discovered.isEmpty()
+                _state.update {
+                    it.copy(
+                        setupWizard = it.setupWizard.copy(
+                            phase = ConfigControlPhase.IDLE,
+                            connectionTest = res,
+                            discoveredModels = discovered,
+                            discoverySupported = res.discoverySupported,
+                            discoveryNote = res.discoveryNote,
+                            showCustomModelFallback = shouldShowFallback,
+                            selectedDiscoveredModel = picked ?: it.setupWizard.selectedDiscoveredModel,
+                            modelId = picked?.id ?: it.setupWizard.modelId,
+                        ),
+                    )
+                }
             }.onFailure { err ->
-                _state.update { it.copy(setupWizard = it.setupWizard.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Probe failed")) }
+                _state.update {
+                    it.copy(
+                        setupWizard = it.setupWizard.copy(
+                            phase = ConfigControlPhase.IDLE,
+                            showCustomModelFallback = true,
+                            error = err.message ?: "Probe failed",
+                        ),
+                    )
+                }
             }
         }
     }
@@ -7974,9 +8355,18 @@ class AuraAppController(
                     coord.fetchSchema(_state.value.configControl.schemaEtag.ifBlank { null })
                 }.getOrNull()
                 val secrets = runCatching { coord.listSecrets() }.getOrNull()
+                val legacySecrets = runCatching { coord.listLegacySecrets().items }.getOrNull()
                 val revisions = runCatching { coord.listRevisions() }.getOrNull()
-                Triple(doc, schemaResult, secrets to revisions)
-            }.onSuccess { (doc, schemaRes, secAndRev) ->
+                listOf(doc, schemaResult, secrets, revisions, legacySecrets)
+            }.onSuccess { parts ->
+                val doc = parts[0] as dev.aura.mobile.protocol.ConfigDocumentResponse
+                val schemaRes = parts[1] as? ConfigSchemaFetchResult
+                @Suppress("UNCHECKED_CAST")
+                val secrets = parts[2] as? List<dev.aura.mobile.protocol.VaultSecretMeta>
+                @Suppress("UNCHECKED_CAST")
+                val revisions = parts[3] as? List<dev.aura.mobile.protocol.ConfigRevisionEntry>
+                @Suppress("UNCHECKED_CAST")
+                val legacySecrets = parts[4] as? List<dev.aura.mobile.protocol.LegacyFileSecretItem>
                 _state.update { st ->
                     val cur = st.configControl
                     val (nextEtag, nextSections) = when (schemaRes) {
@@ -7988,8 +8378,9 @@ class AuraAppController(
                             document = doc,
                             schemaEtag = nextEtag,
                             schemaSections = nextSections,
-                            secrets = secAndRev.first ?: cur.secrets,
-                            revisions = secAndRev.second ?: cur.revisions,
+                            secrets = secrets ?: cur.secrets,
+                            legacySecrets = legacySecrets ?: cur.legacySecrets,
+                            revisions = revisions ?: cur.revisions,
                             phase = ConfigControlPhase.IDLE,
                             error = null,
                             missingConfigAdmin = false,
@@ -8120,13 +8511,177 @@ class AuraAppController(
         val coord = configControlCoordinator ?: return
         scope.launch {
             _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.PROBING_PROVIDER, error = null)) }
-            runCatching { coord.testConnection(request) }
+            runCatching { coord.testConnection(request, _state.value.configControl.activeRevision) }
                 .onSuccess { res ->
-                    _state.update { it.copy(configControl = it.configControl.copy(lastTestConnection = res, phase = ConfigControlPhase.IDLE)) }
+                    val providerKey = request.provider?.trim()?.lowercase().orEmpty()
+                    _state.update { st ->
+                        val nextProviderCache = if (providerKey.isNotBlank() && (request.kind == "model" || request.kind == "models")) {
+                            st.configControl.providerDiscovery + (
+                                providerKey to ProviderDiscoveryCache(
+                                    loading = false,
+                                    ok = res.ok,
+                                    status = res.status,
+                                    latencyMs = res.latencyMs,
+                                    message = res.message,
+                                    discoverySupported = res.discoverySupported,
+                                    discoveryNote = res.discoveryNote,
+                                    models = res.discoveredModels,
+                                    error = if (res.ok) null else (res.message ?: "Connection probe failed"),
+                                )
+                                )
+                        } else {
+                            st.configControl.providerDiscovery
+                        }
+                        st.copy(
+                            configControl = st.configControl.copy(
+                                lastTestConnection = res,
+                                providerDiscovery = nextProviderCache,
+                                phase = ConfigControlPhase.IDLE,
+                            ),
+                        )
+                    }
                 }
                 .onFailure { err ->
                     _state.update { it.copy(configControl = it.configControl.copy(phase = ConfigControlPhase.IDLE, error = err.message ?: "Connection probe failed")) }
                 }
+        }
+    }
+
+    fun testAndDiscoverProvider(providerId: String, request: TestConnectionRequest) {
+        val coord = configControlCoordinator ?: return
+        val key = providerId.trim().lowercase()
+        scope.launch {
+            _state.update { st ->
+                val prev = st.configControl.providerDiscovery[key] ?: ProviderDiscoveryCache()
+                st.copy(
+                    configControl = st.configControl.copy(
+                        providerDiscovery = st.configControl.providerDiscovery + (key to prev.copy(loading = true, error = null)),
+                    ),
+                )
+            }
+            try {
+                val res = coord.testConnection(request, _state.value.configControl.activeRevision)
+                _state.update { st ->
+                    st.copy(
+                        configControl = st.configControl.copy(
+                            lastTestConnection = res,
+                            providerDiscovery = st.configControl.providerDiscovery + (
+                                key to ProviderDiscoveryCache(
+                                    loading = false,
+                                    ok = res.ok,
+                                    status = res.status,
+                                    latencyMs = res.latencyMs,
+                                    message = res.message,
+                                    discoverySupported = res.discoverySupported,
+                                    discoveryNote = res.discoveryNote,
+                                    models = res.discoveredModels,
+                                    error = if (res.ok) null else (res.message ?: "Probe failed (HTTP ${res.status})"),
+                                )
+                                ),
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        configControl = st.configControl.copy(
+                            providerDiscovery = st.configControl.providerDiscovery + (
+                                key to ProviderDiscoveryCache(
+                                    loading = false,
+                                    ok = false,
+                                    discoverySupported = false,
+                                    error = err.message ?: "Connection probe failed",
+                                )
+                                ),
+                        ),
+                    )
+                }
+            } finally {
+                _state.update { st ->
+                    val entry = st.configControl.providerDiscovery[key]
+                    if (entry != null && entry.loading) {
+                        st.copy(
+                            configControl = st.configControl.copy(
+                                providerDiscovery = st.configControl.providerDiscovery + (key to entry.copy(loading = false)),
+                            ),
+                        )
+                    } else {
+                        st
+                    }
+                }
+            }
+        }
+    }
+
+    fun migrateLegacySecrets(
+        items: List<SecretMigrateItemRequest>,
+        verifyConnectivity: Boolean = true,
+    ) {
+        val coord = configControlCoordinator ?: return
+        val baseRev = _state.value.configControl.activeRevision
+        scope.launch {
+            _state.update {
+                it.copy(
+                    configControl = it.configControl.copy(
+                        migrationInProgress = true,
+                        migrationError = null,
+                        phase = ConfigControlPhase.SIGNING_BIOMETRIC,
+                    ),
+                )
+            }
+            var succeeded = false
+            try {
+                val res = coord.migrateLegacySecrets(
+                    baseRevision = baseRev,
+                    items = items,
+                    verifyConnectivity = verifyConnectivity,
+                )
+                _state.update {
+                    it.copy(
+                        configControl = it.configControl.copy(
+                            migrationResult = res,
+                            migrationError = null,
+                            statusNotice = "Migrated ${res.migrated.size} legacy secret(s) to vault:// (rev #${res.revision})",
+                        ),
+                    )
+                }
+                succeeded = true
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Exception) {
+                _state.update {
+                    it.copy(
+                        configControl = it.configControl.copy(
+                            migrationError = err.message ?: "Secret migration failed",
+                        ),
+                    )
+                }
+            } finally {
+                _state.update {
+                    it.copy(
+                        configControl = it.configControl.copy(
+                            migrationInProgress = false,
+                            phase = ConfigControlPhase.IDLE,
+                        ),
+                    )
+                }
+            }
+            if (succeeded) {
+                refreshConfigControl()
+            }
+        }
+    }
+
+    fun clearLegacyMigrationResult() {
+        _state.update {
+            it.copy(
+                configControl = it.configControl.copy(
+                    migrationResult = null,
+                    migrationError = null,
+                ),
+            )
         }
     }
 

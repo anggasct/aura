@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +38,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.aura.mobile.protocol.ClientErrorDetailResponse
+import dev.aura.mobile.protocol.ClientErrorGroupView
+import dev.aura.mobile.protocol.ClientErrorSummary
+import dev.aura.mobile.protocol.DiagnosticsHealthFinding
 import dev.aura.mobile.protocol.EvalCaseItem
 import dev.aura.mobile.protocol.EvalCompareView
 import dev.aura.mobile.protocol.EvalRunItem
@@ -90,6 +95,13 @@ fun HealthEvolutionScreen(
     onActivateEval: (id: String) -> Unit,
     onRetireEval: (id: String, reason: String) -> Unit,
     onCompareEvals: (baselineId: String, candidateId: String) -> Unit,
+    onFilterClientErrorsStatus: (String) -> Unit = {},
+    onFilterClientErrorsPlatform: (String) -> Unit = {},
+    onInspectClientError: (String) -> Unit = {},
+    onDismissClientErrorDetail: () -> Unit = {},
+    onUpdateClientErrorStatus: (groupId: String, status: String) -> Unit = { _, _ -> },
+    onPromoteClientErrorToLimitation: (groupId: String, note: String?) -> Unit = { _, _ -> },
+    onDeleteClientError: (groupId: String) -> Unit = {},
 ) {
     val c = LocalAuraColors.current
     var showLogLimitationSheet by remember { mutableStateOf(false) }
@@ -201,6 +213,16 @@ fun HealthEvolutionScreen(
                     onRetireEval = onRetireEval,
                     onCompareEvals = onCompareEvals,
                 )
+                HealthEvolutionTab.CLIENT_ERRORS -> DiagnosticsClientErrorsTabContent(
+                    summary = state.clientErrorSummary,
+                    healthFindings = state.diagnosticsHealthFindings,
+                    groups = state.clientErrorGroups,
+                    statusFilter = state.clientErrorStatusFilter,
+                    platformFilter = state.clientErrorPlatformFilter,
+                    onFilterStatus = onFilterClientErrorsStatus,
+                    onFilterPlatform = onFilterClientErrorsPlatform,
+                    onInspect = onInspectClientError,
+                )
             }
         }
     }
@@ -245,6 +267,17 @@ fun HealthEvolutionScreen(
             onApprove = { onDecideProposal(detail.id, "approve") },
             onReject = { onDecideProposal(detail.id, "reject") },
             onUndo = { reason -> onUndoProposal(detail.id, reason) },
+        )
+    }
+
+    state.selectedClientErrorDetail?.let { detail ->
+        ClientErrorDetailSheet(
+            detail = detail,
+            busy = state.busyAction != null,
+            onDismiss = onDismissClientErrorDetail,
+            onUpdateStatus = { nextStatus -> onUpdateClientErrorStatus(detail.group.id, nextStatus) },
+            onPromoteToLimitation = { onPromoteClientErrorToLimitation(detail.group.id, null) },
+            onDelete = { onDeleteClientError(detail.group.id) },
         )
     }
 }
@@ -878,6 +911,303 @@ private fun ProposalDetailSheet(
                     fullWidth = true,
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsClientErrorsTabContent(
+    summary: ClientErrorSummary,
+    healthFindings: List<DiagnosticsHealthFinding>,
+    groups: List<ClientErrorGroupView>,
+    statusFilter: String,
+    platformFilter: String,
+    onFilterStatus: (String) -> Unit,
+    onFilterPlatform: (String) -> Unit,
+    onInspect: (String) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            val forwardLabel = if (summary.sentryForwardingEnabled) " · Forwarder ON" else ""
+            Text(
+                text = "Open: ${summary.openGroups} · Fatal 24h: ${summary.fatalGroups24h} · Events 24h: ${summary.events24h}$forwardLabel",
+                fontFamily = mono,
+                fontSize = 11.sp,
+                color = c.ink2,
+            )
+        }
+        if (healthFindings.isNotEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Md))
+                        .background(c.warnBg)
+                        .border(1.dp, c.warn.copy(alpha = 0.45f), RoundedCornerShape(AuraRadius.Md))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("Station Health Findings", style = MaterialTheme.typography.labelLarge, color = c.warn)
+                    healthFindings.forEach { finding ->
+                        val prefix = finding.code.ifBlank { finding.displayComponent }
+                        Text(
+                            listOf(prefix, finding.displayDetail).filter { it.isNotBlank() }.joinToString(": "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.ink,
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (st in listOf("open", "resolved", "ignored", "all")) {
+                    AuraPillChip(
+                        label = st.replaceFirstChar { it.uppercase() },
+                        selected = statusFilter == st,
+                        onClick = { onFilterStatus(st) },
+                    )
+                }
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (plat in listOf("all", "android", "ios", "web", "desktop")) {
+                    AuraPillChip(
+                        label = when (plat) {
+                            "all" -> "All Platforms"
+                            "ios" -> "iOS"
+                            else -> plat.replaceFirstChar { it.uppercase() }
+                        },
+                        compact = true,
+                        selected = platformFilter == plat,
+                        onClick = { onFilterPlatform(plat) },
+                    )
+                }
+            }
+        }
+        if (groups.isEmpty()) {
+            item {
+                HubEmptyState(
+                    title = "No client errors in view",
+                    subtitle = "Scrubbed crashes and unexpected API/operation errors from Mobile, Web, and Desktop appear here.",
+                )
+            }
+        } else {
+            items(groups, key = { it.id }) { group ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Lg))
+                        .background(c.surface)
+                        .border(
+                            1.dp,
+                            if (group.severity == "fatal") c.danger.copy(alpha = 0.55f) else c.hairline,
+                            RoundedCornerShape(AuraRadius.Lg),
+                        )
+                        .clickable { onInspect(group.id) }
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            group.title.ifBlank { group.id },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = c.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        StatusChip(
+                            text = group.severity,
+                            fg = when (group.severity) {
+                                "fatal" -> c.danger
+                                "warn" -> c.warn
+                                else -> c.ink2
+                            },
+                            bg = c.surface2,
+                        )
+                    }
+                    Text(
+                        text = "${group.clientPlatform} · ${group.kind} · ${group.status} · ×${group.occurrenceCount} (${group.affectedDevices} dev)",
+                        fontFamily = mono,
+                        fontSize = 11.sp,
+                        color = c.ink3,
+                    )
+                    if (group.component.isNotBlank() || group.routeOrScreen.isNotBlank()) {
+                        Text(
+                            text = listOf(group.component, group.routeOrScreen).filter { it.isNotBlank() }.joinToString(" · "),
+                            fontFamily = mono,
+                            fontSize = 11.sp,
+                            color = c.ink2,
+                        )
+                    }
+                    if (group.limitationEntryId.isNotBlank()) {
+                        Text(
+                            text = "Linked Limitation: ${group.limitationEntryId}",
+                            fontFamily = mono,
+                            fontSize = 10.5.sp,
+                            color = c.ok,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClientErrorDetailSheet(
+    detail: ClientErrorDetailResponse,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onUpdateStatus: (String) -> Unit,
+    onPromoteToLimitation: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    val group = detail.group
+    val latestEvent = detail.events.firstOrNull()
+    val stackText = latestEvent?.stackTrace?.ifBlank { group.sampleStack } ?: group.sampleStack
+
+    AuraModalBottomSheet(
+        visible = true,
+        onDismiss = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = AuraSpacing.Xl)
+                .padding(bottom = AuraSpacing.Xl),
+            verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+        ) {
+            Text(group.title.ifBlank { group.id }, style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Text(
+                "${group.clientPlatform} · ${group.kind} · ${group.severity} · ${group.status} · ×${group.occurrenceCount}",
+                fontFamily = mono,
+                fontSize = 11.sp,
+                color = c.ink3,
+            )
+            if (group.sampleMessage.isNotBlank()) {
+                Text(group.sampleMessage, style = MaterialTheme.typography.bodyMedium, color = c.ink2)
+            }
+            if (stackText.isNotBlank()) {
+                Text("SCRUBBED STACK TRACE", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                Text(
+                    text = stackText.take(2400),
+                    fontFamily = mono,
+                    fontSize = 10.5.sp,
+                    color = c.ink,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.surface2)
+                        .padding(10.dp),
+                )
+            }
+            val resolvedBreadcrumbs = latestEvent?.resolvedBreadcrumbs.orEmpty()
+            if (resolvedBreadcrumbs.isNotEmpty()) {
+                Text("BREADCRUMBS", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.bg)
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    resolvedBreadcrumbs.take(15).forEach { bc ->
+                        val header = listOf(bc.displayTimestamp, bc.category).filter { it.isNotBlank() }.joinToString(" · ")
+                        Text(
+                            text = if (header.isNotBlank()) "[$header] ${bc.message}" else bc.message,
+                            fontFamily = mono,
+                            fontSize = 10.5.sp,
+                            color = c.ink2,
+                        )
+                    }
+                }
+            } else if (!latestEvent?.breadcrumbsJson.isNullOrBlank() && latestEvent?.breadcrumbsJson != "[]") {
+                Text("BREADCRUMBS", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+                Text(
+                    text = latestEvent?.breadcrumbsJson.orEmpty().take(800),
+                    fontFamily = mono,
+                    fontSize = 10.5.sp,
+                    color = c.ink2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.bg)
+                        .padding(8.dp),
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+                if (group.status != "resolved") {
+                    AuraActionButton(
+                        label = "Resolve",
+                        variant = AuraButtonVariant.Primary,
+                        compact = true,
+                        fullWidth = true,
+                        enabled = !busy,
+                        onClick = { onUpdateStatus("resolved") },
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    AuraActionButton(
+                        label = "Reopen",
+                        compact = true,
+                        fullWidth = true,
+                        enabled = !busy,
+                        onClick = { onUpdateStatus("open") },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (group.status != "ignored") {
+                    AuraActionButton(
+                        label = "Ignore",
+                        compact = true,
+                        fullWidth = true,
+                        enabled = !busy,
+                        onClick = { onUpdateStatus("ignored") },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+                AuraActionButton(
+                    label = if (group.limitationEntryId.isNotBlank()) "Linked Limitation" else "Promote Limitation",
+                    compact = true,
+                    fullWidth = true,
+                    enabled = !busy && group.limitationEntryId.isBlank(),
+                    onClick = onPromoteToLimitation,
+                    modifier = Modifier.weight(1.3f),
+                )
+                AuraActionButton(
+                    label = "Delete",
+                    variant = AuraButtonVariant.Destructive,
+                    compact = true,
+                    fullWidth = true,
+                    enabled = !busy,
+                    onClick = onDelete,
+                    modifier = Modifier.weight(0.9f),
                 )
             }
         }

@@ -15,13 +15,17 @@ import dev.aura.mobile.protocol.ConfigRollbackRequest
 import dev.aura.mobile.protocol.ConfigSchemaFetchResult
 import dev.aura.mobile.protocol.ConfigUnlockProof
 import dev.aura.mobile.protocol.ConfigValidateRequest
+import dev.aura.mobile.protocol.DiscoverModelsRequest
+import dev.aura.mobile.protocol.DiscoverModelsResponse
+import dev.aura.mobile.protocol.LegacySecretsResponse
 import dev.aura.mobile.protocol.SecretDeleteRequest
+import dev.aura.mobile.protocol.SecretMigrateItemRequest
+import dev.aura.mobile.protocol.SecretMigrateRequest
+import dev.aura.mobile.protocol.SecretMigrateResponse
 import dev.aura.mobile.protocol.SecretWriteRequest
 import dev.aura.mobile.protocol.SetupClaimRequest
 import dev.aura.mobile.protocol.SystemRestartRequest
 import dev.aura.mobile.protocol.SystemRestartResponse
-import dev.aura.mobile.protocol.DiscoverModelsRequest
-import dev.aura.mobile.protocol.DiscoverModelsResponse
 import dev.aura.mobile.protocol.TestConnectionRequest
 import dev.aura.mobile.protocol.TestConnectionResponse
 import dev.aura.mobile.protocol.VaultSecretMeta
@@ -31,6 +35,7 @@ import dev.aura.mobile.security.SecureCredentialStore
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -379,6 +384,46 @@ class ConfigControlCoordinator(
         )
     }
 
+    suspend fun listLegacySecrets(): LegacySecretsResponse {
+        val paired = requirePaired()
+        return api.listLegacySecrets(paired.baseUrl, paired.credential)
+    }
+
+    suspend fun migrateLegacySecrets(
+        baseRevision: Long,
+        items: List<SecretMigrateItemRequest>,
+        verifyConnectivity: Boolean = true,
+    ): SecretMigrateResponse {
+        require(items.isNotEmpty()) { "At least one legacy secret must be selected for migration" }
+        val paired = requirePaired()
+        val normalizedItems = items.map { item ->
+            SecretMigrateItemRequest(
+                sourceId = item.sourceId.trim(),
+                targetVaultName = item.targetVaultName.trim(),
+                meshScope = item.meshScope.trim().ifBlank { "global" },
+                expectedContentSha256 = item.expectedContentSha256.trim().lowercase(),
+            )
+        }
+        val payload = buildSecretMigrateDigestPayload(baseRevision, normalizedItems)
+        val proof = signConfigAction(
+            actionKind = "secret_write",
+            baseRevision = baseRevision,
+            payloadForDigest = payload,
+            promptTitle = "Migrate Legacy File Secrets",
+            promptSubtitle = "Encrypt ${normalizedItems.size} file:// secret(s) into vault://",
+        )
+        return api.migrateLegacySecrets(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            request = SecretMigrateRequest(
+                baseRevision = baseRevision,
+                items = normalizedItems,
+                verifyConnectivity = verifyConnectivity,
+                unlockProof = proof,
+            ),
+        )
+    }
+
     suspend fun testConnection(
         request: TestConnectionRequest,
         baseRevision: Long? = null,
@@ -412,9 +457,65 @@ class ConfigControlCoordinator(
 
     suspend fun discoverModels(
         request: DiscoverModelsRequest,
+        baseRevision: Long? = null,
     ): DiscoverModelsResponse {
         val paired = requirePaired()
-        return api.discoverModels(paired.baseUrl, paired.credential, request)
+        val needsProof = request.unlockProof == null && (
+            request.allowPrivateEndpoint ||
+                (request.transientCredential.isNullOrBlank() &&
+                    !request.credentialRef.isNullOrBlank() &&
+                    isNonCanonicalProviderUrl(request.provider, request.baseUrl))
+            )
+        val signedRequest = if (needsProof) {
+            val rev = baseRevision ?: fetchConfig().activeRevision
+            val payload = buildJsonObject {
+                put("action", "discover_models")
+                put("allow_private_endpoint", request.allowPrivateEndpoint)
+                put("base_url", request.baseUrl.orEmpty())
+                put("credential_ref", request.credentialRef.orEmpty())
+            }
+            val proof = signConfigAction(
+                actionKind = "config_apply",
+                baseRevision = rev,
+                payloadForDigest = payload,
+                promptTitle = "Verify Model Discovery",
+                promptSubtitle = "Authorize discovering models on custom or private endpoint",
+            )
+            request.copy(unlockProof = proof)
+        } else {
+            request
+        }
+        return api.discoverModels(paired.baseUrl, paired.credential, signedRequest)
+    }
+
+    companion object {
+        fun buildSecretMigrateDigestPayload(
+            baseRevision: Long,
+            items: List<SecretMigrateItemRequest>,
+        ): JsonObject {
+            val sorted = items.sortedWith(
+                compareBy<SecretMigrateItemRequest>({ it.sourceId.trim() }, { it.targetVaultName.trim() }),
+            )
+            return buildJsonObject {
+                put("action", "secret_migrate")
+                put("base_revision", baseRevision)
+                put(
+                    "items",
+                    buildJsonArray {
+                        for (item in sorted) {
+                            add(
+                                buildJsonObject {
+                                    put("source_id", item.sourceId.trim())
+                                    put("target_vault_name", item.targetVaultName.trim())
+                                    put("mesh_scope", item.meshScope.trim().ifBlank { "global" })
+                                    put("expected_content_sha256", item.expectedContentSha256.trim().lowercase())
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+        }
     }
 
     private fun isNonCanonicalProviderUrl(provider: String?, baseUrl: String?): Boolean {
