@@ -75,11 +75,13 @@ func (s *stubConsolidationCaller) ClassifyContradictions(ctx context.Context, pa
 }
 
 type fakeConsolidationLLM struct {
-	mu       sync.Mutex
-	thought  string
-	response string
-	lastText string
-	calls    atomic.Int64
+	mu              sync.Mutex
+	thought         string
+	response        string
+	lastText        string
+	lastInstruction string
+	lastMIMEType    string
+	calls           atomic.Int64
 }
 
 func (f *fakeConsolidationLLM) Name() string { return "fake-consolidation" }
@@ -87,9 +89,17 @@ func (f *fakeConsolidationLLM) Name() string { return "fake-consolidation" }
 func (f *fakeConsolidationLLM) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
 	return func(yield func(*llm.LLMResponse, error) bool) {
 		f.calls.Add(1)
-		if req != nil && len(req.Contents) > 0 && len(req.Contents[0].Parts) > 0 {
+		if req != nil {
 			f.mu.Lock()
-			f.lastText = req.Contents[0].Parts[0].Text
+			if len(req.Contents) > 0 && len(req.Contents[0].Parts) > 0 {
+				f.lastText = req.Contents[0].Parts[0].Text
+			}
+			if req.Config != nil {
+				f.lastMIMEType = req.Config.ResponseMIMEType
+				if req.Config.SystemInstruction != nil && len(req.Config.SystemInstruction.Parts) > 0 {
+					f.lastInstruction = req.Config.SystemInstruction.Parts[0].Text
+				}
+			}
 			f.mu.Unlock()
 		}
 		var parts []*llm.Part
@@ -1023,5 +1033,338 @@ func TestModelConsolidationCallerIgnoresThoughtParts(t *testing.T) {
 	}
 	if len(cands) != 1 || cands[0].Value != "Neovim" {
 		t.Fatalf("DistillEpisodes() = %+v, want 1 Neovim candidate", cands)
+	}
+}
+
+func TestModelConsolidationCallerPromptRequestsJSONObjectContract(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	distillLLM := &fakeConsolidationLLM{response: `{"facts":[]}`}
+	distillCaller := profile.NewModelConsolidationCaller(distillLLM, profile.ModelProducer{Provider: "router9", Model: "agent"})
+	cands, _, err := distillCaller.DistillEpisodes(ctx, now, nil, []profile.Episode{
+		{ID: "ep-1", OwnerID: principal.OwnerID, AgentID: "main", SessionID: "s1", Kind: "summary", Content: "Routine check-in.", CreatedAt: now},
+	})
+	if err != nil || len(cands) != 0 {
+		t.Fatalf("DistillEpisodes() = (%+v, %v), want empty slice without error", cands, err)
+	}
+	distillLLM.mu.Lock()
+	distillMIME := distillLLM.lastMIMEType
+	distillInstruction := distillLLM.lastInstruction
+	distillLLM.mu.Unlock()
+	if distillMIME != "application/json" {
+		t.Fatalf("distill ResponseMIMEType = %q, want application/json", distillMIME)
+	}
+	if !strings.Contains(distillInstruction, `{"facts": [...]}`) || !strings.Contains(distillInstruction, `{"facts": []}`) {
+		t.Fatalf("distill instruction does not request JSON object contract: %q", distillInstruction)
+	}
+
+	classifyLLM := &fakeConsolidationLLM{response: `{"decisions":[]}`}
+	classifyCaller := profile.NewModelConsolidationCaller(classifyLLM, profile.ModelProducer{Provider: "router9", Model: "agent"})
+	decs, err := classifyCaller.ClassifyContradictions(ctx, []profile.ContradictionPair{{
+		Older:         profile.Fact{Category: "identity", Key: "city", Value: "Bandung"},
+		Newer:         profile.Fact{Category: "identity", Key: "city", Value: "Jakarta"},
+		OlderObserved: now.Add(-time.Hour),
+		NewerObserved: now,
+	}})
+	if err != nil || len(decs) != 0 {
+		t.Fatalf("ClassifyContradictions() = (%+v, %v), want empty slice without error", decs, err)
+	}
+	classifyLLM.mu.Lock()
+	classifyMIME := classifyLLM.lastMIMEType
+	classifyInstruction := classifyLLM.lastInstruction
+	classifyLLM.mu.Unlock()
+	if classifyMIME != "application/json" {
+		t.Fatalf("classify ResponseMIMEType = %q, want application/json", classifyMIME)
+	}
+	if !strings.Contains(classifyInstruction, `{"decisions": [{pair_index, relation}]}`) || !strings.Contains(classifyInstruction, `{"decisions": []}`) {
+		t.Fatalf("classify instruction does not request JSON object contract: %q", classifyInstruction)
+	}
+}
+
+func TestModelConsolidationCallerDistillJSONFormats(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	sampleFact := `{"category":"preference","key":"editor","value":"Neovim","episode_id":"ep-1","valid_from":"2026-06-01"}`
+	episodes := []profile.Episode{
+		{ID: "ep-1", OwnerID: principal.OwnerID, AgentID: "main", SessionID: "s1", Kind: "summary", Content: "Owner uses Neovim.", CreatedAt: now},
+	}
+
+	validCases := []struct {
+		name      string
+		thought   string
+		response  string
+		wantCount int
+	}{
+		{
+			name:      "canonical wrapped facts",
+			response:  `{"facts":[` + sampleFact + `]}`,
+			wantCount: 1,
+		},
+		{
+			name:      "canonical empty facts with thought",
+			thought:   "No durable profile fact is present in this episode.",
+			response:  `{"facts":[]}`,
+			wantCount: 0,
+		},
+		{
+			name:      "empty json object from json_object mode",
+			thought:   "Nothing to distill.",
+			response:  `{}`,
+			wantCount: 0,
+		},
+		{
+			name:      "wrapped items key",
+			response:  `{"items":[` + sampleFact + `]}`,
+			wantCount: 1,
+		},
+		{
+			name:      "wrapped candidates key",
+			response:  `{"candidates":[` + sampleFact + `]}`,
+			wantCount: 1,
+		},
+		{
+			name:      "wrapped distilled key",
+			response:  `{"distilled":[` + sampleFact + `]}`,
+			wantCount: 1,
+		},
+		{
+			name:      "wrapped results key",
+			response:  `{"results":[` + sampleFact + `]}`,
+			wantCount: 1,
+		},
+		{
+			name:      "case-insensitive wrapper key with whitespace",
+			response:  "{\"Facts\": \n  [" + sampleFact + "] }",
+			wantCount: 1,
+		},
+		{
+			name:      "bare non-empty array",
+			response:  `[` + sampleFact + `]`,
+			wantCount: 1,
+		},
+		{
+			name:      "bare empty array",
+			response:  `[]`,
+			wantCount: 0,
+		},
+		{
+			name:      "fenced wrapped object",
+			response:  "```json\n{\"facts\":[" + sampleFact + "]}\n```",
+			wantCount: 1,
+		},
+		{
+			name:      "fenced empty object with CRLF",
+			response:  "```JSON\r\n{}\r\n```",
+			wantCount: 0,
+		},
+		{
+			name:      "fenced bare empty array",
+			response:  "```\n[]\n```",
+			wantCount: 0,
+		},
+	}
+
+	for _, tc := range validCases {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			caller := profile.NewModelConsolidationCaller(
+				&fakeConsolidationLLM{thought: tc.thought, response: tc.response},
+				profile.ModelProducer{Provider: "router9", Model: "agent"},
+			)
+			cands, _, err := caller.DistillEpisodes(t.Context(), now, nil, episodes)
+			if err != nil {
+				t.Fatalf("DistillEpisodes() unexpected error: %v", err)
+			}
+			if len(cands) != tc.wantCount {
+				t.Fatalf("len(cands) = %d, want %d (%+v)", len(cands), tc.wantCount, cands)
+			}
+			if tc.wantCount == 1 && (cands[0].Category != "preference" || cands[0].Key != "editor" || cands[0].Value != "Neovim" || cands[0].EpisodeID != "ep-1") {
+				t.Fatalf("cands[0] = %+v", cands[0])
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name     string
+		response string
+	}{
+		{name: "empty", response: ""},
+		{name: "whitespace only", response: "   \n\t  "},
+		{name: "json null", response: "null"},
+		{name: "json bool", response: "true"},
+		{name: "json number", response: "42"},
+		{name: "json string", response: `"[]"`},
+		{name: "plain prose", response: "no durable facts found"},
+		{name: "leading prose before object", response: "Result:\n{\"facts\":[]}"},
+		{name: "trailing prose after object", response: "{}\nDone."},
+		{name: "unknown wrapper key string", response: `{"error":"upstream failed"}`},
+		{name: "unknown wrapper key array", response: `{"error":[]}`},
+		{name: "multi-key wrapper object", response: `{"facts":[],"extra":true}`},
+		{name: "unwrapped single fact object", response: sampleFact},
+		{name: "wrapper key with null value", response: `{"facts":null}`},
+		{name: "wrapper key with string value", response: `{"facts":"none"}`},
+		{name: "wrapper key with object value", response: `{"facts":{}}`},
+		{name: "wrapper key with wrong element type", response: `{"facts":[123]}`},
+		{name: "truncated json object", response: `{"facts":[{"category":"preference"`},
+		{name: "unsupported fence language", response: "```yaml\n{\"facts\":[]}\n```"},
+		{name: "unclosed fence", response: "```json\n{\"facts\":[]}"},
+		{name: "empty fence body", response: "```json\n\n```"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			caller := profile.NewModelConsolidationCaller(
+				&fakeConsolidationLLM{response: tc.response},
+				profile.ModelProducer{Provider: "router9", Model: "agent"},
+			)
+			if _, _, err := caller.DistillEpisodes(t.Context(), now, nil, episodes); err == nil {
+				t.Fatalf("expected rejection for %q", tc.response)
+			} else if !fault.HasCode(err, profile.ErrorCodeProfileInvalid) {
+				t.Fatalf("error = %v, want code %s", err, profile.ErrorCodeProfileInvalid)
+			}
+		})
+	}
+}
+
+func TestModelConsolidationCallerClassifyContradictionsJSONFormats(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	pairs := []profile.ContradictionPair{{
+		Older:         profile.Fact{Category: "identity", Key: "city", Value: "Bandung"},
+		Newer:         profile.Fact{Category: "identity", Key: "city", Value: "Jakarta"},
+		OlderObserved: now.Add(-time.Hour),
+		NewerObserved: now,
+	}}
+	sampleDecision := `{"pair_index":0,"relation":"supersedes"}`
+
+	validCases := []struct {
+		name      string
+		response  string
+		wantCount int
+	}{
+		{name: "canonical wrapped decisions", response: `{"decisions":[` + sampleDecision + `]}`, wantCount: 1},
+		{name: "canonical empty decisions", response: `{"decisions":[]}`, wantCount: 0},
+		{name: "empty json object", response: `{}`, wantCount: 0},
+		{name: "wrapped classifications key", response: `{"classifications":[` + sampleDecision + `]}`, wantCount: 1},
+		{name: "wrapped items key", response: `{"items":[` + sampleDecision + `]}`, wantCount: 1},
+		{name: "wrapped pairs key", response: `{"pairs":[` + sampleDecision + `]}`, wantCount: 1},
+		{name: "wrapped results key", response: `{"results":[` + sampleDecision + `]}`, wantCount: 1},
+		{name: "bare array", response: `[` + sampleDecision + `]`, wantCount: 1},
+		{name: "bare empty array", response: `[]`, wantCount: 0},
+		{name: "fenced wrapped object", response: "```json\n{\"decisions\":[" + sampleDecision + "]}\n```", wantCount: 1},
+	}
+
+	for _, tc := range validCases {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			caller := profile.NewModelConsolidationCaller(
+				&fakeConsolidationLLM{response: tc.response},
+				profile.ModelProducer{Provider: "router9", Model: "agent"},
+			)
+			decs, err := caller.ClassifyContradictions(t.Context(), pairs)
+			if err != nil {
+				t.Fatalf("ClassifyContradictions() unexpected error: %v", err)
+			}
+			if len(decs) != tc.wantCount {
+				t.Fatalf("len(decs) = %d, want %d (%+v)", len(decs), tc.wantCount, decs)
+			}
+			if tc.wantCount == 1 && (decs[0].PairIndex != 0 || decs[0].Relation != profile.RelationSupersedes) {
+				t.Fatalf("decs[0] = %+v", decs[0])
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name     string
+		response string
+	}{
+		{name: "empty", response: ""},
+		{name: "json null", response: "null"},
+		{name: "prose", response: "pair 0 supersedes"},
+		{name: "unknown wrapper key", response: `{"error":[]}`},
+		{name: "multi-key wrapper object", response: `{"decisions":[],"extra":1}`},
+		{name: "non-array wrapper value", response: `{"decisions":null}`},
+		{name: "wrong element type", response: `{"decisions":["supersedes"]}`},
+		{name: "malformed json", response: `{"decisions":[{broken]}`},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			caller := profile.NewModelConsolidationCaller(
+				&fakeConsolidationLLM{response: tc.response},
+				profile.ModelProducer{Provider: "router9", Model: "agent"},
+			)
+			if _, err := caller.ClassifyContradictions(t.Context(), pairs); err == nil {
+				t.Fatalf("expected rejection for %q", tc.response)
+			} else if !fault.HasCode(err, profile.ErrorCodeProfileInvalid) {
+				t.Fatalf("error = %v, want code %s", err, profile.ErrorCodeProfileInvalid)
+			}
+		})
+	}
+}
+
+func TestConsolidatorDistillJSONObjectPreservesSecretScreeningAndCursorAdvance(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	rig, store := newScopedOpsRig(t, nil, now)
+	svc := rig.module.Service()
+	cfg := profile.Default()
+	cfg.ConsolidationEnabled = true
+
+	epReader := &stubEpisodeReader{
+		scopes: []string{"main"},
+		episodes: []profile.Episode{
+			{ID: "ep-1", OwnerID: principal.OwnerID, AgentID: "main", SessionID: "s1", Kind: "summary", Content: "Owner prefers Neovim.", CreatedAt: now.Add(-2 * time.Hour)},
+		},
+	}
+	modelLLM := &fakeConsolidationLLM{
+		response: `{"facts":[{"category":"preference","key":"editor","value":"Neovim","episode_id":"ep-1"},{"category":"workflow","key":"api_key","value":"sk-live-secret-1234567890","episode_id":"ep-1"}]}`,
+	}
+	cons, err := profile.NewConsolidator(&profile.ConsolidatorDeps{
+		Config:   cfg,
+		Store:    store,
+		Service:  svc,
+		Episodes: epReader,
+		Caller:   profile.NewModelConsolidationCaller(modelLLM, profile.ModelProducer{Provider: "router9", Model: "agent"}),
+		Scanner:  secret.New(),
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewConsolidator: %v", err)
+	}
+	rep, err := cons.RunOnce(ctx, profile.ConsolidateOptions{OwnerID: principal.OwnerID}, now)
+	if err != nil {
+		t.Fatalf("RunOnce with wrapped facts failed: %v", err)
+	}
+	if rep.Outcome != profile.ConsolidationOutcomeOK || rep.Distilled != 1 {
+		t.Fatalf("report = %+v, want outcome=ok distilled=1 (secret screened)", rep)
+	}
+	facts, err := svc.ListFacts(ctx, principal.OwnerID, "", "", 20)
+	if err != nil {
+		t.Fatalf("ListFacts: %v", err)
+	}
+	if len(facts) != 1 || facts[0].Key != "editor" || facts[0].Value != "Neovim" {
+		t.Fatalf("stored facts = %+v, want only non-secret editor fact", facts)
+	}
+
+	epReader.episodes = append(epReader.episodes, profile.Episode{
+		ID: "ep-2", OwnerID: principal.OwnerID, AgentID: "main", SessionID: "s1", Kind: "summary", Content: "Routine greeting.", CreatedAt: now.Add(-time.Hour),
+	})
+	modelLLM.response = `{}`
+	rep2, err := cons.RunOnce(ctx, profile.ConsolidateOptions{OwnerID: principal.OwnerID}, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("RunOnce with empty json object failed: %v", err)
+	}
+	if rep2.Outcome != profile.ConsolidationOutcomeOK || rep2.Distilled != 0 {
+		t.Fatalf("second report = %+v, want outcome=ok distilled=0", rep2)
+	}
+	cur, ok, err := store.GetConsolidationCursor(ctx, principal.OwnerID, "main")
+	if err != nil || !ok || cur.LastDocID != "ep-2" || cur.LastOutcome != profile.ConsolidationOutcomeOK {
+		t.Fatalf("cursor = %+v (ok=%v, err=%v), want ep-2 with ok outcome", cur, ok, err)
 	}
 }
