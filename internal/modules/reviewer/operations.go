@@ -751,12 +751,34 @@ func (m *Module) opSuggestions(ctx context.Context, _ *operation.Call) (operatio
 	rows := make([]map[string]any, 0, len(sugs))
 	for i := range sugs {
 		s := sugs[i]
+		var draftScope RuleScope
+		if s.DraftScopeJSON != "" {
+			if uErr := json.Unmarshal([]byte(s.DraftScopeJSON), &draftScope); uErr != nil {
+				return operation.Result{}, moduleFailure(errf(ErrorCodeStorage, "reviewer: invalid suggestion draft_scope_json"))
+			}
+		}
+		if len(draftScope.ArgumentConstraints) == 0 && s.PatternKey != "" {
+			shapeJSON, pErr := m.store.PatternShape(ctx, s.PatternKey)
+			if pErr != nil {
+				return operation.Result{}, moduleFailure(pErr)
+			}
+			draftScope.ArgumentConstraints = constraintsFromPatternShape(shapeJSON)
+		}
+		var draftLimits RuleLimits
+		if s.DraftLimitsJSON != "" {
+			if uErr := json.Unmarshal([]byte(s.DraftLimitsJSON), &draftLimits); uErr != nil {
+				return operation.Result{}, moduleFailure(errf(ErrorCodeStorage, "reviewer: invalid suggestion draft_limits_json"))
+			}
+		}
 		rows = append(rows, map[string]any{
-			"id":             s.ID,
-			"status":         s.Status,
-			"draft_name":     s.DraftName,
-			"evidence_count": s.EvidenceCount,
-			"created_at":     fmtTime(s.CreatedAt),
+			"id":                s.ID,
+			"status":            s.Status,
+			"draft_name":        s.DraftName,
+			"draft_description": s.DraftDescription,
+			"draft_scope":       draftScope,
+			"draft_limits":      draftLimits,
+			"evidence_count":    s.EvidenceCount,
+			"created_at":        fmtTime(s.CreatedAt),
 		})
 	}
 	return operation.JSONResult(map[string]any{"rows": rows})

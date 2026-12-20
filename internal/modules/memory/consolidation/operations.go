@@ -141,10 +141,30 @@ func (o *Operations) consolidate(ctx context.Context, call *operation.Call) (ope
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
+	status := RunStatusSucceeded
+	switch {
+	case summary.BudgetPaused:
+		status = RunStatusBudgetPaused
+	case summary.Superseded:
+		status = RunStatusSuperseded
+	case summary.SkippedIdle:
+		status = "skipped_idle"
+	}
 	text := fmt.Sprintf("consolidation complete: docs=%d entities=%d relations=%d contradictions=%d playbooks=%d budget_paused=%t superseded=%t",
 		summary.DocsScanned, summary.EntitiesUpserted, summary.RelationsUpserted,
 		summary.ContradictionsResolved, summary.PlaybooksProposed, summary.BudgetPaused, summary.Superseded)
-	return operation.JSONResult(map[string]any{"text": text})
+	return operation.JSONResult(map[string]any{
+		"text":                    text,
+		"status":                  status,
+		"documents_scanned":       summary.DocsScanned,
+		"entities_upserted":       summary.EntitiesUpserted,
+		"relations_upserted":      summary.RelationsUpserted,
+		"contradictions_resolved": summary.ContradictionsResolved,
+		"playbooks_proposed":      summary.PlaybooksProposed,
+		"budget_paused":           summary.BudgetPaused,
+		"superseded":              summary.Superseded,
+		"skipped_idle":            summary.SkippedIdle,
+	})
 }
 
 func (o *Operations) graphSearch(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -331,14 +351,39 @@ func (o *Operations) playbooksList(ctx context.Context, call *operation.Call) (o
 	rows := make([]map[string]any, 0, len(list))
 	for i := range list {
 		pb := list[i]
+		stepItems := make([]string, 0, len(pb.Steps))
+		for j := range pb.Steps {
+			st := pb.Steps[j]
+			line := strings.TrimSpace(st.Summary)
+			if tool := strings.TrimSpace(st.Tool); tool != "" {
+				if line != "" {
+					line = tool + ": " + line
+				} else {
+					line = tool
+				}
+			}
+			if exp := strings.TrimSpace(st.ExpectedOutcome); exp != "" {
+				line += " -> " + exp
+			}
+			if line != "" {
+				stepItems = append(stepItems, line)
+			}
+		}
 		rows = append(rows, map[string]any{
-			"id":      pb.ID,
-			"agent":   pb.AgentID,
-			"slug":    pb.Slug,
-			"title":   pb.Title,
-			"status":  pb.Status,
-			"tainted": pb.Tainted,
-			"steps":   len(pb.Steps),
+			"id":                   pb.ID,
+			"agent":                pb.AgentID,
+			"slug":                 pb.Slug,
+			"title":                pb.Title,
+			"status":               pb.Status,
+			"tainted":              pb.Tainted,
+			"steps":                len(pb.Steps),
+			"step_count":           len(pb.Steps),
+			"step_items":           stepItems,
+			"steps_detail":         pb.Steps,
+			"trigger_pattern":      pb.TriggerPattern,
+			"source_session_count": len(pb.SourceSessionIDs),
+			"benchmark_run_id":     pb.BenchmarkRunID,
+			"updated_at":           pb.UpdatedAt.UTC().Format("2006-01-02T15:04:05.999999999Z"),
 		})
 	}
 	return operation.JSONResult(map[string]any{"rows": rows})

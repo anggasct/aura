@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 )
+
+const defaultSuggestionArgMaxLength = 4096
 
 type State struct {
 	Paused       bool      `json:"paused"`
@@ -245,6 +248,13 @@ func (s *Store) CreateRule(ctx context.Context, rule *Rule, actor string, now ti
 
 	err = sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
 		q := sqlite.Conn(ctx, s.db)
+		matchedSugID, matchErr := s.findMatchingPendingSuggestionID(ctx, rule)
+		if matchErr != nil {
+			return matchErr
+		}
+		if matchedSugID != "" && rule.Origin == RuleOriginOwner {
+			rule.Origin = RuleOriginSuggestionAccepted
+		}
 		_, execErr := q.ExecContext(ctx, `
 			INSERT INTO reviewer_rule (
 				id, owner_id, version, name, description, effect, enabled,
@@ -272,6 +282,16 @@ func (s *Store) CreateRule(ctx context.Context, rule *Rule, actor string, now ti
 		)
 		if revErr != nil {
 			return wrapStorageErr("insert reviewer rule revision", revErr)
+		}
+		if matchedSugID != "" {
+			if _, updErr := q.ExecContext(ctx, `
+				UPDATE reviewer_suggestion
+				SET status = 'accepted', accepted_rule_id = ?, updated_at = ?
+				WHERE id = ? AND status = 'pending'`,
+				rule.ID, fmtTime(rule.CreatedAt), matchedSugID,
+			); updErr != nil {
+				return wrapStorageErr("mark reviewer suggestion accepted", updErr)
+			}
 		}
 		return nil
 	})
@@ -856,7 +876,8 @@ func (s *Store) RecordApprovalPattern(ctx context.Context, patternKey, toolName,
 			target = operationID
 		}
 		draftScope, mErr := json.Marshal(RuleScope{
-			Targets: []string{target},
+			Targets:             []string{target},
+			ArgumentConstraints: constraintsFromPatternShape(shapeJSON),
 		})
 		if mErr != nil {
 			return mErr
@@ -931,6 +952,86 @@ func (s *Store) ListSuggestions(ctx context.Context, statusFilter string) ([]Sug
 		return nil, wrapStorageErr("iterate reviewer suggestions", err)
 	}
 	return out, nil
+}
+
+func (s *Store) PatternShape(ctx context.Context, patternKey string) (string, error) {
+	var shapeJSON string
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT shape_json FROM reviewer_approval_pattern WHERE pattern_key = ?`,
+		patternKey,
+	).Scan(&shapeJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", wrapStorageErr("read reviewer approval pattern shape", err)
+	}
+	return shapeJSON, nil
+}
+
+func constraintsFromPatternShape(shapeJSON string) []ArgumentConstraint {
+	var parsed struct {
+		Keys []string `json:"keys"`
+	}
+	if err := json.Unmarshal([]byte(shapeJSON), &parsed); err != nil || len(parsed.Keys) == 0 {
+		return nil
+	}
+	out := make([]ArgumentConstraint, 0, min(len(parsed.Keys), maxRuleConstraints))
+	for _, rawKey := range parsed.Keys {
+		key := strings.TrimSpace(rawKey)
+		if key == "" {
+			continue
+		}
+		limit := float64(defaultSuggestionArgMaxLength)
+		out = append(out, ArgumentConstraint{
+			Field:  key,
+			Op:     constraintOpMaxLength,
+			Number: &limit,
+		})
+		if len(out) >= maxRuleConstraints {
+			break
+		}
+	}
+	return out
+}
+
+func (s *Store) findMatchingPendingSuggestionID(ctx context.Context, rule *Rule) (string, error) {
+	if rule == nil || rule.Effect != RuleEffectAllow || len(rule.Scope.Targets) == 0 {
+		return "", nil
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT id, draft_name, draft_description, draft_scope_json
+		FROM reviewer_suggestion
+		WHERE status = 'pending'
+		ORDER BY created_at DESC, id DESC`)
+	if err != nil {
+		return "", wrapStorageErr("query pending reviewer suggestions", err)
+	}
+	defer func() { _ = rows.Close() }()
+	ruleName := strings.TrimSpace(rule.Name)
+	ruleDesc := strings.TrimSpace(rule.Description)
+	for rows.Next() {
+		var id, draftName, draftDesc, draftScopeJSON string
+		if scanErr := rows.Scan(&id, &draftName, &draftDesc, &draftScopeJSON); scanErr != nil {
+			return "", wrapStorageErr("scan pending reviewer suggestion", scanErr)
+		}
+		var draftScope RuleScope
+		if unmarshalErr := json.Unmarshal([]byte(draftScopeJSON), &draftScope); unmarshalErr != nil {
+			continue
+		}
+		if !slices.Equal(draftScope.Targets, rule.Scope.Targets) {
+			continue
+		}
+		if strings.TrimSpace(draftName) == ruleName ||
+			strings.TrimSpace(draftDesc) == ruleDesc ||
+			strings.Contains(ruleDesc, id) {
+			return id, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", wrapStorageErr("iterate pending reviewer suggestions", err)
+	}
+	return "", nil
 }
 
 func (s *Store) DismissSuggestion(ctx context.Context, id string, cooldownDays int, now time.Time) error {

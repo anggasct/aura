@@ -589,6 +589,12 @@ func (m *Module) ObserveOwnerDecision(ctx context.Context, prompt *toolbroker.Ap
 	if isStaticL0Target(prompt.ToolName) {
 		return
 	}
+	if m.catalog != nil {
+		info := m.catalog.LookupTarget(prompt.ToolName)
+		if !info.Found || !info.Eligible {
+			return
+		}
+	}
 	shapeJSON, key := normalizePatternShape(prompt.ToolName, prompt.Arguments)
 	_ = m.store.RecordApprovalPattern(
 		ctx, key, prompt.ToolName, "", shapeJSON,

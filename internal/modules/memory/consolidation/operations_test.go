@@ -27,6 +27,14 @@ func (s staticScopes) RecallScope(agentID string) ([]string, bool) {
 	return v, ok
 }
 
+type stubBudgetReader struct {
+	status *usage.Status
+}
+
+func (s *stubBudgetReader) PoolStatus(_ context.Context, _ string) (*usage.Status, error) {
+	return s.status, nil
+}
+
 func TestGraphAndPlaybookReadResultTaint(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -356,4 +364,220 @@ func TestConsolidationOperationsThroughRegistry(t *testing.T) {
 	if err != nil || !found || gotRetired.Status != consolidation.PlaybookStatusRetired {
 		t.Fatalf("playbook after retire = %+v (found=%v err=%v), want retired", gotRetired, found, err)
 	}
+}
+
+func TestConsolidateAndPlaybooksListStructuredPayloads(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openConsolidationTestDB(t)
+	store, err := consolidation.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	now := time.Date(2026, 6, 15, 14, 0, 0, 0, time.UTC)
+	entities := &testEntityStore{db: db}
+	epReader := &stubEpisodeReader{
+		episodes: map[string][]consolidation.Episode{
+			"main": {
+				{ID: "doc-1", OwnerID: principal.OwnerID, AgentID: "main", SessionID: "s1", Content: "Alice builds Aura", CreatedAt: now.Add(-time.Hour)},
+			},
+		},
+	}
+	caller := &stubCaller{
+		fn: func(_ context.Context, _ *consolidation.ExtractionInput) (consolidation.ExtractionResult, error) {
+			return consolidation.ExtractionResult{
+				Relations: []consolidation.ExtractedRelation{
+					{
+						SubjectKind:  "person",
+						SubjectName:  "Alice",
+						Predicate:    "builds",
+						ObjectKind:   "project",
+						ObjectName:   "Aura",
+						Confidence:   0.95,
+						SourceDocIDs: []string{"doc-1"},
+					},
+				},
+			}, nil
+		},
+	}
+
+	t.Run("consolidate emits structured counts alongside text", func(t *testing.T) {
+		cfg := consolidation.Default()
+		cfg.Enabled = true
+		svc, svcErr := consolidation.NewService(&consolidation.ServiceDeps{
+			Config:   cfg,
+			Store:    store,
+			Episodes: epReader,
+			Entities: entities,
+			Caller:   caller,
+			Now:      func() time.Time { return now },
+		})
+		if svcErr != nil {
+			t.Fatalf("NewService: %v", svcErr)
+		}
+		ops, opsErr := consolidation.NewOperations(&consolidation.OperationDeps{
+			Service: svc,
+			Scopes:  staticScopes{"main": {"main"}},
+		})
+		if opsErr != nil {
+			t.Fatalf("NewOperations: %v", opsErr)
+		}
+		byID := make(map[string]operation.Binding)
+		for _, b := range ops.Bindings() {
+			byID[b.ID] = b
+		}
+		res, callErr := byID[consolidation.OperationConsolidate].Handle(ctx, &operation.Call{
+			Caller: operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: principal.OwnerID, Class: principal.ClassOwner},
+			Input:  json.RawMessage(`{"ignore_idle":true}`),
+		})
+		if callErr != nil {
+			t.Fatalf("consolidate: %v", callErr)
+		}
+		var payload struct {
+			Text              string `json:"text"`
+			Status            string `json:"status"`
+			DocumentsScanned  int    `json:"documents_scanned"`
+			EntitiesUpserted  int    `json:"entities_upserted"`
+			RelationsUpserted int    `json:"relations_upserted"`
+			BudgetPaused      bool   `json:"budget_paused"`
+		}
+		if uErr := json.Unmarshal(res.Data, &payload); uErr != nil {
+			t.Fatalf("unmarshal consolidate result: %v", uErr)
+		}
+		if payload.Text == "" {
+			t.Fatal("expected non-empty text summary")
+		}
+		if payload.Status != consolidation.RunStatusSucceeded || payload.BudgetPaused {
+			t.Fatalf("status=%q budget_paused=%t, want succeeded/false", payload.Status, payload.BudgetPaused)
+		}
+		if payload.DocumentsScanned != 1 || payload.EntitiesUpserted < 2 || payload.RelationsUpserted != 1 {
+			t.Fatalf("unexpected counts: %+v", payload)
+		}
+	})
+
+	t.Run("consolidate reports budget_paused status when consolidation budget exhausted", func(t *testing.T) {
+		cfg := consolidation.Default()
+		cfg.Enabled = true
+		svc, svcErr := consolidation.NewService(&consolidation.ServiceDeps{
+			Config:   cfg,
+			Store:    store,
+			Episodes: epReader,
+			Entities: entities,
+			Budget: &stubBudgetReader{status: &usage.Status{
+				DailyCapMicros:   100,
+				DaySettledMicros: 100,
+			}},
+			Caller: caller,
+			Now:    func() time.Time { return now },
+		})
+		if svcErr != nil {
+			t.Fatalf("NewService: %v", svcErr)
+		}
+		ops, opsErr := consolidation.NewOperations(&consolidation.OperationDeps{
+			Service: svc,
+			Scopes:  staticScopes{"main": {"main"}},
+		})
+		if opsErr != nil {
+			t.Fatalf("NewOperations: %v", opsErr)
+		}
+		byID := make(map[string]operation.Binding)
+		for _, b := range ops.Bindings() {
+			byID[b.ID] = b
+		}
+		res, callErr := byID[consolidation.OperationConsolidate].Handle(ctx, &operation.Call{
+			Caller: operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: principal.OwnerID, Class: principal.ClassOwner},
+			Input:  json.RawMessage(`{"ignore_idle":true}`),
+		})
+		if callErr != nil {
+			t.Fatalf("consolidate budget_paused: %v", callErr)
+		}
+		var payload struct {
+			Status       string `json:"status"`
+			BudgetPaused bool   `json:"budget_paused"`
+		}
+		if uErr := json.Unmarshal(res.Data, &payload); uErr != nil {
+			t.Fatalf("unmarshal consolidate result: %v", uErr)
+		}
+		if payload.Status != consolidation.RunStatusBudgetPaused || !payload.BudgetPaused {
+			t.Fatalf("got %+v, want status=budget_paused and budget_paused=true", payload)
+		}
+	})
+
+	t.Run("playbooks-list returns integer steps plus step_items and metadata", func(t *testing.T) {
+		pb, _, upErr := store.UpsertPlaybook(ctx, &consolidation.Playbook{
+			OwnerID:        principal.OwnerID,
+			AgentID:        "main",
+			Slug:           "release-check",
+			Title:          "Release Check",
+			TriggerPattern: "before release",
+			Steps: []consolidation.PlaybookStep{
+				{Tool: "shell", Summary: "run tests", ExpectedOutcome: "all green"},
+				{Tool: "git", Summary: "verify clean status"},
+			},
+			Tainted:          false,
+			SourceSessionIDs: []string{"s1", "s2", "s3"},
+			BenchmarkRunID:   "bm-42",
+		}, now)
+		if upErr != nil {
+			t.Fatalf("UpsertPlaybook: %v", upErr)
+		}
+		svc, svcErr := consolidation.NewService(&consolidation.ServiceDeps{
+			Config:   consolidation.Default(),
+			Store:    store,
+			Entities: entities,
+			Now:      func() time.Time { return now },
+		})
+		if svcErr != nil {
+			t.Fatalf("NewService: %v", svcErr)
+		}
+		ops, opsErr := consolidation.NewOperations(&consolidation.OperationDeps{
+			Service: svc,
+			Scopes:  staticScopes{"main": {"main"}},
+		})
+		if opsErr != nil {
+			t.Fatalf("NewOperations: %v", opsErr)
+		}
+		byID := make(map[string]operation.Binding)
+		for _, b := range ops.Bindings() {
+			byID[b.ID] = b
+		}
+		res, callErr := byID[consolidation.OperationPlaybooksList].Handle(ctx, &operation.Call{
+			Caller: operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: principal.OwnerID, Class: principal.ClassOwner},
+			Input:  json.RawMessage(`{"status":"quarantined","limit":10}`),
+		})
+		if callErr != nil {
+			t.Fatalf("playbooks-list: %v", callErr)
+		}
+		if consolidation.PlaybookRowsTaint(res.Data) {
+			t.Fatalf("expected clean playbook row taint == false, payload=%s", res.Data)
+		}
+		var payload struct {
+			Rows []struct {
+				ID                 string                       `json:"id"`
+				Steps              int                          `json:"steps"`
+				StepCount          int                          `json:"step_count"`
+				StepItems          []string                     `json:"step_items"`
+				StepsDetail        []consolidation.PlaybookStep `json:"steps_detail"`
+				TriggerPattern     string                       `json:"trigger_pattern"`
+				SourceSessionCount int                          `json:"source_session_count"`
+				BenchmarkRunID     string                       `json:"benchmark_run_id"`
+			} `json:"rows"`
+		}
+		if uErr := json.Unmarshal(res.Data, &payload); uErr != nil {
+			t.Fatalf("unmarshal playbooks-list: %v", uErr)
+		}
+		if len(payload.Rows) != 1 || payload.Rows[0].ID != pb.ID {
+			t.Fatalf("unexpected rows: %+v", payload.Rows)
+		}
+		row := payload.Rows[0]
+		if row.Steps != 2 || row.StepCount != 2 {
+			t.Fatalf("steps=%d step_count=%d, want 2/2", row.Steps, row.StepCount)
+		}
+		if len(row.StepItems) != 2 || row.StepItems[0] != "shell: run tests -> all green" || row.StepItems[1] != "git: verify clean status" {
+			t.Fatalf("unexpected step_items: %+v", row.StepItems)
+		}
+		if len(row.StepsDetail) != 2 || row.TriggerPattern != "before release" || row.SourceSessionCount != 3 || row.BenchmarkRunID != "bm-42" {
+			t.Fatalf("unexpected metadata: %+v", row)
+		}
+	})
 }

@@ -249,55 +249,135 @@ object SovereignParsers {
     )
 
     fun parseGraphSearch(data: JsonElement?): List<MemoryGraphEntityItem> {
-        val rows = extractArray(data, "entities", "rows", "items")
-        return rows.mapNotNull { elem ->
-            val obj = elem as? JsonObject ?: return@mapNotNull null
-            val rels = extractArray(obj["relations"], "relations", "edges").mapNotNull { rElem ->
-                val r = rElem as? JsonObject ?: return@mapNotNull null
-                MemoryGraphRelationItem(
-                    id = r.str("id"),
-                    subject = r.str("subject", "subject_name", "source"),
-                    predicate = r.str("predicate", "relation"),
-                    objectName = r.str("object", "object_name", "target"),
-                    confidence = r.dbl("confidence"),
-                    validFrom = r.str("valid_from"),
-                    validUntil = r.str("valid_until"),
-                    supersededBy = r.str("superseded_by"),
-                    tainted = r.taintedFlag(),
-                )
+        val entityObjects = extractArray(data, "entities", "rows", "items").mapNotNull { it as? JsonObject }
+        val entityNamesById = buildMap {
+            entityObjects.forEach { obj ->
+                val id = obj.str("id", "entity_id")
+                val name = obj.str("name", "canonical_name", "label")
+                if (id.isNotBlank() && name.isNotBlank()) {
+                    put(id, name)
+                }
+            }
+        }
+        fun parseRelation(r: JsonObject): MemoryGraphRelationItem {
+            val subjectId = r.str("subject_entity_id")
+            val objectId = r.str("object_entity_id")
+            val subject = r.str("subject", "subject_name", "source")
+                .ifBlank { entityNamesById[subjectId].orEmpty() }
+                .ifBlank { subjectId }
+            val objectName = r.str("object", "object_name", "object_literal", "target")
+                .ifBlank { entityNamesById[objectId].orEmpty() }
+                .ifBlank { objectId }
+            return MemoryGraphRelationItem(
+                id = r.str("id"),
+                subject = subject,
+                predicate = r.str("predicate", "relation"),
+                objectName = objectName,
+                confidence = r.dbl("confidence"),
+                validFrom = r.str("valid_from"),
+                validUntil = r.str("valid_until"),
+                supersededBy = r.str("superseded_by"),
+                tainted = r.taintedFlag(),
+            )
+        }
+        val topLevelRelationsByEntity = mutableMapOf<String, MutableList<MemoryGraphRelationItem>>()
+        val topLevelRelations = (data as? JsonObject)
+            ?.let { extractArray(it["relations"], "relations", "edges") }
+            .orEmpty()
+            .mapNotNull { it as? JsonObject }
+        topLevelRelations.forEach { r ->
+            val parsed = parseRelation(r)
+            val subjectId = r.str("subject_entity_id")
+            val objectId = r.str("object_entity_id")
+            if (subjectId.isNotBlank()) {
+                topLevelRelationsByEntity.getOrPut(subjectId) { mutableListOf() }.add(parsed)
+            }
+            if (objectId.isNotBlank() && objectId != subjectId) {
+                topLevelRelationsByEntity.getOrPut(objectId) { mutableListOf() }.add(parsed)
+            }
+        }
+        return entityObjects.map { obj ->
+            val entityId = obj.str("id", "entity_id")
+            val nestedRels = extractArray(obj["relations"], "relations", "edges").mapNotNull { rElem ->
+                (rElem as? JsonObject)?.let(::parseRelation)
+            }
+            val joinedRels = topLevelRelationsByEntity[entityId].orEmpty()
+            val mergedRels = buildList {
+                val seen = mutableSetOf<String>()
+                (nestedRels + joinedRels).forEach { rel ->
+                    val dedupeKey = rel.id.ifBlank { "${rel.subject}|${rel.predicate}|${rel.objectName}|${rel.validFrom}" }
+                    if (seen.add(dedupeKey)) {
+                        add(rel)
+                    }
+                }
             }
             MemoryGraphEntityItem(
-                id = obj.str("id", "entity_id"),
+                id = entityId,
                 name = obj.str("name", "canonical_name", "label"),
                 kind = obj.str("kind", "entity_type", "type"),
                 summary = obj.str("summary", "description"),
                 tainted = obj.taintedFlag(),
-                relations = rels,
+                relations = mergedRels,
             )
         }
     }
 
     fun parseConsolidateResult(data: JsonElement?): MemoryConsolidateResult {
         val obj = data as? JsonObject ?: return MemoryConsolidateResult()
+        val budgetPaused = obj.boolVal("budget_paused") ?: false
+        val rawStatus = obj.str("status")
+        val status = when {
+            budgetPaused -> "budget_paused"
+            rawStatus.isNotBlank() -> rawStatus
+            else -> "completed"
+        }
         return MemoryConsolidateResult(
-            status = obj.str("status").ifBlank { "completed" },
-            documentsScanned = obj.intVal("documents_scanned", "scanned_documents"),
+            status = status,
+            documentsScanned = obj.intVal("documents_scanned", "docs_scanned", "scanned_documents"),
             entitiesUpserted = obj.intVal("entities_upserted", "entities_created"),
             relationsUpserted = obj.intVal("relations_upserted", "relations_created"),
-            message = obj.str("message", "reason"),
+            message = obj.str("message", "reason", "text"),
         )
     }
 
     fun parsePlaybooks(data: JsonElement?): List<MemoryPlaybookItem> {
+        fun formatStepElement(elem: JsonElement): String? = when (elem) {
+            is JsonPrimitive -> elem.content.trim().takeIf { it.isNotEmpty() && it != "null" }
+            is JsonObject -> {
+                val tool = elem.str("tool")
+                val summary = elem.str("summary", "description", "action")
+                val expected = elem.str("expected_outcome")
+                val base = when {
+                    tool.isNotBlank() && summary.isNotBlank() -> "$tool: $summary"
+                    summary.isNotBlank() -> summary
+                    tool.isNotBlank() -> tool
+                    else -> ""
+                }
+                val full = if (base.isNotBlank() && expected.isNotBlank()) "$base -> $expected" else base
+                full.takeIf { it.isNotBlank() }
+            }
+            else -> null
+        }
+        fun parseStepList(obj: JsonObject): List<String> {
+            val candidates = listOf("step_items", "steps", "steps_detail", "steps_json")
+            for (key in candidates) {
+                val arr = obj[key] as? JsonArray ?: continue
+                val formatted = arr.mapNotNull(::formatStepElement)
+                if (formatted.isNotEmpty() || arr.isEmpty()) {
+                    return formatted
+                }
+            }
+            return emptyList()
+        }
         val rows = extractArray(data, "playbooks", "rows", "items")
         return rows.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
             MemoryPlaybookItem(
                 id = obj.str("id", "playbook_id"),
-                title = obj.str("title", "name").ifBlank { obj.str("trigger_pattern") },
+                title = obj.str("title", "name", "slug").ifBlank { obj.str("trigger_pattern") },
                 status = obj.str("status").lowercase().ifBlank { "quarantined" },
                 triggerPattern = obj.str("trigger_pattern"),
-                steps = obj.strList("steps", "steps_json"),
+                steps = parseStepList(obj),
                 sourceSessionCount = obj.intVal("source_session_count", "contributing_sessions"),
                 benchmarkRunId = obj.str("benchmark_run_id"),
                 tainted = obj.taintedFlag(),
