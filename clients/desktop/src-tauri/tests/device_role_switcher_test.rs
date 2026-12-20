@@ -1,0 +1,495 @@
+use std::fs;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aura_desktop_lib::daemon::{
+    ensure_role_allows_local_server, honest_containment_profile_for_os, DaemonSupervisor,
+};
+#[cfg(unix)]
+use aura_desktop_lib::daemon::{
+    DaemonLifecycleState, DaemonRuntimeMode, ExecutorTunnelStartRequest, StandaloneMeshStartRequest,
+};
+use aura_desktop_lib::desktop_ops::{
+    execute_panic_kill_switch_with_station, PanicKillSwitchRequest,
+};
+use aura_desktop_lib::error::ErrorCode;
+use aura_desktop_lib::keychain::{KeychainService, MemorySecretStore};
+#[cfg(unix)]
+use aura_desktop_lib::mesh::HybridMeshConfig;
+use aura_desktop_lib::profiles::{
+    validate_workspace_allowlist, ConnectionMode, DeviceRole, DeviceRoleUpdateInput, ProfileStore,
+    ProfileUpsertInput, WorkspaceAllowlistEntry,
+};
+use aura_desktop_lib::transport::{IdentityProof, TransportService, WsFrameSink, WsManager};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use ed25519_dalek::{Signer, SigningKey};
+use futures_util::StreamExt;
+use rand::rngs::OsRng;
+use sha2::{Digest, Sha256};
+use tempfile::tempdir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio_tungstenite::accept_async;
+use tokio_tungstenite::tungstenite::Message;
+
+struct NoopSink;
+impl WsFrameSink for NoopSink {
+    fn on_text(&self, _connection_id: &str, _text: String) {}
+    fn on_binary(&self, _connection_id: &str, _bytes: Vec<u8>) {}
+    fn on_closed(&self, _connection_id: &str, _reason: String) {}
+}
+
+#[test]
+fn executor_node_validates_workspace_allowlist_fail_closed_and_reports_honest_posture() {
+    let dir = tempdir().unwrap();
+    let repo_dir = dir.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let regular_file = dir.path().join("notes.txt");
+    fs::write(&regular_file, "hello").unwrap();
+
+    let root_path = if cfg!(windows) { "C:\\" } else { "/" };
+    let root_err = validate_workspace_allowlist(&[WorkspaceAllowlistEntry {
+        alias: "root".to_string(),
+        path: root_path.to_string(),
+        read_only: true,
+        label: "Root".to_string(),
+    }])
+    .unwrap_err();
+    assert_eq!(root_err.code, ErrorCode::InvalidArgument);
+
+    let traversal_err = validate_workspace_allowlist(&[WorkspaceAllowlistEntry {
+        alias: "escape".to_string(),
+        path: format!("{}/../etc", repo_dir.display()),
+        read_only: true,
+        label: "Escape".to_string(),
+    }])
+    .unwrap_err();
+    assert_eq!(traversal_err.code, ErrorCode::InvalidArgument);
+
+    let file_err = validate_workspace_allowlist(&[WorkspaceAllowlistEntry {
+        alias: "file".to_string(),
+        path: regular_file.to_string_lossy().into_owned(),
+        read_only: true,
+        label: "File".to_string(),
+    }])
+    .unwrap_err();
+    assert_eq!(file_err.code, ErrorCode::InvalidArgument);
+
+    let dup_err = validate_workspace_allowlist(&[
+        WorkspaceAllowlistEntry {
+            alias: "work".to_string(),
+            path: repo_dir.to_string_lossy().into_owned(),
+            read_only: false,
+            label: "Work A".to_string(),
+        },
+        WorkspaceAllowlistEntry {
+            alias: "work".to_string(),
+            path: repo_dir.to_string_lossy().into_owned(),
+            read_only: true,
+            label: "Work B".to_string(),
+        },
+    ])
+    .unwrap_err();
+    assert_eq!(dup_err.code, ErrorCode::InvalidArgument);
+
+    let store = ProfileStore::open(dir.path()).unwrap();
+    store
+        .upsert(ProfileUpsertInput {
+            id: "exec1".to_string(),
+            name: "Laptop Executor".to_string(),
+            mode: ConnectionMode::Remote,
+            base_url: "https://aura.kirana.dev".to_string(),
+            workspace_path: None,
+            mesh_remote_url: None,
+            device_id: Some("dev_exec_1".to_string()),
+            pinned_fingerprint: None,
+        })
+        .unwrap();
+
+    let empty_ws_err = store
+        .update_device_role_config(DeviceRoleUpdateInput {
+            profile_id: "exec1".to_string(),
+            device_role: DeviceRole::ExecutorNode,
+            remote_exec_enabled: Some(true),
+            workspaces: vec![],
+            primary_station_url: Some("https://aura.kirana.dev".to_string()),
+        })
+        .unwrap_err();
+    assert_eq!(empty_ws_err.code, ErrorCode::InvalidArgument);
+
+    let snap = store
+        .update_device_role_config(DeviceRoleUpdateInput {
+            profile_id: "exec1".to_string(),
+            device_role: DeviceRole::ExecutorNode,
+            remote_exec_enabled: None,
+            workspaces: vec![WorkspaceAllowlistEntry {
+                alias: "aura".to_string(),
+                path: repo_dir.to_string_lossy().into_owned(),
+                read_only: false,
+                label: "Aura Repo".to_string(),
+            }],
+            primary_station_url: Some("https://aura.kirana.dev".to_string()),
+        })
+        .unwrap();
+    assert_eq!(snap.device_role, DeviceRole::ExecutorNode);
+    assert!(snap.remote_exec_enabled);
+    assert_eq!(snap.workspaces.len(), 1);
+    assert_eq!(snap.workspaces[0].alias, "aura");
+
+    assert_eq!(
+        ensure_role_allows_local_server(DeviceRole::ExecutorNode)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+
+    assert_eq!(
+        honest_containment_profile_for_os("linux").sandbox_posture,
+        "linux_landlock"
+    );
+    assert_eq!(
+        honest_containment_profile_for_os("macos").sandbox_posture,
+        "host_os_core"
+    );
+    assert_eq!(
+        honest_containment_profile_for_os("windows").sandbox_posture,
+        "host_os_core"
+    );
+}
+
+#[test]
+fn standalone_mesh_defaults_remote_exec_disabled_and_enforces_standby() {
+    let dir = tempdir().unwrap();
+    let store = ProfileStore::open(dir.path()).unwrap();
+    store
+        .upsert(ProfileUpsertInput {
+            id: "standby1".to_string(),
+            name: "Workstation".to_string(),
+            mode: ConnectionMode::Hybrid,
+            base_url: "http://127.0.0.1:8285".to_string(),
+            workspace_path: None,
+            mesh_remote_url: Some("https://aura.kirana.dev".to_string()),
+            device_id: Some("dev_standby_1".to_string()),
+            pinned_fingerprint: None,
+        })
+        .unwrap();
+
+    let snap = store
+        .update_device_role_config(DeviceRoleUpdateInput {
+            profile_id: "standby1".to_string(),
+            device_role: DeviceRole::StandaloneMesh,
+            remote_exec_enabled: None,
+            workspaces: vec![],
+            primary_station_url: Some("https://aura.kirana.dev".to_string()),
+        })
+        .unwrap();
+
+    assert_eq!(snap.device_role, DeviceRole::StandaloneMesh);
+    assert!(!snap.remote_exec_enabled);
+    assert!(snap.mesh_standby_enforced);
+    ensure_role_allows_local_server(DeviceRole::StandaloneMesh).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn executor_node_spawns_outbound_tunnel_with_zero_local_server_sidecar() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let profile_dir = dir.path().join("exec-profile");
+    let ws_dir = dir.path().join("project");
+    fs::create_dir_all(&ws_dir).unwrap();
+    let args_log = dir.path().join("args.log");
+
+    let script = dir.path().join("fake-aura-exec");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$@\" > \"{}\"\nsleep 30\n",
+            args_log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let digest = hex::encode(Sha256::digest(fs::read(&script).unwrap()));
+
+    let supervisor = DaemonSupervisor::new(Duration::from_secs(2));
+    let status = supervisor
+        .start_executor_tunnel(ExecutorTunnelStartRequest {
+            profile_id: "exec1".to_string(),
+            sidecar_path: script,
+            expected_sha256: digest,
+            profile_dir: profile_dir.clone(),
+            primary_station_url: "https://aura.kirana.dev".to_string(),
+            workspaces: vec![WorkspaceAllowlistEntry {
+                alias: "proj".to_string(),
+                path: ws_dir.to_string_lossy().into_owned(),
+                read_only: false,
+                label: "Project".to_string(),
+            }],
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(status.state, DaemonLifecycleState::Running);
+    assert_eq!(status.runtime_mode, DaemonRuntimeMode::ExecutorTunnel);
+    assert_eq!(status.device_role, DeviceRole::ExecutorNode);
+    assert!(!status.local_server_running);
+    assert!(status.remote_exec_enabled);
+    assert!(status.bind_address.is_none());
+
+    assert!(!profile_dir.join("aura.yaml").exists());
+    let node_yaml = fs::read_to_string(profile_dir.join("node.yaml")).unwrap();
+    assert!(node_yaml.contains("role: \"executor\""));
+    assert!(node_yaml.contains("alias: \"proj\""));
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let recorded_args = fs::read_to_string(&args_log).unwrap();
+    assert!(recorded_args.starts_with("node run --role executor --config "));
+    assert!(!recorded_args.contains("server"));
+
+    supervisor.stop().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let profile_dir = dir.path().join("standalone-profile");
+    let ws_dir = dir.path().join("work");
+    fs::create_dir_all(&ws_dir).unwrap();
+
+    let script = dir.path().join("fake-aura-server");
+    fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let digest = hex::encode(Sha256::digest(fs::read(&script).unwrap()));
+
+    let supervisor = DaemonSupervisor::new(Duration::from_secs(2));
+
+    let mut bad_mesh =
+        HybridMeshConfig::new_standby("https://aura.kirana.dev", "ws-1", "grp-1", false).unwrap();
+    bad_mesh.role = "primary".to_string();
+    let rejected = supervisor
+        .start_standalone_mesh(StandaloneMeshStartRequest {
+            profile_id: "standby1".to_string(),
+            sidecar_path: script.clone(),
+            expected_sha256: digest.clone(),
+            profile_dir: profile_dir.clone(),
+            workspace_root: ws_dir.clone(),
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            hybrid_mesh: bad_mesh,
+            remote_exec_enabled: false,
+            workspaces: vec![],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.code, ErrorCode::MeshFencingViolation);
+
+    let good_mesh =
+        HybridMeshConfig::new_standby("https://aura.kirana.dev", "ws-1", "grp-1", false).unwrap();
+    let status = supervisor
+        .start_standalone_mesh(StandaloneMeshStartRequest {
+            profile_id: "standby1".to_string(),
+            sidecar_path: script,
+            expected_sha256: digest,
+            profile_dir: profile_dir.clone(),
+            workspace_root: ws_dir.clone(),
+            bind_address: "127.0.0.1:0".to_string(),
+            safe_mode: false,
+            hybrid_mesh: good_mesh,
+            remote_exec_enabled: false,
+            workspaces: vec![],
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(status.runtime_mode, DaemonRuntimeMode::LocalServer);
+    assert_eq!(status.device_role, DeviceRole::StandaloneMesh);
+    assert!(status.local_server_running);
+    assert!(!status.remote_exec_enabled);
+
+    let aura_yaml = fs::read_to_string(profile_dir.join("aura.yaml")).unwrap();
+    assert!(aura_yaml.contains("role: \"standby\""));
+    assert!(aura_yaml.contains("device_role: \"standalone\""));
+    assert!(aura_yaml.contains("remote_exec_enabled: false"));
+
+    supervisor.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn tray_panic_kill_switch_aborts_local_and_dispatches_primary_station_panic() {
+    let mem = Arc::new(MemorySecretStore::new());
+    let keychain = KeychainService::new(mem);
+    let transport = TransportService::new(keychain.clone()).unwrap();
+    let ws = WsManager::new(keychain.clone());
+    let daemon = DaemonSupervisor::new(Duration::from_secs(2));
+
+    let server_key = SigningKey::generate(&mut OsRng);
+    let pub_bytes = server_key.verifying_key().to_bytes();
+    let fp = format!("sha256:{}", hex::encode(Sha256::digest(pub_bytes)));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let base_url_clone = base_url.clone();
+
+    let received_ws = Arc::new(Mutex::new(Vec::<String>::new()));
+    let received_ws_clone = received_ws.clone();
+    let received_panic_path = Arc::new(Mutex::new(Option::<String>::None));
+    let received_panic_clone = received_panic_path.clone();
+    let ws_notify = Arc::new(Notify::new());
+    let ws_notify_clone = ws_notify.clone();
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut peek_buf = vec![0u8; 4096];
+            let Ok(n) = sock.peek(&mut peek_buf).await else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&peek_buf[..n]).to_string();
+            let first = head.lines().next().unwrap_or("");
+            let parts: Vec<&str> = first.split_whitespace().collect();
+            let method = parts.first().copied().unwrap_or("");
+            let target = parts.get(1).copied().unwrap_or("");
+
+            if target == "/v1/app/realtime" {
+                let ws_frames = received_ws_clone.clone();
+                let notify = ws_notify_clone.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut stream) = accept_async(sock).await {
+                        while let Some(Ok(Message::Text(txt))) = stream.next().await {
+                            ws_frames.lock().unwrap().push(txt.to_string());
+                            notify.notify_waiters();
+                        }
+                    }
+                });
+                continue;
+            }
+
+            let mut buf = vec![0u8; 4096];
+            let Ok(rn) = sock.read(&mut buf).await else {
+                continue;
+            };
+            let req_text = String::from_utf8_lossy(&buf[..rn]).to_string();
+            let body = if method == "GET" && target.starts_with("/v1/app/identity?nonce=") {
+                let nonce = target.trim_start_matches("/v1/app/identity?nonce=");
+                let nonce_bytes = hex::decode(nonce).unwrap();
+                let mut msg = Vec::new();
+                msg.extend_from_slice(b"aura-app-identity-v1");
+                msg.push(0);
+                msg.extend_from_slice(&nonce_bytes);
+                msg.push(0);
+                msg.extend_from_slice(base_url_clone.as_bytes());
+                let sig = server_key.sign(&msg);
+                serde_json::to_string(&IdentityProof {
+                    protocol_version: 1,
+                    fingerprint: format!("sha256:{}", hex::encode(Sha256::digest(pub_bytes))),
+                    public_key_ed25519: BASE64.encode(pub_bytes),
+                    public_base_url: base_url_clone.clone(),
+                    nonce: nonce.to_string(),
+                    signature: BASE64.encode(sig.to_bytes()),
+                })
+                .unwrap()
+            } else if method == "POST" && target == "/v1/app/node/dev_exec_99/panic" {
+                let has_auth = req_text
+                    .lines()
+                    .any(|l| l.eq_ignore_ascii_case("authorization: bearer aura_dev_station_tok"));
+                assert!(has_auth);
+                *received_panic_clone.lock().unwrap() = Some(target.to_string());
+                serde_json::json!({
+                    "device_id": "dev_exec_99",
+                    "panic_halted": true
+                })
+                .to_string()
+            } else {
+                r#"{"ok":true}"#.to_string()
+            };
+
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    keychain
+        .store_bearer_token("execprof", "aura_dev_station_tok")
+        .unwrap();
+    keychain.store_pinned_fingerprint("execprof", &fp).unwrap();
+
+    let dir = tempdir().unwrap();
+    let profiles = ProfileStore::open(dir.path()).unwrap();
+    let profile = profiles
+        .upsert(ProfileUpsertInput {
+            id: "execprof".to_string(),
+            name: "Executor Node".to_string(),
+            mode: ConnectionMode::Local,
+            base_url,
+            workspace_path: None,
+            mesh_remote_url: None,
+            device_id: Some("dev_exec_99".to_string()),
+            pinned_fingerprint: Some(fp),
+        })
+        .unwrap();
+
+    ws.connect(
+        "p_exec",
+        &profile,
+        &transport,
+        "/v1/app/realtime",
+        Arc::new(NoopSink),
+    )
+    .await
+    .unwrap();
+
+    let report = execute_panic_kill_switch_with_station(
+        PanicKillSwitchRequest {
+            stop_local_daemon: true,
+            active_session_ids: vec!["sess-remote-1".to_string()],
+            reason: Some("tray_panic_kill_switch".to_string()),
+        },
+        &ws,
+        &daemon,
+        Some(&profile),
+        Some(&transport),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(report.abort_event, "desktop.control.abort");
+    assert_eq!(report.notified_ws_connections, 1);
+    assert!(report.local_daemon_stopped);
+    assert!(report.remote_panic_dispatched);
+    assert_eq!(
+        report.remote_panic_device_id.as_deref(),
+        Some("dev_exec_99")
+    );
+    assert_eq!(
+        received_panic_path.lock().unwrap().as_deref(),
+        Some("/v1/app/node/dev_exec_99/panic")
+    );
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if received_ws.lock().unwrap().len() >= 3 {
+                break;
+            }
+            ws_notify.notified().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    ws.close("p_exec").await.unwrap();
+    server.abort();
+}

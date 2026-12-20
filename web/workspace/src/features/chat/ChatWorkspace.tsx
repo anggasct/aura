@@ -5,6 +5,8 @@ import type {
   ClarificationItem,
   CommandCatalogResponse,
   DeliveryMode,
+  ExecutionTarget,
+  NodeTarget,
 } from '../../api/types';
 import { TerminalIcon } from '../../components/Icons';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
@@ -34,6 +36,10 @@ interface ChatWorkspaceProps {
   turnActive: boolean;
   deliveryMode: DeliveryMode;
   catalog: CommandCatalogResponse;
+  nodeTargets: NodeTarget[];
+  executionTarget: ExecutionTarget;
+  onChangeExecutionTarget: (target: ExecutionTarget) => Promise<void> | void;
+  onCheckNode: (deviceId: string) => void;
   approvals: ApprovalCard[];
   clarifications: ClarificationItem[];
   talkOpen: boolean;
@@ -62,6 +68,10 @@ export function ChatWorkspace({
   turnActive,
   deliveryMode,
   catalog,
+  nodeTargets,
+  executionTarget,
+  onChangeExecutionTarget,
+  onCheckNode,
   approvals,
   clarifications,
   talkOpen,
@@ -161,6 +171,10 @@ export function ChatWorkspace({
           turnActive={turnActive}
           deliveryMode={deliveryMode}
           catalog={catalog}
+          nodeTargets={nodeTargets}
+          executionTarget={executionTarget}
+          onChangeExecutionTarget={onChangeExecutionTarget}
+          onCheckNode={onCheckNode}
           onChangeDeliveryMode={onChangeDeliveryMode}
           onUploadAttachment={onUploadAttachment}
           onSubmit={onSubmit}

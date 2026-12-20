@@ -15,11 +15,15 @@ import type {
   ConfigDocumentResponse,
   ConfigRevision,
   DeliveryMode,
+  ExecutionTarget,
   IdentityProofResponse,
   JsonSchemaNode,
+  NodeTarget,
   OperationChallenge,
   OperationExecuteResponse,
   OperationPreviewResponse,
+  PairCodeRequest,
+  PairCodeResponse,
   PairRedeemResponse,
   PairStatusResponse,
   PatchPlan,
@@ -119,6 +123,13 @@ export class AuraWorkspaceClient {
   async getIdentity(nonce: string): Promise<IdentityProofResponse> {
     return this.bridge.request<IdentityProofResponse>(`/v1/app/identity?nonce=${encodeURIComponent(nonce)}`, {
       method: 'GET',
+    });
+  }
+
+  async issuePairCode(payload: PairCodeRequest): Promise<PairCodeResponse> {
+    return this.bridge.request<PairCodeResponse>('/v1/app/pair/code', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   }
 
@@ -230,6 +241,16 @@ export class AuraWorkspaceClient {
     return this.bridge.request(`/v1/app/sessions/${encodeURIComponent(sessionId)}/mode`, {
       method: 'PATCH',
       body: JSON.stringify({ mode }),
+    });
+  }
+
+  async updateSessionTarget(
+    sessionId: string,
+    executionTarget: ExecutionTarget,
+  ): Promise<{ session_id: string; execution_target: ExecutionTarget }> {
+    return this.bridge.request(`/v1/app/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ execution_target: executionTarget }),
     });
   }
 
@@ -505,6 +526,52 @@ export class AuraWorkspaceClient {
     return this.bridge.request(`/v1/app/reviewer/rules/${encodeURIComponent(ruleId)}/undo`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
+    });
+  }
+
+  async listNodeTargets(): Promise<NodeTarget[]> {
+    const res = await this.bridge.request<{ targets?: NodeTarget[]; nodes?: NodeTarget[] }>('/v1/app/node/targets', {
+      method: 'GET',
+    });
+    return res.targets || res.nodes || [];
+  }
+
+  async approveNodeWorkspace(deviceId: string, alias: string): Promise<{ approval_token_id: string }> {
+    return this.bridge.request(
+      `/v1/app/node/${encodeURIComponent(deviceId)}/workspaces/${encodeURIComponent(alias)}/approve`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+  }
+
+  async disableNodeWorkspace(deviceId: string, alias: string): Promise<{ disabled?: boolean; owner_enabled?: boolean }> {
+    return this.bridge.request(
+      `/v1/app/node/${encodeURIComponent(deviceId)}/workspaces/${encodeURIComponent(alias)}/disable`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+  }
+
+  async panicNode(deviceId: string, reason = 'operator_panic'): Promise<{ device_id: string; panic_halted: boolean }> {
+    return this.bridge.request(`/v1/app/node/${encodeURIComponent(deviceId)}/panic`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  }
+
+  async challengeNodeResume(
+    deviceId: string,
+  ): Promise<{ device_id: string; nonce: string; expires_at: string; webauthn_options?: import('./types').WebAuthnRequestOptions }> {
+    return this.bridge.request(`/v1/app/node/${encodeURIComponent(deviceId)}/resume/challenge`, {
+      method: 'POST',
+    });
+  }
+
+  async resumeNode(
+    deviceId: string,
+    unlockProof: UnlockProof,
+  ): Promise<{ device_id: string; panic_halted: boolean }> {
+    return this.bridge.request(`/v1/app/node/${encodeURIComponent(deviceId)}/resume`, {
+      method: 'POST',
+      body: JSON.stringify({ unlock_proof: unlockProof }),
     });
   }
 

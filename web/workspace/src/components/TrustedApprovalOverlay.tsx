@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import type { ApprovalCard, ClarificationItem } from '../api/types';
-import { AlertTriangleIcon, FingerprintIcon, ShieldLockIcon } from './Icons';
+import type { ApprovalCard, ClarificationItem, SandboxPosture } from '../api/types';
+import { AlertTriangleIcon, FingerprintIcon, ServerNodeIcon, ShieldLockIcon } from './Icons';
 
 interface TrustedApprovalOverlayProps {
   approvals: ApprovalCard[];
@@ -10,6 +10,62 @@ interface TrustedApprovalOverlayProps {
     action: 'approve' | 'deny' | 'allow_standing' | 'allow_scoped',
   ) => Promise<void>;
   onAnswerClarification: (item: ClarificationItem, freeText: string, selectedOption?: string) => Promise<void>;
+}
+
+interface ParsedApprovalMeta {
+  targetNode?: string;
+  workspace?: string;
+  containment?: SandboxPosture | string;
+  role?: string;
+  meshNodeId?: string;
+  meshSigFp?: string;
+  meshKemFp?: string;
+}
+
+function extractLineValue(text: string, prefix: string): string | undefined {
+  const pattern = new RegExp(`^${prefix}\\s*:\\s*(.+)$`, 'im');
+  const match = pattern.exec(text);
+  return match?.[1]?.trim() || undefined;
+}
+
+function parseApprovalMeta(card: ApprovalCard): ParsedApprovalMeta {
+  const text = card.card_text || '';
+  const targetNode =
+    card.target_device_name || card.target_device_id
+      ? [
+          card.target_device_name || card.target_device_id,
+          card.target_device_name && card.target_device_id ? `(${card.target_device_id})` : '',
+          card.target_os_platform ? `· ${card.target_os_platform}` : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : extractLineValue(text, 'Target Node');
+
+  const workspace =
+    card.workspace_alias || card.workspace_root_path
+      ? [
+          card.workspace_alias,
+          card.workspace_root_path ? `(${card.workspace_root_path})` : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : extractLineValue(text, 'Workspace');
+
+  const containment = card.sandbox_posture || extractLineValue(text, 'Containment');
+  const role = card.requested_role || extractLineValue(text, 'Role');
+  const meshNodeId = card.mesh_node_id || extractLineValue(text, 'Mesh Node');
+  const meshSigFp = card.mesh_sig_fingerprint || extractLineValue(text, 'Mesh Sig Key');
+  const meshKemFp = card.mesh_kem_fingerprint || extractLineValue(text, 'Mesh KEM Key');
+
+  return { targetNode, workspace, containment, role, meshNodeId, meshSigFp, meshKemFp };
+}
+
+function formatContainmentLabel(posture: string): { label: string; isLandlock: boolean } {
+  const lower = posture.toLowerCase();
+  if (lower.includes('linux_landlock') || lower.includes('landlock')) {
+    return { label: 'linux_landlock · Kernel Sandbox', isLandlock: true };
+  }
+  return { label: 'host_os_core · Host-OS Containment', isLandlock: false };
 }
 
 export function TrustedApprovalOverlay({
@@ -72,88 +128,147 @@ export function TrustedApprovalOverlay({
         </div>
       )}
 
-      {approvals.map((card) => (
-        <div key={card.token_id} className="trusted-approval-card" data-testid={`approval-card-${card.token_id}`}>
-          <div className="card-header">
-            <div className="row-actions">
-              <span className="trusted-chrome-tag">
-                <ShieldLockIcon size={13} />
-                <span>Trusted Approval · {card.risk_class || 'high'}</span>
-              </span>
-              <code className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
-                {card.tool_name}
-              </code>
-              {card.taint_source && (
-                <span className="badge badge-danger">
-                  <AlertTriangleIcon size={12} /> Tainted: {card.taint_source}
+      {approvals.map((card) => {
+        const meta = parseApprovalMeta(card);
+        const hasTargetMeta = Boolean(
+          meta.targetNode || meta.workspace || meta.containment || meta.role || meta.meshSigFp || meta.meshKemFp,
+        );
+        const containmentInfo = meta.containment ? formatContainmentLabel(meta.containment) : null;
+
+        return (
+          <div key={card.token_id} className="trusted-approval-card" data-testid={`approval-card-${card.token_id}`}>
+            <div className="card-header">
+              <div className="row-actions">
+                <span className="trusted-chrome-tag">
+                  <ShieldLockIcon size={13} />
+                  <span>
+                    Trusted Approval · {card.kind === 'device_pair' ? 'Device & Mesh Pairing' : card.risk_class || 'high'}
+                  </span>
                 </span>
-              )}
+                <code className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
+                  {card.tool_name}
+                </code>
+                {card.taint_source && (
+                  <span className="badge badge-danger">
+                    <AlertTriangleIcon size={12} /> Tainted: {card.taint_source}
+                  </span>
+                )}
+              </div>
+              <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                sha256:{card.arguments_digest.slice(0, 12)}
+              </span>
             </div>
-            <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-              sha256:{card.arguments_digest.slice(0, 12)}
-            </span>
-          </div>
 
-          <div style={{ fontSize: 13.5 }}>{card.card_text}</div>
-
-          {card.full_arguments && (
-            <div>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => setExpandedId(expandedId === card.token_id ? null : card.token_id)}
-              >
-                {expandedId === card.token_id ? 'Hide Full Arguments' : 'Inspect Full Arguments'}
-              </button>
-              {expandedId === card.token_id && (
-                <pre
-                  className="mono"
-                  style={{
-                    marginTop: 6,
-                    padding: 10,
-                    background: 'var(--bg-subtle)',
-                    borderRadius: 8,
-                    fontSize: 12,
-                    overflowX: 'auto',
-                  }}
-                >
-                  {card.full_arguments}
-                </pre>
-              )}
-            </div>
-          )}
-
-          <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-            <button
-              type="button"
-              className="btn btn-danger btn-sm"
-              disabled={busyId === card.token_id}
-              onClick={() => void runApproval(card, 'deny')}
-            >
-              Deny
-            </button>
-            {card.scoped_grant_label && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={busyId === card.token_id}
-                onClick={() => void runApproval(card, 'allow_scoped')}
-              >
-                Allow Scoped ({card.scoped_grant_label})
-              </button>
+            {hasTargetMeta && (
+              <div className="approval-meta-strip" data-testid={`approval-meta-${card.token_id}`}>
+                {meta.targetNode && (
+                  <div className="approval-meta-row">
+                    <span className="approval-meta-label">Target Node</span>
+                    <span className="row-actions mono" style={{ fontSize: 12.5 }}>
+                      <ServerNodeIcon size={13} />
+                      <strong>{meta.targetNode}</strong>
+                    </span>
+                  </div>
+                )}
+                {meta.workspace && (
+                  <div className="approval-meta-row">
+                    <span className="approval-meta-label">Workspace</span>
+                    <code className="mono" style={{ fontSize: 12.5 }}>
+                      {meta.workspace}
+                    </code>
+                  </div>
+                )}
+                {containmentInfo && (
+                  <div className="approval-meta-row">
+                    <span className="approval-meta-label">Containment</span>
+                    <span
+                      className={`badge mono ${containmentInfo.isLandlock ? 'badge-success' : 'badge-warn'}`}
+                    >
+                      {containmentInfo.label}
+                    </span>
+                  </div>
+                )}
+                {meta.role && (
+                  <div className="approval-meta-row">
+                    <span className="approval-meta-label">Device Role</span>
+                    <span className="badge badge-node mono">{meta.role}</span>
+                  </div>
+                )}
+                {(meta.meshNodeId || meta.meshSigFp || meta.meshKemFp) && (
+                  <div className="approval-meta-row">
+                    <span className="approval-meta-label">E2EE Mesh Enrollment</span>
+                    <div className="row-actions" style={{ gap: 6 }}>
+                      {meta.meshNodeId && <span className="badge badge-global mono">Node: {meta.meshNodeId}</span>}
+                      {card.mesh_role && <span className="badge mono">role: {card.mesh_role}</span>}
+                      {meta.meshSigFp && <span className="badge mono">sig: {meta.meshSigFp}</span>}
+                      {meta.meshKemFp && <span className="badge mono">kem: {meta.meshKemFp}</span>}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busyId === card.token_id}
-              onClick={() => void runApproval(card, 'approve')}
-            >
-              {card.unlock_required && <FingerprintIcon size={14} />}
-              <span>{card.unlock_required ? 'Unlock & Approve' : 'Approve'}</span>
-            </button>
+
+            <div style={{ fontSize: 13.5, whiteSpace: 'pre-line' }}>{card.card_text}</div>
+
+            {card.full_arguments && (
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setExpandedId(expandedId === card.token_id ? null : card.token_id)}
+                >
+                  {expandedId === card.token_id ? 'Hide Full Arguments' : 'Inspect Full Arguments'}
+                </button>
+                {expandedId === card.token_id && (
+                  <pre
+                    className="mono"
+                    style={{
+                      marginTop: 6,
+                      padding: 10,
+                      background: 'var(--bg-subtle)',
+                      borderRadius: 8,
+                      fontSize: 12,
+                      overflowX: 'auto',
+                    }}
+                  >
+                    {card.full_arguments}
+                  </pre>
+                )}
+              </div>
+            )}
+
+            <div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={busyId === card.token_id}
+                onClick={() => void runApproval(card, 'deny')}
+              >
+                Deny
+              </button>
+              {card.scoped_grant_label && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busyId === card.token_id}
+                  onClick={() => void runApproval(card, 'allow_scoped')}
+                >
+                  Allow Scoped ({card.scoped_grant_label})
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={busyId === card.token_id}
+                onClick={() => void runApproval(card, 'approve')}
+              >
+                {card.unlock_required && <FingerprintIcon size={14} />}
+                <span>{card.unlock_required ? 'Unlock & Approve' : 'Approve'}</span>
+              </button>
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
 
       {clarifications.map((item) => {
         const q = item.questions?.[item.current_index] || item.questions?.[0];

@@ -608,6 +608,50 @@ impl TransportService {
         }
     }
 
+    pub async fn dispatch_node_panic(
+        &self,
+        profile: &DesktopProfile,
+        device_id: &str,
+        reason: &str,
+    ) -> Result<ApiResponseOutput, DesktopError> {
+        let trimmed_id = device_id.trim();
+        if trimmed_id.is_empty()
+            || !trimmed_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(DesktopError::invalid_argument(
+                "device_id must be a valid identifier",
+            ));
+        }
+        let target_base = profile
+            .primary_station_url
+            .as_deref()
+            .or(profile.mesh_remote_url.as_deref())
+            .unwrap_or(profile.base_url.as_str());
+        let mut target_profile = profile.clone();
+        target_profile.base_url = target_base.to_string();
+
+        let mut headers = HashMap::new();
+        headers.insert("Content-Type".to_string(), "application/json".to_string());
+        let body = serde_json::json!({
+            "reason": reason,
+        })
+        .to_string();
+        self.api_request(
+            &target_profile,
+            ApiRequestInput {
+                profile_id: profile.id.clone(),
+                method: "POST".to_string(),
+                path: format!("/v1/app/node/{trimmed_id}/panic"),
+                headers,
+                body: Some(body),
+                skip_identity_cache: false,
+            },
+        )
+        .await
+    }
+
     pub async fn api_request(
         &self,
         profile: &DesktopProfile,

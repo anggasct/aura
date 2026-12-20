@@ -7,7 +7,10 @@ import type {
   ClarificationItem,
   CommandCatalogResponse,
   DeliveryMode,
+  ExecutionTarget,
   HubFrame,
+  NodePresenceChangedPayload,
+  NodeTarget,
   OperationPreviewResponse,
   PersonaSummary,
   SessionEvent,
@@ -99,7 +102,7 @@ function parsePath(pathname: string): {
   }
   if (clean.startsWith('/ops')) {
     const sub = clean.replace(/^\/ops\/?/, '').split('/')[0] as OpsTab;
-    const validOps: OpsTab[] = ['inbox', 'reviewer', 'schedules', 'goals', 'mesh', 'panic'];
+    const validOps: OpsTab[] = ['inbox', 'nodes', 'reviewer', 'schedules', 'goals', 'panic'];
     return {
       authRoute: null,
       nav: sub === 'inbox' ? 'inbox' : 'ops',
@@ -112,6 +115,8 @@ function parsePath(pathname: string): {
     const validSettings: SettingsSection[] = [
       'models',
       'personas',
+      'nodes',
+      'mesh',
       'secrets',
       'channels',
       'security',
@@ -264,6 +269,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [approvals, setApprovals] = useState<ApprovalCard[]>([]);
   const [clarifications, setClarifications] = useState<ClarificationItem[]>([]);
   const [canvasPanels, setCanvasPanels] = useState<CanvasPanel[]>([]);
+  const [nodeTargets, setNodeTargets] = useState<NodeTarget[]>([]);
+  const [executionTarget, setExecutionTarget] = useState<ExecutionTarget>({ mode: 'station' });
   const [latestActivityFrame, setLatestActivityFrame] = useState<HubFrame | null>(null);
 
   const [talkOpen, setTalkOpen] = useState(false);
@@ -338,13 +345,14 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   }, [loadSessionEvents]);
 
   const loadWorkspaceData = useCallback(async () => {
-    const [personaRes, sessRes, appList, clarList, cmdCatalog, panelList] = await Promise.all([
+    const [personaRes, sessRes, appList, clarList, cmdCatalog, panelList, targetList] = await Promise.all([
       client.listPersonas().catch(() => ({ default_agent_id: 'main', personas: [] })),
       client.listSessions({ limit: 50 }).catch(() => ({ sessions: [], has_more: false })),
       client.listApprovals().catch(() => []),
       client.listClarifications().catch(() => []),
       client.getCommandCatalog().catch(() => ({ commands: [], groups: [] })),
       client.listCanvasPanels().catch(() => []),
+      client.listNodeTargets().catch(() => []),
     ]);
     setDefaultAgentId(personaRes.default_agent_id || 'main');
     setPersonas(personaRes.personas || []);
@@ -353,14 +361,21 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     setClarifications(clarList);
     setCatalog(cmdCatalog);
     setCanvasPanels(panelList);
+    setNodeTargets(targetList);
 
     if (!activeSessionRef.current) {
-      const firstId = sessRes.sessions?.[0]?.id || generateNativeSessionId(personaRes.default_agent_id || 'main');
+      const firstSession = sessRes.sessions?.[0];
+      const firstId = firstSession?.id || generateNativeSessionId(personaRes.default_agent_id || 'main');
       setActiveSessionId(firstId);
-      if (sessRes.sessions?.[0]?.id) {
+      setExecutionTarget(firstSession?.execution_target || { mode: 'station' });
+      if (firstSession?.id) {
         await loadSessionEvents(firstId);
       }
     } else {
+      const currentSession = sessRes.sessions?.find((s) => s.id === activeSessionRef.current);
+      if (currentSession?.execution_target) {
+        setExecutionTarget(currentSession.execution_target);
+      }
       await loadSessionEvents(activeSessionRef.current);
     }
   }, [client, loadSessionEvents]);
@@ -412,6 +427,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         void client.listApprovals().then(setApprovals).catch(() => undefined);
         void client.listClarifications().then(setClarifications).catch(() => undefined);
         void client.listCanvasPanels().then(setCanvasPanels).catch(() => undefined);
+        void client.listNodeTargets().then(setNodeTargets).catch(() => undefined);
       },
       onAudio: (audioFrame) => {
         setInboundAudioFrame(audioFrame);
@@ -541,6 +557,44 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }
         } else if (frame.stream === 'activity') {
           setLatestActivityFrame(frame);
+        } else if (frame.stream === 'system' && frame.type === 'node.presence.changed') {
+          const presence = payload as unknown as NodePresenceChangedPayload;
+          if (presence.device_id) {
+            setNodeTargets((prev) => {
+              const idx = prev.findIndex((n) => n.device_id === presence.device_id);
+              if (idx >= 0) {
+                const next = [...prev];
+                next[idx] = {
+                  ...next[idx],
+                  name: presence.name ?? next[idx].name,
+                  device_role: presence.device_role ?? next[idx].device_role,
+                  os_platform: presence.os_platform ?? next[idx].os_platform,
+                  online: presence.online,
+                  remote_exec_enabled: presence.remote_exec_enabled ?? next[idx].remote_exec_enabled,
+                  panic_halted: presence.panic_halted ?? next[idx].panic_halted,
+                  sandbox_posture: presence.sandbox_posture ?? next[idx].sandbox_posture,
+                  manifest_drift: presence.manifest_drift ?? next[idx].manifest_drift,
+                  workspaces: presence.workspaces ?? next[idx].workspaces,
+                };
+                return next;
+              }
+              return [
+                ...prev,
+                {
+                  device_id: presence.device_id,
+                  name: presence.name || presence.device_id,
+                  device_role: presence.device_role || 'executor',
+                  os_platform: presence.os_platform || 'linux',
+                  online: presence.online,
+                  remote_exec_enabled: presence.remote_exec_enabled ?? true,
+                  panic_halted: presence.panic_halted ?? false,
+                  sandbox_posture: presence.sandbox_posture || 'host_os_core',
+                  manifest_drift: presence.manifest_drift,
+                  workspaces: presence.workspaces || [],
+                },
+              ];
+            });
+          }
         } else if (frame.stream === 'audio') {
           if (frame.type === 'transcript' || frame.type === 'talk.transcript') {
             const text = String(payload.text || '');
@@ -585,6 +639,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
   const handleSelectSession = async (sid: string) => {
     setActiveSessionId(sid);
+    const chosen = sessions.find((s) => s.id === sid);
+    setExecutionTarget(chosen?.execution_target || { mode: 'station' });
     setNav('chat');
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', `/chat/${encodeURIComponent(sid)}`);
@@ -596,12 +652,34 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     const agent = personaFilter || defaultAgentId || 'main';
     const nextId = generateNativeSessionId(agent);
     setActiveSessionId(nextId);
+    setExecutionTarget({ mode: 'station' });
     setTimeline([]);
     setLatestSeq(0);
     setNav('chat');
     if (typeof window !== 'undefined') {
       window.history.pushState({}, '', `/chat/${encodeURIComponent(nextId)}`);
     }
+  };
+
+  const handleChangeExecutionTarget = async (target: ExecutionTarget) => {
+    setExecutionTarget(target);
+    if (!activeSessionId) return;
+    setSessions((prev) =>
+      prev.map((s) => (s.id === activeSessionId ? { ...s, execution_target: target } : s)),
+    );
+    await client.updateSessionTarget(activeSessionId, target).catch(() => undefined);
+  };
+
+  const handleChatOnNode = (node: NodeTarget) => {
+    const enabledWorkspaces = (node.workspaces || []).filter((w) => w.owner_enabled);
+    const workspaceAlias = enabledWorkspaces.length === 1 ? enabledWorkspaces[0].workspace_alias : undefined;
+    const nextTarget: ExecutionTarget = {
+      mode: 'node',
+      device_id: node.device_id,
+      workspace_alias: workspaceAlias,
+    };
+    void handleChangeExecutionTarget(nextTarget);
+    navigate('/chat');
   };
 
   const handleRenameSession = async (sid: string) => {
@@ -636,33 +714,60 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     const sid = activeSessionId || generateNativeSessionId(defaultAgentId);
     if (!activeSessionId) setActiveSessionId(sid);
 
+    const localId = `local-${Date.now()}`;
     if (payload.text) {
       setTimeline((prev) => [
         ...prev,
-        { id: `local-${Date.now()}`, role: 'user', content: payload.text },
+        { id: localId, role: 'user', content: payload.text },
       ]);
     }
     setActiveTurnSessionId(sid);
-    const res = await client.sendMessage(sid, {
-      text: payload.text,
-      attachment_ids: payload.attachmentIds.length ? payload.attachmentIds : undefined,
-      tier_hint: payload.tierHint || undefined,
-      effort_hint: payload.effortHint || undefined,
-      skill: payload.skill || undefined,
-    });
-    if (res.kind === 'command') {
-      setActiveTurnSessionId(null);
-      setTimeline((prev) => [
-        ...prev,
-        { id: `cmd-res-${Date.now()}`, role: 'system', content: (res.lines || []).join('\n') },
-      ]);
-      if (res.switch_session_id) {
-        await handleSelectSession(res.switch_session_id);
+    try {
+      const res = await client.sendMessage(sid, {
+        text: payload.text,
+        attachment_ids: payload.attachmentIds.length ? payload.attachmentIds : undefined,
+        tier_hint: payload.tierHint || undefined,
+        effort_hint: payload.effortHint || undefined,
+        skill: payload.skill || undefined,
+        execution_target: payload.executionTarget.mode === 'node' ? payload.executionTarget : undefined,
+      });
+      if (res.kind === 'command') {
+        setActiveTurnSessionId(null);
+        setTimeline((prev) => [
+          ...prev,
+          { id: `cmd-res-${Date.now()}`, role: 'system', content: (res.lines || []).join('\n') },
+        ]);
+        if (res.switch_session_id) {
+          await handleSelectSession(res.switch_session_id);
+        }
       }
-    }
-    if (!sessions.some((s) => s.id === sid)) {
-      const list = await client.listSessions({ limit: 50 }).catch(() => ({ sessions: [] }));
-      if (list.sessions.length > 0) setSessions(list.sessions);
+      if (!sessions.some((s) => s.id === sid)) {
+        const list = await client.listSessions({ limit: 50 }).catch(() => ({ sessions: [] }));
+        if (list.sessions.length > 0) setSessions(list.sessions);
+      }
+    } catch (err) {
+      setActiveTurnSessionId(null);
+      setTimeline((prev) => prev.filter((item) => item.id !== localId));
+      if (
+        err instanceof AuraApiError &&
+        err.status === 409 &&
+        payload.executionTarget.mode === 'node' &&
+        (err.code === 'remote_node_offline' || err.code === 'remote_node_halted')
+      ) {
+        const targetId = payload.executionTarget.device_id;
+        setNodeTargets((prev) =>
+          prev.map((n) =>
+            n.device_id === targetId
+              ? {
+                  ...n,
+                  online: err.code === 'remote_node_offline' ? false : n.online,
+                  panic_halted: err.code === 'remote_node_halted' ? true : n.panic_halted,
+                }
+              : n,
+          ),
+        );
+      }
+      throw err;
     }
   };
 
@@ -893,7 +998,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               { id: 'agents', label: 'Live Agents', path: '/agents', icon: <ActivityIcon size={16} /> },
               { id: 'canvas', label: 'Canvas', path: '/canvas', icon: <LayoutIcon size={16} /> },
               { id: 'inbox', label: 'Inbox & Approvals', path: '/ops/inbox', icon: <InboxIcon size={16} />, badge: inboxCount },
-              { id: 'ops', label: 'Operations', path: '/ops/reviewer', icon: <ShieldAlertIcon size={16} /> },
+              { id: 'ops', label: 'Operations', path: '/ops/nodes', icon: <ShieldAlertIcon size={16} /> },
               { id: 'settings', label: 'Settings', path: '/settings/models', icon: <SettingsIcon size={16} /> },
             ] as const
           ).map((item) => (
@@ -1114,6 +1219,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             turnActive={activeTurnSessionId === activeSessionId && activeSessionId !== ''}
             deliveryMode={activeSession?.delivery_mode || 'queue'}
             catalog={catalog}
+            nodeTargets={nodeTargets}
+            executionTarget={executionTarget}
+            onChangeExecutionTarget={handleChangeExecutionTarget}
+            onCheckNode={() => navigate('/ops/nodes')}
             approvals={approvals}
             clarifications={clarifications}
             talkOpen={talkOpen}
@@ -1178,16 +1287,23 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     initialTab={nav === 'inbox' ? 'inbox' : opsTab}
                     approvals={approvals}
                     clarifications={clarifications}
+                    nodeTargets={nodeTargets}
                     activeSessionId={activeSessionId}
                     onResolveApproval={handleResolveApproval}
                     onAnswerClarification={handleAnswerClarification}
                     onDesktopPanic={handleDesktopPanic}
+                    onChatOnNode={handleChatOnNode}
+                    onTargetsUpdated={setNodeTargets}
+                    onOpenNodesSettings={() => navigate('/settings/nodes')}
                   />
                 )}
                 {nav === 'settings' && (
                   <SettingsHub
                     client={client}
                     initialSection={settingsSection}
+                    meshStatus={me.mesh_status}
+                    nodeTargets={nodeTargets}
+                    onTargetsUpdated={setNodeTargets}
                     onSectionChange={(sec) => {
                       setSettingsSection(sec);
                       if (typeof window !== 'undefined') {

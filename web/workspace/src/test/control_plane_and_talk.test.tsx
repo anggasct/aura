@@ -130,14 +130,37 @@ describe('Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode
     await waitFor(() => expect(screen.getByRole('button', { name: /Export YAML/i })).toBeInTheDocument());
   });
 
-  it('operates Operations Hub (Action Reviewer, Schedules, Goals, E2EE Mesh, Desktop Panic)', async () => {
+  it('operates Operations Hub (Action Reviewer, Schedules, Goals, Active Nodes, Desktop Panic)', async () => {
     const bridge = new MockRuntimeBridge((path, method) => {
       if (path === '/v1/app/reviewer/pause' && method === 'POST') return { paused: true };
       if (path === '/v1/app/operations/cron.list') return { lines: ['daily-briefing @ 08:00'] };
       if (path === '/v1/app/operations/workflow.runs') return { lines: ['wf-nightly: succeeded'] };
       if (path === '/v1/app/operations/goals.list') return { lines: ['Ship Unified Workspace'] };
-      if (path === '/v1/app/node/capabilities') {
-        return { device_id: 'dev_1', capabilities: [{ capability_id: 'screen.capture', owner_enabled: true }] };
+      if (path === '/v1/app/node/targets') {
+        return {
+          targets: [
+            {
+              device_id: 'dev_exec_1',
+              name: 'MacBook Pro',
+              device_role: 'executor',
+              os_platform: 'macos',
+              online: true,
+              remote_exec_enabled: true,
+              panic_halted: false,
+              sandbox_posture: 'host_os_core',
+              workspaces: [
+                {
+                  workspace_alias: 'aura',
+                  label: 'Aura Repo',
+                  root_path: '/Users/dev/aura',
+                  read_only: false,
+                  sandbox_posture: 'host_os_core',
+                  owner_enabled: true,
+                },
+              ],
+            },
+          ],
+        };
       }
       return {};
     });
@@ -183,9 +206,9 @@ describe('Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode
     fireEvent.click(screen.getByRole('button', { name: 'Goals' }));
     await waitFor(() => expect(screen.getByText('Ship Unified Workspace')).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: 'Devices & E2EE Mesh' }));
-    await waitFor(() => expect(screen.getByText('screen.capture')).toBeInTheDocument());
-    expect(screen.getByText(/standby · epoch 7/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Active Nodes/i }));
+    await waitFor(() => expect(screen.getByText('MacBook Pro')).toBeInTheDocument());
+    expect(screen.getByText('host_os_core')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Desktop Panic' }));
     fireEvent.click(screen.getByRole('button', { name: /Emergency Panic Abort/i }));

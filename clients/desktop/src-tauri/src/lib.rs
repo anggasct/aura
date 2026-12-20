@@ -20,11 +20,13 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::daemon::{
-    honest_containment_profile, perform_loopback_setup_claim, ContainmentProfileInfo,
-    DaemonStartIpcRequest, DaemonStartRequest, DaemonStatus, DaemonSupervisor, SetupClaimResult,
+    ensure_role_allows_local_server, honest_containment_profile, perform_loopback_setup_claim,
+    ContainmentProfileInfo, DaemonStartIpcRequest, DaemonStartRequest, DaemonStatus,
+    DaemonSupervisor, ExecutorTunnelStartIpcRequest, ExecutorTunnelStartRequest, SetupClaimResult,
+    StandaloneMeshStartRequest,
 };
 use crate::desktop_ops::{
-    build_operator_notification, default_summon_hotkey, execute_panic_kill_switch,
+    build_operator_notification, default_summon_hotkey, execute_panic_kill_switch_with_station,
     reveal_path_in_os, validate_hotkey, validate_workspace_folder, DispatchedNotification,
     HotkeyState, NotifyOperatorRequest, PanicKillSwitchReport, PanicKillSwitchRequest,
 };
@@ -35,7 +37,8 @@ use crate::keychain::{
 };
 use crate::mesh::{HybridMeshConfig, MeshSyncStatus};
 use crate::profiles::{
-    ConnectionMode, DesktopProfile, ProfileStore, ProfileUpsertInput, ProfilesSnapshot,
+    ConnectionMode, DesktopProfile, DeviceRole, DeviceRoleSnapshot, DeviceRoleUpdateInput,
+    ProfileStore, ProfileUpsertInput, ProfilesSnapshot,
 };
 use crate::transport::{
     ApiRequestInput, ApiResponseOutput, PairRemoteRequest, PairRemoteResult, TransportService,
@@ -251,6 +254,35 @@ fn profile_switch(
 }
 
 #[tauri::command]
+fn device_role_get(
+    state: State<'_, AppState>,
+    profile_id: Option<String>,
+) -> Result<DeviceRoleSnapshot, DesktopError> {
+    let resolved_id = match profile_id {
+        Some(id) => id,
+        None => {
+            state
+                .profiles
+                .active()?
+                .ok_or_else(|| DesktopError::new(ErrorCode::ProfileNotFound, "no active profile"))?
+                .id
+        }
+    };
+    state.profiles.get_device_role_config(&resolved_id)
+}
+
+#[tauri::command]
+fn device_role_update(
+    state: State<'_, AppState>,
+    input: DeviceRoleUpdateInput,
+) -> Result<DeviceRoleSnapshot, DesktopError> {
+    let profile_id = input.profile_id.clone();
+    let updated = state.profiles.update_device_role_config(input)?;
+    state.transport.invalidate_profile(&profile_id);
+    Ok(updated)
+}
+
+#[tauri::command]
 async fn keychain_pair_remote(
     state: State<'_, AppState>,
     request: PairRemoteRequest,
@@ -268,6 +300,10 @@ async fn daemon_start(
     request: DaemonStartIpcRequest,
 ) -> Result<DaemonStatus, DesktopError> {
     validate_profile_id(&request.profile_id)?;
+    let profile = state.profiles.get(&request.profile_id).ok();
+    if let Some(ref p) = profile {
+        ensure_role_allows_local_server(p.device_role)?;
+    }
     let workspace_root = validate_workspace_folder(&request.workspace_root)?;
     let expected_sha256 = DaemonSupervisor::compile_time_sidecar_sha256()
         .ok_or_else(|| {
@@ -279,6 +315,27 @@ async fn daemon_start(
         .to_string();
     let sidecar_path = resolve_bundled_sidecar_path(&app)?;
     let profile_dir = state.config_dir.join("profiles").join(&request.profile_id);
+
+    if let (Some(p), Some(mesh)) = (profile.as_ref(), request.hybrid_mesh.clone()) {
+        if p.device_role == DeviceRole::StandaloneMesh {
+            return state
+                .daemon
+                .start_standalone_mesh(StandaloneMeshStartRequest {
+                    profile_id: request.profile_id,
+                    sidecar_path,
+                    expected_sha256,
+                    profile_dir,
+                    workspace_root,
+                    bind_address: request.bind_address,
+                    safe_mode: request.safe_mode,
+                    hybrid_mesh: mesh,
+                    remote_exec_enabled: p.remote_exec_enabled,
+                    workspaces: p.workspaces.clone(),
+                })
+                .await;
+        }
+    }
+
     let internal_req = DaemonStartRequest {
         profile_id: request.profile_id,
         sidecar_path,
@@ -290,6 +347,36 @@ async fn daemon_start(
         hybrid_mesh: request.hybrid_mesh,
     };
     state.daemon.start(internal_req).await
+}
+
+#[tauri::command]
+async fn executor_tunnel_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: ExecutorTunnelStartIpcRequest,
+) -> Result<DaemonStatus, DesktopError> {
+    validate_profile_id(&request.profile_id)?;
+    let expected_sha256 = DaemonSupervisor::compile_time_sidecar_sha256()
+        .ok_or_else(|| {
+            DesktopError::new(
+                ErrorCode::SidecarInvalid,
+                "sidecar SHA-256 digest is not pinned in this build",
+            )
+        })?
+        .to_string();
+    let sidecar_path = resolve_bundled_sidecar_path(&app)?;
+    let profile_dir = state.config_dir.join("profiles").join(&request.profile_id);
+    state
+        .daemon
+        .start_executor_tunnel(ExecutorTunnelStartRequest {
+            profile_id: request.profile_id,
+            sidecar_path,
+            expected_sha256,
+            profile_dir,
+            primary_station_url: request.primary_station_url,
+            workspaces: request.workspaces,
+        })
+        .await
 }
 
 #[tauri::command]
@@ -434,13 +521,15 @@ async fn workspace_pick_folder(app: AppHandle) -> Result<Option<String>, Desktop
 
 #[tauri::command]
 fn workspace_reveal_in_os(state: State<'_, AppState>, path: String) -> Result<(), DesktopError> {
-    let mut allowed_roots: Vec<PathBuf> = state
-        .profiles
-        .list()?
-        .profiles
-        .into_iter()
-        .filter_map(|p| p.workspace_path.map(PathBuf::from))
-        .collect();
+    let mut allowed_roots: Vec<PathBuf> = Vec::new();
+    for p in state.profiles.list()?.profiles {
+        if let Some(ws) = p.workspace_path {
+            allowed_roots.push(PathBuf::from(ws));
+        }
+        for entry in p.workspaces {
+            allowed_roots.push(PathBuf::from(entry.path));
+        }
+    }
     if let Ok(status) = state.daemon.status() {
         if let Some(ws) = status.workspace_root {
             allowed_roots.push(PathBuf::from(ws));
@@ -500,7 +589,15 @@ async fn panic_kill_switch(
     state: State<'_, AppState>,
     request: PanicKillSwitchRequest,
 ) -> Result<PanicKillSwitchReport, DesktopError> {
-    let report = execute_panic_kill_switch(request, &state.ws, &state.daemon).await?;
+    let active_profile = state.profiles.active().ok().flatten();
+    let report = execute_panic_kill_switch_with_station(
+        request,
+        &state.ws,
+        &state.daemon,
+        active_profile.as_ref(),
+        Some(&state.transport),
+    )
+    .await?;
     let _ = state
         .tray
         .update(TrayState::Idle, Some("Panic kill-switch executed"));
@@ -628,8 +725,11 @@ pub fn run() {
             profile_upsert,
             profile_delete,
             profile_switch,
+            device_role_get,
+            device_role_update,
             keychain_pair_remote,
             daemon_start,
+            executor_tunnel_start,
             daemon_setup_claim,
             daemon_stop,
             daemon_status,

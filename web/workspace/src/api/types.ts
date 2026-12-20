@@ -284,6 +284,87 @@ export interface PersonaSummary {
 
 export type DeliveryMode = 'queue' | 'steer' | 'interrupt';
 
+export type DeviceRole = 'companion' | 'executor' | 'standalone';
+
+export type SandboxPosture = 'linux_landlock' | 'host_os_core';
+
+export type ExecutionTarget =
+  | { mode: 'station' }
+  | { mode: 'node'; device_id: string; workspace_alias?: string };
+
+export interface NodeWorkspaceInfo {
+  workspace_alias: string;
+  label: string;
+  root_path: string;
+  read_only: boolean;
+  sandbox_posture: SandboxPosture;
+  owner_enabled: boolean;
+  manifest_sha256?: string;
+}
+
+export interface NodeTarget {
+  device_id: string;
+  name: string;
+  device_role: DeviceRole;
+  os_platform: string;
+  online: boolean;
+  remote_exec_enabled: boolean;
+  panic_halted: boolean;
+  sandbox_posture: SandboxPosture;
+  manifest_drift?: boolean;
+  last_heartbeat_at?: string;
+  mesh_node_id?: string;
+  mesh_status?: string;
+  approved_capabilities?: string[];
+  workspaces: NodeWorkspaceInfo[];
+}
+
+export interface PairCodeRequest {
+  requested_role: DeviceRole;
+  include_mesh?: boolean;
+  suggested_name?: string;
+}
+
+export interface PairCodeResponse {
+  code: string;
+  uri: string;
+  cli_command: string;
+  requested_role: DeviceRole;
+  include_mesh: boolean;
+  fingerprint: string;
+  expires_at: string;
+}
+
+export interface NodePresenceChangedPayload {
+  device_id: string;
+  name?: string;
+  device_role?: DeviceRole;
+  os_platform?: string;
+  online: boolean;
+  remote_exec_enabled?: boolean;
+  panic_halted?: boolean;
+  sandbox_posture?: SandboxPosture;
+  manifest_drift?: boolean;
+  workspaces?: NodeWorkspaceInfo[];
+}
+
+export interface DesktopWorkspaceEntry {
+  alias: string;
+  path: string;
+  read_only: boolean;
+  label: string;
+}
+
+export interface DesktopDeviceRoleSnapshot {
+  profile_id: string;
+  device_role: 'companion' | 'executor_node' | 'standalone_mesh';
+  remote_exec_enabled: boolean;
+  workspaces: DesktopWorkspaceEntry[];
+  primary_station_url?: string;
+  sandbox_posture: SandboxPosture;
+  mesh_standby_enforced: boolean;
+}
+
 export interface SessionListItem {
   id: string;
   agent_id: string;
@@ -296,6 +377,7 @@ export interface SessionListItem {
   updated_at: string;
   delivery_mode: DeliveryMode;
   delivery_mode_override?: DeliveryMode | '';
+  execution_target?: ExecutionTarget;
 }
 
 export interface SessionEvent {
@@ -334,6 +416,7 @@ export interface SendMessageRequest {
   tier_hint?: '' | 'fast' | 'deep';
   effort_hint?: '' | 'low' | 'medium' | 'high';
   skill?: string;
+  execution_target?: ExecutionTarget;
 }
 
 export interface SendMessageResponse {
@@ -417,6 +500,17 @@ export interface ApprovalCard {
   decision?: string;
   resolved_surface?: string;
   resolved_device_label?: string;
+  target_device_id?: string;
+  target_device_name?: string;
+  target_os_platform?: string;
+  workspace_alias?: string;
+  workspace_root_path?: string;
+  sandbox_posture?: SandboxPosture;
+  requested_role?: DeviceRole;
+  mesh_node_id?: string;
+  mesh_role?: string;
+  mesh_sig_fingerprint?: string;
+  mesh_kem_fingerprint?: string;
   created_at: string;
   expires_at: string;
 }
@@ -829,6 +923,10 @@ export interface DesktopProfile {
   workspace_path?: string;
   mesh_remote_url?: string;
   containment_profile?: string;
+  device_role?: 'companion' | 'executor_node' | 'standalone_mesh';
+  remote_exec_enabled?: boolean;
+  workspaces?: DesktopWorkspaceEntry[];
+  primary_station_url?: string;
 }
 
 export type WorkspaceNav = 'chat' | 'agents' | 'canvas' | 'inbox' | 'ops' | 'settings';
@@ -836,6 +934,8 @@ export type WorkspaceNav = 'chat' | 'agents' | 'canvas' | 'inbox' | 'ops' | 'set
 export type SettingsSection =
   | 'models'
   | 'personas'
+  | 'nodes'
+  | 'mesh'
   | 'secrets'
   | 'channels'
   | 'security'
