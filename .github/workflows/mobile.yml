@@ -39,6 +39,7 @@ jobs:
           gradle-home-cache-cleanup: true
 
       - name: Configure persistent Android debug keystore
+        if: github.event_name != 'pull_request'
         env:
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           GITHUB_REF: ${{ github.ref }}
@@ -59,24 +60,29 @@ jobs:
             echo "::error::ANDROID_DEBUG_KEYSTORE_B64 secret is required on main so mobile-latest APK updates never conflict"
             exit 1
           else
-            echo "::warning::ANDROID_DEBUG_KEYSTORE_B64 not set; falling back to ephemeral debug keystore for PR build"
+            echo "::warning::ANDROID_DEBUG_KEYSTORE_B64 not set; falling back to ephemeral debug keystore for non-main build"
           fi
 
-      - name: Run Android unit tests and build debug APK
+      - name: Run Android unit tests (and build debug APK on main/dispatch)
         env:
+          EVENT_NAME: ${{ github.event_name }}
           COMMIT_SHA: ${{ github.sha }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
-          SHORT_SHA="${COMMIT_SHA:0:9}"
           GRADLE_ARGS=(
             :composeApp:testDirectFossDebugUnitTest
             :composeApp:testPlayStoreDebugUnitTest
-            :composeApp:assembleDirectFossDebug
-            :composeApp:assemblePlayStoreDebug
-            "-PauraVersionCode=${RUN_NUMBER}"
-            "-PauraVersionName=0.1.0-${SHORT_SHA}"
-            --stacktrace
           )
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            SHORT_SHA="${COMMIT_SHA:0:9}"
+            GRADLE_ARGS+=(
+              :composeApp:assembleDirectFossDebug
+              :composeApp:assemblePlayStoreDebug
+              "-PauraVersionCode=${RUN_NUMBER}"
+              "-PauraVersionName=0.1.0-${SHORT_SHA}"
+            )
+          fi
+          GRADLE_ARGS+=(--stacktrace)
           GRADLE_LOG="${RUNNER_TEMP}/gradle-build.log"
           MAX_ATTEMPTS=3
           for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
@@ -100,6 +106,9 @@ jobs:
             fi
             exit "${GRADLE_STATUS}"
           done
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            exit 0
+          fi
           mkdir -p dist
           cp composeApp/build/outputs/apk/directFoss/debug/composeApp-directFoss-debug.apk dist/aura-mobile-debug.apk
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -120,11 +129,12 @@ jobs:
           (cd dist && sha256sum aura-mobile-debug.apk > SHA256SUMS.txt)
 
       - name: Clean up temporary keystore
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         run: |
           rm -f "${RUNNER_TEMP}/aura-debug.keystore"
 
       - name: Upload debug APK
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: aura-mobile-debug-apk

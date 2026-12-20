@@ -22,7 +22,79 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  desktop-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            libssl-dev \
+            patchelf \
+            file
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust Cargo dependencies and build target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            clients/desktop/src-tauri/target/
+          key: desktop-check-cargo-${{ runner.os }}-${{ hashFiles('clients/desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            desktop-check-cargo-${{ runner.os }}-
+
+      - name: Setup Go toolchain
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/workspace/package-lock.json
+
+      - name: Check Rust formatting
+        run: cargo fmt --check --manifest-path clients/desktop/src-tauri/Cargo.toml
+
+      - name: Run Rust Clippy
+        run: cargo clippy --manifest-path clients/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust test suite
+        run: cargo test --manifest-path clients/desktop/src-tauri/Cargo.toml
+
+      - name: Build web workspace
+        run: |
+          set -euo pipefail
+          npm --prefix web/workspace ci
+          npm --prefix web/workspace run build
+
+      - name: Cross-compile Aura sidecar (Linux, Windows, macOS)
+        run: |
+          set -euo pipefail
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/aura
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/aura
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/aura
+
   desktop:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
@@ -59,6 +131,19 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Cache Rust Cargo dependencies and build target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            clients/desktop/src-tauri/target/
+            !clients/desktop/src-tauri/target/release/bundle/
+          key: desktop-release-cargo-${{ matrix.platform }}-${{ hashFiles('clients/desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            desktop-release-cargo-${{ matrix.platform }}-
+
       - name: Setup Go toolchain
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -69,6 +154,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/workspace/package-lock.json
 
       - name: Check Rust formatting
         run: cargo fmt --check --manifest-path clients/desktop/src-tauri/Cargo.toml
