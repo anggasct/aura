@@ -35,17 +35,21 @@ func (o *Operations) Bindings() []operation.Binding {
 	}
 }
 
-func (o *Operations) Behaviors() []operation.Behavior {
-	if o == nil || o.service == nil || !o.service.cfg.Enabled {
-		return nil
-	}
+func Behaviors() []operation.Behavior {
 	return []operation.Behavior{
 		{
-			ID:      "ambient.context_bus",
+			ID:      GroupName,
 			Group:   GroupName,
 			Summary: "Evaluates signed ambient device and spatial node events with deterministic zero-LLM rules and lease-bound actuation safety interlocks",
 		},
 	}
+}
+
+func (o *Operations) Behaviors() []operation.Behavior {
+	if o == nil || o.service == nil || !o.service.cfg.Enabled {
+		return nil
+	}
+	return Behaviors()
 }
 
 func requireOwnerCaller(call *operation.Call) (string, error) {

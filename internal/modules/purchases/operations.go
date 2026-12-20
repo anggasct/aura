@@ -38,17 +38,21 @@ func (o *Operations) Bindings() []operation.Binding {
 	}
 }
 
-func (o *Operations) Behaviors() []operation.Behavior {
-	if o == nil || o.service == nil || !o.service.Enabled() {
-		return nil
-	}
+func Behaviors() []operation.Behavior {
 	return []operation.Behavior{
 		{
-			ID:      "purchases.reconcile_sweep",
+			ID:      GroupName,
 			Group:   GroupName,
 			Summary: "Closes expired single-use virtual cards and reconciles pending purchase transactions",
 		},
 	}
+}
+
+func (o *Operations) Behaviors() []operation.Behavior {
+	if o == nil || o.service == nil || !o.service.Enabled() {
+		return nil
+	}
+	return Behaviors()
 }
 
 func marshalOpResult(v any) (operation.Result, error) {

@@ -68,10 +68,14 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - workflow: Validate and run declarative workflows: approve (owner), cancel, definitions, inspect, proposal approve (owner), proposal reject (owner), proposal show, proposals, propose?, runs, save-routine?, signal (owner), start, validate
 - workspace: Inspect and clear workspace taint records: untaint (host)
 # Running on its own
+- ambient: Evaluates signed ambient device and spatial node events with deterministic zero-LLM rules and lease-bound actuation safety interlocks (ambient group).
 - goals: lasting owner goals plan, request envelope approval, run workflows, watch conditions, and report meaningful changes (goals group).
+- home: Evaluates Home Assistant events with deterministic zero-LLM rules and bounded escalation (home group).
 - improve: when enabled, Aura proposes, proves, reviews, and reports reversible runtime improvements from the limitation journal (improve group).
 - limitations: failed tools, missing capabilities, and turn errors are recorded automatically in the limitation journal (limitations group).
+- meetings: Consent-first meeting capture with local-priority STT, zero-tool transcript isolation, and approval-gated follow-ups (meetings group).
 - memory: past conversations are recalled into your context when they match (memory group).
 - proactive: periodic checks, briefs, and triggers run on a separate budget when enabled (proactive group).
+- purchases: Closes expired single-use virtual cards and reconciles pending purchase transactions (purchases group).
 - reviewer: when enabled, an independent zero-tool reviewer approves eligible low-risk actions under owner rules and sends daily digests (reviewer group).
 - voice: voice notes transcribe into untrusted input and optional spoken replies respect voice preferences (voice group).
