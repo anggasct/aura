@@ -746,6 +746,7 @@ func (s *Service) AttachOutboundMediaStream(ctx context.Context, callID string, 
 		ac.mu.Unlock()
 		return errorf(ErrorCodeInvalidState, "media stream already attached")
 	}
+	ac.mediaStream = stream
 	ac.record.AnsweredAt = s.now().UTC().Format(time.RFC3339Nano)
 	dir := ac.record.Direction
 	ac.mu.Unlock()
@@ -988,78 +989,82 @@ func (s *Service) WaitCallDone(ctx context.Context, callID string) error {
 }
 
 func (s *Service) finalizeCall(ctx context.Context, ac *activeCall, finalState CallState, reason string) {
-	s.mu.Lock()
-	delete(s.active, ac.record.ID)
-	s.mu.Unlock()
-
-	ac.detachLiveSession()
-	ac.mu.Lock()
-	if IsTerminalState(ac.record.State) {
-		ac.mu.Unlock()
-		ac.closeDone()
-		return
-	}
-	now := s.now().UTC()
-	ac.record.State = finalState
-	ac.record.EndedAt = now.Format(time.RFC3339Nano)
-	ac.record.TerminationReason = reason
-	if ac.record.AnsweredAt != "" {
-		if ans, err := time.Parse(time.RFC3339Nano, ac.record.AnsweredAt); err == nil {
-			dur := int(now.Sub(ans).Seconds())
-			if dur < 0 {
-				dur = 0
+	ac.finalizeOnce.Do(func() {
+		ac.detachLiveSession()
+		ac.mu.Lock()
+		if IsTerminalState(ac.record.State) {
+			ac.mu.Unlock()
+			s.mu.Lock()
+			delete(s.active, ac.record.ID)
+			s.mu.Unlock()
+			ac.closeDone()
+			return
+		}
+		now := s.now().UTC()
+		ac.record.State = finalState
+		ac.record.EndedAt = now.Format(time.RFC3339Nano)
+		ac.record.TerminationReason = reason
+		if ac.record.AnsweredAt != "" {
+			if ans, err := time.Parse(time.RFC3339Nano, ac.record.AnsweredAt); err == nil {
+				dur := int(now.Sub(ans).Seconds())
+				if dur < 0 {
+					dur = 0
+				}
+				ac.record.DurationSeconds = dur
 			}
-			ac.record.DurationSeconds = dur
 		}
-	}
-	if ac.record.Transport == TransportPSTN {
-		ac.record.CostMicros = int64(ac.record.DurationSeconds) * ac.microsPerSecond
-	} else {
-		ac.record.CostMicros = 0
-	}
-
-	shouldPersistRecording := ac.record.RecordingMode == RecordingAnnounceAndRecord &&
-		len(ac.recordingBuf) > 0 &&
-		(ac.recordingConsent == ConsentAnnounced || ac.record.RecordingConsentGiven)
-	var recBytes []byte
-	if shouldPersistRecording {
-		recBytes = ac.recordingBuf
-	}
-	ac.recordingBuf = nil
-	resID := ac.reservationID
-	rec := ac.record
-	sink := ac.ownerSink
-	ac.mu.Unlock()
-
-	if shouldPersistRecording && s.recordingSink != nil {
-		if blobRef, err := s.recordingSink.SaveRecording(ctx, rec.ID, recBytes); err == nil {
-			rec.RecordingBlobRef = blobRef
+		if ac.record.Transport == TransportPSTN {
+			ac.record.CostMicros = int64(ac.record.DurationSeconds) * ac.microsPerSecond
+		} else {
+			ac.record.CostMicros = 0
 		}
-	}
 
-	if resID != "" {
-		s.settleTelephonyBudget(ctx, resID, int64(rec.DurationSeconds))
-	}
+		shouldPersistRecording := ac.record.RecordingMode == RecordingAnnounceAndRecord &&
+			len(ac.recordingBuf) > 0 &&
+			(ac.recordingConsent == ConsentAnnounced || ac.record.RecordingConsentGiven)
+		var recBytes []byte
+		if shouldPersistRecording {
+			recBytes = ac.recordingBuf
+		}
+		ac.recordingBuf = nil
+		resID := ac.reservationID
+		rec := ac.record
+		sink := ac.ownerSink
+		ac.mu.Unlock()
 
-	_ = s.store.UpdateCall(ctx, &rec)
-	if sink != nil {
-		payload, merr := json.Marshal(CallEndedFrame{
-			CallID:            rec.ID,
-			TerminationReason: rec.TerminationReason,
-			DurationSec:       rec.DurationSeconds,
-			CostUSD:           float64(rec.CostMicros) / 1_000_000.0,
-			Summary:           rec.SummaryText,
-			FollowUps:         []FollowUpItem{},
-		})
-		if merr == nil {
-			_ = sink.SendJSON(ctx, &turn.HubFrame{
-				Stream:  turn.HubStreamAudio,
-				Type:    "telephony.ended",
-				Payload: payload,
+		if shouldPersistRecording && s.recordingSink != nil {
+			if blobRef, err := s.recordingSink.SaveRecording(ctx, rec.ID, recBytes); err == nil {
+				rec.RecordingBlobRef = blobRef
+			}
+		}
+
+		if resID != "" {
+			s.settleTelephonyBudget(ctx, resID, int64(rec.DurationSeconds))
+		}
+
+		_ = s.store.UpdateCall(ctx, &rec)
+		if sink != nil {
+			payload, merr := json.Marshal(CallEndedFrame{
+				CallID:            rec.ID,
+				TerminationReason: rec.TerminationReason,
+				DurationSec:       rec.DurationSeconds,
+				CostUSD:           float64(rec.CostMicros) / 1_000_000.0,
+				Summary:           rec.SummaryText,
+				FollowUps:         []FollowUpItem{},
 			})
+			if merr == nil {
+				_ = sink.SendJSON(ctx, &turn.HubFrame{
+					Stream:  turn.HubStreamAudio,
+					Type:    "telephony.ended",
+					Payload: payload,
+				})
+			}
 		}
-	}
-	ac.closeDone()
+		s.mu.Lock()
+		delete(s.active, ac.record.ID)
+		s.mu.Unlock()
+		ac.closeDone()
+	})
 }
 
 func (s *Service) reserveTelephonyBudget(ctx context.Context, callID string, estSeconds int64) (string, error) {
