@@ -98,17 +98,13 @@ describe('Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode
     await waitFor(() => expect(screen.getByTestId('models-screen')).toBeInTheDocument());
     expect(screen.getByTestId('restart-required-banner')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Test Connection/i }));
-    await waitFor(() => expect(screen.getByText(/Provider reachable/i)).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('connect-discover-anthropic'));
+    await waitFor(() => expect(screen.getByText(/Connected · 48ms/i)).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: /Add Model/i }));
-    expect(screen.getByTestId('model-editor-form')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Definition Key'), { target: { value: 'backup_gpt' } });
-    fireEvent.change(screen.getByLabelText('Model Identifier'), { target: { value: 'gpt-4.1-mini' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Apply Model Draft' }));
-
-    expect(screen.getAllByText('backup_gpt').length).toBeGreaterThanOrEqual(1);
-    fireEvent.click(screen.getByRole('button', { name: /Save Models & Budget/i }));
+    fireEvent.change(screen.getByLabelText('Custom Model ID for Anthropic'), {
+      target: { value: 'claude-haiku-4-5' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Use as Primary' }));
 
     await waitFor(() => expect(bridge.calls.some((c) => c.path === '/v1/app/config/apply')).toBe(true));
     const applyCall = bridge.calls.find((c) => c.path === '/v1/app/config/apply');
@@ -116,12 +112,14 @@ describe('Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode
       patch: {
         models: {
           definitions: {
-            primary: expect.objectContaining({ provider: 'anthropic' }),
-            backup_gpt: expect.objectContaining({ model: 'gpt-4.1-mini' }),
+            anthropic_claude_haiku_4_5: expect.objectContaining({
+              provider: 'anthropic',
+              model: 'claude-haiku-4-5',
+            }),
           },
         },
         model_routes: {
-          default: { candidates: ['primary', 'backup_gpt'] },
+          default: { candidates: ['anthropic_claude_haiku_4_5', 'primary'] },
         },
       },
     });

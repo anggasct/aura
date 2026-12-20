@@ -5,17 +5,22 @@ import type {
   ConfigRevision,
   FieldDiff,
   JsonSchemaNode,
+  LegacySecretsResponse,
   MeshStatusSummary,
   NodeTarget,
   PersonaSummary,
   ProjectView,
   SecretMeta,
+  SecretMigrateItemRequest,
+  SecretMigrateResponse,
   SettingsSection,
   TestConnectionResponse,
   WebAuthnCredentialInfo,
 } from '../../api/types';
 import {
+  ActivityIcon,
   AlertTriangleIcon,
+  BookOpenIcon,
   ClockBellIcon,
   CpuIcon,
   FingerprintIcon,
@@ -28,15 +33,20 @@ import {
   ServerNodeIcon,
   ShieldLockIcon,
   SlidersIcon,
+  SparklesIcon,
   UsersIcon,
+  VolumeIcon,
+  WrenchIcon,
 } from '../../components/Icons';
 import { PasskeyModal } from '../../components/PasskeyModal';
 import { CardSkeleton } from '../../components/PhaseProgress';
+import { SchemaDomainPanel } from '../../components/SchemaFormRenderer';
 import { canonicalJson, sha256Hex } from '../../platform/crypto';
 import { createWebAuthnCredential } from '../../platform/webauthn';
 import { AdvancedInspectorScreen } from './AdvancedInspectorScreen';
 import { BroadcastScreen } from './BroadcastScreen';
 import { ChannelsScreen } from './ChannelsScreen';
+import { SETTINGS_DOMAINS } from './configDomains';
 import { MeshSettingsScreen } from './MeshSettingsScreen';
 import { ModelsScreen } from './ModelsScreen';
 import { NodesSettingsScreen } from './NodesSettingsScreen';
@@ -45,6 +55,7 @@ import { ProjectsSettingsScreen } from './ProjectsSettingsScreen';
 import { RevisionsScreen } from './RevisionsScreen';
 import { SecretsScreen } from './SecretsScreen';
 import { SecurityScreen } from './SecurityScreen';
+import { SelfImprovementScreen } from './SelfImprovementScreen';
 
 interface SettingsHubProps {
   client: AuraWorkspaceClient;
@@ -112,20 +123,6 @@ function isPrivateOrLoopbackUrl(rawUrl: string): boolean {
   }
 }
 
-const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
-  { id: 'projects', label: 'Projects' },
-  { id: 'models', label: 'Models & Budget' },
-  { id: 'personas', label: 'Personas & Staff' },
-  { id: 'nodes', label: 'Devices & Nodes' },
-  { id: 'mesh', label: 'Mesh & Sync' },
-  { id: 'secrets', label: 'Secrets Vault' },
-  { id: 'channels', label: 'Channels' },
-  { id: 'security', label: 'Security & Approvals' },
-  { id: 'broadcast', label: 'Broadcast' },
-  { id: 'advanced', label: 'Advanced Inspector' },
-  { id: 'revisions', label: 'Revisions' },
-];
-
 function SectionIcon({ id }: { id: SettingsSection }) {
   switch (id) {
     case 'projects':
@@ -134,18 +131,28 @@ function SectionIcon({ id }: { id: SettingsSection }) {
       return <CpuIcon size={15} />;
     case 'personas':
       return <UsersIcon size={15} />;
-    case 'nodes':
-      return <ServerNodeIcon size={15} />;
-    case 'mesh':
-      return <GlobeIcon size={15} />;
     case 'secrets':
       return <KeyVaultIcon size={15} />;
     case 'channels':
       return <RadioIcon size={15} />;
-    case 'security':
-      return <ShieldLockIcon size={15} />;
+    case 'self_improvement':
+      return <SparklesIcon size={15} />;
+    case 'cognition':
+      return <BookOpenIcon size={15} />;
+    case 'media':
+      return <VolumeIcon size={15} />;
+    case 'tools':
+      return <WrenchIcon size={15} />;
     case 'broadcast':
       return <ClockBellIcon size={15} />;
+    case 'security':
+      return <ShieldLockIcon size={15} />;
+    case 'nodes':
+      return <ServerNodeIcon size={15} />;
+    case 'mesh':
+      return <GlobeIcon size={15} />;
+    case 'operations':
+      return <ActivityIcon size={15} />;
     case 'advanced':
       return <SlidersIcon size={15} />;
     case 'revisions':
@@ -171,6 +178,7 @@ export function SettingsHub({
   const [schema, setSchema] = useState<JsonSchemaNode | null>(null);
   const [schemaETag, setSchemaETag] = useState<string | null>(null);
   const [secrets, setSecrets] = useState<SecretMeta[]>([]);
+  const [legacySecrets, setLegacySecrets] = useState<LegacySecretsResponse>({ count: 0, items: [] });
   const [revisions, setRevisions] = useState<ConfigRevision[]>([]);
   const [passkeys, setPasskeys] = useState<WebAuthnCredentialInfo[]>([]);
   const [avatarProfiles, setAvatarProfiles] = useState<AvatarProfileRecord[]>([]);
@@ -185,10 +193,11 @@ export function SettingsHub({
   const refreshAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [cfgDoc, schemaRes, secList, revList, pkList, avatarList] = await Promise.all([
+      const [cfgDoc, schemaRes, secList, legacyRes, revList, pkList, avatarList] = await Promise.all([
         client.getConfig(),
         client.getSchema().catch(() => ({ schema: null, etag: null })),
         client.listSecrets().catch(() => []),
+        client.listLegacySecrets().catch(() => ({ count: 0, items: [] })),
         client.listRevisions(50).catch(() => []),
         client.listWebAuthnCredentials().catch(() => []),
         client.bridge
@@ -200,6 +209,7 @@ export function SettingsHub({
       setSchema(schemaRes.schema);
       setSchemaETag(schemaRes.etag);
       setSecrets(secList);
+      setLegacySecrets(legacyRes);
       setRevisions(revList);
       setPasskeys(pkList);
       setAvatarProfiles(avatarList);
@@ -319,6 +329,7 @@ export function SettingsHub({
   const handleTestConnection = async (params: {
     kind: string;
     provider?: string;
+    protocol?: string;
     baseUrl?: string;
     credentialRef?: string;
     allowPrivateEndpoint?: boolean;
@@ -375,6 +386,7 @@ export function SettingsHub({
             const res = await client.testConnection({
               kind: params.kind,
               provider: params.provider,
+              protocol: params.protocol,
               baseUrl: resolvedBaseUrl || undefined,
               credentialRef: credRef || undefined,
               allowPrivateEndpoint: allowPrivate || undefined,
@@ -395,6 +407,7 @@ export function SettingsHub({
       return await client.testConnection({
         kind: params.kind,
         provider: params.provider,
+        protocol: params.protocol,
         baseUrl: resolvedBaseUrl || undefined,
         credentialRef: credRef || undefined,
         allowPrivateEndpoint: allowPrivate || undefined,
@@ -445,6 +458,52 @@ export function SettingsHub({
       setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to store secret' });
       return false;
     }
+  };
+
+  const handleMigrateLegacySecrets = async (
+    items: SecretMigrateItemRequest[],
+    verifyConnectivity: boolean,
+  ): Promise<SecretMigrateResponse | null> => {
+    if (!doc || items.length === 0) return null;
+    setNotice(null);
+    const sorted = [...items].sort((a, b) => {
+      if (a.source_id !== b.source_id) return a.source_id < b.source_id ? -1 : 1;
+      return a.target_vault_name < b.target_vault_name ? -1 : a.target_vault_name > b.target_vault_name ? 1 : 0;
+    });
+    const canonicalItems = sorted.map((it) => ({
+      expected_content_sha256: it.expected_content_sha256.trim().toLowerCase(),
+      mesh_scope: it.mesh_scope || 'global',
+      source_id: it.source_id.trim(),
+      target_vault_name: it.target_vault_name.trim(),
+    }));
+    const payloadSHA = await sha256Hex(
+      canonicalJson({
+        action: 'secret_migrate',
+        base_revision: doc.active_revision,
+        items: canonicalItems,
+      }),
+    );
+    const ch = await client.issueChallenge('secret_write', doc.active_revision, payloadSHA);
+    const proof = await client.bridge.signUnlockChallenge({
+      domain: 'config',
+      nonce: ch.nonce,
+      deviceId: ch.device_id,
+      baseRevision: ch.base_revision,
+      payloadSha256: ch.payload_sha256,
+      webauthnOptions: ch.webauthn_options,
+    });
+    const res = await client.migrateLegacySecrets({
+      base_revision: doc.active_revision,
+      items: sorted,
+      verify_connectivity: verifyConnectivity,
+      unlock_proof: proof,
+    });
+    setNotice({
+      kind: 'success',
+      text: `Migrated ${res.migrated.length} legacy secret(s) in revision #${res.revision}.`,
+    });
+    await refreshAll();
+    return res;
   };
 
   const handleDeleteSecret = async (name: string) => {
@@ -592,6 +651,9 @@ export function SettingsHub({
     }
   };
 
+  const activeDomain = SETTINGS_DOMAINS.find((d) => d.id === section);
+  const openSecretsSection = () => selectSection('secrets');
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }} data-testid="settings-hub">
       <div className="card-header">
@@ -613,7 +675,7 @@ export function SettingsHub({
       </div>
 
       <nav className="settings-tabs" aria-label="Control Plane sections">
-        {SECTIONS.map((s) => (
+        {SETTINGS_DOMAINS.map((s) => (
           <button
             key={s.id}
             type="button"
@@ -623,6 +685,9 @@ export function SettingsHub({
           >
             <SectionIcon id={s.id} />
             <span>{s.label}</span>
+            {s.id === 'secrets' && legacySecrets.count > 0 && (
+              <span className="badge badge-warn mono">{legacySecrets.count}</span>
+            )}
           </button>
         ))}
       </nav>
@@ -665,110 +730,244 @@ export function SettingsHub({
           onNotice={setNotice}
         />
       ) : section === 'nodes' ? (
-        <NodesSettingsScreen
-          client={client}
-          initialTargets={nodeTargets}
-          onTargetsUpdated={onTargetsUpdated}
-          onNotice={setNotice}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <NodesSettingsScreen
+            client={client}
+            initialTargets={nodeTargets}
+            onTargetsUpdated={onTargetsUpdated}
+            onNotice={setNotice}
+          />
+          {doc && activeDomain?.schemaPanelSections && (
+            <SchemaDomainPanel
+              title="Nodes, Smart Home, Ambient & Canvas Config"
+              subtitle="Schema-driven configuration for node execution, ambient sensors, canvas, and smart home integrations."
+              sectionNames={activeDomain.schemaPanelSections}
+              doc={doc}
+              schema={schema}
+              secrets={secrets}
+              onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
+              onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
+              onOpenSecretMigration={openSecretsSection}
+            />
+          )}
+        </div>
       ) : section === 'mesh' ? (
-        <MeshSettingsScreen
-          client={client}
-          meshStatus={meshStatus}
-          initialTargets={nodeTargets}
-          onTargetsUpdated={onTargetsUpdated}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <MeshSettingsScreen
+            client={client}
+            meshStatus={meshStatus}
+            initialTargets={nodeTargets}
+            onTargetsUpdated={onTargetsUpdated}
+          />
+          {doc && activeDomain?.schemaPanelSections && (
+            <SchemaDomainPanel
+              title="Privacy, Mesh, Archive & Sync Config"
+              subtitle="Configure privacy scrubbing defaults, mesh failover parameters, archive retention, and Git/object sync."
+              sectionNames={activeDomain.schemaPanelSections}
+              doc={doc}
+              schema={schema}
+              secrets={secrets}
+              onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
+              onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
+              onOpenSecretMigration={openSecretsSection}
+            />
+          )}
+        </div>
       ) : loading && !doc ? (
         <CardSkeleton label="Loading Control Plane" />
-      ) : doc ? (
+      ) : (
         <>
-          {section === 'models' && (
-            <ModelsScreen
-              key={`models-${doc.active_revision}`}
-              doc={doc}
-              secrets={secrets}
-              onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
-              onTestConnection={handleTestConnection}
-              onDiscoverModels={(params) => client.discoverModels(params)}
-            />
+
+          {doc && section === 'models' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              <ModelsScreen
+                key={`models-${doc.active_revision}`}
+                doc={doc}
+                secrets={secrets}
+                onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
+                onTestConnection={handleTestConnection}
+                onDiscoverModels={(params) => client.discoverModels(params)}
+                onPutSecret={handlePutSecret}
+                onOpenSecretMigration={openSecretsSection}
+              />
+              {schema?.properties?.usage && (
+                <SchemaDomainPanel
+                  title="Advanced Usage & Pool Caps"
+                  subtitle="Fine-grained per-pool budgets and ledger limits."
+                  sectionNames={['usage']}
+                  doc={doc}
+                  schema={schema}
+                  secrets={secrets}
+                  onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
+                  onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
+                  onOpenSecretMigration={openSecretsSection}
+                />
+              )}
+            </div>
           )}
-          {section === 'personas' && (
-            <PersonasScreen
-              key={`personas-${doc.active_revision}`}
-              doc={doc}
-              avatarProfiles={avatarProfiles}
-              onApplyPatch={(patch, reason, onCommitted) =>
-                applyWithOptionalPasskey(patch, reason, undefined, onCommitted)
-              }
-              onSaveAvatar={async (agentId, payload) => {
-                try {
-                  const res = await client.setAvatarProfile(agentId, payload);
-                  const saved = (res.profile || {}) as Partial<AvatarProfileRecord>;
-                  setAvatarProfiles((prev) => [
-                    ...prev.filter((p) => p.agent_id !== agentId),
-                    {
-                      agent_id: agentId,
-                      preset_id: String(saved.preset_id || payload.preset_id),
-                      display_scope: String(saved.display_scope || payload.display_scope),
-                      render_quality: String(saved.render_quality || payload.render_quality),
-                      accent_token: String(saved.accent_token || payload.accent_token),
-                    },
-                  ]);
-                  setNotice({ kind: 'success', text: `Updated avatar profile for ${agentId}.` });
-                } catch (err) {
-                  const msg = err instanceof Error ? err.message : 'Failed to save avatar profile';
-                  setNotice({ kind: 'danger', text: msg });
-                  throw err;
+
+          {doc && section === 'personas' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              <PersonasScreen
+                key={`personas-${doc.active_revision}`}
+                doc={doc}
+                avatarProfiles={avatarProfiles}
+                onApplyPatch={(patch, reason, onCommitted) =>
+                  applyWithOptionalPasskey(patch, reason, undefined, onCommitted)
                 }
-              }}
-            />
+                onSaveAvatar={async (agentId, payload) => {
+                  try {
+                    const res = await client.setAvatarProfile(agentId, payload);
+                    const saved = (res.profile || {}) as Partial<AvatarProfileRecord>;
+                    setAvatarProfiles((prev) => [
+                      ...prev.filter((p) => p.agent_id !== agentId),
+                      {
+                        agent_id: agentId,
+                        preset_id: String(saved.preset_id || payload.preset_id),
+                        display_scope: String(saved.display_scope || payload.display_scope),
+                        render_quality: String(saved.render_quality || payload.render_quality),
+                        accent_token: String(saved.accent_token || payload.accent_token),
+                      },
+                    ]);
+                    setNotice({ kind: 'success', text: `Updated avatar profile for ${agentId}.` });
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : 'Failed to save avatar profile';
+                    setNotice({ kind: 'danger', text: msg });
+                    throw err;
+                  }
+                }}
+              />
+              {activeDomain?.schemaPanelSections && (
+                <SchemaDomainPanel
+                  title="Bindings, Staff, Children & Command Center"
+                  subtitle="Configure persona channel bindings, staff fan-out limits, child budgets, and Command Center."
+                  sectionNames={activeDomain.schemaPanelSections}
+                  doc={doc}
+                  schema={schema}
+                  secrets={secrets}
+                  onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
+                  onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
+                  onOpenSecretMigration={openSecretsSection}
+                />
+              )}
+            </div>
           )}
-          {section === 'secrets' && (
+
+          {doc && section === 'secrets' && (
             <SecretsScreen
               key={`secrets-${doc.active_revision}`}
               secrets={secrets}
+              legacySecrets={legacySecrets}
               onPutSecret={handlePutSecret}
               onDeleteSecret={handleDeleteSecret}
+              onMigrateLegacySecrets={handleMigrateLegacySecrets}
+              onRefreshLegacy={refreshAll}
             />
           )}
-          {section === 'channels' && (
+
+          {doc && section === 'channels' && (
             <ChannelsScreen
               key={`channels-${doc.active_revision}`}
               doc={doc}
+              schema={schema}
               secrets={secrets}
               onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
               onTestConnection={handleTestConnection}
+              onOpenSecretMigration={openSecretsSection}
             />
           )}
-          {section === 'security' && (
-            <SecurityScreen
-              key={`security-${doc.active_revision}`}
+
+          {doc && section === 'self_improvement' && (
+            <SelfImprovementScreen
+              key={`si-${doc.active_revision}`}
               doc={doc}
-              passkeys={passkeys}
+              schema={schema}
+              secrets={secrets}
+              onValidatePatch={(patch) => client.validatePatch(doc.active_revision, patch)}
               onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
-              onRegisterPasskey={handleRegisterPasskey}
+              onOpenSecretMigration={openSecretsSection}
             />
           )}
-          {section === 'broadcast' && (
-            <BroadcastScreen
-              key={`broadcast-${doc.active_revision}`}
+
+          {doc && (section === 'cognition' || section === 'media' || section === 'tools' || section === 'operations') && activeDomain?.schemaPanelSections && (
+            <SchemaDomainPanel
+              key={`${section}-${doc.active_revision}`}
+              title={activeDomain.label}
+              subtitle={activeDomain.description}
+              sectionNames={activeDomain.schemaPanelSections}
               doc={doc}
-              onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
+              schema={schema}
+              secrets={secrets}
+              onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
+              onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
+              onOpenSecretMigration={openSecretsSection}
             />
           )}
-          {section === 'advanced' && (
+
+          {doc && section === 'security' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              <SecurityScreen
+                key={`security-${doc.active_revision}`}
+                doc={doc}
+                passkeys={passkeys}
+                onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
+                onRegisterPasskey={handleRegisterPasskey}
+              />
+              {activeDomain?.schemaPanelSections && (
+                <SchemaDomainPanel
+                  title="Capabilities, Delegation, Constitution, Hooks & Purchases"
+                  subtitle="Schema-driven governance and fiduciary guardrail policies."
+                  sectionNames={activeDomain.schemaPanelSections}
+                  doc={doc}
+                  schema={schema}
+                  secrets={secrets}
+                  onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
+                  onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
+                  onOpenSecretMigration={openSecretsSection}
+                />
+              )}
+            </div>
+          )}
+
+          {doc && section === 'broadcast' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              <BroadcastScreen
+                key={`broadcast-${doc.active_revision}`}
+                doc={doc}
+                onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
+              />
+              {activeDomain?.schemaPanelSections && (
+                <SchemaDomainPanel
+                  title="Proactive Briefs, Scheduler & Goals"
+                  subtitle="Configure morning/evening brief times, proactive sources, scheduler limits, and durable goals."
+                  sectionNames={activeDomain.schemaPanelSections}
+                  doc={doc}
+                  schema={schema}
+                  secrets={secrets}
+                  onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
+                  onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
+                  onOpenSecretMigration={openSecretsSection}
+                />
+              )}
+            </div>
+          )}
+
+          {doc && section === 'advanced' && (
             <AdvancedInspectorScreen
               key={`advanced-${doc.active_revision}`}
               doc={doc}
               schema={schema}
               schemaETag={schemaETag}
+              secrets={secrets}
               onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
               onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
               onExportYAML={async () => (await client.exportYAML()).yaml}
               onImportYAML={handleImportYAML}
+              onOpenSecretMigration={openSecretsSection}
             />
           )}
-          {section === 'revisions' && (
+
+          {doc && section === 'revisions' && (
             <RevisionsScreen
               activeRevision={doc.active_revision}
               revisions={revisions}
@@ -776,7 +975,7 @@ export function SettingsHub({
             />
           )}
         </>
-      ) : null}
+      )}
 
       <PasskeyModal
         open={passkeyModal !== null}

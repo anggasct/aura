@@ -71,6 +71,7 @@ import {
 } from './features/projects/projectUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
+import { addTelemetryBreadcrumb, installGlobalTelemetry } from './platform/telemetry';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from './platform/ws';
 
 const CommandCenterScreen = lazy(() =>
@@ -123,7 +124,7 @@ function parsePath(pathname: string): {
   }
   if (clean.startsWith('/ops')) {
     const sub = clean.replace(/^\/ops\/?/, '').split('/')[0] as OpsTab;
-    const validOps: OpsTab[] = ['inbox', 'nodes', 'reviewer', 'schedules', 'goals', 'panic'];
+    const validOps: OpsTab[] = ['inbox', 'nodes', 'health', 'reviewer', 'schedules', 'goals', 'panic'];
     return {
       authRoute: null,
       nav: sub === 'inbox' ? 'inbox' : 'ops',
@@ -137,12 +138,17 @@ function parsePath(pathname: string): {
       'projects',
       'models',
       'personas',
-      'nodes',
-      'mesh',
       'secrets',
       'channels',
-      'security',
+      'self_improvement',
+      'cognition',
+      'media',
+      'tools',
       'broadcast',
+      'security',
+      'nodes',
+      'mesh',
+      'operations',
       'advanced',
       'revisions',
     ];
@@ -500,6 +506,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [addProjectInitialNodeId, setAddProjectInitialNodeId] = useState<string | undefined>(undefined);
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
   const [latestActivityFrame, setLatestActivityFrame] = useState<HubFrame | null>(null);
+  const [latestDiagnosticsFrame, setLatestDiagnosticsFrame] = useState<HubFrame | null>(null);
 
   const [talkOpen, setTalkOpen] = useState(false);
   const [talkTranscripts, setTalkTranscripts] = useState<TalkTranscriptEntry[]>([]);
@@ -597,10 +604,16 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  useEffect(() => {
+    if (!me) return;
+    return installGlobalTelemetry(client);
+  }, [me, client]);
+
   const navigate = useCallback((path: string) => {
     if (typeof window !== 'undefined' && window.location.pathname !== path) {
       window.history.pushState({}, '', path);
     }
+    addTelemetryBreadcrumb('navigation', path);
     const parsed = parsePath(path);
     setAuthRoute(parsed.authRoute);
     setNav(parsed.nav);
@@ -1093,6 +1106,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               void refreshProjectsList();
             }
           }
+        } else if (frame.stream === 'system' && frame.type === 'diagnostics.client_error') {
+          setLatestDiagnosticsFrame(frame);
         } else if (frame.stream === 'system' && frame.type === 'node.presence.changed') {
           const presence = payload as unknown as NodePresenceChangedPayload;
           if (presence.device_id) {
@@ -2431,6 +2446,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     clarifications={clarifications}
                     nodeTargets={nodeTargets}
                     activeSessionId={activeSessionId}
+                    latestDiagnosticsFrame={latestDiagnosticsFrame}
                     onResolveApproval={handleResolveApproval}
                     onAnswerClarification={handleAnswerClarification}
                     onDesktopPanic={handleDesktopPanic}

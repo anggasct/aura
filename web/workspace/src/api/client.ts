@@ -10,6 +10,12 @@ import type {
   CanvasInteractResponse,
   CanvasPanel,
   ClarificationItem,
+  ClientErrorDetailResponse,
+  ClientErrorGroupView,
+  ClientErrorIntakeResponse,
+  ClientErrorReport,
+  ClientErrorsListResponse,
+  ClientErrorStatus,
   CommandCatalogResponse,
   ConfigApplyResponse,
   ConfigChallengeResponse,
@@ -21,6 +27,7 @@ import type {
   DiscoverModelsResponse,
   IdentityProofResponse,
   JsonSchemaNode,
+  LegacySecretsResponse,
   ListProjectsResponse,
   NodeTarget,
   OperationChallenge,
@@ -35,6 +42,8 @@ import type {
   ProjectFolderView,
   ProjectView,
   SecretMeta,
+  SecretMigrateRequest,
+  SecretMigrateResponse,
   SendMessageRequest,
   SendMessageResponse,
   SessionEventsPage,
@@ -65,6 +74,7 @@ import {
   type RuntimeBridge,
 } from '../platform/bridge';
 import { generateIdempotencyKey, sha256Hex } from '../platform/crypto';
+import { reportApiFailure } from '../platform/telemetry';
 
 export { AuraApiError };
 
@@ -656,14 +666,25 @@ export class AuraWorkspaceClient {
       unlock_proof?: UnlockProof;
     },
   ): Promise<OperationExecuteResponse> {
-    return this.bridge.request<OperationExecuteResponse>(
-      `/v1/app/operations/${encodeURIComponent(operationId)}`,
-      {
+    const path = `/v1/app/operations/${encodeURIComponent(operationId)}`;
+    try {
+      return await this.bridge.request<OperationExecuteResponse>(path, {
         method: 'POST',
         headers: { 'Idempotency-Key': generateIdempotencyKey('op') },
         body: JSON.stringify(payload),
-      },
-    );
+      });
+    } catch (err) {
+      if (err instanceof AuraApiError && err.status >= 500) {
+        reportApiFailure({
+          path,
+          status: err.status,
+          code: err.code,
+          message: err.message,
+          operationId,
+        });
+      }
+      throw err;
+    }
   }
 
   async pauseReviewer(): Promise<{ paused: boolean; paused_at?: string }> {
@@ -892,6 +913,22 @@ export class AuraWorkspaceClient {
     return res.secrets || [];
   }
 
+  async listLegacySecrets(): Promise<LegacySecretsResponse> {
+    const res = await this.bridge.request<LegacySecretsResponse>('/v1/app/secrets/legacy', { method: 'GET' });
+    const items = Array.isArray(res.items) ? res.items : [];
+    return {
+      count: typeof res.count === 'number' ? res.count : items.length,
+      items,
+    };
+  }
+
+  async migrateLegacySecrets(req: SecretMigrateRequest): Promise<SecretMigrateResponse> {
+    return this.bridge.request<SecretMigrateResponse>('/v1/app/secrets/migrate', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
   async putSecret(params: {
     name: string;
     value: string;
@@ -919,6 +956,7 @@ export class AuraWorkspaceClient {
   async testConnection(params: {
     kind: string;
     provider?: string;
+    protocol?: string;
     baseUrl?: string;
     credentialRef?: string;
     transientCredential?: string;
@@ -930,6 +968,7 @@ export class AuraWorkspaceClient {
       body: JSON.stringify({
         kind: params.kind,
         provider: params.provider,
+        protocol: params.protocol,
         base_url: params.baseUrl,
         credential_ref: params.credentialRef,
         transient_credential: params.transientCredential,
@@ -948,8 +987,83 @@ export class AuraWorkspaceClient {
         base_url: params.base_url || undefined,
         credential_ref: params.credential_ref || undefined,
         transient_credential: params.transient_credential || undefined,
+        allow_private_endpoint: params.allow_private_endpoint || undefined,
+        unlock_proof: params.unlock_proof || undefined,
       }),
     });
+  }
+
+  async reportClientErrors(events: ClientErrorReport[]): Promise<ClientErrorIntakeResponse> {
+    return this.bridge.request<ClientErrorIntakeResponse>('/v1/app/diagnostics/client-errors', {
+      method: 'POST',
+      body: JSON.stringify({ events }),
+    });
+  }
+
+  async listClientErrors(params?: {
+    status?: string;
+    platform?: string;
+    severity?: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<ClientErrorsListResponse> {
+    const q = new URLSearchParams();
+    if (params?.status) q.set('status', params.status);
+    if (params?.platform) q.set('platform', params.platform);
+    if (params?.severity) q.set('severity', params.severity);
+    if (params?.limit) q.set('limit', String(params.limit));
+    if (params?.cursor) q.set('cursor', params.cursor);
+    const qs = q.toString();
+    const res = await this.bridge.request<ClientErrorsListResponse>(
+      `/v1/app/diagnostics/client-errors${qs ? `?${qs}` : ''}`,
+      { method: 'GET' },
+    );
+    return {
+      summary: res.summary || { open_groups: 0, fatal_groups_24h: 0, events_24h: 0 },
+      health_findings: res.health_findings || [],
+      groups: res.groups || [],
+      next_cursor: res.next_cursor,
+    };
+  }
+
+  async getClientErrorDetail(groupId: string): Promise<ClientErrorDetailResponse> {
+    return this.bridge.request<ClientErrorDetailResponse>(
+      `/v1/app/diagnostics/client-errors/${encodeURIComponent(groupId)}`,
+      { method: 'GET' },
+    );
+  }
+
+  async updateClientErrorStatus(
+    groupId: string,
+    status: ClientErrorStatus,
+  ): Promise<{ group: ClientErrorGroupView }> {
+    return this.bridge.request<{ group: ClientErrorGroupView }>(
+      `/v1/app/diagnostics/client-errors/${encodeURIComponent(groupId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      },
+    );
+  }
+
+  async promoteClientErrorToLimitation(
+    groupId: string,
+    note?: string,
+  ): Promise<{ group: ClientErrorGroupView; limitation_entry_id: string }> {
+    return this.bridge.request<{ group: ClientErrorGroupView; limitation_entry_id: string }>(
+      `/v1/app/diagnostics/client-errors/${encodeURIComponent(groupId)}/promote-limitation`,
+      {
+        method: 'POST',
+        body: JSON.stringify(note ? { note } : {}),
+      },
+    );
+  }
+
+  async deleteClientError(groupId: string): Promise<{ deleted: boolean; id: string }> {
+    return this.bridge.request<{ deleted: boolean; id: string }>(
+      `/v1/app/diagnostics/client-errors/${encodeURIComponent(groupId)}`,
+      { method: 'DELETE' },
+    );
   }
 
   async restartSystem(reason: string, unlockProof: UnlockProof): Promise<{ restarting: boolean }> {
