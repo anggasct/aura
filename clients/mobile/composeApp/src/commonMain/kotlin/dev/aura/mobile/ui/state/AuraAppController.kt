@@ -5214,27 +5214,92 @@ class AuraAppController(
     }
 
     fun acceptReviewerSuggestion(suggestion: ReviewerSuggestionItem) {
-        val target = suggestion.draftName.trim().takeIf { it.isNotEmpty() } ?: "tool.read"
-        val input = buildJsonObject {
-            put("name", suggestion.draftName.ifBlank { suggestion.id })
-            put("description", "Accepted from suggestion ${suggestion.id}")
-            put("effect", "allow")
-            put("scope", buildJsonObject {
-                put("targets", buildJsonArray { add(JsonPrimitive(target)) })
-                put("argument_constraints", buildJsonArray { })
-            })
-            put("limits", buildJsonObject {
-                put("max_approvals_per_day", 10)
-                put("max_approvals_per_session", 3)
-                put("allowed_origins", buildJsonArray { add(JsonPrimitive("app")) })
-            })
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            val rawRow = try {
+                val out = ops.execute("reviewer.suggestions")
+                if (out is OperationExecuteOutcome.Completed) {
+                    val data = out.result.data
+                    val rows = when (data) {
+                        is JsonArray -> data
+                        is JsonObject -> (data["rows"] as? JsonArray) ?: (data["suggestions"] as? JsonArray)
+                        else -> null
+                    }
+                    rows?.firstNotNullOfOrNull { elem ->
+                        val obj = elem as? JsonObject ?: return@firstNotNullOfOrNull null
+                        val id = (obj["id"] as? JsonPrimitive)?.content
+                        if (id == suggestion.id) obj else null
+                    }
+                } else {
+                    null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to load suggestion details", isError = true)
+                return@launch
+            }
+            val input = buildReviewerSuggestionRuleInput(suggestion, rawRow)
+            openOperationConfirm(
+                operationId = "reviewer.rule.add",
+                title = "Create rule from suggestion",
+                input = input,
+                refreshTarget = "reviewer",
+            )
         }
-        openOperationConfirm(
-            operationId = "reviewer.rule.add",
-            title = "Create rule from suggestion",
-            input = input,
-            refreshTarget = "reviewer",
-        )
+    }
+
+    internal fun buildReviewerSuggestionRuleInput(
+        suggestion: ReviewerSuggestionItem,
+        rawRow: JsonObject?,
+    ): JsonObject {
+        fun jsonObjOrParsed(key: String, jsonKey: String): JsonObject? {
+            (rawRow?.get(key) as? JsonObject)?.let { return it }
+            val rawStr = (rawRow?.get(jsonKey) as? JsonPrimitive)?.content?.trim().orEmpty()
+            if (rawStr.isEmpty()) return null
+            return runCatching { AuraWireJson.parseToJsonElement(rawStr) as? JsonObject }.getOrNull()
+        }
+        val draftName = (rawRow?.get("draft_name") as? JsonPrimitive)?.content?.trim()
+            ?.takeIf { it.isNotEmpty() && it != "null" }
+            ?: suggestion.draftName.trim().ifBlank { suggestion.id }
+        val draftDescription = (rawRow?.get("draft_description") as? JsonPrimitive)?.content?.trim()
+            ?.takeIf { it.isNotEmpty() && it != "null" }
+            ?: "Accepted from suggestion ${suggestion.id}"
+        val rawScope = jsonObjOrParsed("draft_scope", "draft_scope_json")
+        val rawTargets = (rawScope?.get("targets") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { t -> t.isNotEmpty() && t != "null" } }
+            .orEmpty()
+        val fallbackTarget = draftName
+            .let { if (it.startsWith("Allow ", ignoreCase = true)) it.substring(6).trim() else it }
+            .takeIf { it.isNotEmpty() }
+        val resolvedTargets = if (rawTargets.isNotEmpty()) rawTargets else listOfNotNull(fallbackTarget)
+        val scope = buildJsonObject {
+            put("targets", buildJsonArray { resolvedTargets.forEach { add(JsonPrimitive(it)) } })
+            (rawScope?.get("argument_constraints") as? JsonArray)?.let { put("argument_constraints", it) }
+            (rawScope?.get("domain_keywords") as? JsonArray)?.let { put("domain_keywords", it) }
+            (rawScope?.get("semantic_condition") as? JsonPrimitive)?.let { put("semantic_condition", it) }
+            (rawScope?.get("allow_when_tainted") as? JsonPrimitive)?.let { put("allow_when_tainted", it) }
+        }
+        val rawLimits = jsonObjOrParsed("draft_limits", "draft_limits_json")
+        val maxDay = (rawLimits?.get("max_approvals_per_day") as? JsonPrimitive)?.content?.toIntOrNull()?.takeIf { it > 0 } ?: 20
+        val maxSession = (rawLimits?.get("max_approvals_per_session") as? JsonPrimitive)?.content?.toIntOrNull()?.takeIf { it > 0 } ?: 5
+        val origins = (rawLimits?.get("allowed_origins") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { o -> o.isNotEmpty() && o != "null" } }
+            .orEmpty()
+            .ifEmpty { listOf("app") }
+        val limits = buildJsonObject {
+            put("max_approvals_per_day", maxDay)
+            put("max_approvals_per_session", maxSession)
+            put("allowed_origins", buildJsonArray { origins.forEach { add(JsonPrimitive(it)) } })
+            (rawLimits?.get("expires_at") as? JsonPrimitive)?.let { put("expires_at", it) }
+        }
+        return buildJsonObject {
+            put("name", draftName)
+            put("description", draftDescription)
+            put("effect", "allow")
+            put("scope", scope)
+            put("limits", limits)
+        }
     }
 
     fun dismissReviewerSuggestion(id: String) {
@@ -7756,7 +7821,7 @@ class AuraAppController(
         openOperationConfirm(
             operationId = "memory.playbooks-approve",
             title = "Approve Procedural Playbook",
-            input = buildJsonObject { put("playbook_id", playbookId) },
+            input = buildJsonObject { put("id", playbookId) },
             refreshTarget = "memory_playbooks",
         )
     }
@@ -7766,7 +7831,7 @@ class AuraAppController(
         dismissPlaybookSheet()
         scope.launch {
             runCatching {
-                ops.execute("memory.playbooks-retire", buildJsonObject { put("playbook_id", playbookId) })
+                ops.execute("memory.playbooks-retire", buildJsonObject { put("id", playbookId) })
             }.onSuccess {
                 showToast("Playbook retired")
                 refreshMemoryPlaybooks()

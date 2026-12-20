@@ -49,6 +49,15 @@ import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
+internal const val ARCHIVE_FORGET_ENTITY_KIND = "entity"
+
+internal val ARCHIVE_FORGET_MAINTENANCE_OPTIONS = listOf(
+    AuraSegmentOption("memory_document", "Memory"),
+    AuraSegmentOption("session", "Session"),
+    AuraSegmentOption("profile_fact", "Profile"),
+    AuraSegmentOption("playbook", "Playbook"),
+)
+
 @Composable
 fun MemorySovereignSubTabBar(
     state: MemorySovereignState,
@@ -177,7 +186,7 @@ fun MemoryGraphSubView(
                 GraphEntityCard(
                     entity = entity,
                     canCryptoForget = state.archiveForgetAvailable,
-                    onCryptoForget = { onCryptographicForget("profile_entity", entity.id) },
+                    onCryptoForget = { onCryptographicForget(ARCHIVE_FORGET_ENTITY_KIND, entity.id) },
                 )
             }
         }
@@ -326,7 +335,7 @@ fun MemoryPlaybooksSubView(
                             }
                         }
                         Text(
-                            text = "Trigger: ${pb.triggerPattern} · ${pb.steps.size} steps · ${pb.sourceSessionCount} sessions",
+                            text = "Trigger: ${pb.triggerPattern.ifBlank { "—" }} · ${pb.steps.size} steps · ${pb.sourceSessionCount} sessions",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
                             color = c.ink3,
                         )
@@ -361,12 +370,16 @@ fun MemoryPlaybooksSubView(
                     )
                 }
                 Text(
-                    text = "Trigger: ${inspecting.triggerPattern}\nSources: ${inspecting.sourceSessionCount} sessions · Benchmark: ${inspecting.benchmarkRunId.ifBlank { "none" }}",
+                    text = "Trigger: ${inspecting.triggerPattern.ifBlank { "—" }}\nSources: ${inspecting.sourceSessionCount} sessions · Benchmark: ${inspecting.benchmarkRunId.ifBlank { "none" }}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
                     color = c.ink2,
                 )
-                inspecting.steps.forEachIndexed { idx, step ->
-                    Text("${idx + 1}. $step", style = MaterialTheme.typography.bodySmall, color = c.ink)
+                if (inspecting.steps.isEmpty()) {
+                    Text("No procedural steps recorded.", style = MaterialTheme.typography.bodySmall, color = c.ink3)
+                } else {
+                    inspecting.steps.forEachIndexed { idx, step ->
+                        Text("${idx + 1}. $step", style = MaterialTheme.typography.bodySmall, color = c.ink)
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -436,12 +449,7 @@ fun MemoryVaultMaintenanceSubView(
                     color = c.ink2,
                 )
                 AuraSegmentedControl(
-                    options = listOf(
-                        AuraSegmentOption("memory_document", "Memory"),
-                        AuraSegmentOption("session", "Session"),
-                        AuraSegmentOption("profile_fact", "Profile"),
-                        AuraSegmentOption("memory_playbook", "Playbook"),
-                    ),
+                    options = ARCHIVE_FORGET_MAINTENANCE_OPTIONS,
                     selected = targetKind,
                     onSelect = { targetKind = it },
                     compact = true,

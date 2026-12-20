@@ -13,13 +13,17 @@ import (
 
 	"github.com/anggasct/aura/internal/modules/reviewer"
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
+	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
@@ -760,5 +764,156 @@ func TestReviewerUsesSeparateUsagePoolAndFailsClosedOnCap(t *testing.T) {
 		RequestedMaxOutputTokens: 2,
 	}); err != nil {
 		t.Fatalf("chat pool blocked by reviewer cap: %v", err)
+	}
+}
+
+func TestReviewerSuggestionsEmitValidDraftAndAcceptMarksSuggestionAccepted(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema(), effect.Schema(), operation.Schema(), reviewer.Schema())
+	clock := durabletest.NewManualClock(time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC))
+	catalog := &stubCatalog{
+		entries: map[string]reviewer.TargetInfo{
+			"calendar_create": {Found: true, Eligible: true, HasParameters: true},
+			"exec":            {Found: true, Eligible: false, HasParameters: true},
+		},
+	}
+	cfg := reviewer.Default()
+	cfg.Enabled = true
+	mod, err := reviewer.New(&reviewer.Deps{
+		DB:      db,
+		Config:  cfg,
+		Models:  &stubModelPort{},
+		Catalog: catalog,
+		Clock:   clock,
+	})
+	if err != nil {
+		t.Fatalf("reviewer.New: %v", err)
+	}
+
+	ineligiblePrompt := &toolbroker.ApprovalPrompt{
+		ToolName:  "exec",
+		Arguments: `{"command":"ls"}`,
+		RiskClass: string(tools.RiskChange),
+	}
+	for range 3 {
+		mod.ObserveOwnerDecision(ctx, ineligiblePrompt, true)
+	}
+	eligiblePrompt := &toolbroker.ApprovalPrompt{
+		ToolName:  "calendar_create",
+		Arguments: `{"calendar":"personal","title":"standup"}`,
+		RiskClass: string(tools.RiskChange),
+	}
+	for range 3 {
+		mod.ObserveOwnerDecision(ctx, eligiblePrompt, true)
+	}
+
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{reviewer.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
+	})
+	ownerCall := func(input, key string) *operation.Call {
+		return &operation.Call{
+			Caller:         operation.Caller{Surface: operation.SurfaceCLI, PrincipalID: operationtest.OwnerID, Class: principal.ClassOwner, SessionID: operationtest.SessionID, Direct: true},
+			Input:          json.RawMessage(input),
+			IdempotencyKey: key,
+			RequestDigest:  operation.Digest(json.RawMessage(input)),
+		}
+	}
+
+	sugsRes, err := rig.Registry.Invoke(ctx, reviewer.OpSuggestions, ownerCall(`{}`, "k-sugs-1"))
+	if err != nil {
+		t.Fatalf("reviewer.suggestions: %v", err)
+	}
+	var sugsPayload struct {
+		Rows []struct {
+			ID               string              `json:"id"`
+			Status           string              `json:"status"`
+			DraftName        string              `json:"draft_name"`
+			DraftDescription string              `json:"draft_description"`
+			DraftScope       reviewer.RuleScope  `json:"draft_scope"`
+			DraftLimits      reviewer.RuleLimits `json:"draft_limits"`
+			EvidenceCount    int                 `json:"evidence_count"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(sugsRes.Data, &sugsPayload); err != nil {
+		t.Fatalf("unmarshal suggestions: %v", err)
+	}
+	if len(sugsPayload.Rows) != 1 {
+		t.Fatalf("pending suggestions = %d, want 1", len(sugsPayload.Rows))
+	}
+	sug := sugsPayload.Rows[0]
+	if len(sug.DraftScope.Targets) != 1 || sug.DraftScope.Targets[0] != "calendar_create" {
+		t.Fatalf("draft_scope.targets = %v, want [calendar_create]", sug.DraftScope.Targets)
+	}
+	if len(sug.DraftScope.ArgumentConstraints) != 2 {
+		t.Fatalf("draft_scope.argument_constraints = %+v, want 2 bounded constraints", sug.DraftScope.ArgumentConstraints)
+	}
+
+	addInputBytes, err := json.Marshal(map[string]any{
+		"name":        sug.DraftName,
+		"description": sug.DraftDescription,
+		"effect":      "allow",
+		"scope":       sug.DraftScope,
+		"limits":      sug.DraftLimits,
+	})
+	if err != nil {
+		t.Fatalf("marshal rule.add input: %v", err)
+	}
+	addRes, err := rig.InvokePreviewed(t, reviewer.OpRuleAdd, ownerCall(string(addInputBytes), "k-add-1"))
+	if err != nil {
+		t.Fatalf("InvokePreviewed reviewer.rule.add from suggestion draft: %v", err)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(addRes.Data, &created); err != nil || created.ID == "" {
+		t.Fatalf("unmarshal created rule: %s (err=%v)", addRes.Data, err)
+	}
+	storedRule, found, err := mod.Store().GetRule(ctx, created.ID)
+	if err != nil || !found {
+		t.Fatalf("GetRule(%s): found=%v err=%v", created.ID, found, err)
+	}
+	if storedRule.Origin != reviewer.RuleOriginSuggestionAccepted {
+		t.Fatalf("rule origin = %q, want %q", storedRule.Origin, reviewer.RuleOriginSuggestionAccepted)
+	}
+
+	remainingPending, err := mod.Store().ListSuggestions(ctx, "pending")
+	if err != nil {
+		t.Fatalf("ListSuggestions pending: %v", err)
+	}
+	if len(remainingPending) != 0 {
+		t.Fatalf("remaining pending suggestions = %d, want 0", len(remainingPending))
+	}
+	acceptedSugs, err := mod.Store().ListSuggestions(ctx, "accepted")
+	if err != nil {
+		t.Fatalf("ListSuggestions accepted: %v", err)
+	}
+	if len(acceptedSugs) != 1 || acceptedSugs[0].AcceptedRuleID != created.ID {
+		t.Fatalf("accepted suggestions = %+v, want 1 linked to %s", acceptedSugs, created.ID)
+	}
+
+	if _, err := db.ExecContext(ctx, `
+		UPDATE reviewer_suggestion
+		SET status = 'pending', accepted_rule_id = '', draft_scope_json = '{"targets":["calendar_create"]}'
+		WHERE id = ?`, sug.ID,
+	); err != nil {
+		t.Fatalf("simulate legacy empty-constraint suggestion row: %v", err)
+	}
+	hydratedRes, err := rig.Registry.Invoke(ctx, reviewer.OpSuggestions, ownerCall(`{}`, "k-sugs-2"))
+	if err != nil {
+		t.Fatalf("reviewer.suggestions legacy hydration: %v", err)
+	}
+	var hydratedPayload struct {
+		Rows []struct {
+			DraftScope reviewer.RuleScope `json:"draft_scope"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(hydratedRes.Data, &hydratedPayload); err != nil {
+		t.Fatalf("unmarshal hydrated suggestions: %v", err)
+	}
+	if len(hydratedPayload.Rows) != 1 || len(hydratedPayload.Rows[0].DraftScope.ArgumentConstraints) != 2 {
+		t.Fatalf("expected legacy suggestion constraints hydrated from pattern shape, got %+v", hydratedPayload.Rows)
 	}
 }
