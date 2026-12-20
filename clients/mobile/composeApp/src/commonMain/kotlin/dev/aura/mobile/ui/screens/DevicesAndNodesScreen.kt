@@ -54,7 +54,17 @@ import dev.aura.mobile.ui.theme.AuraSpacing
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
-private val GRANTABLE_DEVICE_CAPABILITIES = listOf("chat", "approvals", "notifications", "voice", "canvas", "nodes")
+private val GRANTABLE_DEVICE_CAPABILITIES = listOf(
+    "chat",
+    "approvals",
+    "notifications",
+    "voice",
+    "vision",
+    "canvas",
+    "nodes",
+    "desktop-use",
+    "config_admin",
+)
 
 data class UnifiedDeviceNodeEntry(
     val deviceId: String,

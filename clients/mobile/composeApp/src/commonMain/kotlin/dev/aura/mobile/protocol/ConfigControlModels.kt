@@ -38,6 +38,7 @@ data class SetupClaimRequest(
         "vision",
         "canvas",
         "nodes",
+        "desktop-use",
         "config_admin",
     ),
 )

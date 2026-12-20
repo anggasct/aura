@@ -42,7 +42,17 @@ import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
 
-private val ALL_DEVICE_CAPABILITIES = listOf("chat", "approvals", "notifications", "voice", "canvas", "nodes")
+private val ALL_DEVICE_CAPABILITIES = listOf(
+    "chat",
+    "approvals",
+    "notifications",
+    "voice",
+    "vision",
+    "canvas",
+    "nodes",
+    "desktop-use",
+    "config_admin",
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
