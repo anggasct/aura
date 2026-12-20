@@ -130,7 +130,7 @@ func BuildComponents(logger *slog.Logger, models Config, routes map[string]Model
 		if err != nil {
 			return nil, nil, newError(ErrorCodeProviderInvalid, name, "", resolveDetail(err))
 		}
-		digest := ComputeConfigDigest(&spec, resolved)
+		digest := ComputeConfigDigest(&spec, &resolved)
 		policy := DefaultCircuitPolicy()
 		for _, r := range routes {
 			for _, c := range r.Candidates {
@@ -367,6 +367,7 @@ func newAdapter(logger *slog.Logger, name string, spec *Definition, providers ma
 	effective := *spec
 	effective.Protocol = resolved.Protocol
 	effective.BaseURL = resolved.BaseURL
+	effective.APIKeyRef = resolved.APIKeyRef
 	apiKey, err := resolveSecret(name, &effective)
 	if err != nil {
 		return nil, false, err
@@ -383,13 +384,13 @@ func newAdapter(logger *slog.Logger, name string, spec *Definition, providers ma
 	}
 	switch resolved.Protocol {
 	case ProtocolAnthropicMessages:
-		return newAnthropicAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withDeferredTools(spec.Capabilities.DeferredTools).withCapabilities(&spec.Capabilities), true, nil
+		return newAnthropicAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(&resolved).withStreaming(spec.Capabilities.Streaming).withDeferredTools(spec.Capabilities.DeferredTools).withCapabilities(&spec.Capabilities), true, nil
 	case ProtocolOpenAIChatCompat:
-		return newOpenAIAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withCapabilities(&spec.Capabilities), true, nil
+		return newOpenAIAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(&resolved).withStreaming(spec.Capabilities.Streaming).withCapabilities(&spec.Capabilities), true, nil
 	case ProtocolOpenAIResponses:
-		return newOpenAIResponsesAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withDeferredTools(spec.Capabilities.DeferredTools).withCapabilities(&spec.Capabilities), true, nil
+		return newOpenAIResponsesAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(&resolved).withStreaming(spec.Capabilities.Streaming).withDeferredTools(spec.Capabilities.DeferredTools).withCapabilities(&spec.Capabilities), true, nil
 	case ProtocolGeminiNative:
-		return newGeminiAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(resolved).withStreaming(spec.Capabilities.Streaming).withCapabilities(&spec.Capabilities), true, nil
+		return newGeminiAdapter(logger, spec.Model, resolved.BaseURL, apiKey, timeout, idleTimeout, wire).withProvider(&resolved).withStreaming(spec.Capabilities.Streaming).withCapabilities(&spec.Capabilities), true, nil
 	}
 	return nil, false, newError(ErrorCodeProtocolInvalid, name, "", fmt.Sprintf("unsupported protocol %q", resolved.Protocol))
 }
@@ -423,6 +424,17 @@ func resolveSecret(name string, spec *Definition) (string, error) {
 		value := strings.TrimSpace(string(data))
 		if value == "" {
 			return "", newError(ErrorCodeSecretInvalid, name, "", "secret file is empty")
+		}
+		return value, nil
+	}
+	if source.Vault != "" {
+		value, err := source.Resolve()
+		if err != nil {
+			return "", newError(ErrorCodeSecretInvalid, name, "", fmt.Sprintf("cannot resolve vault secret %q: %v", source.Vault, err))
+		}
+		value = strings.TrimSpace(value)
+		if value == "" && !egress.IsLoopbackBaseURL(spec.BaseURL) {
+			return "", newError(ErrorCodeSecretInvalid, name, "", fmt.Sprintf("vault secret %q is empty", source.Vault))
 		}
 		return value, nil
 	}

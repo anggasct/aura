@@ -30,7 +30,7 @@ func newModelOpsRig(t *testing.T) (*operationtest.Rig, *model.CircuitManager) {
 	if err != nil {
 		t.Fatalf("ResolveDefinition: %v", err)
 	}
-	cm.Register("primary", resolved.BaseURL, model.ComputeConfigDigest(&def, resolved), model.DefaultCircuitPolicy())
+	cm.Register("primary", resolved.BaseURL, model.ComputeConfigDigest(&def, &resolved), model.DefaultCircuitPolicy())
 	ops, err := model.NewOperations(&model.OperationDeps{
 		Models:   cfg,
 		Routes:   routes,

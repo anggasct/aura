@@ -1427,7 +1427,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				staff.UnavailableOperations().Bindings(),
 				childOperations.Bindings(),
 				configBindings(nil, "", capability.Report{}),
-				secretsBindings(nil),
+				secretsBindings(nil, "", nil),
 				constitutionMod.Bindings(),
 				devicesMod.Bindings(),
 				nodeclient.Bindings(),

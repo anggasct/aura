@@ -113,7 +113,7 @@ func TestModelsCircuitsAndResetCmd(t *testing.T) {
 	}
 	err = checkpointStore.Save(ctx, &model.CircuitCheckpoint{
 		CircuitKey:          "cand1",
-		ConfigDigest:        model.ComputeConfigDigest(&candDef, candResolved),
+		ConfigDigest:        model.ComputeConfigDigest(&candDef, &candResolved),
 		State:               model.CircuitStateOpen,
 		ConsecutiveFailures: 3,
 		OpenUntil:           &openUntil,

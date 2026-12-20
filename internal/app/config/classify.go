@@ -141,6 +141,11 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 		}
 	}
 
+	if fileErrs := detectForbiddenNewFileSecretRefs(current, patch, nil); len(fileErrs) > 0 {
+		plan.Valid = false
+		plan.Errors = append(plan.Errors, fileErrs...)
+	}
+
 	mergedOverlay := ApplyMergePatch(current.OverlayMap, patch)
 	plan.MergedOverlayMap = mergedOverlay
 
@@ -169,6 +174,12 @@ func ValidateAndClassifyPatch(current *EffectiveConfig, patch, domainOverrides m
 		return plan, nil
 	}
 	plan.ResultEffective = proposed
+
+	if fileErrs := detectForbiddenNewFileSecretRefs(current, patch, proposed); len(fileErrs) > 0 {
+		plan.Valid = false
+		plan.Errors = append(plan.Errors, fileErrs...)
+		return plan, nil
+	}
 
 	diffs := computeMapDiffs(current.EffectiveMap, proposed.EffectiveMap, "")
 	plan.Diff = diffs

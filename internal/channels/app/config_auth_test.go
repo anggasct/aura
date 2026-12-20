@@ -25,6 +25,11 @@ type testConfigControl struct {
 	discoverResp    *appchannel.DiscoverModelsResponse
 	lastDiscoverReq *appchannel.DiscoverModelsRequest
 	secretErr       error
+	legacyResp      *appchannel.LegacySecretsResponse
+	legacyErr       error
+	migrateResp     *appchannel.SecretMigrateResponse
+	migrateErr      error
+	lastMigrateReq  *appchannel.SecretMigrateRequest
 	restartErr      error
 	restartCalled   bool
 	lastApplyDevID  string
@@ -114,6 +119,32 @@ func (c *testConfigControl) PutSecret(_ context.Context, _ *appdevice.Device, re
 func (c *testConfigControl) DeleteSecret(_ context.Context, _ *appdevice.Device, name string, _ appchannel.SecretDeleteRequest) error {
 	c.lastSecretName = name
 	return c.secretErr
+}
+
+func (c *testConfigControl) ListLegacySecrets(context.Context) (*appchannel.LegacySecretsResponse, error) {
+	if c.legacyErr != nil {
+		return nil, c.legacyErr
+	}
+	if c.legacyResp != nil {
+		return c.legacyResp, nil
+	}
+	return &appchannel.LegacySecretsResponse{Count: 0, Items: []appchannel.LegacyFileSecretItem{}}, nil
+}
+
+func (c *testConfigControl) MigrateLegacySecrets(_ context.Context, _ *appdevice.Device, req *appchannel.SecretMigrateRequest) (*appchannel.SecretMigrateResponse, error) {
+	c.lastMigrateReq = req
+	if c.migrateErr != nil {
+		return nil, c.migrateErr
+	}
+	if c.migrateResp != nil {
+		return c.migrateResp, nil
+	}
+	return &appchannel.SecretMigrateResponse{
+		Revision:       2,
+		ActiveRevision: 2,
+		GlobalRevision: 2,
+		Migrated:       []appchannel.SecretMigrateItemResult{},
+	}, nil
 }
 
 func (c *testConfigControl) TestConnection(context.Context, *appdevice.Device, *appchannel.TestConnectionRequest) (*appchannel.TestConnectionResponse, error) {

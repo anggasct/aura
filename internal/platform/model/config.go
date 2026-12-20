@@ -99,6 +99,7 @@ type ProviderPreset struct {
 	Protocol        string            `json:"protocol"`
 	BaseURL         string            `json:"base_url"`
 	AuthScheme      string            `json:"auth_scheme"`
+	APIKeyRef       secret.Ref        `json:"api_key_ref,omitempty"`
 	Headers         map[string]string `json:"headers,omitempty"`
 	SessionBehavior string            `json:"session_behavior"`
 }
@@ -108,6 +109,7 @@ type CustomProvider = ProviderPreset
 type ResolvedDefinition struct {
 	Protocol        string
 	BaseURL         string
+	APIKeyRef       secret.Ref
 	Headers         map[string]string
 	SessionBehavior string
 	ProviderName    string
@@ -227,12 +229,17 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 		if strings.TrimSpace(def.Protocol) != "" || strings.TrimSpace(def.BaseURL) != "" {
 			return ResolvedDefinition{}, configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "entry with custom must not set protocol or base_url"))
 		}
-		if err := validateProviderShapeForZone(where, *def.Custom, def.Capabilities.EffectiveEgressZone(), def.Capabilities.AllowLANLocalHTTP); err != nil {
+		if err := validateProviderShapeForZone(where, def.Custom, def.Capabilities.EffectiveEgressZone(), def.Capabilities.AllowLANLocalHTTP); err != nil {
 			return ResolvedDefinition{}, err
+		}
+		apiKeyRef := def.APIKeyRef
+		if apiKeyRef.IsZero() {
+			apiKeyRef = def.Custom.APIKeyRef
 		}
 		return ResolvedDefinition{
 			Protocol:        def.Custom.Protocol,
 			BaseURL:         strings.TrimRight(def.Custom.BaseURL, "/"),
+			APIKeyRef:       apiKeyRef,
 			Headers:         copyProviderHeaders(def.Custom.Headers),
 			SessionBehavior: def.Custom.SessionBehavior,
 			ProviderName:    "custom",
@@ -246,7 +253,7 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 		if !ok {
 			return ResolvedDefinition{}, configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "entry references unknown provider"))
 		}
-		if err := validateProviderShape(where, preset); err != nil {
+		if err := validateProviderShape(where, &preset); err != nil {
 			return ResolvedDefinition{}, err
 		}
 		baseURL := preset.BaseURL
@@ -260,9 +267,14 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 		} else if err := egress.ValidateBaseURL(baseURL); err != nil {
 			return ResolvedDefinition{}, configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "entry with provider has invalid base_url: "+err.Error()))
 		}
+		apiKeyRef := def.APIKeyRef
+		if apiKeyRef.IsZero() {
+			apiKeyRef = preset.APIKeyRef
+		}
 		return ResolvedDefinition{
 			Protocol:        preset.Protocol,
 			BaseURL:         strings.TrimRight(baseURL, "/"),
+			APIKeyRef:       apiKeyRef,
 			Headers:         copyProviderHeaders(preset.Headers),
 			SessionBehavior: preset.SessionBehavior,
 			ProviderName:    def.Provider,
@@ -271,15 +283,19 @@ func (c Config) resolveDefinition(def *Definition, where string) (ResolvedDefini
 	return ResolvedDefinition{
 		Protocol:        def.Protocol,
 		BaseURL:         strings.TrimRight(def.BaseURL, "/"),
+		APIKeyRef:       def.APIKeyRef,
 		SessionBehavior: ProviderSessionNone,
 	}, nil
 }
 
-func validateProviderShape(where string, preset ProviderPreset) error {
+func validateProviderShape(where string, preset *ProviderPreset) error {
 	return validateProviderShapeForZone(where, preset, EgressZoneCloud, false)
 }
 
-func validateProviderShapeForZone(where string, preset ProviderPreset, egressZone string, allowLAN bool) error {
+func validateProviderShapeForZone(where string, preset *ProviderPreset, egressZone string, allowLAN bool) error {
+	if preset == nil {
+		return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "provider preset is missing"))
+	}
 	if !ValidProtocol(preset.Protocol) {
 		return configkit.Field(where, fault.New(ErrorCodeProviderInvalid, "uses unsupported protocol (must be one of "+strings.Join(ProtocolNames(), ", ")+")"))
 	}
@@ -338,7 +354,7 @@ func (c Config) Validate() error {
 			problems = append(problems, configkit.Field("providers", fault.New(ErrorCodeProviderInvalid, fmt.Sprintf("invalid name %q", name))))
 			continue
 		}
-		if err := validateProviderShape("providers."+name, preset); err != nil {
+		if err := validateProviderShape("providers."+name, &preset); err != nil {
 			problems = append(problems, err)
 		}
 	}
@@ -376,7 +392,7 @@ func (c Config) definitionProblems(name string, definition *Definition) []error 
 	} else if err := egress.ValidateBaseURL(definition.BaseURL); err != nil {
 		problems = append(problems, configkit.Field("definitions."+name+".base_url", fault.New(ErrorCodeProtocolInvalid, err.Error())))
 	}
-	problems = append(problems, secretProblems(name, definition, definition.BaseURL)...)
+	problems = append(problems, secretProblems(name, definition, definition.BaseURL, definition.APIKeyRef)...)
 	problems = append(problems, capabilityProblems(name, definition.Protocol, definition)...)
 	return problems
 }
@@ -391,14 +407,14 @@ func (c Config) providerDefinitionProblems(name string, definition *Definition) 
 		problems = append(problems, err)
 		return append(problems, capabilityProblems(name, "", definition)...)
 	}
-	problems = append(problems, secretProblems(name, definition, resolved.BaseURL)...)
+	problems = append(problems, secretProblems(name, definition, resolved.BaseURL, resolved.APIKeyRef)...)
 	problems = append(problems, capabilityProblems(name, resolved.Protocol, definition)...)
 	return problems
 }
 
-func secretProblems(name string, definition *Definition, baseURL string) []error {
+func secretProblems(name string, definition *Definition, baseURL string, apiKeyRef secret.Ref) []error {
 	var problems []error
-	if definition.APIKeyRef.IsZero() &&
+	if apiKeyRef.IsZero() &&
 		!egress.IsLoopbackBaseURL(baseURL) &&
 		!egress.IsUnixBaseURL(baseURL) &&
 		definition.Capabilities.EffectiveEgressZone() != EgressZoneLocal {

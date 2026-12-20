@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -125,9 +126,15 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 			secrets = append(secrets, environmentSecret("webhook_"+key.ID, key.SecretEnv))
 		}
 	}
-	for name := range cfg.Models.Definitions {
+	for _, name := range slices.Sorted(maps.Keys(cfg.Models.Definitions)) {
 		def := cfg.Models.Definitions[name]
-		source := def.APIKeyRef.Reference()
+		apiKeyRef := def.APIKeyRef
+		if apiKeyRef.IsZero() {
+			if resolved, err := cfg.Models.ResolveDefinition(&def); err == nil {
+				apiKeyRef = resolved.APIKeyRef
+			}
+		}
+		source := apiKeyRef.Reference()
 		if source.Env != "" {
 			secrets = append(secrets, environmentSecret("model_"+def.Provider, source.Env))
 		}
@@ -138,8 +145,15 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 			secrets = append(secrets, referenceSecret("model_"+def.Provider+"_"+name, source))
 		}
 	}
-	for name, preset := range cfg.Models.Providers {
-		for hname, hval := range preset.Headers {
+	for _, name := range slices.Sorted(maps.Keys(cfg.Models.Providers)) {
+		preset := cfg.Models.Providers[name]
+		if ref := preset.APIKeyRef.Reference(); ref.IsSet() {
+			entry := referenceSecret("provider_"+name+"_api_key", ref)
+			entry.Optional = !providerUsedByDefinition(cfg, name)
+			secrets = append(secrets, entry)
+		}
+		for _, hname := range slices.Sorted(maps.Keys(preset.Headers)) {
+			hval := preset.Headers[hname]
 			if strings.TrimSpace(hval) == "" {
 				continue
 			}
@@ -155,12 +169,12 @@ func ConfiguredSecrets(cfg *Config) []ConfiguredSecret {
 		entry.Optional = cfg.Talk.Realtime.Adapter == "" || cfg.Talk.Realtime.Adapter == "cascade"
 		secrets = append(secrets, entry)
 	}
-	if ref := cfg.SmartHome.TokenRef.Reference(); ref.Env != "" || ref.File != "" {
+	if ref := cfg.SmartHome.TokenRef.Reference(); ref.IsSet() {
 		entry := referenceSecret("smarthome_token", ref)
 		entry.Optional = !cfg.SmartHome.Enabled
 		secrets = append(secrets, entry)
 	}
-	if ref := cfg.Purchases.Issuer.APIKeyRef.Reference(); ref.Env != "" || ref.File != "" {
+	if ref := cfg.Purchases.Issuer.APIKeyRef.Reference(); ref.IsSet() {
 		entry := referenceSecret("purchases_issuer_api_key", ref)
 		entry.Optional = !cfg.Purchases.Enabled
 		secrets = append(secrets, entry)
@@ -276,4 +290,16 @@ func BuildSecretVault(cfg *Config) *secret.Vault {
 		}
 	}
 	return vault
+}
+
+func providerUsedByDefinition(cfg *Config, providerName string) bool {
+	if cfg == nil {
+		return false
+	}
+	for name := range cfg.Models.Definitions {
+		if strings.EqualFold(cfg.Models.Definitions[name].Provider, providerName) {
+			return true
+		}
+	}
+	return false
 }

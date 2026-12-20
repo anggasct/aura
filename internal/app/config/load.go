@@ -420,6 +420,9 @@ func configuredSecretValues(cfg *Config) []string {
 		definition := cfg.Models.Definitions[name]
 		add(resolveSecretRef(definition.APIKeyRef))
 	}
+	for name := range cfg.Models.Providers {
+		add(resolveSecretRef(cfg.Models.Providers[name].APIKeyRef))
+	}
 	if cfg.Tools != nil {
 		for _, entry := range cfg.Tools.WebSearch.EffectiveProviders() {
 			add(resolveSecretRef(entry.CredentialRef))

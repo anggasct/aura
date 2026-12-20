@@ -86,7 +86,7 @@ func (d *Descriptor) OwnerConfirmation() OwnerConfirmation {
 	switch {
 	case !d.Preview:
 		return ""
-	case d.Risk == RiskDestructive:
+	case d.Risk == RiskDestructive && d.Confirmation == "":
 		return ConfirmPreviewUntilApply
 	}
 	return d.Confirmation

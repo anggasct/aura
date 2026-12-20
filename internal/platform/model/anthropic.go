@@ -148,7 +148,7 @@ func newAnthropicAdapter(logger *slog.Logger, name, baseURL, apiKey string, time
 
 func (a *AnthropicAdapter) Name() string { return a.core.name }
 
-func (a *AnthropicAdapter) withProvider(resolved ResolvedDefinition) *AnthropicAdapter {
+func (a *AnthropicAdapter) withProvider(resolved *ResolvedDefinition) *AnthropicAdapter {
 	a.core.withProvider(resolved)
 	if codec, ok := a.core.codec.(anthropicCodec); ok {
 		codec.providerName = resolved.ProviderName

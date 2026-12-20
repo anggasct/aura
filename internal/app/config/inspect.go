@@ -395,12 +395,18 @@ func projectInspectModels(cfg *Config) *InspectModels {
 	for id := range cfg.Models.Definitions {
 		def := cfg.Models.Definitions[id]
 		provider, protocol, resolvedURL := resolveModelMetadata(&cfg.Models, &def)
+		hasAPIKey := !def.APIKeyRef.IsZero()
+		if !hasAPIKey {
+			if resolved, err := cfg.Models.ResolveDefinition(&def); err == nil {
+				hasAPIKey = !resolved.APIKeyRef.IsZero()
+			}
+		}
 		defs = append(defs, InspectModelDefinition{
 			ID:            id,
 			Provider:      provider,
 			Protocol:      protocol,
 			Model:         def.Model,
-			HasAPIKey:     !def.APIKeyRef.IsZero(),
+			HasAPIKey:     hasAPIKey,
 			EndpointKind:  classifyEndpointKind(&def, resolvedURL, builtins),
 			ContextTokens: def.Capabilities.ContextTokens,
 			Tokenizer:     def.Capabilities.Tokenizer,

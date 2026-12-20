@@ -171,7 +171,7 @@ func newGeminiAdapter(logger *slog.Logger, name, baseURL, apiKey string, timeout
 
 func (a *GeminiAdapter) Name() string { return a.core.name }
 
-func (a *GeminiAdapter) withProvider(resolved ResolvedDefinition) *GeminiAdapter {
+func (a *GeminiAdapter) withProvider(resolved *ResolvedDefinition) *GeminiAdapter {
 	a.core.withProvider(resolved)
 	return a
 }

@@ -96,7 +96,7 @@ func (o *Operations) loadCircuits(ctx context.Context) (*CircuitManager, Circuit
 		if err != nil {
 			return nil, nil, err
 		}
-		digest := ComputeConfigDigest(&def, resolved)
+		digest := ComputeConfigDigest(&def, &resolved)
 		cm.Register(name, resolved.BaseURL, digest, DefaultCircuitPolicy())
 	}
 	if err := cm.LoadCheckpoints(ctx); err != nil {

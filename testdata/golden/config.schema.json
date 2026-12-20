@@ -3136,6 +3136,17 @@
                     "x-aura-tier": 1,
                     "x-aura-widget": "text"
                   },
+                  "api_key_ref": {
+                    "type": "string",
+                    "pattern": "^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*|vault://[a-z][a-z0-9_.-]{0,63})$",
+                    "x-aura-biometric": "never",
+                    "x-aura-group": "models",
+                    "x-aura-mesh-scope": "global",
+                    "x-aura-reload": "hot",
+                    "x-aura-secret-ref": true,
+                    "x-aura-tier": 1,
+                    "x-aura-widget": "secret_ref"
+                  },
                   "headers": {
                     "type": "object",
                     "additionalProperties": {
@@ -3431,6 +3442,17 @@
                 "x-aura-reload": "hot",
                 "x-aura-tier": 1,
                 "x-aura-widget": "text"
+              },
+              "api_key_ref": {
+                "type": "string",
+                "pattern": "^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*|vault://[a-z][a-z0-9_.-]{0,63})$",
+                "x-aura-biometric": "never",
+                "x-aura-group": "models",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "hot",
+                "x-aura-secret-ref": true,
+                "x-aura-tier": 1,
+                "x-aura-widget": "secret_ref"
               },
               "headers": {
                 "type": "object",

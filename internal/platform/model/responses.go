@@ -108,7 +108,7 @@ func newOpenAIResponsesAdapter(logger *slog.Logger, name, baseURL, apiKey string
 
 func (a *OpenAIResponsesAdapter) Name() string { return a.core.name }
 
-func (a *OpenAIResponsesAdapter) withProvider(resolved ResolvedDefinition) *OpenAIResponsesAdapter {
+func (a *OpenAIResponsesAdapter) withProvider(resolved *ResolvedDefinition) *OpenAIResponsesAdapter {
 	a.core.withProvider(resolved)
 	if codec, ok := a.core.codec.(openAIResponsesCodec); ok {
 		codec.providerName = resolved.ProviderName

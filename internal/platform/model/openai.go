@@ -136,7 +136,7 @@ func newOpenAIAdapter(logger *slog.Logger, name, baseURL, apiKey string, timeout
 
 func (a *OpenAIAdapter) Name() string { return a.core.name }
 
-func (a *OpenAIAdapter) withProvider(resolved ResolvedDefinition) *OpenAIAdapter {
+func (a *OpenAIAdapter) withProvider(resolved *ResolvedDefinition) *OpenAIAdapter {
 	a.core.withProvider(resolved)
 	if codec, ok := a.core.codec.(openaiCodec); ok {
 		codec.providerName = resolved.ProviderName

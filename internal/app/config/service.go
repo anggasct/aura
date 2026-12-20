@@ -194,6 +194,9 @@ func (s *ControlService) Validate(ctx context.Context, req appchannel.ConfigVali
 	if err != nil {
 		return nil, err
 	}
+	if fileRefErr := forbiddenFileSecretRefError(plan); fileRefErr != nil {
+		return nil, fileRefErr
+	}
 	if req.MeshScope != "" && req.MeshScope != MeshScopeGlobal && req.MeshScope != MeshScopeNodeLocal {
 		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("invalid mesh_scope %q", req.MeshScope))
 	}
@@ -257,6 +260,9 @@ func (s *ControlService) applyPatchLocked(
 	}
 	if len(plan.LockedFields) > 0 {
 		return nil, fault.New(configcontrol.ErrorCodeFieldLocked, "cannot modify locked fields: "+strings.Join(plan.LockedFields, ", "))
+	}
+	if fileRefErr := forbiddenFileSecretRefError(plan); fileRefErr != nil {
+		return nil, fileRefErr
 	}
 	if meshScope != "" && meshScope != configcontrol.MeshScopeGlobal && meshScope != configcontrol.MeshScopeNodeLocal {
 		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("invalid mesh_scope %q", meshScope))
@@ -575,6 +581,11 @@ func (s *ControlService) TestConnection(ctx context.Context, dev *appdevice.Devi
 	if req == nil {
 		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "test connection request is required")
 	}
+	kindLower := strings.ToLower(strings.TrimSpace(req.Kind))
+	if kindLower == "model" || kindLower == "models" {
+		return s.testModelConnectionWithDiscovery(ctx, dev, req)
+	}
+
 	probeURL := strings.TrimSpace(req.BaseURL)
 	if probeURL == "" {
 		switch strings.ToLower(strings.TrimSpace(req.Provider)) {
@@ -627,24 +638,21 @@ func (s *ControlService) TestConnection(ctx context.Context, dev *appdevice.Devi
 		}
 	}
 
-	credential := req.TransientCredential
+	credential := strings.TrimSpace(req.TransientCredential)
 	if credential == "" && credRefStr != "" {
-		parsed, err := secret.ParseRef(credRefStr)
+		resolved, err := s.resolveVaultOnlyCredential(ctx, credRefStr, "test-connection")
 		if err != nil {
-			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "invalid credential_ref", err)
-		}
-		if _, isVault := parsed.VaultName(); !isVault {
-			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "test-connection credential_ref must use vault:// scheme")
-		}
-		resolved, err := parsed.Reference().Resolve()
-		if err != nil {
-			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "cannot resolve credential_ref", err)
+			return nil, err
 		}
 		credential = resolved
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, testConnectionTimeout)
 	defer cancel()
+
+	if strings.EqualFold(strings.TrimSpace(req.Provider), "telegram") && probeURL == "https://api.telegram.org" && credential != "" && !req.AllowPrivateEndpoint {
+		return s.probeChannelConnectivity(probeCtx, "telegram", credential)
+	}
 
 	var client *http.Client
 	if req.AllowPrivateEndpoint {
@@ -702,6 +710,206 @@ func (s *ControlService) TestConnection(ctx context.Context, dev *appdevice.Devi
 		Status:    resp.StatusCode,
 		LatencyMS: latency,
 		Message:   msg,
+	}, nil
+}
+
+func (s *ControlService) testModelConnectionWithDiscovery(
+	ctx context.Context,
+	dev *appdevice.Device,
+	req *appchannel.TestConnectionRequest,
+) (*appchannel.TestConnectionResponse, error) {
+	s.mu.Lock()
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	discoverReq := &appchannel.DiscoverModelsRequest{
+		Provider:             req.Provider,
+		Protocol:             req.Protocol,
+		BaseURL:              req.BaseURL,
+		CredentialRef:        req.CredentialRef,
+		TransientCredential:  req.TransientCredential,
+		AllowPrivateEndpoint: req.AllowPrivateEndpoint,
+		UnlockProof:          req.UnlockProof,
+	}
+	target, err := resolveDiscoveryTarget(eff, discoverReq)
+	if err != nil {
+		return nil, err
+	}
+
+	parsedTarget, parseErr := url.Parse(target.baseURL)
+	if parseErr != nil || parsedTarget.Hostname() == "" {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "invalid target URL")
+	}
+	targetHost := strings.ToLower(parsedTarget.Hostname())
+	canonicalHost := canonicalProviderHost(req.Provider)
+	isCanonical := (canonicalHost != "" && targetHost == canonicalHost) || isCanonicalModelHost(targetHost)
+
+	credRefStr := strings.TrimSpace(req.CredentialRef)
+	transientCred := strings.TrimSpace(req.TransientCredential)
+	isCommitted := isCommittedProviderTarget(eff, target.baseURL, target.credRef)
+
+	if credRefStr != "" {
+		parsedRef, refErr := secret.ParseRef(credRefStr)
+		if refErr != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "invalid credential_ref", refErr)
+		}
+		if _, isVault := parsedRef.VaultName(); !isVault {
+			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "test-connection credential_ref must use vault:// scheme")
+		}
+	}
+
+	usesStoredRef := credRefStr != "" || (transientCred == "" && target.credRef != "")
+	requiresBiometric := (req.AllowPrivateEndpoint && !isCommitted) || (usesStoredRef && !isCanonical && !isCommitted)
+	if requiresBiometric {
+		if req.UnlockProof == nil {
+			return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required for private or custom-host credential probe")
+		}
+		payloadSHA, shaErr := configcontrol.CanonicalSHA256(map[string]any{
+			"action":                 "test_connection",
+			"base_url":               target.baseURL,
+			"credential_ref":         target.credRef,
+			"allow_private_endpoint": req.AllowPrivateEndpoint,
+		})
+		if shaErr != nil {
+			return nil, shaErr
+		}
+		if verifyErr := s.store.VerifyAndConsumeChallenge(ctx, dev, configcontrol.ActionConfigApply, active.ActiveRevision, payloadSHA, req.UnlockProof); verifyErr != nil {
+			return nil, verifyErr
+		}
+	}
+
+	resolvedCred := transientCred
+	if resolvedCred == "" && target.credRef != "" {
+		if credRefStr != "" {
+			val, resErr := s.resolveVaultOnlyCredential(ctx, credRefStr, "test-connection")
+			if resErr != nil {
+				return nil, resErr
+			}
+			resolvedCred = val
+		} else {
+			val, resErr := s.resolveDiscoveryCredential(ctx, target.credRef)
+			if resErr != nil {
+				return nil, fault.New(
+					configcontrol.ErrorCodeInvalidArgument,
+					sanitizeDiscoveryError(resErr.Error(), transientCred, "", s.vault),
+				)
+			}
+			resolvedCred = val
+		}
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, testConnectionTimeout)
+	defer cancel()
+
+	discRes, err := s.executeModelDiscovery(probeCtx, target, resolvedCred, transientCred, req.AllowPrivateEndpoint)
+	if err != nil {
+		return nil, err
+	}
+
+	msg := http.StatusText(discRes.Status)
+	if !discRes.OK && discRes.Error != "" {
+		msg = discRes.Error
+	} else if discRes.OK && !discRes.DiscoverySupported && discRes.DiscoveryNote != "" {
+		msg = discRes.DiscoveryNote
+	}
+	models := discRes.Models
+	if models == nil {
+		models = []appchannel.DiscoveredModel{}
+	}
+	return &appchannel.TestConnectionResponse{
+		OK:                 discRes.OK,
+		Status:             discRes.Status,
+		LatencyMS:          discRes.LatencyMS,
+		Message:            msg,
+		DiscoverySupported: discRes.DiscoverySupported,
+		DiscoveryNote:      discRes.DiscoveryNote,
+		DiscoveredModels:   models,
+	}, nil
+}
+
+func (s *ControlService) resolveVaultOnlyCredential(ctx context.Context, credRef, opName string) (string, error) {
+	parsed, err := secret.ParseRef(credRef)
+	if err != nil {
+		return "", fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "invalid credential_ref", err)
+	}
+	vaultName, isVault := parsed.VaultName()
+	if !isVault {
+		return "", fault.New(configcontrol.ErrorCodeInvalidArgument, opName+" credential_ref must use vault:// scheme")
+	}
+	if s.secrets != nil {
+		if val, getErr := s.secrets.Get(ctx, vaultName); getErr == nil && strings.TrimSpace(val) != "" {
+			return val, nil
+		}
+	}
+	if s.vault != nil {
+		if raw := s.vault.Raw(vaultName); strings.TrimSpace(raw) != "" {
+			return raw, nil
+		}
+	}
+	resolved, err := parsed.Reference().Resolve()
+	if err != nil {
+		return "", fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "cannot resolve credential_ref", err)
+	}
+	return resolved, nil
+}
+
+func (s *ControlService) probeChannelConnectivity(ctx context.Context, provider, credential string) (*appchannel.TestConnectionResponse, error) {
+	var probeURL string
+	var authHeader string
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "discord":
+		probeURL = "https://discord.com/api/v10/users/@me"
+		if credential != "" {
+			authHeader = "Bot " + credential
+		}
+	case "telegram":
+		if credential == "" {
+			probeURL = "https://api.telegram.org"
+		} else {
+			probeURL = "https://api.telegram.org/bot" + credential + "/getMe"
+		}
+	default:
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "unsupported channel provider for connectivity probe")
+	}
+
+	if _, err := egress.Validate(ctx, probeURL, s.egressResolver); err != nil {
+		return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "egress policy rejected target URL", err)
+	}
+	client := egress.NewAPIClient(s.egressResolver)
+	client.Timeout = testConnectionTimeout
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, http.NoBody)
+	if err != nil {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "build channel probe request")
+	}
+	if authHeader != "" {
+		httpReq.Header.Set("Authorization", authHeader)
+	}
+
+	start := time.Now()
+	resp, doErr := client.Do(httpReq)
+	latency := time.Since(start).Milliseconds()
+	if doErr != nil {
+		return &appchannel.TestConnectionResponse{
+			OK:        false,
+			LatencyMS: latency,
+			Message:   sanitizeDiscoveryError("connection probe failed", "", credential, s.vault),
+		}, nil
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+
+	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
+	return &appchannel.TestConnectionResponse{
+		OK:        ok,
+		Status:    resp.StatusCode,
+		LatencyMS: latency,
+		Message:   http.StatusText(resp.StatusCode),
 	}, nil
 }
 

@@ -3438,7 +3438,7 @@ func (b *build) buildOperations() error {
 		approvalOperations.Bindings(),
 		auraBindings(b.cfg, b.db, b.result.CapabilityReport, extraChecks),
 		configBindings(b.cfg, b.result.Path, b.result.CapabilityReport),
-		secretsBindings(b.cfg),
+		secretsBindings(b.cfg, b.result.Path, b.db),
 		devicesBindings,
 		effectOperations.Bindings(),
 		modelOperations.Bindings(),
