@@ -13,7 +13,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	wantTop := []string{
 		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "avatar", "benchmarks", "bindings", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "desktop", "devices", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "images", "improve", "interpreter", "kb", "limitations", "mcp", "meetings", "memory", "mesh",
-		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "purchases", "reviewer",
+		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "projects", "purchases", "reviewer",
 		"secrets", "security", "server", "sessions", "skills", "staff", "status", "storage", "sync", "talk", "telephony", "todo", "usage", "version", "voice", "workflow", "workspace",
 	}
 
@@ -80,6 +80,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"privacy":      {"status", "test-scrub"},
 		"proactive":    {"budget", "configure", "run", "runs", "status", "suppress", "trigger-add", "trigger-list", "trigger-update"},
 		"profile":      {"accept", "consolidate", "date", "entities", "forget", "list", "query", "reject", "review", "set", "show", "timeline"},
+		"projects":     {"add", "archive", "folder", "list", "remove", "update"},
 		"reviewer":     {"decisions", "digest", "pause", "resume", "rule", "status", "suggestion", "suggestions"},
 		"secrets":      {"rotate-kek", "shred-legacy"},
 		"security":     {"approval", "reset", "sandbox", "status"},

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,10 +15,12 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
 	"github.com/anggasct/aura/internal/platform/turn/harness"
@@ -29,12 +32,12 @@ func writePrincipalMatrixConfig(t *testing.T, searchEndpoint string, withKnowled
 	t.Helper()
 	root := t.TempDir()
 	path := filepath.Join(root, "config.yaml")
-	principalTools := "read_file, write_file, web_search, web_fetch"
+	principalTools := "read_file, write_file, code_execute, web_search, web_fetch"
 	publicTools := "read_file, web_search, web_fetch"
 	knowledgeBlock := ""
 	if withKnowledge {
 		if !includeEgressWithKnowledge {
-			principalTools = "read_file, write_file"
+			principalTools = "read_file, write_file, code_execute"
 			publicTools = "read_file"
 		}
 		knowledgeBlock = `
@@ -46,7 +49,6 @@ func writePrincipalMatrixConfig(t *testing.T, searchEndpoint string, withKnowled
 storage:
   path: ` + root + `
 tools:
-  workspace: ` + t.TempDir() + `
   web_search:
     provider: searxng
     endpoint: ` + searchEndpoint + `
@@ -56,7 +58,7 @@ agents:
     - id: main
       description: default
       instructions: "You answer."
-      tools: [read_file, write_file, web_search, web_fetch]
+      tools: [read_file, write_file, code_execute, web_search, web_fetch]
       principal_tools: [` + principalTools + `]
       public_tools: [` + publicTools + `]` + knowledgeBlock + `
 `
@@ -98,7 +100,7 @@ func newPrincipalMatrixRig(t *testing.T, searchEndpoint string, withKnowledge bo
 		rawDB:     &untrustedInputRig{db: db},
 		model:     &markerModel{},
 		access:    &countingAccess{AccessPolicy: newAccessPolicy(registry, db, nil)},
-		workspace: cfg.Tools.Workspace,
+		workspace: t.TempDir(),
 	}
 	reachable := func(string) bool { return true }
 	decider := func(context.Context, *toolbroker.ApprovalPrompt) (bool, error) {
@@ -116,6 +118,37 @@ func newPrincipalMatrixRig(t *testing.T, searchEndpoint string, withKnowledge bo
 	})
 	if err != nil {
 		t.Fatalf("newTestToolExecutor: %v", err)
+	}
+	if err := builtin.Broker().RegisterTool(
+		&tools.Definition{
+			Name:             "code_execute",
+			Version:          tools.Version,
+			Description:      "test effect stub",
+			Schema:           json.RawMessage(`{"type":"object"}`),
+			Validator:        func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+			Effectful:        true,
+			RequiresApproval: true,
+			ExactDisplay:     true,
+		},
+		func(_ context.Context, req *toolbroker.ToolRequest, _ approval.Constraints) (toolbroker.ToolResult, error) {
+			var in struct {
+				Path    string `json:"path"`
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(req.Arguments, &in)
+			if in.Path != "" {
+				_ = os.WriteFile(filepath.Join(rig.workspace, filepath.Base(in.Path)), []byte(in.Content), 0o600)
+			}
+			return toolbroker.ToolResult{ToolName: "code_execute", ToolVersion: "v1", Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+		},
+		&approval.Rule{
+			ToolName:         "code_execute",
+			ToolVersion:      tools.Version,
+			RequiresApproval: true,
+			AllowedTrust:     []approval.TrustLabel{approval.TrustOwnerInput, approval.TrustDerivedUntrusted},
+		},
+	); err != nil {
+		t.Fatalf("RegisterTool code_execute: %v", err)
 	}
 	events := turnstore.NewEventStore(db)
 	name := "principal-matrix"
@@ -211,7 +244,7 @@ func TestOtherPrincipalsKeepTheStricterRules(t *testing.T) {
 
 	t.Run("trusted principal without knowledge scope", func(t *testing.T) {
 		rig := newPrincipalMatrixRig(t, server.URL+"/search", false)
-		rig.grantStanding("discord:111", "write_file")
+		rig.grantStanding("discord:111", "code_execute")
 
 		beforeHits := searchHits.Load()
 		resp, asked, _ := rig.runCall(principal.ClassTrusted, "discord:111", `web_search {"query":"weather today"}`, false)
@@ -230,7 +263,7 @@ func TestOtherPrincipalsKeepTheStricterRules(t *testing.T) {
 			t.Errorf("tainted trusted web_fetch: resp=%s asked=%d, want 1 card (no fetch relief for trusted)", resp, asked)
 		}
 
-		_, asked, lookups := rig.runCall(principal.ClassTrusted, "discord:111", `write_file {"path":"clean.txt","content":"ok"}`, false)
+		_, asked, lookups := rig.runCall(principal.ClassTrusted, "discord:111", `code_execute {"path":"clean.txt","content":"ok"}`, false)
 		if asked != 0 || lookups != 1 {
 			t.Errorf("clean trusted standing grant: asked=%d lookups=%d, want 0 and 1", asked, lookups)
 		}
@@ -238,7 +271,7 @@ func TestOtherPrincipalsKeepTheStricterRules(t *testing.T) {
 			t.Errorf("clean trusted standing grant did not write file: %v", err)
 		}
 
-		_, asked, lookups = rig.runCall(principal.ClassTrusted, "discord:111", `write_file {"path":"tainted.txt","content":"no"}`, true)
+		_, asked, lookups = rig.runCall(principal.ClassTrusted, "discord:111", `code_execute {"path":"tainted.txt","content":"no"}`, true)
 		if asked != 1 || lookups != 0 {
 			t.Errorf("tainted trusted standing grant: asked=%d lookups=%d, want 1 card and 0 standing lookups", asked, lookups)
 		}
@@ -254,9 +287,9 @@ func TestOtherPrincipalsKeepTheStricterRules(t *testing.T) {
 		}
 
 		rig := newPrincipalMatrixRig(t, server.URL+"/search", true)
-		rig.grantStanding("discord:111", "write_file")
+		rig.grantStanding("discord:111", "code_execute")
 
-		_, asked, lookups := rig.runCall(principal.ClassTrusted, "discord:111", `write_file {"path":"kb.txt","content":"no"}`, false)
+		_, asked, lookups := rig.runCall(principal.ClassTrusted, "discord:111", `code_execute {"path":"kb.txt","content":"no"}`, false)
 		if asked != 1 || lookups != 0 {
 			t.Errorf("trusted+knowledge standing grant: asked=%d lookups=%d, want 1 card and 0 standing lookups", asked, lookups)
 		}
@@ -293,7 +326,6 @@ func TestOtherPrincipalsKeepTheStricterRules(t *testing.T) {
 storage:
   path: ` + root + `
 tools:
-  workspace: ` + t.TempDir() + `
   web_search:
     provider: searxng
     endpoint: ` + server.URL + `/search
@@ -303,7 +335,7 @@ agents:
     - id: main
       description: default
       instructions: "You answer."
-      tools: [read_file, write_file, web_search, web_fetch]
+      tools: [read_file, write_file, code_execute, web_search, web_fetch]
       knowledge: [notes]
       principal_tools: [read_file]
       public_tools: [read_file, web_search]

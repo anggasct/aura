@@ -63,6 +63,13 @@ type operationResultView struct {
 }
 
 func (h *Handler) routeOperations(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tail string) {
+	if tail == projectApproveStationFolderOp+"/challenge" {
+		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+		h.handleOperationChallenge(w, r, dev, projectApproveStationFolderOp)
+		return
+	}
 	if h.operations == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "operations are unavailable")
 		return
@@ -192,14 +199,20 @@ func (h *Handler) handleOperationChallenge(w http.ResponseWriter, r *http.Reques
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
-	descriptor, err := h.operations.Operation(operationID)
-	if err != nil {
-		writeOperationError(w, err)
-		return
-	}
-	if !descriptor.RequiresOwnerUnlock() {
-		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "operation does not need a hardware unlock")
-		return
+	if operationID == projectApproveStationFolderOp {
+		if !requireOwnerProjectAccess(w, dev, appdevice.CapabilityApprovals) {
+			return
+		}
+	} else {
+		descriptor, err := h.operations.Operation(operationID)
+		if err != nil {
+			writeOperationError(w, err)
+			return
+		}
+		if !descriptor.RequiresOwnerUnlock() {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "operation does not need a hardware unlock")
+			return
+		}
 	}
 	if h.store == nil {
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "device store is unavailable")

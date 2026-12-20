@@ -347,10 +347,23 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 		if p.deps.Worktrees == nil || !p.deps.Worktrees.Enabled() {
 			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "%s: worktree isolation is unavailable", ErrorCodeChildUnavailable)
 		}
+		wtRoot := ""
+		repoArg := args.RepoPath
+		if request.ExecutionTarget != nil && request.ExecutionTarget.HasFolders() {
+			folder, _, fErr := toolbroker.ResolveStationFolder(request, "", args.RepoPath)
+			if fErr != nil {
+				return toolbroker.ToolResult{}, fErr
+			}
+			wtRoot = folder.RootPath
+			if rel, rErr := toolbroker.RelativePathInFolder(folder.RootPath, args.RepoPath); rErr == nil {
+				repoArg = rel
+			}
+		}
 		var wtErr error
 		wtInfo, wtErr = p.deps.Worktrees.Provision(ctx, childID, WorktreeRequest{
 			WorkspaceMode: args.WorkspaceMode,
-			RepoPath:      args.RepoPath,
+			WorkspaceRoot: wtRoot,
+			RepoPath:      repoArg,
 			BaseRef:       args.BaseRef,
 			Unconfined:    allowWorktreeUnconfined(ctx, p.deps.Unconfined, request.PrincipalClass, request.Origin),
 		})

@@ -21,8 +21,7 @@ func writeProfileCLIConfig(t *testing.T) string {
 	content := `version: 1
 storage:
   path: ` + dataRoot + `
-tools:
-  workspace: ` + t.TempDir() + `
+tools: {}
 skills:
   roots: [` + dataRoot + `]
 context:
@@ -263,8 +262,7 @@ func TestProfileCLIRequiresEnabled(t *testing.T) {
 	content := `version: 1
 storage:
   path: ` + dataRoot + `
-tools:
-  workspace: ` + t.TempDir() + `
+tools: {}
 skills:
   roots: [` + dataRoot + `]
 context:

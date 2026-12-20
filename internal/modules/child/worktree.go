@@ -24,6 +24,7 @@ type UnconfinedFunc func(ctx context.Context, class principal.Class, origin turn
 
 type WorktreeRequest struct {
 	WorkspaceMode string
+	WorkspaceRoot string
 	RepoPath      string
 	BaseRef       string
 	Unconfined    bool
@@ -130,7 +131,13 @@ func (m *WorktreeManager) Provision(ctx context.Context, childID string, req Wor
 	if strings.TrimSpace(req.WorkspaceMode) != WorkspaceModeWorktree {
 		return workspace.WorktreeInfo{}, nil
 	}
-	repoPath, err := m.ResolveRepoPath(req.RepoPath, req.Unconfined)
+	resolver := m
+	if root := strings.TrimSpace(req.WorkspaceRoot); root != "" && filepath.IsAbs(root) {
+		copied := *m
+		copied.DefaultWorkspace = filepath.Clean(root)
+		resolver = &copied
+	}
+	repoPath, err := resolver.ResolveRepoPath(req.RepoPath, req.Unconfined)
 	if err != nil {
 		return workspace.WorktreeInfo{}, err
 	}

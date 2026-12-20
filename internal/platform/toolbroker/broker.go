@@ -75,6 +75,7 @@ type ToolRequest struct {
 	TurnBudget          turn.Budget
 	Delegation          *turn.DelegationContext
 	ExecutionTarget     *turn.ExecutionTarget
+	TargetBindingDigest string
 	RemoteTargetDigest  string
 	ContentTaintTracked bool
 	PreviewDigest       string
@@ -242,6 +243,8 @@ type Options struct {
 	ObserveOutputOffloaded       func(ctx context.Context, toolName string, stored bool)
 	BeforeFirstWorkspaceMutation PreMutationCheckpoint
 	RemoteExecutor               RemoteExecutor
+	ProjectResolver              ProjectResolver
+	Unconfined                   func(ctx context.Context, class principal.Class, origin turn.Origin) bool
 }
 
 type PreMutationCheckpoint func(ctx context.Context, request *ToolRequest) error
@@ -295,6 +298,8 @@ type Broker struct {
 	reviewerMu                   sync.RWMutex
 	reviewer                     ActionReviewer
 	remoteExecutor               RemoteExecutor
+	projectResolver              ProjectResolver
+	unconfined                   func(ctx context.Context, class principal.Class, origin turn.Origin) bool
 }
 
 func New(options *Options) (*Broker, error) {
@@ -387,6 +392,8 @@ func New(options *Options) (*Broker, error) {
 		beforeFirstWorkspaceMutation: options.BeforeFirstWorkspaceMutation,
 		checkpointedTurns:            make(map[string]struct{}),
 		remoteExecutor:               options.RemoteExecutor,
+		projectResolver:              options.ProjectResolver,
+		unconfined:                   options.Unconfined,
 	}
 	normalizedRetry := options.Retry.normalized()
 	b.retry.Store(&normalizedRetry)
@@ -461,7 +468,8 @@ func (b *Broker) maybeCapturePreMutationCheckpoint(ctx context.Context, req *Too
 	if req.SessionID == "" || req.TurnID == "" {
 		return nil
 	}
-	key := req.SessionID + "\x00" + req.TurnID
+	folderID := resolvedFolderIDForCheckpoint(req)
+	key := req.SessionID + "\x00" + req.TurnID + "\x00" + folderID
 	b.checkpointMu.Lock()
 	_, already := b.checkpointedTurns[key]
 	b.checkpointMu.Unlock()
@@ -825,14 +833,28 @@ func (b *Broker) getRemoteExecutor() RemoteExecutor {
 }
 
 func (b *Broker) bindRemoteTargetForGrant(ctx context.Context, canonical *ToolRequest) error {
-	if canonical == nil || !canonical.ExecutionTarget.IsNode() {
+	if canonical == nil {
 		return nil
 	}
 	b.mu.RLock()
 	definition := b.definitions[canonical.ToolName+"@"+canonical.ToolVersion]
 	remoteExec := b.remoteExecutor
 	b.mu.RUnlock()
-	if definition == nil || !IsRemoteRoutableTool(definition) {
+	if definition == nil {
+		return nil
+	}
+	projectDecision, pErr := b.resolveAndValidateProjectTarget(ctx, canonical, definition)
+	if pErr != nil {
+		return pErr
+	}
+	if projectDecision.targetDigest != "" {
+		canonical.TargetBindingDigest = projectDecision.targetDigest
+		canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, projectDecision.targetDigest)
+		if err := b.digestRequest(canonical); err != nil {
+			return err
+		}
+	}
+	if !canonical.ExecutionTarget.IsNode() || !IsRemoteRoutableTool(definition) {
 		return nil
 	}
 	if remoteExec == nil {
@@ -1028,6 +1050,19 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, err
 	}
+	projectDecision, pErr := b.resolveAndValidateProjectTarget(ctx, &canonical, definition)
+	if pErr != nil {
+		policyOutcome = PolicyOutcomeDeny
+		return ToolResult{}, pErr
+	}
+	if projectDecision.targetDigest != "" {
+		canonical.TargetBindingDigest = projectDecision.targetDigest
+		canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, projectDecision.targetDigest)
+		if dErr := b.digestRequest(&canonical); dErr != nil {
+			policyOutcome = PolicyOutcomeDeny
+			return ToolResult{}, dErr
+		}
+	}
 	var remoteDecision RemoteTargetDecision
 	var remoteExec RemoteExecutor
 	if canonical.ExecutionTarget.IsNode() {
@@ -1052,11 +1087,17 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 					policyOutcome = PolicyOutcomeDeny
 					return ToolResult{}, dErr
 				}
-				if len(remoteDecision.PreviewLines) > 0 {
-					previewLines = append(previewLines, remoteDecision.PreviewLines...)
+				if projectDecision.selectedFolder != nil && remoteDecision.DeviceName != "" {
+					projectDecision.previewLines = ProjectApprovalPreviewLines(canonical.ExecutionTarget, projectDecision.selectedFolder, remoteDecision.DeviceName)
 				}
 			}
 		}
+	}
+	if len(projectDecision.previewLines) > 0 {
+		previewLines = append(previewLines, projectDecision.previewLines...)
+	}
+	if remoteDecision.Routed && len(remoteDecision.PreviewLines) > 0 {
+		previewLines = append(previewLines, remoteDecision.PreviewLines...)
 	}
 	if purchaseRequiresOwner && isPurchaseUnattendedOrigin(&canonical) {
 		policyOutcome = PolicyOutcomeDeny
@@ -1113,8 +1154,13 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		if len(dynDecision.PreviewLines) > 0 {
 			previewLines = append(previewLines, dynDecision.PreviewLines...)
 		}
-		if remoteDecision.Routed && canonical.PreviewDigest != prevPreviewDigest {
-			canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.RemoteTargetDigest)
+		if canonical.PreviewDigest != prevPreviewDigest && (canonical.TargetBindingDigest != "" || remoteDecision.Routed) {
+			if canonical.TargetBindingDigest != "" {
+				canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.TargetBindingDigest)
+			}
+			if remoteDecision.Routed {
+				canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.RemoteTargetDigest)
+			}
 			if dErr := b.digestRequest(&canonical); dErr != nil {
 				policyOutcome = PolicyOutcomeDeny
 				return ToolResult{}, dErr
@@ -1238,7 +1284,11 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		}
 		approvalState = ApprovalAttached
 		if err := b.validateDurable(ctx, slot, &canonical); err != nil {
-			return ToolResult{}, mapApprovalError(err)
+			mapped := mapApprovalError(err)
+			if canonical.Approval.RequestDigest != canonical.RequestDigest && (canonical.TargetBindingDigest != "" || canonical.RemoteTargetDigest != "") {
+				return ToolResult{}, NotPerformed(ErrorCodeApprovalDigestMismatch, mapped)
+			}
+			return ToolResult{}, mapped
 		}
 		if err := b.rejectConfiguredSecretArguments(definition, canonical.Arguments); err != nil {
 			policyOutcome = PolicyOutcomeDeny
@@ -1263,8 +1313,13 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				if len(dynDecision.PreviewLines) > 0 {
 					previewLines = append(previewLines, dynDecision.PreviewLines...)
 				}
-				if remoteDecision.Routed && canonical.PreviewDigest != prevPreviewDigest {
-					canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.RemoteTargetDigest)
+				if canonical.PreviewDigest != prevPreviewDigest && (canonical.TargetBindingDigest != "" || remoteDecision.Routed) {
+					if canonical.TargetBindingDigest != "" {
+						canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.TargetBindingDigest)
+					}
+					if remoteDecision.Routed {
+						canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.RemoteTargetDigest)
+					}
 					if dErr := b.digestRequest(&canonical); dErr != nil {
 						policyOutcome = PolicyOutcomeDeny
 						return ToolResult{}, dErr
@@ -1329,8 +1384,13 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				if len(dynDecision.PreviewLines) > 0 {
 					previewLines = append(previewLines, dynDecision.PreviewLines...)
 				}
-				if remoteDecision.Routed && canonical.PreviewDigest != prevPreviewDigest {
-					canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.RemoteTargetDigest)
+				if canonical.PreviewDigest != prevPreviewDigest && (canonical.TargetBindingDigest != "" || remoteDecision.Routed) {
+					if canonical.TargetBindingDigest != "" {
+						canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.TargetBindingDigest)
+					}
+					if remoteDecision.Routed {
+						canonical.PreviewDigest = combinePreviewDigests(canonical.PreviewDigest, canonical.RemoteTargetDigest)
+					}
 					if dErr := b.digestRequest(&canonical); dErr != nil {
 						policyOutcome = PolicyOutcomeDeny
 						return ToolResult{}, dErr
@@ -2520,7 +2580,8 @@ func (b *Broker) validatedRequest(request *ToolRequest) (ToolRequest, error) {
 	slices.Sort(validated.Capabilities)
 	validated.Approval = request.Approval
 	validated.ExecutionTarget = request.ExecutionTarget.Clone()
-	validated.RemoteTargetDigest = request.RemoteTargetDigest
+	validated.TargetBindingDigest = ""
+	validated.RemoteTargetDigest = ""
 	validated.PreviewDigest = ""
 	return validated, nil
 }
@@ -2560,25 +2621,26 @@ func toApprovalRequest(request *ToolRequest, policyVersion string) *approval.Too
 
 func requestDigest(request *ToolRequest, policyVersion string) (string, error) {
 	payload := struct {
-		RequestID          string          `json:"request_id"`
-		TurnID             string          `json:"turn_id"`
-		SessionID          string          `json:"session_id"`
-		PrincipalID        string          `json:"principal_id"`
-		ToolName           string          `json:"tool_name"`
-		ToolVersion        string          `json:"tool_version"`
-		Arguments          json.RawMessage `json:"arguments"`
-		Capabilities       []string        `json:"capabilities"`
-		Trust              string          `json:"trust"`
-		IdempotencyKey     string          `json:"idempotency_key"`
-		PolicyVersion      string          `json:"policy_version"`
-		PreviewDigest      string          `json:"preview_digest,omitempty"`
-		RemoteTargetDigest string          `json:"remote_target_digest,omitempty"`
+		RequestID           string          `json:"request_id"`
+		TurnID              string          `json:"turn_id"`
+		SessionID           string          `json:"session_id"`
+		PrincipalID         string          `json:"principal_id"`
+		ToolName            string          `json:"tool_name"`
+		ToolVersion         string          `json:"tool_version"`
+		Arguments           json.RawMessage `json:"arguments"`
+		Capabilities        []string        `json:"capabilities"`
+		Trust               string          `json:"trust"`
+		IdempotencyKey      string          `json:"idempotency_key"`
+		PolicyVersion       string          `json:"policy_version"`
+		PreviewDigest       string          `json:"preview_digest,omitempty"`
+		TargetBindingDigest string          `json:"target_binding_digest,omitempty"`
+		RemoteTargetDigest  string          `json:"remote_target_digest,omitempty"`
 	}{
 		RequestID: request.RequestID, TurnID: request.TurnID, SessionID: request.SessionID,
 		PrincipalID: request.PrincipalID, ToolName: request.ToolName, ToolVersion: request.ToolVersion,
 		Arguments: request.Arguments, Capabilities: slices.Clone(request.Capabilities), Trust: string(request.Trust),
 		IdempotencyKey: request.IdempotencyKey, PolicyVersion: policyVersion, PreviewDigest: request.PreviewDigest,
-		RemoteTargetDigest: request.RemoteTargetDigest,
+		TargetBindingDigest: request.TargetBindingDigest, RemoteTargetDigest: request.RemoteTargetDigest,
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {

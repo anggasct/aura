@@ -64,7 +64,7 @@ func New(deps *Deps) (*Module, error) {
 	if deps == nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "gittools deps must not be nil")
 	}
-	if strings.TrimSpace(deps.Workspace) == "" || !filepath.IsAbs(deps.Workspace) {
+	if strings.TrimSpace(deps.Workspace) != "" && !filepath.IsAbs(deps.Workspace) {
 		return nil, Errorf(ErrorCodeInvalidArgument, "gittools workspace must be an absolute path")
 	}
 	cfg := Default()
@@ -105,18 +105,45 @@ func (m *Module) allowUnconfined(ctx context.Context, request *toolbroker.ToolRe
 	return m.unconfined(ctx, request.PrincipalClass, request.Origin)
 }
 
-func (m *Module) effectiveWorkspace(request *toolbroker.ToolRequest) (string, bool) {
+func (m *Module) resolveRequestRepo(ctx context.Context, request *toolbroker.ToolRequest, repoPath string, timeout time.Duration) (resolvedRepo, error) {
 	if request != nil && request.Delegation != nil {
 		if delegated := strings.TrimSpace(request.Delegation.WorkspaceRoot); delegated != "" && filepath.IsAbs(delegated) {
-			return filepath.Clean(delegated), true
+			rel, rErr := toolbroker.RelativePathInFolder(filepath.Clean(delegated), repoPath)
+			if rErr != nil {
+				return resolvedRepo{}, rErr
+			}
+			return resolveRepo(ctx, m.runner, filepath.Clean(delegated), rel, timeout, m.cfg.MaxOutputBytes, false, true)
 		}
 	}
-	return m.workspace, false
-}
-
-func (m *Module) resolveRequestRepo(ctx context.Context, request *toolbroker.ToolRequest, repoPath string, timeout time.Duration) (resolvedRepo, error) {
-	wsRoot, delegated := m.effectiveWorkspace(request)
-	return resolveRepo(ctx, m.runner, wsRoot, repoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request), delegated)
+	var folderHolder struct {
+		Folder string `json:"folder"`
+	}
+	if request != nil && len(request.Arguments) > 0 {
+		_ = json.Unmarshal(request.Arguments, &folderHolder)
+	}
+	if request != nil && request.ExecutionTarget != nil {
+		if request.ExecutionTarget.HasProject() && !request.ExecutionTarget.HasFolders() {
+			return resolvedRepo{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "project has no attached workspace folders"))
+		}
+		if request.ExecutionTarget.HasFolders() {
+			folder, _, err := toolbroker.ResolveStationFolder(request, folderHolder.Folder, repoPath)
+			if err != nil {
+				return resolvedRepo{}, err
+			}
+			if toolbroker.IsWorkspaceReadOnlyBlockedTool(request.ToolName) && folder.ReadOnly {
+				return resolvedRepo{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectReadOnly, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "project folder %q is read-only", folder.Alias))
+			}
+			rel, rErr := toolbroker.RelativePathInFolder(folder.RootPath, repoPath)
+			if rErr != nil {
+				return resolvedRepo{}, rErr
+			}
+			return resolveRepo(ctx, m.runner, folder.RootPath, rel, timeout, m.cfg.MaxOutputBytes, false, false)
+		}
+	}
+	if strings.TrimSpace(m.workspace) != "" {
+		return resolveRepo(ctx, m.runner, m.workspace, repoPath, timeout, m.cfg.MaxOutputBytes, m.allowUnconfined(ctx, request), false)
+	}
+	return resolvedRepo{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "git tools require a project with an attached folder"))
 }
 
 func (m *Module) runLocal(ctx context.Context, repo *resolvedRepo, req *localRunRequest) (runOutput, error) {
@@ -1121,6 +1148,10 @@ func (m *Module) checkExit(out *runOutput, op string) error {
 func (m *Module) mapError(err error) error {
 	if err == nil {
 		return nil
+	}
+	var np *toolbroker.NotPerformedError
+	if errors.As(err, &np) {
+		return err
 	}
 	if sbCode, ok := fault.CodeOf[sandbox.ErrorCode](err); ok {
 		msg := redactText(err.Error(), m.vault)

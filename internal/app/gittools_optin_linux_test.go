@@ -3,9 +3,7 @@
 package app
 
 import (
-	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,8 +16,10 @@ func TestGitToolsOptIn(t *testing.T) {
 
 	buildWithToolsYAML := func(t *testing.T, gitBlock string) *App {
 		t.Helper()
-		ws := filepath.Join(t.TempDir(), "workspace")
-		extra := fmt.Sprintf("tools:\n  workspace: %s\n%s", ws, gitBlock)
+		extra := "tools: {}\n"
+		if strings.TrimSpace(gitBlock) != "" {
+			extra = "tools:\n" + gitBlock
+		}
 		cfgPath := writeChatCompositionConfig(t, extra)
 		loaded := loadCompositionConfig(t, cfgPath)
 		built := buildApp(t, chatCompositionOptions(loaded, io.Discard))

@@ -81,9 +81,9 @@ func TestWorkflowToolRunnerFollowsTheHostCapabilitySet(t *testing.T) {
 			if err != nil {
 				t.Fatalf("buildAgentRegistry: %v", err)
 			}
-			runner := buildSurface(t, &surfaceInput{result: &result, db: db, registry: registry}).runner
-			_, invokeErr := runner.Invoke(stepCallContext(t, db), tc.tool, json.RawMessage(tc.arguments))
-			_, statErr := os.Stat(filepath.Join(result.Config.Tools.Workspace, tc.effect))
+			rig := buildSurface(t, &surfaceInput{result: &result, db: db, registry: registry})
+			_, invokeErr := rig.runner.Invoke(stepCallContext(t, db), tc.tool, json.RawMessage(tc.arguments))
+			_, statErr := os.Stat(filepath.Join(rig.workspace, tc.effect))
 			if tc.wantDenied {
 				if code, ok := fault.CodeOf[workflow.ErrorCode](invokeErr); !ok || code != workflow.ErrorCodeCapabilityUnavailable {
 					t.Fatalf("Invoke error = %v, want capability_unavailable", invokeErr)

@@ -40,7 +40,7 @@ func IsNodeLocalPath(dotPath string) bool {
 	}
 	nodeLocalPrefixes := []string{
 		"skills.roots",
-		"tools.workspace",
+		"project_folder.root_path",
 		"tools.exec",
 		"workflows.definitions_dir",
 		"channels.http",

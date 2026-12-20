@@ -3,8 +3,7 @@ capabilities:
   enabled: [exec-linux, code-interpreter]
 storage:
   path: /tmp/aura-data
-tools:
-  workspace: /tmp/aura-workspace
+tools: {}
 skills: {}
 context: {}
 models:

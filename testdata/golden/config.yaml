@@ -42,7 +42,6 @@ plan:
   approval_ttl: 10m0s
   max_step_title_bytes: 256
 tools:
-  workspace: /srv/aura/workspace
   max_inline_result_bytes: 65536
   workspace_taint_scan_entries: 50000
   deferred_discovery: true

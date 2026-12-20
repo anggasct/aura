@@ -161,7 +161,11 @@ func (r *AgentTurnRunner) pinnedPersona(approval *Approval, personaID string) (*
 }
 
 func (r *AgentTurnRunner) ensureSession(ctx context.Context, attempt *agentAttempt) error {
-	if err := r.runs.createStepSession(ctx, &stepSession{ID: attempt.sessionID, OwnerID: attempt.call.Origin.PrincipalID, PersonaID: attempt.persona}); err != nil {
+	var inheritedProjectID string
+	if runSess, runErr := r.sessions.Get(ctx, RunSessionID(attempt.call.RunID)); runErr == nil {
+		inheritedProjectID = strings.TrimSpace(runSess.ProjectID)
+	}
+	if err := r.runs.createStepSession(ctx, &stepSession{ID: attempt.sessionID, OwnerID: attempt.call.Origin.PrincipalID, PersonaID: attempt.persona, ProjectID: inheritedProjectID}); err != nil {
 		return err
 	}
 	stored, err := r.sessions.Get(ctx, attempt.sessionID)

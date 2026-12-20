@@ -1,8 +1,7 @@
 version: 1
 storage:
   path: /var/lib/aura/data
-tools:
-  workspace: /var/lib/aura/workspace
+tools: {}
 workflows:
   definitions_dir: /etc/aura/workflows
 models:

@@ -56,7 +56,7 @@ func newAgentStepServer(t *testing.T, definitions map[string]string, steps []age
 	chat := newAgentChatServer(t, steps)
 	extra := fmt.Sprintf("workflows:\n  definitions_dir: %s\n", dir)
 	path := writeCompositionConfig(t, stubModelsYAML(chat.url), extra)
-	workspace := loadCompositionConfig(t, path).Config.Tools.Workspace
+	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "first.txt"), []byte("the first note"), 0o600); err != nil {
 		t.Fatalf("write first.txt: %v", err)
 	}
@@ -73,6 +73,8 @@ func newAgentStepServer(t *testing.T, definitions map[string]string, steps []age
 	})
 	server.srv.run(t)
 	server.db = compositionDatabase(t, path)
+	createTestSession(t, server.db, "agent-step-origin", principal.OwnerID)
+	seedTestProject(t, server.db, result.Config.Storage.Path, principal.OwnerID, "agent-step-origin", workspace)
 	return server
 }
 
@@ -135,7 +137,7 @@ func TestWorkflowAgentStepRunsOnTheServer(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newAgentStepServer(t, map[string]string{"note-agent": agentStepDefinition("note-agent", "reviewer", tc.tools)}, tc.steps)
-			summary, err := server.srv.app.interpreter.StartConfigured(t.Context(), &workflow.ConfiguredStart{DefinitionID: "note-agent", Input: nil, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, DurableKey: ""})
+			summary, err := server.srv.app.interpreter.StartConfigured(t.Context(), &workflow.ConfiguredStart{DefinitionID: "note-agent", Input: nil, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, SessionID: "agent-step-origin", DurableKey: ""})
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
@@ -217,7 +219,7 @@ func TestWorkflowStartFromCLIWithAgentStepRunsOnTheServer(t *testing.T) {
 	)
 	command := buildApp(t, commandCompositionOptions(loadCompositionConfig(t, server.path), &syncBuffer{}, PartWorkflows))
 	t.Cleanup(func() { _ = command.Close(context.Background()) })
-	summary, err := command.interpreter.StartConfigured(t.Context(), &workflow.ConfiguredStart{DefinitionID: "note-agent", Input: nil, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, DurableKey: ""})
+	summary, err := command.interpreter.StartConfigured(t.Context(), &workflow.ConfiguredStart{DefinitionID: "note-agent", Input: nil, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, SessionID: "agent-step-origin", DurableKey: ""})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -247,7 +249,7 @@ func TestCommandSurfaceBuildsNoAgentStepExecutor(t *testing.T) {
 	if err := command.workflowMod.BindAgentTurns(nil, nil); !fault.HasCode(err, workflow.ErrorCodeInvalidArgument) {
 		t.Fatalf("BindAgentTurns on a command surface module = %v, want %s", err, workflow.ErrorCodeInvalidArgument)
 	}
-	summary, err := command.interpreter.StartConfigured(t.Context(), &workflow.ConfiguredStart{DefinitionID: "note-agent", Input: nil, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, DurableKey: ""})
+	summary, err := command.interpreter.StartConfigured(t.Context(), &workflow.ConfiguredStart{DefinitionID: "note-agent", Input: nil, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, SessionID: "agent-step-origin", DurableKey: ""})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

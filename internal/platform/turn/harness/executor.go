@@ -89,6 +89,11 @@ type Executor struct {
 	deferredDiscoverySet    bool
 	clock                   func() time.Time
 	hooks                   hooks.Evaluator
+	projectResolver         TurnProjectResolver
+}
+
+type TurnProjectResolver interface {
+	ResolveTurnProject(ctx context.Context, req *turn.TurnRequest) (*turn.ExecutionTarget, bool, error)
 }
 
 type AgentResolver interface {
@@ -197,6 +202,13 @@ func WithBuiltinToolExecutor(executor BuiltinToolExecutor) ExecutorOption {
 func WithHooks(eval hooks.Evaluator) ExecutorOption {
 	return func(e *Executor) error {
 		e.hooks = eval
+		return nil
+	}
+}
+
+func WithProjectResolver(resolver TurnProjectResolver) ExecutorOption {
+	return func(e *Executor) error {
+		e.projectResolver = resolver
 		return nil
 	}
 }
@@ -366,6 +378,18 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			yield(turn.Event{}, err)
 			return
 		}
+		execReq := *req
+		if x.projectResolver != nil {
+			resolvedTarget, ok, pErr := x.projectResolver.ResolveTurnProject(ctx, &execReq)
+			if pErr != nil {
+				yield(turn.Event{}, pErr)
+				return
+			}
+			if ok {
+				execReq.ExecutionTarget = resolvedTarget
+			}
+		}
+		req = &execReq
 		runCtx := x.withTurnAccess(withTurnID(ctx, req.TurnID), req, definition.ID)
 		if req.SessionID != "" {
 			runCtx = auramodel.WithSessionID(runCtx, req.SessionID)
@@ -437,6 +461,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			sessionID:         req.SessionID,
 			toolImages:        toolImages,
 			toolBudget:        toolBudget,
+			projectContext:    renderProjectContext(req),
 		}
 		if req.Origin == turn.OriginProactive || req.Origin == turn.OriginSelfImprove {
 			extra.knowledgeScope = nil
@@ -736,6 +761,7 @@ type turnContext struct {
 	microCompactor       MicroCompactor
 	microCompactObserver MicroCompactObserver
 	effectiveBudget      int
+	projectContext       string
 }
 
 func (x *Executor) collectContextBlocks(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
@@ -1369,11 +1395,18 @@ func assembleSystemInstruction(definition *auraagent.Definition, recallAttached 
 	instruction := definition.Instructions
 	if extra.webOnly != "" {
 		instruction = extra.webOnly
-	} else if ownerContext != "" {
-		instruction = ownerContext
-		if soul := strings.TrimSpace(definition.Instructions); soul != "" {
-			instruction += "\n\n" + soul
+	} else if ownerContext != "" || extra.projectContext != "" {
+		var parts []string
+		if ownerContext != "" {
+			parts = append(parts, ownerContext)
 		}
+		if extra.projectContext != "" {
+			parts = append(parts, extra.projectContext)
+		}
+		if soul := strings.TrimSpace(definition.Instructions); soul != "" {
+			parts = append(parts, soul)
+		}
+		instruction = strings.Join(parts, "\n\n")
 	}
 	if extra.plan != nil && extra.plan.description != "" {
 		instruction = strings.TrimSpace(instruction + "\n\n" + extra.plan.description)

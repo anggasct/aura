@@ -37,15 +37,15 @@ func TestKBRefreshReadsTheWorkspaceFilesAndAttachmentsAnAgentAdded(t *testing.T)
 	if err != nil {
 		t.Fatalf("store the attachment: %v", err)
 	}
-	workspaceFile := filepath.Join(cfg.Tools.Workspace, "docs", "policy.md")
-	if err := os.MkdirAll(filepath.Dir(workspaceFile), 0o700); err != nil {
+	localFile := filepath.Join(t.TempDir(), "docs", "policy.md")
+	if err := os.MkdirAll(filepath.Dir(localFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(workspaceFile, []byte("# Policy\nRefunds are issued within thirty days.\n"), 0o600); err != nil {
+	if err := os.WriteFile(localFile, []byte("# Policy\nRefunds are issued within thirty days.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, stored := range []struct{ uri, name, body string }{
-		{"workspace:docs/policy.md", "policy.md", "# Policy\nRefunds are issued within thirty days.\n"},
+		{localFile, "policy.md", "# Policy\nRefunds are issued within thirty days.\n"},
 		{"artifact:" + attachment.ID, "faq.md", "# Faq\nHow do refunds work?\n"},
 	} {
 		prepared, err := service.PrepareStream(t.Context(), "support", &knowledge.Stream{
@@ -58,7 +58,7 @@ func TestKBRefreshReadsTheWorkspaceFilesAndAttachmentsAnAgentAdded(t *testing.T)
 			t.Fatalf("write %s: %v", stored.uri, err)
 		}
 	}
-	if err := os.WriteFile(workspaceFile, []byte("# Policy\nRefunds are issued within sixty days.\n"), 0o600); err != nil {
+	if err := os.WriteFile(localFile, []byte("# Policy\nRefunds are issued within sixty days.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -68,10 +68,10 @@ func TestKBRefreshReadsTheWorkspaceFilesAndAttachmentsAnAgentAdded(t *testing.T)
 		t.Fatalf("refresh: %v (%s)", err, out)
 	}
 	if !strings.Contains(out, "replaced: policy.md") || !strings.Contains(out, "unchanged: faq.md") {
-		t.Fatalf("refresh output = %q, want the workspace file replaced and the attachment reported unchanged", out)
+		t.Fatalf("refresh output = %q, want the local file replaced and the attachment reported unchanged", out)
 	}
 	show, err := runKBCommand(t, cfgPath, "show", "support")
-	if err != nil || !strings.Contains(show, "workspace:docs/policy.md") || !strings.Contains(show, "artifact:"+attachment.ID) {
+	if err != nil || !strings.Contains(show, localFile) || !strings.Contains(show, "artifact:"+attachment.ID) {
 		t.Fatalf("show = %q, %v; want both stored sources kept", show, err)
 	}
 }

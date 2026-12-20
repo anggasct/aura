@@ -160,7 +160,6 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		configkit.Under("model_routes", model.ValidateRoutes(cfg.ModelRoutes)),
 		configkit.Under("privacy", cfg.Privacy.Validate()),
 		configkit.Under("tools", cfg.Tools.Validate()),
-		validateWorkspaceNesting(cfg),
 		validateSkills(cfg.Skills),
 		validateContext(cfg.Context),
 		validateProfile(cfg.Profile),

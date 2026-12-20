@@ -187,7 +187,6 @@ type InspectModules struct {
 	ReplayEnabled                     bool   `json:"replay_enabled"`
 	RegistryEnabled                   bool   `json:"registry_enabled"`
 	ToolsReadCacheEnabled             bool   `json:"tools_read_cache_enabled"`
-	WorkspaceConfigured               bool   `json:"workspace_configured"`
 }
 
 type InspectChannels struct {
@@ -572,7 +571,6 @@ func projectInspectModules(cfg *Config, report capability.Report) *InspectModule
 		ReplayEnabled:                     cfg.Replay.Enabled,
 		RegistryEnabled:                   cfg.Registry != nil && cfg.Registry.Enabled,
 		ToolsReadCacheEnabled:             cfg.Tools != nil && cfg.Tools.ReadCache != nil && cfg.Tools.ReadCache.Enabled,
-		WorkspaceConfigured:               cfg.Tools != nil && strings.TrimSpace(cfg.Tools.Workspace) != "",
 	}
 }
 

@@ -4,7 +4,6 @@ package app
 
 import (
 	"github.com/anggasct/aura/internal/platform/fault"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -18,10 +17,6 @@ import (
 func TestWorkflowStepOutsideTheCeilingIsRefused(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	workspace := filepath.Join(dir, "workspace")
-	if err := os.MkdirAll(workspace, 0o700); err != nil {
-		t.Fatalf("mkdir workspace: %v", err)
-	}
 	sqlitetest.Seed(t, filepath.Join(dir, "aura.db"), Schemas()...)
 	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "aura.db"), sqlite.Options{})
 	if err != nil {
@@ -31,7 +26,6 @@ func TestWorkflowStepOutsideTheCeilingIsRefused(t *testing.T) {
 	boot := func(t *testing.T, personas ...auraagent.Persona) (workflow.ToolRunner, *toolProbe) {
 		t.Helper()
 		cfg := appconfig.Default()
-		cfg.Tools.Workspace = workspace
 		cfg.Storage.Path = dir
 		cfg.Agents.Definitions = append(cfg.Agents.Definitions, personas...)
 		registry, err := buildAgentRegistry(&cfg)

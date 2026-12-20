@@ -333,7 +333,7 @@ func loadCapabilityConfig(t *testing.T, enabled []string, options appconfig.Load
 	content := "version: 1\n" +
 		"capabilities:\n  enabled: [" + strings.Join(enabled, ", ") + "]\n" +
 		"storage:\n  path: " + dataRoot + "\n" +
-		"tools:\n  workspace: " + t.TempDir() + "\n" +
+		"tools: {}\n" +
 		"skills:\n  roots: [" + t.TempDir() + "]\n" +
 		"context:\n  recent_complete_turns: 5\n" +
 		"profile: {}\n" +
@@ -437,7 +437,7 @@ func TestStatusUnknownCapabilityIsAConfigError(t *testing.T) {
 	}
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
-	content := "version: 1\ncapabilities:\n  enabled: [typo-cap]\ntools:\n  workspace: " + t.TempDir() + "\n"
+	content := "version: 1\ncapabilities:\n  enabled: [typo-cap]\ntools: {}\n"
 	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}

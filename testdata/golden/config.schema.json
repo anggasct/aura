@@ -1004,17 +1004,6 @@
     "tools": {
       "type": "object",
       "properties": {
-        "workspace": {
-          "type": "string",
-          "x-aura-biometric": "always",
-          "x-aura-group": "security",
-          "x-aura-label": "Workspace",
-          "x-aura-mesh-scope": "node_local",
-          "x-aura-reload": "restart",
-          "x-aura-reload-tier": "restart",
-          "x-aura-tier": 2,
-          "x-aura-widget": "text"
-        },
         "max_inline_result_bytes": {
           "type": "integer",
           "x-aura-biometric": "never",
@@ -1029,13 +1018,13 @@
         },
         "workspace_taint_scan_entries": {
           "type": "integer",
-          "x-aura-biometric": "always",
-          "x-aura-group": "security",
+          "x-aura-biometric": "never",
+          "x-aura-group": "tools",
           "x-aura-label": "Workspace Taint Scan Entries",
-          "x-aura-mesh-scope": "node_local",
+          "x-aura-mesh-scope": "global",
           "x-aura-reload": "restart",
           "x-aura-reload-tier": "restart",
-          "x-aura-tier": 2,
+          "x-aura-tier": 1,
           "x-aura-widget": "number"
         },
         "deferred_discovery": {
@@ -2026,11 +2015,11 @@
           "x-aura-widget": "section"
         }
       },
-      "description": "Workspace path, shell execution, web search, fetch, git, checkpoints, and read cache.",
+      "description": "Shell execution, web search, fetch, git, checkpoints, and read cache.",
       "additionalProperties": false,
       "x-aura-biometric": "never",
       "x-aura-group": "tools",
-      "x-aura-help": "Workspace path, shell execution, web search, fetch, git, checkpoints, and read cache.",
+      "x-aura-help": "Shell execution, web search, fetch, git, checkpoints, and read cache.",
       "x-aura-label": "Tools",
       "x-aura-mesh-scope": "global",
       "x-aura-order": 70,
@@ -4082,8 +4071,10 @@
                     "pattern": "^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*|vault://[a-z][a-z0-9_.-]{0,63})$",
                     "x-aura-biometric": "never",
                     "x-aura-group": "models",
+                    "x-aura-label": "API Key Ref",
                     "x-aura-mesh-scope": "global",
                     "x-aura-reload": "hot",
+                    "x-aura-reload-tier": "hot",
                     "x-aura-secret-ref": true,
                     "x-aura-tier": 1,
                     "x-aura-widget": "secret_ref"
@@ -4478,8 +4469,10 @@
                 "pattern": "^(|env://[A-Za-z_][A-Za-z0-9_]*|file:///.*|vault://[a-z][a-z0-9_.-]{0,63})$",
                 "x-aura-biometric": "never",
                 "x-aura-group": "models",
+                "x-aura-label": "API Key Ref",
                 "x-aura-mesh-scope": "global",
                 "x-aura-reload": "hot",
+                "x-aura-reload-tier": "hot",
                 "x-aura-secret-ref": true,
                 "x-aura-tier": 1,
                 "x-aura-widget": "secret_ref"

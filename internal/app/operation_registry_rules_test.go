@@ -1412,6 +1412,14 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 					}
 				}
 			}
+			projectStore, err := workspace.NewProjectStore(&workspace.ProjectStoreDeps{DB: db})
+			if err != nil {
+				t.Fatalf("workspace.NewProjectStore: %v", err)
+			}
+			projectsOperations, err := workspaceops.NewProjectsOperations(&workspaceops.ProjectsOperationsDeps{Store: projectStore})
+			if err != nil {
+				t.Fatalf("workspaceops.NewProjectsOperations: %v", err)
+			}
 			bindings := slices.Concat(
 				auraBindings(nil, nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
@@ -1474,6 +1482,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				voiceMod.Bindings(),
 				workflowOperations.Bindings(),
 				workspaceOperations.Bindings(),
+				projectsOperations.Bindings(),
 			)
 			seedEmbedded := func(ctx context.Context) error {
 				_, err := kb.Service.Embed(ctx, knowledgetest.Collection)

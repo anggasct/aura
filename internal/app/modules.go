@@ -632,7 +632,6 @@ func (b *build) buildBuiltinTools(ctx context.Context) error {
 		unconfinedFunc = b.securityPolicy.UnconfinedFor
 	}
 	shellMod, err := shellexec.New(&shellexec.Deps{
-		Workspace:        toolsCfg.Workspace,
 		Config:           toolsCfg.Exec,
 		TaintTracker:     b.workspaceTracker,
 		DB:               b.db,
@@ -658,7 +657,6 @@ func (b *build) buildBuiltinTools(ctx context.Context) error {
 		artifactOpener = sessionArtifactOpener{store: b.artifacts}
 	}
 	fsMod, err := filesystem.New(&filesystem.Deps{
-		Workspace:    toolsCfg.Workspace,
 		TaintTracker: b.workspaceTracker,
 		Vision:       visionIngester,
 		Artifacts:    artifactOpener,
@@ -685,7 +683,6 @@ func (b *build) buildBuiltinTools(ctx context.Context) error {
 	}
 	if toolsCfg.Git != nil && toolsCfg.Git.Enabled {
 		gitMod, err := gittools.New(&gittools.Deps{
-			Workspace:    toolsCfg.Workspace,
 			Config:       toolsCfg.Git,
 			TaintTracker: b.workspaceTracker,
 			Vault:        resolvedAllSecrets(b.cfg),
@@ -703,7 +700,6 @@ func (b *build) buildBuiltinTools(ctx context.Context) error {
 	if b.cfg.LSP.Enabled {
 		lspMod, err := lsptools.New(ctx, &lsptools.ManagerOptions{
 			Config:     b.cfg.LSP,
-			Workspace:  toolsCfg.Workspace,
 			Vault:      resolvedAllSecrets(b.cfg),
 			Now:        b.clock.Now,
 			Unconfined: unconfinedFunc,
@@ -1586,13 +1582,8 @@ func (b *build) childWorktreeManager() *child.WorktreeManager {
 	if err != nil || strings.TrimSpace(dataRoot) == "" {
 		return nil
 	}
-	var defaultWS string
-	if b.cfg.Tools != nil {
-		defaultWS = b.cfg.Tools.Workspace
-	}
 	return &child.WorktreeManager{
-		DefaultWorkspace: defaultWS,
-		WorktreeBaseDir:  filepath.Join(dataRoot, "worktrees"),
+		WorktreeBaseDir: filepath.Join(dataRoot, "worktrees"),
 	}
 }
 
@@ -3090,9 +3081,8 @@ func (b *build) buildSkills(ctx context.Context) error {
 		return nil
 	}
 	var scriptRunner *skills.ScriptRunnerConfig
-	if b.cfg.Tools != nil && len(b.cfg.Skills.Roots) > 0 && filepath.IsAbs(b.cfg.Tools.Workspace) {
+	if b.cfg.Tools != nil && len(b.cfg.Skills.Roots) > 0 {
 		scriptRunner = &skills.ScriptRunnerConfig{
-			Workspace:      b.cfg.Tools.Workspace,
 			StagingDir:     filepath.Join(b.cfg.Skills.Roots[0], ".staging"),
 			Timeout:        time.Duration(b.cfg.Tools.Exec.Timeout),
 			MaxStdoutBytes: b.cfg.Tools.Exec.MaxStdoutBytes,
@@ -5733,8 +5723,8 @@ func (a *appSessionStoreAdapter) SetSessionTitle(ctx context.Context, sessionID,
 	return a.ts.SetSessionTitle(ctx, sessionID, title, manual)
 }
 
-func (a *appSessionStoreAdapter) SetSessionExecutionTarget(ctx context.Context, sessionID string, target *turn.ExecutionTarget) (*turn.ExecutionTarget, error) {
-	return a.ts.SetSessionExecutionTarget(ctx, sessionID, target)
+func (a *appSessionStoreAdapter) SetSessionProject(ctx context.Context, ownerID, sessionID, projectID string) error {
+	return a.ts.SetSessionProject(ctx, ownerID, sessionID, projectID)
 }
 
 func listSessionMemoryDocIDs(ctx context.Context, conn sqlite.Querier, ownerID, sessionID string) ([]string, error) {
@@ -6160,6 +6150,7 @@ type appCommandWiring struct {
 
 type appWorkspaceWiring struct {
 	checkpoints *workspace.CheckpointManager
+	projects    *workspace.ProjectStore
 	profile     string
 	safeMode    bool
 	meshMod     *mesh.Module
@@ -6246,16 +6237,14 @@ func buildAppChannel(
 	if canvasSvc != nil {
 		RegisterCanvasSessionDeleteHook(appTurns, canvasSvc.Store())
 	}
-	var wsRoot string
-	if cfg.Tools != nil {
-		wsRoot = cfg.Tools.Workspace
-	}
 	var wsCheckpoints appchannel.WorkspaceCheckpointReader
+	var wsProjects *workspace.ProjectStore
 	var runtimeMeta appchannel.RuntimeMetaProvider
 	if wsWiring != nil {
 		if wsWiring.checkpoints != nil {
 			wsCheckpoints = wsWiring.checkpoints
 		}
+		wsProjects = wsWiring.projects
 		runtimeMeta = &appRuntimeMetaProvider{
 			profile:  wsWiring.profile,
 			safeMode: wsWiring.safeMode,
@@ -6310,7 +6299,8 @@ func buildAppChannel(
 			SetupControl:         setupControl,
 			Purchases:            newAppPurchasesServiceAdapter(purchasesSvc),
 			RuntimeMeta:          runtimeMeta,
-			WorkspaceRoot:        wsRoot,
+			Projects:             wsProjects,
+			RemoteWorkspace:      newAppRemoteWorkspaceReader(nodesSvc, resolvedAllSecrets(cfg)),
 			WorkspaceCheckpoints: wsCheckpoints,
 			SecretRedactor:       resolvedAllSecrets(cfg),
 			Logger:               logger,
@@ -21162,4 +21152,446 @@ func (b *build) maybeStartStandaloneNodeTunnel(ctx context.Context, cfg *appconf
 			logger.WarnContext(runCtx, "embedded standalone node tunnel stopped", "component", "standalone_node_tunnel", "error", runErr)
 		}
 	}))
+}
+
+type projectTargetResolver struct {
+	store    *workspace.ProjectStore
+	sessions turnstore.SessionService
+	registry *auraagent.Registry
+	nodesSvc func() *nodes.Service
+}
+
+func (r *projectTargetResolver) ResolveTurnProject(ctx context.Context, req *turn.TurnRequest) (*turn.ExecutionTarget, bool, error) {
+	if r == nil {
+		return nil, false, fault.New(turn.ErrorCodeInvalidArgument, "project target resolver must not be nil")
+	}
+	if req == nil {
+		return nil, false, nil
+	}
+	return r.resolve(ctx, req.SessionID, req.PrincipalID, req.PrincipalClass, req.AgentID, req.ExecutionTarget, false)
+}
+
+func (r *projectTargetResolver) ResolveProject(ctx context.Context, req *toolbroker.ToolRequest) (*turn.ExecutionTarget, bool, error) {
+	if r == nil {
+		return nil, false, fault.New(toolbroker.ResultInvalidArgument, "project target resolver must not be nil")
+	}
+	if req == nil {
+		return nil, false, nil
+	}
+	return r.resolve(ctx, req.SessionID, req.PrincipalID, req.PrincipalClass, req.AgentID, req.ExecutionTarget, true)
+}
+
+func (r *projectTargetResolver) resolve(
+	ctx context.Context,
+	sessionID string,
+	principalID string,
+	principalClass principal.Class,
+	agentID string,
+	current *turn.ExecutionTarget,
+	forTool bool,
+) (*turn.ExecutionTarget, bool, error) {
+	projectID := ""
+	if current != nil {
+		projectID = strings.TrimSpace(current.ProjectID)
+	}
+	if projectID == "" && strings.TrimSpace(sessionID) != "" && r.sessions != nil {
+		if sess, err := r.sessions.Get(ctx, sessionID); err == nil {
+			projectID = strings.TrimSpace(sess.ProjectID)
+		}
+	}
+	if projectID == "" {
+		cloned := current.Clone()
+		return cloned, cloned != nil, nil
+	}
+
+	if principalClass != principal.ClassOwner {
+		if forTool {
+			return nil, false, toolbroker.NotPerformed(toolbroker.ErrorCodeToolTierDenied, fault.New(toolbroker.ResultToolTierDenied, "owner project access is restricted to authenticated owner principals"))
+		}
+		return nil, false, nil
+	}
+	if r.registry != nil && strings.TrimSpace(agentID) != "" {
+		lookup := appPersonaAudienceLookup{registry: r.registry}
+		if !lookup.IsOwnerAudience(agentID) {
+			if forTool {
+				return nil, false, toolbroker.NotPerformed(toolbroker.ErrorCodeToolTierDenied, fault.New(toolbroker.ResultToolTierDenied, "owner project access is restricted to owner-audience personas"))
+			}
+			return nil, false, nil
+		}
+	}
+
+	if r.store == nil {
+		if forTool {
+			return nil, false, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNotFound, fault.New(toolbroker.ResultPolicyDenied, "project store is unavailable"))
+		}
+		return &turn.ExecutionTarget{ProjectID: projectID}, true, nil
+	}
+
+	ownerID := strings.TrimSpace(principalID)
+	if ownerID == "" {
+		ownerID = principal.OwnerID
+	}
+	proj, err := r.store.GetProject(ctx, ownerID, projectID)
+	if err != nil {
+		if forTool {
+			if code, ok := fault.CodeOf[workspace.ErrorCode](err); ok && code == workspace.ErrorCodeProjectNotFound {
+				return nil, false, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNotFound, fault.New(toolbroker.ResultPolicyDenied, err.Error()))
+			}
+			return nil, false, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectRootUnavailable, fault.New(toolbroker.ResultPolicyDenied, err.Error()))
+		}
+		return &turn.ExecutionTarget{ProjectID: projectID}, true, nil
+	}
+	if proj.Archived {
+		if forTool {
+			return nil, false, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectArchived, fault.New(toolbroker.ResultPolicyDenied, "project is archived"))
+		}
+		return &turn.ExecutionTarget{ProjectID: proj.ID}, true, nil
+	}
+
+	folders := make([]turn.ResolvedProjectFolder, 0, len(proj.Folders))
+	var mode string
+	var deviceID string
+	var primaryWorkspaceAlias string
+	for i := range proj.Folders {
+		f := proj.Folders[i]
+		switch f.Location {
+		case workspace.FolderLocationStation:
+			mode = turn.ExecutionTargetModeStation
+			if forTool {
+				if !f.OwnerApproved {
+					return nil, false, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectUnapproved, fault.New(toolbroker.ResultPolicyDenied, fmt.Sprintf("station folder %q is not approved by owner", f.Alias)))
+				}
+				validated, vErr := workspace.ValidateStationFolderPath(f.RootPath, r.store.StorageDataRoot(), nil)
+				if vErr != nil {
+					return nil, false, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectRootUnavailable, fault.New(toolbroker.ResultPolicyDenied, fmt.Sprintf("station folder %q root is unavailable", f.Alias)))
+				}
+				if strings.TrimSpace(f.RootDigestSHA256) != "" && validated.RootDigestSHA256 != strings.TrimSpace(f.RootDigestSHA256) {
+					return nil, false, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectRootUnavailable, fault.New(toolbroker.ResultPolicyDenied, fmt.Sprintf("station folder %q root digest mismatch", f.Alias)))
+				}
+				f.RootPath = validated.CanonicalPath
+			}
+		case workspace.FolderLocationNode:
+			mode = turn.ExecutionTargetModeNode
+			if deviceID == "" {
+				deviceID = f.DeviceID
+			}
+			if f.IsPrimary || primaryWorkspaceAlias == "" {
+				primaryWorkspaceAlias = f.WorkspaceAlias
+			}
+			if forTool {
+				var nSvc *nodes.Service
+				if r.nodesSvc != nil {
+					nSvc = r.nodesSvc()
+				}
+				if nSvc == nil {
+					return nil, false, toolbroker.NotPerformed(string(nodes.ErrorCodeRemoteNodeOffline), fault.New(toolbroker.ResultPolicyDenied, "remote node service is unavailable"))
+				}
+				if _, preErr := nSvc.PreflightTarget(ctx, ownerID, f.DeviceID, f.WorkspaceAlias); preErr != nil {
+					code := string(nodes.ErrorCodeRemoteNodeOffline)
+					if nCode, ok := fault.CodeOf[nodes.ErrorCode](preErr); ok {
+						code = string(nCode)
+					}
+					return nil, false, toolbroker.NotPerformed(code, fault.New(toolbroker.ResultPolicyDenied, preErr.Error()))
+				}
+			}
+		}
+		folders = append(folders, turn.ResolvedProjectFolder{
+			ID:             f.ID,
+			Alias:          f.Alias,
+			Location:       f.Location,
+			DeviceID:       f.DeviceID,
+			RootPath:       f.RootPath,
+			WorkspaceAlias: f.WorkspaceAlias,
+			ReadOnly:       f.ReadOnly,
+			IsPrimary:      f.IsPrimary,
+			RootDigest:     f.RootDigestSHA256,
+		})
+	}
+
+	resolved := &turn.ExecutionTarget{
+		ProjectID:           proj.ID,
+		Mode:                mode,
+		DeviceID:            deviceID,
+		WorkspaceAlias:      primaryWorkspaceAlias,
+		ProjectSlug:         proj.Slug,
+		ProjectName:         proj.Name,
+		ProjectInstructions: proj.Instructions,
+		Folders:             folders,
+	}
+	primaryAlias := ""
+	if primary, ok := resolved.PrimaryFolder(); ok {
+		primaryAlias = primary.Alias
+	}
+	resolved.TargetDigest = toolbroker.TargetBindingDigest(resolved, primaryAlias)
+	return resolved, true, nil
+}
+
+func checkpointTargetFromToolRequest(req *toolbroker.ToolRequest) (projectID, folderID, wsRoot string) {
+	if req == nil {
+		return "", "", ""
+	}
+	if req.Delegation != nil && strings.TrimSpace(req.Delegation.WorkspaceRoot) != "" {
+		pid := ""
+		if req.ExecutionTarget != nil {
+			pid = strings.TrimSpace(req.ExecutionTarget.ProjectID)
+		}
+		return pid, "worktree", filepath.Clean(strings.TrimSpace(req.Delegation.WorkspaceRoot))
+	}
+	if !req.ExecutionTarget.HasFolders() || req.ExecutionTarget.IsNode() {
+		return "", "", ""
+	}
+	var args struct {
+		Folder      string `json:"folder"`
+		Path        string `json:"path"`
+		Source      string `json:"source"`
+		Destination string `json:"destination"`
+		Cwd         string `json:"cwd"`
+	}
+	_ = json.Unmarshal(req.Arguments, &args)
+	rawPath := strings.TrimSpace(args.Path)
+	if rawPath == "" {
+		rawPath = strings.TrimSpace(args.Source)
+	}
+	if rawPath == "" {
+		rawPath = strings.TrimSpace(args.Destination)
+	}
+	if rawPath == "" {
+		rawPath = strings.TrimSpace(args.Cwd)
+	}
+	selected, ok, err := toolbroker.ResolveStationFolder(req, strings.TrimSpace(args.Folder), rawPath)
+	if err != nil || !ok {
+		if primary, hasPrimary := req.ExecutionTarget.PrimaryFolder(); hasPrimary && primary.Location == turn.ExecutionTargetModeStation {
+			return req.ExecutionTarget.ProjectID, primary.ID, primary.RootPath
+		}
+		return "", "", ""
+	}
+	return req.ExecutionTarget.ProjectID, selected.ID, selected.RootPath
+}
+
+type appProjectNodeChecker struct {
+	nodesSvc func() *nodes.Service
+}
+
+func (c *appProjectNodeChecker) VerifyApprovedWorkspace(ctx context.Context, ownerID, deviceID, workspaceAlias string) error {
+	if c == nil || c.nodesSvc == nil {
+		return fault.New(nodes.ErrorCodeRemoteNodeOffline, "nodes service is unavailable")
+	}
+	svc := c.nodesSvc()
+	if svc == nil {
+		return fault.New(nodes.ErrorCodeRemoteNodeOffline, "nodes service is unavailable")
+	}
+	_, err := svc.PreflightTarget(ctx, ownerID, deviceID, workspaceAlias)
+	return err
+}
+
+type appRemoteWorkspaceReader struct {
+	svc      *nodes.Service
+	redactor appchannel.SecretRedactor
+}
+
+func newAppRemoteWorkspaceReader(svc *nodes.Service, redactor appchannel.SecretRedactor) appchannel.RemoteWorkspaceReader {
+	if svc == nil {
+		return nil
+	}
+	return &appRemoteWorkspaceReader{svc: svc, redactor: redactor}
+}
+
+func (r *appRemoteWorkspaceReader) executeRemoteTool(ctx context.Context, ownerID, deviceID, workspaceAlias, capabilityID, toolName string, args map[string]any) (json.RawMessage, error) {
+	if r == nil || r.svc == nil {
+		return nil, fault.New(nodes.ErrorCodeRemoteNodeOffline, "remote node service is unavailable")
+	}
+	if _, err := r.svc.PreflightTarget(ctx, ownerID, deviceID, workspaceAlias); err != nil {
+		return nil, err
+	}
+	rawArgs, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	res, err := r.svc.RemoteExecutor().ExecuteRemote(ctx, &toolbroker.ToolRequest{
+		PrincipalID:    ownerID,
+		PrincipalClass: principal.ClassOwner,
+		ToolName:       toolName,
+		ToolVersion:    tools.Version,
+		Arguments:      rawArgs,
+	}, &toolbroker.RemoteTargetDecision{
+		Routed:         true,
+		DeviceID:       deviceID,
+		WorkspaceAlias: workspaceAlias,
+		CapabilityID:   capabilityID,
+	}, policyapproval.Constraints{Timeout: 15 * time.Second})
+	if err != nil {
+		return nil, err
+	}
+	return res.Output, nil
+}
+
+func (r *appRemoteWorkspaceReader) Tree(ctx context.Context, ownerID, deviceID, workspaceAlias, relPath string, depth int) (json.RawMessage, error) {
+	args := map[string]any{"path": relPath}
+	if relPath == "" {
+		args["path"] = "."
+	}
+	if depth > 0 {
+		args["max_depth"] = depth
+	}
+	raw, err := r.executeRemoteTool(ctx, ownerID, deviceID, workspaceAlias, nodes.CapRemoteWorkspaceRead, "list_dir", args)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Entries []struct {
+			Name      string `json:"name"`
+			Path      string `json:"path"`
+			Kind      string `json:"kind"`
+			Type      string `json:"type"`
+			SizeBytes int64  `json:"size_bytes"`
+			Size      int64  `json:"size"`
+		} `json:"entries"`
+		Truncated bool `json:"truncated"`
+	}
+	_ = json.Unmarshal(raw, &payload)
+	entries := make([]map[string]any, 0, len(payload.Entries))
+	for i := range payload.Entries {
+		e := payload.Entries[i]
+		kind := e.Kind
+		if kind == "" {
+			kind = e.Type
+		}
+		if kind == "" {
+			kind = "file"
+		}
+		size := e.SizeBytes
+		if size == 0 {
+			size = e.Size
+		}
+		p := e.Path
+		if p == "" {
+			p = e.Name
+		}
+		entries = append(entries, map[string]any{
+			"name":        e.Name,
+			"path":        p,
+			"kind":        kind,
+			"size_bytes":  size,
+			"modified_at": time.Time{},
+		})
+	}
+	return json.Marshal(map[string]any{
+		"root_label": workspaceAlias,
+		"path":       relPath,
+		"entries":    entries,
+		"truncated":  payload.Truncated,
+	})
+}
+
+func (r *appRemoteWorkspaceReader) File(ctx context.Context, ownerID, deviceID, workspaceAlias, relPath string) (json.RawMessage, error) {
+	raw, err := r.executeRemoteTool(ctx, ownerID, deviceID, workspaceAlias, nodes.CapRemoteWorkspaceRead, "read_file", map[string]any{
+		"path": relPath,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Content   string `json:"content"`
+		Truncated bool   `json:"truncated"`
+		SizeBytes int64  `json:"size_bytes"`
+	}
+	_ = json.Unmarshal(raw, &payload)
+	size := payload.SizeBytes
+	if size == 0 {
+		size = int64(len(payload.Content))
+	}
+	content := payload.Content
+	if r.redactor != nil && content != "" {
+		content = r.redactor.Redact(content)
+	}
+	return json.Marshal(map[string]any{
+		"path":       relPath,
+		"binary":     false,
+		"size_bytes": size,
+		"truncated":  payload.Truncated,
+		"content":    content,
+	})
+}
+
+func (r *appRemoteWorkspaceReader) Diff(ctx context.Context, ownerID, deviceID, workspaceAlias string) (json.RawMessage, error) {
+	raw, err := r.executeRemoteTool(ctx, ownerID, deviceID, workspaceAlias, nodes.CapRemoteWorkspaceRead, "git_diff", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Diff      string `json:"diff"`
+		Output    string `json:"output"`
+		Truncated bool   `json:"truncated"`
+	}
+	_ = json.Unmarshal(raw, &payload)
+	diff := payload.Diff
+	if diff == "" {
+		diff = payload.Output
+	}
+	if r.redactor != nil && diff != "" {
+		diff = r.redactor.Redact(diff)
+	}
+	return json.Marshal(map[string]any{
+		"source":    "git",
+		"diff":      diff,
+		"truncated": payload.Truncated,
+		"files":     []any{},
+	})
+}
+
+func sanitizeProjectsResource(raw json.RawMessage) (json.RawMessage, error) {
+	type safeFolder struct {
+		Alias     string `json:"alias"`
+		Location  string `json:"location"`
+		ReadOnly  bool   `json:"read_only"`
+		IsPrimary bool   `json:"is_primary"`
+	}
+	var listResp struct {
+		Rows []struct {
+			ID       string       `json:"id"`
+			Slug     string       `json:"slug"`
+			Name     string       `json:"name"`
+			HostKind string       `json:"host_kind"`
+			Folders  []safeFolder `json:"folders"`
+			Archived bool         `json:"archived"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(raw, &listResp); err != nil {
+		return nil, err
+	}
+	type safeProject struct {
+		ID       string       `json:"id"`
+		Slug     string       `json:"slug"`
+		Name     string       `json:"name"`
+		HostKind string       `json:"host_kind"`
+		Folders  []safeFolder `json:"folders"`
+		Online   bool         `json:"online"`
+		Archived bool         `json:"archived"`
+	}
+	out := make([]safeProject, 0, len(listResp.Rows))
+	for i := range listResp.Rows {
+		p := &listResp.Rows[i]
+		folders := p.Folders
+		if folders == nil {
+			folders = []safeFolder{}
+		}
+		out = append(out, safeProject{
+			ID:       p.ID,
+			Slug:     p.Slug,
+			Name:     p.Name,
+			HostKind: p.HostKind,
+			Folders:  folders,
+			Online:   p.HostKind != workspace.ProjectHostKindNode,
+			Archived: p.Archived,
+		})
+	}
+	return json.Marshal(map[string]any{"projects": out})
+}
+
+func newChatSessionID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("chat session id: %w", err)
+	}
+	return "sess_" + hex.EncodeToString(raw[:]), nil
 }

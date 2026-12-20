@@ -99,11 +99,11 @@ func interpreterManifestFor(t *testing.T, archive []byte) *interpreter.Manifest 
 	return manifest
 }
 
-func interpreterConfigText(dataRoot, workspace string) string {
+func interpreterConfigText(dataRoot, _ string) string {
 	return "version: 1\n" +
 		"capabilities:\n  enabled: [code-interpreter]\n" +
 		"storage:\n  path: " + dataRoot + "\n" +
-		"tools:\n  workspace: " + workspace + "\n" +
+		"tools: {}\n" +
 		"skills:\n  roots: [" + dataRoot + "/skills]\n" +
 		"context:\n  recent_complete_turns: 5\n" +
 		"profile: {}\n" +

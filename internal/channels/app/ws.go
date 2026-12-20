@@ -365,12 +365,14 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 	}
 	if becameOnline && h.nodeLifecycle != nil && dev.HasCapability(appdevice.CapabilityNodes) {
 		h.nodeLifecycle.OnDeviceConnected(r.Context(), dev.ID)
+		h.BroadcastNodePresenceProjects(r.Context(), dev.OwnerID, dev.ID)
 	}
 	disconnectCtx := context.WithoutCancel(r.Context())
 	defer func(dctx context.Context) {
 		becameOffline := h.wsMgr.unregister(client)
 		if becameOffline && h.nodeLifecycle != nil && dev.HasCapability(appdevice.CapabilityNodes) {
 			h.nodeLifecycle.OnDeviceDisconnected(dctx, dev.ID)
+			h.BroadcastNodePresenceProjects(dctx, dev.OwnerID, dev.ID)
 		}
 		_ = conn.Close(websocket.StatusNormalClosure, "closed")
 	}(disconnectCtx)

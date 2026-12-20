@@ -102,14 +102,12 @@ func TestCLIAndDaemonMemoryProfileEmbeddingWiringScreensSecretsFailClosed(t *tes
 	t.Cleanup(embedServer.Close)
 
 	dataRoot := t.TempDir()
-	workspaceDir := t.TempDir()
 	t.Setenv("AURA_TEST_TELEMETRY_SECRET", "extra-vault-secret-777")
 	cfgPath := filepath.Join(dataRoot, "config.yaml")
 	cfgYAML := `version: 1
 storage:
   path: ` + dataRoot + `
-tools:
-  workspace: ` + workspaceDir + `
+tools: {}
 telemetry:
   credential_ref: env://AURA_TEST_TELEMETRY_SECRET
 knowledge:
@@ -241,13 +239,11 @@ func TestDaemonEmbeddingBackgroundRegistrationAndStrictSecrets(t *testing.T) {
 	t.Cleanup(embedServer.Close)
 
 	dataRoot := t.TempDir()
-	workspaceDir := t.TempDir()
 	cfgPath := filepath.Join(dataRoot, "config.yaml")
 	cfgYAML := `version: 1
 storage:
   path: ` + dataRoot + `
-tools:
-  workspace: ` + workspaceDir + `
+tools: {}
 health:
   listen: 127.0.0.1:18999
 telemetry:

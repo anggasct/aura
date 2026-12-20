@@ -45,7 +45,7 @@ func TestLoad_VisionOptionalForCoreProfile(t *testing.T) {
 }
 
 func TestVisionRequiredForNonCoreProfile(t *testing.T) {
-	base := "version: 1\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\n"
+	base := "version: 1\ntools: {}\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\n"
 	_, err := LoadWithOptions(writeTempConfig(t, base), execLinuxOptions(t))
 	if err == nil || !strings.Contains(err.Error(), `vision: config_invalid: section is required for build profile "exec-linux"`) {
 		t.Fatalf("LoadWithOptions error = %v", err)

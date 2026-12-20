@@ -136,9 +136,6 @@ func TestShippedConfigIsValidForTheTopology(t *testing.T) {
 	if result.Config.Storage.Path != "/var/lib/aura/data" {
 		t.Fatalf("storage path = %q, want it inside the aura-data volume", result.Config.Storage.Path)
 	}
-	if result.Config.Tools.Workspace != "/var/lib/aura/workspace" {
-		t.Fatalf("tools workspace = %q, want it inside the aura-data volume", result.Config.Tools.Workspace)
-	}
 	raw, err := os.ReadFile("aura.yaml")
 	if err != nil {
 		t.Fatal(err)

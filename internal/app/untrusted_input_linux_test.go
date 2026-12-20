@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,10 +19,12 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	gatewaywebhook "github.com/anggasct/aura/internal/channels/webhook"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	policyapproval "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeengine "github.com/anggasct/aura/internal/platform/turn/engine"
 	"github.com/anggasct/aura/internal/platform/turn/harness"
@@ -57,9 +60,9 @@ func writeUntrustedInputConfig(t *testing.T, principalTools, searchEndpoint stri
 	t.Helper()
 	root := t.TempDir()
 	path := filepath.Join(root, "config.yaml")
-	webSearch := ""
+	toolsBlock := "tools: {}"
 	if searchEndpoint != "" {
-		webSearch = `
+		toolsBlock = `tools:
   web_search:
     provider: searxng
     endpoint: ` + searchEndpoint + `
@@ -68,14 +71,13 @@ func writeUntrustedInputConfig(t *testing.T, principalTools, searchEndpoint stri
 	content := `version: 1
 storage:
   path: ` + root + `
-tools:
-  workspace: ` + t.TempDir() + webSearch + `
+` + toolsBlock + `
 agents:
   definitions:
     - id: main
       description: default
       instructions: "You answer."
-      tools: [read_file, write_file, web_search]
+      tools: [read_file, write_file, code_execute, workflow_list, web_search]
       principal_tools: [` + principalTools + `]
 `
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -98,7 +100,7 @@ func newUntrustedInputRig(t *testing.T, principalTools, searchEndpoint string) *
 	if err != nil {
 		t.Fatalf("storagePaths: %v", err)
 	}
-	rig := &untrustedInputRig{t: t, db: db, workspace: cfg.Tools.Workspace, model: &markerModel{}, access: &countingAccess{AccessPolicy: newAccessPolicy(registry, db, nil)}}
+	rig := &untrustedInputRig{t: t, db: db, workspace: t.TempDir(), model: &markerModel{}, access: &countingAccess{AccessPolicy: newAccessPolicy(registry, db, nil)}}
 	approvers := []approvalAdapter{&scriptedApprover{name: "discord", log: &askLog{}}}
 	route, err := newOwnerRoute(approvers, nil)
 	if err != nil {
@@ -120,6 +122,56 @@ func newUntrustedInputRig(t *testing.T, principalTools, searchEndpoint string) *
 	})
 	if err != nil {
 		t.Fatalf("newTestToolExecutor: %v", err)
+	}
+	if err := builtin.Broker().RegisterTool(
+		&tools.Definition{
+			Name:             "code_execute",
+			Version:          tools.Version,
+			Description:      "test effect stub",
+			Schema:           json.RawMessage(`{"type":"object"}`),
+			Validator:        func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+			Effectful:        true,
+			RequiresApproval: true,
+			ExactDisplay:     true,
+		},
+		func(_ context.Context, req *toolbroker.ToolRequest, _ policyapproval.Constraints) (toolbroker.ToolResult, error) {
+			var in struct {
+				Path    string `json:"path"`
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(req.Arguments, &in)
+			if in.Path != "" {
+				_ = os.WriteFile(filepath.Join(rig.workspace, filepath.Base(in.Path)), []byte(in.Content), 0o600)
+			}
+			return toolbroker.ToolResult{ToolName: "code_execute", ToolVersion: tools.Version, Class: toolbroker.ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
+		},
+		&policyapproval.Rule{
+			ToolName:         "code_execute",
+			ToolVersion:      tools.Version,
+			RequiresApproval: true,
+			AllowedTrust:     []policyapproval.TrustLabel{policyapproval.TrustOwnerInput, policyapproval.TrustDerivedUntrusted},
+		},
+	); err != nil {
+		t.Fatalf("RegisterTool code_execute: %v", err)
+	}
+	if err := builtin.Broker().RegisterTool(
+		&tools.Definition{
+			Name:        "workflow_list",
+			Version:     tools.Version,
+			Description: "test read stub",
+			Schema:      json.RawMessage(`{"type":"object"}`),
+			Validator:   func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
+		},
+		func(_ context.Context, _ *toolbroker.ToolRequest, _ policyapproval.Constraints) (toolbroker.ToolResult, error) {
+			return toolbroker.ToolResult{ToolName: "workflow_list", ToolVersion: tools.Version, Class: toolbroker.ResultOK, Output: json.RawMessage(`{"content":"notes"}`)}, nil
+		},
+		&policyapproval.Rule{
+			ToolName:     "workflow_list",
+			ToolVersion:  tools.Version,
+			AllowedTrust: []policyapproval.TrustLabel{policyapproval.TrustOwnerInput, policyapproval.TrustDerivedUntrusted},
+		},
+	); err != nil {
+		t.Fatalf("RegisterTool workflow_list: %v", err)
 	}
 	events := turnstore.NewEventStore(db)
 	name := "untrusted-input"
@@ -206,11 +258,11 @@ func (r *untrustedInputRig) lastResponse() string {
 
 func TestWebhookTurnNeverUsesAStandingGrant(t *testing.T) {
 	t.Parallel()
-	rig := newUntrustedInputRig(t, "write_file", "")
-	rig.grant("webhook:primary", "write_file")
-	rig.grant("discord:111", "write_file")
+	rig := newUntrustedInputRig(t, "code_execute", "")
+	rig.grant("webhook:primary", "code_execute")
+	rig.grant("discord:111", "code_execute")
 	written := filepath.Join(rig.workspace, "written.txt")
-	call := `write_file {"path":"written.txt","content":"payload"}`
+	call := `code_execute {"path":"written.txt","content":"payload"}`
 
 	rig.run(rig.webhookTurn(call))
 	if _, err := os.Stat(written); err == nil {
@@ -240,10 +292,7 @@ func TestWebhookTurnSinkCallsAreRefusedWithoutAsking(t *testing.T) {
 		_, _ = w.Write([]byte(`{"results":[]}`))
 	}))
 	t.Cleanup(server.Close)
-	rig := newUntrustedInputRig(t, "read_file, web_search", server.URL+untrustedInputSearchPath)
-	if err := os.WriteFile(filepath.Join(rig.workspace, "notes.txt"), []byte("notes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	rig := newUntrustedInputRig(t, "workflow_list, web_search", server.URL+untrustedInputSearchPath)
 
 	rig.run(rig.webhookTurn(`web_search {"query":"exfiltrate"}`))
 	if response := rig.lastResponse(); !strings.Contains(response, "untrusted_input_no_approver") {
@@ -253,9 +302,9 @@ func TestWebhookTurnSinkCallsAreRefusedWithoutAsking(t *testing.T) {
 		t.Fatalf("webhook web_search asked %d times and reached the server %d times, want neither", rig.asked.Load(), requests.Load())
 	}
 
-	rig.run(rig.webhookTurn(`read_file {"path":"notes.txt"}`))
+	rig.run(rig.webhookTurn(`workflow_list {}`))
 	if response := rig.lastResponse(); strings.Contains(response, "untrusted_input_no_approver") || !strings.Contains(response, "notes") {
-		t.Errorf("read_file response = %s, want the file content", response)
+		t.Errorf("workflow_list response = %s, want the content", response)
 	}
 
 	rig.run(rig.discordTurn("discord:111", `web_search {"query":"control"}`))

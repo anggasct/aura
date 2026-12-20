@@ -122,6 +122,7 @@ func TestChildBudgetAndToolRestrictionSurviveDurableBoundary(t *testing.T) {
 			DenyDestructive:   true,
 			DenyTrustGrant:    true,
 			ExecutionTarget: &turn.ExecutionTarget{
+				ProjectID:      "proj_child_target",
 				Mode:           turn.ExecutionTargetModeNode,
 				DeviceID:       "dev-laptop-9",
 				WorkspaceAlias: "repo",
@@ -157,10 +158,10 @@ func TestChildBudgetAndToolRestrictionSurviveDurableBoundary(t *testing.T) {
 		!got.ToolRestriction.DenyTrustGrant {
 		t.Fatalf("child turn ToolRestriction = %+v", got.ToolRestriction)
 	}
-	if got.ExecutionTarget == nil || got.ExecutionTarget.Mode != turn.ExecutionTargetModeNode || got.ExecutionTarget.DeviceID != "dev-laptop-9" || got.ExecutionTarget.WorkspaceAlias != "repo" {
-		t.Fatalf("child turn ExecutionTarget = %+v, want node/dev-laptop-9/repo", got.ExecutionTarget)
+	if got.ExecutionTarget == nil || got.ExecutionTarget.ProjectID != "proj_child_target" || got.ExecutionTarget.DeviceID != "" || got.ExecutionTarget.Mode != "" {
+		t.Fatalf("child turn ExecutionTarget = %+v, want only project_id=proj_child_target across durable JSON", got.ExecutionTarget)
 	}
-	if got.Delegation == nil || got.Delegation.ExecutionTarget == nil || got.Delegation.ExecutionTarget.DeviceID != "dev-laptop-9" {
-		t.Fatalf("child turn Delegation.ExecutionTarget = %+v, want dev-laptop-9", got.Delegation)
+	if got.Delegation == nil || got.Delegation.ExecutionTarget == nil || got.Delegation.ExecutionTarget.ProjectID != "proj_child_target" || got.Delegation.ExecutionTarget.DeviceID != "" {
+		t.Fatalf("child turn Delegation.ExecutionTarget = %+v, want project_id=proj_child_target with server-only fields stripped", got.Delegation)
 	}
 }

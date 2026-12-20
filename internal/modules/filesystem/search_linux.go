@@ -38,6 +38,7 @@ const (
 )
 
 type grepArguments struct {
+	Folder           string `json:"folder,omitempty"`
 	Path             string `json:"path"`
 	Pattern          string `json:"pattern"`
 	Regex            bool   `json:"regex"`
@@ -48,6 +49,7 @@ type grepArguments struct {
 }
 
 type findArguments struct {
+	Folder           string `json:"folder,omitempty"`
 	Path             string `json:"path"`
 	Pattern          string `json:"pattern"`
 	MaxDepth         *int   `json:"max_depth"`
@@ -100,7 +102,16 @@ func grepSearch(ctx context.Context, request *toolbroker.ToolRequest, options *O
 	if targetPath == "" {
 		targetPath = "."
 	}
-	unconfined := allowUnconfined(ctx, options.Unconfined, request)
+	resolvedOpts, resolvedPath, unconfined, err := resolveRequestWorkspace(ctx, options, request, args.Folder, targetPath, false)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	options = resolvedOpts
+	targetPath = resolvedPath
+	if targetPath == "" {
+		targetPath = "."
+	}
+	args.Path = targetPath
 	if !unconfined {
 		if err := validateRelativePath(targetPath); err != nil {
 			return toolbroker.ToolResult{}, err
@@ -464,7 +475,16 @@ func findFiles(ctx context.Context, request *toolbroker.ToolRequest, options *Op
 	if targetPath == "" {
 		targetPath = "."
 	}
-	unconfined := allowUnconfined(ctx, options.Unconfined, request)
+	resolvedOpts, resolvedPath, unconfined, err := resolveRequestWorkspace(ctx, options, request, args.Folder, targetPath, false)
+	if err != nil {
+		return toolbroker.ToolResult{}, err
+	}
+	options = resolvedOpts
+	targetPath = resolvedPath
+	if targetPath == "" {
+		targetPath = "."
+	}
+	args.Path = targetPath
 	if !unconfined {
 		if err := validateRelativePath(targetPath); err != nil {
 			return toolbroker.ToolResult{}, err

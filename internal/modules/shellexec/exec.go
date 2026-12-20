@@ -40,12 +40,23 @@ type Options struct {
 }
 
 type arguments struct {
+	Folder         string   `json:"folder,omitempty"`
 	Command        []string `json:"command"`
 	Shell          bool     `json:"shell"`
 	Cwd            string   `json:"cwd,omitempty"`
 	Background     bool     `json:"background,omitempty"`
 	TimeoutSeconds *int     `json:"timeout_seconds,omitempty"`
 	WaitSeconds    *int     `json:"wait_seconds,omitempty"`
+}
+
+type execWorkspacePlan struct {
+	workDir            string
+	subdir             string
+	profile            sandbox.Profile
+	workingDirReadOnly bool
+	readOnlyPaths      []string
+	readWritePaths     []string
+	unconfined         bool
 }
 
 type backgroundRunningResult struct {
@@ -122,7 +133,7 @@ func NewAdapter(options *Options) (toolbroker.Adapter, error) {
 		return nil, errors.New("exec: options must not be nil")
 	}
 	opts := *options
-	if !filepath.IsAbs(opts.Workspace) {
+	if opts.Workspace != "" && !filepath.IsAbs(opts.Workspace) {
 		return nil, errors.New("exec: workspace must be an absolute path")
 	}
 	if opts.Timeout <= 0 {
@@ -175,38 +186,23 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 			return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeInvalidArgument), toolbroker.Errorf(toolbroker.ResultInvalidArgument, `argument "wait_seconds" must be between 0 and 15`))
 		}
 	}
-	effectiveWS := options.Workspace
-	delegatedWorktree := false
-	if request.Delegation != nil {
-		if delegated := strings.TrimSpace(request.Delegation.WorkspaceRoot); delegated != "" && filepath.IsAbs(delegated) {
-			effectiveWS = filepath.Clean(delegated)
-			delegatedWorktree = true
-		}
-	}
-	var subdir, workDir string
-	if unconfined {
-		var err error
-		workDir, err = resolveUnconfinedWorkDir(effectiveWS, args.Cwd)
-		if err != nil {
-			return toolbroker.ToolResult{}, err
-		}
-	} else {
-		var err error
-		subdir, err = resolveSubdir(effectiveWS, args.Cwd)
-		if err != nil {
-			if args.Background {
-				code, _ := fault.InnerCodeString(err)
-				if code == "" {
-					code = string(ErrorCodeInvalidArgument)
-				}
-				return toolbroker.ToolResult{}, toolbroker.NotPerformed(code, err)
+	plan, planErr := resolveExecWorkspacePlan(request, &args, unconfined, options)
+	if planErr != nil {
+		if args.Background {
+			var np *toolbroker.NotPerformedError
+			if errors.As(planErr, &np) {
+				return toolbroker.ToolResult{}, planErr
 			}
-			return toolbroker.ToolResult{}, err
+			code, _ := fault.InnerCodeString(planErr)
+			if code == "" {
+				code = string(ErrorCodeInvalidArgument)
+			}
+			return toolbroker.ToolResult{}, toolbroker.NotPerformed(code, planErr)
 		}
-		workDir = effectiveWS
+		return toolbroker.ToolResult{}, planErr
 	}
 	if args.Background {
-		return runBackground(ctx, request, &args, workDir, subdir, unconfined, options)
+		return runBackground(ctx, request, &args, &plan, options)
 	}
 	command := args.Command[0]
 	commandArgs := slices.Clone(args.Command[1:])
@@ -232,9 +228,9 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	}
 	var spec *sandbox.Spec
 	var runCmd func(context.Context, *sandbox.Spec, string, ...string) (sandbox.Result, error)
-	if unconfined {
+	if plan.unconfined {
 		spec = &sandbox.Spec{
-			WorkingDir: workDir,
+			WorkingDir: plan.workDir,
 			AllowEnv:   unconfinedEnvironment(options.Environment, options.Vault),
 			Limits: sandbox.Limits{
 				Timeout:        timeout,
@@ -246,17 +242,14 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 			runCmd = sandbox.RunUnconfined
 		}
 	} else {
-		rwPaths := []string{effectiveWS}
-		if delegatedWorktree {
-			if commonGitDir, ok := workspace.ResolveWorktreeCommonGitDir(effectiveWS); ok {
-				rwPaths = append(rwPaths, commonGitDir)
-			}
-		}
 		spec = &sandbox.Spec{
-			WorkingDir:     effectiveWS,
-			Subdir:         subdir,
-			ReadWritePaths: rwPaths,
-			AllowEnv:       environment,
+			Profile:            plan.profile,
+			WorkingDir:         plan.workDir,
+			WorkingDirReadOnly: plan.workingDirReadOnly,
+			Subdir:             plan.subdir,
+			ReadOnlyPaths:      plan.readOnlyPaths,
+			ReadWritePaths:     plan.readWritePaths,
+			AllowEnv:           environment,
 			Limits: sandbox.Limits{
 				Timeout:        timeout,
 				MaxOutputBytes: maxOutput,
@@ -321,7 +314,145 @@ func run(ctx context.Context, request *toolbroker.ToolRequest, constraints appro
 	}, nil
 }
 
-func runBackground(ctx context.Context, request *toolbroker.ToolRequest, args *arguments, workDir, subdir string, unconfined bool, options *Options) (toolbroker.ToolResult, error) {
+func resolveExecWorkspacePlan(request *toolbroker.ToolRequest, args *arguments, unconfined bool, options *Options) (execWorkspacePlan, error) {
+	if request != nil && request.Delegation != nil {
+		if delegated := strings.TrimSpace(request.Delegation.WorkspaceRoot); delegated != "" && filepath.IsAbs(delegated) {
+			effectiveWS := filepath.Clean(delegated)
+			if unconfined {
+				workDir, err := resolveUnconfinedWorkDir(effectiveWS, args.Cwd)
+				if err != nil {
+					return execWorkspacePlan{}, err
+				}
+				return execWorkspacePlan{workDir: workDir, unconfined: true}, nil
+			}
+			relCwd, err := toolbroker.RelativePathInFolder(effectiveWS, args.Cwd)
+			if err != nil {
+				return execWorkspacePlan{}, err
+			}
+			subdir, err := resolveSubdir(effectiveWS, relCwd)
+			if err != nil {
+				return execWorkspacePlan{}, err
+			}
+			rwPaths := []string{effectiveWS}
+			if commonGitDir, ok := workspace.ResolveWorktreeCommonGitDir(effectiveWS); ok {
+				rwPaths = append(rwPaths, commonGitDir)
+			}
+			return execWorkspacePlan{
+				workDir:        effectiveWS,
+				subdir:         subdir,
+				profile:        sandbox.ProfileBase,
+				readWritePaths: rwPaths,
+			}, nil
+		}
+	}
+	if request != nil && request.ExecutionTarget != nil {
+		if request.ExecutionTarget.HasProject() && !request.ExecutionTarget.HasFolders() {
+			return execWorkspacePlan{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "project has no attached workspace folders"))
+		}
+		if request.ExecutionTarget.HasFolders() {
+			selected, _, fErr := toolbroker.ResolveStationFolder(request, args.Folder, args.Cwd)
+			if fErr != nil {
+				var np *toolbroker.NotPerformedError
+				if errors.As(fErr, &np) && np.Code == toolbroker.ErrorCodeProjectPathOutsideFolders && unconfined && strings.TrimSpace(args.Folder) == "" && filepath.IsAbs(strings.TrimSpace(args.Cwd)) {
+					workDir, err := resolveUnconfinedWorkDir("", args.Cwd)
+					if err != nil {
+						return execWorkspacePlan{}, err
+					}
+					return execWorkspacePlan{workDir: workDir, unconfined: true}, nil
+				}
+				return execWorkspacePlan{}, fErr
+			}
+			if unconfined && !selected.ReadOnly {
+				workDir, err := resolveUnconfinedWorkDir(selected.RootPath, args.Cwd)
+				if err != nil {
+					return execWorkspacePlan{}, err
+				}
+				return execWorkspacePlan{workDir: workDir, unconfined: true}, nil
+			}
+			relCwd, err := toolbroker.RelativePathInFolder(selected.RootPath, args.Cwd)
+			if err != nil {
+				return execWorkspacePlan{}, err
+			}
+			subdir, err := resolveSubdir(selected.RootPath, relCwd)
+			if err != nil {
+				return execWorkspacePlan{}, err
+			}
+			var roPaths, rwPaths []string
+			for i := range request.ExecutionTarget.Folders {
+				f := request.ExecutionTarget.Folders[i]
+				if f.Location != turn.ExecutionTargetModeStation || strings.TrimSpace(f.RootPath) == "" {
+					continue
+				}
+				if f.RootPath == selected.RootPath {
+					continue
+				}
+				if f.ReadOnly {
+					roPaths = append(roPaths, f.RootPath)
+				} else {
+					rwPaths = append(rwPaths, f.RootPath)
+				}
+			}
+			if selected.ReadOnly && len(rwPaths) == 0 {
+				return execWorkspacePlan{
+					workDir:            selected.RootPath,
+					subdir:             subdir,
+					profile:            sandbox.ProfileReadOnly,
+					workingDirReadOnly: true,
+					readOnlyPaths:      roPaths,
+				}, nil
+			}
+			if !selected.ReadOnly {
+				rwPaths = append([]string{selected.RootPath}, rwPaths...)
+			}
+			return execWorkspacePlan{
+				workDir:            selected.RootPath,
+				subdir:             subdir,
+				profile:            sandbox.ProfileBase,
+				workingDirReadOnly: selected.ReadOnly,
+				readOnlyPaths:      roPaths,
+				readWritePaths:     rwPaths,
+			}, nil
+		}
+	}
+	if strings.TrimSpace(options.Workspace) != "" {
+		effectiveWS := options.Workspace
+		if unconfined {
+			workDir, err := resolveUnconfinedWorkDir(effectiveWS, args.Cwd)
+			if err != nil {
+				return execWorkspacePlan{}, err
+			}
+			return execWorkspacePlan{workDir: workDir, unconfined: true}, nil
+		}
+		subdir, err := resolveSubdir(effectiveWS, args.Cwd)
+		if err != nil {
+			return execWorkspacePlan{}, err
+		}
+		return execWorkspacePlan{
+			workDir:        effectiveWS,
+			subdir:         subdir,
+			profile:        sandbox.ProfileBase,
+			readWritePaths: []string{effectiveWS},
+		}, nil
+	}
+	if unconfined {
+		baseDir := ""
+		if strings.TrimSpace(args.Cwd) == "" {
+			home, hErr := os.UserHomeDir()
+			if hErr != nil || !filepath.IsAbs(home) {
+				return execWorkspacePlan{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "exec requires an explicit absolute cwd or an attached project folder"))
+			}
+			baseDir = home
+		}
+		workDir, err := resolveUnconfinedWorkDir(baseDir, args.Cwd)
+		if err != nil {
+			return execWorkspacePlan{}, err
+		}
+		return execWorkspacePlan{workDir: workDir, unconfined: true}, nil
+	}
+	return execWorkspacePlan{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "exec requires a project with an attached folder"))
+}
+
+func runBackground(ctx context.Context, request *toolbroker.ToolRequest, args *arguments, plan *execWorkspacePlan, options *Options) (toolbroker.ToolResult, error) {
 	if !options.Background.Enabled {
 		return toolbroker.ToolResult{}, toolbroker.NotPerformed(string(ErrorCodeExecBackgroundDisabled),
 			toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "background exec is disabled in configuration"))
@@ -370,24 +501,28 @@ func runBackground(ctx context.Context, request *toolbroker.ToolRequest, args *a
 	}
 
 	launchRes, err := options.Jobs.Launch(ctx, &LaunchJobRequest{
-		IdempotencyKey:   request.IdempotencyKey,
-		SessionID:        request.SessionID,
-		TurnID:           request.TurnID,
-		AgentID:          request.AgentID,
-		OwnerID:          ownerID,
-		Origin:           string(request.Origin),
-		ReplyContextJSON: request.ReplyContext,
-		WakeupDepth:      request.WakeupDepth,
-		Command:          args.Command,
-		Shell:            args.Shell,
-		Cwd:              args.Cwd,
-		WorkDir:          workDir,
-		Subdir:           subdir,
-		Unconfined:       unconfined,
-		Timeout:          timeout,
-		WaitSeconds:      waitSec,
-		Tainted:          request.Tainted,
-		TaintSource:      request.TaintSource,
+		IdempotencyKey:     request.IdempotencyKey,
+		SessionID:          request.SessionID,
+		TurnID:             request.TurnID,
+		AgentID:            request.AgentID,
+		OwnerID:            ownerID,
+		Origin:             string(request.Origin),
+		ReplyContextJSON:   request.ReplyContext,
+		WakeupDepth:        request.WakeupDepth,
+		Command:            args.Command,
+		Shell:              args.Shell,
+		Cwd:                args.Cwd,
+		WorkDir:            plan.workDir,
+		Subdir:             plan.subdir,
+		Profile:            plan.profile,
+		WorkingDirReadOnly: plan.workingDirReadOnly,
+		ReadOnlyPaths:      plan.readOnlyPaths,
+		ReadWritePaths:     plan.readWritePaths,
+		Unconfined:         plan.unconfined,
+		Timeout:            timeout,
+		WaitSeconds:        waitSec,
+		Tainted:            request.Tainted,
+		TaintSource:        request.TaintSource,
 	})
 	if err != nil {
 		return toolbroker.ToolResult{}, mapBackgroundLaunchErr(err)

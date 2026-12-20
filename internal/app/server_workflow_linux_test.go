@@ -28,7 +28,7 @@ steps:
     timeout: 1m
 `
 
-func writeWorkflowServerConfig(t *testing.T) string {
+func writeWorkflowServerConfig(t *testing.T) (cfgPath, wsDir string) {
 	t.Helper()
 	definitions := t.TempDir()
 	if err := os.WriteFile(filepath.Join(definitions, "two-reads.yaml"), []byte(twoReadStepsYAML), 0o600); err != nil {
@@ -36,21 +36,25 @@ func writeWorkflowServerConfig(t *testing.T) string {
 	}
 	extra := fmt.Sprintf("workflows:\n  definitions_dir: %s\n", definitions)
 	path := writeCompositionConfig(t, compositionModelsYAML, extra)
-	workspace := loadCompositionConfig(t, path).Config.Tools.Workspace
+	workspace := t.TempDir()
 	for _, name := range []string{"first.txt", "second.txt"} {
 		if err := os.WriteFile(filepath.Join(workspace, name), []byte(name), 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	return path
+	return path, workspace
 }
 
 func TestServerHostsWorkflowRunsTheCLIStarts(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	path := writeWorkflowServerConfig(t)
+	path, workspace := writeWorkflowServerConfig(t)
 	serverResult := loadCompositionConfig(t, path)
 	serverResult.CapabilityReport = capabilitytest.Report(t, "workspace-read")
+	db := compositionDatabase(t, path)
+	originSess := "origin-sess-1"
+	createTestSession(t, db, originSess, principal.OwnerID)
+	seedTestProject(t, db, serverResult.Config.Storage.Path, principal.OwnerID, originSess, workspace)
 	srv := &compositionServer{app: buildApp(t, serverCompositionOptions(serverResult, &syncBuffer{}))}
 	t.Cleanup(func() {
 		if srv.ran != nil {
@@ -63,12 +67,10 @@ func TestServerHostsWorkflowRunsTheCLIStarts(t *testing.T) {
 
 	command := buildApp(t, commandCompositionOptions(loadCompositionConfig(t, path), &syncBuffer{}, PartWorkflows))
 	t.Cleanup(func() { _ = command.Close(context.Background()) })
-	summary, err := command.interpreter.StartConfigured(t.Context(), &workflow.ConfiguredStart{DefinitionID: "two-reads", Input: nil, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, DurableKey: ""})
+	summary, err := command.interpreter.StartConfigured(t.Context(), &workflow.ConfiguredStart{DefinitionID: "two-reads", Input: nil, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, SessionID: originSess, DurableKey: ""})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-
-	db := compositionDatabase(t, path)
 	if got, want := awaitRunEnded(t, db, summary.DurableKey), (storedRun{handler: workflow.HandlerName, state: "succeeded"}); got != want {
 		t.Fatalf("workflow run = %+v, want %+v", got, want)
 	}

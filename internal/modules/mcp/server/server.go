@@ -25,6 +25,7 @@ const (
 
 	ResourceURIBlockGoals        = "aura://goals"
 	ResourceURIBlockMemoryRecent = "aura://memory/recent"
+	ResourceURIProjects          = "aura://projects"
 
 	maxIdempotencyEntries = 1024
 )
@@ -236,6 +237,11 @@ func (s *Server) HandleRPC(ctx context.Context, req *RPCRequest, callCtx *CallCo
 						"name":     "recent_memory",
 						"mimeType": "application/json",
 					},
+					{
+						"uri":      ResourceURIProjects,
+						"name":     "projects",
+						"mimeType": "application/json",
+					},
 				},
 			},
 		}, true
@@ -397,8 +403,11 @@ func (s *Server) handleResourceRead(ctx context.Context, req *RPCRequest, callCt
 	if err := json.Unmarshal(req.Params, &params); err != nil || params.URI == "" {
 		return rpcErrorResponse(req.ID, rpcErrInvalidParams, "resource uri is required", "invalid_params")
 	}
-	if params.URI != ResourceURIBlockGoals && params.URI != ResourceURIBlockMemoryRecent {
+	if params.URI != ResourceURIBlockGoals && params.URI != ResourceURIBlockMemoryRecent && params.URI != ResourceURIProjects {
 		return rpcErrorResponse(req.ID, rpcErrForbidden, "resource uri is not allowlisted", string(ErrorCodeOperationForbidden))
+	}
+	if params.URI == ResourceURIProjects && callCtx.Caller.Class != principal.ClassOwner {
+		return rpcErrorResponse(req.ID, rpcErrForbidden, "owner principal required for aura://projects", string(ErrorCodeScopeDenied))
 	}
 	if s.resources == nil {
 		return rpcErrorResponse(req.ID, rpcErrInternal, "resource reader is not configured", string(ErrorCodeInternal))

@@ -193,10 +193,6 @@ func (w *workflowShape) seed(t *testing.T, suite *runSuite) {
 func newProductionToolRunner(t *testing.T, life *runLife, cfg *appconfig.Config, registry *auraagent.Registry) *workflow.ToolStepRunner {
 	t.Helper()
 	cfg.Storage.Path = filepath.Dir(life.plan.Database)
-	cfg.Tools.Workspace = filepath.Join(cfg.Storage.Path, "workspace")
-	if err := os.MkdirAll(cfg.Tools.Workspace, 0o700); err != nil {
-		t.Fatalf("create the tool workspace: %v", err)
-	}
 	return buildSurface(t, &surfaceInput{cfg: cfg, db: life.db, registry: registry}).runner
 }
 

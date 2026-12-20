@@ -274,8 +274,7 @@ models:
   #   default: primary
   #   compression: auxiliary
 
-# Optional: customize data directory and tool workspace.
-# Keep storage.path and tools.workspace outside each other (no nesting).
+# Optional: customize data directory.
 # storage:
 #   path: /var/lib/aura/data
 
@@ -346,7 +345,6 @@ models:
   #   default: primary
   #   compression: auxiliary
 
-# Keep storage.path and tools.workspace in separate, non-nested directories.
 storage:
   busy_timeout: 5s
   artifact_quota: 1GiB
@@ -354,7 +352,6 @@ storage:
   backup_retention: 14
 
 tools:
-  workspace: /srv/aura/workspace
   exec:
     timeout: 30s
     max_stdout_bytes: 65536

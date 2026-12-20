@@ -22,8 +22,7 @@ func writeMemoryCLIConfig(t *testing.T) string {
 	content := `version: 1
 storage:
   path: ` + dataRoot + `
-tools:
-  workspace: ` + t.TempDir() + `
+tools: {}
 skills:
   roots: [` + dataRoot + `]
 context:

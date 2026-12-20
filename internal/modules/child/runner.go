@@ -1145,6 +1145,9 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 		projection.ownerID = parent.OwnerID
 		projection.parentAgentID = cmp.Or(projection.parentAgentID, parent.AgentID)
 		projection.agentID = cmp.Or(strings.TrimSpace(run.AgentID), parent.AgentID)
+		if projection.executionTarget == nil && strings.TrimSpace(parent.ProjectID) != "" {
+			projection.executionTarget = &turn.ExecutionTarget{ProjectID: strings.TrimSpace(parent.ProjectID)}
+		}
 	} else {
 		if !errors.Is(parentErr, sql.ErrNoRows) {
 			return nil, parentErr

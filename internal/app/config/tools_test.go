@@ -26,7 +26,7 @@ func TestToolEnabledProfileRequiresToolsSection(t *testing.T) {
 func TestToolConfigAppliesDefaultsAndEnvironmentOverrides(t *testing.T) {
 	t.Setenv("AURA_TOOLS_MAX_INLINE_RESULT_BYTES", "8192")
 	t.Setenv("AURA_TOOLS_WEB_SEARCH_MAX_RESULTS", "3")
-	result, err := LoadWithOptions(writeTempConfig(t, "version: 1\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\nvision: {}\n"), execLinuxOptions(t))
+	result, err := LoadWithOptions(writeTempConfig(t, "version: 1\ntools: {}\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\nvision: {}\n"), execLinuxOptions(t))
 	if err != nil {
 		t.Fatalf("LoadWithOptions: %v", err)
 	}
@@ -58,7 +58,6 @@ func TestDeferredDiscoveryConfigDecodeAndValidation(t *testing.T) {
 		yamlDoc := strings.Join([]string{
 			"version: 1",
 			"tools:",
-			"  workspace: /srv/aura/workspace",
 			"  deferred_discovery: false",
 			"  deferred_threshold: 40",
 			"  max_hydrated_per_turn: 20",
@@ -117,4 +116,11 @@ func TestDeferredDiscoveryConfigDecodeAndValidation(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestToolsWorkspaceKeyRejected(t *testing.T) {
+	_, err := LoadWithOptions(writeTempConfig(t, "version: 1\ntools:\n  workspace: /srv/aura/workspace\nskills:\n  roots: [/srv/aura/skills]\ncontext:\n  recent_complete_turns: 5\nprofile: {}\nchildren:\n  recovery: interrupt\nvision: {}\n"), execLinuxOptions(t))
+	if err == nil || !strings.Contains(err.Error(), "tools.workspace") || !strings.Contains(err.Error(), "config_unknown_key") {
+		t.Fatalf("LoadWithOptions error = %v, want config_unknown_key for tools.workspace", err)
+	}
 }

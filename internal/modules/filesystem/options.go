@@ -34,7 +34,7 @@ type Options struct {
 }
 
 func validateOptions(options *Options) error {
-	if !filepath.IsAbs(options.Workspace) {
+	if options.Workspace != "" && !filepath.IsAbs(options.Workspace) {
 		return errors.New("filesystem: workspace must be an absolute path")
 	}
 	if options.MaxFileBytes <= 0 {

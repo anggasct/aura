@@ -263,8 +263,16 @@ func (s *Store) createRun(ctx context.Context, create *runCreate) (*RunSummary, 
 	}
 	if err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
 		q := sqlite.Conn(ctx, s.db)
+		var inheritedProjectID string
+		if strings.TrimSpace(origin.SessionID) != "" {
+			var pid sql.NullString
+			if scanErr := q.QueryRowContext(ctx, `SELECT project_id FROM session WHERE id = ? AND owner_id = ?`, origin.SessionID, origin.PrincipalID).Scan(&pid); scanErr == nil && pid.Valid {
+				inheritedProjectID = strings.TrimSpace(pid.String)
+			}
+		}
 		if err := s.sessions.CreateSession(ctx, &turn.Session{
 			ID: RunSessionID(summary.ID), OwnerID: origin.PrincipalID, AgentID: origin.AgentID,
+			ProjectID: inheritedProjectID,
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			if fault.HasCode(err, turnstore.ErrorCodeSessionIDConflict) {
@@ -357,11 +365,12 @@ type stepSession struct {
 	ID        string
 	OwnerID   string
 	PersonaID string
+	ProjectID string
 }
 
 func (s *Store) createStepSession(ctx context.Context, session *stepSession) error {
 	now := time.Now().UTC()
-	err := s.sessions.CreateSession(ctx, &turn.Session{ID: session.ID, OwnerID: session.OwnerID, AgentID: session.PersonaID, CreatedAt: now, UpdatedAt: now})
+	err := s.sessions.CreateSession(ctx, &turn.Session{ID: session.ID, OwnerID: session.OwnerID, AgentID: session.PersonaID, ProjectID: session.ProjectID, CreatedAt: now, UpdatedAt: now})
 	if err != nil && !fault.HasCode(err, turnstore.ErrorCodeSessionIDConflict) {
 		return sqlite.Classify(fmt.Errorf("create step session: %w", err))
 	}

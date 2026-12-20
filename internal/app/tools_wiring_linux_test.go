@@ -32,6 +32,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret/secrettest"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
@@ -99,8 +100,9 @@ func newGateFixture(t *testing.T, report capability.Report, approve bool) *gateF
 	if err := turnstore.NewSessionService(db).Create(t.Context(), &session); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
+	seedTestProject(t, db, dataRoot, "owner-1", "session-1", fixture.workspace)
 	cfg := appconfig.Default()
-	cfg.Tools.Workspace = fixture.workspace
+	cfg.Storage.Path = dataRoot
 	executor, err := newTestToolExecutor(&toolExecutorInput{
 		result:       &appconfig.LoadResult{Config: &cfg, CapabilityReport: report},
 		db:           db,
@@ -124,7 +126,7 @@ func newGateFixture(t *testing.T, report capability.Report, approve bool) *gateF
 
 func (f *gateFixture) call(tool, arguments string, capabilities ...string) (json.RawMessage, error) {
 	res, err := f.executor.Execute(context.Background(), &harness.BuiltinToolRequest{
-		RequestID: "call-" + tool, TurnID: "turn-1", SessionID: "session-1", PrincipalID: "owner-1",
+		RequestID: "call-" + tool, TurnID: "turn-1", SessionID: "session-1", PrincipalID: "owner-1", PrincipalClass: principal.ClassOwner,
 		ToolName: tool, ToolVersion: "v1", Arguments: json.RawMessage(arguments),
 		Capabilities: capabilities, Trust: string(approval.TrustDerivedUntrusted),
 		IdempotencyKey: "test/" + tool, EventInvocation: "inv-1", EventBranch: "main", EventAuthor: "agent",
@@ -307,13 +309,19 @@ func TestBuiltinToolExecutorComposesBrokerAdapters(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "note.txt"), []byte("hello"), 0o600); err != nil {
 		t.Fatalf("write fixture: %v", err)
 	}
-	db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "aura.db"), sqlite.Options{})
+	dataRoot := t.TempDir()
+	sqlitetest.Seed(t, filepath.Join(dataRoot, "aura.db"), Schemas()...)
+	db, err := sqlite.Open(t.Context(), filepath.Join(dataRoot, "aura.db"), sqlite.Options{})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	if err := turnstore.NewSessionService(db).Create(t.Context(), &turn.Session{ID: "session-1", OwnerID: "owner-1"}); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	seedTestProject(t, db, dataRoot, "owner-1", "session-1", workspace)
 	cfg := appconfig.Default()
-	cfg.Tools.Workspace = workspace
+	cfg.Storage.Path = dataRoot
 	var observations []toolbroker.Observation
 	executor, err := newTestToolExecutor(&toolExecutorInput{
 		result:       &appconfig.LoadResult{Config: &cfg, CapabilityReport: capabilitytest.All(t)},
@@ -342,15 +350,16 @@ func TestBuiltinToolExecutorComposesBrokerAdapters(t *testing.T) {
 		}
 	}
 	output, err := executor.Execute(t.Context(), &harness.BuiltinToolRequest{
-		RequestID:    "call-1",
-		TurnID:       "turn-1",
-		SessionID:    "session-1",
-		PrincipalID:  "owner-1",
-		ToolName:     "read_file",
-		ToolVersion:  "v1",
-		Arguments:    json.RawMessage(`{"path":"note.txt"}`),
-		Capabilities: []string{"workspace-read"},
-		Trust:        string(approval.TrustDerivedUntrusted),
+		RequestID:      "call-1",
+		TurnID:         "turn-1",
+		SessionID:      "session-1",
+		PrincipalID:    "owner-1",
+		PrincipalClass: principal.ClassOwner,
+		ToolName:       "read_file",
+		ToolVersion:    "v1",
+		Arguments:      json.RawMessage(`{"path":"note.txt"}`),
+		Capabilities:   []string{"workspace-read"},
+		Trust:          string(approval.TrustDerivedUntrusted),
 	})
 	if err != nil {
 		t.Fatalf("execute read_file: %v", err)
@@ -388,8 +397,8 @@ func TestBuiltinToolExecutorSpillsOversizedResultsToArtifacts(t *testing.T) {
 	if err := turnstore.NewSessionService(db).Create(t.Context(), &sess); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
+	seedTestProject(t, db, "", "owner-1", "session-1", workspace)
 	cfg := appconfig.Default()
-	cfg.Tools.Workspace = workspace
 	cfg.Tools.MaxInlineResultBytes = 256
 	executor, err := newTestToolExecutor(&toolExecutorInput{
 		result:       &appconfig.LoadResult{Config: &cfg, CapabilityReport: capabilitytest.All(t)},
@@ -407,6 +416,7 @@ func TestBuiltinToolExecutorSpillsOversizedResultsToArtifacts(t *testing.T) {
 		TurnID:          "turn-1",
 		SessionID:       "session-1",
 		PrincipalID:     "owner-1",
+		PrincipalClass:  principal.ClassOwner,
 		ToolName:        "read_file",
 		ToolVersion:     "v1",
 		Arguments:       json.RawMessage(`{"path":"big.txt"}`),
@@ -469,8 +479,9 @@ func TestBuiltinToolExecutorRedactsConfiguredSecretAcrossBoundaries(t *testing.T
 	if err := turnstore.NewSessionService(db).Create(t.Context(), &session); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
+	seedTestProject(t, db, dataRoot, "owner-1", "session-secret", workspace)
 	cfg := appconfig.Default()
-	cfg.Tools.Workspace = workspace
+	cfg.Storage.Path = dataRoot
 	cfg.Tools.WebSearch.Provider = "brave"
 	cfg.Tools.WebSearch.CredentialRef = secrettest.Ref("env://AURA_TEST_TOOL_SECRET")
 	cfg.Tools.MaxInlineResultBytes = 512
@@ -496,6 +507,7 @@ func TestBuiltinToolExecutorRedactsConfiguredSecretAcrossBoundaries(t *testing.T
 		TurnID:          "turn-secret",
 		SessionID:       "session-secret",
 		PrincipalID:     "owner-1",
+		PrincipalClass:  principal.ClassOwner,
 		ToolName:        "write_file",
 		ToolVersion:     "v1",
 		Arguments:       json.RawMessage(`{"path":"out.txt","content":"tool-secret-7f3a9d1c"}`),
@@ -534,6 +546,7 @@ func TestBuiltinToolExecutorRedactsConfiguredSecretAcrossBoundaries(t *testing.T
 		TurnID:         "turn-secret",
 		SessionID:      "session-secret",
 		PrincipalID:    "owner-1",
+		PrincipalClass: principal.ClassOwner,
 		ToolName:       "write_file",
 		ToolVersion:    "v1",
 		Arguments:      json.RawMessage(`{"path":"out.txt","content":"safe"}`),
@@ -554,6 +567,7 @@ func TestBuiltinToolExecutorRedactsConfiguredSecretAcrossBoundaries(t *testing.T
 		TurnID:         "turn-secret",
 		SessionID:      "session-secret",
 		PrincipalID:    "owner-1",
+		PrincipalClass: principal.ClassOwner,
 		ToolName:       "read_file",
 		ToolVersion:    "v1",
 		Arguments:      json.RawMessage(`{"path":"secret.txt"}`),
@@ -595,7 +609,6 @@ func TestWiringRegistersEveryBuiltinAdapter(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	cfg := appconfig.Default()
-	cfg.Tools.Workspace = t.TempDir()
 	executor, err := newTestToolExecutor(&toolExecutorInput{
 		result:       &appconfig.LoadResult{Config: &cfg, CapabilityReport: capabilitytest.All(t)},
 		db:           db,
@@ -627,8 +640,9 @@ func TestWiringConnectsEffectJournalAndEventPublisher(t *testing.T) {
 	if err := turnstore.NewSessionService(db).Create(t.Context(), &sess); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
+	seedTestProject(t, db, dataRoot, "owner-1", "session-1", workspace)
 	cfg := appconfig.Default()
-	cfg.Tools.Workspace = workspace
+	cfg.Storage.Path = dataRoot
 	bus := turn.NewEventBus(slog.New(slog.DiscardHandler))
 	sub := make(chan *turn.Event, 8)
 	if err := bus.Subscribe(func(ev *turn.Event) {
@@ -656,6 +670,7 @@ func TestWiringConnectsEffectJournalAndEventPublisher(t *testing.T) {
 		TurnID:          "turn-1",
 		SessionID:       "session-1",
 		PrincipalID:     "owner-1",
+		PrincipalClass:  principal.ClassOwner,
 		ToolName:        "write_file",
 		ToolVersion:     "v1",
 		Arguments:       json.RawMessage(`{"path":"out.txt","content":"hello"}`),
@@ -690,7 +705,6 @@ func TestEveryConfiguredWebSearchProviderBuildsAnAdapter(t *testing.T) {
 	for _, provider := range search.Providers() {
 		t.Run(provider, func(t *testing.T) {
 			cfg := appconfig.Default()
-			cfg.Tools.Workspace = t.TempDir()
 			cfg.Tools.WebSearch = search.Config{
 				Provider:      provider,
 				CredentialRef: search.DefaultCredentialRef(provider),
@@ -730,7 +744,6 @@ func TestSearXNGToolsConfigReachesALoopbackServerThroughTheExecutorAdapters(t *t
 	}))
 	defer server.Close()
 	cfg := appconfig.Default()
-	cfg.Tools.Workspace = t.TempDir()
 	cfg.Tools.WebSearch = search.Config{
 		Provider:      search.ProviderSearXNG,
 		Endpoint:      server.URL + "/search",
@@ -782,7 +795,6 @@ func TestSearXNGToolsConfigReachesALoopbackServerThroughTheExecutorAdapters(t *t
 func TestExecutorRejectsASearchEndpointItCannotParse(t *testing.T) {
 	t.Parallel()
 	cfg := appconfig.Default()
-	cfg.Tools.Workspace = t.TempDir()
 	cfg.Tools.WebSearch = search.Config{Provider: search.ProviderSearXNG, Endpoint: "http://localhost:8888/search", MaxResults: 5}
 	db := sqlitetest.OpenMigrated(t, Schemas()...)
 	if _, err := newTestToolExecutor(&toolExecutorInput{

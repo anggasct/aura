@@ -41,12 +41,8 @@ access:
 func writeCompositionConfig(t *testing.T, models, extra string) string {
 	t.Helper()
 	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
-	if err := os.MkdirAll(workspace, 0o700); err != nil {
-		t.Fatalf("mkdir workspace: %v", err)
-	}
 	dataRoot := filepath.Join(root, "data")
-	content := fmt.Sprintf("version: 1\nstorage:\n  path: %s\ntools:\n  workspace: %s\n", dataRoot, workspace) + models + extra
+	content := fmt.Sprintf("version: 1\nstorage:\n  path: %s\ntools: {}\n", dataRoot) + models + extra
 	path := filepath.Join(root, "aura.yaml")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -385,8 +381,7 @@ func TestMCPCloseWithoutRunClosesSubprocesses(t *testing.T) {
 func TestCompositionChatWithToolsAndNoEnabledCapabilities(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	extra := fmt.Sprintf("tools:\n  workspace: %s\n", t.TempDir())
-	result := loadCompositionConfig(t, writeChatCompositionConfig(t, extra))
+	result := loadCompositionConfig(t, writeChatCompositionConfig(t, "tools: {}\n"))
 	app := buildApp(t, chatCompositionOptions(result, &syncBuffer{}))
 	if err := app.Run(t.Context()); err != nil {
 		t.Fatalf("Run: %v", err)

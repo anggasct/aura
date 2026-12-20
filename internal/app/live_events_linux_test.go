@@ -47,13 +47,7 @@ func TestBuildRelaysAnEffectfulToolRequestToTheTurnSubscriber(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create the session: %v", err)
 	}
-	grant := principal.StandingGrant{
-		PrincipalID: liveEventsPrincipal, AgentID: "desk", ToolName: "write_file",
-		GrantedBy: principal.OwnerID, GrantedAt: now, ExpiresAt: now.Add(time.Hour),
-	}
-	if _, err := principal.NewStandingGrantStore(b.db).Grant(t.Context(), &grant); err != nil {
-		t.Fatalf("Grant: %v", err)
-	}
+	seedTestProject(t, b.db, result.Config.Storage.Path, principal.OwnerID, liveEventsSession, t.TempDir())
 	if err := b.group.Start(t.Context()); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -64,8 +58,8 @@ func TestBuildRelaysAnEffectfulToolRequestToTheTurnSubscriber(t *testing.T) {
 	go func() {
 		defer close(kinds)
 		for ev, err := range b.engine.Run(ctx, &turn.TurnRequest{
-			TurnID: liveEventsTurn, SessionID: liveEventsSession, PrincipalID: liveEventsPrincipal,
-			PrincipalClass: principal.ClassTrusted, Origin: turn.OriginInternal, AgentID: "desk",
+			TurnID: liveEventsTurn, SessionID: liveEventsSession, PrincipalID: principal.OwnerID,
+			PrincipalClass: principal.ClassOwner, Origin: turn.OriginInternal, AgentID: "main",
 			Parts: []runtimeingress.InputPart{{Text: "hi"}},
 		}) {
 			if err != nil {
@@ -77,8 +71,8 @@ func TestBuildRelaysAnEffectfulToolRequestToTheTurnSubscriber(t *testing.T) {
 	model.awaitFirstCall(t)
 
 	if _, err := b.builtin.Execute(t.Context(), &harness.BuiltinToolRequest{
-		RequestID: "call-write", TurnID: liveEventsTurn, SessionID: liveEventsSession, PrincipalID: liveEventsPrincipal,
-		PrincipalClass: principal.ClassTrusted, AgentID: "desk", ToolName: "write_file", ToolVersion: "v1",
+		RequestID: "call-write", TurnID: liveEventsTurn, SessionID: liveEventsSession, PrincipalID: principal.OwnerID,
+		PrincipalClass: principal.ClassOwner, AgentID: "main", ToolName: "write_file", ToolVersion: "v1",
 		Arguments: json.RawMessage(`{"path":"out.txt","content":"hello"}`), Capabilities: []string{"workspace-write"},
 		Trust: "owner_input", Deadline: time.Now().Add(time.Minute), IdempotencyKey: "live/write",
 		EventInvocation: "inv-live", EventBranch: "main", EventAuthor: "agent",

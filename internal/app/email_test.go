@@ -45,8 +45,7 @@ func writeEmailRuntimeConfig(t *testing.T) string {
 	content := `version: 1
 storage:
   path: ` + root + `
-tools:
-  workspace: ` + t.TempDir() + `
+tools: {}
 owner:
   identities:
     - email:` + emailOwnerSender + `

@@ -60,19 +60,24 @@ access:
       max_turns_per_minute: 50
 `
 
-func writeDeskServerConfig(t *testing.T) string {
+func writeDeskServerConfig(t *testing.T) (cfgPath, wsDir string) {
 	t.Helper()
 	definitions := t.TempDir()
 	if err := os.WriteFile(filepath.Join(definitions, "desk-reads.yaml"), []byte(deskReadsYAML), 0o600); err != nil {
 		t.Fatalf("write definition: %v", err)
 	}
+	ownerReadsYAML := strings.ReplaceAll(deskReadsYAML, "id: desk-reads", "id: owner-reads")
+	ownerReadsYAML = strings.ReplaceAll(ownerReadsYAML, "run_as: desk", "run_as: main")
+	if err := os.WriteFile(filepath.Join(definitions, "owner-reads.yaml"), []byte(ownerReadsYAML), 0o600); err != nil {
+		t.Fatalf("write owner definition: %v", err)
+	}
 	extra := deskPersonaYAML + fmt.Sprintf("workflows:\n  definitions_dir: %s\n", definitions)
 	path := writeCompositionConfig(t, compositionModelsYAML, extra)
-	workspace := loadCompositionConfig(t, path).Config.Tools.Workspace
+	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "desk.txt"), []byte("desk"), 0o600); err != nil {
 		t.Fatalf("write desk.txt: %v", err)
 	}
-	return path
+	return path, workspace
 }
 
 func createTestSession(t *testing.T, db *sql.DB, id, owner string) {
@@ -101,7 +106,7 @@ func executeWorkflowTool(t *testing.T, executor *harness.BrokerExecutor, tool st
 func TestServerWorkflowToolsStartARunOnTheDefaultConfiguration(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	path := writeDeskServerConfig(t)
+	path, workspace := writeDeskServerConfig(t)
 	result := loadCompositionConfig(t, path)
 	result.CapabilityReport = capabilitytest.Report(t, "workspace-read")
 	srv := &compositionServer{app: buildApp(t, serverCompositionOptions(result, &syncBuffer{}))}
@@ -115,11 +120,12 @@ func TestServerWorkflowToolsStartARunOnTheDefaultConfiguration(t *testing.T) {
 	srv.run(t)
 
 	db := compositionDatabase(t, path)
-	caller := &workflow.Caller{SessionID: "desk/discord:friend/dm", PrincipalID: "friend", PrincipalClass: principal.ClassTrusted, AgentID: "desk"}
+	caller := &workflow.Caller{SessionID: "owner/app/dm", PrincipalID: principal.OwnerID, PrincipalClass: principal.ClassOwner, AgentID: "main"}
 	createTestSession(t, db, caller.SessionID, caller.PrincipalID)
+	seedTestProject(t, db, result.Config.Storage.Path, principal.OwnerID, caller.SessionID, workspace)
 
 	var started workflow.RunState
-	if err := json.Unmarshal(executeWorkflowTool(t, srv.app.builtin, "workflow_start", caller, `{"id":"desk-reads"}`), &started); err != nil || started.RunID == "" {
+	if err := json.Unmarshal(executeWorkflowTool(t, srv.app.builtin, "workflow_start", caller, `{"id":"owner-reads"}`), &started); err != nil || started.RunID == "" {
 		t.Fatalf("workflow_start = %+v, %v", started, err)
 	}
 	var durableKey string
@@ -214,7 +220,7 @@ func TestServerPostsWorkflowCompletionsOnTheDefaultConfiguration(t *testing.T) {
 func TestServerStartsScheduledWorkflowsOnTheDefaultConfiguration(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
-	path := writeWorkflowServerConfig(t)
+	path, _ := writeWorkflowServerConfig(t)
 	result := loadCompositionConfig(t, path)
 	result.CapabilityReport = capabilitytest.Report(t, "workspace-read")
 	b := newBuild(serverCompositionOptions(result, &syncBuffer{}))
@@ -325,7 +331,7 @@ func TestServerOffersAProposalCardOnTheDefaultConfiguration(t *testing.T) {
 				return nil
 			}
 			t.Cleanup(func() { deliverText, deliverTelegramText = previousDiscord, previousTelegram })
-			path := writeWorkflowServerConfig(t)
+			path, ws := writeWorkflowServerConfig(t)
 			result := loadCompositionConfig(t, path)
 			result.CapabilityReport = capabilitytest.Report(t, "workspace-read")
 			result.Config.Channels.Discord.Accounts = []discord.Account{{Name: "front"}}
@@ -351,6 +357,7 @@ func TestServerOffersAProposalCardOnTheDefaultConfiguration(t *testing.T) {
 				}
 			}
 			createTestSession(t, b.db, owner.SessionID, owner.PrincipalID)
+			seedTestProject(t, b.db, result.Config.Storage.Path, principal.OwnerID, owner.SessionID, ws)
 			if err := b.group.Start(t.Context()); err != nil {
 				t.Fatalf("start the lifecycle: %v", err)
 			}

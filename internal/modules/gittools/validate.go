@@ -158,6 +158,18 @@ func containsControlOrNUL(s string) bool {
 	return false
 }
 
+func validateOptionalFolderArg(value map[string]any) error {
+	raw, ok := value["folder"]
+	if !ok {
+		return nil
+	}
+	s, ok := raw.(string)
+	if !ok || strings.TrimSpace(s) == "" || len(s) > 64 {
+		return errors.New(`argument "folder" must be a non-empty string up to 64 bytes`)
+	}
+	return nil
+}
+
 func validateOptionalRepoPathArg(value map[string]any) error {
 	raw, ok := value["repo_path"]
 	if !ok {
@@ -256,7 +268,10 @@ func validateGitStatusArgs(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "repo_path", "include_untracked"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "repo_path", "include_untracked"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalFolderArg(value); err != nil {
 		return nil, err
 	}
 	if err := validateOptionalRepoPathArg(value); err != nil {
@@ -273,7 +288,10 @@ func validateGitDiffArgs(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "repo_path", "staged", "base_ref", "head_ref", "paths", "max_bytes", "max_lines"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "repo_path", "staged", "base_ref", "head_ref", "paths", "max_bytes", "max_lines"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalFolderArg(value); err != nil {
 		return nil, err
 	}
 	if err := validateOptionalRepoPathArg(value); err != nil {
@@ -326,7 +344,10 @@ func validateGitLogArgs(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "repo_path", "ref", "limit", "path"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "repo_path", "ref", "limit", "path"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalFolderArg(value); err != nil {
 		return nil, err
 	}
 	if err := validateOptionalRepoPathArg(value); err != nil {
@@ -361,7 +382,10 @@ func validateGitBranchArgs(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "repo_path", "action", "name", "from_ref"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "repo_path", "action", "name", "from_ref"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalFolderArg(value); err != nil {
 		return nil, err
 	}
 	if err := validateOptionalRepoPathArg(value); err != nil {
@@ -401,7 +425,10 @@ func validateGitCommitArgs(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "repo_path", "message", "paths", "staged_only"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "repo_path", "message", "paths", "staged_only"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalFolderArg(value); err != nil {
 		return nil, err
 	}
 	if err := validateOptionalRepoPathArg(value); err != nil {
@@ -434,7 +461,10 @@ func validateGitPushArgs(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := tools.RejectUnknown(value, "repo_path", "remote", "branch", "set_upstream"); err != nil {
+	if err := tools.RejectUnknown(value, "folder", "repo_path", "remote", "branch", "set_upstream"); err != nil {
+		return nil, err
+	}
+	if err := validateOptionalFolderArg(value); err != nil {
 		return nil, err
 	}
 	if err := validateOptionalRepoPathArg(value); err != nil {

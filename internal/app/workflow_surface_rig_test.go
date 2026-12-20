@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -19,6 +18,7 @@ import (
 	kitapproval "github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/telemetry"
@@ -61,12 +61,13 @@ func (l *observationLog) record(observation toolbroker.Observation) {
 }
 
 type surfaceInput struct {
-	cfg      *appconfig.Config
-	result   *appconfig.LoadResult
-	db       *sql.DB
-	registry *auraagent.Registry
-	owner    *workflowOwnerCards
-	logger   *slog.Logger
+	cfg       *appconfig.Config
+	result    *appconfig.LoadResult
+	db        *sql.DB
+	registry  *auraagent.Registry
+	owner     *workflowOwnerCards
+	logger    *slog.Logger
+	workspace string
 }
 
 type surfaceRig struct {
@@ -142,6 +143,11 @@ func buildSurface(t *testing.T, in *surfaceInput) *surfaceRig {
 		access:    newAccessPolicy(registry, in.db, nil),
 		reachable: kitapproval.Reachable(targets),
 	}
+	wsDir := in.workspace
+	if wsDir == "" {
+		wsDir = t.TempDir()
+	}
+	seedTestProject(t, in.db, result.Config.Storage.Path, principal.OwnerID, "", wsDir)
 	executor, err := newTestToolExecutor(&toolExecutorInput{
 		result: result, db: in.db, artifactRoot: artifactRoot, logger: slog.New(slog.DiscardHandler), wiring: wiring,
 		events: turn.NewEventBus(slog.New(slog.DiscardHandler)),
@@ -156,7 +162,7 @@ func buildSurface(t *testing.T, in *surfaceInput) *surfaceRig {
 	if err != nil {
 		t.Fatalf("NewToolStepRunner: %v", err)
 	}
-	rig.runner, rig.executor, rig.route, rig.workspace = runner, executor, route, result.Config.Tools.Workspace
+	rig.runner, rig.executor, rig.route, rig.workspace = runner, executor, route, wsDir
 	return rig
 }
 
@@ -169,12 +175,8 @@ type surfaceRigOptions struct {
 func newSurfaceRig(t *testing.T, opts *surfaceRigOptions) *surfaceRig {
 	t.Helper()
 	dir := t.TempDir()
-	workspace := filepath.Join(dir, "workspace")
-	if err := os.MkdirAll(workspace, 0o700); err != nil {
-		t.Fatalf("mkdir workspace: %v", err)
-	}
+	workspace := t.TempDir()
 	cfg := appconfig.Default()
-	cfg.Tools.Workspace = workspace
 	cfg.Storage.Path = dir
 	if opts.configure != nil {
 		opts.configure(&cfg)
@@ -185,5 +187,5 @@ func newSurfaceRig(t *testing.T, opts *surfaceRigOptions) *surfaceRig {
 		t.Fatalf("open db: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return buildSurface(t, &surfaceInput{cfg: &cfg, db: db, owner: opts.owner, logger: opts.logger})
+	return buildSurface(t, &surfaceInput{cfg: &cfg, db: db, owner: opts.owner, logger: opts.logger, workspace: workspace})
 }

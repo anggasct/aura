@@ -17,8 +17,7 @@ func writePersonaEvalConfig(t *testing.T, instructions, publicTools string) stri
 	content := `version: 1
 storage:
   path: ` + root + `
-tools:
-  workspace: ` + t.TempDir() + `
+tools: {}
 agents:
   definitions:
     - id: lobby

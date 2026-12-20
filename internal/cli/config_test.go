@@ -42,7 +42,7 @@ func TestConfigCheckReportsOKAndFailures(t *testing.T) {
 	}{
 		{name: "valid", path: "../../testdata/config/valid.yaml", wantCode: 0, wantOut: "config ok: valid.yaml\n"},
 		{name: "invalid", path: twoProblems, wantCode: 1, wantErr: []string{"server.typo (line 3, column 3): config_unknown_key", "logging.other (line 5, column 3): config_unknown_key"}},
-		{name: "workspace inside the data directory", path: nested, wantCode: 1, wantErr: []string{"tools.workspace (line 3, column 14): config_invalid", workspace, data, "set tools.workspace to a directory outside the data directory"}},
+		{name: "removed tools.workspace rejected as unknown key", path: nested, wantCode: 1, wantErr: []string{"tools.workspace (line 3, column 3): config_unknown_key"}},
 		{name: "explicit path missing", path: missing, wantCode: 1, wantErr: []string{"file not found: " + missing}},
 	}
 	for _, tc := range cases {
