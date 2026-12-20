@@ -1373,7 +1373,10 @@ func (b *staffDelegationBackend) PrepareCancelAll(ctx context.Context, parentSes
 }
 
 func (b *staffDelegationBackend) CancelDurable(ctx context.Context, durableKey string) error {
-	if b == nil || strings.TrimSpace(durableKey) == "" {
+	if b == nil {
+		return errors.New("staff delegation backend is not initialized")
+	}
+	if strings.TrimSpace(durableKey) == "" {
 		return nil
 	}
 	if b.childMod != nil {
@@ -1474,7 +1477,10 @@ func newCommandCenterClarificationCanceller(db *sql.DB, rt durable.Runtime) comm
 }
 
 func (c *commandCenterClarificationCanceller) Cancel(ctx context.Context, clarificationID string) error {
-	if c == nil || c.store == nil || strings.TrimSpace(clarificationID) == "" {
+	if c == nil || c.store == nil {
+		return errors.New("command center clarification canceller is not initialized")
+	}
+	if strings.TrimSpace(clarificationID) == "" {
 		return nil
 	}
 	id := strings.TrimSpace(clarificationID)
@@ -2721,7 +2727,7 @@ type stage1ProfileConsolidatorHolder struct {
 
 func (h *stage1ProfileConsolidatorHolder) ConsolidateStage1(ctx context.Context, ownerID string, agents []string) error {
 	if h == nil {
-		return nil
+		return errors.New("stage1 profile consolidator holder is not initialized")
 	}
 	c := h.target.Load()
 	if c == nil {
@@ -2887,7 +2893,10 @@ type compactionLiveWindow struct {
 }
 
 func (w *compactionLiveWindow) CompactedUpTo(ctx context.Context, sessionID string) (endSequence uint64, compacted bool, err error) {
-	if w == nil || !w.enabled || w.events == nil || strings.TrimSpace(sessionID) == "" {
+	if w == nil {
+		return 0, false, errors.New("compaction live window is not initialized")
+	}
+	if !w.enabled || w.events == nil || strings.TrimSpace(sessionID) == "" {
 		return 0, false, nil
 	}
 	rows, err := w.events.LatestByKind(ctx, sessionID, compaction.SummaryKind, compactionLiveWindowScanLimit)
@@ -4105,7 +4114,7 @@ func (r *erasureRuns) settings() (live func(ctx context.Context, db *sql.DB, pri
 
 func (r *erasureRuns) stop(ctx context.Context, db *sql.DB, principalID string) ([]string, error) {
 	if r == nil {
-		return nil, nil
+		return nil, errors.New("erasure runs tracker is not initialized")
 	}
 	canceller := r.canceller.Load()
 	if canceller == nil {
@@ -4150,7 +4159,7 @@ type liveRunCancellerAdapter struct {
 
 func (a *liveRunCancellerAdapter) CancelForPrincipal(ctx context.Context, principalID string) ([]string, error) {
 	if a == nil || a.runs == nil {
-		return nil, nil
+		return nil, errors.New("live run canceller adapter is not initialized")
 	}
 	return a.runs.stop(ctx, a.db, principalID)
 }
@@ -5563,7 +5572,10 @@ type delegationReceiptHook struct {
 }
 
 func (h *delegationReceiptHook) OnEffectSettled(ctx context.Context, intent *effect.Intent) error {
-	if h == nil || h.store == nil || intent == nil {
+	if h == nil || h.store == nil {
+		return errors.New("delegation receipt hook is not initialized")
+	}
+	if intent == nil {
 		return nil
 	}
 	settledAt := intent.UpdatedAt
@@ -5638,7 +5650,7 @@ type a2aTaskLedgerAdapter struct {
 
 func (a *a2aTaskLedgerAdapter) RecordInboundTask(ctx context.Context, id, personaID, state string, at time.Time) error {
 	if a == nil || a.store == nil {
-		return nil
+		return errors.New("a2a task ledger adapter is not initialized")
 	}
 	return a.store.CreateTask(ctx, &federation.Task{
 		ID:          id,
@@ -5655,7 +5667,7 @@ func (a *a2aTaskLedgerAdapter) RecordInboundTask(ctx context.Context, id, person
 
 func (a *a2aTaskLedgerAdapter) UpdateInboundTaskState(ctx context.Context, id, state string, at time.Time) error {
 	if a == nil || a.store == nil {
-		return nil
+		return errors.New("a2a task ledger adapter is not initialized")
 	}
 	return a.store.UpdateTaskState(ctx, id, state, "", "", at)
 }
@@ -6031,7 +6043,10 @@ type broadcastFallbackNotifier struct {
 }
 
 func (f *broadcastFallbackNotifier) NotifyOwnerFallback(ctx context.Context, eventType, refID, priority string) error {
-	if f == nil || f.broadcaster == nil {
+	if f == nil {
+		return errors.New("broadcast fallback notifier is not initialized")
+	}
+	if f.broadcaster == nil {
 		return nil
 	}
 	dest := strings.TrimSpace(f.ownerDestination)
@@ -6479,7 +6494,10 @@ type appTelephonyAuditAdapter struct {
 }
 
 func (a *appTelephonyAuditAdapter) RecordTelephonyAudit(ctx context.Context, ownerID, callID, action string, _ map[string]any) error {
-	if a == nil || a.logger == nil {
+	if a == nil {
+		return errors.New("telephony audit adapter is not initialized")
+	}
+	if a.logger == nil {
 		return nil
 	}
 	a.logger.InfoContext(ctx, "telephony audit event",
@@ -6496,7 +6514,10 @@ type appTelephonyPushAdapter struct {
 }
 
 func (a *appTelephonyPushAdapter) SendIncomingCall(ctx context.Context, ownerID string, payload *telephony.IncomingCallPush) error {
-	if a == nil || a.push == nil || payload == nil {
+	if a == nil {
+		return errors.New("telephony push adapter is not initialized")
+	}
+	if a.push == nil || payload == nil {
 		return nil
 	}
 	return a.push.EnqueueForOwner(ctx, ownerID, appdevice.PushEventIncomingCall, payload.CallID, "high", "telephony:"+payload.CallID)
@@ -6845,7 +6866,10 @@ type appTalkTaintRecorder struct {
 }
 
 func (r *appTalkTaintRecorder) RecordSessionTaint(ctx context.Context, sessionID string, mark turn.TaintMark) error {
-	if r == nil || r.events == nil || strings.TrimSpace(sessionID) == "" {
+	if r == nil || r.events == nil {
+		return errors.New("talk taint recorder is not initialized")
+	}
+	if strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
 	nowFn := r.now
@@ -7193,7 +7217,10 @@ type appCanvasEventRecorder struct {
 }
 
 func (r *appCanvasEventRecorder) RecordCanvasInteraction(ctx context.Context, ownerID, sessionID string, ev *canvas.InteractionEvent) error {
-	if r == nil || r.turns == nil || ev == nil || strings.TrimSpace(sessionID) == "" {
+	if r == nil || r.turns == nil {
+		return errors.New("canvas event recorder is not initialized")
+	}
+	if ev == nil || strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
 	payload, err := json.Marshal(ev)
@@ -9048,7 +9075,7 @@ func (a *mcpPluginRuntimeAdapter) UpsertPlugin(ctx context.Context, active *plug
 
 func (a *mcpPluginRuntimeAdapter) RemovePlugin(ctx context.Context, id string, drainGrace time.Duration) error {
 	if a == nil || a.mod == nil {
-		return nil
+		return fault.New(plugin.ErrStorage, "mcp plugin runtime is not configured")
 	}
 	return a.mod.RemovePlugin(ctx, id, drainGrace)
 }
@@ -11602,7 +11629,7 @@ func (b *durableApprovalBridge) openDirectApprovalCard(ctx context.Context, req 
 
 func (b *durableApprovalBridge) ExpireCard(ctx context.Context, tokenID string, now time.Time) error {
 	if b == nil || b.store == nil {
-		return nil
+		return errors.New("durable approval bridge is not initialized")
 	}
 	transitioned, card, err := b.store.TransitionCardTerminal(ctx, tokenID, durable.ApprovalCardStateExpired, now)
 	if err != nil || !transitioned || card == nil {
@@ -11618,7 +11645,7 @@ func (b *durableApprovalBridge) ExpireCard(ctx context.Context, tokenID string, 
 
 func (b *durableApprovalBridge) CancelCard(ctx context.Context, tokenID string, now time.Time) error {
 	if b == nil || b.store == nil {
-		return nil
+		return errors.New("durable approval bridge is not initialized")
 	}
 	transitioned, card, err := b.store.TransitionCardTerminal(ctx, tokenID, durable.ApprovalCardStateCancelled, now)
 	if err != nil || !transitioned || card == nil {
@@ -11631,7 +11658,10 @@ func (b *durableApprovalBridge) CancelCard(ctx context.Context, tokenID string, 
 }
 
 func (b *durableApprovalBridge) EmitApprovalRequired(ctx context.Context, req *toolbroker.DurableApprovalOpenRequest, open *toolbroker.DurableApprovalOpenResult) error {
-	if b == nil || b.events == nil || req == nil || req.Prompt == nil || open == nil {
+	if b == nil {
+		return errors.New("durable approval bridge is not initialized")
+	}
+	if b.events == nil || req == nil || req.Prompt == nil || open == nil {
 		return nil
 	}
 	payload, err := json.Marshal(struct {
@@ -11676,7 +11706,10 @@ func (b *durableApprovalBridge) EmitApprovalRequired(ctx context.Context, req *t
 }
 
 func (b *durableApprovalBridge) CloseCard(ctx context.Context, card *durable.ApprovalCard) error {
-	if b == nil || card == nil {
+	if b == nil {
+		return errors.New("durable approval bridge is not initialized")
+	}
+	if card == nil {
 		return nil
 	}
 	if b.push != nil {
@@ -11803,7 +11836,7 @@ func (b *durableApprovalBridge) closeTelegramCard(ctx context.Context, card *dur
 
 func (b *durableApprovalBridge) ReconcileOnce(ctx context.Context) (orphansClosed, unclosedClosed int, err error) {
 	if b == nil || b.store == nil {
-		return 0, 0, nil
+		return 0, 0, errors.New("durable approval bridge is not initialized")
 	}
 	now := b.clock.Now().UTC()
 	orphans, err := b.store.ListOrphanedOpenCards(ctx, now, 100)
@@ -13781,7 +13814,7 @@ func (s *goalsProactiveSource) Name() string { return proactive.SourceGoals }
 
 func (s *goalsProactiveSource) Observe(ctx context.Context, since time.Time) ([]proactive.Observation, error) {
 	if s == nil || s.service == nil {
-		return nil, nil
+		return nil, errors.New("goals proactive source is not initialized")
 	}
 	items, err := goals.BriefObservations(ctx, s.service, since)
 	if err != nil {
@@ -13810,7 +13843,10 @@ type goalsWorkflowCompletionAdapter struct {
 }
 
 func (a *goalsWorkflowCompletionAdapter) OnWorkflowCompleted(ctx context.Context, run *workflow.RunSummary, summaryText, errorCode string, tainted bool) error {
-	if a == nil || a.reconciler == nil || run == nil {
+	if a == nil || a.reconciler == nil {
+		return errors.New("goals workflow completion adapter is not initialized")
+	}
+	if run == nil {
 		return nil
 	}
 	return a.reconciler.OnWorkflowCompleted(ctx, run.ID, run.Status, summaryText, errorCode, tainted)
@@ -13845,7 +13881,7 @@ func (s *personalConnectorsSource) currentTime() time.Time {
 
 func (s *personalConnectorsSource) Observe(ctx context.Context, _ time.Time) ([]proactive.Observation, error) {
 	if s == nil || s.broker == nil {
-		return nil, nil
+		return nil, errors.New("personal connectors proactive source is not initialized")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -14490,7 +14526,10 @@ type selfImproveApprovalHook struct {
 }
 
 func (h *selfImproveApprovalHook) OnResolved(ctx context.Context, card *durable.ApprovalCard, decision string) error {
-	if h == nil || h.mod == nil || card == nil {
+	if h == nil || h.mod == nil {
+		return errors.New("self-improvement approval hook is not initialized")
+	}
+	if card == nil {
 		return nil
 	}
 	actor := strings.TrimSpace(card.ResolvedBy)
@@ -14505,7 +14544,10 @@ func (h *selfImproveApprovalHook) OnResolved(ctx context.Context, card *durable.
 }
 
 func (h *selfImproveApprovalHook) OnTerminal(ctx context.Context, card *durable.ApprovalCard, state string) error {
-	if h == nil || h.mod == nil || card == nil {
+	if h == nil || h.mod == nil {
+		return errors.New("self-improvement approval hook is not initialized")
+	}
+	if card == nil {
 		return nil
 	}
 	return h.mod.HandleApprovalTerminal(ctx, card.TokenID, state)
@@ -15575,7 +15617,7 @@ type limitationOccurrenceAdapter struct {
 
 func (a *limitationOccurrenceAdapter) LatestOwnerOccurrence(ctx context.Context, limitationID string) (benchmark.LimitationOccurrence, bool, error) {
 	if a == nil || a.store == nil {
-		return benchmark.LimitationOccurrence{}, false, nil
+		return benchmark.LimitationOccurrence{}, false, errors.New("limitation occurrence adapter is not initialized")
 	}
 	detail, err := a.store.Show(ctx, limitationID, 20)
 	if err != nil {
@@ -16026,7 +16068,7 @@ type selfImproveBenchmarkAdapter struct {
 
 func (a *selfImproveBenchmarkAdapter) HasActiveFixtures(ctx context.Context, limitationID string) (hasActive bool, fixtureIDs []string, err error) {
 	if a == nil || a.store == nil {
-		return false, nil, nil
+		return false, nil, errors.New("self-improvement benchmark adapter is not initialized")
 	}
 	maxFixtures := benchmark.DefaultMaxFixturesPerRun
 	if a.cfg != nil && a.cfg.Limitations != nil && a.cfg.Limitations.Benchmark.MaxFixturesPerRun > 0 {
@@ -17072,7 +17114,10 @@ type reviewerDigestSenderAdapter struct {
 }
 
 func (a *reviewerDigestSenderAdapter) SendDigest(ctx context.Context, digest *reviewer.RenderedDigest) error {
-	if a == nil || digest == nil {
+	if a == nil {
+		return errors.New("reviewer digest sender is not initialized")
+	}
+	if digest == nil {
 		return nil
 	}
 	var buttons []approval.InlineButton
@@ -17313,7 +17358,10 @@ type smarthomeCanvasPresenter struct {
 }
 
 func (p *smarthomeCanvasPresenter) PresentHomePanel(ctx context.Context, snap *smarthome.CanvasPanelSnapshot) error {
-	if p == nil || p.svc == nil || snap == nil {
+	if p == nil || p.svc == nil {
+		return errors.New("smarthome canvas presenter is not initialized")
+	}
+	if snap == nil {
 		return nil
 	}
 	components := make([]canvas.Component, 0, 3)
@@ -17450,7 +17498,7 @@ func (l *lateActionReviewer) Bind(mod toolbroker.ActionReviewer) {
 
 func (l *lateActionReviewer) Review(ctx context.Context, req *toolbroker.ReviewRequest) (toolbroker.ReviewResult, error) {
 	if l == nil {
-		return toolbroker.ReviewResult{Verdict: toolbroker.ReviewerEscalate}, nil
+		return toolbroker.ReviewResult{Verdict: toolbroker.ReviewerEscalate}, errors.New("action reviewer is not initialized")
 	}
 	l.mu.RLock()
 	mod := l.mod
@@ -17463,7 +17511,7 @@ func (l *lateActionReviewer) Review(ctx context.Context, req *toolbroker.ReviewR
 
 func (l *lateActionReviewer) LinkEffectIntent(ctx context.Context, decisionID, effectIntentID string) error {
 	if l == nil {
-		return nil
+		return errors.New("action reviewer is not initialized")
 	}
 	l.mu.RLock()
 	mod := l.mod
@@ -17684,7 +17732,7 @@ func (s *nodesProactiveSource) Name() string { return proactive.SourceNodes }
 
 func (s *nodesProactiveSource) Observe(ctx context.Context, _ time.Time) ([]proactive.Observation, error) {
 	if s == nil || s.mod == nil {
-		return nil, nil
+		return nil, errors.New("nodes proactive source is not initialized")
 	}
 	events, err := s.mod.ConsumeProactiveEvents(ctx, principal.OwnerID, 100)
 	if err != nil || len(events) == 0 {
@@ -17879,7 +17927,7 @@ func (s *smarthomeProactiveSource) Name() string { return proactive.SourceSmartH
 
 func (s *smarthomeProactiveSource) Observe(ctx context.Context, since time.Time) ([]proactive.Observation, error) {
 	if s == nil || s.service == nil {
-		return nil, nil
+		return nil, errors.New("smarthome proactive source is not initialized")
 	}
 	items, err := s.service.ProactiveObservations(ctx, since)
 	if err != nil {
@@ -18108,7 +18156,10 @@ func isTerminalChildRunState(state string) bool {
 }
 
 func (s *appActivityService) ListRuns(ctx context.Context, filter *appchannel.ActivityRunFilter) ([]appchannel.ActivityRunItem, error) {
-	if s == nil || filter == nil {
+	if s == nil {
+		return nil, errors.New("activity service is not initialized")
+	}
+	if filter == nil {
 		return []appchannel.ActivityRunItem{}, nil
 	}
 	ownerID := strings.TrimSpace(filter.OwnerID)
@@ -18267,7 +18318,10 @@ func classifyChildRunKind(run *child.Run, parentRunID string, staffEnabled bool)
 }
 
 func (s *appActivityService) GetTrace(ctx context.Context, ownerID, kind, id string, limit int) (appchannel.ActivityTraceResponse, bool, error) {
-	if s == nil || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(id) == "" {
+	if s == nil {
+		return appchannel.ActivityTraceResponse{}, false, errors.New("activity service is not initialized")
+	}
+	if strings.TrimSpace(ownerID) == "" || strings.TrimSpace(id) == "" {
 		return appchannel.ActivityTraceResponse{}, false, nil
 	}
 	if limit <= 0 || limit > 200 {
@@ -18529,7 +18583,7 @@ func (a *appStaffClarificationAdapter) toItem(ctx context.Context, rec *staff.Cl
 
 func (a *appStaffClarificationAdapter) ListPendingForOwner(ctx context.Context, ownerID string, limit int) ([]appchannel.StaffClarificationItem, error) {
 	if a == nil || a.staffMod == nil || a.staffMod.Store() == nil {
-		return nil, nil
+		return nil, errors.New("staff clarification adapter is not initialized")
 	}
 	recs, err := a.staffMod.Store().ListPendingByParent(ctx, "", limit)
 	if err != nil {
@@ -18548,7 +18602,7 @@ func (a *appStaffClarificationAdapter) ListPendingForOwner(ctx context.Context, 
 
 func (a *appStaffClarificationAdapter) GetByTokenForOwner(ctx context.Context, ownerID, tokenID string) (appchannel.StaffClarificationItem, bool, error) {
 	if a == nil || a.staffMod == nil || a.staffMod.Store() == nil {
-		return appchannel.StaffClarificationItem{}, false, nil
+		return appchannel.StaffClarificationItem{}, false, errors.New("staff clarification adapter is not initialized")
 	}
 	rec, found, err := a.staffMod.Store().GetByToken(ctx, strings.TrimSpace(tokenID))
 	if err != nil || !found {
@@ -19363,7 +19417,7 @@ func (l *lateConstitutionPreGate) EvaluatePreGate(ctx context.Context, req *tool
 			MaxTrustLevel: toolbroker.TrustLevelL0,
 			ReasonCode:    string(constitution.ErrorCodeUnavailable),
 			Reason:        "constitution pre-gate is not initialized",
-		}, nil
+		}, fault.New(constitution.ErrorCodeUnavailable, "constitution pre-gate is not initialized")
 	}
 	l.mu.RLock()
 	pg := l.preGate
@@ -19536,7 +19590,10 @@ type appConstitutionTrusteeNotifier struct {
 }
 
 func (n *appConstitutionTrusteeNotifier) NotifyTrustees(ctx context.Context, ownerID, reason string) error {
-	if n == nil || n.broadcaster == nil {
+	if n == nil {
+		return errors.New("constitution trustee notifier is not initialized")
+	}
+	if n.broadcaster == nil {
 		return nil
 	}
 	alias := ""
@@ -19555,7 +19612,10 @@ func (n *appConstitutionTrusteeNotifier) NotifyTrustees(ctx context.Context, own
 }
 
 func (n *appConstitutionTrusteeNotifier) NotifyEstateChallenge(ctx context.Context, ownerID, challengeNonce string) error {
-	if n == nil || n.broadcaster == nil {
+	if n == nil {
+		return errors.New("constitution trustee notifier is not initialized")
+	}
+	if n.broadcaster == nil {
 		return nil
 	}
 	alias := ""
@@ -19808,7 +19868,10 @@ func (a *meetingsNodeAuthorizer) StartMeetingCapture(ctx context.Context, ownerI
 }
 
 func (a *meetingsNodeAuthorizer) StopMeetingCapture(ctx context.Context, ownerID, deviceID, meetingID, reason string) error {
-	if a == nil || a.nodesSvc == nil {
+	if a == nil {
+		return errors.New("meetings node authorizer is not initialized")
+	}
+	if a.nodesSvc == nil {
 		return nil
 	}
 	payload, err := json.Marshal(map[string]any{
@@ -19833,7 +19896,10 @@ type meetingsHubPublisher struct {
 }
 
 func (p *meetingsHubPublisher) PublishMeetingEvent(_ context.Context, ev *meetings.MeetingEvent) error {
-	if p == nil || p.hub == nil || ev == nil {
+	if p == nil {
+		return errors.New("meetings hub publisher is not initialized")
+	}
+	if p.hub == nil || ev == nil {
 		return nil
 	}
 	raw, err := json.Marshal(ev.Payload)
@@ -19994,7 +20060,10 @@ type purchasesEffectReconcilerAdapter struct {
 }
 
 func (a *purchasesEffectReconcilerAdapter) ResolveEffect(ctx context.Context, intentID string, succeeded bool, receipt json.RawMessage, safeErrorCode string) error {
-	if a == nil || a.effects == nil || a.effects.Journal() == nil || strings.TrimSpace(intentID) == "" {
+	if a == nil || a.effects == nil {
+		return errors.New("purchases effect reconciler is not initialized")
+	}
+	if a.effects.Journal() == nil || strings.TrimSpace(intentID) == "" {
 		return nil
 	}
 	_, err := a.effects.Journal().Resolve(ctx, intentID, effect.Resolution{
@@ -20011,7 +20080,7 @@ type purchasesReceiptEmitterAdapter struct {
 
 func (a *purchasesReceiptEmitterAdapter) EmitPurchaseReceipt(ctx context.Context, ownerID, intentID, requestDigest, outcome string, settledAt time.Time) (string, error) {
 	if a == nil || a.store == nil {
-		return "", nil
+		return "", errors.New("purchases receipt emitter is not initialized")
 	}
 	rec, err := a.store.EmitReceiptForSettlement(ctx, ownerID, intentID, requestDigest, outcome, settledAt)
 	if err != nil {
@@ -20025,7 +20094,10 @@ type purchasesOwnerNotifierAdapter struct {
 }
 
 func (a *purchasesOwnerNotifierAdapter) NotifyOwner(ctx context.Context, note *purchases.OwnerNotification) error {
-	if a == nil || a.broadcaster == nil || note == nil {
+	if a == nil {
+		return errors.New("purchases owner notifier is not initialized")
+	}
+	if a.broadcaster == nil || note == nil {
 		return nil
 	}
 	priority := broadcast.PriorityInfo
@@ -20201,7 +20273,7 @@ func (s *purchasesProactiveSource) Name() string {
 
 func (s *purchasesProactiveSource) Observe(ctx context.Context, since time.Time) ([]proactive.Observation, error) {
 	if s == nil || s.service == nil {
-		return nil, nil
+		return nil, errors.New("purchases proactive source is not initialized")
 	}
 	obs, err := s.service.ObserveDeliveries(ctx, since)
 	if err != nil {

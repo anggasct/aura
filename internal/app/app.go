@@ -3501,7 +3501,7 @@ func (s *execJobsStage) Name() string { return "exec_jobs" }
 
 func (s *execJobsStage) Start(ctx context.Context) error {
 	if s == nil || s.jobs == nil {
-		return nil
+		return errors.New("exec jobs stage is not initialized")
 	}
 	reconciled, err := s.jobs.ReconcileOnStart(ctx)
 	if err != nil {
@@ -3951,7 +3951,7 @@ func (s *commandCenterReconcileStage) Name() string { return "commandcenter_reco
 
 func (s *commandCenterReconcileStage) Start(ctx context.Context) error {
 	if s == nil || s.mgr == nil {
-		return nil
+		return errors.New("command center reconcile stage is not initialized")
 	}
 	if err := s.mgr.ReconcileOnStart(ctx); err != nil && ctx.Err() == nil && s.logger != nil {
 		s.logger.WarnContext(ctx, "command center startup reconciliation failed", "component", "commandcenter", "error", err)

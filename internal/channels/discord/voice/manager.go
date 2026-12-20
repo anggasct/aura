@@ -149,7 +149,7 @@ func (m *Manager) Join(ctx context.Context, deps *SessionDeps) (SessionInfo, err
 
 func (m *Manager) Leave(guildID string) (SessionInfo, error) {
 	if m == nil {
-		return SessionInfo{Status: "not_joined"}, nil
+		return SessionInfo{}, errorf(ErrorCodeCapabilityUnavailable, "discord live voice manager is unavailable")
 	}
 	gid := strings.TrimSpace(guildID)
 	m.mu.Lock()

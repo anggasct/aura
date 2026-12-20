@@ -369,7 +369,10 @@ func (s *Service) SyncDevices(ctx context.Context) (added, updated, total int, e
 }
 
 func (s *Service) HandleStateChange(ctx context.Context, evt *StateChangeEvent) (EventOutcome, error) {
-	if s == nil || s.store == nil || evt == nil || evt.NewState == nil {
+	if s == nil || s.store == nil {
+		return OutcomeDropped, errorf(ErrorCodeInvalidArgument, "smarthome service is not initialized")
+	}
+	if evt == nil || evt.NewState == nil {
 		return OutcomeDropped, nil
 	}
 	ent, err := s.store.GetEntity(ctx, evt.EntityID)

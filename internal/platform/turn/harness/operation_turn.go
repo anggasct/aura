@@ -343,7 +343,10 @@ func (p *operationPlan) effectiveMaxHydrated() int {
 }
 
 func (p *operationPlan) loadedNow(sessionID string) ([]string, error) {
-	if p == nil || p.history == nil || p.visible == nil {
+	if p == nil {
+		return nil, invalidArgument("operation plan must not be nil")
+	}
+	if p.history == nil || p.visible == nil {
 		return nil, nil
 	}
 	events, err := p.history.CurrentEvents(sessionID)

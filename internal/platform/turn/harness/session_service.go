@@ -66,7 +66,7 @@ func (s *SessionService) clearEventsError() {
 
 func (s *SessionService) eventsError() error {
 	if s == nil {
-		return nil
+		return invalidArgument("session service must not be nil")
 	}
 	s.errMu.Lock()
 	defer s.errMu.Unlock()

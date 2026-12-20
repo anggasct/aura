@@ -180,7 +180,7 @@ func (m *Module) Tools() []toolbroker.ToolRegistration {
 
 func (m *Module) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
 	if m == nil || m.provider == nil {
-		return nil, nil
+		return nil, Errorf(ErrorCodeInvalidArgument, "knowledge module is not initialized")
 	}
 	return m.provider.TurnContext(ctx, req)
 }

@@ -75,7 +75,7 @@ func (m *Module) NewReconciler(mcpRuntime MCPPluginRuntime, recorder *telemetry.
 
 func (r *PluginReconciler) SeedApplied(ctx context.Context) error {
 	if r == nil || r.mod == nil {
-		return nil
+		return Errorf(ErrInvalidArgument, "plugin reconciler is not initialized")
 	}
 	r.reconcileMu.Lock()
 	defer r.reconcileMu.Unlock()
@@ -146,7 +146,7 @@ func (r *PluginReconciler) ReconcilePlugin(ctx context.Context, id string) (Reco
 
 func (r *PluginReconciler) reconcile(ctx context.Context, onlyIDs []string, force bool) (ReconcileSummary, error) {
 	if r == nil || r.mod == nil {
-		return ReconcileSummary{}, nil
+		return ReconcileSummary{}, Errorf(ErrInvalidArgument, "plugin reconciler is not initialized")
 	}
 	if ctx == nil {
 		return ReconcileSummary{}, Errorf(ErrInvalidArgument, "a context is required")

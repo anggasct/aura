@@ -368,7 +368,7 @@ func (s *ClarificationStore) MarkDeliveryRowClosed(ctx context.Context, delivery
 
 func (s *ClarificationStore) HasUnclosedDeliveries(ctx context.Context, tokenID string) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, invalidArgument("clarification store requires a database")
 	}
 	var exists bool
 	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx,
@@ -445,7 +445,7 @@ func (s *ClarificationStore) queryDeliveries(ctx context.Context, query string, 
 
 func (s *ClarificationStore) HasPendingForRun(ctx context.Context, runKey string) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, invalidArgument("clarification store requires a database")
 	}
 	var exists bool
 	err := dbsqlite.Conn(ctx, s.db).QueryRowContext(ctx,
@@ -459,7 +459,7 @@ func (s *ClarificationStore) HasPendingForRun(ctx context.Context, runKey string
 
 func (s *ClarificationStore) CompletedWaitIntervals(ctx context.Context, runKey string) ([]durable.ApprovalWaitInterval, error) {
 	if s == nil || s.db == nil {
-		return nil, nil
+		return nil, invalidArgument("clarification store requires a database")
 	}
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
 		SELECT created_at, resolved_at

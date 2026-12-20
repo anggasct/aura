@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 )
@@ -28,7 +29,7 @@ func NewReloadCoordinator(hooks ...Reloadable) *ReloadCoordinator {
 
 func (c *ReloadCoordinator) Apply(ctx context.Context, prev, next *Config) ([]string, error) {
 	if c == nil {
-		return nil, nil
+		return nil, errors.New("reload coordinator is not initialized")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

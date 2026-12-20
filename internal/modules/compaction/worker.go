@@ -6,13 +6,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 var _ turn.OutcomeHook = (*Module)(nil)
 
 func (m *Module) AfterTurnOutcome(ctx context.Context, req *turn.TurnRequest, outcome turn.Outcome, _ []turn.Event) error {
-	if m == nil || !m.cfg.Enabled || !m.cfg.AutoCompact.Enabled {
+	if m == nil {
+		return fault.New(ErrorCodeInvalidArgument, "compaction module must not be nil")
+	}
+	if !m.cfg.Enabled || !m.cfg.AutoCompact.Enabled {
 		return nil
 	}
 	if outcome.TerminalKind != turn.EventKindTurnCompleted {

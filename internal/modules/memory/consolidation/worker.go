@@ -918,7 +918,7 @@ func (s *Service) RetirePlaybook(ctx context.Context, ownerID, idOrSlug string) 
 
 func (s *Service) CascadeForget(ctx context.Context, ownerID string, docIDs, sessionIDs []string) (ForgetResult, error) {
 	if s == nil || s.store == nil {
-		return ForgetResult{}, nil
+		return ForgetResult{}, fault.New(ErrorCodeInvalidArgument, "consolidation service must not be nil")
 	}
 	now := s.now().UTC()
 	var total ForgetResult

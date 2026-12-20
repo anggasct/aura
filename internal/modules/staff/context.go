@@ -27,7 +27,10 @@ func NewContextProvider(cfg *Config, catalog SpecialistCatalog) *ContextProvider
 }
 
 func (p *ContextProvider) TurnContext(_ context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
-	if p == nil || p.cfg == nil || !p.cfg.Enabled || !p.cfg.IncludeRosterInContext || p.catalog == nil {
+	if p == nil {
+		return nil, Errorf(ErrorCodeUnavailable, "staff context provider is unavailable")
+	}
+	if p.cfg == nil || !p.cfg.Enabled || !p.cfg.IncludeRosterInContext || p.catalog == nil {
 		return nil, nil
 	}
 	if req == nil || req.PrincipalClass != principal.ClassOwner {

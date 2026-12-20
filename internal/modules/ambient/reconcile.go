@@ -18,7 +18,10 @@ func NewReconciler(dispatcher ActuatorDispatcher) *Reconciler {
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, intent *effect.Intent) (effect.Evidence, error) {
-	if r == nil || r.dispatcher == nil || intent == nil || len(intent.RequestJSON) == 0 {
+	if r == nil || r.dispatcher == nil {
+		return effect.Evidence{Definitive: false}, errorf(ErrorCodeUnavailable, "ambient reconciler is not initialized")
+	}
+	if intent == nil || len(intent.RequestJSON) == 0 {
 		return effect.Evidence{Definitive: false}, nil
 	}
 	var req struct {

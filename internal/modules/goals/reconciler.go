@@ -178,7 +178,10 @@ func (r *Reconciler) RunCheck(ctx context.Context, goalID string, deterministicO
 }
 
 func (r *Reconciler) OnWorkflowCompleted(ctx context.Context, workflowRunID, wfStatus, summary, errorCode string, tainted bool) error {
-	if r == nil || r.service == nil || strings.TrimSpace(workflowRunID) == "" {
+	if r == nil || r.service == nil {
+		return errorf(ErrorCodeInvalidArgument, "goals reconciler is not initialized")
+	}
+	if strings.TrimSpace(workflowRunID) == "" {
 		return nil
 	}
 	now := r.now()

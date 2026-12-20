@@ -183,14 +183,14 @@ func (s *SQLiteStore) ListEpisodesSince(ctx context.Context, ownerID, agentID st
 
 func (m *Module) ListEpisodeScopes(ctx context.Context, ownerID string) ([]string, error) {
 	if m == nil || m.store == nil {
-		return []string{}, nil
+		return nil, fault.New(ErrorCodeInvalidArgument, "memory module must not be nil")
 	}
 	return m.store.ListEpisodeScopes(ctx, ownerID)
 }
 
 func (m *Module) ListEpisodesSince(ctx context.Context, ownerID, agentID string, afterCreatedAt time.Time, afterID string, limit int) ([]Episode, error) {
 	if m == nil || m.store == nil {
-		return []Episode{}, nil
+		return nil, fault.New(ErrorCodeInvalidArgument, "memory module must not be nil")
 	}
 	return m.store.ListEpisodesSince(ctx, ownerID, agentID, afterCreatedAt, afterID, limit, time.Now().UTC())
 }

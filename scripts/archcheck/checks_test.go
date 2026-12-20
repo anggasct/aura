@@ -1011,3 +1011,129 @@ func mount(root *cobra.Command) { _ = root }
 		t.Fatalf("findOperations(clean) = %v, want none", violations)
 	}
 }
+
+func TestFindSilentNil(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write := func(rel, src string) string {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			t.Fatalf("mkdir %s: %v", full, err)
+		}
+		if err := os.WriteFile(full, []byte(src), 0o600); err != nil {
+			t.Fatalf("write %s: %v", full, err)
+		}
+		return full
+	}
+
+	badFile := write("internal/modules/sample/store.go", `package sample
+
+import (
+	"context"
+	"errors"
+)
+
+type Store struct{ db any; enabled bool }
+
+func (s *Store) Delete() error {
+	if s == nil {
+		return nil
+	}
+	return nil
+}
+
+func (s *Store) Count() (int, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	return 1, nil
+}
+
+func (s *Store) Run(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (s *Store) Behaviors() []string {
+	if s == nil {
+		return nil
+	}
+	return []string{"sample"}
+}
+
+func (s *Store) Good() error {
+	if s == nil || s.db == nil {
+		return errors.New("store is nil")
+	}
+	return nil
+}
+
+func (s *Store) Close() error {
+	if s == nil {
+		return nil
+	}
+	return nil
+}
+
+func (s *Store) Unwrap() error {
+	if s == nil {
+		return nil
+	}
+	return nil
+}
+
+func (s *Store) Validate() error {
+	if s == nil {
+		return nil
+	}
+	return nil
+}
+`)
+
+	cleanFile := write("internal/modules/clean/ops.go", `package clean
+
+type Ops struct{ enabled bool }
+
+func (o *Ops) Behaviors() []string {
+	if !o.enabled {
+		return nil
+	}
+	return []string{"clean"}
+}
+`)
+
+	telemetryFile := write("internal/platform/telemetry/rec.go", `package telemetry
+
+type Rec struct{}
+
+func (r *Rec) Flush() error {
+	if r == nil {
+		return nil
+	}
+	return nil
+}
+`)
+
+	packages := []repoPackage{
+		{path: "internal/modules/sample", name: "sample", files: []packageFile{{path: badFile, built: true}}},
+		{path: "internal/modules/clean", name: "clean", files: []packageFile{{path: cleanFile, built: true}}},
+		{path: "internal/platform/telemetry", name: "telemetry", files: []packageFile{{path: telemetryFile, built: true}}},
+	}
+	sources, err := parseSources(packages)
+	if err != nil {
+		t.Fatalf("parseSources: %v", err)
+	}
+	got := findSilentNil(sources)
+	want := []string{
+		"silentnil: internal/modules/sample Store.Behaviors silently returns nil when receiver is nil",
+		"silentnil: internal/modules/sample Store.Count silently returns nil error when receiver is nil",
+		"silentnil: internal/modules/sample Store.Delete silently returns nil error when receiver is nil",
+		"silentnil: internal/modules/sample Store.Run silently returns nil error when receiver is nil",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("findSilentNil() = %v, want %v", got, want)
+	}
+}

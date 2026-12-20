@@ -57,7 +57,10 @@ func NewDispatcher(registry *Registry, ports *Ports, recorder Recorder) (*Dispat
 func (d *Dispatcher) Registry() *Registry { return d.registry }
 
 func (d *Dispatcher) CancelTurn(ctx context.Context, sessionID, turnID string) (bool, error) {
-	if d == nil || d.ports.Turns == nil {
+	if d == nil {
+		return false, Errorf(ErrorCodeInvalidArgument, "command: dispatcher must not be nil")
+	}
+	if d.ports.Turns == nil {
 		return false, nil
 	}
 	return d.ports.Turns.CancelTurn(ctx, sessionID, turnID)

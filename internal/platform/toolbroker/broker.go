@@ -397,7 +397,10 @@ func isWorkspaceMutatingTool(name string) bool {
 }
 
 func (b *Broker) maybeCapturePreMutationCheckpoint(ctx context.Context, req *ToolRequest, settled bool) error {
-	if b == nil || b.beforeFirstWorkspaceMutation == nil || req == nil || settled {
+	if b == nil {
+		return errorf(ResultInvalidArgument, "tool broker must not be nil")
+	}
+	if b.beforeFirstWorkspaceMutation == nil || req == nil || settled {
 		return nil
 	}
 	if !isWorkspaceMutatingTool(req.ToolName) {

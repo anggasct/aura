@@ -451,7 +451,10 @@ func (s *ClarificationService) FinishWait(
 }
 
 func (s *ClarificationService) CancelWait(ctx context.Context, tokenID string, now time.Time) error {
-	if s == nil || s.store == nil || strings.TrimSpace(tokenID) == "" {
+	if s == nil || s.store == nil {
+		return Errorf(ErrorCodeUnavailable, "staff clarification service is unavailable")
+	}
+	if strings.TrimSpace(tokenID) == "" {
 		return nil
 	}
 	if now.IsZero() {
@@ -539,7 +542,7 @@ func (s *ClarificationService) DeliverAnswerSignal(ctx context.Context, rec *Cla
 
 func (s *ClarificationService) CancelByParentTurn(ctx context.Context, parentSessionID, parentTurnID string) error {
 	if s == nil || s.store == nil {
-		return nil
+		return Errorf(ErrorCodeUnavailable, "staff clarification service is unavailable")
 	}
 	if strings.TrimSpace(parentSessionID) == "" || strings.TrimSpace(parentTurnID) == "" {
 		return nil
@@ -563,7 +566,7 @@ func (s *ClarificationService) CancelByParentTurn(ctx context.Context, parentSes
 
 func (s *ClarificationService) ExpireOverdueAndSignal(ctx context.Context, limit int) (int, error) {
 	if s == nil || s.store == nil {
-		return 0, nil
+		return 0, Errorf(ErrorCodeUnavailable, "staff clarification service is unavailable")
 	}
 	if limit <= 0 {
 		limit = 64
@@ -593,7 +596,7 @@ func (s *ClarificationService) ExpireOverdueAndSignal(ctx context.Context, limit
 
 func (s *ClarificationService) Prune(ctx context.Context, limit int) (int64, error) {
 	if s == nil || s.store == nil {
-		return 0, nil
+		return 0, Errorf(ErrorCodeUnavailable, "staff clarification service is unavailable")
 	}
 	if limit <= 0 {
 		limit = 256

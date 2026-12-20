@@ -2,6 +2,7 @@ package logging
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -165,7 +166,7 @@ func (c *Controller) Format() string {
 
 func (c *Controller) Update(level, format string) error {
 	if c == nil {
-		return nil
+		return errors.New("logging controller must not be nil")
 	}
 	lvl, err := ParseLevel(level)
 	if err != nil {

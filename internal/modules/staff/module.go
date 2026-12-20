@@ -179,7 +179,7 @@ func (m *Module) ReconcileRunner() func(context.Context) error {
 
 func (m *Module) RetentionSweep(ctx context.Context) error {
 	if m == nil || m.clarifications == nil {
-		return nil
+		return Errorf(ErrorCodeUnavailable, "staff module is not initialized")
 	}
 	_, err := m.clarifications.Prune(ctx, defaultPruneBatchSize)
 	return err
@@ -187,7 +187,7 @@ func (m *Module) RetentionSweep(ctx context.Context) error {
 
 func (m *Module) CancelClarificationsByParentTurn(ctx context.Context, parentSessionID, parentTurnID string) error {
 	if m == nil || m.clarifications == nil {
-		return nil
+		return Errorf(ErrorCodeUnavailable, "staff module is not initialized")
 	}
 	return m.clarifications.CancelByParentTurn(ctx, parentSessionID, parentTurnID)
 }

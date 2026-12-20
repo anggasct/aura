@@ -96,9 +96,6 @@ func (m *Module) Bindings() []operation.Binding {
 	return m.operations.Bindings()
 }
 
-func (m *Module) Behaviors() []operation.Behavior {
-	if m == nil {
-		return nil
-	}
+func (*Module) Behaviors() []operation.Behavior {
 	return Behaviors()
 }

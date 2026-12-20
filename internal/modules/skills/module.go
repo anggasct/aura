@@ -120,7 +120,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 
 func (m *Module) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
 	if m == nil || m.context == nil {
-		return nil, nil
+		return nil, errNilArgument("skills module")
 	}
 	return m.context.TurnContext(ctx, req)
 }

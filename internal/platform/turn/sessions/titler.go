@@ -76,7 +76,10 @@ func NewSessionTitler(deps SessionTitlerDeps) (*SessionTitler, error) {
 }
 
 func (t *SessionTitler) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error {
-	if t == nil || req == nil {
+	if t == nil {
+		return fault.New(turn.ErrorCodeInvalidArgument, "session titler must not be nil")
+	}
+	if req == nil {
 		return nil
 	}
 	sessionID := strings.TrimSpace(req.SessionID)

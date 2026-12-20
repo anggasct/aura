@@ -161,7 +161,10 @@ func (s *JobStore) Get(ctx context.Context, id string) (*Job, error) {
 }
 
 func (s *JobStore) GetByIdempotency(ctx context.Context, sessionID, key string) (*Job, bool, error) {
-	if s == nil || s.db == nil || sessionID == "" || key == "" {
+	if s == nil || s.db == nil {
+		return nil, false, fault.New(ErrorCodeExecJobUnavailable, "exec job store is not available")
+	}
+	if sessionID == "" || key == "" {
 		return nil, false, nil
 	}
 	conn := sqlite.Conn(ctx, s.db)

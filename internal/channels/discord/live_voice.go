@@ -296,7 +296,10 @@ func (a *Adapter) JoinLiveVoice(ctx context.Context, req *LiveVoiceJoinRequest) 
 }
 
 func (a *Adapter) LeaveLiveVoice(guildID string) (discordvoice.SessionInfo, error) {
-	if a == nil || a.liveVoice == nil {
+	if a == nil {
+		return discordvoice.SessionInfo{}, fault.New(ErrorCodeInvalidArgument, "discord adapter is not initialized")
+	}
+	if a.liveVoice == nil {
 		return discordvoice.SessionInfo{GuildID: strings.TrimSpace(guildID), Status: "not_joined"}, nil
 	}
 	return a.liveVoice.Leave(guildID)

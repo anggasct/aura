@@ -111,7 +111,7 @@ func (s *TaintStore) now() time.Time {
 
 func (s *TaintStore) RecordFile(ctx context.Context, path, sha256Hex string, device, inode int64, source, sessionID string) error {
 	if s == nil || s.db == nil {
-		return nil
+		return errors.New("workspace: taint store requires a database")
 	}
 	cleanPath := normalizeRelativePath(path)
 	if err := ValidateRelative(cleanPath); err != nil {
@@ -144,7 +144,7 @@ func (s *TaintStore) RecordFile(ctx context.Context, path, sha256Hex string, dev
 
 func (s *TaintStore) RecordFileWithID(ctx context.Context, id, path, sha256Hex string, device, inode int64, source, sessionID string) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, errors.New("workspace: taint store requires a database")
 	}
 	cleanPath := normalizeRelativePath(path)
 	if err := ValidateRelative(cleanPath); err != nil {
@@ -170,7 +170,7 @@ func (s *TaintStore) RecordFileWithID(ctx context.Context, id, path, sha256Hex s
 
 func (s *TaintStore) RecordWorkspaceWide(ctx context.Context, source, sessionID string) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, errors.New("workspace: taint store requires a database")
 	}
 	id, err := newRecordID()
 	if err != nil {
@@ -181,7 +181,7 @@ func (s *TaintStore) RecordWorkspaceWide(ctx context.Context, source, sessionID 
 
 func (s *TaintStore) RecordWorkspaceWideWithID(ctx context.Context, id, source, sessionID string) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, errors.New("workspace: taint store requires a database")
 	}
 	src := boundSource(source)
 	now := sqlite.FormatTime(s.now())
@@ -216,7 +216,7 @@ func (s *TaintStore) RecordWorkspaceWideWithID(ctx context.Context, id, source, 
 
 func (s *TaintStore) ClearPath(ctx context.Context, path string) (int64, error) {
 	if s == nil || s.db == nil {
-		return 0, nil
+		return 0, errors.New("workspace: taint store requires a database")
 	}
 	cleanPath := normalizeRelativePath(path)
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
@@ -231,7 +231,7 @@ func (s *TaintStore) ClearPath(ctx context.Context, path string) (int64, error) 
 
 func (s *TaintStore) RefreshPath(ctx context.Context, path, sha256Hex string, device, inode int64) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, errors.New("workspace: taint store requires a database")
 	}
 	cleanPath := normalizeRelativePath(path)
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
@@ -252,7 +252,7 @@ func (s *TaintStore) RefreshPath(ctx context.Context, path, sha256Hex string, de
 
 func (s *TaintStore) HasRecords(ctx context.Context) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, errors.New("workspace: taint store requires a database")
 	}
 	var exists bool
 	if err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_taint)`).Scan(&exists); err != nil {
@@ -263,7 +263,7 @@ func (s *TaintStore) HasRecords(ctx context.Context) (bool, error) {
 
 func (s *TaintStore) HasWorkspaceWide(ctx context.Context) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, errors.New("workspace: taint store requires a database")
 	}
 	var exists bool
 	if err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_taint WHERE scope = ?)`, ScopeWorkspace).Scan(&exists); err != nil {
@@ -274,7 +274,7 @@ func (s *TaintStore) HasWorkspaceWide(ctx context.Context) (bool, error) {
 
 func (s *TaintStore) OldestSource(ctx context.Context) (source string, found bool, err error) {
 	if s == nil || s.db == nil {
-		return "", false, nil
+		return "", false, errors.New("workspace: taint store requires a database")
 	}
 	err = sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
 		`SELECT source FROM workspace_taint ORDER BY recorded_at ASC, rowid ASC LIMIT 1`,
@@ -290,7 +290,7 @@ func (s *TaintStore) OldestSource(ctx context.Context) (source string, found boo
 
 func (s *TaintStore) MatchesFile(ctx context.Context, path, sha256Hex string, device, inode int64) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, errors.New("workspace: taint store requires a database")
 	}
 	cleanPath := normalizeRelativePath(path)
 	var matched bool
@@ -310,7 +310,7 @@ func (s *TaintStore) MatchesFile(ctx context.Context, path, sha256Hex string, de
 
 func (s *TaintStore) MatchesEntry(ctx context.Context, path string, device, inode int64, hasStat bool) (bool, error) {
 	if s == nil || s.db == nil {
-		return false, nil
+		return false, errors.New("workspace: taint store requires a database")
 	}
 	cleanPath := normalizeRelativePath(path)
 	var matched bool
@@ -342,7 +342,7 @@ func (s *TaintStore) MatchesEntry(ctx context.Context, path string, device, inod
 
 func (s *TaintStore) List(ctx context.Context, pathFilter string) ([]TaintRecord, error) {
 	if s == nil || s.db == nil {
-		return nil, nil
+		return nil, errors.New("workspace: taint store requires a database")
 	}
 	var rows *sql.Rows
 	var err error
@@ -456,7 +456,7 @@ type inodeKey struct {
 
 func (s *TaintStore) ApplyWalkResults(ctx context.Context, walk WalkResult, source, sessionID string) (WalkStats, error) {
 	if s == nil || s.db == nil {
-		return WalkStats{}, nil
+		return WalkStats{}, errors.New("workspace: taint store requires a database")
 	}
 	if walk.ExceededBound {
 		created, err := s.RecordWorkspaceWide(ctx, source, sessionID)

@@ -1194,7 +1194,10 @@ func (s *Service) RequestNodePolicyUpdate(ctx context.Context, policy *NodePolic
 }
 
 func (s *Service) OnResolved(ctx context.Context, card *durable.ApprovalCard, decision string) error {
-	if s == nil || card == nil || card.EffectiveKind() != durable.ApprovalKindDeviceGrant {
+	if s == nil {
+		return Errorf(ErrorCodeInvalidArgument, "desktop service must not be nil")
+	}
+	if card == nil || card.EffectiveKind() != durable.ApprovalKindDeviceGrant {
 		return nil
 	}
 	if !strings.HasPrefix(card.ApprovalID, DesktopPolicyApprovalPrefix) && !strings.HasPrefix(card.ToolName, DesktopPolicyApprovalPrefix) {
@@ -1225,7 +1228,10 @@ func (s *Service) OnResolved(ctx context.Context, card *durable.ApprovalCard, de
 }
 
 func (s *Service) OnTerminal(_ context.Context, card *durable.ApprovalCard, _ string) error {
-	if s == nil || card == nil {
+	if s == nil {
+		return Errorf(ErrorCodeInvalidArgument, "desktop service must not be nil")
+	}
+	if card == nil {
 		return nil
 	}
 	s.mu.Lock()
@@ -1291,7 +1297,10 @@ func (s *Service) ListAuditForOwner(ctx context.Context, ownerID, sessionID stri
 }
 
 func (s *Service) PruneExpiredAuditArtifacts(ctx context.Context) (int, error) {
-	if s == nil || s.artifacts == nil {
+	if s == nil {
+		return 0, Errorf(ErrorCodeInvalidArgument, "desktop service must not be nil")
+	}
+	if s.artifacts == nil {
 		return 0, nil
 	}
 	retention := time.Duration(s.cfg.Safety.AuditArtifactRetention)

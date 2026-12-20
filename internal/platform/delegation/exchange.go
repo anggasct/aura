@@ -526,7 +526,10 @@ func (b *TokenExchangeBroker) ProxyDo(ctx context.Context, grantID, proxyHandleI
 }
 
 func (b *TokenExchangeBroker) OnGrantsRevoked(ctx context.Context, grantIDs []string) error {
-	if b == nil || len(grantIDs) == 0 {
+	if b == nil {
+		return errorf(ErrorCodeInvalidArgument, "broker must not be nil")
+	}
+	if len(grantIDs) == 0 {
 		return nil
 	}
 	var (

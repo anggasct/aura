@@ -869,7 +869,7 @@ func (s *Service) PrepareCancel(ctx context.Context, req *CancelRequest) ([]Canc
 
 func (s *Service) FinalizeCancel(ctx context.Context, targets []CancelTarget) error {
 	if s == nil || s.backend == nil {
-		return nil
+		return Errorf(ErrorCodeUnavailable, "staff service is unavailable")
 	}
 	var firstErr error
 	for i := range targets {

@@ -25,7 +25,10 @@ func NewContextProvider(service *Service) *ContextProvider {
 }
 
 func (p *ContextProvider) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn.ContextBlock, error) {
-	if p == nil || p.service == nil || req == nil || req.PrincipalClass != principal.ClassOwner {
+	if p == nil || p.service == nil {
+		return nil, errorf(ErrorCodeInvalidArgument, "goals context provider is not initialized")
+	}
+	if req == nil || req.PrincipalClass != principal.ClassOwner {
 		return nil, nil
 	}
 	snaps, err := p.service.ListSnapshots(ctx, principal.OwnerID)

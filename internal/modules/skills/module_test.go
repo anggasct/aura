@@ -113,8 +113,8 @@ func TestModuleWiresContextProviderRendererAndChatCommands(t *testing.T) {
 	}
 
 	var nilMod *Module
-	if blocks, err := nilMod.TurnContext(t.Context(), req); err != nil || len(blocks) != 0 {
-		t.Fatalf("nil Module.TurnContext = %v, %v", blocks, err)
+	if blocks, err := nilMod.TurnContext(t.Context(), req); !fault.HasCode(err, ErrorCodeInvalidArgument) || len(blocks) != 0 {
+		t.Fatalf("nil Module.TurnContext = %v, %v, want %s", blocks, err, ErrorCodeInvalidArgument)
 	}
 	if nilMod.Required(req) || nilMod.Renderer() != nil || nilMod.Engine() != nil || nilMod.ChatCommands() != nil {
 		t.Fatal("nil Module accessors must return zero values")

@@ -341,7 +341,10 @@ func (a *Adapter) OpenSiblingApprovalCard(ctx context.Context, card *durable.App
 }
 
 func (a *Adapter) CloseDurableApprovalCard(ctx context.Context, card *durable.ApprovalCard) error {
-	if a == nil || card == nil || card.DeliveryChannel == "" || card.DeliveryMessageID == "" {
+	if a == nil {
+		return fault.New(ErrorCodeInvalidArgument, "discord adapter is not initialized")
+	}
+	if card == nil || card.DeliveryChannel == "" || card.DeliveryMessageID == "" {
 		return nil
 	}
 	token, err := a.tokenRef.Resolve()
@@ -578,7 +581,10 @@ func (a *Adapter) respondInteractionEphemeral(ctx context.Context, interaction *
 }
 
 func (a *Adapter) SendDigestMessage(ctx context.Context, text string, buttons []approval.InlineButton) error {
-	if a == nil || a.owners == nil {
+	if a == nil {
+		return fault.New(ErrorCodeInvalidArgument, "discord adapter is not initialized")
+	}
+	if a.owners == nil {
 		return nil
 	}
 	owners := a.owners.OwnerExternalIDs(principal.ChannelDiscord)
