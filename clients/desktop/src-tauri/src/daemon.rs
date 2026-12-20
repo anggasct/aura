@@ -711,7 +711,10 @@ impl DaemonSupervisor {
             Some(&req.hybrid_mesh),
         )?;
         let node_config_path = if req.remote_exec_enabled {
-            Some(write_standalone_node_config(&req.profile_dir, &req.workspaces)?)
+            Some(write_standalone_node_config(
+                &req.profile_dir,
+                &req.workspaces,
+            )?)
         } else {
             let stale = req.profile_dir.join("node.yaml");
             if stale.exists() {

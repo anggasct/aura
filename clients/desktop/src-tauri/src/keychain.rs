@@ -157,10 +157,7 @@ pub enum UnlockChallenge {
         payload_sha256: String,
     },
     #[serde(rename = "aura-reviewer-resume-v1")]
-    ReviewerResume {
-        device_id: String,
-        nonce: String,
-    },
+    ReviewerResume { device_id: String, nonce: String },
 }
 
 pub trait UserPresencePrompter: Send + Sync {
@@ -499,7 +496,10 @@ pub fn build_unlock_message(challenge: &UnlockChallenge) -> Result<Vec<u8>, Desk
                     "reviewer resume unlock challenge fields are incomplete",
                 ));
             }
-            join_nul_fields(REVIEWER_RESUME_PREFIX, &[device_id.as_str(), nonce.as_str()])
+            join_nul_fields(
+                REVIEWER_RESUME_PREFIX,
+                &[device_id.as_str(), nonce.as_str()],
+            )
         }
     }
 }
@@ -551,7 +551,9 @@ mod tests {
         );
 
         let keychain = KeychainService::new(Arc::new(MemorySecretStore::new()));
-        let pub_b64 = keychain.generate_or_load_ed25519_pubkey("reviewer").unwrap();
+        let pub_b64 = keychain
+            .generate_or_load_ed25519_pubkey("reviewer")
+            .unwrap();
         let pub_bytes: [u8; 32] = BASE64.decode(&pub_b64).unwrap().try_into().unwrap();
         let vk = VerifyingKey::from_bytes(&pub_bytes).unwrap();
 

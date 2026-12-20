@@ -1101,7 +1101,9 @@ mod tests {
 
     #[test]
     fn decode_api_request_body_decodes_base64_preserving_exact_sha256() {
-        let raw = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0xed];
+        let raw = vec![
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0xed,
+        ];
         let encoded = BASE64.encode(&raw);
         let decoded = decode_api_request_body(None, Some(encoded)).unwrap();
         let decoded = decoded.unwrap();
