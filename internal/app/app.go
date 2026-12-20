@@ -908,6 +908,7 @@ type build struct {
 	effortObserver       func(context.Context, model.EffortDecision)
 	microCompactRecorder *telemetry.MicroCompactRecorder
 	privacyStats         *privacy.Stats
+	privacyLiveCfg       *privacy.LiveConfig
 	privacyRecorder      *telemetry.PrivacyRecorder
 	microCompactor       harness.MicroCompactor
 	workspaceTracker     *workspace.Tracker
@@ -1713,6 +1714,9 @@ func (b *build) buildKernel(ctx context.Context) error {
 	if b.privacyStats == nil {
 		b.privacyStats = privacy.NewStats()
 	}
+	if b.privacyLiveCfg == nil {
+		b.privacyLiveCfg = privacy.NewLiveConfig(b.cfg.Privacy)
+	}
 	privacyRecorder, err := telemetry.NewPrivacyRecorder(b.meters())
 	if err != nil {
 		return err
@@ -1737,7 +1741,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 		harness.WithBudgetLedger(b.ledger, "primary"),
 		harness.WithAgentResolver(registry, routeModel),
 		harness.WithModelDefinitionResolver(routeModelDef),
-		harness.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver, effortObserver, b.privacyStats, func(ctx context.Context, class string, count int) {
+		harness.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver, effortObserver, b.privacyLiveCfg, b.privacyStats, func(ctx context.Context, class string, count int) {
 			privacyRecorder.RecordScrubReplacements(ctx, class, count)
 		}, b.broker)),
 		harness.WithEffortPolicy(effortPolicy),
@@ -3346,6 +3350,7 @@ func (b *build) buildOperations() error {
 	}
 	privacyOperations, err := privacy.NewOperations(&privacy.OperationDeps{
 		Config:       b.cfg.Privacy,
+		LiveConfig:   b.privacyLiveCfg,
 		Models:       b.cfg.Models,
 		Routes:       b.cfg.ModelRoutes,
 		Circuits:     b.models.Circuits(),
@@ -3742,8 +3747,28 @@ func (b *build) buildProbe() error {
 		}
 		safeMode := b.opts.SafeMode || os.Getenv("AURA_SAFE_MODE") == "1"
 		configCtrl, cfgCleanup, cfgCtrlErr := buildConfigControlService(
-			context.Background(), cfg, b.result.Path, safeMode, b.db, s.appIdentity, b.logCtrl,
-			b.ledger, s.broadcastMod, b.registry, b.models, b.prices, b.artifactRoot, b.securityPolicy, b.logger,
+			context.Background(), &configControlWiring{
+				cfg:              cfg,
+				configPath:       b.result.Path,
+				safeMode:         safeMode,
+				db:               b.db,
+				identity:         s.appIdentity,
+				logCtrl:          b.logCtrl,
+				ledger:           b.ledger,
+				broadcastMod:     s.broadcastMod,
+				agentReg:         b.registry,
+				modelReg:         b.models,
+				prices:           b.prices,
+				artifactRoot:     b.artifactRoot,
+				securityPolicy:   b.securityPolicy,
+				selfImproveMod:   s.selfImproveMod,
+				reviewerMod:      s.reviewerMod,
+				proactiveMod:     s.proactiveMod,
+				broker:           b.broker,
+				resilienceAlerts: s.resilienceAlerts,
+				privacyLiveCfg:   b.privacyLiveCfg,
+				logger:           b.logger,
+			},
 		)
 		if cfgCtrlErr != nil {
 			return cfgCtrlErr

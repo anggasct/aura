@@ -11,6 +11,7 @@ import (
 
 	yamlv3 "gopkg.in/yaml.v3"
 
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/security"
@@ -289,7 +290,71 @@ func detectGuardrailLowering(before, after *Config) []string {
 			}
 		}
 	}
+	beforeSI := selfimprove.Default()
+	if before.SelfImprovement != nil {
+		beforeSI = *before.SelfImprovement
+	}
+	afterSI := selfimprove.Default()
+	if after.SelfImprovement != nil {
+		afterSI = *after.SelfImprovement
+	}
+	if !beforeSI.Enabled && afterSI.Enabled {
+		reasons = append(reasons, "self_improvement.enabled")
+	}
+	if beforeSI.BenchmarkGateEnabled && !afterSI.BenchmarkGateEnabled {
+		reasons = append(reasons, "self_improvement.benchmark_gate_enabled")
+	}
+	if afterSI.MaxProposalsPerCycle > beforeSI.MaxProposalsPerCycle {
+		reasons = append(reasons, "self_improvement.max_proposals_per_cycle")
+	}
+	if afterSI.PerProposalBudgetMicros > beforeSI.PerProposalBudgetMicros {
+		reasons = append(reasons, "self_improvement.per_proposal_budget_micros")
+	}
+	for _, zone := range []struct {
+		name   string
+		before string
+		after  string
+	}{
+		{selfimprove.ZoneSkills, beforeSI.Zones.Skills, afterSI.Zones.Skills},
+		{selfimprove.ZoneRoutines, beforeSI.Zones.Routines, afterSI.Zones.Routines},
+		{selfimprove.ZoneInstructions, beforeSI.Zones.Instructions, afterSI.Zones.Instructions},
+		{selfimprove.ZoneCuration, beforeSI.Zones.Curation, afterSI.Zones.Curation},
+		{selfimprove.ZoneConfiguration, beforeSI.Zones.Configuration, afterSI.Zones.Configuration},
+	} {
+		if selfImproveZoneRank(zone.after) > selfImproveZoneRank(zone.before) {
+			reasons = append(reasons, "self_improvement.zones."+zone.name)
+		}
+	}
+	if before.Privacy.EgressScrub && !after.Privacy.EgressScrub {
+		reasons = append(reasons, "privacy.egress_scrub")
+	}
+	if before.Privacy.LocalNEREnabled && !after.Privacy.LocalNEREnabled {
+		reasons = append(reasons, "privacy.local_ner_enabled")
+	}
+	beforeClasses := before.Privacy.EffectiveClasses()
+	afterClasses := after.Privacy.EffectiveClasses()
+	for _, cls := range beforeClasses {
+		if !slices.Contains(afterClasses, cls) {
+			reasons = append(reasons, "privacy.classes")
+			break
+		}
+	}
 	return reasons
+}
+
+func selfImproveZoneRank(level string) int {
+	switch level {
+	case selfimprove.LevelOff:
+		return 0
+	case selfimprove.LevelProposeOnly:
+		return 1
+	case selfimprove.LevelBuildAndApprove:
+		return 2
+	case selfimprove.LevelAutoIfProven:
+		return 3
+	default:
+		return 4
+	}
 }
 
 func detectSensitiveAgentChanges(before, after *Config) []string {

@@ -417,7 +417,7 @@ func (m *Module) opRuleList(ctx context.Context, call *operation.Call) (operatio
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	hits, err := m.store.RuleDailyHitCounts(ctx, m.ownerLoc, m.clock.Now().UTC())
+	hits, err := m.store.RuleDailyHitCounts(ctx, m.currentRuntimeConfig().ownerLoc, m.clock.Now().UTC())
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}

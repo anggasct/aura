@@ -126,14 +126,15 @@ func (b *Broker) hasRetryBudget(deadline time.Time, delay time.Duration) bool {
 	if deadline.IsZero() {
 		return true
 	}
-	return !b.clock.Now().Add(delay).Add(b.retry.MinBudget).After(deadline)
+	return !b.clock.Now().Add(delay).Add(b.RetryPolicy().MinBudget).After(deadline)
 }
 
 func (b *Broker) executeDirectWithRetry(ctx context.Context, call *journaledTool) (ToolResult, error) {
-	if call.stateChanging || !b.retry.Enabled || b.retry.MaxAttempts <= 1 {
+	retryCfg := b.RetryPolicy()
+	if call.stateChanging || !retryCfg.Enabled || retryCfg.MaxAttempts <= 1 {
 		return call.adapter(ctx, call.canonical, call.constraints)
 	}
-	maxAttempts := b.retry.MaxAttempts
+	maxAttempts := retryCfg.MaxAttempts
 	var lastReason string
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		result, err := call.adapter(ctx, call.canonical, call.constraints)
@@ -168,7 +169,7 @@ func (b *Broker) executeDirectWithRetry(ctx context.Context, call *journaledTool
 				call.retryOutcome = "exhausted"
 				return result, nil
 			}
-			delay := b.retry.Backoff().Delay(attempt, b.randFloat64)
+			delay := retryCfg.Backoff().Delay(attempt, b.randFloat64)
 			if !b.hasRetryBudget(call.canonical.Deadline, delay) {
 				call.retryAttempts = attempt - 1
 				call.retryExhausted = true
@@ -210,7 +211,7 @@ func (b *Broker) executeDirectWithRetry(ctx context.Context, call *journaledTool
 			call.retryOutcome = "exhausted"
 			return ToolResult{}, err
 		}
-		delay := b.retry.Backoff().Delay(attempt, b.randFloat64)
+		delay := retryCfg.Backoff().Delay(attempt, b.randFloat64)
 		if !b.hasRetryBudget(call.canonical.Deadline, delay) {
 			call.retryAttempts = attempt - 1
 			call.retryExhausted = true

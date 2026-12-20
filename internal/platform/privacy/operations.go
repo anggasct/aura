@@ -18,6 +18,7 @@ type PersonaModeInfo struct {
 
 type OperationDeps struct {
 	Config       Config
+	LiveConfig   *LiveConfig
 	Models       model.Config
 	Routes       map[string]model.ModelRoute
 	Circuits     *model.CircuitManager
@@ -28,7 +29,7 @@ type OperationDeps struct {
 }
 
 type Operations struct {
-	cfg          Config
+	liveCfg      *LiveConfig
 	models       model.Config
 	routes       map[string]model.ModelRoute
 	circuits     *model.CircuitManager
@@ -42,8 +43,12 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	if deps == nil {
 		return nil, newError(ErrorCodeInvalidArgument, "privacy operations require dependencies")
 	}
+	liveCfg := deps.LiveConfig
+	if liveCfg == nil {
+		liveCfg = NewLiveConfig(deps.Config)
+	}
 	return &Operations{
-		cfg:          deps.Config,
+		liveCfg:      liveCfg,
 		models:       deps.Models,
 		routes:       deps.Routes,
 		circuits:     deps.Circuits,
@@ -52,6 +57,13 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		secretScreen: deps.SecretScreen,
 		secretSource: deps.SecretSource,
 	}, nil
+}
+
+func (o *Operations) currentConfig() Config {
+	if o == nil || o.liveCfg == nil {
+		return Default()
+	}
+	return o.liveCfg.Get()
 }
 
 func (o *Operations) Bindings() []operation.Binding {
@@ -75,9 +87,10 @@ func (o *Operations) status(ctx context.Context, _ *operation.Call) (operation.R
 		egressZones[name] = def.Capabilities.EffectiveEgressZone()
 	}
 
+	cfg := o.currentConfig()
 	personaModes := make(map[string]string, len(o.personas))
 	for _, p := range o.personas {
-		personaModes[p.ID] = string(ResolveEffectiveMode(o.cfg.EgressScrub, p.PrivacyMode))
+		personaModes[p.ID] = string(ResolveEffectiveMode(cfg.EgressScrub, p.PrivacyMode))
 	}
 
 	edgeRoute := ""
@@ -92,8 +105,8 @@ func (o *Operations) status(ctx context.Context, _ *operation.Call) (operation.R
 	}
 
 	return operation.JSONResult(map[string]any{
-		"egress_scrub":       o.cfg.EgressScrub,
-		"local_ner_enabled":  o.cfg.LocalNEREnabled,
+		"egress_scrub":       cfg.EgressScrub,
+		"local_ner_enabled":  cfg.LocalNEREnabled,
 		"edge_route":         edgeRoute,
 		"edge_healthy":       edgeHealthy,
 		"egress_zones":       egressZones,
@@ -163,7 +176,7 @@ func (o *Operations) testScrub(ctx context.Context, call *operation.Call) (opera
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
-	scrubber := NewScrubber(o.cfg)
+	scrubber := NewScrubber(o.currentConfig())
 	scrubbed := scrubber.ScrubText(text, scrubMap)
 
 	classCounts := scrubMap.ClassCounts()

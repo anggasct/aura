@@ -21,9 +21,10 @@ func (m *Module) RunCurationCycle(ctx context.Context, origin, actor, surface st
 		return m.recordCycle(ctx, CycleKindCurate, CycleOutcomeSilent, 0, nil, 0, 0, "curation zone is off")
 	}
 
+	cfg := m.Config()
 	now := m.now().UTC()
-	skillCutoff := now.Add(-time.Duration(m.cfg.StaleSkillDays) * 24 * time.Hour)
-	routineCutoff := now.Add(-time.Duration(m.cfg.StaleRoutineDays) * 24 * time.Hour)
+	skillCutoff := now.Add(-time.Duration(cfg.StaleSkillDays) * 24 * time.Hour)
+	routineCutoff := now.Add(-time.Duration(cfg.StaleRoutineDays) * 24 * time.Hour)
 
 	var createdIDs []string
 	var promotedCount int
@@ -36,7 +37,7 @@ func (m *Module) RunCurationCycle(ctx context.Context, origin, actor, surface st
 			return m.recordCycle(ctx, CycleKindCurate, CycleOutcomeFailed, inspected, createdIDs, promotedCount, totalCost, sanitizeNonEmptyError(serr))
 		}
 		for _, sk := range stats {
-			if len(createdIDs) >= m.cfg.MaxProposalsPerCycle {
+			if len(createdIDs) >= cfg.MaxProposalsPerCycle {
 				break
 			}
 			inspected++
@@ -67,13 +68,13 @@ func (m *Module) RunCurationCycle(ctx context.Context, origin, actor, surface st
 		}
 	}
 
-	if m.workflows != nil && len(createdIDs) < m.cfg.MaxProposalsPerCycle {
+	if m.workflows != nil && len(createdIDs) < cfg.MaxProposalsPerCycle {
 		routines, rerr := m.workflows.ListActiveRoutines(ctx)
 		if rerr != nil {
 			return m.recordCycle(ctx, CycleKindCurate, CycleOutcomeFailed, inspected, createdIDs, promotedCount, totalCost, sanitizeNonEmptyError(rerr))
 		}
 		for _, rt := range routines {
-			if len(createdIDs) >= m.cfg.MaxProposalsPerCycle {
+			if len(createdIDs) >= cfg.MaxProposalsPerCycle {
 				break
 			}
 			inspected++
@@ -136,7 +137,7 @@ func (m *Module) processStaleSkill(
 		TargetID:     sk.ID,
 		TargetDigest: sk.Digest,
 		TargetName:   sk.Name,
-		Reason:       fmt.Sprintf("skill %q has not been activated in at least %d days", sk.Name, m.cfg.StaleSkillDays),
+		Reason:       fmt.Sprintf("skill %q has not been activated in at least %d days", sk.Name, m.Config().StaleSkillDays),
 	}
 	artRaw, err := marshalJSONRaw(&art)
 	if err != nil {
@@ -189,7 +190,7 @@ func (m *Module) processStaleRoutine(
 		TargetVersion:  rt.Version,
 		TargetDigest:   rt.SpecDigest,
 		TargetName:     rt.Name,
-		Reason:         fmt.Sprintf("routine %q has not run in at least %d days", rt.Name, m.cfg.StaleRoutineDays),
+		Reason:         fmt.Sprintf("routine %q has not run in at least %d days", rt.Name, m.Config().StaleRoutineDays),
 		HasActiveSched: hasSched,
 	}
 	artRaw, err := marshalJSONRaw(&art)

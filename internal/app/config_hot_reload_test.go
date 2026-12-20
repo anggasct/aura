@@ -6,14 +6,20 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/modules/broadcast"
+	"github.com/anggasct/aura/internal/modules/proactive"
+	"github.com/anggasct/aura/internal/modules/reviewer"
+	"github.com/anggasct/aura/internal/modules/selfimprove"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
@@ -22,8 +28,11 @@ import (
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/privacy"
+	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/secret"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
@@ -344,4 +353,348 @@ func TestHotReloadModelRegistryAgentRegistryBroadcastUsageAndLogging(t *testing.
 			}
 		}
 	}
+}
+
+type hotReloadProactiveNotifier struct{}
+
+func (hotReloadProactiveNotifier) Notify(_ context.Context, _ *proactive.NotifyRequest) (string, error) {
+	return "msg-test", nil
+}
+
+type failingReloadHook struct {
+	fail bool
+}
+
+func (h *failingReloadHook) Name() string { return "failing_test_hook" }
+
+func (h *failingReloadHook) ApplyConfig(_ context.Context, _ *appconfig.Config) error {
+	if h.fail {
+		return errors.New("synthetic reload failure")
+	}
+	return nil
+}
+
+func TestHotReloadSelfImprovementReviewerProactiveResilienceAndPrivacy(t *testing.T) {
+	ctx := t.Context()
+	db, err := dbsqlite.Open(ctx, ":memory:", dbsqlite.Options{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := dbsqlite.Migrate(ctx, db, Migrations()); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	logger := slog.New(slog.DiscardHandler)
+	siCfg := selfimprove.Default()
+	selfImproveMod, err := selfimprove.New(&selfimprove.Deps{
+		DB:     db,
+		Config: &siCfg,
+		Logger: logger,
+	})
+	if err != nil {
+		t.Fatalf("selfimprove.New: %v", err)
+	}
+
+	reviewerMod, err := reviewer.New(&reviewer.Deps{
+		DB:     db,
+		Config: reviewer.Default(),
+		Logger: logger,
+	})
+	if err != nil {
+		t.Fatalf("reviewer.New: %v", err)
+	}
+
+	proactiveMod, err := proactive.New(&proactive.ModuleDeps{
+		DB:       db,
+		Config:   proactive.Default(),
+		Notifier: hotReloadProactiveNotifier{},
+		Logger:   logger,
+	})
+	if err != nil {
+		t.Fatalf("proactive.New: %v", err)
+	}
+
+	broker, err := toolbroker.New(&toolbroker.Options{
+		Retry: toolbroker.RetryConfigFromResilience(resilience.DefaultToolRetryConfig()),
+	})
+	if err != nil {
+		t.Fatalf("toolbroker.New: %v", err)
+	}
+	resAlerts := newResilienceAlertBridge(true, nil, nil, logger)
+	privLive := privacy.NewLiveConfig(privacy.Default())
+	privOps, err := privacy.NewOperations(&privacy.OperationDeps{
+		Config:     privacy.Default(),
+		LiveConfig: privLive,
+		Stats:      privacy.NewStats(),
+	})
+	if err != nil {
+		t.Fatalf("privacy.NewOperations: %v", err)
+	}
+	_ = privOps
+
+	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+	if err != nil {
+		t.Fatalf("configcontrol.NewStore: %v", err)
+	}
+
+	failHook := &failingReloadHook{}
+	coordinator := appconfig.NewReloadCoordinator(
+		selfImprovementReloadHook{mod: selfImproveMod},
+		reviewerReloadHook{mod: reviewerMod, broker: broker},
+		proactiveReloadHook{mod: proactiveMod},
+		resilienceReloadHook{broker: broker, alerts: resAlerts},
+		privacyReloadHook{live: privLive},
+		failHook,
+	)
+
+	svc, err := appconfig.NewControlService(&appconfig.ControlServiceOptions{
+		BaseYAMLBytes: []byte("version: 1\n"),
+		Store:         store,
+		Reload:        coordinator,
+	})
+	if err != nil {
+		t.Fatalf("NewControlService: %v", err)
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	dev := &appdevice.Device{
+		ID:             "dev-hot-reload-p1",
+		OwnerID:        "owner-1",
+		PrincipalID:    "owner-1",
+		PrincipalClass: string(principal.ClassOwner),
+		PublicKeyAlg:   appdevice.KeyAlgEd25519,
+		PublicKeyB64:   base64.StdEncoding.EncodeToString(pub),
+		Capabilities:   []string{appdevice.CapabilityConfigAdmin},
+	}
+	signProof := func(baseRev int64, payload any) *configcontrol.UnlockProof {
+		t.Helper()
+		sha, shaErr := configcontrol.CanonicalSHA256(payload)
+		if shaErr != nil {
+			t.Fatalf("CanonicalSHA256: %v", shaErr)
+		}
+		ch, chErr := svc.IssueChallenge(ctx, dev, appchannel.ConfigChallengeRequest{
+			ActionKind:    configcontrol.ActionConfigApply,
+			BaseRevision:  baseRev,
+			PayloadSHA256: sha,
+		})
+		if chErr != nil {
+			t.Fatalf("IssueChallenge: %v", chErr)
+		}
+		msg, msgErr := configcontrol.BuildConfigApplyMessage(dev.ID, ch.Nonce, baseRev, sha)
+		if msgErr != nil {
+			t.Fatalf("BuildConfigApplyMessage: %v", msgErr)
+		}
+		return &configcontrol.UnlockProof{
+			Nonce:     ch.Nonce,
+			SigFormat: appdevice.SigFormatEd25519,
+			Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, msg)),
+		}
+	}
+
+	enableSIPatch := map[string]any{
+		"self_improvement": map[string]any{
+			"enabled":                    true,
+			"max_proposals_per_cycle":    4,
+			"per_proposal_budget_micros": int64(750000),
+			"cycle_interval":             "12h",
+			"zones": map[string]any{
+				"skills": selfimprove.LevelAutoIfProven,
+			},
+		},
+	}
+	if _, err := svc.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+		BaseRevision: 0,
+		Patch:        enableSIPatch,
+	}); !fault.HasCode(err, configcontrol.ErrorCodeUnlockRequired) {
+		t.Fatalf("enabling self_improvement without proof = %v, want config_unlock_required", err)
+	}
+
+	res1, err := svc.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+		BaseRevision: 0,
+		Patch:        enableSIPatch,
+		UnlockProof:  signProof(0, enableSIPatch),
+		Reason:       "enable self-improvement live",
+	})
+	if err != nil {
+		t.Fatalf("apply self_improvement with proof: %v", err)
+	}
+	if res1.RestartRequired || !res1.BiometricVerified {
+		t.Fatalf("unexpected res1: %+v", res1)
+	}
+	if got := selfImproveMod.Config(); !got.Enabled || got.MaxProposalsPerCycle != 4 || got.PerProposalBudgetMicros != 750000 || got.Zones.Skills != selfimprove.LevelAutoIfProven {
+		t.Fatalf("selfImproveMod.Config() not hot-reloaded: %+v", got)
+	}
+	siState, err := selfImproveMod.Store().GetState(ctx)
+	if err != nil || !siState.Enabled || siState.ZoneLevels[selfimprove.ZoneSkills] != selfimprove.LevelAutoIfProven || siState.CycleIntervalSeconds != 12*3600 {
+		t.Fatalf("selfImproveMod state not synced: st=%+v err=%v", siState, err)
+	}
+
+	badConfigZonePatch := map[string]any{
+		"self_improvement": map[string]any{
+			"zones": map[string]any{
+				"configuration": selfimprove.LevelAutoIfProven,
+			},
+		},
+	}
+	if _, err := svc.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+		BaseRevision: 1,
+		Patch:        badConfigZonePatch,
+		UnlockProof:  signProof(1, badConfigZonePatch),
+	}); !fault.HasCode(err, configcontrol.ErrorCodeInvalidArgument) {
+		t.Fatalf("zones.configuration=auto_if_proven err = %v, want config_invalid_argument", err)
+	}
+
+	liveMultiPatch := map[string]any{
+		"self_improvement": map[string]any{
+			"enabled": false,
+			"zones": map[string]any{
+				"skills": selfimprove.LevelProposeOnly,
+			},
+		},
+		"reviewer": map[string]any{
+			"enabled":               true,
+			"advisory_on_escalated": true,
+			"max_output_tokens":     1024,
+		},
+		"proactive": map[string]any{
+			"enabled":            true,
+			"check_interval":     "15m",
+			"morning_brief_time": "08:30",
+			"evening_brief_time": "19:30",
+			"brief_topics":       []any{"deployments", "calendar"},
+			"enabled_sources":    []any{proactive.SourceApprovals, proactive.SourceGoals},
+		},
+		"resilience": map[string]any{
+			"tool_retry": map[string]any{
+				"enabled":      true,
+				"max_attempts": 5,
+			},
+			"quarantine_alerts": map[string]any{
+				"enabled": false,
+			},
+		},
+		"privacy": map[string]any{
+			"egress_scrub": true,
+			"custom_terms": []any{"Project Orion"},
+		},
+	}
+	res2, err := svc.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+		BaseRevision: 1,
+		Patch:        liveMultiPatch,
+		Reason:       "tier1 live multi-subsystem hot reload",
+	})
+	if err != nil {
+		t.Fatalf("apply liveMultiPatch: %v", err)
+	}
+	if res2.RestartRequired || res2.BiometricVerified {
+		t.Fatalf("expected low-friction hot reload without restart, got %+v", res2)
+	}
+	if got := selfImproveMod.Config(); got.Enabled || got.Zones.Skills != selfimprove.LevelProposeOnly {
+		t.Fatalf("self_improvement tighten failed: %+v", got)
+	}
+	if got := reviewerMod.Config(); !got.Enabled || got.MaxOutputTokens != 1024 {
+		t.Fatalf("reviewer not hot-reloaded: %+v", got)
+	}
+	proSnap, err := proactiveMod.Service().Status(ctx)
+	if err != nil || proSnap == nil || proSnap.State == nil || !proSnap.State.Enabled || proSnap.State.MorningBriefTime != "08:30" || proSnap.State.IntervalSeconds != 900 {
+		t.Fatalf("proactive not hot-reloaded: snap=%+v err=%v", proSnap, err)
+	}
+	if got := broker.RetryPolicy(); !got.Enabled || got.MaxAttempts != 5 {
+		t.Fatalf("resilience tool_retry not hot-reloaded: %+v", got)
+	}
+	if resAlerts.isEnabled() {
+		t.Fatal("resilience quarantine_alerts not hot-reloaded to false")
+	}
+	if got := privLive.Get(); !got.EgressScrub || !slices.Equal(got.CustomTerms, []string{"Project Orion"}) {
+		t.Fatalf("privacy not hot-reloaded: %+v", got)
+	}
+
+	disablePrivacyPatch := map[string]any{
+		"privacy": map[string]any{
+			"egress_scrub": false,
+		},
+	}
+	if _, err := svc.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+		BaseRevision: 2,
+		Patch:        disablePrivacyPatch,
+	}); !fault.HasCode(err, configcontrol.ErrorCodeUnlockRequired) {
+		t.Fatalf("disabling privacy.egress_scrub without proof = %v, want config_unlock_required", err)
+	}
+
+	failHook.fail = true
+	rollbackPatch := map[string]any{
+		"proactive": map[string]any{
+			"morning_brief_time": "06:00",
+		},
+		"resilience": map[string]any{
+			"tool_retry": map[string]any{
+				"max_attempts": 2,
+			},
+		},
+		"privacy": map[string]any{
+			"custom_terms": []any{"ShouldRollback"},
+		},
+	}
+	if _, err := svc.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+		BaseRevision: 2,
+		Patch:        rollbackPatch,
+	}); err == nil {
+		t.Fatal("expected Apply to fail when reload hook errors")
+	}
+	if got := broker.RetryPolicy(); got.MaxAttempts != 5 {
+		t.Fatalf("resilience retry policy did not roll back: got %+v, want max_attempts=5", got)
+	}
+	if got := privLive.Get(); !slices.Equal(got.CustomTerms, []string{"Project Orion"}) {
+		t.Fatalf("privacy did not roll back: got %+v", got)
+	}
+	proSnapAfter, err := proactiveMod.Service().Status(ctx)
+	if err != nil || proSnapAfter.State.MorningBriefTime != "08:30" {
+		t.Fatalf("proactive did not roll back: snap=%+v err=%v", proSnapAfter, err)
+	}
+
+	failHook.fail = false
+	var wg sync.WaitGroup
+	stopReaders := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stopReaders:
+				return
+			default:
+				_ = selfImproveMod.Config()
+				_ = reviewerMod.Config()
+				_ = proactiveMod.Service().Config()
+				_ = broker.RetryPolicy()
+				_ = resAlerts.isEnabled()
+				_ = privLive.Get()
+			}
+		}
+	}()
+	baseRev := res2.ActiveRevision
+	for step := range 3 {
+		applyRes, applyErr := svc.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+			BaseRevision: baseRev,
+			Patch: map[string]any{
+				"resilience": map[string]any{
+					"tool_retry": map[string]any{
+						"max_attempts": step + 2,
+					},
+				},
+			},
+		})
+		if applyErr != nil {
+			close(stopReaders)
+			wg.Wait()
+			t.Fatalf("concurrent reload step %d (baseRev=%d): %v", step, baseRev, applyErr)
+		}
+		baseRev = applyRes.ActiveRevision
+	}
+	close(stopReaders)
+	wg.Wait()
 }

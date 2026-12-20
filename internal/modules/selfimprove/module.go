@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/agent"
@@ -40,7 +41,8 @@ type Deps struct {
 
 type Module struct {
 	store           *SQLiteStore
-	cfg             Config
+	cfg             atomic.Pointer[Config]
+	reloadWake      chan struct{}
 	logger          *slog.Logger
 	now             func() time.Time
 	limitations     LimitationPort
@@ -84,9 +86,9 @@ func New(deps *Deps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Module{
+	mod := &Module{
 		store:           store,
-		cfg:             cfg,
+		reloadWake:      make(chan struct{}, 1),
 		logger:          logger,
 		now:             nowFn,
 		limitations:     deps.Limitations,
@@ -104,7 +106,10 @@ func New(deps *Deps) (*Module, error) {
 		notifier:        deps.Notifier,
 		secrets:         deps.Secrets,
 		sessionTaint:    deps.SessionTaint,
-	}, nil
+	}
+	cfgCopy := cfg
+	mod.cfg.Store(&cfgCopy)
+	return mod, nil
 }
 
 var (
@@ -121,7 +126,45 @@ func (m *Module) Store() *SQLiteStore {
 }
 
 func (m *Module) Config() Config {
-	return m.cfg
+	if ptr := m.cfg.Load(); ptr != nil {
+		return *ptr
+	}
+	return Default()
+}
+
+func (m *Module) ApplyConfig(ctx context.Context, next *Config) error {
+	if m == nil {
+		return errf(ErrorCodeInvalidArgument, "selfimprove module is not initialized")
+	}
+	if next == nil {
+		return errf(ErrorCodeInvalidArgument, "selfimprove config must not be nil")
+	}
+	copied := *next
+	if err := copied.Validate(); err != nil {
+		return wrapErr(ErrorCodeInvalidArgument, "invalid self_improvement configuration", err)
+	}
+	if m.store != nil {
+		cycleSec := int64(time.Duration(copied.CycleInterval).Seconds())
+		curateSec := int64(time.Duration(copied.CurationInterval).Seconds())
+		zones := copied.Zones.Map()
+		if _, err := m.store.UpdateState(ctx, func(cur *State) error {
+			cur.Enabled = copied.Enabled
+			cur.ZoneLevels = zones
+			cur.CycleIntervalSeconds = cycleSec
+			cur.CurationIntervalSeconds = curateSec
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	m.cfg.Store(&copied)
+	if m.reloadWake != nil {
+		select {
+		case m.reloadWake <- struct{}{}:
+		default:
+		}
+	}
+	return nil
 }
 
 func (m *Module) RestoreActiveOverlays(ctx context.Context) error {
@@ -160,7 +203,7 @@ func (m *Module) RestoreActiveOverlays(ctx context.Context) error {
 }
 
 func (m *Module) PruneCycleLogs(ctx context.Context) (int64, error) {
-	retention := time.Duration(m.cfg.LogRetention)
+	retention := time.Duration(m.Config().LogRetention)
 	if retention <= 0 {
 		retention = defaultLogRetention
 	}
@@ -172,16 +215,17 @@ func (m *Module) notifyOwner(ctx context.Context, title, body string) {
 	if m.notifier == nil {
 		return
 	}
-	if err := m.notifier.NotifyOwner(ctx, m.cfg.DestinationAlias, title, body); err != nil {
+	if err := m.notifier.NotifyOwner(ctx, m.Config().DestinationAlias, title, body); err != nil {
 		m.logger.WarnContext(ctx, "selfimprove owner notification failed", "title", title, "error", err)
 	}
 }
 
 func (m *Module) ensureScopeBudget(ctx context.Context, proposalID string) error {
-	if m.budget == nil || m.cfg.PerProposalBudgetMicros <= 0 {
+	budgetMicros := m.Config().PerProposalBudgetMicros
+	if m.budget == nil || budgetMicros <= 0 {
 		return nil
 	}
-	return m.budget.SetScopeCap(ctx, ScopeKeyForProposal(proposalID), m.cfg.PerProposalBudgetMicros)
+	return m.budget.SetScopeCap(ctx, ScopeKeyForProposal(proposalID), budgetMicros)
 }
 
 func isBudgetExceededError(err error) bool {

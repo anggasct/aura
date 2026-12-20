@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -30,7 +31,8 @@ type Module struct {
 	store        *SQLiteStore
 	service      *Service
 	operations   *Operations
-	passInterval time.Duration
+	passInterval atomic.Int64
+	reloadWake   chan struct{}
 	logger       *slog.Logger
 }
 
@@ -77,13 +79,36 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if passInterval < minPassInterval {
 		passInterval = time.Minute
 	}
-	return &Module{
-		store:        store,
-		service:      service,
-		operations:   operations,
-		passInterval: passInterval,
-		logger:       logger,
-	}, nil
+	mod := &Module{
+		store:      store,
+		service:    service,
+		operations: operations,
+		reloadWake: make(chan struct{}, 1),
+		logger:     logger,
+	}
+	mod.passInterval.Store(int64(passInterval))
+	return mod, nil
+}
+
+func (m *Module) ApplyConfig(ctx context.Context, next *Config) error {
+	if m == nil || m.service == nil {
+		return errorf(ErrorCodeInvalidArgument, "proactive module is not initialized")
+	}
+	if err := m.service.ApplyConfig(ctx, next); err != nil {
+		return err
+	}
+	passInterval := time.Duration(next.PassInterval)
+	if passInterval < minPassInterval {
+		passInterval = time.Minute
+	}
+	m.passInterval.Store(int64(passInterval))
+	if m.reloadWake != nil {
+		select {
+		case m.reloadWake <- struct{}{}:
+		default:
+		}
+	}
+	return nil
 }
 
 func (m *Module) Store() *SQLiteStore {
@@ -125,12 +150,25 @@ func (m *Module) Run(ctx context.Context) {
 	if err := m.service.Tick(ctx); err != nil && ctx.Err() == nil {
 		m.logger.WarnContext(ctx, "proactive initial pass failed", "component", "proactive", "error", err)
 	}
-	ticker := time.NewTicker(m.passInterval)
+	currentPass := func() time.Duration {
+		d := time.Duration(m.passInterval.Load())
+		if d < minPassInterval {
+			return time.Minute
+		}
+		return d
+	}
+	pass := currentPass()
+	ticker := time.NewTicker(pass)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.reloadWake:
+			if nextPass := currentPass(); nextPass != pass {
+				pass = nextPass
+				ticker.Reset(pass)
+			}
 		case <-ticker.C:
 			if err := m.service.Tick(ctx); err != nil && ctx.Err() == nil {
 				m.logger.WarnContext(ctx, "proactive pass failed", "component", "proactive", "error", err)

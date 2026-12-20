@@ -89,7 +89,7 @@ func (m *Module) proposeForLimitation(
 
 	res, err := m.models.InvokeZeroTool(ctx, &ModelCallRequest{
 		ProposalID: proposalID,
-		Route:      m.cfg.ProposerModelRoute,
+		Route:      m.Config().ProposerModelRoute,
 		System:     proposerSystemPrompt,
 		Prompt:     prompt,
 		MaxTokens:  proposerMaxTokens,
@@ -142,7 +142,7 @@ func (m *Module) proposeForLimitation(
 		if err != nil {
 			return nil, false, res.CostMicros, err
 		}
-		if found && (lim.OccurrenceCount-prev.LimitationOccurrenceSnapshot) < m.cfg.RejectCooldownOccurrences {
+		if found && (lim.OccurrenceCount-prev.LimitationOccurrenceSnapshot) < m.Config().RejectCooldownOccurrences {
 			return nil, true, res.CostMicros, nil
 		}
 	}

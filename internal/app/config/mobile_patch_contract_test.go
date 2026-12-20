@@ -66,6 +66,47 @@ func TestMobileCuratedPatchesValidateAgainstSchema(t *testing.T) {
 				},
 			},
 			wantBiometric: true,
+			wantRestart:   true,
+		},
+		{
+			name: "models_and_usage_hot_reload_only",
+			patch: map[string]any{
+				"models": map[string]any{
+					"definitions": map[string]any{
+						"primary": map[string]any{
+							"provider":    "anthropic",
+							"model":       "claude-sonnet-4-5",
+							"base_url":    "https://api.anthropic.com",
+							"api_key_ref": "vault://anthropic_api_key",
+							"capabilities": map[string]any{
+								"context_tokens": 200000,
+								"tokenizer":      "claude",
+							},
+						},
+						"auxiliary": map[string]any{
+							"provider":    "anthropic",
+							"model":       "claude-sonnet-4-5",
+							"base_url":    "https://api.anthropic.com",
+							"api_key_ref": "vault://anthropic_api_key",
+							"capabilities": map[string]any{
+								"context_tokens": 200000,
+								"tokenizer":      "claude",
+							},
+						},
+					},
+				},
+				"model_routes": map[string]any{
+					"default": map[string]any{
+						"candidates": []any{"primary"},
+					},
+				},
+				"usage": map[string]any{
+					"daily_budget_micros":   int64(10_000_000),
+					"monthly_budget_micros": int64(150_000_000),
+				},
+			},
+			wantBiometric: true,
+			wantRestart:   false,
 		},
 		{
 			name: "ollama_local_model",
@@ -106,6 +147,7 @@ func TestMobileCuratedPatchesValidateAgainstSchema(t *testing.T) {
 				},
 			},
 			wantBiometric: true,
+			wantRestart:   true,
 		},
 		{
 			name: "personas_inline_soul_and_budget",

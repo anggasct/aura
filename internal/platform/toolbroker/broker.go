@@ -283,7 +283,7 @@ type Broker struct {
 	spillPreview                 *SpillPreviewConfig
 	observeOutputOffloaded       func(ctx context.Context, toolName string, stored bool)
 	batchGrants                  batchGrantStore
-	retry                        RetryConfig
+	retry                        atomic.Pointer[RetryConfig]
 	resilience                   RetryRecorder
 	randFloat64                  func() float64
 	sleep                        func(context.Context, time.Duration) error
@@ -292,6 +292,7 @@ type Broker struct {
 	checkpointedTurns            map[string]struct{}
 	catalogVersion               atomic.Uint64
 	preGate                      PolicyPreGate
+	reviewerMu                   sync.RWMutex
 	reviewer                     ActionReviewer
 	remoteExecutor               RemoteExecutor
 }
@@ -346,7 +347,7 @@ func New(options *Options) (*Broker, error) {
 		copied := *options.SpillPreview
 		spillPreview = &copied
 	}
-	return &Broker{
+	b := &Broker{
 		definitions:                  definitions,
 		engine:                       engine,
 		adapters:                     cloneAdapters(options.Adapters),
@@ -375,7 +376,6 @@ func New(options *Options) (*Broker, error) {
 		tainted:                      options.Tainted,
 		observeTaintRelief:           options.ObserveTaintRelief,
 		observeTaintedTrustGrant:     options.ObserveTaintedTrustGrant,
-		retry:                        options.Retry.normalized(),
 		resilience:                   options.Resilience,
 		randFloat64:                  options.RandFloat64,
 		sleep:                        options.Sleep,
@@ -387,7 +387,47 @@ func New(options *Options) (*Broker, error) {
 		beforeFirstWorkspaceMutation: options.BeforeFirstWorkspaceMutation,
 		checkpointedTurns:            make(map[string]struct{}),
 		remoteExecutor:               options.RemoteExecutor,
-	}, nil
+	}
+	normalizedRetry := options.Retry.normalized()
+	b.retry.Store(&normalizedRetry)
+	return b, nil
+}
+
+func (b *Broker) RetryPolicy() RetryConfig {
+	if b == nil {
+		return RetryConfig{}.normalized()
+	}
+	if ptr := b.retry.Load(); ptr != nil {
+		return *ptr
+	}
+	return RetryConfig{}.normalized()
+}
+
+func (b *Broker) ApplyRetryConfig(cfg RetryConfig) {
+	if b == nil {
+		return
+	}
+	normalized := cfg.normalized()
+	b.retry.Store(&normalized)
+}
+
+func (b *Broker) activeReviewer() ActionReviewer {
+	if b == nil {
+		return nil
+	}
+	b.reviewerMu.RLock()
+	r := b.reviewer
+	b.reviewerMu.RUnlock()
+	return r
+}
+
+func (b *Broker) ApplyActionReviewer(r ActionReviewer) {
+	if b == nil {
+		return
+	}
+	b.reviewerMu.Lock()
+	b.reviewer = r
+	b.reviewerMu.Unlock()
 }
 
 const maxCheckpointedTurnEntries = 1024
@@ -1036,7 +1076,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		preGate.MaxTrustLevel = TrustLevelL0
 	}
 	preGatePinsOwner := purchaseRequiresOwner || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
-	canScheduleReview := !purchaseRequiresOwner && b.reviewer != nil && canReviewerEvaluateUnattended(&canonical, definition, preGate, strict)
+	canScheduleReview := !purchaseRequiresOwner && b.activeReviewer() != nil && canReviewerEvaluateUnattended(&canonical, definition, preGate, strict)
 	if definition.Operation != "" {
 		if bypass {
 			if err := operationAttachedApprovalRefusal(&canonical, definition); err != nil {
@@ -1972,7 +2012,7 @@ func (b *Broker) executeEffect(ctx context.Context, call *journaledTool) (ToolRe
 		takeover:            call.recovery != nil,
 		supportsIdempotency: call.idempotentEffect,
 		disableRetry:        call.disableEffectRetry,
-		retry:               b.retry,
+		retry:               b.RetryPolicy(),
 		clock:               b.clock,
 		randFloat64:         b.randFloat64,
 		sleep:               b.sleep,
@@ -1999,8 +2039,8 @@ func (b *Broker) executeEffect(ctx context.Context, call *journaledTool) (ToolRe
 		}
 		return ToolResult{}, err
 	}
-	if b.reviewer != nil && call.reviewerDecisionID != "" && intent != nil && intent.ID != "" {
-		_ = b.reviewer.LinkEffectIntent(ctx, call.reviewerDecisionID, intent.ID)
+	if rev := b.activeReviewer(); rev != nil && call.reviewerDecisionID != "" && intent != nil && intent.ID != "" {
+		_ = rev.LinkEffectIntent(ctx, call.reviewerDecisionID, intent.ID)
 	}
 	if call.recovery != nil && (intent.State == effect.StateStarted || intent.State == effect.StateUnknown) {
 		intent, err = b.recoverIntent(ctx, call, invocation, intent)

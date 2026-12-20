@@ -351,7 +351,7 @@ func (m *Module) runCapabilityEvalGate(
 		}
 	}
 
-	if m.benchmarks != nil && m.cfg.BenchmarkGateEnabled {
+	if m.benchmarks != nil && m.Config().BenchmarkGateEnabled {
 		hasActive, fixtureIDs, err := m.benchmarks.HasActiveFixtures(ctx, p.LimitationID)
 		if err != nil {
 			return err

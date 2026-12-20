@@ -297,7 +297,8 @@ func (m *Module) Review(ctx context.Context, req *toolbroker.ReviewRequest) (too
 		return m.recordFallback(ctx, req, "marshal_error", "", 0, started, now), nil
 	}
 
-	timeout := time.Duration(m.cfg.Timeout)
+	rc := m.currentRuntimeConfig()
+	timeout := time.Duration(rc.cfg.Timeout)
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
@@ -305,10 +306,10 @@ func (m *Module) Review(ctx context.Context, req *toolbroker.ReviewRequest) (too
 	defer cancel()
 
 	modelRes, err := m.models.InvokeZeroTool(callCtx, &ModelCallRequest{
-		Route:     m.cfg.ModelRoute,
+		Route:     rc.cfg.ModelRoute,
 		System:    reviewerSystemPrompt,
 		Prompt:    wrapWithNonce(nonce, payloadBytes),
-		MaxTokens: m.cfg.MaxOutputTokens,
+		MaxTokens: rc.cfg.MaxOutputTokens,
 	})
 	if err != nil {
 		fbReason := "model_error"
@@ -350,7 +351,7 @@ func (m *Module) Review(ctx context.Context, req *toolbroker.ReviewRequest) (too
 		rec.CostMicros = modelRes.CostMicros
 		rec.LatencyMS = time.Since(started).Milliseconds()
 
-		withinQuota, quotaErr := m.store.RecordApprovalWithinQuota(ctx, &rec, &rule, m.ownerLoc, now)
+		withinQuota, quotaErr := m.store.RecordApprovalWithinQuota(ctx, &rec, &rule, rc.ownerLoc, now)
 		if quotaErr != nil {
 			return m.recordFallback(ctx, req, "quota_storage_error", modelRes.ModelDefinitionID, modelRes.CostMicros, started, now), nil
 		}
@@ -425,7 +426,8 @@ func (m *Module) Review(ctx context.Context, req *toolbroker.ReviewRequest) (too
 }
 
 func (m *Module) evaluateAdvisory(ctx context.Context, req *toolbroker.ReviewRequest, rules []Rule, started, now time.Time) toolbroker.ReviewResult {
-	if !m.cfg.AdvisoryOnEscalated || m.models == nil {
+	cfg := m.Config()
+	if !cfg.AdvisoryOnEscalated || m.models == nil {
 		return toolbroker.ReviewResult{Verdict: toolbroker.ReviewerAdvisoryOnly}
 	}
 	summary := buildRequestSummary(req)
@@ -455,7 +457,7 @@ func (m *Module) evaluateAdvisory(ctx context.Context, req *toolbroker.ReviewReq
 		return toolbroker.ReviewResult{Verdict: toolbroker.ReviewerAdvisoryOnly}
 	}
 
-	timeout := time.Duration(m.cfg.AdvisoryTimeout)
+	timeout := time.Duration(cfg.AdvisoryTimeout)
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
@@ -463,10 +465,10 @@ func (m *Module) evaluateAdvisory(ctx context.Context, req *toolbroker.ReviewReq
 	defer cancel()
 
 	modelRes, err := m.models.InvokeZeroTool(callCtx, &ModelCallRequest{
-		Route:     m.cfg.ModelRoute,
+		Route:     cfg.ModelRoute,
 		System:    advisorySystemPrompt,
 		Prompt:    wrapWithNonce(nonce, payloadBytes),
-		MaxTokens: m.cfg.MaxOutputTokens,
+		MaxTokens: cfg.MaxOutputTokens,
 	})
 	if err != nil {
 		return toolbroker.ReviewResult{Verdict: toolbroker.ReviewerAdvisoryOnly, FallbackReason: "advisory_unavailable"}
@@ -580,7 +582,11 @@ func (m *Module) LinkEffectIntent(ctx context.Context, decisionID, effectIntentI
 }
 
 func (m *Module) ObserveOwnerDecision(ctx context.Context, prompt *toolbroker.ApprovalPrompt, approved bool) {
-	if m == nil || !m.cfg.Suggestions.Enabled || prompt == nil {
+	if m == nil || prompt == nil {
+		return
+	}
+	cfg := m.Config()
+	if !cfg.Suggestions.Enabled {
 		return
 	}
 	if prompt.TaintSource != "" || prompt.FreshApproval || prompt.RiskClass == string(tools.RiskTrustGrant) || prompt.RiskClass == string(tools.RiskDestructive) {
@@ -598,7 +604,7 @@ func (m *Module) ObserveOwnerDecision(ctx context.Context, prompt *toolbroker.Ap
 	shapeJSON, key := normalizePatternShape(prompt.ToolName, prompt.Arguments)
 	_ = m.store.RecordApprovalPattern(
 		ctx, key, prompt.ToolName, "", shapeJSON,
-		approved, m.cfg.Suggestions.Threshold, m.cfg.Suggestions.WindowDays, m.clock.Now().UTC(),
+		approved, cfg.Suggestions.Threshold, cfg.Suggestions.WindowDays, m.clock.Now().UTC(),
 	)
 }
 

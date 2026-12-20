@@ -194,6 +194,10 @@ func (b *Broker) evaluatePreGate(ctx context.Context, req *ToolRequest, def *too
 }
 
 func (b *Broker) evaluateReviewer(ctx context.Context, scope *durable.TurnScope, slot *toolcall.Slot, call *authorization, tier TrustLevel, advisoryOnly bool) (evaluatedReview, error) {
+	rev := b.activeReviewer()
+	if rev == nil {
+		return evaluatedReview{Result: ReviewResult{Verdict: ReviewerEscalate}}, nil
+	}
 	reviewReq := &ReviewRequest{
 		Request:      call.canonical,
 		Definition:   call.definition,
@@ -204,7 +208,7 @@ func (b *Broker) evaluateReviewer(ctx context.Context, scope *durable.TurnScope,
 		ExpiresAt:    call.expiry,
 	}
 	if scope == nil || slot == nil {
-		res, err := b.reviewer.Review(ctx, reviewReq)
+		res, err := rev.Review(ctx, reviewReq)
 		if err != nil {
 			return evaluatedReview{}, err
 		}
@@ -222,7 +226,7 @@ func (b *Broker) evaluateReviewer(ctx context.Context, scope *durable.TurnScope,
 		actionName = "reviewer-advisory"
 	}
 	raw, err := scope.Invocation().RunAction(ctx, slot.Action(actionName), func(actionCtx context.Context) ([]byte, error) {
-		res, reviewErr := b.reviewer.Review(actionCtx, reviewReq)
+		res, reviewErr := rev.Review(actionCtx, reviewReq)
 		if reviewErr != nil {
 			if advisoryOnly {
 				res = ReviewResult{Verdict: ReviewerAdvisoryOnly, FallbackReason: "advisory_error"}

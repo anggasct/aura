@@ -59,7 +59,7 @@ func (m *Module) reviewProposal(ctx context.Context, p *Proposal, actor, surface
 
 	res, err := m.models.InvokeZeroTool(ctx, &ModelCallRequest{
 		ProposalID: p.ID,
-		Route:      m.cfg.ReviewerModelRoute,
+		Route:      m.Config().ReviewerModelRoute,
 		System:     reviewerSystemPrompt,
 		Prompt:     "Review candidate proposal:\n" + wrapUntrustedData("proposal_candidate", string(reviewDoc)),
 		MaxTokens:  reviewerMaxTokens,
