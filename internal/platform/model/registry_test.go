@@ -1,11 +1,16 @@
 package model
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/llm"
+	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/secret/secrettest"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
@@ -216,5 +221,66 @@ func TestRegistryWiresCacheAndReasoningRates(t *testing.T) {
 				t.Fatalf("expected validation error for %s", bad.name)
 			}
 		})
+	}
+}
+
+func TestRegistryInheritsProviderVaultAPIKeyRef(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
+	}))
+	defer srv.Close()
+
+	cleanup := secret.RegisterVaultResolver(func(name string) (string, error) {
+		if name == "router9_vault_key" {
+			return "sk-vault-inherited-token", nil
+		}
+		return "", secret.Errorf(secret.ErrorCodeScopeViolation, "not found")
+	})
+	defer cleanup()
+
+	cfg := Config{
+		Providers: map[string]ProviderPreset{
+			"router9": {
+				Protocol:        ProtocolOpenAIChatCompat,
+				BaseURL:         srv.URL + "/v1",
+				AuthScheme:      ProviderAuthBearer,
+				APIKeyRef:       secrettest.Ref("vault://router9_vault_key"),
+				SessionBehavior: ProviderSessionNone,
+			},
+		},
+		Definitions: map[string]Definition{
+			"primary": {
+				Provider: "router9",
+				Model:    "gpt-4.1",
+				Capabilities: Capabilities{
+					ContextTokens: 128000,
+					Tokenizer:     "o200k_base",
+					EgressZone:    EgressZoneLocal,
+				},
+			},
+		},
+	}
+
+	reg, err := NewRegistry(t.Context(), &RegistryOptions{Models: cfg})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	adapter, err := reg.LLM(t.Context(), "gpt-4.1")
+	if err != nil {
+		t.Fatalf("reg.LLM: %v", err)
+	}
+	req := &llm.LLMRequest{
+		Contents: []*llm.Content{{Role: "user", Parts: []*llm.Part{{Text: "ping"}}}},
+	}
+	for _, genErr := range adapter.GenerateContent(t.Context(), req, false) {
+		if genErr != nil {
+			t.Fatalf("GenerateContent: %v", genErr)
+		}
+	}
+	if !strings.EqualFold(gotAuth, "Bearer sk-vault-inherited-token") {
+		t.Fatalf("Authorization = %q, want Bearer sk-vault-inherited-token", gotAuth)
 	}
 }

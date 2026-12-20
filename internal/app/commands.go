@@ -479,7 +479,7 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 			if err != nil {
 				return err
 			}
-			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{secretsCatalog()}, secretsBindings(loaded.Config))
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{secretsCatalog()}, secretsBindings(loaded.Config, loaded.Path, nil))
 			if err != nil {
 				return err
 			}
@@ -1605,7 +1605,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		childOperations.Bindings(),
 		configBindings(cfg, a.result.Path, a.result.CapabilityReport),
 		constitutionMod.Bindings(),
-		secretsBindings(cfg),
+		secretsBindings(cfg, a.result.Path, a.db),
 		delegationStore.Bindings(),
 		devicesMod.Bindings(),
 		effectOperations.Bindings(),
@@ -2077,6 +2077,31 @@ func secretsCatalog() operation.Catalog {
 					},
 				},
 			},
+			{
+				ID:           "secrets.shred-legacy",
+				Summary:      "Securely overwrite and delete migrated legacy file:// secret files on the host",
+				Description:  "Verifies target legacy secret files are no longer referenced in active effective config or aura.yaml, rejects symlinks, overwrites bytes with zeros and random data, syncs, and deletes them.",
+				Exposure:     operation.ExposureHost,
+				Risk:         operation.RiskDestructive,
+				Commit:       operation.CommitExternalIdempotent,
+				Preview:      true,
+				Confirmation: operation.ConfirmPreviewWithCode,
+				Params: []operation.Param{
+					{
+						Name:      "path",
+						Kind:      operation.KindString,
+						MaxLength: 4096,
+						Summary:   "explicit legacy secret file path to shred (defaults to previously migrated unreferenced files)",
+					},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "shredded"},
+						{Name: "count"},
+					},
+				},
+			},
 		},
 	}
 }
@@ -2425,7 +2450,7 @@ func configBindings(cfg *appconfig.Config, configPath string, report capability.
 	}
 }
 
-func secretsBindings(cfg *appconfig.Config) []operation.Binding {
+func secretsBindings(cfg *appconfig.Config, configPath string, db *sql.DB) []operation.Binding {
 	return []operation.Binding{
 		{
 			ID: "secrets.rotate-kek",
@@ -2476,6 +2501,69 @@ func secretsBindings(cfg *appconfig.Config) []operation.Binding {
 					return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, err.Error(), err)
 				}
 				return operation.JSONResult(map[string]any{"rotated": rotated})
+			},
+		},
+		{
+			ID: "secrets.shred-legacy",
+			Preview: func(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+				var in struct {
+					Path string `json:"path"`
+				}
+				if err := call.Decode(&in); err != nil {
+					return operation.Preview{}, err
+				}
+				var store *configcontrol.Store
+				if db != nil {
+					st, stErr := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+					if stErr != nil {
+						return operation.Preview{}, fault.Wrap(operation.ErrorCodeFailed, stErr.Error(), stErr)
+					}
+					store = st
+				}
+				shredPlan, err := appconfig.PlanLegacySecretShred(ctx, configPath, store, in.Path)
+				if err != nil {
+					return operation.Preview{}, operation.ModuleFailure[configcontrol.ErrorCode](err)
+				}
+				lines := make([]string, 0, len(shredPlan.Candidates)+1)
+				lines = append(lines, fmt.Sprintf("Shred %d legacy secret file(s)", len(shredPlan.Candidates)))
+				for i := range shredPlan.Candidates {
+					lines = append(lines, shredPlan.Candidates[i].DisplayPath)
+				}
+				return operation.Preview{
+					Lines:  lines,
+					Digest: shredPlan.Digest,
+					Empty:  len(shredPlan.Candidates) == 0,
+				}, nil
+			},
+			Handle: func(ctx context.Context, call *operation.Call) (operation.Result, error) {
+				var in struct {
+					Path string `json:"path"`
+				}
+				if err := call.Decode(&in); err != nil {
+					return operation.Result{}, err
+				}
+				var store *configcontrol.Store
+				if db != nil {
+					st, stErr := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+					if stErr != nil {
+						return operation.Result{}, fault.Wrap(operation.ErrorCodeFailed, stErr.Error(), stErr)
+					}
+					store = st
+				}
+				res, err := appconfig.ExecuteLegacySecretShred(ctx, configPath, store, in.Path)
+				if err != nil {
+					return operation.Result{}, operation.ModuleFailure[configcontrol.ErrorCode](err)
+				}
+				if db != nil {
+					recorder := turnstore.NewOwnerActionRecorder(db)
+					_ = recorder.RecordOwnerAction(ctx, &principal.OwnerAction{
+						Action:    "secrets.shred-legacy",
+						Principal: principal.OwnerID,
+						Tool:      "secrets.shred-legacy",
+						Account:   strings.Join(res.Shredded, ","),
+					}, fmt.Sprintf("count-%d", res.Count), time.Now().UTC())
+				}
+				return operation.JSONResult(res)
 			},
 		},
 	}

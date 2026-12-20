@@ -32,7 +32,7 @@ func TestBuiltinProviders_PinnedValues(t *testing.T) {
 		if !reflect.DeepEqual(got, preset) {
 			t.Errorf("preset %q = %+v, want %+v", name, got, preset)
 		}
-		if err := validateProviderShape("preset "+name, got); err != nil {
+		if err := validateProviderShape("preset "+name, &got); err != nil {
 			t.Errorf("preset %q shape: %v", name, err)
 		}
 	}
@@ -208,5 +208,93 @@ func TestModelRoutesValidate(t *testing.T) {
 				t.Fatalf("problems = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestProviderPresetAPIKeyRefInheritanceAndValidate(t *testing.T) {
+	cfg := Config{
+		Providers: map[string]ProviderPreset{
+			"router9": {
+				Protocol:        ProtocolOpenAIChatCompat,
+				BaseURL:         "https://api.router9.example/v1",
+				AuthScheme:      ProviderAuthBearer,
+				APIKeyRef:       secrettest.Ref("vault://router9_api_key"),
+				SessionBehavior: ProviderSessionNone,
+			},
+			"nokey": {
+				Protocol:        ProtocolOpenAIChatCompat,
+				BaseURL:         "https://nokey.example/v1",
+				AuthScheme:      ProviderAuthBearer,
+				SessionBehavior: ProviderSessionNone,
+			},
+		},
+		Definitions: map[string]Definition{
+			"inherited": {
+				Provider:     "router9",
+				Model:        "gpt-4.1",
+				Capabilities: Capabilities{ContextTokens: 128000, Tokenizer: "o200k_base"},
+			},
+			"overridden": {
+				Provider:     "router9",
+				Model:        "gpt-4.1-mini",
+				APIKeyRef:    secrettest.Ref("vault://override_key"),
+				Capabilities: Capabilities{ContextTokens: 128000, Tokenizer: "o200k_base"},
+			},
+		},
+	}
+
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate with inherited provider api_key_ref: %v", err)
+	}
+
+	inheritedDef := cfg.Definitions["inherited"]
+	resolvedInherited, err := cfg.ResolveDefinition(&inheritedDef)
+	if err != nil {
+		t.Fatalf("ResolveDefinition(inherited): %v", err)
+	}
+	if resolvedInherited.APIKeyRef.String() != "vault://router9_api_key" {
+		t.Fatalf("inherited APIKeyRef = %q, want vault://router9_api_key", resolvedInherited.APIKeyRef.String())
+	}
+
+	overrideDef := cfg.Definitions["overridden"]
+	resolvedOverride, err := cfg.ResolveDefinition(&overrideDef)
+	if err != nil {
+		t.Fatalf("ResolveDefinition(overridden): %v", err)
+	}
+	if resolvedOverride.APIKeyRef.String() != "vault://override_key" {
+		t.Fatalf("overridden APIKeyRef = %q, want vault://override_key", resolvedOverride.APIKeyRef.String())
+	}
+
+	customDef := Definition{
+		Model: "custom-model",
+		Custom: &CustomProvider{
+			Protocol:        ProtocolOpenAIChatCompat,
+			BaseURL:         "https://custom.example/v1",
+			AuthScheme:      ProviderAuthBearer,
+			APIKeyRef:       secrettest.Ref("vault://custom_provider_key"),
+			SessionBehavior: ProviderSessionNone,
+		},
+		Capabilities: Capabilities{ContextTokens: 64000, Tokenizer: "cl100k_base"},
+	}
+	resolvedCustom, err := cfg.ResolveDefinition(&customDef)
+	if err != nil {
+		t.Fatalf("ResolveDefinition(custom): %v", err)
+	}
+	if resolvedCustom.APIKeyRef.String() != "vault://custom_provider_key" {
+		t.Fatalf("custom APIKeyRef = %q, want vault://custom_provider_key", resolvedCustom.APIKeyRef.String())
+	}
+
+	missingKeyCfg := Config{
+		Providers: cfg.Providers,
+		Definitions: map[string]Definition{
+			"missing": {
+				Provider:     "nokey",
+				Model:        "gpt-4.1",
+				Capabilities: Capabilities{ContextTokens: 128000, Tokenizer: "o200k_base"},
+			},
+		},
+	}
+	if err := missingKeyCfg.Validate(); !fault.HasCode(err, ErrorCodeSecretInvalid) {
+		t.Fatalf("Validate without provider or definition api_key_ref = %v, want %s", err, ErrorCodeSecretInvalid)
 	}
 }

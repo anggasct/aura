@@ -102,6 +102,7 @@ type SecretDeleteRequest struct {
 type TestConnectionRequest struct {
 	Kind                 string                     `json:"kind"`
 	Provider             string                     `json:"provider,omitempty"`
+	Protocol             string                     `json:"protocol,omitempty"`
 	BaseURL              string                     `json:"base_url,omitempty"`
 	CredentialRef        string                     `json:"credential_ref,omitempty"`
 	TransientCredential  string                     `json:"transient_credential,omitempty"`
@@ -110,33 +111,59 @@ type TestConnectionRequest struct {
 }
 
 type TestConnectionResponse struct {
-	OK        bool   `json:"ok"`
-	Status    int    `json:"status,omitempty"`
-	LatencyMS int64  `json:"latency_ms"`
-	Message   string `json:"message,omitempty"`
+	OK                 bool              `json:"ok"`
+	Status             int               `json:"status,omitempty"`
+	LatencyMS          int64             `json:"latency_ms"`
+	Message            string            `json:"message,omitempty"`
+	DiscoverySupported bool              `json:"discovery_supported"`
+	DiscoveryNote      string            `json:"discovery_note,omitempty"`
+	DiscoveredModels   []DiscoveredModel `json:"discovered_models,omitempty"`
 }
 
 type DiscoverModelsRequest struct {
-	Provider            string `json:"provider,omitempty"`
-	Protocol            string `json:"protocol,omitempty"`
-	BaseURL             string `json:"base_url,omitempty"`
-	CredentialRef       string `json:"credential_ref,omitempty"`
-	TransientCredential string `json:"transient_credential,omitempty"`
+	Provider             string                     `json:"provider,omitempty"`
+	Protocol             string                     `json:"protocol,omitempty"`
+	BaseURL              string                     `json:"base_url,omitempty"`
+	CredentialRef        string                     `json:"credential_ref,omitempty"`
+	TransientCredential  string                     `json:"transient_credential,omitempty"`
+	AllowPrivateEndpoint bool                       `json:"allow_private_endpoint,omitempty"`
+	UnlockProof          *configcontrol.UnlockProof `json:"unlock_proof,omitempty"`
+}
+
+type DiscoveredModelCapabilities struct {
+	Streaming        bool   `json:"streaming"`
+	Tools            bool   `json:"tools"`
+	StructuredOutput bool   `json:"structured_output"`
+	Vision           bool   `json:"vision"`
+	Reasoning        bool   `json:"reasoning"`
+	Tokenizer        string `json:"tokenizer"`
+	EgressZone       string `json:"egress_zone"`
+}
+
+type DiscoveredModelPricing struct {
+	MicrosPerInputToken  int64 `json:"micros_per_input_token"`
+	MicrosPerOutputToken int64 `json:"micros_per_output_token"`
 }
 
 type DiscoveredModel struct {
-	ID            string `json:"id"`
-	DisplayName   string `json:"display_name,omitempty"`
-	ContextTokens int    `json:"context_tokens,omitempty"`
-	OwnedBy       string `json:"owned_by,omitempty"`
+	ID                  string                      `json:"id"`
+	DisplayName         string                      `json:"display_name,omitempty"`
+	ContextTokens       int                         `json:"context_tokens,omitempty"`
+	MaxOutputTokens     int                         `json:"max_output_tokens,omitempty"`
+	OwnedBy             string                      `json:"owned_by,omitempty"`
+	RecommendedProtocol string                      `json:"recommended_protocol"`
+	Capabilities        DiscoveredModelCapabilities `json:"capabilities"`
+	Pricing             *DiscoveredModelPricing     `json:"pricing,omitempty"`
 }
 
 type DiscoverModelsResponse struct {
-	OK        bool              `json:"ok"`
-	Models    []DiscoveredModel `json:"models"`
-	LatencyMS int64             `json:"latency_ms"`
-	Status    int               `json:"status,omitempty"`
-	Error     string            `json:"error,omitempty"`
+	OK                 bool              `json:"ok"`
+	DiscoverySupported bool              `json:"discovery_supported"`
+	DiscoveryNote      string            `json:"discovery_note,omitempty"`
+	Models             []DiscoveredModel `json:"models"`
+	LatencyMS          int64             `json:"latency_ms"`
+	Status             int               `json:"status,omitempty"`
+	Error              string            `json:"error,omitempty"`
 }
 
 type SystemRestartRequest struct {
@@ -162,6 +189,8 @@ type ConfigControl interface {
 	ListSecrets(ctx context.Context) ([]configcontrol.SecretMeta, error)
 	PutSecret(ctx context.Context, dev *appdevice.Device, req SecretWriteRequest) (configcontrol.SecretMeta, error)
 	DeleteSecret(ctx context.Context, dev *appdevice.Device, name string, req SecretDeleteRequest) error
+	ListLegacySecrets(ctx context.Context) (*LegacySecretsResponse, error)
+	MigrateLegacySecrets(ctx context.Context, dev *appdevice.Device, req *SecretMigrateRequest) (*SecretMigrateResponse, error)
 	TestConnection(ctx context.Context, dev *appdevice.Device, req *TestConnectionRequest) (*TestConnectionResponse, error)
 	DiscoverModels(ctx context.Context, dev *appdevice.Device, req *DiscoverModelsRequest) (*DiscoverModelsResponse, error)
 	Restart(ctx context.Context, dev *appdevice.Device, req SystemRestartRequest) (*SystemRestartResponse, error)
@@ -196,10 +225,18 @@ func writeConfigControlError(w http.ResponseWriter, err error) {
 		writeAppError(w, http.StatusConflict, ErrorCode(configcontrol.ErrorCodeFieldLocked), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeSecretInUse):
 		writeAppError(w, http.StatusConflict, ErrorCode(configcontrol.ErrorCodeSecretInUse), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeLegacySecretChanged):
+		writeAppError(w, http.StatusConflict, ErrorCode(configcontrol.ErrorCodeLegacySecretChanged), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeLegacySecretStillReferenced):
+		writeAppError(w, http.StatusConflict, ErrorCode(configcontrol.ErrorCodeLegacySecretStillReferenced), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeRevisionNotFound):
 		writeAppError(w, http.StatusNotFound, ErrorCode(configcontrol.ErrorCodeRevisionNotFound), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeSecretNotFound):
 		writeAppError(w, http.StatusNotFound, ErrorCode(configcontrol.ErrorCodeSecretNotFound), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeLegacySecretNotFound):
+		writeAppError(w, http.StatusNotFound, ErrorCode(configcontrol.ErrorCodeLegacySecretNotFound), err.Error())
+	case fault.HasCode(err, configcontrol.ErrorCodeFileSecretRefForbidden):
+		writeAppError(w, http.StatusBadRequest, ErrorCode(configcontrol.ErrorCodeFileSecretRefForbidden), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeMeshScopeViolation):
 		writeAppError(w, http.StatusBadRequest, ErrorCode(configcontrol.ErrorCodeMeshScopeViolation), err.Error())
 	case fault.HasCode(err, configcontrol.ErrorCodeEnvelopeInvalid):
@@ -438,6 +475,12 @@ func (h *Handler) routeSecrets(w http.ResponseWriter, r *http.Request, dev *appd
 			return
 		}
 		writeJSON(w, http.StatusOK, meta)
+
+	case rest == "legacy" && r.Method == http.MethodGet:
+		h.handleListLegacySecrets(w, r)
+
+	case rest == "migrate" && r.Method == http.MethodPost:
+		h.handleMigrateLegacySecrets(w, r, dev)
 
 	case rest != "" && !strings.Contains(rest, "/") && r.Method == http.MethodDelete:
 		var req SecretDeleteRequest

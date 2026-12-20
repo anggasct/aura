@@ -53,7 +53,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - profile: Inspect and manage the learned owner profile: accept^, consolidate (owner), date^, entities, forget^, list, query, reject?, review (owner), set^, show, timeline
 - purchases: Prepare, approve, execute, and reconcile owner-approved purchases with single-use virtual cards: prepare?, checkout^, list, show, reconcile (owner), policy show (owner), policy set (owner), dispute draft?, dispute submit^
 - reviewer: Manage independent action reviewer rules and digests: status (owner), rule list (owner), rule show (owner), rule add^, rule update^, rule delete^, rule undo (owner), pause (owner), resume (owner), decisions (owner), digest show (owner), digest send (owner), suggestions (owner), suggestion dismiss (owner)
-- secrets: Manage encrypted vault secret key wrapping on the host: rotate-kek (host)
+- secrets: Manage encrypted vault secret key wrapping on the host: rotate-kek (host), shred-legacy (host)
 - security: Manage owner approval and sandbox modes: status (owner), approval (owner), sandbox (owner), reset (owner)
 - sessions: Fork, replay, compact, and export durable sessions: fork (host), replay (host), transcript (host), export (host), compact?, mode (owner), rewind (owner)
 - skills: Inspect and review agent skills: accept^, create?, disable?, doctor, install (owner), list, reject?, review, search, show, validate

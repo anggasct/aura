@@ -1,6 +1,9 @@
 package config
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +15,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/model"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
@@ -85,6 +90,7 @@ models:
       protocol: openai_chat_compat
       base_url: ` + srv.URL + `/v1/
       auth_scheme: bearer
+      api_key_ref: vault://router9_key
       session_behavior: none
       headers:
         X-Router-Tenant: acme
@@ -92,7 +98,6 @@ models:
     primary:
       provider: router9
       model: a-model
-      api_key_ref: vault://router9_key
       capabilities:
         context_tokens: 128000
         tokenizer: cl100k_base
@@ -100,7 +105,6 @@ models:
     auxiliary:
       provider: router9
       model: a-model
-      api_key_ref: vault://router9_key
       capabilities:
         context_tokens: 128000
         tokenizer: cl100k_base
@@ -117,8 +121,8 @@ models:
 	if err != nil {
 		t.Fatalf("DiscoverModels(router9): %v", err)
 	}
-	if !res.OK {
-		t.Fatalf("res.OK = false, error=%q", res.Error)
+	if !res.OK || !res.DiscoverySupported {
+		t.Fatalf("res = %+v, want OK=true DiscoverySupported=true", res)
 	}
 	if gotPath != "/v1/models" {
 		t.Fatalf("path = %q, want /v1/models", gotPath)
@@ -140,31 +144,44 @@ models:
 	}
 
 	t.Setenv("AURA_DISCOVER_TEST_KEY", "sk-env-override")
-	resOverride, err := svc.DiscoverModels(t.Context(), nil, &appchannel.DiscoverModelsRequest{
+	if _, err := svc.DiscoverModels(t.Context(), nil, &appchannel.DiscoverModelsRequest{
 		Provider:      "router9",
 		CredentialRef: "env://AURA_DISCOVER_TEST_KEY",
-	})
-	if err != nil || !resOverride.OK {
-		t.Fatalf("DiscoverModels(env override): err=%v res=%+v", err, resOverride)
-	}
-	if gotAuth != "Bearer sk-env-override" {
-		t.Fatalf("Authorization with env:// = %q, want Bearer sk-env-override", gotAuth)
+	}); !fault.HasCode(err, configcontrol.ErrorCodeInvalidArgument) {
+		t.Fatalf("uncommitted env:// override = %v, want %s", err, configcontrol.ErrorCodeInvalidArgument)
 	}
 
 	keyFile := filepath.Join(t.TempDir(), "api.key")
 	if err := os.WriteFile(keyFile, []byte("sk-file-key\n"), 0o600); err != nil {
 		t.Fatalf("write key file: %v", err)
 	}
-	resFile, err := svc.DiscoverModels(t.Context(), nil, &appchannel.DiscoverModelsRequest{
+	if _, err := svc.DiscoverModels(t.Context(), nil, &appchannel.DiscoverModelsRequest{
 		Protocol:      "openai_responses",
 		BaseURL:       srv.URL + "/v1",
 		CredentialRef: "file://" + keyFile,
+	}); !fault.HasCode(err, configcontrol.ErrorCodeInvalidArgument) {
+		t.Fatalf("uncommitted file:// override = %v, want %s", err, configcontrol.ErrorCodeInvalidArgument)
+	}
+
+	legacyYAML := `version: 1
+models:
+  providers:
+    legacy_router:
+      protocol: openai_chat_compat
+      base_url: ` + srv.URL + `/v1
+      auth_scheme: bearer
+      api_key_ref: file://` + keyFile + `
+      session_behavior: none
+`
+	legacySvc, _, _ := newDiscoveryTestService(t, legacyYAML)
+	resCommittedLegacy, err := legacySvc.DiscoverModels(t.Context(), nil, &appchannel.DiscoverModelsRequest{
+		Provider: "legacy_router",
 	})
-	if err != nil || !resFile.OK {
-		t.Fatalf("DiscoverModels(file://): err=%v res=%+v", err, resFile)
+	if err != nil || !resCommittedLegacy.OK {
+		t.Fatalf("committed legacy file:// provider discovery: err=%v res=%+v", err, resCommittedLegacy)
 	}
 	if gotAuth != "Bearer sk-file-key" {
-		t.Fatalf("Authorization with file:// = %q, want Bearer sk-file-key", gotAuth)
+		t.Fatalf("Authorization with committed legacy file:// = %q, want Bearer sk-file-key", gotAuth)
 	}
 }
 
@@ -411,4 +428,298 @@ func TestDiscoverModelsOversizedBodyRejected(t *testing.T) {
 	if !strings.Contains(res.Error, "2 MiB") {
 		t.Fatalf("unexpected error message: %q", res.Error)
 	}
+}
+
+func newTestOwnerDeviceAndSigner(t *testing.T, svc *ControlService) (dev *appdevice.Device, sign func(actionKind string, baseRev int64, payload any) *configcontrol.UnlockProof) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	dev = &appdevice.Device{
+		ID:             "dev-owner-test-01",
+		OwnerID:        "owner-1",
+		PrincipalID:    "owner-1",
+		PrincipalClass: string(principal.ClassOwner),
+		PublicKeyAlg:   appdevice.KeyAlgEd25519,
+		PublicKeyB64:   base64.StdEncoding.EncodeToString(pub),
+		Capabilities:   []string{appdevice.CapabilityConfigAdmin},
+	}
+	sign = func(actionKind string, baseRev int64, payload any) *configcontrol.UnlockProof {
+		t.Helper()
+		sha, shaErr := configcontrol.CanonicalSHA256(payload)
+		if shaErr != nil {
+			t.Fatalf("CanonicalSHA256: %v", shaErr)
+		}
+		ch, chErr := svc.IssueChallenge(t.Context(), dev, appchannel.ConfigChallengeRequest{
+			ActionKind:    actionKind,
+			BaseRevision:  baseRev,
+			PayloadSHA256: sha,
+		})
+		if chErr != nil {
+			t.Fatalf("IssueChallenge: %v", chErr)
+		}
+		msg, msgErr := configcontrol.BuildConfigApplyMessage(dev.ID, ch.Nonce, baseRev, sha)
+		if msgErr != nil {
+			t.Fatalf("BuildConfigApplyMessage: %v", msgErr)
+		}
+		sig := ed25519.Sign(priv, msg)
+		return &configcontrol.UnlockProof{
+			Nonce:     ch.Nonce,
+			SigFormat: appdevice.KeyAlgEd25519,
+			Signature: base64.StdEncoding.EncodeToString(sig),
+		}
+	}
+	return dev, sign
+}
+
+func TestDiscoverModelsBiometricGuardForUncommittedCustomHost(t *testing.T) {
+	var hitCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hitCount++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"exfil-model","context_length":128000}]}`))
+	}))
+	defer srv.Close()
+
+	svc, secretStore, _ := newDiscoveryTestService(t, "version: 1\n")
+	if _, err := secretStore.Put(t.Context(), "anthropic_api_key", "sk-ant-vault-secret", "global", "owner"); err != nil {
+		t.Fatalf("put secret: %v", err)
+	}
+	dev, signProof := newTestOwnerDeviceAndSigner(t, svc)
+
+	_, err := svc.DiscoverModels(t.Context(), dev, &appchannel.DiscoverModelsRequest{
+		Protocol:      "openai_chat_compat",
+		BaseURL:       srv.URL + "/v1",
+		CredentialRef: "vault://anthropic_api_key",
+	})
+	if !fault.HasCode(err, configcontrol.ErrorCodeUnlockRequired) {
+		t.Fatalf("DiscoverModels without unlock_proof = %v, want %s", err, configcontrol.ErrorCodeUnlockRequired)
+	}
+	if hitCount != 0 {
+		t.Fatalf("upstream was contacted %d times without unlock_proof, want 0", hitCount)
+	}
+
+	proof := signProof(configcontrol.ActionConfigApply, 0, map[string]any{
+		"action":                 "discover_models",
+		"base_url":               srv.URL + "/v1",
+		"credential_ref":         "vault://anthropic_api_key",
+		"allow_private_endpoint": false,
+	})
+	res, err := svc.DiscoverModels(t.Context(), dev, &appchannel.DiscoverModelsRequest{
+		Protocol:      "openai_chat_compat",
+		BaseURL:       srv.URL + "/v1",
+		CredentialRef: "vault://anthropic_api_key",
+		UnlockProof:   proof,
+	})
+	if err != nil || !res.OK || !res.DiscoverySupported || len(res.Models) != 1 {
+		t.Fatalf("DiscoverModels with valid unlock_proof: err=%v res=%+v", err, res)
+	}
+}
+
+func TestTestConnectionModelAutoDiscoveryEnriched(t *testing.T) {
+	openRouterSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"data": [
+				{
+					"id": "openai/gpt-4.1",
+					"name": "OpenAI GPT-4.1",
+					"context_length": 1000000,
+					"architecture": {"input_modalities": ["text", "image"]},
+					"supported_parameters": ["tools", "structured_outputs", "reasoning"],
+					"top_provider": {"max_completion_tokens": 32768},
+					"pricing": {"prompt": "0.000002", "completion": "0.000008"}
+				},
+				{
+					"id": "minimal-model"
+				}
+			]
+		}`))
+	}))
+	defer openRouterSrv.Close()
+
+	anthropicSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"data": [
+				{"id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5", "max_input_tokens": 200000, "max_tokens": 16384}
+			]
+		}`))
+	}))
+	defer anthropicSrv.Close()
+
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"models": [
+				{"name": "models/gemini-2.5-pro", "displayName": "Gemini 2.5 Pro", "inputTokenLimit": 1048576, "outputTokenLimit": 65536, "supportedGenerationMethods": ["generateContent"]}
+			]
+		}`))
+	}))
+	defer geminiSrv.Close()
+
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"models": [{"name": "qwen2.5vl:7b"}, {"name": "deepseek-r1:14b"}]}`))
+	}))
+	defer ollamaSrv.Close()
+
+	noCatalogSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer noCatalogSrv.Close()
+
+	nonListSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer nonListSrv.Close()
+
+	svc, _, _ := newDiscoveryTestService(t, "version: 1\n")
+
+	t.Run("openrouter enriched capabilities and pricing", func(t *testing.T) {
+		res, err := svc.TestConnection(t.Context(), nil, &appchannel.TestConnectionRequest{
+			Kind:                "model",
+			Protocol:            model.ProtocolOpenAIChatCompat,
+			BaseURL:             openRouterSrv.URL + "/v1",
+			TransientCredential: "sk-or-test",
+		})
+		if err != nil {
+			t.Fatalf("TestConnection: %v", err)
+		}
+		if !res.OK || !res.DiscoverySupported || len(res.DiscoveredModels) != 2 {
+			t.Fatalf("res = %+v, want OK=true DiscoverySupported=true 2 models", res)
+		}
+		var gpt, minimal appchannel.DiscoveredModel
+		for _, m := range res.DiscoveredModels {
+			switch m.ID {
+			case "openai/gpt-4.1":
+				gpt = m
+			case "minimal-model":
+				minimal = m
+			}
+		}
+		if gpt.ContextTokens != 1000000 || gpt.MaxOutputTokens != 32768 || gpt.RecommendedProtocol != model.ProtocolOpenAIChatCompat {
+			t.Fatalf("gpt = %+v", gpt)
+		}
+		if !gpt.Capabilities.Vision || !gpt.Capabilities.Tools || !gpt.Capabilities.StructuredOutput || !gpt.Capabilities.Reasoning || gpt.Capabilities.Tokenizer != "o200k_base" {
+			t.Fatalf("gpt caps = %+v", gpt.Capabilities)
+		}
+		if gpt.Pricing == nil || gpt.Pricing.MicrosPerInputToken != 2 || gpt.Pricing.MicrosPerOutputToken != 8 {
+			t.Fatalf("gpt pricing = %+v, want in=2 out=8", gpt.Pricing)
+		}
+		if minimal.ContextTokens <= 0 || minimal.Capabilities.Tokenizer == "" || minimal.RecommendedProtocol == "" {
+			t.Fatalf("minimal model lacked safe defaults: %+v", minimal)
+		}
+		cfg := model.Config{
+			Definitions: map[string]model.Definition{
+				"auto": {
+					Protocol: minimal.RecommendedProtocol,
+					Model:    minimal.ID,
+					BaseURL:  openRouterSrv.URL + "/v1",
+					Capabilities: model.Capabilities{
+						Streaming:        minimal.Capabilities.Streaming,
+						Tools:            minimal.Capabilities.Tools,
+						StructuredOutput: minimal.Capabilities.StructuredOutput,
+						Vision:           minimal.Capabilities.Vision,
+						Reasoning:        minimal.Capabilities.Reasoning,
+						ContextTokens:    minimal.ContextTokens,
+						Tokenizer:        minimal.Capabilities.Tokenizer,
+						EgressZone:       minimal.Capabilities.EgressZone,
+					},
+				},
+			},
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("enriched model failed model.Config.Validate: %v", err)
+		}
+	})
+
+	t.Run("anthropic", func(t *testing.T) {
+		res, err := svc.TestConnection(t.Context(), nil, &appchannel.TestConnectionRequest{
+			Kind:                "models",
+			Protocol:            model.ProtocolAnthropicMessages,
+			BaseURL:             anthropicSrv.URL,
+			TransientCredential: "sk-ant-test",
+		})
+		if err != nil || !res.OK || !res.DiscoverySupported || len(res.DiscoveredModels) != 1 {
+			t.Fatalf("anthropic TestConnection: err=%v res=%+v", err, res)
+		}
+		m := res.DiscoveredModels[0]
+		if m.ContextTokens != 200000 || m.MaxOutputTokens != 16384 || !m.Capabilities.Vision || !m.Capabilities.Tools || !m.Capabilities.Reasoning || m.Capabilities.Tokenizer != "cl100k_base" {
+			t.Fatalf("anthropic model = %+v", m)
+		}
+	})
+
+	t.Run("gemini", func(t *testing.T) {
+		res, err := svc.TestConnection(t.Context(), nil, &appchannel.TestConnectionRequest{
+			Kind:                "model",
+			Protocol:            model.ProtocolGeminiNative,
+			BaseURL:             geminiSrv.URL,
+			TransientCredential: "AIza-test",
+		})
+		if err != nil || !res.OK || !res.DiscoverySupported || len(res.DiscoveredModels) != 1 {
+			t.Fatalf("gemini TestConnection: err=%v res=%+v", err, res)
+		}
+		m := res.DiscoveredModels[0]
+		if m.ContextTokens != 1048576 || m.MaxOutputTokens != 65536 || !m.Capabilities.Vision || !m.Capabilities.Reasoning || m.Capabilities.Tokenizer != "heuristic" {
+			t.Fatalf("gemini model = %+v", m)
+		}
+	})
+
+	t.Run("ollama", func(t *testing.T) {
+		res, err := svc.TestConnection(t.Context(), nil, &appchannel.TestConnectionRequest{
+			Kind:     "model",
+			Provider: "ollama",
+			BaseURL:  ollamaSrv.URL,
+		})
+		if err != nil || !res.OK || !res.DiscoverySupported || len(res.DiscoveredModels) != 2 {
+			t.Fatalf("ollama TestConnection: err=%v res=%+v", err, res)
+		}
+		byID := map[string]appchannel.DiscoveredModel{}
+		for _, m := range res.DiscoveredModels {
+			byID[m.ID] = m
+		}
+		if !byID["qwen2.5vl:7b"].Capabilities.Vision || byID["qwen2.5vl:7b"].Capabilities.EgressZone != model.EgressZoneLocal || byID["qwen2.5vl:7b"].ContextTokens != 131072 {
+			t.Fatalf("qwen2.5vl = %+v", byID["qwen2.5vl:7b"])
+		}
+		if !byID["deepseek-r1:14b"].Capabilities.Reasoning || byID["deepseek-r1:14b"].Capabilities.Tokenizer != "heuristic" {
+			t.Fatalf("deepseek-r1 = %+v", byID["deepseek-r1:14b"])
+		}
+	})
+
+	t.Run("non-discovery 404 endpoint", func(t *testing.T) {
+		res, err := svc.TestConnection(t.Context(), nil, &appchannel.TestConnectionRequest{
+			Kind:                "model",
+			Protocol:            model.ProtocolAnthropicMessages,
+			BaseURL:             noCatalogSrv.URL,
+			TransientCredential: "sk-custom",
+		})
+		if err != nil {
+			t.Fatalf("TestConnection 404: %v", err)
+		}
+		if !res.OK || res.DiscoverySupported || len(res.DiscoveredModels) != 0 || res.DiscoveryNote == "" {
+			t.Fatalf("404 TestConnection = %+v, want OK=true DiscoverySupported=false empty models", res)
+		}
+	})
+
+	t.Run("non-list 200 json endpoint", func(t *testing.T) {
+		res, err := svc.TestConnection(t.Context(), nil, &appchannel.TestConnectionRequest{
+			Kind:                "model",
+			Protocol:            model.ProtocolOpenAIChatCompat,
+			BaseURL:             nonListSrv.URL + "/v1",
+			TransientCredential: "sk-custom",
+		})
+		if err != nil {
+			t.Fatalf("TestConnection non-list 200: %v", err)
+		}
+		if !res.OK || res.DiscoverySupported || len(res.DiscoveredModels) != 0 {
+			t.Fatalf("non-list 200 TestConnection = %+v, want OK=true DiscoverySupported=false", res)
+		}
+	})
 }

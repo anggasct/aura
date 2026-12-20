@@ -209,7 +209,10 @@ func (c *coreClient) withLocalResolver(resolver egress.Resolver) {
 	c.configureLocalTransport(c.capabilities.AllowLANLocalHTTP, resolver)
 }
 
-func (c *coreClient) withProvider(resolved ResolvedDefinition) {
+func (c *coreClient) withProvider(resolved *ResolvedDefinition) {
+	if resolved == nil {
+		return
+	}
 	c.extraHeaders = resolved.Headers
 	c.sessionBehavior = resolved.SessionBehavior
 	c.providerName = resolved.ProviderName

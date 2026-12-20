@@ -3,12 +3,15 @@ package config
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +30,13 @@ const (
 	protocolOllama           = "ollama"
 	anthropicAPIVersion      = "2023-06-01"
 	maxDiscoveryErrorLen     = 240
+	defaultContextTokens     = 128000
+	anthropicContextTokens   = 200000
+	ollamaContextTokens      = 131072
+	microsPerDollar          = 1_000_000
 )
+
+var errDiscoveryNoCatalog = errors.New("provider response does not contain a model catalog")
 
 type resolvedDiscoveryTarget struct {
 	protocol      string
@@ -45,9 +54,18 @@ type discoveryHTTPResult struct {
 	err        error
 }
 
+type rawDiscoveredModel struct {
+	model             appchannel.DiscoveredModel
+	hasExplicitCaps   bool
+	hasExplicitVision bool
+	hasExplicitTools  bool
+	hasExplicitStruct bool
+	hasExplicitReason bool
+}
+
 func (s *ControlService) DiscoverModels(
 	ctx context.Context,
-	_ *appdevice.Device,
+	dev *appdevice.Device,
 	req *appchannel.DiscoverModelsRequest,
 ) (*appchannel.DiscoverModelsResponse, error) {
 	if req == nil {
@@ -55,7 +73,7 @@ func (s *ControlService) DiscoverModels(
 	}
 
 	s.mu.Lock()
-	eff, _, err := s.currentEffectiveLocked(ctx)
+	eff, active, err := s.currentEffectiveLocked(ctx)
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -66,7 +84,46 @@ func (s *ControlService) DiscoverModels(
 		return nil, err
 	}
 
+	parsedTarget, parseErr := url.Parse(target.baseURL)
+	if parseErr != nil || parsedTarget.Hostname() == "" {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "invalid target URL")
+	}
+	targetHost := strings.ToLower(parsedTarget.Hostname())
 	transientCred := strings.TrimSpace(req.TransientCredential)
+	explicitCredRef := strings.TrimSpace(req.CredentialRef)
+	isCanonical := isCanonicalModelHost(targetHost)
+	isCommitted := isCommittedProviderTarget(eff, target.baseURL, target.credRef)
+
+	if transientCred == "" && target.credRef != "" {
+		parsedRef, refErr := secret.ParseRef(target.credRef)
+		if refErr != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "invalid credential_ref", refErr)
+		}
+		if _, isVault := parsedRef.VaultName(); !isVault && !isCommitted {
+			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "discover-models credential_ref must use vault:// scheme")
+		}
+	}
+
+	usesStoredRef := explicitCredRef != "" || (transientCred == "" && target.credRef != "")
+	requiresBiometric := (req.AllowPrivateEndpoint && !isCommitted) || (usesStoredRef && !isCanonical && !isCommitted)
+	if requiresBiometric {
+		if req.UnlockProof == nil {
+			return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required for private or uncommitted custom-host model discovery")
+		}
+		payloadSHA, shaErr := configcontrol.CanonicalSHA256(map[string]any{
+			"action":                 "discover_models",
+			"base_url":               target.baseURL,
+			"credential_ref":         target.credRef,
+			"allow_private_endpoint": req.AllowPrivateEndpoint,
+		})
+		if shaErr != nil {
+			return nil, shaErr
+		}
+		if verifyErr := s.store.VerifyAndConsumeChallenge(ctx, dev, configcontrol.ActionConfigApply, active.ActiveRevision, payloadSHA, req.UnlockProof); verifyErr != nil {
+			return nil, verifyErr
+		}
+	}
+
 	resolvedCred := transientCred
 	if resolvedCred == "" && target.credRef != "" {
 		resolved, credErr := s.resolveDiscoveryCredential(ctx, target.credRef)
@@ -82,18 +139,93 @@ func (s *ControlService) DiscoverModels(
 	discoverCtx, cancel := context.WithTimeout(ctx, discoverModelsTimeout)
 	defer cancel()
 
+	return s.executeModelDiscovery(discoverCtx, target, resolvedCred, transientCred, req.AllowPrivateEndpoint)
+}
+
+func (s *ControlService) executeModelDiscovery(
+	ctx context.Context,
+	target resolvedDiscoveryTarget,
+	resolvedCred string,
+	transientCred string,
+	allowPrivateEndpoint bool,
+) (*appchannel.DiscoverModelsResponse, error) {
 	switch target.protocol {
 	case model.ProtocolOpenAIChatCompat, model.ProtocolOpenAIResponses:
-		return s.discoverOpenAIModels(discoverCtx, target, resolvedCred, transientCred)
+		return s.discoverOpenAIModels(ctx, target, resolvedCred, transientCred, allowPrivateEndpoint)
 	case model.ProtocolAnthropicMessages:
-		return s.discoverAnthropicModels(discoverCtx, target, resolvedCred, transientCred)
+		return s.discoverAnthropicModels(ctx, target, resolvedCred, transientCred, allowPrivateEndpoint)
 	case model.ProtocolGeminiNative:
-		return s.discoverGeminiModels(discoverCtx, target, resolvedCred, transientCred)
+		return s.discoverGeminiModels(ctx, target, resolvedCred, transientCred, allowPrivateEndpoint)
 	case protocolOllama:
-		return s.discoverOllamaModels(discoverCtx, target, resolvedCred, transientCred)
+		return s.discoverOllamaModels(ctx, target, resolvedCred, transientCred, allowPrivateEndpoint)
 	default:
 		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("unsupported protocol %q for model discovery", target.protocol))
 	}
+}
+
+func isCanonicalModelHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com", "openrouter.ai":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCommittedProviderTarget(eff *EffectiveConfig, baseURL, credRef string) bool {
+	if eff == nil || eff.Config == nil {
+		return false
+	}
+	normBase := normalizeDiscoveryURLBase(baseURL)
+	if normBase == "" {
+		return false
+	}
+	normCred := strings.TrimSpace(credRef)
+	for provName, preset := range eff.Config.Models.Providers {
+		if normalizeDiscoveryURLBase(preset.BaseURL) != normBase {
+			continue
+		}
+		if normCred == "" {
+			return true
+		}
+		if !preset.APIKeyRef.IsZero() && preset.APIKeyRef.String() == normCred {
+			return true
+		}
+		for defName := range eff.Config.Models.Definitions {
+			def := eff.Config.Models.Definitions[defName]
+			if strings.EqualFold(def.Provider, provName) && !def.APIKeyRef.IsZero() && def.APIKeyRef.String() == normCred {
+				return true
+			}
+		}
+	}
+	for defName := range eff.Config.Models.Definitions {
+		def := eff.Config.Models.Definitions[defName]
+		resolved, err := eff.Config.Models.ResolveDefinition(&def)
+		if err != nil {
+			continue
+		}
+		if normalizeDiscoveryURLBase(resolved.BaseURL) != normBase {
+			continue
+		}
+		if normCred == "" || (!resolved.APIKeyRef.IsZero() && resolved.APIKeyRef.String() == normCred) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeDiscoveryURLBase(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return ""
+	}
+	for _, suffix := range []string{"/v1/models", "/v1beta/models", "/api/tags", "/models"} {
+		if strings.HasSuffix(trimmed, suffix) {
+			trimmed = strings.TrimRight(strings.TrimSuffix(trimmed, suffix), "/")
+			break
+		}
+	}
+	return trimmed
 }
 
 func resolveDiscoveryTarget(eff *EffectiveConfig, req *appchannel.DiscoverModelsRequest) (resolvedDiscoveryTarget, error) {
@@ -252,6 +384,9 @@ func lookupProviderCredentialRef(eff *EffectiveConfig, providerName string) stri
 	if eff == nil {
 		return ""
 	}
+	if preset, _, ok := lookupConfiguredProvider(eff, providerName); ok && !preset.APIKeyRef.IsZero() {
+		return preset.APIKeyRef.String()
+	}
 	if eff.EffectiveMap != nil {
 		if modelsMap, ok := eff.EffectiveMap["models"].(map[string]any); ok {
 			if providersMap, ok := modelsMap["providers"].(map[string]any); ok {
@@ -320,7 +455,19 @@ func (s *ControlService) resolveDiscoveryCredential(ctx context.Context, credRef
 	return resolved, nil
 }
 
-func (s *ControlService) buildDiscoveryClient(ctx context.Context, targetURL string, allowLAN bool) (*http.Client, error) {
+func (s *ControlService) buildDiscoveryClient(ctx context.Context, targetURL string, allowLAN, allowPrivateEndpoint bool) (*http.Client, error) {
+	if allowPrivateEndpoint {
+		ep, err := egress.ParsePrivateServiceEndpoint(targetURL)
+		if err != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "invalid private service endpoint", err)
+		}
+		client, err := egress.NewPrivateServiceClient(ep, s.egressResolver)
+		if err != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "cannot build private service client", err)
+		}
+		client.Timeout = discoverModelsTimeout
+		return client, nil
+	}
 	if egress.IsLoopbackBaseURL(targetURL) || (allowLAN && egress.IsLocalBaseURL(targetURL)) {
 		if err := egress.ValidateLocalBaseURL(targetURL, allowLAN); err != nil {
 			return nil, fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "egress policy rejected local target URL", err)
@@ -350,8 +497,9 @@ func (s *ControlService) doDiscoveryGET(
 	targetURL string,
 	headers map[string]string,
 	allowLAN bool,
+	allowPrivateEndpoint bool,
 ) (discoveryHTTPResult, error) {
-	client, err := s.buildDiscoveryClient(ctx, targetURL, allowLAN)
+	client, err := s.buildDiscoveryClient(ctx, targetURL, allowLAN, allowPrivateEndpoint)
 	if err != nil {
 		return discoveryHTTPResult{}, err
 	}
@@ -402,6 +550,7 @@ func (s *ControlService) discoverOpenAIModels(
 	target resolvedDiscoveryTarget,
 	cred string,
 	transientCred string,
+	allowPrivateEndpoint bool,
 ) (*appchannel.DiscoverModelsResponse, error) {
 	endpoint := openAIModelsEndpoint(target.baseURL)
 	headers := mergeDiscoveryHeaders(target.headers, nil)
@@ -409,31 +558,37 @@ func (s *ControlService) discoverOpenAIModels(
 		headers["Authorization"] = "Bearer " + cred
 	}
 
-	res, err := s.doDiscoveryGET(ctx, endpoint, headers, target.allowLANLocal)
+	res, err := s.doDiscoveryGET(ctx, endpoint, headers, target.allowLANLocal, allowPrivateEndpoint)
 	if err != nil {
 		return nil, err
 	}
 
 	if res.err == nil && res.statusCode == http.StatusNotFound && egress.IsLoopbackBaseURL(target.baseURL) {
 		tagsURL := ollamaTagsEndpoint(target.baseURL)
-		tagsRes, tagsErr := s.doDiscoveryGET(ctx, tagsURL, headers, target.allowLANLocal)
+		tagsRes, tagsErr := s.doDiscoveryGET(ctx, tagsURL, headers, target.allowLANLocal, allowPrivateEndpoint)
 		if tagsErr == nil && tagsRes.err == nil && !tagsRes.tooLarge && tagsRes.statusCode >= 200 && tagsRes.statusCode < 300 {
-			models, parseErr := parseOllamaTagsResponse(tagsRes.body)
+			models, parseErr := parseOllamaTagsResponse(tagsRes.body, target.baseURL)
 			if parseErr == nil {
 				return &appchannel.DiscoverModelsResponse{
-					OK:        true,
-					Models:    models,
-					LatencyMS: res.latencyMS + tagsRes.latencyMS,
-					Status:    tagsRes.statusCode,
+					OK:                 true,
+					DiscoverySupported: true,
+					Models:             models,
+					LatencyMS:          res.latencyMS + tagsRes.latencyMS,
+					Status:             tagsRes.statusCode,
 				}, nil
 			}
 		}
 	}
 
+	if unsupported := checkDiscoveryUnsupportedStatus(res); unsupported != nil {
+		return unsupported, nil
+	}
 	if failed := s.checkDiscoveryHTTPFailure(res, transientCred, cred); failed != nil {
 		return failed, nil
 	}
-	return s.parseDiscoveryResponse(res, parseOpenAIModelsResponse, "failed to parse OpenAI models response", transientCred, cred), nil
+	return s.parseDiscoveryResponse(res, func(raw []byte) ([]appchannel.DiscoveredModel, error) {
+		return parseOpenAIModelsResponse(raw, target.protocol, target.baseURL)
+	}, transientCred, cred), nil
 }
 
 func (s *ControlService) discoverAnthropicModels(
@@ -441,6 +596,7 @@ func (s *ControlService) discoverAnthropicModels(
 	target resolvedDiscoveryTarget,
 	cred string,
 	transientCred string,
+	allowPrivateEndpoint bool,
 ) (*appchannel.DiscoverModelsResponse, error) {
 	endpoint := anthropicModelsEndpoint(target.baseURL)
 	headers := mergeDiscoveryHeaders(target.headers, map[string]string{
@@ -450,14 +606,19 @@ func (s *ControlService) discoverAnthropicModels(
 		headers["x-api-key"] = cred
 	}
 
-	res, err := s.doDiscoveryGET(ctx, endpoint, headers, target.allowLANLocal)
+	res, err := s.doDiscoveryGET(ctx, endpoint, headers, target.allowLANLocal, allowPrivateEndpoint)
 	if err != nil {
 		return nil, err
+	}
+	if unsupported := checkDiscoveryUnsupportedStatus(res); unsupported != nil {
+		return unsupported, nil
 	}
 	if failed := s.checkDiscoveryHTTPFailure(res, transientCred, cred); failed != nil {
 		return failed, nil
 	}
-	return s.parseDiscoveryResponse(res, parseAnthropicModelsResponse, "failed to parse Anthropic models response", transientCred, cred), nil
+	return s.parseDiscoveryResponse(res, func(raw []byte) ([]appchannel.DiscoveredModel, error) {
+		return parseAnthropicModelsResponse(raw, target.baseURL)
+	}, transientCred, cred), nil
 }
 
 func (s *ControlService) discoverGeminiModels(
@@ -465,6 +626,7 @@ func (s *ControlService) discoverGeminiModels(
 	target resolvedDiscoveryTarget,
 	cred string,
 	transientCred string,
+	allowPrivateEndpoint bool,
 ) (*appchannel.DiscoverModelsResponse, error) {
 	endpoint := geminiModelsEndpoint(target.baseURL)
 	headers := mergeDiscoveryHeaders(target.headers, nil)
@@ -472,14 +634,19 @@ func (s *ControlService) discoverGeminiModels(
 		headers["x-goog-api-key"] = cred
 	}
 
-	res, err := s.doDiscoveryGET(ctx, endpoint, headers, target.allowLANLocal)
+	res, err := s.doDiscoveryGET(ctx, endpoint, headers, target.allowLANLocal, allowPrivateEndpoint)
 	if err != nil {
 		return nil, err
+	}
+	if unsupported := checkDiscoveryUnsupportedStatus(res); unsupported != nil {
+		return unsupported, nil
 	}
 	if failed := s.checkDiscoveryHTTPFailure(res, transientCred, cred); failed != nil {
 		return failed, nil
 	}
-	return s.parseDiscoveryResponse(res, parseGeminiModelsResponse, "failed to parse Gemini models response", transientCred, cred), nil
+	return s.parseDiscoveryResponse(res, func(raw []byte) ([]appchannel.DiscoveredModel, error) {
+		return parseGeminiModelsResponse(raw, target.baseURL)
+	}, transientCred, cred), nil
 }
 
 func (s *ControlService) discoverOllamaModels(
@@ -487,6 +654,7 @@ func (s *ControlService) discoverOllamaModels(
 	target resolvedDiscoveryTarget,
 	cred string,
 	transientCred string,
+	allowPrivateEndpoint bool,
 ) (*appchannel.DiscoverModelsResponse, error) {
 	headers := mergeDiscoveryHeaders(target.headers, nil)
 	if cred != "" {
@@ -494,28 +662,34 @@ func (s *ControlService) discoverOllamaModels(
 	}
 
 	if strings.HasSuffix(target.baseURL, "/api/tags") {
-		res, err := s.doDiscoveryGET(ctx, target.baseURL, headers, target.allowLANLocal)
+		res, err := s.doDiscoveryGET(ctx, target.baseURL, headers, target.allowLANLocal, allowPrivateEndpoint)
 		if err != nil {
 			return nil, err
+		}
+		if unsupported := checkDiscoveryUnsupportedStatus(res); unsupported != nil {
+			return unsupported, nil
 		}
 		if failed := s.checkDiscoveryHTTPFailure(res, transientCred, cred); failed != nil {
 			return failed, nil
 		}
-		return s.parseDiscoveryResponse(res, parseOllamaTagsResponse, "failed to parse Ollama tags response", transientCred, cred), nil
+		return s.parseDiscoveryResponse(res, func(raw []byte) ([]appchannel.DiscoveredModel, error) {
+			return parseOllamaTagsResponse(raw, target.baseURL)
+		}, transientCred, cred), nil
 	}
 
 	v1URL := ollamaV1ModelsEndpoint(target.baseURL)
-	v1Res, err := s.doDiscoveryGET(ctx, v1URL, headers, target.allowLANLocal)
+	v1Res, err := s.doDiscoveryGET(ctx, v1URL, headers, target.allowLANLocal, allowPrivateEndpoint)
 	if err != nil {
 		return nil, err
 	}
 	if v1Res.err == nil && !v1Res.tooLarge && v1Res.statusCode >= 200 && v1Res.statusCode < 300 {
-		if models, parseErr := parseOpenAIModelsResponse(v1Res.body); parseErr == nil {
+		if models, parseErr := parseOpenAIModelsResponse(v1Res.body, protocolOllama, target.baseURL); parseErr == nil {
 			return &appchannel.DiscoverModelsResponse{
-				OK:        true,
-				Models:    models,
-				LatencyMS: v1Res.latencyMS,
-				Status:    v1Res.statusCode,
+				OK:                 true,
+				DiscoverySupported: true,
+				Models:             models,
+				LatencyMS:          v1Res.latencyMS,
+				Status:             v1Res.statusCode,
 			}, nil
 		}
 	}
@@ -525,41 +699,67 @@ func (s *ControlService) discoverOllamaModels(
 	}
 
 	tagsURL := ollamaTagsEndpoint(target.baseURL)
-	tagsRes, tagsErr := s.doDiscoveryGET(ctx, tagsURL, headers, target.allowLANLocal)
+	tagsRes, tagsErr := s.doDiscoveryGET(ctx, tagsURL, headers, target.allowLANLocal, allowPrivateEndpoint)
 	if tagsErr != nil {
 		return nil, tagsErr
+	}
+	if unsupported := checkDiscoveryUnsupportedStatus(tagsRes); unsupported != nil {
+		unsupported.LatencyMS += v1Res.latencyMS
+		return unsupported, nil
 	}
 	if failed := s.checkDiscoveryHTTPFailure(tagsRes, transientCred, cred); failed != nil {
 		failed.LatencyMS += v1Res.latencyMS
 		return failed, nil
 	}
-	parsed := s.parseDiscoveryResponse(tagsRes, parseOllamaTagsResponse, "failed to parse Ollama tags response", transientCred, cred)
+	parsed := s.parseDiscoveryResponse(tagsRes, func(raw []byte) ([]appchannel.DiscoveredModel, error) {
+		return parseOllamaTagsResponse(raw, target.baseURL)
+	}, transientCred, cred)
 	parsed.LatencyMS += v1Res.latencyMS
 	return parsed, nil
+}
+
+func checkDiscoveryUnsupportedStatus(res discoveryHTTPResult) *appchannel.DiscoverModelsResponse {
+	if res.err != nil || res.tooLarge {
+		return nil
+	}
+	switch res.statusCode {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return &appchannel.DiscoverModelsResponse{
+			OK:                 true,
+			DiscoverySupported: false,
+			DiscoveryNote:      "provider does not expose a model catalog endpoint; enter a custom model ID",
+			Models:             []appchannel.DiscoveredModel{},
+			LatencyMS:          res.latencyMS,
+			Status:             res.statusCode,
+		}
+	default:
+		return nil
+	}
 }
 
 func (s *ControlService) parseDiscoveryResponse(
 	res discoveryHTTPResult,
 	parser func([]byte) ([]appchannel.DiscoveredModel, error),
-	parseFailMsg string,
 	transientCred string,
 	resolvedCred string,
 ) *appchannel.DiscoverModelsResponse {
 	models, parseErr := parser(res.body)
 	if parseErr != nil {
 		return &appchannel.DiscoverModelsResponse{
-			OK:        false,
-			Models:    []appchannel.DiscoveredModel{},
-			LatencyMS: res.latencyMS,
-			Status:    res.statusCode,
-			Error:     sanitizeDiscoveryError(parseFailMsg, transientCred, resolvedCred, s.vault),
+			OK:                 true,
+			DiscoverySupported: false,
+			DiscoveryNote:      sanitizeDiscoveryError("provider returned a non-catalog response; enter a custom model ID", transientCred, resolvedCred, s.vault),
+			Models:             []appchannel.DiscoveredModel{},
+			LatencyMS:          res.latencyMS,
+			Status:             res.statusCode,
 		}
 	}
 	return &appchannel.DiscoverModelsResponse{
-		OK:        true,
-		Models:    models,
-		LatencyMS: res.latencyMS,
-		Status:    res.statusCode,
+		OK:                 true,
+		DiscoverySupported: true,
+		Models:             models,
+		LatencyMS:          res.latencyMS,
+		Status:             res.statusCode,
 	}
 }
 
@@ -570,20 +770,22 @@ func (s *ControlService) checkDiscoveryHTTPFailure(
 ) *appchannel.DiscoverModelsResponse {
 	if res.tooLarge {
 		return &appchannel.DiscoverModelsResponse{
-			OK:        false,
-			Models:    []appchannel.DiscoveredModel{},
-			LatencyMS: res.latencyMS,
-			Status:    res.statusCode,
-			Error:     "provider response exceeded 2 MiB size limit",
+			OK:                 false,
+			DiscoverySupported: false,
+			Models:             []appchannel.DiscoveredModel{},
+			LatencyMS:          res.latencyMS,
+			Status:             res.statusCode,
+			Error:              "provider response exceeded 2 MiB size limit",
 		}
 	}
 	if res.err != nil {
 		return &appchannel.DiscoverModelsResponse{
-			OK:        false,
-			Models:    []appchannel.DiscoveredModel{},
-			LatencyMS: res.latencyMS,
-			Status:    res.statusCode,
-			Error:     sanitizeDiscoveryError("provider request failed: "+res.err.Error(), transientCred, resolvedCred, s.vault),
+			OK:                 false,
+			DiscoverySupported: false,
+			Models:             []appchannel.DiscoveredModel{},
+			LatencyMS:          res.latencyMS,
+			Status:             res.statusCode,
+			Error:              sanitizeDiscoveryError("provider request failed: "+res.err.Error(), transientCred, resolvedCred, s.vault),
 		}
 	}
 	if res.statusCode < 200 || res.statusCode >= 300 {
@@ -595,11 +797,12 @@ func (s *ControlService) checkDiscoveryHTTPFailure(
 			detail = fmt.Sprintf("HTTP %d", res.statusCode)
 		}
 		return &appchannel.DiscoverModelsResponse{
-			OK:        false,
-			Models:    []appchannel.DiscoveredModel{},
-			LatencyMS: res.latencyMS,
-			Status:    res.statusCode,
-			Error:     sanitizeDiscoveryError(detail, transientCred, resolvedCred, s.vault),
+			OK:                 false,
+			DiscoverySupported: false,
+			Models:             []appchannel.DiscoveredModel{},
+			LatencyMS:          res.latencyMS,
+			Status:             res.statusCode,
+			Error:              sanitizeDiscoveryError(detail, transientCred, resolvedCred, s.vault),
 		}
 	}
 	return nil
@@ -675,23 +878,41 @@ func mergeDiscoveryHeaders(presetHeaders, extra map[string]string) map[string]st
 	return out
 }
 
-func parseOpenAIModelsResponse(raw []byte) ([]appchannel.DiscoveredModel, error) {
+func parseOpenAIModelsResponse(raw []byte, protocol, baseURL string) ([]appchannel.DiscoveredModel, error) {
 	var payload struct {
 		Data []struct {
-			ID            string `json:"id"`
-			Name          string `json:"name"`
-			DisplayName   string `json:"display_name"`
-			ContextLength int    `json:"context_length"`
-			ContextWindow int    `json:"context_window"`
-			MaxModelLen   int    `json:"max_model_len"`
-			OwnedBy       string `json:"owned_by"`
+			ID                  string   `json:"id"`
+			Name                string   `json:"name"`
+			DisplayName         string   `json:"display_name"`
+			ContextLength       int      `json:"context_length"`
+			ContextWindow       int      `json:"context_window"`
+			MaxModelLen         int      `json:"max_model_len"`
+			MaxOutputTokens     int      `json:"max_output_tokens"`
+			MaxCompletionTokens int      `json:"max_completion_tokens"`
+			OwnedBy             string   `json:"owned_by"`
+			SupportedParameters []string `json:"supported_parameters"`
+			Architecture        *struct {
+				InputModalities []string `json:"input_modalities"`
+			} `json:"architecture"`
+			TopProvider *struct {
+				ContextLength       int `json:"context_length"`
+				MaxCompletionTokens int `json:"max_completion_tokens"`
+			} `json:"top_provider"`
+			Pricing *struct {
+				Prompt     json.RawMessage `json:"prompt"`
+				Completion json.RawMessage `json:"completion"`
+			} `json:"pricing"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, err
 	}
+	if payload.Data == nil {
+		return nil, errDiscoveryNoCatalog
+	}
 	items := make([]appchannel.DiscoveredModel, 0, len(payload.Data))
-	for _, entry := range payload.Data {
+	for i := range payload.Data {
+		entry := &payload.Data[i]
 		id := strings.TrimSpace(entry.ID)
 		if id == "" {
 			continue
@@ -707,54 +928,127 @@ func parseOpenAIModelsResponse(raw []byte) ([]appchannel.DiscoveredModel, error)
 		if ctxTokens <= 0 {
 			ctxTokens = entry.MaxModelLen
 		}
-		items = append(items, appchannel.DiscoveredModel{
-			ID:            id,
-			DisplayName:   displayName,
-			ContextTokens: ctxTokens,
-			OwnedBy:       strings.TrimSpace(entry.OwnedBy),
-		})
+		if ctxTokens <= 0 && entry.TopProvider != nil {
+			ctxTokens = entry.TopProvider.ContextLength
+		}
+		maxOut := entry.MaxOutputTokens
+		if maxOut <= 0 {
+			maxOut = entry.MaxCompletionTokens
+		}
+		if maxOut <= 0 && entry.TopProvider != nil {
+			maxOut = entry.TopProvider.MaxCompletionTokens
+		}
+
+		rawItem := rawDiscoveredModel{
+			model: appchannel.DiscoveredModel{
+				ID:              id,
+				DisplayName:     displayName,
+				ContextTokens:   ctxTokens,
+				MaxOutputTokens: maxOut,
+				OwnedBy:         strings.TrimSpace(entry.OwnedBy),
+			},
+		}
+		if entry.Architecture != nil && len(entry.Architecture.InputModalities) > 0 {
+			rawItem.hasExplicitVision = true
+			for _, mod := range entry.Architecture.InputModalities {
+				if strings.EqualFold(strings.TrimSpace(mod), "image") {
+					rawItem.model.Capabilities.Vision = true
+					break
+				}
+			}
+		}
+		if len(entry.SupportedParameters) > 0 {
+			rawItem.hasExplicitCaps = true
+			rawItem.hasExplicitTools = true
+			rawItem.hasExplicitStruct = true
+			rawItem.hasExplicitReason = true
+			for _, param := range entry.SupportedParameters {
+				switch strings.ToLower(strings.TrimSpace(param)) {
+				case "tools", "tool_choice":
+					rawItem.model.Capabilities.Tools = true
+				case "structured_outputs", "response_format":
+					rawItem.model.Capabilities.StructuredOutput = true
+				case "reasoning", "include_reasoning":
+					rawItem.model.Capabilities.Reasoning = true
+				}
+			}
+		}
+		if entry.Pricing != nil {
+			inMicros, okIn := parseUSDPerTokenMicros(entry.Pricing.Prompt)
+			outMicros, okOut := parseUSDPerTokenMicros(entry.Pricing.Completion)
+			if okIn || okOut {
+				rawItem.model.Pricing = &appchannel.DiscoveredModelPricing{
+					MicrosPerInputToken:  inMicros,
+					MicrosPerOutputToken: outMicros,
+				}
+			}
+		}
+		items = append(items, enrichDiscoveredModel(&rawItem, protocol, baseURL))
 	}
 	return normalizeDiscoveredModels(items), nil
 }
 
-func parseAnthropicModelsResponse(raw []byte) ([]appchannel.DiscoveredModel, error) {
+func parseAnthropicModelsResponse(raw []byte, baseURL string) ([]appchannel.DiscoveredModel, error) {
 	var payload struct {
 		Data []struct {
-			ID            string `json:"id"`
-			DisplayName   string `json:"display_name"`
-			ContextTokens int    `json:"context_tokens"`
+			ID              string `json:"id"`
+			DisplayName     string `json:"display_name"`
+			ContextTokens   int    `json:"context_tokens"`
+			MaxInputTokens  int    `json:"max_input_tokens"`
+			MaxTokens       int    `json:"max_tokens"`
+			MaxOutputTokens int    `json:"max_output_tokens"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, err
 	}
+	if payload.Data == nil {
+		return nil, errDiscoveryNoCatalog
+	}
 	items := make([]appchannel.DiscoveredModel, 0, len(payload.Data))
-	for _, entry := range payload.Data {
+	for i := range payload.Data {
+		entry := &payload.Data[i]
 		id := strings.TrimSpace(entry.ID)
 		if id == "" {
 			continue
 		}
-		items = append(items, appchannel.DiscoveredModel{
-			ID:            id,
-			DisplayName:   strings.TrimSpace(entry.DisplayName),
-			ContextTokens: entry.ContextTokens,
-			OwnedBy:       "anthropic",
-		})
+		ctxTokens := entry.MaxInputTokens
+		if ctxTokens <= 0 {
+			ctxTokens = entry.ContextTokens
+		}
+		maxOut := entry.MaxTokens
+		if maxOut <= 0 {
+			maxOut = entry.MaxOutputTokens
+		}
+		rawItem := rawDiscoveredModel{
+			model: appchannel.DiscoveredModel{
+				ID:              id,
+				DisplayName:     strings.TrimSpace(entry.DisplayName),
+				ContextTokens:   ctxTokens,
+				MaxOutputTokens: maxOut,
+				OwnedBy:         "anthropic",
+			},
+		}
+		items = append(items, enrichDiscoveredModel(&rawItem, model.ProtocolAnthropicMessages, baseURL))
 	}
 	return normalizeDiscoveredModels(items), nil
 }
 
-func parseGeminiModelsResponse(raw []byte) ([]appchannel.DiscoveredModel, error) {
+func parseGeminiModelsResponse(raw []byte, baseURL string) ([]appchannel.DiscoveredModel, error) {
 	var payload struct {
 		Models []struct {
 			Name                       string   `json:"name"`
 			DisplayName                string   `json:"displayName"`
 			InputTokenLimit            int      `json:"inputTokenLimit"`
+			OutputTokenLimit           int      `json:"outputTokenLimit"`
 			SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, err
+	}
+	if payload.Models == nil {
+		return nil, errDiscoveryNoCatalog
 	}
 	items := make([]appchannel.DiscoveredModel, 0, len(payload.Models))
 	for _, entry := range payload.Models {
@@ -765,25 +1059,33 @@ func parseGeminiModelsResponse(raw []byte) ([]appchannel.DiscoveredModel, error)
 		if id == "" {
 			continue
 		}
-		items = append(items, appchannel.DiscoveredModel{
-			ID:            id,
-			DisplayName:   strings.TrimSpace(entry.DisplayName),
-			ContextTokens: entry.InputTokenLimit,
-			OwnedBy:       "google",
-		})
+		rawItem := rawDiscoveredModel{
+			model: appchannel.DiscoveredModel{
+				ID:              id,
+				DisplayName:     strings.TrimSpace(entry.DisplayName),
+				ContextTokens:   entry.InputTokenLimit,
+				MaxOutputTokens: entry.OutputTokenLimit,
+				OwnedBy:         "google",
+			},
+		}
+		items = append(items, enrichDiscoveredModel(&rawItem, model.ProtocolGeminiNative, baseURL))
 	}
 	return normalizeDiscoveredModels(items), nil
 }
 
-func parseOllamaTagsResponse(raw []byte) ([]appchannel.DiscoveredModel, error) {
+func parseOllamaTagsResponse(raw []byte, baseURL string) ([]appchannel.DiscoveredModel, error) {
 	var payload struct {
 		Models []struct {
-			Name  string `json:"name"`
-			Model string `json:"model"`
+			Name          string `json:"name"`
+			Model         string `json:"model"`
+			ContextLength int    `json:"context_length"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, err
+	}
+	if payload.Models == nil {
+		return nil, errDiscoveryNoCatalog
 	}
 	items := make([]appchannel.DiscoveredModel, 0, len(payload.Models))
 	for _, entry := range payload.Models {
@@ -794,12 +1096,202 @@ func parseOllamaTagsResponse(raw []byte) ([]appchannel.DiscoveredModel, error) {
 		if id == "" {
 			continue
 		}
-		items = append(items, appchannel.DiscoveredModel{
-			ID:      id,
-			OwnedBy: "ollama",
-		})
+		rawItem := rawDiscoveredModel{
+			model: appchannel.DiscoveredModel{
+				ID:            id,
+				ContextTokens: entry.ContextLength,
+				OwnedBy:       "ollama",
+			},
+		}
+		items = append(items, enrichDiscoveredModel(&rawItem, protocolOllama, baseURL))
 	}
 	return normalizeDiscoveredModels(items), nil
+}
+
+func parseUSDPerTokenMicros(raw json.RawMessage) (int64, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0, false
+	}
+	var usd float64
+	var err error
+	if strings.HasPrefix(trimmed, `"`) {
+		var s string
+		if uErr := json.Unmarshal(raw, &s); uErr != nil {
+			return 0, false
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0, false
+		}
+		usd, err = strconv.ParseFloat(s, 64)
+	} else {
+		usd, err = strconv.ParseFloat(trimmed, 64)
+	}
+	if err != nil || math.IsNaN(usd) || math.IsInf(usd, 0) || usd < 0 {
+		return 0, false
+	}
+	scaled := math.Round(usd * microsPerDollar)
+	if scaled < 0 || scaled > float64(math.MaxInt64/2) {
+		return 0, false
+	}
+	return int64(scaled), true
+}
+
+func enrichDiscoveredModel(raw *rawDiscoveredModel, protocol, baseURL string) appchannel.DiscoveredModel {
+	m := raw.model
+	idLower := strings.ToLower(strings.TrimSpace(m.ID))
+
+	switch protocol {
+	case protocolOllama:
+		m.RecommendedProtocol = model.ProtocolOpenAIChatCompat
+	case model.ProtocolAnthropicMessages, model.ProtocolGeminiNative, model.ProtocolOpenAIResponses, model.ProtocolOpenAIChatCompat:
+		m.RecommendedProtocol = protocol
+	default:
+		m.RecommendedProtocol = model.ProtocolOpenAIChatCompat
+	}
+
+	if m.ContextTokens <= 0 {
+		switch protocol {
+		case protocolOllama:
+			m.ContextTokens = ollamaContextTokens
+		case model.ProtocolAnthropicMessages:
+			m.ContextTokens = anthropicContextTokens
+		default:
+			m.ContextTokens = defaultContextTokens
+		}
+	}
+
+	m.Capabilities.Streaming = true
+	if protocol == protocolOllama || egress.IsLoopbackBaseURL(baseURL) || egress.IsLocalBaseURL(baseURL) {
+		m.Capabilities.EgressZone = model.EgressZoneLocal
+	} else {
+		m.Capabilities.EgressZone = model.EgressZoneCloud
+	}
+
+	switch protocol {
+	case model.ProtocolAnthropicMessages:
+		m.Capabilities.Tokenizer = "cl100k_base"
+		if !raw.hasExplicitTools {
+			m.Capabilities.Tools = true
+		}
+		if !raw.hasExplicitStruct {
+			m.Capabilities.StructuredOutput = true
+		}
+		if !raw.hasExplicitVision {
+			m.Capabilities.Vision = true
+		}
+		if !raw.hasExplicitReason {
+			m.Capabilities.Reasoning = isReasoningAnthropicModel(idLower)
+		}
+	case model.ProtocolGeminiNative:
+		m.Capabilities.Tokenizer = "heuristic"
+		if !raw.hasExplicitTools {
+			m.Capabilities.Tools = true
+		}
+		if !raw.hasExplicitStruct {
+			m.Capabilities.StructuredOutput = true
+		}
+		if !raw.hasExplicitVision {
+			m.Capabilities.Vision = true
+		}
+		if !raw.hasExplicitReason {
+			m.Capabilities.Reasoning = isReasoningGeminiModel(idLower)
+		}
+	case protocolOllama:
+		m.Capabilities.Tokenizer = "heuristic"
+		if !raw.hasExplicitTools {
+			m.Capabilities.Tools = true
+		}
+		if !raw.hasExplicitStruct {
+			m.Capabilities.StructuredOutput = true
+		}
+		if !raw.hasExplicitVision {
+			m.Capabilities.Vision = isVisionOllamaModel(idLower)
+		}
+		if !raw.hasExplicitReason {
+			m.Capabilities.Reasoning = isReasoningOllamaModel(idLower)
+		}
+	default:
+		m.Capabilities.Tokenizer = inferOpenAITokenizer(idLower)
+		if !raw.hasExplicitTools {
+			m.Capabilities.Tools = true
+		}
+		if !raw.hasExplicitStruct {
+			m.Capabilities.StructuredOutput = true
+		}
+		if !raw.hasExplicitVision {
+			m.Capabilities.Vision = isVisionGenericModel(idLower)
+		}
+		if !raw.hasExplicitReason {
+			m.Capabilities.Reasoning = isReasoningGenericModel(idLower)
+		}
+	}
+	return m
+}
+
+func inferOpenAITokenizer(idLower string) string {
+	for _, prefix := range []string{"gpt-4o", "gpt-4.1", "gpt-5", "o1", "o3", "o4", "openai/gpt-4o", "openai/gpt-4.1", "openai/gpt-5", "openai/o1", "openai/o3", "openai/o4"} {
+		if strings.HasPrefix(idLower, prefix) {
+			return "o200k_base"
+		}
+	}
+	if strings.Contains(idLower, "gemini") || strings.Contains(idLower, "llama") || strings.Contains(idLower, "qwen") || strings.Contains(idLower, "mistral") || strings.Contains(idLower, "deepseek") {
+		return "heuristic"
+	}
+	return "cl100k_base"
+}
+
+func isReasoningAnthropicModel(idLower string) bool {
+	for _, token := range []string{"claude-3-7", "claude-3.7", "claude-4", "claude-sonnet-4", "claude-opus-4", "claude-haiku-4", "sonnet-4", "opus-4", "haiku-4"} {
+		if strings.Contains(idLower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func isReasoningGeminiModel(idLower string) bool {
+	return strings.Contains(idLower, "gemini-2.5") || strings.Contains(idLower, "gemini-3") || strings.Contains(idLower, "thinking")
+}
+
+func isVisionOllamaModel(idLower string) bool {
+	for _, token := range []string{"llava", "qwen2.5vl", "qwen2.5-vl", "llama3.2-vision", "gemma3", "minicpm-v", "bakllava", "moondream", "pixtral"} {
+		if strings.Contains(idLower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func isReasoningOllamaModel(idLower string) bool {
+	for _, token := range []string{"deepseek-r1", "qwq", "qwen3"} {
+		if strings.Contains(idLower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func isVisionGenericModel(idLower string) bool {
+	for _, token := range []string{"gpt-4o", "gpt-4.1", "gpt-5", "claude-3", "claude-4", "claude-sonnet-4", "claude-opus-4", "gemini", "vision", "llava", "pixtral", "qwen2.5-vl", "qwen2.5vl"} {
+		if strings.Contains(idLower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func isReasoningGenericModel(idLower string) bool {
+	if isReasoningAnthropicModel(idLower) || isReasoningGeminiModel(idLower) || isReasoningOllamaModel(idLower) {
+		return true
+	}
+	for _, token := range []string{"o1", "o3", "o4", "gpt-5", "r1", "reasoner"} {
+		if strings.HasPrefix(idLower, token) || strings.Contains(idLower, "/"+token) || strings.Contains(idLower, "-"+token) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeDiscoveredModels(items []appchannel.DiscoveredModel) []appchannel.DiscoveredModel {
@@ -807,7 +1299,8 @@ func normalizeDiscoveredModels(items []appchannel.DiscoveredModel) []appchannel.
 		return []appchannel.DiscoveredModel{}
 	}
 	byID := make(map[string]appchannel.DiscoveredModel, len(items))
-	for _, item := range items {
+	for i := range items {
+		item := items[i]
 		id := strings.TrimSpace(item.ID)
 		if id == "" {
 			continue
@@ -824,14 +1317,20 @@ func normalizeDiscoveredModels(items []appchannel.DiscoveredModel) []appchannel.
 		if existing.ContextTokens <= 0 && item.ContextTokens > 0 {
 			existing.ContextTokens = item.ContextTokens
 		}
+		if existing.MaxOutputTokens <= 0 && item.MaxOutputTokens > 0 {
+			existing.MaxOutputTokens = item.MaxOutputTokens
+		}
 		if existing.OwnedBy == "" && item.OwnedBy != "" {
 			existing.OwnedBy = item.OwnedBy
+		}
+		if existing.Pricing == nil && item.Pricing != nil {
+			existing.Pricing = item.Pricing
 		}
 		byID[id] = existing
 	}
 	out := make([]appchannel.DiscoveredModel, 0, len(byID))
-	for _, item := range byID {
-		out = append(out, item)
+	for k := range byID {
+		out = append(out, byID[k])
 	}
 	slices.SortFunc(out, func(a, b appchannel.DiscoveredModel) int {
 		return strings.Compare(a.ID, b.ID)

@@ -57,15 +57,19 @@ func FormatCircuitKey(definitionID, endpoint string) string {
 	return definitionID + "|" + cleaned
 }
 
-func ComputeConfigDigest(def *Definition, resolved ResolvedDefinition) string {
+func ComputeConfigDigest(def *Definition, resolved *ResolvedDefinition) string {
 	if def == nil {
 		return ""
 	}
-	protocol := resolved.Protocol
+	var protocol, baseURL, providerName string
+	if resolved != nil {
+		protocol = resolved.Protocol
+		baseURL = strings.TrimRight(resolved.BaseURL, "/")
+		providerName = resolved.ProviderName
+	}
 	if protocol == "" {
 		protocol = def.Protocol
 	}
-	baseURL := strings.TrimRight(resolved.BaseURL, "/")
 	if baseURL == "" {
 		baseURL = strings.TrimRight(def.BaseURL, "/")
 	}
@@ -76,7 +80,7 @@ func ComputeConfigDigest(def *Definition, resolved ResolvedDefinition) string {
 		baseURL,
 		def.Capabilities.ContextTokens,
 		def.Capabilities.Tokenizer,
-		resolved.ProviderName,
+		providerName,
 	)
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }

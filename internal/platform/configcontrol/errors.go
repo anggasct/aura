@@ -9,22 +9,28 @@ import (
 type ErrorCode string
 
 const (
-	ErrorCodeInvalidArgument     ErrorCode = "config_invalid_argument"
-	ErrorCodeRevisionConflict    ErrorCode = "config_revision_conflict"
-	ErrorCodeRevisionNotFound    ErrorCode = "config_revision_not_found"
-	ErrorCodeFieldLocked         ErrorCode = "config_field_locked"
-	ErrorCodeTier3Bootstrap      ErrorCode = "tier3_bootstrap_only"
-	ErrorCodeUnlockRequired      ErrorCode = "config_unlock_required"
-	ErrorCodeUnlockInvalid       ErrorCode = "config_unlock_invalid"
-	ErrorCodeSecretNotFound      ErrorCode = "secret_not_found"
-	ErrorCodeSecretInUse         ErrorCode = "secret_in_use"
-	ErrorCodeMeshScopeViolation  ErrorCode = "config_mesh_scope_violation"
-	ErrorCodeEnvelopeInvalid     ErrorCode = "config_envelope_invalid"
-	ErrorCodeWebAuthnInvalid     ErrorCode = "webauthn_invalid"
-	ErrorCodeSetupAlreadyClaimed ErrorCode = "setup_already_claimed"
-	ErrorCodeSetupTokenInvalid   ErrorCode = "setup_token_invalid"
-	ErrorCodeSetupTokenExpired   ErrorCode = "setup_token_expired" //nolint:gosec // error code constant
-	ErrorCodeUnavailable         ErrorCode = "config_unavailable"
+	configErrorPrefix ErrorCode = "config_"
+
+	ErrorCodeInvalidArgument             ErrorCode = "config_invalid_argument"
+	ErrorCodeRevisionConflict            ErrorCode = "config_revision_conflict"
+	ErrorCodeRevisionNotFound            ErrorCode = "config_revision_not_found"
+	ErrorCodeFieldLocked                 ErrorCode = "config_field_locked"
+	ErrorCodeTier3Bootstrap              ErrorCode = "tier3_bootstrap_only"
+	ErrorCodeUnlockRequired              ErrorCode = "config_unlock_required"
+	ErrorCodeUnlockInvalid               ErrorCode = "config_unlock_invalid"
+	ErrorCodeSecretNotFound              ErrorCode = "secret_not_found"
+	ErrorCodeSecretInUse                 ErrorCode = "secret_in_use"
+	ErrorCodeFileSecretRefForbidden      ErrorCode = configErrorPrefix + "file_secret_ref_forbidden"
+	ErrorCodeLegacySecretNotFound        ErrorCode = "legacy_secret_not_found"
+	ErrorCodeLegacySecretChanged         ErrorCode = "legacy_secret_changed"
+	ErrorCodeLegacySecretStillReferenced ErrorCode = "legacy_secret_still_referenced"
+	ErrorCodeMeshScopeViolation          ErrorCode = "config_mesh_scope_violation"
+	ErrorCodeEnvelopeInvalid             ErrorCode = "config_envelope_invalid"
+	ErrorCodeWebAuthnInvalid             ErrorCode = "webauthn_invalid"
+	ErrorCodeSetupAlreadyClaimed         ErrorCode = "setup_already_claimed"
+	ErrorCodeSetupTokenInvalid           ErrorCode = "setup_token_invalid"
+	ErrorCodeSetupTokenExpired           ErrorCode = "setup_token_expired" //nolint:gosec // error code constant
+	ErrorCodeUnavailable                 ErrorCode = "config_unavailable"
 )
 
 func errorf(code ErrorCode, format string, args ...any) error {
