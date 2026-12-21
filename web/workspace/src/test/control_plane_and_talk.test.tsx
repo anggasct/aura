@@ -233,16 +233,19 @@ describe('Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode
     }
     vi.stubGlobal('AudioContext', FakeAudioContext);
 
-    render(
+    const transport = {
+      sendFrame: (f: { stream?: string; type: string }) => sentFrames.push({ stream: String(f.stream), type: f.type }),
+      sendBinary: (b: Uint8Array) => sentBinary.push(b),
+      close: vi.fn(),
+      getResumeState: () => ({ hubEpoch: 'ep', lastWSSeq: 1 }),
+    };
+
+    const { rerender } = render(
       <TalkDrawer
         open
         sessionId="main/app/s1"
-        transport={{
-          sendFrame: (f) => sentFrames.push({ stream: String(f.stream), type: f.type }),
-          sendBinary: (b) => sentBinary.push(b),
-          close: vi.fn(),
-          getResumeState: () => ({ hubEpoch: 'ep', lastWSSeq: 1 }),
-        }}
+        wsStatus="connected"
+        transport={transport}
         transcripts={[{ id: '1', role: 'user', text: 'Hello Aura' }]}
         inboundAudioFrame={null}
         onClose={vi.fn()}
@@ -251,6 +254,27 @@ describe('Control Plane Multi-Model CRUD, Operations Hub & Full-Duplex Talk Mode
 
     fireEvent.click(screen.getByRole('button', { name: /Start Talk Session/i }));
     await waitFor(() => expect(sentFrames.some((f) => f.stream === 'audio' && f.type === 'talk.start')).toBe(true));
+
+    rerender(
+      <TalkDrawer
+        open
+        sessionId="main/app/s1"
+        wsStatus="connected"
+        transport={transport}
+        transcripts={[{ id: '1', role: 'user', text: 'Hello Aura' }]}
+        inboundAudioFrame={null}
+        talkStartedEvent={{
+          id: 'started-1',
+          talkId: 'talk_1',
+          sessionId: 'main/app/s1',
+          mode: 'two_way',
+          effectiveStt: 'server',
+          effectiveTts: 'server',
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Barge-In' })).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('button', { name: 'Barge-In' }));
     expect(sentFrames.some((f) => f.stream === 'audio' && f.type === 'talk.barge_in')).toBe(true);

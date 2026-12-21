@@ -353,6 +353,10 @@ func (m *Manager) StartSession(ctx context.Context, ownerID, deviceID string, re
 	if len(agentID) > MaxAgentIDBytes {
 		return nil, validationErr("agent_id exceeds %d bytes", MaxAgentIDBytes)
 	}
+	projectID := strings.TrimSpace(startReq.ProjectID)
+	if len(projectID) > MaxAgentIDBytes {
+		return nil, validationErr("project_id exceeds %d bytes", MaxAgentIDBytes)
+	}
 
 	pref, err := m.store.GetPreference(ctx, ownerID)
 	if err != nil {
@@ -414,6 +418,7 @@ func (m *Manager) StartSession(ctx context.Context, ownerID, deviceID string, re
 		deviceID:       strings.TrimSpace(deviceID),
 		sessionID:      sessionID,
 		agentID:        agentID,
+		projectID:      projectID,
 		mode:           neg.mode,
 		effectiveSTT:   neg.stt,
 		effectiveTTS:   neg.tts,

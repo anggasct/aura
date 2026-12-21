@@ -926,6 +926,23 @@ describe('Web Chat, Live WS, Clarifications, Commands, Command Center & Talk Mod
 
     const talkPanel = screen.getByTestId('talk-mode-panel');
     fireEvent.click(within(talkPanel).getByRole('button', { name: /Start Talk Session/i }));
+    act(() => {
+      bridge.emitFrame({
+        ws_seq: 49,
+        hub_epoch: 'ep-1',
+        stream: 'audio',
+        type: 'talk.started',
+        session_id: sessionId,
+        payload: {
+          talk_id: 'talk_live_1',
+          session_id: sessionId,
+          mode: 'two_way',
+          effective_stt: 'server',
+          effective_tts: 'server',
+          generation_id: 1,
+        },
+      });
+    });
     await waitFor(() => expect(within(talkPanel).getByText(/· Live/)).toBeInTheDocument());
 
     act(() => {
@@ -941,14 +958,32 @@ describe('Web Chat, Live WS, Clarifications, Commands, Command Center & Talk Mod
 
     await waitFor(() => expect(within(talkPanel).getByText(/· Standby/)).toBeInTheDocument());
     expect(within(talkPanel).getByRole('alert')).toHaveTextContent('Speech provider unreachable');
+    expect(bridge.sentFrames.some((f) => f.type === 'talk.end')).toBe(true);
     expect(within(talkPanel).getByRole('button', { name: /Start Talk Session/i })).toBeInTheDocument();
 
     fireEvent.click(within(talkPanel).getByRole('button', { name: /Start Talk Session/i }));
+    act(() => {
+      bridge.emitFrame({
+        ws_seq: 51,
+        hub_epoch: 'ep-1',
+        stream: 'audio',
+        type: 'talk.started',
+        session_id: sessionId,
+        payload: {
+          talk_id: 'talk_live_2',
+          session_id: sessionId,
+          mode: 'two_way',
+          effective_stt: 'server',
+          effective_tts: 'server',
+          generation_id: 1,
+        },
+      });
+    });
     await waitFor(() => expect(within(talkPanel).getByText(/· Live/)).toBeInTheDocument());
 
     act(() => {
       bridge.emitFrame({
-        ws_seq: 51,
+        ws_seq: 52,
         hub_epoch: 'ep-1',
         stream: 'audio',
         type: 'talk.terminated',

@@ -55,7 +55,7 @@ import {
 } from './components/Icons';
 import { PasskeyModal } from './components/PasskeyModal';
 import { CardSkeleton } from './components/PhaseProgress';
-import type { TalkTranscriptEntry } from './components/TalkDrawer';
+import type { TalkSpeakTextEvent, TalkStartedEvent, TalkTranscriptEntry } from './components/TalkDrawer';
 import { CLARIFICATION_MULTI_DONE_SENTINEL } from './components/TrustedApprovalOverlay';
 import { DesktopProfileConnectScreen } from './features/auth/DesktopProfileConnectScreen';
 import { LoginScreen } from './features/auth/LoginScreen';
@@ -521,6 +521,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
   const [talkOpen, setTalkOpen] = useState(false);
   const [talkTranscripts, setTalkTranscripts] = useState<TalkTranscriptEntry[]>([]);
+  const [latestTalkStarted, setLatestTalkStarted] = useState<TalkStartedEvent | null>(null);
+  const [latestTalkSpeakText, setLatestTalkSpeakText] = useState<TalkSpeakTextEvent | null>(null);
   const [inboundAudioFrame, setInboundAudioFrame] = useState<BinaryAudioFrame | null>(null);
   const [trustedModal, setTrustedModal] = useState<TrustedUnlockModalState | null>(null);
   const [globalNotice, setGlobalNotice] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
@@ -1325,7 +1327,40 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             );
           }
         } else if (frame.stream === 'audio') {
-          if (frame.type === 'transcript' || frame.type === 'talk.transcript') {
+          if (frame.type === 'talk.started') {
+            const talkId = typeof payload.talk_id === 'string' ? payload.talk_id : '';
+            const startedSessionId =
+              typeof payload.session_id === 'string' ? payload.session_id : frame.session_id || '';
+            const mode = typeof payload.mode === 'string' ? payload.mode : 'auto';
+            const effectiveStt = typeof payload.effective_stt === 'string' ? payload.effective_stt : 'device';
+            const effectiveTts = typeof payload.effective_tts === 'string' ? payload.effective_tts : 'device';
+            const generationId = typeof payload.generation_id === 'number' ? payload.generation_id : undefined;
+            setLatestTalkStarted({
+              id: `talk-started-${frame.ws_seq || Date.now()}-${Math.random()}`,
+              talkId,
+              sessionId: startedSessionId,
+              mode,
+              effectiveStt,
+              effectiveTts,
+              generationId,
+            });
+          } else if (frame.type === 'talk.speak_text') {
+            const text = typeof payload.text === 'string' ? payload.text : '';
+            const final = Boolean(payload.final);
+            const talkId = typeof payload.talk_id === 'string' ? payload.talk_id : '';
+            const generationId = typeof payload.generation_id === 'number' ? payload.generation_id : undefined;
+            const seq = typeof payload.seq === 'number' ? payload.seq : undefined;
+            if (text || final) {
+              setLatestTalkSpeakText({
+                id: `talk-speak-${frame.ws_seq || Date.now()}-${Math.random()}`,
+                talkId,
+                generationId,
+                seq,
+                text,
+                final,
+              });
+            }
+          } else if (frame.type === 'transcript' || frame.type === 'talk.transcript') {
             const text = String(payload.text || '');
             if (text) {
               setTalkTranscripts((prev) => [
@@ -1340,6 +1375,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             }
           } else if (frame.type === 'talk.error') {
             const msg = String(payload.message || payload.code || 'Talk Mode error');
+            const code = typeof payload.code === 'string' ? payload.code : undefined;
+            const fallback = typeof payload.fallback === 'string' && payload.fallback.trim() ? payload.fallback.trim() : undefined;
+            const talkId = typeof payload.talk_id === 'string' ? payload.talk_id : undefined;
             setTalkTranscripts((prev) => [
               ...prev,
               {
@@ -1347,6 +1385,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 role: 'system',
                 text: msg,
                 kind: 'error',
+                code,
+                fallback,
+                talkId,
               },
             ]);
           } else if (frame.type === 'talk.terminated') {
@@ -2809,7 +2850,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             clarifications={clarifications}
             talkOpen={talkOpen}
             talkTranscripts={talkTranscripts}
+            talkStartedEvent={latestTalkStarted}
+            talkSpeakTextEvent={latestTalkSpeakText}
             inboundAudioFrame={inboundAudioFrame}
+            wsStatus={wsStatus}
             transport={transportRef.current}
             onChangeDeliveryMode={async (mode: DeliveryMode) => {
               if (!activeSessionId) return;

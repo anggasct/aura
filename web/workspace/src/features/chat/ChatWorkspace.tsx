@@ -12,9 +12,14 @@ import type {
 import { TerminalIcon } from '../../components/Icons';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { PhaseProgress } from '../../components/PhaseProgress';
-import { TalkDrawer, type TalkTranscriptEntry } from '../../components/TalkDrawer';
+import {
+  TalkDrawer,
+  type TalkSpeakTextEvent,
+  type TalkStartedEvent,
+  type TalkTranscriptEntry,
+} from '../../components/TalkDrawer';
 import { TrustedApprovalOverlay } from '../../components/TrustedApprovalOverlay';
-import type { BinaryAudioFrame, RealtimeTransport } from '../../platform/ws';
+import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from '../../platform/ws';
 import { Composer, type ComposerSubmitPayload } from './Composer';
 
 export interface ChatTimelineItem {
@@ -47,7 +52,10 @@ interface ChatWorkspaceProps {
   clarifications: ClarificationItem[];
   talkOpen: boolean;
   talkTranscripts: TalkTranscriptEntry[];
+  talkStartedEvent?: TalkStartedEvent | null;
+  talkSpeakTextEvent?: TalkSpeakTextEvent | null;
   inboundAudioFrame: BinaryAudioFrame | null;
+  wsStatus?: RealtimeStatus;
   transport: RealtimeTransport | null;
   onChangeDeliveryMode: (mode: DeliveryMode) => Promise<void>;
   sessionApprovalMode?: string;
@@ -93,7 +101,10 @@ export function ChatWorkspace({
   clarifications,
   talkOpen,
   talkTranscripts,
+  talkStartedEvent,
+  talkSpeakTextEvent,
   inboundAudioFrame,
+  wsStatus,
   transport,
   onChangeDeliveryMode,
   sessionApprovalMode,
@@ -178,9 +189,13 @@ export function ChatWorkspace({
         <TalkDrawer
           open={talkOpen}
           sessionId={sessionId}
+          projectId={activeProject?.id}
+          wsStatus={wsStatus}
           transport={transport}
           transcripts={talkTranscripts}
           inboundAudioFrame={inboundAudioFrame}
+          talkStartedEvent={talkStartedEvent}
+          talkSpeakTextEvent={talkSpeakTextEvent}
           onClose={onCloseTalk}
         />
 
