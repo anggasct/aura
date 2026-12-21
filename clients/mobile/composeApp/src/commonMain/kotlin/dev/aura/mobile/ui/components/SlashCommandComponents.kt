@@ -316,6 +316,15 @@ fun TurnControlsSheetContent(
     nodeTargets: List<NodeTargetItem> = emptyList(),
     onSelectProject: (String?) -> Unit = {},
     onOpenAddProject: () -> Unit = {},
+    sessionApprovalMode: String? = null,
+    sessionApprovalSource: String? = null,
+    sessionApprovalOverride: String? = null,
+    sessionSandboxMode: String? = null,
+    sessionSandboxSource: String? = null,
+    sessionSandboxOverride: String? = null,
+    sessionSandboxExpiresAt: String? = null,
+    onSelectSessionApprovalMode: (String?) -> Unit = {},
+    onSelectSessionSandboxMode: (String?, String?) -> Unit = { _, _ -> },
 ) {
     val c = LocalAuraColors.current
     val hasOverrides = hasActiveTurnOverrides(
@@ -470,6 +479,59 @@ fun TurnControlsSheetContent(
                 style = MaterialTheme.typography.bodySmall,
                 color = c.ink3,
             )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val approvalHint = sessionApprovalMode?.takeIf { it.isNotBlank() }?.let {
+                " · $it (${sessionApprovalSource ?: "config"})"
+            }.orEmpty()
+            Text("APPROVAL (THIS CHAT)$approvalHint", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                listOf(
+                    null to "Inherit",
+                    "strict" to "Strict",
+                    "auto_safe" to "Auto Safe",
+                    "bypass" to "Bypass",
+                ).forEach { (value, label) ->
+                    AuraPillChip(
+                        label = label,
+                        selected = (sessionApprovalOverride?.takeIf { it.isNotBlank() }) == value,
+                        onClick = { onSelectSessionApprovalMode(value) },
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val sandboxHint = sessionSandboxMode?.takeIf { it.isNotBlank() }?.let {
+                " · $it (${sessionSandboxSource ?: "config"})"
+            }.orEmpty()
+            Text("SANDBOX (THIS CHAT)$sandboxHint", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                AuraPillChip(
+                    label = "Inherit",
+                    selected = sessionSandboxOverride.isNullOrBlank(),
+                    onClick = { onSelectSessionSandboxMode(null, null) },
+                )
+                AuraPillChip(
+                    label = "Enforce",
+                    selected = sessionSandboxOverride == "enforce",
+                    onClick = { onSelectSessionSandboxMode("enforce", null) },
+                )
+                listOf("15m", "30m", "1h").forEach { ttl ->
+                    AuraPillChip(
+                        label = "Admin $ttl",
+                        selected = false,
+                        onClick = { onSelectSessionSandboxMode("none", ttl) },
+                    )
+                }
+            }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

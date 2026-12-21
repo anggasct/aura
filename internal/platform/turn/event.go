@@ -8,17 +8,20 @@ import (
 const EventKindCanvasInteraction = "canvas.interaction.v1"
 
 type Session struct {
-	ID           string
-	OwnerID      string
-	AgentID      string
-	Origin       string
-	DeliveryMode DeliveryMode
-	Title        string
-	TitleLocked  bool
-	ProjectID    string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	Metadata     json.RawMessage
+	ID               string
+	OwnerID          string
+	AgentID          string
+	Origin           string
+	DeliveryMode     DeliveryMode
+	Title            string
+	TitleLocked      bool
+	ProjectID        string
+	ApprovalMode     string
+	SandboxMode      string
+	SandboxExpiresAt *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	Metadata         json.RawMessage
 }
 
 type Event struct {

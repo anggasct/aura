@@ -16,8 +16,11 @@ const (
 )
 
 type EffectiveModes struct {
-	ApprovalMode ApprovalMode
-	SandboxMode  SandboxMode
+	ApprovalMode     ApprovalMode
+	ApprovalSource   string
+	SandboxMode      SandboxMode
+	SandboxSource    string
+	SandboxExpiresAt *time.Time
 }
 
 type Status struct {
@@ -27,20 +30,26 @@ type Status struct {
 	SandboxMode            SandboxMode  `json:"sandbox_mode"`
 	SandboxSource          string       `json:"sandbox_source"`
 	ConfiguredSandboxMode  SandboxMode  `json:"configured_sandbox_mode"`
+	SandboxExpiresAt       string       `json:"sandbox_expires_at,omitempty"`
 	UpdatedAt              string       `json:"updated_at,omitempty"`
 	UpdatedBy              string       `json:"updated_by,omitempty"`
 }
 
 type Policy struct {
-	configured Config
-	store      *Store
-	now        func() time.Time
+	configured    Config
+	store         *Store
+	scopeResolver ScopeResolver
+	now           func() time.Time
 
 	mu       sync.RWMutex
 	override Override
 }
 
 func NewPolicy(cfg Config, store *Store, now func() time.Time) (*Policy, error) {
+	return NewPolicyWithScope(cfg, store, nil, now)
+}
+
+func NewPolicyWithScope(cfg Config, store *Store, resolver ScopeResolver, now func() time.Time) (*Policy, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -48,25 +57,40 @@ func NewPolicy(cfg Config, store *Store, now func() time.Time) (*Policy, error) 
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	return &Policy{
-		configured: cfg,
-		store:      store,
-		now:        now,
+		configured:    cfg,
+		store:         store,
+		scopeResolver: resolver,
+		now:           now,
 	}, nil
 }
 
 func OwnerEligible(class principal.Class, origin turn.Origin) bool {
-	return class == principal.ClassOwner && origin != turn.OriginWebhook
+	if class != principal.ClassOwner {
+		return false
+	}
+	switch origin {
+	case turn.OriginWebhook, turn.OriginSchedule, turn.OriginProactive:
+		return false
+	default:
+		return true
+	}
 }
 
 func (p *Policy) Effective(ctx context.Context, class principal.Class, origin turn.Origin) EffectiveModes {
 	if p == nil {
 		return EffectiveModes{
-			ApprovalMode: ApprovalModeAutoSafe,
-			SandboxMode:  SandboxModeEnforce,
+			ApprovalMode:   ApprovalModeAutoSafe,
+			ApprovalSource: SourceConfig,
+			SandboxMode:    SandboxModeEnforce,
+			SandboxSource:  SourceConfig,
 		}
 	}
+	now := p.now().UTC()
 	approvalMode := p.configured.ApprovalMode
+	approvalSource := SourceConfig
 	sandboxMode := p.configured.SandboxMode
+	sandboxSource := SourceConfig
+	var sandboxExpiresAt *time.Time
 
 	if p.store != nil {
 		override, found, err := p.store.Load(ctx)
@@ -76,9 +100,20 @@ func (p *Policy) Effective(ctx context.Context, class principal.Class, origin tu
 		if found {
 			if override.ApprovalMode.Valid() {
 				approvalMode = override.ApprovalMode
+				approvalSource = SourceOverride
 			}
 			if override.SandboxMode.Valid() {
-				sandboxMode = override.SandboxMode
+				if override.SandboxMode == SandboxModeNone && isExpiredAt(now, override.SandboxExpiresAt) {
+					sandboxMode = SandboxModeEnforce
+					sandboxSource = SourceConfig
+					sandboxExpiresAt = nil
+				} else {
+					sandboxMode = override.SandboxMode
+					sandboxSource = SourceOverride
+					if sandboxMode == SandboxModeNone {
+						sandboxExpiresAt = cloneTimePtr(override.SandboxExpiresAt)
+					}
+				}
 			}
 		}
 	} else {
@@ -87,29 +122,84 @@ func (p *Policy) Effective(ctx context.Context, class principal.Class, origin tu
 		p.mu.RUnlock()
 		if override.ApprovalMode.Valid() {
 			approvalMode = override.ApprovalMode
+			approvalSource = SourceOverride
 		}
 		if override.SandboxMode.Valid() {
-			sandboxMode = override.SandboxMode
+			if override.SandboxMode == SandboxModeNone && isExpiredAt(now, override.SandboxExpiresAt) {
+				sandboxMode = SandboxModeEnforce
+				sandboxSource = SourceConfig
+				sandboxExpiresAt = nil
+			} else {
+				sandboxMode = override.SandboxMode
+				sandboxSource = SourceOverride
+				if sandboxMode == SandboxModeNone {
+					sandboxExpiresAt = cloneTimePtr(override.SandboxExpiresAt)
+				}
+			}
+		}
+	}
+
+	if scope, ok := ScopeFromContext(ctx); ok && p.scopeResolver != nil {
+		scoped, err := p.scopeResolver.LoadScopeOverrides(ctx, scope)
+		if err != nil {
+			return failClosedModes(p.configured)
+		}
+		if scoped.ProjectApprovalMode.Valid() {
+			approvalMode = scoped.ProjectApprovalMode
+			approvalSource = SourceProject
+		}
+		if scoped.ProjectSandboxMode.Valid() {
+			sandboxMode = scoped.ProjectSandboxMode
+			sandboxSource = SourceProject
+			sandboxExpiresAt = nil
+		}
+		if scoped.SessionApprovalMode.Valid() {
+			approvalMode = scoped.SessionApprovalMode
+			approvalSource = SourceSession
+		}
+		if scoped.SessionSandboxMode.Valid() {
+			if scoped.SessionSandboxMode != SandboxModeNone || !isExpiredAt(now, scoped.SessionSandboxExpiresAt) {
+				sandboxMode = scoped.SessionSandboxMode
+				sandboxSource = SourceSession
+				if sandboxMode == SandboxModeNone {
+					sandboxExpiresAt = cloneTimePtr(scoped.SessionSandboxExpiresAt)
+				} else {
+					sandboxExpiresAt = nil
+				}
+			}
 		}
 	}
 
 	if !approvalMode.Valid() {
 		approvalMode = ApprovalModeAutoSafe
+		approvalSource = SourceConfig
 	}
 	if !sandboxMode.Valid() {
 		sandboxMode = SandboxModeEnforce
+		sandboxSource = SourceConfig
+		sandboxExpiresAt = nil
 	}
 
 	if !OwnerEligible(class, origin) {
 		if approvalMode == ApprovalModeBypass {
 			approvalMode = ApprovalModeAutoSafe
+			approvalSource = SourceConfig
 		}
 		sandboxMode = SandboxModeEnforce
+		sandboxSource = SourceConfig
+		sandboxExpiresAt = nil
 	}
 	return EffectiveModes{
-		ApprovalMode: approvalMode,
-		SandboxMode:  sandboxMode,
+		ApprovalMode:     approvalMode,
+		ApprovalSource:   approvalSource,
+		SandboxMode:      sandboxMode,
+		SandboxSource:    sandboxSource,
+		SandboxExpiresAt: sandboxExpiresAt,
 	}
+}
+
+func (p *Policy) EffectiveForScope(ctx context.Context, class principal.Class, origin turn.Origin, scope Scope) EffectiveModes {
+	return p.Effective(WithScope(ctx, scope), class, origin)
 }
 
 func failClosedModes(configured Config) EffectiveModes {
@@ -118,8 +208,10 @@ func failClosedModes(configured Config) EffectiveModes {
 		approvalMode = ApprovalModeStrict
 	}
 	return EffectiveModes{
-		ApprovalMode: approvalMode,
-		SandboxMode:  SandboxModeEnforce,
+		ApprovalMode:   approvalMode,
+		ApprovalSource: SourceConfig,
+		SandboxMode:    SandboxModeEnforce,
+		SandboxSource:  SourceConfig,
 	}
 }
 
@@ -180,14 +272,26 @@ func (p *Policy) SetApprovalMode(ctx context.Context, mode ApprovalMode, updated
 }
 
 func (p *Policy) SetSandboxMode(ctx context.Context, mode SandboxMode, updatedBy string) (Status, error) {
+	return p.SetSandboxModeWithTTL(ctx, mode, 0, updatedBy)
+}
+
+func (p *Policy) SetSandboxModeWithTTL(ctx context.Context, mode SandboxMode, ttl time.Duration, updatedBy string) (Status, error) {
 	if p == nil {
 		return Status{}, Errorf(ErrorCodeInvalidArgument, "security policy must not be nil")
 	}
 	if !mode.Valid() {
 		return Status{}, Errorf(ErrorCodeInvalidArgument, "sandbox mode must be enforce or none")
 	}
+	if err := ValidateSandboxTTL(ttl); err != nil {
+		return Status{}, err
+	}
+	var expiresAt *time.Time
+	if mode == SandboxModeNone && ttl > 0 {
+		exp := p.now().UTC().Add(ttl)
+		expiresAt = &exp
+	}
 	if p.store != nil {
-		override, err := p.store.SetSandboxMode(ctx, mode, updatedBy)
+		override, err := p.store.SetSandboxModeWithExpiry(ctx, mode, expiresAt, updatedBy)
 		if err != nil {
 			return Status{}, err
 		}
@@ -199,6 +303,7 @@ func (p *Policy) SetSandboxMode(ctx context.Context, mode SandboxMode, updatedBy
 	}
 	p.mu.Lock()
 	p.override.SandboxMode = mode
+	p.override.SandboxExpiresAt = cloneTimePtr(expiresAt)
 	p.override.UpdatedAt = p.now().UTC()
 	p.override.UpdatedBy = actor
 	override := p.override
@@ -223,6 +328,7 @@ func (p *Policy) Reset(ctx context.Context) (Status, error) {
 }
 
 func (p *Policy) buildStatus(override *Override, found bool) Status {
+	now := p.now().UTC()
 	status := Status{
 		ApprovalMode:           p.configured.ApprovalMode,
 		ApprovalSource:         SourceConfig,
@@ -237,8 +343,17 @@ func (p *Policy) buildStatus(override *Override, found bool) Status {
 			status.ApprovalSource = SourceOverride
 		}
 		if override.SandboxMode.Valid() {
-			status.SandboxMode = override.SandboxMode
-			status.SandboxSource = SourceOverride
+			if override.SandboxMode == SandboxModeNone && isExpiredAt(now, override.SandboxExpiresAt) {
+				status.SandboxMode = SandboxModeEnforce
+				status.SandboxSource = SourceConfig
+				status.SandboxExpiresAt = ""
+			} else {
+				status.SandboxMode = override.SandboxMode
+				status.SandboxSource = SourceOverride
+				if status.SandboxMode == SandboxModeNone && override.SandboxExpiresAt != nil && !override.SandboxExpiresAt.IsZero() {
+					status.SandboxExpiresAt = override.SandboxExpiresAt.UTC().Format(time.RFC3339Nano)
+				}
+			}
 		}
 		if !override.UpdatedAt.IsZero() {
 			status.UpdatedAt = override.UpdatedAt.UTC().Format(time.RFC3339Nano)

@@ -49,6 +49,18 @@ interface ChatWorkspaceProps {
   inboundAudioFrame: BinaryAudioFrame | null;
   transport: RealtimeTransport | null;
   onChangeDeliveryMode: (mode: DeliveryMode) => Promise<void>;
+  sessionApprovalMode?: string;
+  sessionApprovalSource?: string;
+  sessionApprovalOverride?: string;
+  sessionSandboxMode?: string;
+  sessionSandboxSource?: string;
+  sessionSandboxOverride?: string;
+  sessionSandboxExpiresAt?: string;
+  onChangeSessionSecurity?: (patch: {
+    approval_mode?: string | null;
+    sandbox_mode?: string | null;
+    sandbox_ttl?: string;
+  }) => Promise<void> | void;
   onUploadAttachment: (file: File) => Promise<AttachmentUploadResponse>;
   onSubmit: (payload: ComposerSubmitPayload) => Promise<void>;
   onCancelTurn: () => Promise<void>;
@@ -83,6 +95,14 @@ export function ChatWorkspace({
   inboundAudioFrame,
   transport,
   onChangeDeliveryMode,
+  sessionApprovalMode,
+  sessionApprovalSource,
+  sessionApprovalOverride,
+  sessionSandboxMode,
+  sessionSandboxSource,
+  sessionSandboxOverride,
+  sessionSandboxExpiresAt,
+  onChangeSessionSecurity,
   onUploadAttachment,
   onSubmit,
   onCancelTurn,
@@ -182,6 +202,14 @@ export function ChatWorkspace({
           onOpenNewProject={onOpenNewProject}
           onCheckNode={onCheckNode}
           onChangeDeliveryMode={onChangeDeliveryMode}
+          sessionApprovalMode={sessionApprovalMode}
+          sessionApprovalSource={sessionApprovalSource}
+          sessionApprovalOverride={sessionApprovalOverride}
+          sessionSandboxMode={sessionSandboxMode}
+          sessionSandboxSource={sessionSandboxSource}
+          sessionSandboxOverride={sessionSandboxOverride}
+          sessionSandboxExpiresAt={sessionSandboxExpiresAt}
+          onChangeSessionSecurity={onChangeSessionSecurity}
           onUploadAttachment={onUploadAttachment}
           onSubmit={onSubmit}
           onCancelTurn={onCancelTurn}

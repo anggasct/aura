@@ -2,6 +2,8 @@ package securityops
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
@@ -10,11 +12,16 @@ import (
 )
 
 type Operations struct {
-	policy *security.Policy
+	policy   *security.Policy
+	onChange func(ctx context.Context, st security.Status)
 }
 
 func NewOperations(policy *security.Policy) *Operations {
-	return &Operations{policy: policy}
+	return NewOperationsWithOnChange(policy, nil)
+}
+
+func NewOperationsWithOnChange(policy *security.Policy, onChange func(ctx context.Context, st security.Status)) *Operations {
+	return &Operations{policy: policy, onChange: onChange}
 }
 
 func (o *Operations) Bindings() []operation.Binding {
@@ -46,6 +53,7 @@ func statusResult(st *security.Status) (operation.Result, error) {
 		"sandbox_mode":             string(st.SandboxMode),
 		"sandbox_source":           st.SandboxSource,
 		"configured_sandbox_mode":  string(st.ConfiguredSandboxMode),
+		"sandbox_expires_at":       st.SandboxExpiresAt,
 		"updated_at":               st.UpdatedAt,
 		"updated_by":               st.UpdatedBy,
 	})
@@ -86,11 +94,13 @@ func (o *Operations) setApproval(ctx context.Context, call *operation.Call) (ope
 	if actor == "" {
 		actor = principal.OwnerID
 	}
+	var updatedStatus security.Status
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
 		st, err := o.policy.SetApprovalMode(ctx, mode, actor)
 		if err != nil {
 			return operation.Result{}, err
 		}
+		updatedStatus = st
 		return statusResult(&st)
 	})
 	if err != nil {
@@ -98,6 +108,9 @@ func (o *Operations) setApproval(ctx context.Context, call *operation.Call) (ope
 			return operation.Result{}, notPerformed(err)
 		}
 		return operation.Result{}, operation.ModuleFailure[security.ErrorCode](err)
+	}
+	if o.onChange != nil {
+		o.onChange(ctx, updatedStatus)
 	}
 	return committed, nil
 }
@@ -111,6 +124,7 @@ func (o *Operations) setSandbox(ctx context.Context, call *operation.Call) (oper
 	}
 	var in struct {
 		Mode string `json:"mode"`
+		TTL  string `json:"ttl"`
 	}
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
@@ -119,15 +133,28 @@ func (o *Operations) setSandbox(ctx context.Context, call *operation.Call) (oper
 	if !mode.Valid() {
 		return operation.Result{}, notPerformed(fault.New(security.ErrorCodeInvalidArgument, "sandbox mode must be enforce or none"))
 	}
+	var ttl time.Duration
+	if rawTTL := strings.TrimSpace(in.TTL); rawTTL != "" && mode == security.SandboxModeNone {
+		parsed, err := time.ParseDuration(rawTTL)
+		if err != nil {
+			return operation.Result{}, notPerformed(fault.New(security.ErrorCodeInvalidArgument, "sandbox ttl must be a valid duration such as 15m, 30m, or 1h"))
+		}
+		if err := security.ValidateSandboxTTL(parsed); err != nil {
+			return operation.Result{}, notPerformed(err)
+		}
+		ttl = parsed
+	}
 	actor := call.Caller.PrincipalID
 	if actor == "" {
 		actor = principal.OwnerID
 	}
+	var updatedStatus security.Status
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		st, err := o.policy.SetSandboxMode(ctx, mode, actor)
+		st, err := o.policy.SetSandboxModeWithTTL(ctx, mode, ttl, actor)
 		if err != nil {
 			return operation.Result{}, err
 		}
+		updatedStatus = st
 		return statusResult(&st)
 	})
 	if err != nil {
@@ -135,6 +162,9 @@ func (o *Operations) setSandbox(ctx context.Context, call *operation.Call) (oper
 			return operation.Result{}, notPerformed(err)
 		}
 		return operation.Result{}, operation.ModuleFailure[security.ErrorCode](err)
+	}
+	if o.onChange != nil {
+		o.onChange(ctx, updatedStatus)
 	}
 	return committed, nil
 }
@@ -146,15 +176,20 @@ func (o *Operations) reset(ctx context.Context, call *operation.Call) (operation
 	if o == nil || o.policy == nil {
 		return operation.Result{}, notPerformed(fault.New(security.ErrorCodeStorageFailed, "security policy is unavailable"))
 	}
+	var updatedStatus security.Status
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
 		st, err := o.policy.Reset(ctx)
 		if err != nil {
 			return operation.Result{}, err
 		}
+		updatedStatus = st
 		return statusResult(&st)
 	})
 	if err != nil {
 		return operation.Result{}, operation.ModuleFailure[security.ErrorCode](err)
+	}
+	if o.onChange != nil {
+		o.onChange(ctx, updatedStatus)
 	}
 	return committed, nil
 }

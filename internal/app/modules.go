@@ -5728,6 +5728,10 @@ func (a *appSessionStoreAdapter) SetSessionProject(ctx context.Context, ownerID,
 	return a.ts.SetSessionProject(ctx, ownerID, sessionID, projectID)
 }
 
+func (a *appSessionStoreAdapter) SetSessionSecurityModes(ctx context.Context, req *turnstore.SetSessionSecurityModesRequest) (turnstore.SessionSecurityModes, error) {
+	return a.ts.SetSessionSecurityModes(ctx, req)
+}
+
 func listSessionMemoryDocIDs(ctx context.Context, conn sqlite.Querier, ownerID, sessionID string) ([]string, error) {
 	rows, err := conn.QueryContext(ctx,
 		`SELECT id FROM memory_document WHERE owner_id = ? AND session_id = ?`,
@@ -6150,12 +6154,73 @@ type appCommandWiring struct {
 }
 
 type appWorkspaceWiring struct {
-	checkpoints *workspace.CheckpointManager
-	projects    *workspace.ProjectStore
-	profile     string
-	safeMode    bool
-	meshMod     *mesh.Module
-	diagnostics appchannel.DiagnosticsService
+	checkpoints    *workspace.CheckpointManager
+	projects       *workspace.ProjectStore
+	securityPolicy *security.Policy
+	profile        string
+	safeMode       bool
+	meshMod        *mesh.Module
+	diagnostics    appchannel.DiagnosticsService
+}
+
+type securityScopeResolver struct {
+	turns    *turnstore.TurnStore
+	projects *workspace.ProjectStore
+}
+
+func newSecurityScopeResolver(db *sql.DB, projects *workspace.ProjectStore) security.ScopeResolver {
+	if db == nil && projects == nil {
+		return nil
+	}
+	var turns *turnstore.TurnStore
+	if db != nil {
+		turns = turnstore.NewTurnStore(db)
+	}
+	return &securityScopeResolver{
+		turns:    turns,
+		projects: projects,
+	}
+}
+
+func (r *securityScopeResolver) LoadScopeOverrides(ctx context.Context, scope security.Scope) (security.ScopedOverrides, error) {
+	if r == nil {
+		return security.ScopedOverrides{}, security.Errorf(security.ErrorCodeStorageFailed, "security scope resolver is unavailable")
+	}
+	var out security.ScopedOverrides
+	projectID := strings.TrimSpace(scope.ProjectID)
+	if r.turns != nil && strings.TrimSpace(scope.SessionID) != "" {
+		sessModes, found, err := r.turns.GetSessionSecurityModes(ctx, scope.SessionID)
+		if err != nil {
+			return security.ScopedOverrides{}, err
+		}
+		if found {
+			if sessModes.ApprovalMode != "" {
+				out.SessionApprovalMode = security.ApprovalMode(sessModes.ApprovalMode)
+			}
+			if sessModes.SandboxMode != "" {
+				out.SessionSandboxMode = security.SandboxMode(sessModes.SandboxMode)
+			}
+			out.SessionSandboxExpiresAt = sessModes.SandboxExpiresAt
+			if projectID == "" {
+				projectID = strings.TrimSpace(sessModes.ProjectID)
+			}
+		}
+	}
+	if r.projects != nil && projectID != "" {
+		projApproval, projSandbox, found, err := r.projects.GetProjectSecurityDefaults(ctx, projectID)
+		if err != nil {
+			return security.ScopedOverrides{}, err
+		}
+		if found {
+			if projApproval != "" {
+				out.ProjectApprovalMode = security.ApprovalMode(projApproval)
+			}
+			if projSandbox != "" {
+				out.ProjectSandboxMode = security.SandboxMode(projSandbox)
+			}
+		}
+	}
+	return out, nil
 }
 
 type appRuntimeMetaProvider struct {
@@ -6241,6 +6306,7 @@ func buildAppChannel(
 	}
 	var wsCheckpoints appchannel.WorkspaceCheckpointReader
 	var wsProjects *workspace.ProjectStore
+	var wsSecurity *security.Policy
 	var runtimeMeta appchannel.RuntimeMetaProvider
 	var diagnosticsSvc appchannel.DiagnosticsService
 	if wsWiring != nil {
@@ -6248,6 +6314,7 @@ func buildAppChannel(
 			wsCheckpoints = wsWiring.checkpoints
 		}
 		wsProjects = wsWiring.projects
+		wsSecurity = wsWiring.securityPolicy
 		runtimeMeta = &appRuntimeMetaProvider{
 			profile:  wsWiring.profile,
 			safeMode: wsWiring.safeMode,
@@ -6305,6 +6372,7 @@ func buildAppChannel(
 			Purchases:            newAppPurchasesServiceAdapter(purchasesSvc),
 			RuntimeMeta:          runtimeMeta,
 			Projects:             wsProjects,
+			SecurityPolicy:       wsSecurity,
 			RemoteWorkspace:      newAppRemoteWorkspaceReader(nodesSvc, resolvedAllSecrets(cfg)),
 			WorkspaceCheckpoints: wsCheckpoints,
 			SecretRedactor:       resolvedAllSecrets(cfg),

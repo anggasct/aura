@@ -1305,7 +1305,12 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 			return nil, err
 		}
 	}
-	securityPolicy, err := security.NewPolicy(cfg.Security, security.NewStore(a.db, nil), nil)
+	securityPolicy, err := security.NewPolicyWithScope(
+		cfg.Security,
+		security.NewStore(a.db, nil),
+		newSecurityScopeResolver(a.db, cliProjectStore),
+		nil,
+	)
 	if err != nil {
 		return nil, err
 	}

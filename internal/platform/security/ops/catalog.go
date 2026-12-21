@@ -22,6 +22,7 @@ func statusOutputFields() []operation.OutputField {
 		{Name: "sandbox_mode"},
 		{Name: "sandbox_source"},
 		{Name: "configured_sandbox_mode"},
+		{Name: "sandbox_expires_at"},
 		{Name: "updated_at"},
 		{Name: "updated_by"},
 	}
@@ -90,6 +91,11 @@ func Catalog() operation.Catalog {
 							{Value: string(security.SandboxModeNone)},
 						},
 						Summary: "owner sandbox mode (enforce or none)",
+					},
+					{
+						Name:    "ttl",
+						Kind:    operation.KindString,
+						Summary: "optional expiry duration for none mode (e.g. 15m, 30m, 1h; between 1m and 24h)",
 					},
 				},
 				Output: operation.Output{

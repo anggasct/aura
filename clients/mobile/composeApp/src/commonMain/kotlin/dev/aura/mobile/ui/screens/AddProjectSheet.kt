@@ -182,6 +182,44 @@ fun AddProjectSheetContent(
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("DEFAULT APPROVAL MODE", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf("" to "Inherit", "strict" to "Strict", "auto_safe" to "Auto Safe", "bypass" to "Bypass").forEach { (value, label) ->
+                    AuraPillChip(
+                        label = label,
+                        selected = sheet.defaultApprovalMode == value,
+                        compact = true,
+                        onClick = { onUpdateSheet { it.copy(defaultApprovalMode = value) } },
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("DEFAULT SANDBOX MODE", style = MaterialTheme.typography.labelSmall, color = c.ink3)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf("" to "Inherit", "enforce" to "Enforce", "none" to "None (Admin)").forEach { (value, label) ->
+                    AuraPillChip(
+                        label = label,
+                        selected = sheet.defaultSandboxMode == value,
+                        compact = true,
+                        onClick = { onUpdateSheet { it.copy(defaultSandboxMode = value) } },
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("ICON", style = MaterialTheme.typography.labelSmall, color = c.ink3)
             Row(
                 modifier = Modifier

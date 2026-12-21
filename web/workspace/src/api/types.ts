@@ -581,6 +581,22 @@ export interface ProjectFolderView {
   updated_at: string;
 }
 
+export type ApprovalModeValue = 'strict' | 'auto_safe' | 'bypass';
+export type SandboxModeValue = 'enforce' | 'none';
+export type SecurityModeSource = 'session' | 'project' | 'override' | 'config' | string;
+
+export interface SecurityStatusResponse {
+  approval_mode: ApprovalModeValue | string;
+  approval_source: SecurityModeSource;
+  configured_approval_mode?: ApprovalModeValue | string;
+  sandbox_mode: SandboxModeValue | string;
+  sandbox_source: SecurityModeSource;
+  configured_sandbox_mode?: SandboxModeValue | string;
+  sandbox_expires_at?: string;
+  updated_at?: string;
+  updated_by?: string;
+}
+
 export interface ProjectView {
   id: string;
   slug: string;
@@ -588,6 +604,8 @@ export interface ProjectView {
   instructions: string;
   default_persona_id?: string;
   default_model_route?: string;
+  default_approval_mode?: ApprovalModeValue | '';
+  default_sandbox_mode?: SandboxModeValue | '';
   color: ProjectColor;
   icon: ProjectIcon;
   pinned: boolean;
@@ -666,6 +684,8 @@ export interface CreateProjectInput {
   instructions?: string;
   default_persona_id?: string;
   default_model_route?: string;
+  default_approval_mode?: ApprovalModeValue | '';
+  default_sandbox_mode?: SandboxModeValue | '';
   color?: ProjectColor;
   icon?: ProjectIcon;
   pinned?: boolean;
@@ -681,6 +701,8 @@ export interface UpdateProjectInput {
   instructions?: string;
   default_persona_id?: string;
   default_model_route?: string;
+  default_approval_mode?: ApprovalModeValue | '';
+  default_sandbox_mode?: SandboxModeValue | '';
   color?: ProjectColor;
   icon?: ProjectIcon;
   pinned?: boolean;
@@ -793,6 +815,25 @@ export interface SessionListItem {
   project_name?: string;
   project_host_kind?: ProjectHostKind;
   project_folder_count?: number;
+  approval_mode?: ApprovalModeValue | string;
+  approval_source?: SecurityModeSource;
+  approval_mode_override?: ApprovalModeValue | '';
+  sandbox_mode?: SandboxModeValue | string;
+  sandbox_source?: SecurityModeSource;
+  sandbox_mode_override?: SandboxModeValue | '';
+  sandbox_expires_at?: string;
+}
+
+export interface SessionPatchResponse {
+  session_id: string;
+  project_id: string | null;
+  approval_mode?: ApprovalModeValue | string;
+  approval_source?: SecurityModeSource;
+  approval_mode_override?: ApprovalModeValue | '';
+  sandbox_mode?: SandboxModeValue | string;
+  sandbox_source?: SecurityModeSource;
+  sandbox_mode_override?: SandboxModeValue | '';
+  sandbox_expires_at?: string;
 }
 
 export interface SessionEvent {

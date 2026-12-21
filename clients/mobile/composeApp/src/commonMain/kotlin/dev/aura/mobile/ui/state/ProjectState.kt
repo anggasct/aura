@@ -203,6 +203,8 @@ data class AddProjectSheetState(
     val instructions: String = "",
     val defaultPersonaId: String = "",
     val defaultModelRoute: String = "",
+    val defaultApprovalMode: String = "",
+    val defaultSandboxMode: String = "",
     val color: String = "",
     val icon: String = "",
     val pinned: Boolean = false,

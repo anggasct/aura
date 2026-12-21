@@ -126,6 +126,13 @@ data class SessionSummary(
     @SerialName("project_name") val projectName: String? = null,
     @SerialName("project_host_kind") val projectHostKind: String? = null,
     @SerialName("project_folder_count") val projectFolderCount: Int = 0,
+    @SerialName("approval_mode") val approvalMode: String? = null,
+    @SerialName("approval_source") val approvalSource: String? = null,
+    @SerialName("approval_mode_override") val approvalModeOverride: String? = null,
+    @SerialName("sandbox_mode") val sandboxMode: String? = null,
+    @SerialName("sandbox_source") val sandboxSource: String? = null,
+    @SerialName("sandbox_mode_override") val sandboxModeOverride: String? = null,
+    @SerialName("sandbox_expires_at") val sandboxExpiresAt: String? = null,
     val metadata: JsonObject? = null,
 )
 
@@ -197,6 +204,13 @@ data class PatchSessionRequest(
 data class PatchSessionResponse(
     @SerialName("session_id") val sessionId: String = "",
     @SerialName("project_id") val projectId: String? = null,
+    @SerialName("approval_mode") val approvalMode: String? = null,
+    @SerialName("approval_source") val approvalSource: String? = null,
+    @SerialName("approval_mode_override") val approvalModeOverride: String? = null,
+    @SerialName("sandbox_mode") val sandboxMode: String? = null,
+    @SerialName("sandbox_source") val sandboxSource: String? = null,
+    @SerialName("sandbox_mode_override") val sandboxModeOverride: String? = null,
+    @SerialName("sandbox_expires_at") val sandboxExpiresAt: String? = null,
     val updated: Boolean = false,
 )
 
@@ -291,6 +305,13 @@ data class SessionUpdatedPayload(
     @SerialName("session_id") val sessionId: String,
     val title: String = "",
     @SerialName("title_locked") val titleLocked: Boolean = false,
+    @SerialName("approval_mode") val approvalMode: String? = null,
+    @SerialName("approval_source") val approvalSource: String? = null,
+    @SerialName("approval_mode_override") val approvalModeOverride: String? = null,
+    @SerialName("sandbox_mode") val sandboxMode: String? = null,
+    @SerialName("sandbox_source") val sandboxSource: String? = null,
+    @SerialName("sandbox_mode_override") val sandboxModeOverride: String? = null,
+    @SerialName("sandbox_expires_at") val sandboxExpiresAt: String? = null,
 )
 
 @Serializable

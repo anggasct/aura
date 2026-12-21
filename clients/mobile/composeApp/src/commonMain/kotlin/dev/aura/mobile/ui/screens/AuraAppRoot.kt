@@ -608,6 +608,8 @@ fun AuraAppRoot(
                                 onSendDigestNow = { controller.sendReviewerDigestNow() },
                                 onRequestApprovalMode = { controller.requestApprovalModeChange(it) },
                                 onRequestSandboxMode = { controller.requestSandboxModeChange(it) },
+                                onEnableAdminModeTtl = { controller.enableAdminModeWithTtl(it) },
+                                onLockAdminMode = { controller.lockAdminMode() },
                                 onConfirmSecurityDowngrade = { controller.confirmSecurityDowngrade() },
                                 onDismissSecurityDowngrade = { controller.dismissSecurityDowngrade() },
                                 onResetSecurityModes = { controller.resetSecurityModes() },
@@ -1107,6 +1109,20 @@ fun AuraAppRoot(
                                     onSelectTierHint = { controller.setTierHint(it) },
                                     onSelectEffortHint = { controller.selectEffortHint(it) },
                                     onSelectDeliveryMode = { controller.setDeliveryMode(it) },
+                                    onSelectSessionApprovalMode = { mode ->
+                                        controller.updateActiveSessionSecurity(
+                                            approvalModePresent = true,
+                                            approvalMode = mode,
+                                        )
+                                    },
+                                    onSelectSessionSandboxMode = { mode, ttl ->
+                                        controller.updateActiveSessionSecurity(
+                                            sandboxModePresent = true,
+                                            sandboxMode = mode,
+                                            sandboxTtl = ttl,
+                                        )
+                                    },
+                                    onLockGlobalAdminMode = { controller.lockAdminMode() },
                                     onSelectProject = { controller.selectActiveProject(it) },
                                     onOpenAddProject = { controller.openAddProjectSheet() },
                                     onCheckProjectStatus = {

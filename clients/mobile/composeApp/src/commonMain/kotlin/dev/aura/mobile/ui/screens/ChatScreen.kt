@@ -204,6 +204,9 @@ fun ChatScreen(
     onSelectTierHint: (String?) -> Unit = {},
     onSelectEffortHint: (String?) -> Unit = {},
     onSelectDeliveryMode: (String) -> Unit = {},
+    onSelectSessionApprovalMode: (String?) -> Unit = {},
+    onSelectSessionSandboxMode: (String?, String?) -> Unit = { _, _ -> },
+    onLockGlobalAdminMode: () -> Unit = {},
     onSelectProject: (String?) -> Unit = {},
     onOpenAddProject: () -> Unit = {},
     onCheckProjectStatus: () -> Unit = {},
@@ -549,6 +552,41 @@ fun ChatScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    }
+                    val activeSess = state.sessions.firstOrNull { it.id == state.activeSessionId }
+                    if (activeSess?.sandboxMode == "none") {
+                        val srcLabel = when (activeSess.sandboxSource) {
+                            "project" -> "Project"
+                            "override", "config" -> "Global"
+                            else -> "Chat"
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        AuraPillChip(
+                            label = "Admin · $srcLabel · Lock",
+                            selected = true,
+                            compact = true,
+                            onClick = {
+                                if (activeSess.sandboxSource == "override" || activeSess.sandboxSource == "config") {
+                                    onLockGlobalAdminMode()
+                                } else {
+                                    onSelectSessionSandboxMode("enforce", null)
+                                }
+                            },
+                        )
+                    }
+                    if (activeSess?.approvalMode == "bypass") {
+                        val srcLabel = when (activeSess.approvalSource) {
+                            "project" -> "Project"
+                            "override", "config" -> "Global"
+                            else -> "Chat"
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        AuraPillChip(
+                            label = "Bypass · $srcLabel",
+                            selected = true,
+                            compact = true,
+                            onClick = { onSelectSessionApprovalMode("auto_safe") },
+                        )
                     }
                 }
             },
@@ -1214,6 +1252,7 @@ fun ChatScreen(
         visible = showTurnControlsSheet,
         onDismiss = { showTurnControlsSheet = false },
     ) {
+        val activeSessForControls = state.sessions.firstOrNull { it.id == state.activeSessionId }
         TurnControlsSheetContent(
             selectedTierHint = state.selectedTierHint,
             selectedEffortHint = state.selectedEffortHint,
@@ -1223,6 +1262,15 @@ fun ChatScreen(
             projects = state.projects,
             nodeTargets = state.nodeTargets,
             hasTimeline = !state.isReadOnlyCrossChannel && timeline.isNotEmpty(),
+            sessionApprovalMode = activeSessForControls?.approvalMode,
+            sessionApprovalSource = activeSessForControls?.approvalSource,
+            sessionApprovalOverride = activeSessForControls?.approvalModeOverride,
+            sessionSandboxMode = activeSessForControls?.sandboxMode,
+            sessionSandboxSource = activeSessForControls?.sandboxSource,
+            sessionSandboxOverride = activeSessForControls?.sandboxModeOverride,
+            sessionSandboxExpiresAt = activeSessForControls?.sandboxExpiresAt,
+            onSelectSessionApprovalMode = onSelectSessionApprovalMode,
+            onSelectSessionSandboxMode = onSelectSessionSandboxMode,
             onSelectTierHint = onSelectTierHint,
             onSelectEffortHint = onSelectEffortHint,
             onSelectDeliveryMode = onSelectDeliveryMode,

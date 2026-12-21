@@ -75,6 +75,8 @@ export function ProjectsSettingsScreen({
   const [instructionsDraft, setInstructionsDraft] = useState('');
   const [personaDraft, setPersonaDraft] = useState('');
   const [modelRouteDraft, setModelRouteDraft] = useState('');
+  const [approvalModeDraft, setApprovalModeDraft] = useState<'' | 'strict' | 'auto_safe' | 'bypass'>('');
+  const [sandboxModeDraft, setSandboxModeDraft] = useState<'' | 'enforce' | 'none'>('');
   const [colorDraft, setColorDraft] = useState<ProjectColor>('cobalt');
   const [iconDraft, setIconDraft] = useState<ProjectIcon>('folder');
   const [pinnedDraft, setPinnedDraft] = useState(false);
@@ -138,6 +140,8 @@ export function ProjectsSettingsScreen({
     setInstructionsDraft(project.instructions || '');
     setPersonaDraft(project.default_persona_id || '');
     setModelRouteDraft(project.default_model_route || '');
+    setApprovalModeDraft((project.default_approval_mode || '') as '' | 'strict' | 'auto_safe' | 'bypass');
+    setSandboxModeDraft((project.default_sandbox_mode || '') as '' | 'enforce' | 'none');
     setColorDraft(project.color || 'cobalt');
     setIconDraft(project.icon || 'folder');
     setPinnedDraft(project.pinned);
@@ -194,6 +198,8 @@ export function ProjectsSettingsScreen({
         instructions: instructionsDraft,
         default_persona_id: personaDraft,
         default_model_route: modelRouteDraft.trim(),
+        default_approval_mode: approvalModeDraft,
+        default_sandbox_mode: sandboxModeDraft,
         color: colorDraft,
         icon: iconDraft,
         pinned: pinnedDraft,
@@ -686,6 +692,42 @@ export function ProjectsSettingsScreen({
                         value={modelRouteDraft}
                         onChange={(e) => setModelRouteDraft(e.target.value)}
                       />
+                    </div>
+                  </div>
+
+                  <div className="grid-2">
+                    <div className="field">
+                      <label className="field-label" htmlFor="edit-project-approval-mode">
+                        Default Approval Mode
+                      </label>
+                      <select
+                        id="edit-project-approval-mode"
+                        className="select select-sm"
+                        value={approvalModeDraft}
+                        onChange={(e) =>
+                          setApprovalModeDraft(e.target.value as '' | 'strict' | 'auto_safe' | 'bypass')
+                        }
+                      >
+                        <option value="">Inherit Global</option>
+                        <option value="strict">Strict</option>
+                        <option value="auto_safe">Auto Safe</option>
+                        <option value="bypass">Bypass</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label className="field-label" htmlFor="edit-project-sandbox-mode">
+                        Default Sandbox Mode
+                      </label>
+                      <select
+                        id="edit-project-sandbox-mode"
+                        className="select select-sm"
+                        value={sandboxModeDraft}
+                        onChange={(e) => setSandboxModeDraft(e.target.value as '' | 'enforce' | 'none')}
+                      >
+                        <option value="">Inherit Global</option>
+                        <option value="enforce">Enforce</option>
+                        <option value="none">None (Admin)</option>
+                      </select>
                     </div>
                   </div>
 

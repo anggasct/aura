@@ -911,6 +911,7 @@ export function SettingsHub({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
               <SecurityScreen
                 key={`security-${doc.active_revision}`}
+                client={client}
                 doc={doc}
                 passkeys={passkeys}
                 onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}

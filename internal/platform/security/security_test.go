@@ -1,6 +1,7 @@
 package security
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -134,5 +135,173 @@ func TestPolicyFailsClosedOnStorageError(t *testing.T) {
 	}
 	if got.SandboxMode != SandboxModeEnforce {
 		t.Errorf("fail-closed SandboxMode = %q, want enforce", got.SandboxMode)
+	}
+}
+
+type stubScopeResolver struct {
+	overrides map[Scope]ScopedOverrides
+	err       error
+}
+
+func (r *stubScopeResolver) LoadScopeOverrides(_ context.Context, scope Scope) (ScopedOverrides, error) {
+	if r.err != nil {
+		return ScopedOverrides{}, r.err
+	}
+	if ov, ok := r.overrides[scope]; ok {
+		return ov, nil
+	}
+	return ScopedOverrides{}, nil
+}
+
+func TestPolicySandboxTTLExpiryAndReset(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, Schema())
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	policy, err := NewPolicy(Default(), NewStore(db, clock), clock)
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+
+	if _, err := policy.SetSandboxModeWithTTL(t.Context(), SandboxModeNone, 30*time.Second, principal.OwnerID); err == nil {
+		t.Fatal("expected error for ttl < 1m")
+	}
+	if _, err := policy.SetSandboxModeWithTTL(t.Context(), SandboxModeNone, 25*time.Hour, principal.OwnerID); err == nil {
+		t.Fatal("expected error for ttl > 24h")
+	}
+
+	st, err := policy.SetSandboxModeWithTTL(t.Context(), SandboxModeNone, 15*time.Minute, principal.OwnerID)
+	if err != nil {
+		t.Fatalf("SetSandboxModeWithTTL: %v", err)
+	}
+	wantExp := now.Add(15 * time.Minute).Format(time.RFC3339Nano)
+	if st.SandboxMode != SandboxModeNone || st.SandboxSource != SourceOverride || st.SandboxExpiresAt != wantExp {
+		t.Fatalf("after ttl set = %+v, want none + expiry %s", st, wantExp)
+	}
+
+	if _, err := policy.SetApprovalMode(t.Context(), ApprovalModeStrict, principal.OwnerID); err != nil {
+		t.Fatalf("SetApprovalMode: %v", err)
+	}
+	stAfterApproval, err := policy.Status(t.Context())
+	if err != nil {
+		t.Fatalf("Status after approval change: %v", err)
+	}
+	if stAfterApproval.SandboxExpiresAt != wantExp {
+		t.Fatalf("approval change wiped sandbox_expires_at: got %q, want %q", stAfterApproval.SandboxExpiresAt, wantExp)
+	}
+
+	now = now.Add(14 * time.Minute)
+	beforeExp := policy.Effective(t.Context(), principal.ClassOwner, turn.OriginApp)
+	if beforeExp.SandboxMode != SandboxModeNone || beforeExp.SandboxSource != SourceOverride || beforeExp.SandboxExpiresAt == nil {
+		t.Fatalf("before expiry = %+v, want none", beforeExp)
+	}
+
+	now = now.Add(time.Minute)
+	reloaded, err := NewPolicy(Default(), NewStore(db, clock), clock)
+	if err != nil {
+		t.Fatalf("reloaded NewPolicy: %v", err)
+	}
+	atExp := reloaded.Effective(t.Context(), principal.ClassOwner, turn.OriginApp)
+	if atExp.SandboxMode != SandboxModeEnforce || atExp.SandboxSource != SourceConfig || atExp.SandboxExpiresAt != nil {
+		t.Fatalf("at expiry = %+v, want fail-closed enforce", atExp)
+	}
+	stExpired, err := reloaded.Status(t.Context())
+	if err != nil {
+		t.Fatalf("Status at expiry: %v", err)
+	}
+	if stExpired.SandboxMode != SandboxModeEnforce || stExpired.SandboxExpiresAt != "" {
+		t.Fatalf("Status at expiry = %+v, want enforce + empty expiry", stExpired)
+	}
+
+	if _, err := reloaded.SetSandboxModeWithTTL(t.Context(), SandboxModeNone, 30*time.Minute, principal.OwnerID); err != nil {
+		t.Fatalf("SetSandboxModeWithTTL 30m: %v", err)
+	}
+	stLocked, err := reloaded.SetSandboxMode(t.Context(), SandboxModeEnforce, principal.OwnerID)
+	if err != nil {
+		t.Fatalf("SetSandboxMode enforce: %v", err)
+	}
+	if stLocked.SandboxMode != SandboxModeEnforce || stLocked.SandboxExpiresAt != "" {
+		t.Fatalf("after lock = %+v, want enforce + empty expiry", stLocked)
+	}
+}
+
+func TestPolicyThreeLayerScopePrecedenceAndAutomationGuards(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, Schema())
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	sessExp := now.Add(15 * time.Minute)
+	scopeA := Scope{SessionID: "sess-a", OwnerID: principal.OwnerID, ProjectID: "proj-1"}
+	scopeB := Scope{SessionID: "sess-b", OwnerID: principal.OwnerID, ProjectID: "proj-1"}
+	scopeGeneral := Scope{SessionID: "sess-gen", OwnerID: principal.OwnerID}
+
+	resolver := &stubScopeResolver{
+		overrides: map[Scope]ScopedOverrides{
+			scopeA: {
+				ProjectApprovalMode:     ApprovalModeStrict,
+				ProjectSandboxMode:      SandboxModeEnforce,
+				SessionApprovalMode:     ApprovalModeBypass,
+				SessionSandboxMode:      SandboxModeNone,
+				SessionSandboxExpiresAt: &sessExp,
+			},
+			scopeB: {
+				ProjectApprovalMode: ApprovalModeStrict,
+				ProjectSandboxMode:  SandboxModeNone,
+			},
+		},
+	}
+
+	policy, err := NewPolicyWithScope(Default(), NewStore(db, clock), resolver, clock)
+	if err != nil {
+		t.Fatalf("NewPolicyWithScope: %v", err)
+	}
+
+	effA := policy.EffectiveForScope(t.Context(), principal.ClassOwner, turn.OriginApp, scopeA)
+	if effA.ApprovalMode != ApprovalModeBypass || effA.ApprovalSource != SourceSession {
+		t.Fatalf("scopeA approval = %+v, want bypass (session)", effA)
+	}
+	if effA.SandboxMode != SandboxModeNone || effA.SandboxSource != SourceSession || effA.SandboxExpiresAt == nil {
+		t.Fatalf("scopeA sandbox = %+v, want none (session + expiry)", effA)
+	}
+
+	effB := policy.EffectiveForScope(t.Context(), principal.ClassOwner, turn.OriginApp, scopeB)
+	if effB.ApprovalMode != ApprovalModeStrict || effB.ApprovalSource != SourceProject {
+		t.Fatalf("scopeB approval = %+v, want strict (project)", effB)
+	}
+	if effB.SandboxMode != SandboxModeNone || effB.SandboxSource != SourceProject || effB.SandboxExpiresAt != nil {
+		t.Fatalf("scopeB sandbox = %+v, want none (project)", effB)
+	}
+
+	effGen := policy.EffectiveForScope(t.Context(), principal.ClassOwner, turn.OriginApp, scopeGeneral)
+	if effGen.ApprovalMode != ApprovalModeAutoSafe || effGen.ApprovalSource != SourceConfig {
+		t.Fatalf("scopeGeneral approval = %+v, want auto_safe (config)", effGen)
+	}
+	if effGen.SandboxMode != SandboxModeEnforce || effGen.SandboxSource != SourceConfig {
+		t.Fatalf("scopeGeneral sandbox = %+v, want enforce (config)", effGen)
+	}
+
+	now = now.Add(15 * time.Minute)
+	effAExpired := policy.EffectiveForScope(t.Context(), principal.ClassOwner, turn.OriginApp, scopeA)
+	if effAExpired.SandboxMode != SandboxModeEnforce || effAExpired.SandboxSource != SourceProject || effAExpired.SandboxExpiresAt != nil {
+		t.Fatalf("scopeA after session TTL expiry = %+v, want fallback to project enforce", effAExpired)
+	}
+
+	for _, origin := range []turn.Origin{turn.OriginWebhook, turn.OriginSchedule, turn.OriginProactive} {
+		t.Run("automation_"+string(origin), func(t *testing.T) {
+			now = time.Date(2026, 12, 21, 10, 5, 0, 0, time.UTC)
+			got := policy.EffectiveForScope(t.Context(), principal.ClassOwner, origin, scopeA)
+			if got.ApprovalMode == ApprovalModeBypass {
+				t.Errorf("origin %q unexpectedly bypassed", origin)
+			}
+			if got.SandboxMode != SandboxModeEnforce {
+				t.Errorf("origin %q sandbox = %q, want enforce", origin, got.SandboxMode)
+			}
+		})
+	}
+
+	resolver.err = Errorf(ErrorCodeStorageFailed, "boom")
+	failClosed := policy.EffectiveForScope(t.Context(), principal.ClassOwner, turn.OriginApp, scopeA)
+	if failClosed.ApprovalMode != ApprovalModeAutoSafe || failClosed.SandboxMode != SandboxModeEnforce {
+		t.Fatalf("resolver error = %+v, want fail-closed auto_safe + enforce", failClosed)
 	}
 }

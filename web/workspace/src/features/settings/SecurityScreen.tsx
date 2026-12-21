@@ -1,16 +1,18 @@
-import { useState } from 'react';
-import type { ConfigDocumentResponse, WebAuthnCredentialInfo } from '../../api/types';
+import { useCallback, useEffect, useState } from 'react';
+import type { AuraWorkspaceClient } from '../../api/client';
+import type { ConfigDocumentResponse, SecurityStatusResponse, WebAuthnCredentialInfo } from '../../api/types';
 import { FingerprintIcon, PlusIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 
 interface SecurityScreenProps {
+  client?: AuraWorkspaceClient;
   doc: ConfigDocumentResponse;
   passkeys: WebAuthnCredentialInfo[];
   onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<boolean | void>;
   onRegisterPasskey: () => Promise<void>;
 }
 
-export function SecurityScreen({ doc, passkeys, onApplyPatch, onRegisterPasskey }: SecurityScreenProps) {
+export function SecurityScreen({ client, doc, passkeys, onApplyPatch, onRegisterPasskey }: SecurityScreenProps) {
   const secCfg = (doc.config.security as Record<string, unknown> | undefined) || {};
   const reviewerCfg = (doc.config.reviewer as Record<string, unknown> | undefined) || {};
   const accessCfg = (doc.config.access as Record<string, unknown> | undefined) || {};
@@ -19,8 +21,47 @@ export function SecurityScreen({ doc, passkeys, onApplyPatch, onRegisterPasskey 
   const [sandboxMode, setSandboxMode] = useState(String(secCfg.sandbox_mode || 'enforce'));
   const [reviewerEnabled, setReviewerEnabled] = useState(Boolean(reviewerCfg.enabled));
   const [standingGrantTTL, setStandingGrantTTL] = useState(String(accessCfg.standing_grant_ttl || '24h'));
+  const [liveStatus, setLiveStatus] = useState<SecurityStatusResponse | null>(null);
+  const [adminBusy, setAdminBusy] = useState(false);
   const [phase, setPhase] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const loadLiveStatus = useCallback(async () => {
+    if (!client) return;
+    try {
+      const res = await client.executeOperation('security.status', { input: {} });
+      if (res.data && typeof res.data === 'object') {
+        setLiveStatus(res.data as unknown as SecurityStatusResponse);
+      }
+    } catch {
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void loadLiveStatus();
+  }, [loadLiveStatus]);
+
+  const handleAdminSandbox = async (mode: 'enforce' | 'none', ttl?: string) => {
+    if (!client) return;
+    setError(null);
+    setAdminBusy(true);
+    try {
+      const input: Record<string, unknown> = { mode };
+      if (mode === 'none' && ttl) {
+        input.ttl = ttl;
+      }
+      const res = await client.executeOperation('security.sandbox', { input });
+      if (res.data && typeof res.data === 'object') {
+        setLiveStatus(res.data as unknown as SecurityStatusResponse);
+      } else {
+        await loadLiveStatus();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update runtime Admin Mode');
+    } finally {
+      setAdminBusy(false);
+    }
+  };
 
   const handleSave = async () => {
     setError(null);
@@ -59,6 +100,51 @@ export function SecurityScreen({ doc, passkeys, onApplyPatch, onRegisterPasskey 
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {client && (
+        <div className="card" data-testid="runtime-admin-mode-card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Runtime Admin Mode (Time-Boxed Sandbox)</h2>
+              <p className="card-subtitle">
+                Temporarily disable host sandbox confinement for interactive owner maintenance. Automatically reverts to{' '}
+                <code className="mono">enforce</code> when the timer expires. Cron, webhook, and proactive turns stay{' '}
+                <code className="mono">enforce</code>.
+              </p>
+            </div>
+            <span className={`badge ${liveStatus?.sandbox_mode === 'none' ? 'badge-danger' : 'badge-success'}`}>
+              {liveStatus?.sandbox_mode === 'none'
+                ? liveStatus.sandbox_expires_at
+                  ? `Admin · until ${new Date(liveStatus.sandbox_expires_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                  : 'Admin · Active'
+                : 'Sandbox Enforced'}
+            </span>
+          </div>
+          <div className="row-actions" style={{ flexWrap: 'wrap', gap: 8 }}>
+            {(['15m', '30m', '1h'] as const).map((ttl) => (
+              <button
+                key={ttl}
+                type="button"
+                className="btn btn-sm"
+                disabled={adminBusy}
+                onClick={() => void handleAdminSandbox('none', ttl)}
+              >
+                Enable Admin ({ttl})
+              </button>
+            ))}
+            {liveStatus?.sandbox_mode === 'none' && (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={adminBusy}
+                onClick={() => void handleAdminSandbox('enforce')}
+              >
+                Lock Now
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="card">
         <div className="card-header">
           <div>

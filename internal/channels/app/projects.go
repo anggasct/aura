@@ -45,26 +45,28 @@ type ProjectFolderView struct {
 }
 
 type ProjectView struct {
-	ID                string              `json:"id"`
-	Slug              string              `json:"slug"`
-	Name              string              `json:"name"`
-	Instructions      string              `json:"instructions"`
-	DefaultPersonaID  string              `json:"default_persona_id,omitempty"`
-	DefaultModelRoute string              `json:"default_model_route,omitempty"`
-	Color             string              `json:"color"`
-	Icon              string              `json:"icon"`
-	Pinned            bool                `json:"pinned"`
-	Archived          bool                `json:"archived"`
-	HostKind          string              `json:"host_kind"`
-	DeviceID          string              `json:"device_id,omitempty"`
-	DeviceName        string              `json:"device_name,omitempty"`
-	Online            bool                `json:"online"`
-	ManifestDrift     bool                `json:"manifest_drift"`
-	Folders           []ProjectFolderView `json:"folders"`
-	SessionCount      int                 `json:"session_count"`
-	LastSessionAt     *time.Time          `json:"last_session_at,omitempty"`
-	CreatedAt         time.Time           `json:"created_at"`
-	UpdatedAt         time.Time           `json:"updated_at"`
+	ID                  string              `json:"id"`
+	Slug                string              `json:"slug"`
+	Name                string              `json:"name"`
+	Instructions        string              `json:"instructions"`
+	DefaultPersonaID    string              `json:"default_persona_id,omitempty"`
+	DefaultModelRoute   string              `json:"default_model_route,omitempty"`
+	DefaultApprovalMode string              `json:"default_approval_mode,omitempty"`
+	DefaultSandboxMode  string              `json:"default_sandbox_mode,omitempty"`
+	Color               string              `json:"color"`
+	Icon                string              `json:"icon"`
+	Pinned              bool                `json:"pinned"`
+	Archived            bool                `json:"archived"`
+	HostKind            string              `json:"host_kind"`
+	DeviceID            string              `json:"device_id,omitempty"`
+	DeviceName          string              `json:"device_name,omitempty"`
+	Online              bool                `json:"online"`
+	ManifestDrift       bool                `json:"manifest_drift"`
+	Folders             []ProjectFolderView `json:"folders"`
+	SessionCount        int                 `json:"session_count"`
+	LastSessionAt       *time.Time          `json:"last_session_at,omitempty"`
+	CreatedAt           time.Time           `json:"created_at"`
+	UpdatedAt           time.Time           `json:"updated_at"`
 }
 
 type nodeTargetWorkspaceSnapshot struct {
@@ -184,26 +186,28 @@ func buildProjectView(proj *workspace.Project, stats workspace.ProjectSessionSta
 	}
 
 	return ProjectView{
-		ID:                proj.ID,
-		Slug:              proj.Slug,
-		Name:              proj.Name,
-		Instructions:      proj.Instructions,
-		DefaultPersonaID:  proj.DefaultPersonaID,
-		DefaultModelRoute: proj.DefaultModelRoute,
-		Color:             proj.Color,
-		Icon:              proj.Icon,
-		Pinned:            proj.Pinned,
-		Archived:          proj.Archived,
-		HostKind:          hostKind,
-		DeviceID:          deviceID,
-		DeviceName:        deviceName,
-		Online:            projectOnline,
-		ManifestDrift:     projectDrift,
-		Folders:           folders,
-		SessionCount:      stats.SessionCount,
-		LastSessionAt:     stats.LastSessionAt,
-		CreatedAt:         proj.CreatedAt,
-		UpdatedAt:         proj.UpdatedAt,
+		ID:                  proj.ID,
+		Slug:                proj.Slug,
+		Name:                proj.Name,
+		Instructions:        proj.Instructions,
+		DefaultPersonaID:    proj.DefaultPersonaID,
+		DefaultModelRoute:   proj.DefaultModelRoute,
+		DefaultApprovalMode: proj.DefaultApprovalMode,
+		DefaultSandboxMode:  proj.DefaultSandboxMode,
+		Color:               proj.Color,
+		Icon:                proj.Icon,
+		Pinned:              proj.Pinned,
+		Archived:            proj.Archived,
+		HostKind:            hostKind,
+		DeviceID:            deviceID,
+		DeviceName:          deviceName,
+		Online:              projectOnline,
+		ManifestDrift:       projectDrift,
+		Folders:             folders,
+		SessionCount:        stats.SessionCount,
+		LastSessionAt:       stats.LastSessionAt,
+		CreatedAt:           proj.CreatedAt,
+		UpdatedAt:           proj.UpdatedAt,
 	}
 }
 
@@ -731,18 +735,20 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request, de
 		return
 	}
 	var body struct {
-		Name              string                       `json:"name"`
-		Slug              string                       `json:"slug,omitempty"`
-		Instructions      string                       `json:"instructions,omitempty"`
-		DefaultPersonaID  string                       `json:"default_persona_id,omitempty"`
-		DefaultModelRoute string                       `json:"default_model_route,omitempty"`
-		Color             string                       `json:"color,omitempty"`
-		Icon              string                       `json:"icon,omitempty"`
-		Pinned            bool                         `json:"pinned"`
-		Folders           []apiFolderInput             `json:"folders,omitempty"`
-		RequestDigest     string                       `json:"request_digest,omitempty"`
-		PreviewDigest     string                       `json:"preview_digest,omitempty"`
-		UnlockProof       *durable.ApprovalUnlockProof `json:"unlock_proof,omitempty"`
+		Name                string                       `json:"name"`
+		Slug                string                       `json:"slug,omitempty"`
+		Instructions        string                       `json:"instructions,omitempty"`
+		DefaultPersonaID    string                       `json:"default_persona_id,omitempty"`
+		DefaultModelRoute   string                       `json:"default_model_route,omitempty"`
+		DefaultApprovalMode string                       `json:"default_approval_mode,omitempty"`
+		DefaultSandboxMode  string                       `json:"default_sandbox_mode,omitempty"`
+		Color               string                       `json:"color,omitempty"`
+		Icon                string                       `json:"icon,omitempty"`
+		Pinned              bool                         `json:"pinned"`
+		Folders             []apiFolderInput             `json:"folders,omitempty"`
+		RequestDigest       string                       `json:"request_digest,omitempty"`
+		PreviewDigest       string                       `json:"preview_digest,omitempty"`
+		UnlockProof         *durable.ApprovalUnlockProof `json:"unlock_proof,omitempty"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
@@ -832,16 +838,18 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request, de
 	}
 
 	created, err := h.projects.CreateProject(r.Context(), &workspace.CreateProjectRequest{
-		OwnerID:           dev.OwnerID,
-		Slug:              body.Slug,
-		Name:              body.Name,
-		Instructions:      body.Instructions,
-		DefaultPersonaID:  body.DefaultPersonaID,
-		DefaultModelRoute: body.DefaultModelRoute,
-		Color:             body.Color,
-		Icon:              body.Icon,
-		Pinned:            body.Pinned,
-		Folders:           storeFolders,
+		OwnerID:             dev.OwnerID,
+		Slug:                body.Slug,
+		Name:                body.Name,
+		Instructions:        body.Instructions,
+		DefaultPersonaID:    body.DefaultPersonaID,
+		DefaultModelRoute:   body.DefaultModelRoute,
+		DefaultApprovalMode: body.DefaultApprovalMode,
+		DefaultSandboxMode:  body.DefaultSandboxMode,
+		Color:               body.Color,
+		Icon:                body.Icon,
+		Pinned:              body.Pinned,
+		Folders:             storeFolders,
 	})
 	if err != nil {
 		writeProjectStoreError(w, err)
@@ -860,29 +868,42 @@ func (h *Handler) handleUpdateProject(w http.ResponseWriter, r *http.Request, de
 		return
 	}
 	var body struct {
-		Name              *string `json:"name,omitempty"`
-		Slug              *string `json:"slug,omitempty"`
-		Instructions      *string `json:"instructions,omitempty"`
-		DefaultPersonaID  *string `json:"default_persona_id,omitempty"`
-		DefaultModelRoute *string `json:"default_model_route,omitempty"`
-		Color             *string `json:"color,omitempty"`
-		Icon              *string `json:"icon,omitempty"`
-		Pinned            *bool   `json:"pinned,omitempty"`
+		Name                *string     `json:"name,omitempty"`
+		Slug                *string     `json:"slug,omitempty"`
+		Instructions        *string     `json:"instructions,omitempty"`
+		DefaultPersonaID    *string     `json:"default_persona_id,omitempty"`
+		DefaultModelRoute   *string     `json:"default_model_route,omitempty"`
+		DefaultApprovalMode patchString `json:"default_approval_mode"`
+		DefaultSandboxMode  patchString `json:"default_sandbox_mode"`
+		Color               *string     `json:"color,omitempty"`
+		Icon                *string     `json:"icon,omitempty"`
+		Pinned              *bool       `json:"pinned,omitempty"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
+	var defaultApprovalPtr, defaultSandboxPtr *string
+	if body.DefaultApprovalMode.Present {
+		v := body.DefaultApprovalMode.Value
+		defaultApprovalPtr = &v
+	}
+	if body.DefaultSandboxMode.Present {
+		v := body.DefaultSandboxMode.Value
+		defaultSandboxPtr = &v
+	}
 	updated, err := h.projects.UpdateProject(r.Context(), &workspace.UpdateProjectRequest{
-		OwnerID:           dev.OwnerID,
-		ProjectID:         projectID,
-		Slug:              body.Slug,
-		Name:              body.Name,
-		Instructions:      body.Instructions,
-		DefaultPersonaID:  body.DefaultPersonaID,
-		DefaultModelRoute: body.DefaultModelRoute,
-		Color:             body.Color,
-		Icon:              body.Icon,
-		Pinned:            body.Pinned,
+		OwnerID:             dev.OwnerID,
+		ProjectID:           projectID,
+		Slug:                body.Slug,
+		Name:                body.Name,
+		Instructions:        body.Instructions,
+		DefaultPersonaID:    body.DefaultPersonaID,
+		DefaultModelRoute:   body.DefaultModelRoute,
+		DefaultApprovalMode: defaultApprovalPtr,
+		DefaultSandboxMode:  defaultSandboxPtr,
+		Color:               body.Color,
+		Icon:                body.Icon,
+		Pinned:              body.Pinned,
 	})
 	if err != nil {
 		writeProjectStoreError(w, err)

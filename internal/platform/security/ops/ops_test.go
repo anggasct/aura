@@ -1,10 +1,12 @@
 package securityops
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -104,5 +106,72 @@ func TestOperationsRoundTripPersistsAndUpdatesPolicy(t *testing.T) {
 	}
 	if st := decodeStatus(res.Data); st.ApprovalMode != security.ApprovalModeAutoSafe || st.SandboxMode != security.SandboxModeEnforce || st.ApprovalSource != security.SourceConfig {
 		t.Fatalf("after reset = %+v", st)
+	}
+}
+
+func TestSecuritySandboxTTLAndOnChangeCallback(t *testing.T) {
+	db := operationtest.OpenDatabase(t, security.Schema())
+	fixedNow := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC)
+	policy, err := security.NewPolicy(security.Default(), security.NewStore(db, func() time.Time { return fixedNow }), func() time.Time { return fixedNow })
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	var notifications []security.Status
+	ops := NewOperationsWithOnChange(policy, func(_ context.Context, st security.Status) {
+		notifications = append(notifications, st)
+	})
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+	})
+	caller := operation.Caller{
+		Surface:     operation.SurfaceChat,
+		PrincipalID: principal.OwnerID,
+		Class:       principal.ClassOwner,
+		Direct:      true,
+	}
+
+	res, err := rig.Registry.Invoke(t.Context(), operationSecuritySandbox, &operation.Call{
+		Caller: caller,
+		Input:  json.RawMessage(`{"mode":"none","ttl":"15m"}`),
+	})
+	if err != nil {
+		t.Fatalf("security.sandbox ttl=15m: %v", err)
+	}
+	var st security.Status
+	if err := json.Unmarshal(res.Data, &st); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	wantExp := fixedNow.Add(15 * time.Minute).Format(time.RFC3339Nano)
+	if st.SandboxMode != security.SandboxModeNone || st.SandboxExpiresAt != wantExp {
+		t.Fatalf("status = %+v, want none + expiry %s", st, wantExp)
+	}
+	if len(notifications) != 1 || notifications[0].SandboxExpiresAt != wantExp {
+		t.Fatalf("notifications = %+v, want 1 with expiry", notifications)
+	}
+
+	if _, err := rig.Registry.Invoke(t.Context(), operationSecuritySandbox, &operation.Call{
+		Caller: caller,
+		Input:  json.RawMessage(`{"mode":"none","ttl":"30s"}`),
+	}); !fault.HasCode(err, security.ErrorCodeInvalidArgument) {
+		t.Fatalf("short ttl err = %v, want invalid_argument", err)
+	}
+
+	res, err = rig.Registry.Invoke(t.Context(), operationSecuritySandbox, &operation.Call{
+		Caller: caller,
+		Input:  json.RawMessage(`{"mode":"enforce"}`),
+	})
+	if err != nil {
+		t.Fatalf("security.sandbox enforce: %v", err)
+	}
+	if err := json.Unmarshal(res.Data, &st); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if st.SandboxMode != security.SandboxModeEnforce || st.SandboxExpiresAt != "" {
+		t.Fatalf("after enforce = %+v, want enforce + cleared expiry", st)
+	}
+	if len(notifications) != 2 {
+		t.Fatalf("notifications count = %d, want 2", len(notifications))
 	}
 }
