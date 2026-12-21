@@ -292,27 +292,92 @@ func (f *LeaderFencer) ObserveRemoteLease(ctx context.Context, lease *LeaderLeas
 	return nil
 }
 
-func (f *LeaderFencer) Renew(ctx context.Context, quorumSigs []LeaderSignature) (*LeaderLease, error) {
+func (f *LeaderFencer) RehydrateLocalLease(ctx context.Context) (*LeaderLease, bool, error) {
+	if !f.cfg.Enabled {
+		return nil, false, nil
+	}
+	lease, err := f.store.GetLeaderLease(ctx, f.ownerID)
+	if err != nil {
+		if fault.HasCode(err, ErrorCodeNotFound) {
+			f.Demote()
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if lease.LeaderNodeID != f.nodeID || lease.FencingEpoch < 1 {
+		f.Demote()
+		return lease, false, nil
+	}
+	rem, err := f.validateLeaseExpiry(lease)
+	if err != nil {
+		if fault.HasCode(err, ErrorCodeStaleFencingEpoch) {
+			f.Demote()
+			return lease, false, nil
+		}
+		return nil, false, err
+	}
+	rem = min(rem, time.Duration(f.cfg.LeaderLeaseTTL))
+	f.mu.Lock()
+	f.heldEpoch = lease.FencingEpoch
+	f.leaseExpiresMono = f.nowMono() + rem
+	f.mu.Unlock()
+	return lease, true, nil
+}
+
+func (f *LeaderFencer) prepareRenewal(leaseExpiresAt string, quorumSigs []LeaderSignature) (*LeaderLease, time.Duration, error) {
 	f.mu.RLock()
 	heldEpoch := f.heldEpoch
 	expiresMono := f.leaseExpiresMono
 	f.mu.RUnlock()
 	if heldEpoch < 1 {
-		return nil, errorf(ErrorCodeNotLeader, "node %q is not the active leader", f.nodeID)
+		return nil, 0, errorf(ErrorCodeNotLeader, "node %q is not the active leader", f.nodeID)
 	}
 	margin := time.Duration(f.cfg.ClockSkewMargin)
 	if f.nowMono() >= expiresMono-margin {
 		f.Demote()
-		return nil, errorf(ErrorCodeStaleFencingEpoch, "local leader lease already self-fenced before renewal")
+		return nil, 0, errorf(ErrorCodeStaleFencingEpoch, "local leader lease already self-fenced before renewal")
 	}
 	ttl := time.Duration(f.cfg.LeaderLeaseTTL)
-	expiresWall := f.nowWall().UTC().Add(ttl)
+	expiresStr := strings.TrimSpace(leaseExpiresAt)
+	remaining := ttl
+	if expiresStr == "" {
+		expiresStr = f.nowWall().UTC().Add(ttl).Format(time.RFC3339Nano)
+	} else {
+		rem, err := f.validateLeaseExpiry(&LeaderLease{LeaseExpiresAt: expiresStr})
+		if err != nil {
+			return nil, 0, err
+		}
+		remaining = min(rem, ttl)
+	}
 	lease := &LeaderLease{
 		OwnerID:          f.ownerID,
 		LeaderNodeID:     f.nodeID,
 		FencingEpoch:     heldEpoch,
-		LeaseExpiresAt:   expiresWall.Format(time.RFC3339Nano),
+		LeaseExpiresAt:   expiresStr,
 		QuorumSignatures: quorumSigs,
+	}
+	return lease, remaining, nil
+}
+
+func (f *LeaderFencer) commitRenewal(ctx context.Context, lease *LeaderLease, remaining time.Duration) (*LeaderLease, error) {
+	if err := f.store.RenewLeaderLease(ctx, lease); err != nil {
+		f.Demote()
+		return nil, err
+	}
+	f.mu.Lock()
+	f.leaseExpiresMono = f.nowMono() + remaining
+	f.mu.Unlock()
+	return lease, nil
+}
+
+func (f *LeaderFencer) Renew(ctx context.Context, quorumSigs []LeaderSignature) (*LeaderLease, error) {
+	return f.RenewWithExpiry(ctx, "", quorumSigs)
+}
+
+func (f *LeaderFencer) RenewWithExpiry(ctx context.Context, leaseExpiresAt string, quorumSigs []LeaderSignature) (*LeaderLease, error) {
+	lease, remaining, err := f.prepareRenewal(leaseExpiresAt, quorumSigs)
+	if err != nil {
+		return nil, err
 	}
 	if f.cfg.RelayCASWitness && f.relay != nil {
 		if err := f.relay.AcquireCASLease(ctx, f.relayGroupID, f.relayAuthKey, lease); err != nil {
@@ -325,14 +390,25 @@ func (f *LeaderFencer) Renew(ctx context.Context, quorumSigs []LeaderSignature) 
 			return nil, err
 		}
 	}
-	if err := f.store.RenewLeaderLease(ctx, lease); err != nil {
+	return f.commitRenewal(ctx, lease, remaining)
+}
+
+func (f *LeaderFencer) RenewWithOwnerOverride(ctx context.Context, leaseExpiresAt, ownerSigAlg, ownerSigB64 string) (*LeaderLease, error) {
+	lease, remaining, err := f.prepareRenewal(leaseExpiresAt, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.verifyOwnerLeaseSignature(lease, ownerSigAlg, ownerSigB64); err != nil {
 		f.Demote()
 		return nil, err
 	}
-	f.mu.Lock()
-	f.leaseExpiresMono = f.nowMono() + ttl
-	f.mu.Unlock()
-	return lease, nil
+	if f.cfg.RelayCASWitness && f.relay != nil {
+		if err := f.relay.AcquireCASLease(ctx, f.relayGroupID, f.relayAuthKey, lease); err != nil {
+			f.Demote()
+			return nil, err
+		}
+	}
+	return f.commitRenewal(ctx, lease, remaining)
 }
 
 func (f *LeaderFencer) checkOldLeaseExpiryForChallenger(ctx context.Context, incoming *LeaderLease) error {

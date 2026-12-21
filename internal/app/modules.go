@@ -18358,8 +18358,8 @@ func settleUnifiedDevicePairing(ctx context.Context, nodesMod *nodes.Module, mes
 	meshNodeID := ""
 	var bootstrap *appdevice.MeshBootstrapBundle
 	if ev.MeshEnroll != nil {
-		if meshMod == nil || meshMod.Service() == nil {
-			return nil, fault.New(appdevice.ErrorCodeInvalidArgument, "mesh module is not enabled on this station")
+		if meshMod == nil || meshMod.Service() == nil || !meshMod.Service().Enabled() {
+			return nil, fault.New(mesh.ErrorCodeDisabled, "mesh is disabled on this station")
 		}
 		meshNodeID = ev.MeshEnroll.NodeID
 		b, err := meshMod.Service().EnrollStandbyPeerWithBootstrap(ctx, ev.OwnerID, &mesh.ApprovePeerRequest{

@@ -2136,9 +2136,12 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 				s.appServer.Handler().CloseDeviceConnections(deviceID)
 			}
 		},
+		MeshEnabled: func() bool {
+			return s.meshMod != nil && s.meshMod.Service() != nil && s.meshMod.Service().Enabled()
+		},
 		MeshEnrollValidator: func(vCtx context.Context, req *appdevice.MeshEnrollRequest) error {
-			if s.meshMod == nil || s.meshMod.Service() == nil {
-				return fault.New(appdevice.ErrorCodeInvalidArgument, "mesh module is not enabled on this station")
+			if s.meshMod == nil || s.meshMod.Service() == nil || !s.meshMod.Service().Enabled() {
+				return fault.New(mesh.ErrorCodeDisabled, "mesh is disabled on this station")
 			}
 			return s.meshMod.Service().ValidateEnrollRequest(vCtx, principal.OwnerID, req.NodeID, req.SigAlg, req.PubKeySigB64, req.KEMAlg, req.PubKeyKEMB64)
 		},
@@ -3248,7 +3251,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		return err
 	}
 	if cfg.Mesh.Enabled {
-		if err := s.meshMod.Service().EnsureLocalPeer(ctx); err != nil {
+		if err := s.meshMod.Bootstrap(ctx); err != nil {
 			return err
 		}
 		if err := b.group.Add(server.Background("mesh_sync", s.meshMod.Run)); err != nil {

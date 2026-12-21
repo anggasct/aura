@@ -12,6 +12,7 @@ import kotlinx.serialization.Serializable
 
 const val MOBILE_EDGE_ROLE = "mobile_edge"
 const val MESH_MAX_HLC_DRIFT_MS = 60_000L
+const val MESH_RELAY_PULL_DEFAULT_LIMIT = 512
 
 @Serializable
 data class MeshCausalEntryPayload(
@@ -138,19 +139,21 @@ class AuraMeshSyncCoordinator(
     suspend fun pollBlindRelay(
         epochKeys: Map<Long, ByteArray>,
         peerNodeId: String = "relay",
+        limit: Int = MESH_RELAY_PULL_DEFAULT_LIMIT,
     ): List<MeshIngestOutcome> {
         knownEpochKeys.putAll(epochKeys)
         val transport = relayTransport ?: return emptyList()
         val cursor = store.getMeshSyncCursor(peerNodeId)
         val afterSeq = cursor?.lastRelaySeq ?: 0L
-        val timestamp = nowMs().toString()
+        val timestamp = AuraMeshCrypto.formatUtcRfc3339Nano(nowMs())
+        val path = AuraMeshCrypto.relayPullPath(relayGroupId, afterSeq, limit)
         val bodySha = HexCodec.encodeLower(PlatformCrypto.sha256(ByteArray(0)))
         val hmac = if (relayAuthKey.isNotEmpty()) {
             AuraMeshCrypto.computeRelayRequestHmac(
                 relayAuthKey = relayAuthKey,
                 relayGroupId = relayGroupId,
                 method = "GET",
-                path = "/v1/relay/pull",
+                path = path,
                 timestamp = timestamp,
                 bodySha256 = bodySha,
             )

@@ -157,26 +157,52 @@ func (m *Module) Bindings() []operation.Binding {
 	return m.operations.Bindings()
 }
 
+func (m *Module) Bootstrap(ctx context.Context) error {
+	if m == nil || m.service == nil {
+		return errorf(ErrorCodeUnavailable, "mesh module is unavailable")
+	}
+	if !m.service.cfg.Enabled {
+		return nil
+	}
+	if err := m.service.ensureHydratedWithError(ctx); err != nil {
+		return err
+	}
+	if err := m.service.EnsureLocalPeer(ctx); err != nil {
+		return err
+	}
+	if err := m.service.EnsureInitialKeyEpoch(ctx); err != nil {
+		return err
+	}
+	return m.service.EnsureLeaderLease(ctx)
+}
+
 func (m *Module) Run(ctx context.Context) {
 	if m == nil || m.service == nil || !m.service.cfg.Enabled {
 		return
 	}
-	if err := m.service.HydrateFromStore(ctx); err != nil && ctx.Err() == nil {
-		m.service.logger.WarnContext(ctx, "mesh store hydration failed", "component", "mesh", "error", err)
-	}
-	if err := m.service.EnsureLocalPeer(ctx); err != nil && ctx.Err() == nil {
-		m.service.logger.WarnContext(ctx, "mesh local peer registration failed", "component", "mesh", "error", err)
+	if err := m.Bootstrap(ctx); err != nil && ctx.Err() == nil {
+		m.service.logger.WarnContext(ctx, "mesh bootstrap failed", "component", "mesh", "error", err)
 	}
 	interval := time.Duration(m.service.cfg.SyncInterval)
 	if interval <= 0 {
 		interval = DefaultSyncInterval
 	}
+	renewInterval := time.Duration(m.service.cfg.LeaderLeaseTTL) / 3
+	if renewInterval <= 0 {
+		renewInterval = DefaultLeaderLeaseTTL / 3
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	renewTicker := time.NewTicker(renewInterval)
+	defer renewTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-renewTicker.C:
+			if err := m.service.RenewLeaderLeaseIfHeld(ctx); err != nil && ctx.Err() == nil {
+				m.service.logger.WarnContext(ctx, "mesh leader lease renewal failed", "component", "mesh", "error", err)
+			}
 		case <-ticker.C:
 			if _, err := m.service.SyncNow(ctx, m.service.identity.OwnerID); err != nil && ctx.Err() == nil {
 				m.service.logger.WarnContext(ctx, "mesh sync tick failed", "component", "mesh", "error", err)

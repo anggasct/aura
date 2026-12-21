@@ -50,6 +50,7 @@ type StoreOptions struct {
 	OnDeviceRevoked     func(deviceID string)
 	WebAuthnVerifier    WebAuthnAssertionVerifier
 	HasPasskeyEnrolled  func(ctx context.Context, deviceID string) (bool, error)
+	MeshEnabled         func() bool
 	MeshEnrollValidator func(ctx context.Context, req *MeshEnrollRequest) error
 	OnPairingSettled    func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
 }
@@ -67,6 +68,7 @@ type Store struct {
 	onDeviceRevoked     func(deviceID string)
 	webauthnVerifier    WebAuthnAssertionVerifier
 	hasPasskeyEnrolled  func(ctx context.Context, deviceID string) (bool, error)
+	meshEnabled         func() bool
 	meshEnrollValidator func(ctx context.Context, req *MeshEnrollRequest) error
 	onPairingSettled    func(ctx context.Context, ev *PairingSettledEvent) (*MeshBootstrapBundle, error)
 }
@@ -119,6 +121,7 @@ func NewStore(opts *StoreOptions) *Store {
 		onDeviceRevoked:     opts.OnDeviceRevoked,
 		webauthnVerifier:    opts.WebAuthnVerifier,
 		hasPasskeyEnrolled:  opts.HasPasskeyEnrolled,
+		meshEnabled:         opts.MeshEnabled,
 		meshEnrollValidator: opts.MeshEnrollValidator,
 		onPairingSettled:    opts.OnPairingSettled,
 	}
@@ -173,8 +176,17 @@ func (s *Store) CreatePairingCodeWithOptions(ctx context.Context, ownerID, creat
 	if err != nil {
 		return "", nil, err
 	}
-	if includeMesh && role != RoleStandalone {
-		return "", nil, invalidArg("include_mesh requires requested_role standalone")
+	if includeMesh {
+		if role != RoleStandalone {
+			return "", nil, invalidArg("include_mesh requires requested_role standalone")
+		}
+		if s.meshEnabled != nil {
+			if !s.meshEnabled() {
+				return "", nil, fault.New(ErrorCodeMeshDisabled, "mesh is disabled on this station")
+			}
+		} else if s.meshEnrollValidator == nil {
+			return "", nil, fault.New(ErrorCodeMeshDisabled, "mesh is disabled on this station")
+		}
 	}
 	id, err := randomBase32Lower(8)
 	if err != nil {
@@ -320,14 +332,18 @@ func (s *Store) RedeemPairingCode(ctx context.Context, req *RedeemPairingRequest
 	}
 	var meshEnroll *MeshEnrollRequest
 	if req.MeshEnroll != nil {
+		if s.meshEnabled != nil && !s.meshEnabled() {
+			return nil, fault.New(ErrorCodeMeshDisabled, "mesh is disabled on this station")
+		}
+		if s.meshEnrollValidator == nil {
+			return nil, fault.New(ErrorCodeMeshDisabled, "mesh is disabled on this station")
+		}
 		meshEnroll, err = normalizeMeshEnroll(req.MeshEnroll)
 		if err != nil {
 			return nil, err
 		}
-		if s.meshEnrollValidator != nil {
-			if err := s.meshEnrollValidator(ctx, meshEnroll); err != nil {
-				return nil, err
-			}
+		if err := s.meshEnrollValidator(ctx, meshEnroll); err != nil {
+			return nil, err
 		}
 	}
 
