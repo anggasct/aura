@@ -46,6 +46,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -337,6 +338,57 @@ class WebQrLoginAndSessionsTest {
     }
 
     @Test
+    fun dismissingSheetDuringBiometricSigningPreventsApproveApiCall() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val biometricStarted = CompletableDeferred<Unit>()
+        val biometricRelease = CompletableDeferred<Unit>()
+        var approveApiCalls = 0
+
+        val (controller, realtime) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+            onSign = {
+                biometricStarted.complete(Unit)
+                biometricRelease.await()
+            },
+        ) { req ->
+            when {
+                req.method == HttpMethod.Get && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/inspect" -> {
+                    respondJson(
+                        """{"login_id":"$LOGIN_ID","state":"pending","browser_label":"Chrome on macOS","client_ip_prefix":"192.168.1.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
+                    )
+                }
+                req.method == HttpMethod.Post && req.url.encodedPath == "/v1/app/web/qr-login/$LOGIN_ID/approve" -> {
+                    approveApiCalls++
+                    respondJson(
+                        """{"login_id":"$LOGIN_ID","state":"approved","browser_label":"Chrome on macOS","client_ip_prefix":"192.168.1.0/24","expires_at":"2099-01-01T00:03:00Z"}""",
+                    )
+                }
+                else -> defaultMockResponse(req)
+            }
+        }
+        controller.start()
+        runCurrent()
+
+        controller.openLinkWebSessionSheet("aura://web-login?fp=$PAIRED_FP&id=$LOGIN_ID")
+        runCurrent()
+        assertEquals(LinkWebSessionStep.VERIFY, controller.state.value.linkWebSessionSheet.step)
+
+        controller.updateLinkWebSessionCode("4829")
+        controller.approveWebQrLogin()
+        runCurrent()
+        assertTrue(biometricStarted.isCompleted)
+
+        controller.dismissLinkWebSessionSheet()
+        biometricRelease.complete(Unit)
+        runCurrent()
+
+        assertEquals(0, approveApiCalls)
+        assertFalse(controller.state.value.linkWebSessionSheet.visible)
+        realtime.disconnect()
+    }
+
+    @Test
     fun webSessionsListSurgicalSignOutAndSignOutAll() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val liveSessions = mutableListOf(
@@ -425,7 +477,7 @@ class WebQrLoginAndSessionsTest {
     private fun createController(
         scope: CoroutineScope,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,
-        onSign: (ByteArray) -> Unit = {},
+        onSign: suspend (ByteArray) -> Unit = {},
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> io.ktor.client.request.HttpResponseData,
     ): Pair<AuraAppController, AuraRealtimeClient> {
         val engine = MockEngine(
@@ -486,7 +538,7 @@ class WebQrLoginAndSessionsTest {
     )
 
     private class FakeHardwareKeyStore(
-        private val onSign: (ByteArray) -> Unit = {},
+        private val onSign: suspend (ByteArray) -> Unit = {},
     ) : HardwareKeyStore {
         override suspend fun ensureUnlockKeyPair(): DevicePublicKey =
             DevicePublicKey("ecdsa_p256", "AAAA")

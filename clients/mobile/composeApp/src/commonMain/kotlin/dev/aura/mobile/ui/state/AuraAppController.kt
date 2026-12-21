@@ -2761,6 +2761,10 @@ class AuraAppController(
             pendingShare = null
             pairingJob?.cancel()
             pairingJob = null
+            webQrLoginJob?.cancel()
+            webQrLoginJob = null
+            webQrInspectGen++
+            webSessionsGen++
             stopCronRunPolling()
             lastBackgroundedAtMs = null
             _talkMicRmsFlow.value = 0f
@@ -10757,13 +10761,15 @@ class AuraAppController(
                 ),
             )
         }
-        scope.launch {
+        webQrLoginJob?.cancel()
+        webQrLoginJob = scope.launch {
             try {
                 val proof = approvalCoordinator.signWebQrLoginApproval(
                     loginId = loginId,
                     verificationCode = code,
                     browserLabel = sheet.inspected?.displayBrowserLabel.orEmpty(),
                 )
+                if (gen != webQrInspectGen) return@launch
                 val resp = api.approveWebQrLogin(
                     baseUrl = paired.baseUrl,
                     credential = paired.credential,
@@ -10863,7 +10869,8 @@ class AuraAppController(
         _state.update { cur ->
             cur.copy(linkWebSessionSheet = cur.linkWebSessionSheet.copy(busy = true, error = null))
         }
-        scope.launch {
+        webQrLoginJob?.cancel()
+        webQrLoginJob = scope.launch {
             try {
                 api.rejectWebQrLogin(paired.baseUrl, paired.credential, loginId)
                 if (gen != webQrInspectGen) return@launch
