@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.aura.mobile.ui.components.AuraIconAction
 import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.theme.AuraIconSize
@@ -187,6 +188,7 @@ fun WorkspaceHubScreen(
     onBack: () -> Unit,
     onOpenApprovals: () -> Unit,
     onSelectModule: (WorkspaceModuleId) -> Unit,
+    onOpenLinkWebSession: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
@@ -203,6 +205,13 @@ fun WorkspaceHubScreen(
             title = HUB_SCREEN_TITLE,
             subtitle = "${items.size} active modules",
             onNavigateBack = onBack,
+            actions = {
+                AuraIconAction(
+                    icon = AuraIcons.QrCode,
+                    contentDescription = "Link Web Session",
+                    onClick = onOpenLinkWebSession,
+                )
+            },
         )
 
         LazyColumn(

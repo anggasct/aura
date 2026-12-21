@@ -63,6 +63,7 @@ object AuraCrypto {
     private const val APPROVAL_UNLOCK_PREFIX = "aura-approval-unlock-v1"
     private const val OPERATION_UNLOCK_PREFIX = "aura-operation-unlock-v1"
     private const val REVIEWER_RESUME_PREFIX = "aura-reviewer-resume-v1"
+    const val WEB_QR_APPROVE_DOMAIN = "aura-web-qr-approve-v1"
     const val CONFIG_APPLY_DOMAIN = "aura-config-apply-v1"
     private val VALID_UNLOCK_ACTIONS = setOf("approve", "allow_standing", "allow_scoped")
 
@@ -208,6 +209,28 @@ object AuraCrypto {
                 REVIEWER_RESUME_PREFIX.encodeToByteArray(),
                 deviceId.encodeToByteArray(),
                 nonce.encodeToByteArray(),
+            ),
+        )
+    }
+
+    fun buildWebQrApproveMessage(
+        loginId: String,
+        deviceId: String,
+        verificationCode: String,
+    ): ByteArray {
+        val cleanLoginId = loginId.trim()
+        val cleanDeviceId = deviceId.trim()
+        val cleanCode = verificationCode.trim()
+        require(cleanLoginId.isNotEmpty() && '\u0000' !in cleanLoginId) { "invalid login_id" }
+        require(cleanDeviceId.isNotEmpty() && '\u0000' !in cleanDeviceId) { "invalid device_id" }
+        require(cleanCode.length == 4 && cleanCode.all { it.isDigit() }) { "invalid verification_code" }
+
+        return joinNullDelimited(
+            listOf(
+                WEB_QR_APPROVE_DOMAIN.encodeToByteArray(),
+                cleanLoginId.encodeToByteArray(),
+                cleanDeviceId.encodeToByteArray(),
+                cleanCode.encodeToByteArray(),
             ),
         )
     }

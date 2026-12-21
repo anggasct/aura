@@ -133,6 +133,12 @@ import dev.aura.mobile.protocol.SecretMigrateRequest
 import dev.aura.mobile.protocol.SecretMigrateResponse
 import dev.aura.mobile.protocol.VaultSecretMeta
 import dev.aura.mobile.protocol.VaultSecretsResponse
+import dev.aura.mobile.protocol.WebQrLoginApproveRequest
+import dev.aura.mobile.protocol.WebQrLoginInspectResponse
+import dev.aura.mobile.protocol.WebQrLoginStateResponse
+import dev.aura.mobile.protocol.WebSessionRevokeResponse
+import dev.aura.mobile.protocol.WebSessionsListResponse
+import dev.aura.mobile.protocol.WebSessionsRevokeAllResponse
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -1557,6 +1563,83 @@ class AuraApiClient(
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)
             setBody(AuraWireJson.encodeToString(SystemRestartRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun inspectWebQrLogin(
+        baseUrl: String,
+        credential: String,
+        loginId: String,
+    ): WebQrLoginInspectResponse {
+        val safeId = requireSafePathSegment(loginId, "login_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/web/qr-login/$safeId/inspect"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun approveWebQrLogin(
+        baseUrl: String,
+        credential: String,
+        loginId: String,
+        request: WebQrLoginApproveRequest,
+    ): WebQrLoginInspectResponse {
+        val safeId = requireSafePathSegment(loginId, "login_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/web/qr-login/$safeId/approve"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(WebQrLoginApproveRequest.serializer(), request))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun rejectWebQrLogin(
+        baseUrl: String,
+        credential: String,
+        loginId: String,
+    ): WebQrLoginStateResponse {
+        val safeId = requireSafePathSegment(loginId, "login_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/web/qr-login/$safeId/reject"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun listWebSessions(
+        baseUrl: String,
+        credential: String,
+    ): WebSessionsListResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/web/sessions"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun revokeWebSession(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+    ): WebSessionRevokeResponse {
+        val safeId = requireSafePathSegment(sessionId, "session_id")
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/web/sessions/$safeId"
+        val response = httpClient.delete(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun revokeAllWebSessions(
+        baseUrl: String,
+        credential: String,
+    ): WebSessionsRevokeAllResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/web/sessions"
+        val response = httpClient.delete(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
         }
         return decodeOrThrow(response)
     }

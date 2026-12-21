@@ -1067,4 +1067,22 @@ object AuraIcons {
             }
         }
     }
+
+    val QrCode: ImageVector by lazy {
+        strokeIcon("QrCode") {
+            path(
+                stroke = stroke,
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4f, 4f); lineTo(10f, 4f); lineTo(10f, 10f); lineTo(4f, 10f); close()
+                moveTo(14f, 4f); lineTo(20f, 4f); lineTo(20f, 10f); lineTo(14f, 10f); close()
+                moveTo(4f, 14f); lineTo(10f, 14f); lineTo(10f, 20f); lineTo(4f, 20f); close()
+                moveTo(14f, 14f); lineTo(16.5f, 14f); lineTo(16.5f, 16.5f)
+                moveTo(14f, 20f); lineTo(16.5f, 20f)
+                moveTo(20f, 14f); lineTo(20f, 20f); lineTo(19f, 20f)
+            }
+        }
+    }
 }

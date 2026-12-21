@@ -170,6 +170,100 @@ data class SetupUri(
     }
 }
 
+data class WebLoginQrUri(
+    val loginId: String,
+    val serverFingerprint: String,
+)
+
+private val WEB_LOGIN_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,128}$")
+private val WEB_LOGIN_FINGERPRINT_REGEX = Regex("^sha256:[0-9a-f]{64}$")
+
+fun isWebLoginQrUri(raw: String): Boolean = raw.trim().startsWith("aura://web-login?")
+
+fun parseWebLoginQrUri(raw: String): WebLoginQrUri {
+    val trimmed = raw.trim()
+    require(trimmed.startsWith("aura://web-login?")) { "web login QR URI must start with aura://web-login?" }
+    val query = trimmed.substringAfter("aura://web-login?")
+    require(query.isNotEmpty()) { "web login QR URI missing query parameters" }
+    require(!query.contains('#')) { "web login QR URI must not contain a fragment" }
+
+    val params = LinkedHashMap<String, String>()
+    for (segment in query.split('&')) {
+        if (segment.isEmpty()) continue
+        val eq = segment.indexOf('=')
+        require(eq > 0) { "malformed query parameter" }
+        val key = decodeWebLoginQueryComponent(segment.substring(0, eq))
+        val value = decodeWebLoginQueryComponent(segment.substring(eq + 1))
+        params[key] = value
+    }
+
+    val loginId = params["id"]?.trim()
+        ?: throw IllegalArgumentException("web login QR URI missing login id")
+    require(WEB_LOGIN_ID_REGEX.matches(loginId)) { "invalid web login id format" }
+
+    val fp = params["fp"]?.trim()?.lowercase()
+        ?: throw IllegalArgumentException("web login QR URI missing server fingerprint")
+    require(WEB_LOGIN_FINGERPRINT_REGEX.matches(fp)) { "invalid server fingerprint format" }
+
+    return WebLoginQrUri(
+        loginId = loginId,
+        serverFingerprint = fp,
+    )
+}
+
+fun verifyWebLoginServerFingerprint(qrFp: String, pairedServerFp: String): Boolean {
+    val left = qrFp.trim().lowercase()
+    val right = pairedServerFp.trim().lowercase()
+    if (!WEB_LOGIN_FINGERPRINT_REGEX.matches(left) || !WEB_LOGIN_FINGERPRINT_REGEX.matches(right)) {
+        return false
+    }
+    val leftBytes = left.encodeToByteArray()
+    val rightBytes = right.encodeToByteArray()
+    if (leftBytes.size != rightBytes.size) {
+        return false
+    }
+    var diff = 0
+    for (i in leftBytes.indices) {
+        diff = diff or (leftBytes[i].toInt() xor rightBytes[i].toInt())
+    }
+    return diff == 0
+}
+
+private fun decodeWebLoginQueryComponent(input: String): String {
+    val bytes = ArrayList<Byte>(input.length)
+    var i = 0
+    while (i < input.length) {
+        val c = input[i]
+        when {
+            c == '+' -> {
+                bytes.add(' '.code.toByte())
+                i++
+            }
+            c == '%' && i + 2 < input.length -> {
+                val hi = webLoginHexNibble(input[i + 1])
+                val lo = webLoginHexNibble(input[i + 2])
+                require(hi >= 0 && lo >= 0) { "invalid percent encoding" }
+                bytes.add(((hi shl 4) or lo).toByte())
+                i += 3
+            }
+            else -> {
+                for (b in c.toString().encodeToByteArray()) {
+                    bytes.add(b)
+                }
+                i++
+            }
+        }
+    }
+    return bytes.toByteArray().decodeToString()
+}
+
+private fun webLoginHexNibble(c: Char): Int = when (c) {
+    in '0'..'9' -> c - '0'
+    in 'a'..'f' -> c - 'a' + 10
+    in 'A'..'F' -> c - 'A' + 10
+    else -> -1
+}
+
 object CanonicalBaseUrl {
     fun normalize(raw: String): String {
         val trimmed = raw.trim()

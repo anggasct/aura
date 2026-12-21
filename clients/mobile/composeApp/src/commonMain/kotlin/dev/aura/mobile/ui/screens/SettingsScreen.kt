@@ -95,6 +95,7 @@ data class SettingsScreenCallbacks(
     val onRotateCredential: () -> Unit,
     val onRequestSignOut: () -> Unit,
     val onOpenDevicesAndNodes: () -> Unit = {},
+    val onOpenLinkWebSession: () -> Unit = {},
     val onOpenProjects: () -> Unit = {},
     val onOpenReviewerSafety: () -> Unit = {},
     val onOpenConfigControl: (ConfigSectionTab) -> Unit = {},
@@ -244,18 +245,29 @@ fun SettingsScreen(
                 )
             }
 
-            SettingsSection("DEVICES, NODES & MESH") {
-                val onlineCount = state.nodeTargets.count { it.online }
-                val totalNodes = state.nodeTargets.size
-                val haltedCount = state.nodeTargets.count { it.panicHalted }
+            SettingsSection("SESSIONS, DEVICES & NODES") {
+                SettingsNavigationRow(
+                    icon = AuraIcons.QrCode,
+                    title = "Link Web Session",
+                    subtitle = "Scan QR code on Aura Web /login to sign in a browser",
+                    onClick = callbacks.onOpenLinkWebSession,
+                )
+                HorizontalDivider(color = c.hairline, modifier = Modifier.padding(horizontal = 14.dp))
+                val computeNodes = state.nodeTargets.filter { it.isComputeNode }
+                val onlineCount = computeNodes.count { it.online }
+                val totalNodes = computeNodes.size
+                val haltedCount = computeNodes.count { it.panicHalted }
+                val webCount = state.webSessions.sessions.size
                 val devicesSubtitle = when {
-                    haltedCount > 0 -> "$haltedCount halted · Roles, folders & capabilities"
-                    totalNodes > 0 -> "$onlineCount/$totalNodes online · Roles, folders & capabilities"
-                    else -> "Paired devices, roles, folders & capabilities"
+                    haltedCount > 0 -> "$haltedCount halted · Web sessions, paired apps & nodes"
+                    webCount > 0 && totalNodes > 0 -> "$webCount web · $onlineCount/$totalNodes nodes online"
+                    webCount > 0 -> "$webCount active web session${if (webCount == 1) "" else "s"} · Paired apps & nodes"
+                    totalNodes > 0 -> "$onlineCount/$totalNodes nodes online · Paired apps & web sessions"
+                    else -> "Active web sessions, paired apps & compute nodes"
                 }
                 SettingsNavigationRow(
                     icon = AuraIcons.Layers,
-                    title = "Devices & Nodes",
+                    title = "Active Sessions & Apps",
                     subtitle = devicesSubtitle,
                     badgeText = if (haltedCount > 0) "$haltedCount halted" else null,
                     onClick = callbacks.onOpenDevicesAndNodes,

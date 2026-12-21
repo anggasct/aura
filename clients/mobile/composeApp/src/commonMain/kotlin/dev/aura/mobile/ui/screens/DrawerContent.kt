@@ -100,8 +100,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 const val DRAWER_HUB_LABEL: String = "Hub"
 
 fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
-    val onlineTargets = state.nodeTargets.count { it.online }
-    val haltedTargets = state.nodeTargets.count { it.panicHalted }
+    val nonWebTargets = state.nodeTargets.filterNot { it.isWebPlatform }
+    val onlineTargets = nonWebTargets.count { it.online }
+    val haltedTargets = nonWebTargets.count { it.panicHalted }
     val onlineSpatial = state.ambientFleet.nodes.count { it.online }
     return WorkspaceHubState(
         showLiveAgents = true,
@@ -114,7 +115,7 @@ fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
         pendingHandoffsCount = state.operationsBadgeCount,
         showActiveNodes = true,
         onlineNodesCount = onlineTargets + onlineSpatial,
-        totalNodesCount = state.nodeTargets.size + state.ambientFleet.nodes.size,
+        totalNodesCount = nonWebTargets.size + state.ambientFleet.nodes.size,
         haltedNodesCount = haltedTargets,
         showSmartHome = state.smartHomeAvailable,
         showHealthEvolution = state.healthEvolutionAvailable,
