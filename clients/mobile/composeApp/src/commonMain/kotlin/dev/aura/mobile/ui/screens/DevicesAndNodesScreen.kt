@@ -22,6 +22,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,6 +123,24 @@ fun mergeUnifiedDeviceNodes(
     }
 }
 
+@Immutable
+data class DevicesAndNodesCallbacks(
+    val onBack: () -> Unit,
+    val onRefresh: () -> Unit,
+    val onSelectTab: (DevicesAndNodesTab) -> Unit,
+    val onOpenAddNode: () -> Unit,
+    val onApproveWorkspace: (deviceId: String, alias: String) -> Unit,
+    val onDisableWorkspace: (deviceId: String, alias: String) -> Unit,
+    val onPanicHalt: (deviceId: String) -> Unit,
+    val onResumeNode: (deviceId: String) -> Unit,
+    val onRenameDevice: (deviceId: String, newName: String) -> Unit,
+    val onRevokeDevice: (deviceId: String) -> Unit,
+    val onGrantCapabilities: (deviceId: String, capabilitiesCsv: String) -> Unit,
+    val onToggleCapability: (NodeCapabilityRecord, Boolean) -> Unit,
+    val onSelectPolicy: (NodeCapabilityRecord, String) -> Unit,
+    val onGrantPermission: (NodeCapabilityRecord) -> Unit,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DevicesAndNodesScreen(
@@ -133,20 +152,7 @@ fun DevicesAndNodesScreen(
     pairedDevicesState: PairedDevicesState,
     currentDeviceId: String?,
     deviceCapabilitiesState: DeviceCapabilitiesUiState,
-    onBack: () -> Unit,
-    onRefresh: () -> Unit,
-    onSelectTab: (DevicesAndNodesTab) -> Unit,
-    onOpenAddNode: () -> Unit,
-    onApproveWorkspace: (deviceId: String, alias: String) -> Unit,
-    onDisableWorkspace: (deviceId: String, alias: String) -> Unit,
-    onPanicHalt: (deviceId: String) -> Unit,
-    onResumeNode: (deviceId: String) -> Unit,
-    onRenameDevice: (deviceId: String, newName: String) -> Unit,
-    onRevokeDevice: (deviceId: String) -> Unit,
-    onGrantCapabilities: (deviceId: String, capabilitiesCsv: String) -> Unit,
-    onToggleCapability: (NodeCapabilityRecord, Boolean) -> Unit,
-    onSelectPolicy: (NodeCapabilityRecord, String) -> Unit,
-    onGrantPermission: (NodeCapabilityRecord) -> Unit,
+    callbacks: DevicesAndNodesCallbacks,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalAuraColors.current
@@ -168,17 +174,17 @@ fun DevicesAndNodesScreen(
         AuraTopBar(
             title = "Devices & Nodes",
             subtitle = "${mergedEntries.size} device${if (mergedEntries.size == 1) "" else "s"}",
-            onNavigateBack = onBack,
+            onNavigateBack = callbacks.onBack,
             actions = {
                 AuraIconAction(
                     icon = AuraIcons.Plus,
                     contentDescription = "Add or Pair Node",
-                    onClick = onOpenAddNode,
+                    onClick = callbacks.onOpenAddNode,
                 )
                 AuraIconAction(
                     icon = AuraIcons.Retry,
                     contentDescription = "Refresh",
-                    onClick = onRefresh,
+                    onClick = callbacks.onRefresh,
                 )
             },
         )
@@ -193,7 +199,7 @@ fun DevicesAndNodesScreen(
                 AuraTabItem(id = tab, label = tab.label, badgeCount = count)
             },
             selected = activeTab,
-            onSelect = onSelectTab,
+            onSelect = callbacks.onSelectTab,
         )
 
         when (activeTab) {
@@ -209,7 +215,7 @@ fun DevicesAndNodesScreen(
                             variant = AuraButtonVariant.Primary,
                             fullWidth = true,
                             leadingIcon = AuraIcons.Plus,
-                            onClick = onOpenAddNode,
+                            onClick = callbacks.onOpenAddNode,
                         )
                     }
 
@@ -246,10 +252,10 @@ fun DevicesAndNodesScreen(
                                 entry = entry,
                                 isCurrent = isCurrent,
                                 busy = busy,
-                                onApproveWorkspace = { alias -> onApproveWorkspace(entry.deviceId, alias) },
-                                onDisableWorkspace = { alias -> onDisableWorkspace(entry.deviceId, alias) },
-                                onPanicHalt = { onPanicHalt(entry.deviceId) },
-                                onResume = { onResumeNode(entry.deviceId) },
+                                onApproveWorkspace = { alias -> callbacks.onApproveWorkspace(entry.deviceId, alias) },
+                                onDisableWorkspace = { alias -> callbacks.onDisableWorkspace(entry.deviceId, alias) },
+                                onPanicHalt = { callbacks.onPanicHalt(entry.deviceId) },
+                                onResume = { callbacks.onResumeNode(entry.deviceId) },
                                 onRename = {
                                     renamingEntry = entry
                                     renameDraft = entry.displayName
@@ -268,11 +274,11 @@ fun DevicesAndNodesScreen(
             DevicesAndNodesTab.THIS_DEVICE -> {
                 DeviceCapabilitiesScreen(
                     state = deviceCapabilitiesState,
-                    onToggleCapability = onToggleCapability,
-                    onSelectPolicy = onSelectPolicy,
-                    onOpenActivityLog = { onSelectTab(DevicesAndNodesTab.ACTIVITY_LOG) },
-                    onBack = onBack,
-                    onGrantPermission = onGrantPermission,
+                    onToggleCapability = callbacks.onToggleCapability,
+                    onSelectPolicy = callbacks.onSelectPolicy,
+                    onOpenActivityLog = { callbacks.onSelectTab(DevicesAndNodesTab.ACTIVITY_LOG) },
+                    onBack = callbacks.onBack,
+                    onGrantPermission = callbacks.onGrantPermission,
                     showTopBar = false,
                     modifier = Modifier.weight(1f),
                 )
@@ -281,7 +287,7 @@ fun DevicesAndNodesScreen(
             DevicesAndNodesTab.ACTIVITY_LOG -> {
                 DeviceActivityLogScreen(
                     entries = deviceCapabilitiesState.auditEntries,
-                    onBack = onBack,
+                    onBack = callbacks.onBack,
                     showTopBar = false,
                     modifier = Modifier.weight(1f),
                 )
@@ -299,7 +305,7 @@ fun DevicesAndNodesScreen(
             onConfirm = {
                 val trimmed = renameDraft.trim()
                 if (trimmed.isNotEmpty()) {
-                    onRenameDevice(entry.deviceId, trimmed)
+                    callbacks.onRenameDevice(entry.deviceId, trimmed)
                 }
                 renamingEntry = null
             },
@@ -328,7 +334,7 @@ fun DevicesAndNodesScreen(
             confirmLabel = "Revoke",
             confirmVariant = AuraButtonVariant.Destructive,
             onConfirm = {
-                onRevokeDevice(entry.deviceId)
+                callbacks.onRevokeDevice(entry.deviceId)
                 revokingEntry = null
             },
         )
@@ -345,7 +351,7 @@ fun DevicesAndNodesScreen(
             onConfirm = {
                 val csv = selectedCaps.sorted().joinToString(",")
                 if (csv.isNotEmpty()) {
-                    onGrantCapabilities(entry.deviceId, csv)
+                    callbacks.onGrantCapabilities(entry.deviceId, csv)
                 }
                 grantingEntry = null
             },
