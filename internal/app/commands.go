@@ -242,6 +242,7 @@ func operationCatalogs() []operation.Catalog {
 		delegation.Catalog(),
 		desktop.Catalog(),
 		devices.Catalog(),
+		devices.WebCatalog(),
 		diagnostics.Catalog(),
 		effectops.Catalog(),
 		capabilityeval.Catalog(),

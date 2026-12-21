@@ -770,7 +770,7 @@ func (s *Service) isDeviceActive(ctx context.Context, deviceID string) (bool, er
 	if err != nil {
 		return false, err
 	}
-	if !found || dev == nil || !dev.Active() || !dev.HasCapability(appdevice.CapabilityNodes) {
+	if !found || dev == nil || !dev.Active() || dev.Platform == appdevice.PlatformWeb || !dev.HasCapability(appdevice.CapabilityNodes) {
 		return false, nil
 	}
 	if !dev.IdleExpiresAt.IsZero() && !s.clock().Before(dev.IdleExpiresAt) {

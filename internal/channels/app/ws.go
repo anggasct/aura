@@ -449,7 +449,13 @@ func (h *Handler) handleRealtimeWS(w http.ResponseWriter, r *http.Request, dev *
 				return
 			case <-ticker.C:
 				if h.store != nil {
-					if _, devErr := h.store.CheckAndTouchDevice(wsCtx, dev.ID); devErr != nil {
+					if authCtx.viaCookie && authCtx.sessionToken != "" {
+						if _, sessErr := h.store.AuthenticateWebSession(wsCtx, authCtx.sessionToken); sessErr != nil {
+							_ = conn.Close(WSCloseDeviceRevoked, "web_session_ended")
+							cancel()
+							return
+						}
+					} else if _, devErr := h.store.CheckAndTouchDevice(wsCtx, dev.ID); devErr != nil {
 						_ = conn.Close(WSCloseDeviceRevoked, "device_session_ended")
 						cancel()
 						return

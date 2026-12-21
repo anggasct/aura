@@ -2039,6 +2039,13 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		DeviceIdleExpiry:   time.Duration(cfg.Channels.App.DeviceIdleExpiry),
 		TokenRotationGrace: time.Duration(cfg.Channels.App.TokenRotationGrace),
 		WebAuthnVerifier:   ccStore,
+		HasPasskeyEnrolled: func(pCtx context.Context, deviceID string) (bool, error) {
+			creds, err := ccStore.ListWebAuthnCredentials(pCtx, deviceID)
+			if err != nil {
+				return false, err
+			}
+			return len(creds) > 0, nil
+		},
 		OnDeviceRevoked: func(deviceID string) {
 			if s.appServer != nil && s.appServer.Handler() != nil {
 				s.appServer.Handler().CloseDeviceConnections(deviceID)

@@ -18188,7 +18188,7 @@ func settleUnifiedDevicePairing(ctx context.Context, nodesMod *nodes.Module, mes
 			}
 		}
 	}
-	if nodesMod != nil && nodesMod.Service() != nil && slices.Contains(ev.Capabilities, appdevice.CapabilityNodes) {
+	if nodesMod != nil && nodesMod.Service() != nil && ev.Platform != appdevice.PlatformWeb && slices.Contains(ev.Capabilities, appdevice.CapabilityNodes) {
 		if err := nodesMod.Service().Store().SeedPairedNode(ctx, ev.DeviceID, ev.OwnerID, ev.Platform, ev.RequestedRole, meshNodeID); err != nil {
 			return nil, err
 		}
