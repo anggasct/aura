@@ -385,8 +385,8 @@ func TestNodeExecutorContainmentDriftAndPanicAbort(t *testing.T) {
 		}
 	})
 
-	t.Run("node.yaml workspace edit changes hello execution_profile manifest", func(t *testing.T) {
-		cfgPath := filepath.Join(t.TempDir(), "node.yaml")
+	t.Run("node.json workspace edit changes hello execution_profile manifest", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), "node.json")
 		cfg1 := &NodeConfig{
 			Role:              appdevice.RoleExecutor,
 			RemoteExecEnabled: true,
@@ -419,7 +419,7 @@ func TestNodeExecutorContainmentDriftAndPanicAbort(t *testing.T) {
 			t.Fatalf("buildHelloPayload 2: %v", err)
 		}
 		if bytes.Equal(h1, h2) {
-			t.Fatal("expected node.yaml workspace edit to change hello execution_profile payload")
+			t.Fatal("expected node.json workspace edit to change hello execution_profile payload")
 		}
 	})
 }
