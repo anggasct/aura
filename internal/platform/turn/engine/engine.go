@@ -216,6 +216,7 @@ type turnState struct {
 	start        func()
 	done         chan struct{}
 	detach       chan struct{}
+	wake         chan struct{}
 	detachOnce   sync.Once
 	running      bool
 	holdsPending bool
@@ -372,7 +373,7 @@ func (e *Engine) Run(ctx context.Context, req *turn.TurnRequest) iter.Seq2[turn.
 			select {
 			case <-ctx.Done():
 				e.cancelTurn(copyReq.TurnID)
-				e.drainUntilTerminal(ctx, &copyReq, sub, yield)
+				e.drainUntilTerminal(ctx, &copyReq, sub, lastSequence, yield)
 				return
 			case ev, ok := <-sub.events:
 				if !ok {
@@ -395,8 +396,7 @@ func (e *Engine) Run(ctx context.Context, req *turn.TurnRequest) iter.Seq2[turn.
 	}
 }
 
-func (e *Engine) drainUntilTerminal(ctx context.Context, req *turn.TurnRequest, sub *subscriber, yield func(turn.Event, error) bool) {
-	var lastSequence uint64
+func (e *Engine) drainUntilTerminal(ctx context.Context, req *turn.TurnRequest, sub *subscriber, lastSequence uint64, yield func(turn.Event, error) bool) {
 	for ev := range sub.events {
 		if ev.Sequence != 0 {
 			lastSequence = ev.Sequence
@@ -893,28 +893,25 @@ func (e *Engine) runTurn(ctx context.Context, t *turnState) {
 		return nil
 	}
 
-	emit := func(ctx context.Context, kind string, payload []byte) error {
-		ev := &turn.Event{Kind: kind, Payload: payload}
-		return persistEvent(ctx, ev)
-	}
-
 	e.broadcast(t, &t.accepted)
 	e.notifyPresenceStarted(ctx, &t.req, deadline)
 
 	var terminalKind string
 	var terminalPayload []byte
 	var executed []turn.Event
+	var failedMeta turn.Event
 	var presence presenceTracker
 	execErr := e.persistSkillActivation(ctx, &t.req, e.renderSkillActivation, persistEvent)
 	if execErr == nil {
-		var nextDelta uint64
+		var deltas deltaTracker
 		execCtx := turn.WithSteerSource(ctx, e.steerSourceFor(&t.req))
 		for ev, err := range e.executor.Execute(execCtx, &t.req) {
 			if err != nil {
+				failedMeta = ev
 				execErr = err
 				break
 			}
-			if delta, partial, deltaErr := e.deltaFromPartial(t, &nextDelta, &ev); partial {
+			if delta, partial, deltaErr := e.deltaFromPartial(t, &deltas, &ev); partial {
 				if deltaErr != nil {
 					execErr = deltaErr
 					break
@@ -928,6 +925,7 @@ func (e *Engine) runTurn(ctx context.Context, t *turnState) {
 				execErr = emitErr
 				break
 			}
+			deltas.observeCommitted(&ev)
 			executed = append(executed, ev)
 			e.notifyPresenceEvent(ctx, &t.req, deadline, &presence, &ev)
 		}
@@ -973,12 +971,31 @@ func (e *Engine) runTurn(ctx context.Context, t *turnState) {
 		e.deps.CountTurn(context.WithoutCancel(ctx), &t.req)
 	}
 	e.notifyPresenceEnded(ctx, &t.req, runtimechannelhost.PresenceEnd{Stopped: end.cancelled})
-	if err := emit(context.WithoutCancel(ctx), terminalKind, terminalPayload); err != nil {
+	terminalEv := &turn.Event{Kind: terminalKind, Payload: terminalPayload}
+	if terminalKind == turn.EventKindTurnFailed {
+		applyFailedEventMetadata(terminalEv, &failedMeta)
+	}
+	if err := persistEvent(context.WithoutCancel(ctx), terminalEv); err != nil {
 		e.logger.ErrorContext(ctx, "runtime failed to persist terminal event", "error", err, "turn_id", t.turnID)
 	}
 
 	for sub := range t.subs {
 		sub.closeEvents()
+	}
+}
+
+func applyFailedEventMetadata(dst, meta *turn.Event) {
+	if dst == nil || meta == nil {
+		return
+	}
+	if len(meta.ProviderUsage) > 0 {
+		dst.ProviderUsage = slices.Clone(meta.ProviderUsage)
+	}
+	if meta.ModelDefinitionID != "" {
+		dst.ModelDefinitionID = meta.ModelDefinitionID
+	}
+	if meta.ModelVersion != "" {
+		dst.ModelVersion = meta.ModelVersion
 	}
 }
 
@@ -1324,6 +1341,20 @@ func (e *Engine) cancelRunning() {
 }
 
 func (e *Engine) terminateQueued(ctx context.Context, t *turnState) {
+	defer func() {
+		if t.cancel != nil {
+			t.cancel()
+		}
+		e.closeSubscribers(t)
+		e.mu.Lock()
+		delete(e.turns, t.turnID)
+		select {
+		case <-t.done:
+		default:
+			close(t.done)
+		}
+		e.mu.Unlock()
+	}()
 	terminal := &turn.Event{
 		ID:            NewTurnID(),
 		SessionID:     t.req.SessionID,
@@ -1348,13 +1379,6 @@ func (e *Engine) terminateQueued(ctx context.Context, t *turnState) {
 	}
 	e.broadcast(t, &t.accepted)
 	e.broadcast(t, terminal)
-	for sub := range t.subs {
-		sub.closeEvents()
-	}
-	e.mu.Lock()
-	delete(e.turns, t.turnID)
-	close(t.done)
-	e.mu.Unlock()
 }
 
 func (e *Engine) abortSession(ctx context.Context, sessionID string) {

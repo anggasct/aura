@@ -151,11 +151,8 @@ func TestOwnerContextWithoutRecall(t *testing.T) {
 	drainTurn(t, executor, ownerTurnRequest())
 
 	system := strings.Join(model.systems, "\n")
-	if want := block + "\n\nSOUL"; !strings.HasPrefix(system, want) {
+	if want := block + "\n\nSOUL\n\n" + turn.RecallEvidenceCaveat; !strings.HasPrefix(system, want) {
 		t.Fatalf("system instruction = %q, want prefix %q", system, want)
-	}
-	if strings.Contains(system, turn.RecallEvidenceCaveat) {
-		t.Fatal("recall caveat present without recall evidence")
 	}
 }
 

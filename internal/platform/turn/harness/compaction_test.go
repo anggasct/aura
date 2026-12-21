@@ -240,3 +240,127 @@ func TestCloneEventWithProjectionsValidatesInputs(t *testing.T) {
 		t.Errorf("original event mutated: %+v", ev.Content.Parts[0].FunctionResponse.Response)
 	}
 }
+
+type countingCompactor struct {
+	calls int
+	used  int
+	eff   int
+}
+
+func (c *countingCompactor) Compact(_ context.Context, req *CompactionRequest) (*CompactionResult, error) {
+	c.calls++
+	items := make([]CompactionItem, 0, len(req.PriorEvents))
+	for i := range req.PriorEvents {
+		items = append(items, CompactionItem{Kind: CompactionItemEvent, Sequence: req.PriorEvents[i].Sequence})
+	}
+	return &CompactionResult{
+		Items:      items,
+		Compacted:  false,
+		UsedTokens: c.used,
+		Effective:  c.eff,
+	}, nil
+}
+
+func TestMidTurnCompactionSkipsNoOpScansBelowHighWaterAndRunsWhenThresholdCrossed(t *testing.T) {
+	db, sessions, eventStore := newSessionTestDB(t)
+	mustCreateSession(t, db, "sess-midturn-skip")
+	priorEv := &llm.Event{
+		ID: "prior-1", Timestamp: time.Now().UTC(), InvocationID: "inv-0", Author: userAuthor,
+		LLMResponse: llm.LLMResponse{Content: llm.NewContentFromText("prior hello", llm.RoleUser)},
+	}
+	re, err := turnstore.RuntimeEventFromLLM("sess-midturn-skip", "turn-0", priorEv)
+	if err != nil {
+		t.Fatalf("RuntimeEventFromLLM: %v", err)
+	}
+	if _, err := eventStore.AppendSequenced(t.Context(), "sess-midturn-skip", &re); err != nil {
+		t.Fatalf("AppendSequenced: %v", err)
+	}
+
+	compactor := &countingCompactor{used: 100, eff: 1000}
+	svc, err := NewSessionService(sessions)
+	if err != nil {
+		t.Fatalf("NewSessionService: %v", err)
+	}
+	svc.compaction = &sessionCompaction{
+		compactor:      compactor,
+		turnID:         "turn-1",
+		highWaterRatio: 0.90,
+	}
+
+	inv := &journalInvocation{}
+	ctx := scopedContext(t, inv)
+	sess, err := svc.Get(ctx, "sess-midturn-skip")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	userEv := &llm.Event{
+		ID: "u1", Author: userAuthor,
+		LLMResponse: llm.LLMResponse{Content: llm.NewContentFromText("check files", llm.RoleUser)},
+	}
+	if err := svc.AppendEvent(ctx, sess, userEv); err != nil {
+		t.Fatalf("AppendEvent u1: %v", err)
+	}
+	if _, err := svc.CurrentEvents("sess-midturn-skip"); err != nil {
+		t.Fatalf("CurrentEvents step 1: %v", err)
+	}
+	if compactor.calls != 1 {
+		t.Fatalf("compactor calls on turn start = %d, want 1", compactor.calls)
+	}
+
+	callEv := &llm.Event{
+		ID: "m1", Author: "aura",
+		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{
+			{FunctionCall: &llm.FunctionCall{ID: "c1", Name: "read_file", Args: map[string]any{"path": "a.txt"}}},
+		}}},
+	}
+	respEv := &llm.Event{
+		ID: "r1", Author: "aura",
+		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: llm.RoleUser, Parts: []*llm.Part{
+			{FunctionResponse: &llm.FunctionResponse{ID: "c1", Name: "read_file", Response: map[string]any{"body": "short"}}},
+		}}},
+	}
+	if err := svc.AppendEvent(ctx, sess, callEv); err != nil {
+		t.Fatalf("AppendEvent callEv: %v", err)
+	}
+	if err := svc.AppendEvent(ctx, sess, respEv); err != nil {
+		t.Fatalf("AppendEvent respEv: %v", err)
+	}
+	if _, err := svc.CurrentEvents("sess-midturn-skip"); err != nil {
+		t.Fatalf("CurrentEvents step 2: %v", err)
+	}
+	if compactor.calls != 1 {
+		t.Fatalf("compactor calls after small tool round = %d, want 1 (skipped below high-water)", compactor.calls)
+	}
+	if _, exists := inv.journal["compact-2"]; exists {
+		t.Fatal("compact-2 was journaled despite being well below high-water")
+	}
+
+	bigCallEv := &llm.Event{
+		ID: "m2", Author: "aura",
+		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{
+			{FunctionCall: &llm.FunctionCall{ID: "c2", Name: "read_file", Args: map[string]any{"path": "big.txt"}}},
+		}}},
+	}
+	bigRespEv := &llm.Event{
+		ID: "r2", Author: "aura",
+		LLMResponse: llm.LLMResponse{Content: &llm.Content{Role: llm.RoleUser, Parts: []*llm.Part{
+			{FunctionResponse: &llm.FunctionResponse{ID: "c2", Name: "read_file", Response: map[string]any{"body": strings.Repeat("x", 4000)}}},
+		}}},
+	}
+	if err := svc.AppendEvent(ctx, sess, bigCallEv); err != nil {
+		t.Fatalf("AppendEvent bigCallEv: %v", err)
+	}
+	if err := svc.AppendEvent(ctx, sess, bigRespEv); err != nil {
+		t.Fatalf("AppendEvent bigRespEv: %v", err)
+	}
+	if _, err := svc.CurrentEvents("sess-midturn-skip"); err != nil {
+		t.Fatalf("CurrentEvents step 3: %v", err)
+	}
+	if compactor.calls != 2 {
+		t.Fatalf("compactor calls after crossing high-water = %d, want 2", compactor.calls)
+	}
+	if _, exists := inv.journal["compact-2"]; !exists {
+		t.Fatal("compact-2 was not journaled after crossing high-water")
+	}
+}

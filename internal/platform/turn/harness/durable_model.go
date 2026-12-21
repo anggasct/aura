@@ -37,10 +37,15 @@ func (m *journaledModel) GenerateContent(ctx context.Context, req *llm.LLMReques
 			}
 		}()
 		key := scope.NextModelCall()
+		var errResp *llm.LLMResponse
 		raw, err := scope.Invocation().RunAction(ctx, key, func(ctx context.Context) ([]byte, error) {
 			var chunks []*llm.LLMResponse
 			for response, err := range m.inner.GenerateContent(ctx, req, stream) {
 				if err != nil {
+					if response != nil {
+						copied := *response
+						errResp = &copied
+					}
 					return nil, err
 				}
 				if response == nil || !response.Partial {
@@ -58,7 +63,7 @@ func (m *journaledModel) GenerateContent(ctx context.Context, req *llm.LLMReques
 			return
 		}
 		if err != nil {
-			yield(nil, err)
+			yield(errResp, err)
 			return
 		}
 		var chunks []*llm.LLMResponse

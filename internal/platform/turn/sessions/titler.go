@@ -195,6 +195,10 @@ func (t *SessionTitler) generateWithModel(ctx context.Context, model llm.LLM, jo
 			SystemInstruction: llm.NewContentFromText(sessionTitlerPrompt, ""),
 			Temperature:       &temp,
 			MaxOutputTokens:   sessionTitlerMaxTokens,
+			ThinkingConfig: &llm.ThinkingConfig{
+				IncludeThoughts: false,
+				ThinkingLevel:   "off",
+			},
 		},
 	}
 	var out strings.Builder
@@ -207,7 +211,7 @@ func (t *SessionTitler) generateWithModel(ctx context.Context, model llm.LLM, jo
 			continue
 		}
 		for _, part := range resp.Content.Parts {
-			if part != nil && part.Text != "" {
+			if part != nil && !part.Thought && part.Text != "" {
 				out.WriteString(part.Text)
 			}
 		}

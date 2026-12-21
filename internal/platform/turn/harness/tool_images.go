@@ -71,11 +71,12 @@ func toolImageRegistryFromContext(ctx context.Context) *toolImageRegistry {
 }
 
 func withToolImageAttachments(reg *toolImageRegistry) BeforeModelCallback {
+	var anchor turnStartAnchor
 	return func(_ context.Context, _ *CallMeta, req *llm.LLMRequest) (resp *llm.LLMResponse, err error) {
 		if req == nil || len(req.Contents) == 0 {
 			return resp, err
 		}
-		start := latestUserTurnIndex(req.Contents)
+		start := anchor.resolve(req.Contents)
 		if start >= len(req.Contents) {
 			return resp, err
 		}

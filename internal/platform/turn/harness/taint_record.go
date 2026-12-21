@@ -277,7 +277,7 @@ func turnTaintTrackerFromContext(ctx context.Context) *turnTaintTracker {
 	return tracker
 }
 
-func (x *Executor) newTurnTaintTracker(ctx context.Context, req *turn.TurnRequest) *turnTaintTracker {
+func (x *Executor) newTurnTaintTracker(ctx context.Context, req *turn.TurnRequest, snapshot *sessionEventSnapshot) *turnTaintTracker {
 	fetchCap := failClosedFetchCapFloor
 	queryCap := failClosedQueryCapFloor
 	if provider, ok := x.builtins.(reliefLimitProvider); ok {
@@ -293,7 +293,9 @@ func (x *Executor) newTurnTaintTracker(ctx context.Context, req *turn.TurnReques
 	if req == nil {
 		return tracker
 	}
-	if x.sessions != nil && req.SessionID != "" {
+	if snapshot != nil && snapshot.sessionID == req.SessionID {
+		tracker.ingestSessionEventsWithDecoded(snapshot.events, snapshot.decoded, req.TurnID, req.PrincipalID)
+	} else if x.sessions != nil && req.SessionID != "" {
 		if events, err := x.sessions.ListEvents(ctx, req.SessionID, 0, maxEventLoad); err == nil {
 			tracker.ingestSessionEvents(events, req.TurnID, req.PrincipalID)
 		}
@@ -499,6 +501,10 @@ type acceptedTurnMeta struct {
 }
 
 func (t *turnTaintTracker) ingestSessionEvents(events []turn.Event, currentTurnID, principalID string) {
+	t.ingestSessionEventsWithDecoded(events, nil, currentTurnID, principalID)
+}
+
+func (t *turnTaintTracker) ingestSessionEventsWithDecoded(events []turn.Event, decoded map[uint64]*llm.Event, currentTurnID, principalID string) {
 	acceptedByTurn := map[string]acceptedTurnMeta{}
 	var prevTurnID string
 	var prevTurnSeq uint64
@@ -536,8 +542,17 @@ func (t *turnTaintTracker) ingestSessionEvents(events []turn.Event, currentTurnI
 		if ev.TurnID == currentTurnID || ev.Kind != turnstore.EventKindMessage {
 			continue
 		}
-		msgEv, err := turnstore.RuntimeEventToLLM(ev)
-		if err != nil || msgEv == nil || msgEv.Partial || msgEv.Content == nil {
+		var msgEv *llm.Event
+		if cached, ok := decoded[ev.Sequence]; ok && cached != nil {
+			msgEv = cached
+		} else {
+			var err error
+			msgEv, err = turnstore.RuntimeEventToLLM(ev)
+			if err != nil {
+				continue
+			}
+		}
+		if msgEv == nil || msgEv.Partial || msgEv.Content == nil {
 			continue
 		}
 		if msgEv.Author == userAuthor {

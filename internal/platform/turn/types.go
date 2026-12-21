@@ -326,6 +326,7 @@ const AuthorSystem = "system"
 type ModelDelta struct {
 	Text  string `json:"text"`
 	Index uint64 `json:"index"`
+	Step  int    `json:"step,omitempty"`
 }
 
 func EncodeModelDelta(delta ModelDelta) (json.RawMessage, error) {

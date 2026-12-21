@@ -21,6 +21,7 @@ type eventFunctionResponse struct {
 
 type eventContentPart struct {
 	Text             string                 `json:"text"`
+	Thought          bool                   `json:"thought,omitempty"`
 	FunctionCall     *eventFunctionCall     `json:"functionCall"`
 	FunctionResponse *eventFunctionResponse `json:"functionResponse"`
 	InlineData       *struct {
@@ -63,6 +64,9 @@ func MapEvent(row *turn.Event) Event {
 	var texts []string
 	if payload.Content != nil {
 		for _, part := range payload.Content.Parts {
+			if part.Thought {
+				continue
+			}
 			if strings.TrimSpace(part.Text) != "" {
 				texts = append(texts, part.Text)
 			}
@@ -121,6 +125,9 @@ func extractRowContentParts(raw json.RawMessage) []rowContentPart {
 	}
 	var parts []rowContentPart
 	for i, part := range payload.Content.Parts {
+		if part.Thought {
+			continue
+		}
 		if strings.TrimSpace(part.Text) != "" {
 			parts = append(parts, rowContentPart{PartIndex: i, Text: part.Text})
 		}

@@ -20,11 +20,18 @@ const maxEventLoad = 1 << 20
 
 var ErrStateKeyNotExist = errors.New("state key does not exist")
 
+type sessionEventSnapshot struct {
+	sessionID string
+	events    []turn.Event
+	decoded   map[uint64]*llm.Event
+}
+
 type SessionService struct {
 	sessions      SessionPort
 	historyAuthor string
 	leaveOutTurn  string
 	compaction    *sessionCompaction
+	preloaded     *sessionEventSnapshot
 	current       atomic.Pointer[turnSession]
 
 	errMu   sync.Mutex
@@ -99,29 +106,34 @@ type CreateSessionRequest struct {
 }
 
 type turnSession struct {
-	id            string
-	userID        string
-	metadata      json.RawMessage
-	events        func() ([]*llm.Event, error)
-	loadRaw       func() ([]turn.Event, map[uint64]*llm.Event, error)
-	compact       func(step uint64, prior, current []turn.Event, appended []*llm.Event) (*CompactionResult, error)
-	onEventsError func(error)
-	onAppend      func()
+	id             string
+	userID         string
+	metadata       json.RawMessage
+	events         func() ([]*llm.Event, error)
+	loadRaw        func() ([]turn.Event, map[uint64]*llm.Event, error)
+	compact        func(step uint64, prior, current []turn.Event, appended []*llm.Event) (*CompactionResult, error)
+	toolTextBytes  func(appended []*llm.Event) int
+	highWaterRatio float64
+	onEventsError  func(error)
+	onAppend       func()
 
-	mu             sync.Mutex
-	appended       []*llm.Event
-	view           []*llm.Event
-	viewErr        error
-	viewed         bool
-	priorLoaded    bool
-	priorRaw       []turn.Event
-	priorBySeq     map[uint64]*llm.Event
-	compactedBase  []*llm.Event
-	hasCompacted   bool
-	compactStep    uint64
-	lastUsedTokens int
-	lastEffective  int
-	hasBudgetStats bool
+	mu                     sync.Mutex
+	appended               []*llm.Event
+	view                   []*llm.Event
+	viewErr                error
+	viewed                 bool
+	priorLoaded            bool
+	priorRaw               []turn.Event
+	priorBySeq             map[uint64]*llm.Event
+	compactedBase          []*llm.Event
+	hasCompacted           bool
+	compactStep            uint64
+	lastUsedTokens         int
+	lastCompactUsedTokens  int
+	lastCompactAppendedLen int
+	lastCompactToolBytes   int
+	lastEffective          int
+	hasBudgetStats         bool
 }
 
 func (s *turnSession) lastBudgetStats() (used, effective int, ok bool) {
@@ -186,16 +198,6 @@ func (s *turnSession) merged() ([]*llm.Event, error) {
 		s.view, s.viewErr, s.viewed = out, nil, true
 		return out, nil
 	}
-	currentRows := make([]turn.Event, 0, len(s.appended))
-	for _, ev := range s.appended {
-		re, err := turnstore.RuntimeEventFromLLM(s.id, "", ev)
-		if err != nil {
-			s.view, s.viewErr, s.viewed = nil, err, true
-			return nil, err
-		}
-		currentRows = append(currentRows, re)
-	}
-	s.compactStep++
 	var toolBase []*llm.Event
 	if s.hasCompacted {
 		toolBase = s.compactedBase
@@ -206,6 +208,36 @@ func (s *turnSession) merged() ([]*llm.Event, error) {
 		}
 	}
 	toolEvents := mergeEvents(toolBase, s.appended)
+	curToolBytes := 0
+	if s.toolTextBytes != nil {
+		curToolBytes = s.toolTextBytes(toolEvents)
+	}
+	if s.hasCompacted && s.lastEffective > 0 && s.highWaterRatio > 0 && s.highWaterRatio < 1 {
+		deltaTokens := 0
+		for _, ev := range s.appended[s.lastCompactAppendedLen:] {
+			deltaTokens += estimateLLMEventTokens(ev)
+		}
+		if extraToolBytes := curToolBytes - s.lastCompactToolBytes; extraToolBytes > 0 {
+			deltaTokens += extraToolBytes
+		}
+		estimatedTotal := s.lastCompactUsedTokens + deltaTokens
+		threshold := int(float64(s.lastEffective) * s.highWaterRatio)
+		if estimatedTotal < threshold {
+			s.lastUsedTokens = estimatedTotal
+			s.view, s.viewErr, s.viewed = toolEvents, nil, true
+			return toolEvents, nil
+		}
+	}
+	currentRows := make([]turn.Event, 0, len(s.appended))
+	for _, ev := range s.appended {
+		re, err := turnstore.RuntimeEventFromLLM(s.id, "", ev)
+		if err != nil {
+			s.view, s.viewErr, s.viewed = nil, err, true
+			return nil, err
+		}
+		currentRows = append(currentRows, re)
+	}
+	s.compactStep++
 	res, err := s.compact(s.compactStep, s.priorRaw, currentRows, toolEvents)
 	if err != nil {
 		s.view, s.viewErr, s.viewed = nil, err, true
@@ -213,7 +245,10 @@ func (s *turnSession) merged() ([]*llm.Event, error) {
 	}
 	if res != nil {
 		s.lastUsedTokens = res.UsedTokens
+		s.lastCompactUsedTokens = res.UsedTokens
 		s.lastEffective = res.Effective
+		s.lastCompactAppendedLen = len(s.appended)
+		s.lastCompactToolBytes = curToolBytes
 		s.hasBudgetStats = true
 	}
 	base, err := materializeCompactedEvents(res, s.priorBySeq)
@@ -402,6 +437,14 @@ func (s *SessionService) open(ctx context.Context, sessionID string) (*turnSessi
 	}
 	if s.compaction != nil {
 		cfg := s.compaction
+		ratio := cfg.highWaterRatio
+		if !(ratio > 0 && ratio < 1) {
+			ratio = defaultContextHighWaterRatio
+		}
+		loaded.highWaterRatio = ratio
+		loaded.toolTextBytes = func(appended []*llm.Event) int {
+			return len(toolDefinitionsText(cfg.coreTools, cfg.operationPlan, cfg.operationBinding, appended))
+		}
 		loaded.loadRaw = func() ([]turn.Event, map[uint64]*llm.Event, error) {
 			return s.loadRawAndEvents(ctx, stored.ID)
 		}
@@ -464,9 +507,19 @@ func (s *SessionService) loadEvents(ctx context.Context, sessionID string) ([]*l
 }
 
 func (s *SessionService) loadRawAndEvents(ctx context.Context, sessionID string) ([]turn.Event, map[uint64]*llm.Event, error) {
-	stored, err := s.sessions.ListEvents(ctx, sessionID, 0, maxEventLoad)
-	if err != nil {
-		return nil, nil, err
+	var (
+		stored  []turn.Event
+		decoded map[uint64]*llm.Event
+	)
+	if s.preloaded != nil && s.preloaded.sessionID == sessionID {
+		stored = s.preloaded.events
+		decoded = s.preloaded.decoded
+	} else {
+		var err error
+		stored, err = s.sessions.ListEvents(ctx, sessionID, 0, maxEventLoad)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	raw := make([]turn.Event, 0, len(stored))
 	bySeq := make(map[uint64]*llm.Event, len(stored))
@@ -477,9 +530,16 @@ func (s *SessionService) loadRawAndEvents(ctx context.Context, sessionID string)
 		if s.leaveOutTurn != "" && stored[i].TurnID == s.leaveOutTurn {
 			continue
 		}
-		ev, err := turnstore.RuntimeEventToLLM(&stored[i])
-		if err != nil {
-			return nil, nil, err
+		var ev *llm.Event
+		if cached, ok := decoded[stored[i].Sequence]; ok && cached != nil {
+			copied := *cached
+			ev = &copied
+		} else {
+			var err error
+			ev, err = turnstore.RuntimeEventToLLM(&stored[i])
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		if s.historyAuthor != "" && ev.Author != userAuthor {
 			ev.Author = s.historyAuthor

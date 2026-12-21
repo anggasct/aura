@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -319,5 +320,71 @@ func TestValidateCheckpointWithEffectsRequiresRecovery(t *testing.T) {
 		t.Fatal("ValidateCheckpointWithEffects accepted failed effect recovery")
 	} else if code, ok := fault.CodeOf[turn.ErrorCode](err); !ok || code != turn.ErrorCodeCheckpointStale {
 		t.Fatalf("CodeOf(%v) = %q, %v; want checkpoint_stale", err, code, ok)
+	}
+}
+
+type unorderedCheckpointDedupe struct {
+	events []turn.Event
+}
+
+func (d *unorderedCheckpointDedupe) Accept(context.Context, string, string, time.Time, *turn.Event) (originalTurnID string, created bool, err error) {
+	return "", false, nil
+}
+
+func (d *unorderedCheckpointDedupe) ListTurnEvents(context.Context, string, string) ([]turn.Event, error) {
+	return d.events, nil
+}
+
+func TestLoadCheckpointComparesRowSequenceNotPayloadEventSequence(t *testing.T) {
+	older := checkpointFixture(4)
+	older.ResumeGeneration = 1
+	older.StateDigest = strings.Repeat("a", 64)
+	olderPayload, err := older.MarshalPayload()
+	if err != nil {
+		t.Fatalf("MarshalPayload older: %v", err)
+	}
+
+	newer := checkpointFixture(4)
+	newer.ResumeGeneration = 2
+	newer.StateDigest = strings.Repeat("b", 64)
+	newerPayload, err := newer.MarshalPayload()
+	if err != nil {
+		t.Fatalf("MarshalPayload newer: %v", err)
+	}
+
+	dedupe := &unorderedCheckpointDedupe{
+		events: []turn.Event{
+			{
+				ID:            "cp-newer",
+				SessionID:     newer.SessionID,
+				Sequence:      10,
+				TurnID:        newer.TurnID,
+				InvocationID:  newer.RunID,
+				Author:        "runtime",
+				Kind:          runtimecheckpoint.EventKindRunCheckpoint,
+				SchemaVersion: 1,
+				Payload:       newerPayload,
+			},
+			{
+				ID:            "cp-older",
+				SessionID:     older.SessionID,
+				Sequence:      6,
+				TurnID:        older.TurnID,
+				InvocationID:  older.RunID,
+				Author:        "runtime",
+				Kind:          runtimecheckpoint.EventKindRunCheckpoint,
+				SchemaVersion: 1,
+				Payload:       olderPayload,
+			},
+		},
+	}
+
+	engine := &Engine{dedupe: dedupe}
+	got, err := engine.LoadCheckpoint(t.Context(), newer.SessionID, newer.TurnID)
+	if err != nil {
+		t.Fatalf("LoadCheckpoint: %v", err)
+	}
+	if got.ResumeGeneration != 2 || got.StateDigest != newer.StateDigest {
+		t.Fatalf("loaded checkpoint = (gen=%d, digest=%s), want newer row sequence (gen=2, digest=%s)", got.ResumeGeneration, got.StateDigest, newer.StateDigest)
 	}
 }

@@ -2,6 +2,7 @@ package runtimeengine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"iter"
 	"slices"
@@ -66,7 +67,7 @@ func TestPartialModelTextReachesSubscribersOnlyAsDeltas(t *testing.T) {
 		if got := kindsOf(live); !slices.Equal(got, wantKinds) {
 			t.Fatalf("live kinds = %v, want %v", got, wantKinds)
 		}
-		wantDeltas := []turn.ModelDelta{{Text: "Hel", Index: 0}, {Text: "lo", Index: 1}}
+		wantDeltas := []turn.ModelDelta{{Text: "Hel", Index: 0, Step: 1}, {Text: "lo", Index: 1, Step: 1}}
 		if got := decodeDeltas(t, live); !slices.Equal(got, wantDeltas) {
 			t.Errorf("deltas = %+v, want %+v", got, wantDeltas)
 		}
@@ -295,7 +296,7 @@ func TestDurableTurnRelaysPartialModelTextWithoutJournalingIt(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	wantDeltas := []turn.ModelDelta{{Text: "Hel", Index: 0}, {Text: "lo", Index: 1}}
+	wantDeltas := []turn.ModelDelta{{Text: "Hel", Index: 0, Step: 1}, {Text: "lo", Index: 1, Step: 1}}
 	if got := decodeDeltas(t, live); !slices.Equal(got, wantDeltas) {
 		t.Errorf("deltas = %+v, want %+v", got, wantDeltas)
 	}
@@ -338,5 +339,79 @@ func TestDurableTurnWithoutStreamPartialRelaysNoDeltas(t *testing.T) {
 
 	if got := decodeDeltas(t, live); len(got) != 0 {
 		t.Errorf("deltas = %+v, want none without StreamPartial", got)
+	}
+}
+
+func TestMultiIterationModelDeltasCarryDistinctStepNumbers(t *testing.T) {
+	toolCallStep := turntest.FakeStep{
+		Kind:    turnstore.EventKindMessage,
+		Payload: json.RawMessage(`{"content":{"role":"model","parts":[{"functionCall":{"id":"c1","name":"lookup","args":{}}}]},"finishReason":"STOP"}`),
+	}
+	toolRespStep := turntest.FakeStep{
+		Kind:    turnstore.EventKindMessage,
+		Payload: json.RawMessage(`{"content":{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"lookup","response":{"ok":true}}}]}}`),
+	}
+	userPromptStep := turntest.FakeStep{
+		Kind:    turnstore.EventKindMessage,
+		Payload: json.RawMessage(`{"content":{"role":"user","parts":[{"text":"find it"}]}}`),
+	}
+	script := []turntest.FakeStep{
+		userPromptStep,
+		messagePartialStep("Check"),
+		messagePartialStep("ing"),
+		toolCallStep,
+		toolRespStep,
+		messagePartialStep("Found "),
+		messagePartialStep("it"),
+		messageFinalStep("Found it"),
+	}
+	for _, durableMode := range []bool{false, true} {
+		name := "in-memory"
+		if durableMode {
+			name = "durable"
+		}
+		t.Run(name, func(t *testing.T) {
+			var engine *Engine
+			var rawDB *sql.DB
+			if durableMode {
+				engine, _, rawDB = newDurableLiveTestRuntime(t, Deps{Config: testLimits(2, 4)}, turntest.NewFakeExecutor(script))
+			} else {
+				engine, rawDB, _ = newTestRuntime(t, Deps{Config: testLimits(2, 4)}, turntest.NewFakeExecutor(script))
+			}
+			mustCreateSession(t, rawDB, "session-steps")
+			req := sampleRequest("session-steps", "turn-steps")
+			req.StreamPartial = true
+
+			live, err := collect(t, engine, req)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			want := []turn.ModelDelta{
+				{Text: "Check", Index: 0, Step: 1},
+				{Text: "ing", Index: 1, Step: 1},
+				{Text: "Found ", Index: 2, Step: 2},
+				{Text: "it", Index: 3, Step: 2},
+			}
+			if got := decodeDeltas(t, live); !slices.Equal(got, want) {
+				t.Fatalf("deltas = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestModelDeltaStepOmitEmptyWireContract(t *testing.T) {
+	noStep, err := turn.EncodeModelDelta(turn.ModelDelta{Text: "hi", Index: 0})
+	if err != nil {
+		t.Fatalf("EncodeModelDelta(no step): %v", err)
+	}
+	if string(noStep) != `{"text":"hi","index":0}` {
+		t.Fatalf("no-step json = %s, want {\"text\":\"hi\",\"index\":0}", noStep)
+	}
+	withStep, err := turn.EncodeModelDelta(turn.ModelDelta{Text: "hi", Index: 1, Step: 2})
+	if err != nil {
+		t.Fatalf("EncodeModelDelta(with step): %v", err)
+	}
+	if string(withStep) != `{"text":"hi","index":1,"step":2}` {
+		t.Fatalf("with-step json = %s, want {\"text\":\"hi\",\"index\":1,\"step\":2}", withStep)
 	}
 }

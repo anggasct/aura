@@ -175,7 +175,7 @@ func TestBuildAgentCarriesDefinitionSurface(t *testing.T) {
 	}
 	built, err := buildAgent("aura", &definition, &fakeTurnModel{answer: "x"}, nil, func(context.Context, *CallMeta, Tool, map[string]any) (map[string]any, error) {
 		return map[string]any{}, nil
-	}, false, "", &turnContext{})
+	}, "", &turnContext{})
 	if err != nil {
 		t.Fatalf("buildAgent: %v", err)
 	}

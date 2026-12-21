@@ -334,6 +334,7 @@ func (e *Engine) stageDurable(ctx context.Context, staging *durableStaging) {
 		cancel:       cancel,
 		done:         make(chan struct{}),
 		detach:       make(chan struct{}),
+		wake:         make(chan struct{}, 1),
 		holdsPending: !staging.adopted,
 	}
 	t.start = func() { e.pollDurableTurn(turnCtx, t) }
@@ -621,6 +622,7 @@ func (e *Engine) attachDurable(ctx context.Context, req *turn.TurnRequest, accep
 		cancel:   cancel,
 		done:     make(chan struct{}),
 		detach:   make(chan struct{}),
+		wake:     make(chan struct{}, 1),
 		attached: true,
 	}
 	t.start = func() { e.pollDurableTurn(turnCtx, t) }
@@ -684,6 +686,9 @@ func (e *Engine) terminateStaged(ctx context.Context, t *turnState) {
 	}
 	e.broadcast(t, &t.accepted)
 	e.broadcast(t, terminal)
+	if t.cancel != nil {
+		t.cancel()
+	}
 	for sub := range t.subs {
 		sub.closeEvents()
 	}
@@ -717,6 +722,9 @@ func (e *Engine) fillTurnEvent(t *turnState, ev *turn.Event) {
 }
 
 func (e *Engine) detachStaged(t *turnState) {
+	if t.cancel != nil {
+		t.cancel()
+	}
 	for sub := range t.subs {
 		sub.closeEvents()
 	}
@@ -767,6 +775,9 @@ func (e *Engine) UnparkTurn(turnID string) {
 }
 
 func (e *Engine) finishTurn(ctx context.Context, t *turnState) {
+	if t.cancel != nil {
+		t.cancel()
+	}
 	e.mu.Lock()
 	if !t.parked {
 		e.active--
@@ -774,10 +785,34 @@ func (e *Engine) finishTurn(ctx context.Context, t *turnState) {
 	close(t.done)
 	delete(e.turns, t.turnID)
 	e.mu.Unlock()
-	e.schedule(ctx)
+	e.schedule(context.WithoutCancel(ctx))
 }
 
-const durableStatusPoll = 500 * time.Millisecond
+func (e *Engine) signalTurnWake(turnID string) {
+	if turnID == "" {
+		return
+	}
+	e.mu.Lock()
+	t := e.turns[turnID]
+	var wake chan struct{}
+	if t != nil {
+		wake = t.wake
+	}
+	e.mu.Unlock()
+	if wake == nil {
+		return
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+const (
+	durableStatusPoll     = 500 * time.Millisecond
+	durableWakeRetry      = 5 * time.Millisecond
+	maxDurableWakeRetries = 10
+)
 
 const turnStartAction = "turn-start"
 
@@ -839,6 +874,7 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 		return invalidArgument("durable turn drive requires an invocation")
 	}
 	req := turnRequestFromDescriptor(desc)
+	defer e.signalTurnWake(req.TurnID)
 	events, err := e.turnEvents(ctx, req)
 	if err != nil {
 		return err
@@ -922,18 +958,20 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 	}
 
 	var executed []turn.Event
+	var failedMeta turn.Event
 	var presence presenceTracker
 	e.notifyPresenceStarted(ctx, req, deadline)
 	execErr := e.persistSkillActivation(ctx, req, journaledSkillActivation(scope, e.renderSkillActivation), persist)
 	if execErr == nil {
-		var nextDelta uint64
+		var deltas deltaTracker
 		execCtx := turn.WithSteerSource(ctx, e.steerSourceFor(req))
 		for ev, err := range e.executor.Execute(execCtx, req) {
 			if err != nil {
+				failedMeta = ev
 				execErr = err
 				break
 			}
-			if delta, partial, deltaErr := e.deltaFromPartial(t, &nextDelta, &ev); partial {
+			if delta, partial, deltaErr := e.deltaFromPartial(t, &deltas, &ev); partial {
 				if deltaErr != nil {
 					execErr = deltaErr
 					break
@@ -951,6 +989,7 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 				execErr = emitErr
 				break
 			}
+			deltas.observeCommitted(&ev)
 			executed = append(executed, ev)
 			e.notifyPresenceEvent(ctx, req, deadline, &presence, &ev)
 		}
@@ -995,6 +1034,9 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 	}
 	e.notifyPresenceEnded(ctx, req, runtimechannelhost.PresenceEnd{})
 	terminal := &turn.Event{ID: req.TurnID + "-terminal", Kind: terminalKind, Payload: terminalPayload}
+	if terminalKind == turn.EventKindTurnFailed {
+		applyFailedEventMetadata(terminal, &failedMeta)
+	}
 	if err := persist(context.WithoutCancel(ctx), terminal); err != nil {
 		return err
 	}
@@ -1150,8 +1192,65 @@ func (e *Engine) pollDurableTurn(ctx context.Context, t *turnState) {
 			return
 		}
 	}
+	probeStatus := func() bool {
+		status, err := e.durableRuntime.Status(ctx, ref)
+		if err != nil {
+			if errors.Is(err, durable.ErrUnknownRun) {
+				e.failDurableStart(ctx, t, err)
+				return true
+			}
+			e.logger.DebugContext(ctx, "durable turn status probe failed", "error", err, "turn_id", t.turnID)
+			return false
+		}
+		switch status.State {
+		case durable.RunSucceeded:
+			e.settleSucceededTurn(ctx, t)
+			e.replayStoredToLive(ctx, t)
+			e.closeSubscribers(t)
+			return true
+		case durable.RunFailed, durable.RunCancelled:
+			if e.recordRunEnd(ctx, t, &status) {
+				e.releaseTurn(ctx, t, status.State == durable.RunCancelled)
+				e.replayStoredToLive(ctx, t)
+			}
+			e.closeSubscribers(t)
+			return true
+		case durable.RunRunning, durable.RunSuspended:
+			return false
+		}
+		return false
+	}
+
 	ticker := time.NewTicker(e.statusPoll)
 	defer ticker.Stop()
+	var wakeTimer *time.Timer
+	var wakeTimerC <-chan time.Time
+	wakeRetries := 0
+	stopWakeTimer := func() {
+		if wakeTimer != nil {
+			if !wakeTimer.Stop() {
+				select {
+				case <-wakeTimer.C:
+				default:
+				}
+			}
+			wakeTimerC = nil
+		}
+	}
+	defer stopWakeTimer()
+	scheduleWakeRetry := func() {
+		delay := min(durableWakeRetry, e.statusPoll)
+		if delay <= 0 {
+			return
+		}
+		if wakeTimer == nil {
+			wakeTimer = time.NewTimer(delay)
+		} else {
+			stopWakeTimer()
+			wakeTimer.Reset(delay)
+		}
+		wakeTimerC = wakeTimer.C
+	}
 	for {
 		if t.isDetached() {
 			e.closeSubscribers(t)
@@ -1168,31 +1267,24 @@ func (e *Engine) pollDurableTurn(ctx context.Context, t *turnState) {
 			}
 			e.cancelDurableTurn(ctx, t, ref)
 			return
-		case <-ticker.C:
-			status, err := e.durableRuntime.Status(ctx, ref)
-			if err != nil {
-				if errors.Is(err, durable.ErrUnknownRun) {
-					e.failDurableStart(ctx, t, err)
-					return
-				}
-				e.logger.DebugContext(ctx, "durable turn status probe failed", "error", err, "turn_id", t.turnID)
-				continue
+		case <-t.wake:
+			if probeStatus() {
+				return
 			}
-			switch status.State {
-			case durable.RunSucceeded:
-				e.settleSucceededTurn(ctx, t)
-				e.replayStoredToLive(ctx, t)
-				e.closeSubscribers(t)
+			wakeRetries = 0
+			scheduleWakeRetry()
+		case <-wakeTimerC:
+			wakeTimerC = nil
+			if probeStatus() {
 				return
-			case durable.RunFailed, durable.RunCancelled:
-				if e.recordRunEnd(ctx, t, &status) {
-					e.releaseTurn(ctx, t, status.State == durable.RunCancelled)
-					e.replayStoredToLive(ctx, t)
-				}
-				e.closeSubscribers(t)
+			}
+			wakeRetries++
+			if wakeRetries < maxDurableWakeRetries {
+				scheduleWakeRetry()
+			}
+		case <-ticker.C:
+			if probeStatus() {
 				return
-			case durable.RunRunning, durable.RunSuspended:
-				continue
 			}
 		}
 	}

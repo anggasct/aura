@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -770,4 +772,159 @@ func executorStarted(engine *Engine) bool {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	return engine.active > 0
+}
+
+type failingAppendEventStore struct {
+	EventStore
+	failAppend error
+}
+
+func (s *failingAppendEventStore) Append(ctx context.Context, e *turn.Event) error {
+	if s.failAppend != nil {
+		return s.failAppend
+	}
+	return s.EventStore.Append(ctx, e)
+}
+
+func TestTerminateQueuedCleansUpWhenAppendFails(t *testing.T) {
+	engine, db, _ := newTestRuntime(t, Deps{Config: testLimits(2, 4)}, turntest.NewFakeExecutor(nil))
+	mustCreateSession(t, db, "session-term")
+	engine.events = &failingAppendEventStore{EventStore: engine.events, failAppend: errors.New("disk full")}
+	engine.sessions["session-term"] = &sessionQueue{}
+
+	sub := newSubscriber()
+	turnCtx, cancel := context.WithCancel(t.Context())
+	ts := &turnState{
+		req:    *sampleRequest("session-term", "turn-queued-fail"),
+		turnID: "turn-queued-fail",
+		subs:   map[*subscriber]struct{}{sub: {}},
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
+	engine.turns[ts.turnID] = ts
+
+	engine.terminateQueued(t.Context(), ts)
+
+	select {
+	case <-ts.done:
+	default:
+		t.Fatal("t.done was not closed when Append failed")
+	}
+	select {
+	case _, open := <-sub.events:
+		if open {
+			t.Fatal("subscriber channel remained open when Append failed")
+		}
+	default:
+		t.Fatal("subscriber channel blocked instead of closing when Append failed")
+	}
+	if turnCtx.Err() == nil {
+		t.Fatal("turnCtx was not canceled by terminateQueued")
+	}
+	engine.mu.Lock()
+	_, stillTracked := engine.turns[ts.turnID]
+	engine.mu.Unlock()
+	if stillTracked {
+		t.Fatal("turn remained in engine.turns after terminateQueued error")
+	}
+}
+
+func TestFinishTurnCancelsTurnContext(t *testing.T) {
+	engine, _, _ := newTestRuntime(t, Deps{Config: testLimits(2, 4)}, turntest.NewFakeExecutor(nil))
+	turnCtx, cancel := context.WithCancel(t.Context())
+	ts := &turnState{
+		req:    *sampleRequest("session-ctx", "turn-ctx-leak"),
+		turnID: "turn-ctx-leak",
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
+	engine.active = 1
+	engine.turns[ts.turnID] = ts
+
+	engine.finishTurn(turnCtx, ts)
+
+	if turnCtx.Err() == nil {
+		t.Fatal("turnCtx remained uncanceled after finishTurn")
+	}
+}
+
+func TestDrainUntilTerminalAfterCancelGapReplaysOnlyUnseenEvents(t *testing.T) {
+	engine, db, _ := newTestRuntime(t, Deps{Config: testLimits(2, 4)}, turntest.NewFakeExecutor(nil))
+	mustCreateSession(t, db, "session-gap")
+	evStore := turnstore.NewEventStore(db)
+	for seq := uint64(1); seq <= 3; seq++ {
+		kind := turn.EventKindModelStarted
+		if seq == 1 {
+			kind = turn.EventKindTurnAccepted
+		}
+		if seq == 3 {
+			kind = turn.EventKindTurnCancelled
+		}
+		if err := evStore.Append(t.Context(), &turn.Event{
+			ID:            fmt.Sprintf("ev-%d", seq),
+			SessionID:     "session-gap",
+			Sequence:      seq,
+			TurnID:        "turn-gap",
+			Author:        "user-1",
+			Kind:          kind,
+			SchemaVersion: 1,
+			Payload:       []byte(`{}`),
+			CreatedAt:     time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("Append(%d): %v", seq, err)
+		}
+	}
+
+	sub := newSubscriber()
+	sub.mu.Lock()
+	sub.closed = true
+	sub.gapped = true
+	close(sub.events)
+	sub.mu.Unlock()
+
+	var replayed []uint64
+	engine.drainUntilTerminal(t.Context(), sampleRequest("session-gap", "turn-gap"), sub, 2, func(ev turn.Event, _ error) bool {
+		replayed = append(replayed, ev.Sequence)
+		return true
+	})
+	if !slices.Equal(replayed, []uint64{3}) {
+		t.Fatalf("replayed sequences after lastSequence=2 = %v, want [3]", replayed)
+	}
+}
+
+type metadataFailingExecutor struct {
+	meta turn.Event
+	err  error
+}
+
+func (m *metadataFailingExecutor) Execute(context.Context, *turn.TurnRequest) iter.Seq2[turn.Event, error] {
+	return func(yield func(turn.Event, error) bool) {
+		yield(m.meta, m.err)
+	}
+}
+
+func TestFailedTurnPreservesUsageAndModelMetadata(t *testing.T) {
+	wantUsage := json.RawMessage(`{"promptTokenCount":50,"totalTokenCount":55}`)
+	exec := &metadataFailingExecutor{
+		meta: turn.Event{
+			ProviderUsage:     wantUsage,
+			ModelDefinitionID: "primary",
+			ModelVersion:      "claude-sonnet-4-6",
+		},
+		err: codedError(turn.ErrorCodeBudgetExhausted, "budget hit", nil),
+	}
+	engine, db, _ := newTestRuntime(t, Deps{Config: testLimits(2, 4)}, exec)
+	mustCreateSession(t, db, "session-fail-meta")
+
+	live, err := collect(t, engine, sampleRequest("session-fail-meta", "turn-fail-meta"))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	failed := live[len(live)-1]
+	if failed.Kind != turn.EventKindTurnFailed {
+		t.Fatalf("last event kind = %q, want %q", failed.Kind, turn.EventKindTurnFailed)
+	}
+	if string(failed.ProviderUsage) != string(wantUsage) || failed.ModelDefinitionID != "primary" || failed.ModelVersion != "claude-sonnet-4-6" {
+		t.Fatalf("failed event metadata = (%s, %q, %q), want (%s, primary, claude-sonnet-4-6)", failed.ProviderUsage, failed.ModelDefinitionID, failed.ModelVersion, wantUsage)
+	}
 }

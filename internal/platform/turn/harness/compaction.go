@@ -6,6 +6,7 @@ import (
 	"fmt"
 	aurallm "github.com/anggasct/aura/internal/platform/llm"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	auramodel "github.com/anggasct/aura/internal/platform/model"
@@ -97,6 +98,7 @@ type sessionCompaction struct {
 	coreTools        []Tool
 	operationPlan    *operationPlan
 	operationBinding *operationBinding
+	highWaterRatio   float64
 }
 
 func compactWithJournal(
@@ -352,15 +354,51 @@ func toolDefinitionsText(core []Tool, plan *operationPlan, binding *operationBin
 }
 
 func ephemeralBlocksText(blocks []turn.ContextBlock) string {
-	var parts []string
-	for i := range blocks {
-		if blocks[i].Placement == turn.ContextPlacementEphemeral {
-			if text := strings.TrimSpace(blocks[i].Content); text != "" {
-				parts = append(parts, text)
+	return strings.Join(collectEphemeralContents(blocks), "\n\n")
+}
+
+func estimateConservativeTextTokens(text string) int {
+	if text == "" {
+		return 0
+	}
+	var ascii, other int
+	for _, r := range text {
+		if r < utf8.RuneSelf {
+			ascii++
+		} else {
+			other++
+		}
+	}
+	return max(other+(ascii+3)/4, 1)
+}
+
+func estimateLLMEventTokens(ev *aurallm.Event) int {
+	if ev == nil || ev.Partial || ev.Content == nil {
+		return 0
+	}
+	var sb strings.Builder
+	for _, part := range ev.Content.Parts {
+		if part == nil || part.Thought {
+			continue
+		}
+		if strings.TrimSpace(part.Text) != "" {
+			sb.WriteString(part.Text)
+		}
+		if part.FunctionCall != nil {
+			sb.WriteString(part.FunctionCall.Name)
+			if len(part.FunctionCall.Args) > 0 {
+				if raw, err := json.Marshal(part.FunctionCall.Args); err == nil {
+					sb.Write(raw)
+				}
+			}
+		}
+		if part.FunctionResponse != nil && len(part.FunctionResponse.Response) > 0 {
+			if raw, err := json.Marshal(part.FunctionResponse.Response); err == nil {
+				sb.Write(raw)
 			}
 		}
 	}
-	return strings.Join(parts, "\n\n")
+	return estimateConservativeTextTokens(sb.String())
 }
 
 func (x *Executor) lookupCapabilities(modelName string, llm aurallm.LLM) ModelCapabilities {

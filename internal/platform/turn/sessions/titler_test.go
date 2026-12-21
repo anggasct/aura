@@ -137,3 +137,55 @@ func TestSessionTitlerFallsBackDeterministicallyWhenModelFails(t *testing.T) {
 		t.Fatal("timed out waiting for fallback title")
 	}
 }
+
+type thoughtCapturingTitleModel struct {
+	lastReq *llm.LLMRequest
+	parts   []*llm.Part
+}
+
+func (m *thoughtCapturingTitleModel) Name() string { return "thinking-model" }
+
+func (m *thoughtCapturingTitleModel) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	m.lastReq = req
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		yield(&llm.LLMResponse{
+			Content: &llm.Content{
+				Role:  llm.RoleModel,
+				Parts: m.parts,
+			},
+			TurnComplete: true,
+		}, nil)
+	}
+}
+
+func TestSessionTitlerDisablesThinkingAndStripsThoughtParts(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema())
+	store := turnstore.NewTurnStore(db)
+	model := &thoughtCapturingTitleModel{
+		parts: []*llm.Part{
+			{Text: "Let me think about a good concise title...", Thought: true},
+			{Text: "Database Migration Plan"},
+		},
+	}
+	titler, err := NewSessionTitler(SessionTitlerDeps{
+		Store:  store,
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewSessionTitler: %v", err)
+	}
+	got := titler.generateWithModel(t.Context(), model, titleJob{
+		SessionID: "sess-1",
+		UserText:  "Help me plan the database migration",
+	})
+	if got != "Database Migration Plan" {
+		t.Fatalf("title = %q, want %q", got, "Database Migration Plan")
+	}
+	if model.lastReq == nil || model.lastReq.Config == nil || model.lastReq.Config.ThinkingConfig == nil {
+		t.Fatalf("ThinkingConfig missing on title request: %+v", model.lastReq)
+	}
+	tc := model.lastReq.Config.ThinkingConfig
+	if tc.IncludeThoughts || tc.ThinkingLevel != "off" {
+		t.Fatalf("ThinkingConfig = %+v, want IncludeThoughts=false ThinkingLevel=off", tc)
+	}
+}

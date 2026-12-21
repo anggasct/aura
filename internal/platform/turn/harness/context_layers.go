@@ -32,6 +32,33 @@ func (m contextLayerMetrics) totalBytes() int {
 	return m.systemBytes + m.toolsBytes + m.historyBytes + m.recallBytes + m.profileBytes + m.skillsBytes + m.knowledgeBytes + m.userBytes
 }
 
+type turnStartAnchor struct {
+	anchored bool
+	part     *llm.Part
+	content  *llm.Content
+}
+
+func (a *turnStartAnchor) resolve(contents []*llm.Content) int {
+	if !a.anchored {
+		idx := latestUserTurnIndex(contents)
+		if idx < len(contents) && contents[idx] != nil {
+			a.content = contents[idx]
+			for _, p := range a.content.Parts {
+				if p != nil {
+					a.part = p
+					break
+				}
+			}
+			a.anchored = true
+		}
+		return idx
+	}
+	if idx := findTurnAnchorIndex(contents, a.part, a.content); idx >= 0 {
+		return idx
+	}
+	return latestUserTurnIndex(contents)
+}
+
 type contextLayerObserver struct {
 	ephemeral      []string
 	recallBytes    int
@@ -45,6 +72,7 @@ type contextLayerObserver struct {
 	budgetProvider func(ctx context.Context, metrics contextLayerMetrics) string
 	budgetOnce     sync.Once
 	budgetLine     string
+	anchor         turnStartAnchor
 }
 
 func withUntrustedContextAndTelemetry(blocks []turn.ContextBlock, logger *slog.Logger, turnID, sessionID string) BeforeModelCallback {
@@ -76,7 +104,7 @@ func (o *contextLayerObserver) beforeModel(ctx context.Context, _ *CallMeta, req
 	if req == nil {
 		return resp, err
 	}
-	insertIdx := latestUserTurnIndex(req.Contents)
+	insertIdx := o.anchor.resolve(req.Contents)
 	historyBytes := measureContentsBytes(req.Contents[:insertIdx])
 	userBytes := measureContentsBytes(req.Contents[insertIdx:])
 
@@ -138,11 +166,24 @@ func (o *contextLayerObserver) beforeModel(ctx context.Context, _ *CallMeta, req
 func collectEphemeralContents(blocks []turn.ContextBlock) []string {
 	var out []string
 	for i := range blocks {
+		caveat := strings.TrimSpace(blocks[i].Caveat)
+		if caveat == turn.RecallEvidenceCaveat {
+			caveat = ""
+		}
 		if blocks[i].Placement != turn.ContextPlacementEphemeral {
+			if caveat != "" {
+				out = append(out, caveat)
+			}
 			continue
 		}
-		if content := strings.TrimSpace(blocks[i].Content); content != "" {
+		content := strings.TrimSpace(blocks[i].Content)
+		switch {
+		case caveat != "" && content != "":
+			out = append(out, caveat+"\n\n"+content)
+		case content != "":
 			out = append(out, content)
+		case caveat != "":
+			out = append(out, caveat)
 		}
 	}
 	return out
