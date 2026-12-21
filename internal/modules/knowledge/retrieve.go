@@ -39,8 +39,22 @@ type Hit struct {
 	Heading     string
 	Ordinal     int
 	TotalChunks int
+	IngestedAt  string
 	Content     string
 	Score       float64
+	Trusted     bool
+}
+
+type OutlineHit struct {
+	ChunkID     string
+	SourceID    string
+	Collection  string
+	Label       string
+	Heading     string
+	Ordinal     int
+	TotalChunks int
+	Bytes       int
+	IngestedAt  string
 	Trusted     bool
 }
 
@@ -54,6 +68,11 @@ type Index interface {
 type FilteredIndex interface {
 	SearchFiltered(ctx context.Context, collections []string, labelPrefix string, terms []string, depth int) ([]Hit, error)
 	ReadSourceRange(ctx context.Context, collection, label string, startOrdinal, limit int) ([]Hit, error)
+}
+
+type StructuredIndex interface {
+	ReadSourceRangeFiltered(ctx context.Context, collection, label string, startOrdinal, limit int, heading string) ([]Hit, error)
+	ReadSourceOutline(ctx context.Context, collection, label string, startOrdinal, limit int, heading string) ([]OutlineHit, error)
 }
 
 type VectorConfig struct {
@@ -233,6 +252,17 @@ type ReadRangeRequest struct {
 	Label        string
 	StartOrdinal int
 	Limit        int
+	Heading      string
+	Class        principal.Class
+}
+
+type ReadOutlineRequest struct {
+	Scope        []string
+	Collection   string
+	Label        string
+	StartOrdinal int
+	Limit        int
+	Heading      string
 	Class        principal.Class
 }
 
@@ -257,13 +287,22 @@ func (r *Retriever) ReadSourceRange(ctx context.Context, request *ReadRangeReque
 		return nil, Errorf(ErrorCodeInvalidArgument, "limit must be between 1 and %d", MaxReadRangeLimit)
 	}
 	if !slices.Contains(collections, request.Collection) {
-		return nil, nil
+		return []Hit{}, nil
 	}
-	fi, ok := r.index.(FilteredIndex)
-	if !ok {
-		return nil, Errorf(ErrorCodeUnavailable, "knowledge range read is not available")
+	var hits []Hit
+	if request.Heading != "" {
+		si, ok := r.index.(StructuredIndex)
+		if !ok {
+			return nil, Errorf(ErrorCodeUnavailable, "knowledge heading filter is not available")
+		}
+		hits, err = si.ReadSourceRangeFiltered(ctx, request.Collection, request.Label, request.StartOrdinal, request.Limit, request.Heading)
+	} else {
+		fi, ok := r.index.(FilteredIndex)
+		if !ok {
+			return nil, Errorf(ErrorCodeUnavailable, "knowledge range read is not available")
+		}
+		hits, err = fi.ReadSourceRange(ctx, request.Collection, request.Label, request.StartOrdinal, request.Limit)
 	}
-	hits, err := fi.ReadSourceRange(ctx, request.Collection, request.Label, request.StartOrdinal, request.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +316,71 @@ func (r *Retriever) ReadSourceRange(ctx context.Context, request *ReadRangeReque
 		}
 	}
 	return screened, nil
+}
+
+func (r *Retriever) ReadSourceOutline(ctx context.Context, request *ReadOutlineRequest) ([]OutlineHit, error) {
+	if request == nil {
+		return nil, Errorf(ErrorCodeInvalidArgument, "read outline request must not be nil")
+	}
+	collections, err := validScope(request.Scope)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireCollection(request.Collection); err != nil {
+		return nil, err
+	}
+	if request.Label == "" || len(request.Label) > MaxReadLabelBytes {
+		return nil, Errorf(ErrorCodeInvalidArgument, "label must be between 1 and %d bytes", MaxReadLabelBytes)
+	}
+	if request.StartOrdinal < 0 || request.StartOrdinal > MaxReadStartOrdinal {
+		return nil, Errorf(ErrorCodeInvalidArgument, "start_ordinal must be between 0 and %d", MaxReadStartOrdinal)
+	}
+	if request.Limit < 0 || request.Limit > MaxReadRangeLimit {
+		return nil, Errorf(ErrorCodeInvalidArgument, "limit must be between 0 and %d", MaxReadRangeLimit)
+	}
+	if !slices.Contains(collections, request.Collection) {
+		return []OutlineHit{}, nil
+	}
+	si, ok := r.index.(StructuredIndex)
+	if !ok {
+		return nil, Errorf(ErrorCodeUnavailable, "knowledge outline read is not available")
+	}
+	entries, err := si.ReadSourceOutline(ctx, request.Collection, request.Label, request.StartOrdinal, request.Limit, request.Heading)
+	if err != nil {
+		return nil, err
+	}
+	screened, err := r.screenOutline(ctx, entries, []string{request.Collection}, &vaultSnapshot{source: r.secrets})
+	if err != nil {
+		return nil, err
+	}
+	if request.Class != principal.ClassOwner {
+		for i := range screened {
+			screened[i].Trusted = false
+		}
+	}
+	return screened, nil
+}
+
+func (r *Retriever) screenOutline(ctx context.Context, entries []OutlineHit, collections []string, snapshot *vaultSnapshot) ([]OutlineHit, error) {
+	if len(entries) == 0 {
+		return []OutlineHit{}, nil
+	}
+	vault, err := snapshot.get(ctx)
+	if err != nil {
+		return nil, Errorf(ErrorCodeSecretUnavailable, "a configured secret reference could not be resolved")
+	}
+	kept := make([]OutlineHit, 0, len(entries))
+	for i := range entries {
+		entry := &entries[i]
+		if !slices.Contains(collections, entry.Collection) {
+			continue
+		}
+		if vault != nil && vault.Contains(entry.Label+"\n"+entry.Heading) {
+			continue
+		}
+		kept = append(kept, *entry)
+	}
+	return kept, nil
 }
 
 func (r *Retriever) lexicalHits(ctx context.Context, collections []string, labelPrefix string, terms []string) ([]Hit, int, error) {

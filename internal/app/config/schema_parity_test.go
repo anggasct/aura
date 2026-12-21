@@ -320,6 +320,7 @@ func TestSchemaParityAuditedEnumsBoundsUnitsAndWidgets(t *testing.T) {
 		{path: "self_improvement.reject_cooldown_occurrences", wantMin: 1, wantMax: 1000, wantWidget: "number"},
 		{path: "staff.max_fan_out", wantMin: 1, wantMax: 8, wantWidget: "number"},
 		{path: "broadcast.agent_notices_per_hour", wantMin: 1, wantMax: 60, wantWidget: "number"},
+		{path: "context.micro_compact.min_stride_pressure_ratio", wantMin: 0, wantMax: 0.99, wantWidget: "number"},
 		{path: "server.port", wantMin: 1, wantMax: 65535, wantWidget: "number"},
 	} {
 		t.Run("bounds/"+tc.path, func(t *testing.T) {

@@ -4835,7 +4835,7 @@
     },
     "model_routes": {
       "type": "object",
-      "description": "Named fallback chains, circuit thresholds, and retry budgets for model calls.",
+      "description": "Named fallback chains, circuit thresholds, and retry budgets for model calls. Bind the auxiliary route to a fast, non-reasoning model for background summarization and compaction.",
       "additionalProperties": {
         "type": "object",
         "properties": {
@@ -4963,7 +4963,7 @@
       },
       "x-aura-biometric": "never",
       "x-aura-group": "models",
-      "x-aura-help": "Named fallback chains, circuit thresholds, and retry budgets for model calls.",
+      "x-aura-help": "Named fallback chains, circuit thresholds, and retry budgets for model calls. Bind the auxiliary route to a fast, non-reasoning model for background summarization and compaction.",
       "x-aura-label": "Model Routes",
       "x-aura-mesh-scope": "global",
       "x-aura-order": 11,
@@ -8436,6 +8436,21 @@
               "x-aura-biometric": "never",
               "x-aura-group": "cognition",
               "x-aura-label": "Micro-Compact Trigger Ratio",
+              "x-aura-mesh-scope": "global",
+              "x-aura-reload": "restart",
+              "x-aura-reload-tier": "restart",
+              "x-aura-tier": 1,
+              "x-aura-widget": "number"
+            },
+            "min_stride_pressure_ratio": {
+              "type": "number",
+              "description": "Minimum estimated context budget ratio required before stride-based micro-compaction masks older tool outputs.",
+              "minimum": 0,
+              "maximum": 0.99,
+              "x-aura-biometric": "never",
+              "x-aura-group": "cognition",
+              "x-aura-help": "Minimum estimated context budget ratio required before stride-based micro-compaction masks older tool outputs.",
+              "x-aura-label": "Min Stride Pressure Ratio",
               "x-aura-mesh-scope": "global",
               "x-aura-reload": "restart",
               "x-aura-reload-tier": "restart",

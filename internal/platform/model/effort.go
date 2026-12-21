@@ -33,7 +33,7 @@ const (
 	MinEffortBudgetTokens = 1024
 	MaxEffortBudgetTokens = 65536
 
-	EffortToolRoundsHighThreshold = 5
+	EffortToolRoundsHighThreshold = 10
 )
 
 const (
@@ -136,6 +136,8 @@ type EffortStepSignals struct {
 	loopNudged            bool
 	floor                 EffortLevel
 	floorReason           string
+	latchedDecision       AdaptiveDecision
+	decisionLatched       bool
 }
 
 func NewEffortStepSignals() *EffortStepSignals {
@@ -183,6 +185,28 @@ func (s *EffortStepSignals) RaiseFloor(level EffortLevel, reason string) {
 		s.floor = level
 		s.floorReason = reason
 	}
+	s.mu.Unlock()
+}
+
+func (s *EffortStepSignals) LatchedDecision() (AdaptiveDecision, bool) {
+	if s == nil {
+		return AdaptiveDecision{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.decisionLatched {
+		return AdaptiveDecision{}, false
+	}
+	return s.latchedDecision, true
+}
+
+func (s *EffortStepSignals) LatchDecision(decision AdaptiveDecision) {
+	if s == nil || decision.Tier == TierHintAuto || decision.Tier == "" {
+		return
+	}
+	s.mu.Lock()
+	s.latchedDecision = decision
+	s.decisionLatched = true
 	s.mu.Unlock()
 }
 

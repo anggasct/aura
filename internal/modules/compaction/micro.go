@@ -136,6 +136,10 @@ func (m *MicroCompactor) ShouldAdvance(in *MicroCompactInput) (advance bool, tri
 		}
 	}
 	eligibleThrough := max(len(stepIndices)-m.cfg.KeepRecentToolSteps, 0)
+	return m.evaluateTrigger(in, stepIndices, state, eligibleThrough)
+}
+
+func (m *MicroCompactor) evaluateTrigger(in *MicroCompactInput, stepIndices []int, state *MicroCompactState, eligibleThrough int) (advance bool, trigger string, err error) {
 	if eligibleThrough <= state.MaskedThroughStep {
 		return false, "", nil
 	}
@@ -146,6 +150,7 @@ func (m *MicroCompactor) ShouldAdvance(in *MicroCompactInput) (advance bool, tri
 	if unmaskedEligibleBytes < m.cfg.MinMaskBytes {
 		return false, "", nil
 	}
+	strideAllowed := true
 	if in.EffectiveBudget > 0 {
 		estimated, err := m.estimateRequestTokens(in, stepIndices, state)
 		if err != nil {
@@ -154,8 +159,9 @@ func (m *MicroCompactor) ShouldAdvance(in *MicroCompactInput) (advance bool, tri
 		if float64(estimated) > m.cfg.TriggerRatio*float64(in.EffectiveBudget) {
 			return true, MicroCompactTriggerPressure, nil
 		}
+		strideAllowed = float64(estimated) >= m.cfg.MinStridePressureRatio*float64(in.EffectiveBudget)
 	}
-	if eligibleThrough-state.MaskedThroughStep >= m.cfg.BatchStride {
+	if strideAllowed && eligibleThrough-state.MaskedThroughStep >= m.cfg.BatchStride {
 		return true, MicroCompactTriggerStride, nil
 	}
 	return false, "", nil
@@ -203,35 +209,12 @@ func (m *MicroCompactor) Apply(ctx context.Context, in *MicroCompactInput) (*Mic
 
 	prevWatermark := state.MaskedThroughStep
 	newWatermark := prevWatermark
-	trigger := ""
-	advanced := false
-
-	if eligibleThrough > prevWatermark {
-		unmaskedEligibleBytes, err := m.measureEligibleBytes(in.Contents, stepIndices, prevWatermark, eligibleThrough)
-		if err != nil {
-			return nil, err
-		}
-		if unmaskedEligibleBytes >= m.cfg.MinMaskBytes {
-			pressureHit := false
-			if in.EffectiveBudget > 0 {
-				estimated, err := m.estimateRequestTokens(in, stepIndices, state)
-				if err != nil {
-					return nil, err
-				}
-				if float64(estimated) > m.cfg.TriggerRatio*float64(in.EffectiveBudget) {
-					pressureHit = true
-				}
-			}
-			if pressureHit {
-				newWatermark = eligibleThrough
-				trigger = MicroCompactTriggerPressure
-				advanced = true
-			} else if eligibleThrough-prevWatermark >= m.cfg.BatchStride {
-				newWatermark = eligibleThrough
-				trigger = MicroCompactTriggerStride
-				advanced = true
-			}
-		}
+	advanced, trigger, err := m.evaluateTrigger(in, stepIndices, state, eligibleThrough)
+	if err != nil {
+		return nil, err
+	}
+	if advanced {
+		newWatermark = eligibleThrough
 	}
 
 	if newWatermark == 0 {
@@ -376,7 +359,7 @@ func (m *MicroCompactor) previewMaskedPartText(fr *aurallm.FunctionResponse, ste
 }
 
 func contentPartText(p *aurallm.Part) string {
-	if p == nil {
+	if p == nil || p.Thought {
 		return ""
 	}
 	if p.Text != "" {

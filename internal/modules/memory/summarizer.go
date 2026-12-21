@@ -114,7 +114,10 @@ func (s *llmSummarizer) Summarize(ctx context.Context, prompt *SummaryPrompt) (s
 	var collected strings.Builder
 	for response, err := range s.llm.GenerateContent(ctx, &aurallm.LLMRequest{
 		Contents: []*aurallm.Content{{Role: "user", Parts: []*aurallm.Part{{Text: request.String()}}}},
-		Config:   &aurallm.GenerateContentConfig{MaxOutputTokens: int32(maxTokens)},
+		Config: &aurallm.GenerateContentConfig{
+			MaxOutputTokens: int32(maxTokens),
+			ThinkingConfig:  &aurallm.ThinkingConfig{IncludeThoughts: false},
+		},
 	}, false) {
 		if err != nil {
 			return "", err
@@ -123,7 +126,7 @@ func (s *llmSummarizer) Summarize(ctx context.Context, prompt *SummaryPrompt) (s
 			continue
 		}
 		for _, part := range response.Content.Parts {
-			if part == nil || strings.TrimSpace(part.Text) == "" {
+			if part == nil || part.Thought || strings.TrimSpace(part.Text) == "" {
 				continue
 			}
 			if collected.Len()+len(part.Text) > s.bound {

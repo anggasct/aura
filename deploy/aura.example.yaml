@@ -40,6 +40,8 @@ models:
         context_tokens: 200000
         tokenizer: cl100k
         usage_reporting: true
+    # Bind the auxiliary route to a fast, non-reasoning model so background
+    # memory summarization, compaction, and extraction never queue behind primary.
     # auxiliary:
     #   protocol: anthropic_messages
     #   model: claude-haiku-4-5
@@ -240,6 +242,7 @@ context:
   micro_compact:
     enabled: true
     trigger_ratio: 0.65
+    min_stride_pressure_ratio: 0.5
     keep_recent_tool_steps: 4
     batch_stride: 4
     min_mask_bytes: 2048

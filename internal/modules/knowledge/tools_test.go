@@ -276,10 +276,19 @@ func TestReadToolDefinitionAndRuleMatchBuiltinCatalog(t *testing.T) {
 		{name: "float before", raw: `{"chunk_id":"kbc_1","before":1.5}`, ok: false},
 		{name: "string after", raw: `{"chunk_id":"kbc_1","after":"1"}`, ok: false},
 		{name: "range mode minimal", raw: `{"collection":"guides","label":"spec.md"}`, ok: true},
-		{name: "range mode full", raw: `{"collection":"guides","label":"./docs\\spec.md","start_ordinal":0,"limit":20}`, ok: true},
+		{name: "range mode full", raw: `{"collection":"guides","label":"./docs\\spec.md","start_ordinal":0,"limit":40}`, ok: true},
+		{name: "range mode outline", raw: `{"collection":"guides","label":"spec.md","mode":"outline"}`, ok: true},
+		{name: "range mode heading", raw: `{"collection":"guides","label":"spec.md","heading":"Architecture"}`, ok: true},
+		{name: "range mode outline with heading", raw: `{"collection":"guides","label":"spec.md","mode":"outline","heading":"Overview","limit":10}`, ok: true},
+		{name: "range mode invalid mode", raw: `{"collection":"guides","label":"spec.md","mode":"summary"}`, ok: false},
+		{name: "range mode empty heading", raw: `{"collection":"guides","label":"spec.md","heading":"   "}`, ok: false},
+		{name: "range mode over max heading", raw: fmt.Sprintf(`{"collection":"guides","label":"spec.md","heading":%q}`, strings.Repeat("h", MaxReadHeadingRunes+1)), ok: false},
+		{name: "range mode bidi heading", raw: "{\"collection\":\"guides\",\"label\":\"spec.md\",\"heading\":\"head\u202e\"}", ok: false},
+		{name: "mode mixing chunk_id with mode", raw: `{"chunk_id":"kbc_1","mode":"outline"}`, ok: false},
+		{name: "mode mixing chunk_id with heading", raw: `{"chunk_id":"kbc_1","heading":"Intro"}`, ok: false},
 		{name: "range mode missing label", raw: `{"collection":"guides"}`, ok: false},
 		{name: "range mode missing collection", raw: `{"label":"spec.md"}`, ok: false},
-		{name: "range mode limit over max", raw: `{"collection":"guides","label":"spec.md","limit":21}`, ok: false},
+		{name: "range mode limit over max", raw: `{"collection":"guides","label":"spec.md","limit":41}`, ok: false},
 		{name: "range mode start over max", raw: `{"collection":"guides","label":"spec.md","start_ordinal":8000}`, ok: false},
 		{name: "mode mixing", raw: `{"chunk_id":"kbc_1","collection":"secret"}`, ok: false},
 		{name: "unknown key", raw: `{"chunk_id":"kbc_1","unknown_field":"x"}`, ok: false},
@@ -351,7 +360,7 @@ func TestKBReadReturnsScopedNeighborsWithTaintAndSecretParity(t *testing.T) {
 		t.Fatalf("update hostile heading: %v", err)
 	}
 	bigIDs := seedChunks("support", "/docs/big.md", "big.md",
-		strings.Repeat("あ", 4500),
+		strings.Repeat("あ", MaxReadBytes/3),
 		"anchor-"+strings.Repeat("x", 6000),
 		"small-after",
 	)
@@ -504,13 +513,21 @@ func TestKBReadReturnsScopedNeighborsWithTaintAndSecretParity(t *testing.T) {
 			raw  string
 			want bool
 		}{
-			"malformed json":   {raw: `{`, want: true},
-			"missing chunks":   {raw: `{"truncated":false}`, want: true},
-			"null chunks":      {raw: `{"chunks":null,"truncated":false}`, want: true},
-			"missing trusted":  {raw: `{"chunks":[{"id":"kbc_1"}],"truncated":false}`, want: true},
-			"mixed trust":      {raw: `{"chunks":[{"id":"kbc_1","trusted":true},{"id":"kbc_2","trusted":false}],"truncated":false}`, want: true},
-			"empty chunks":     {raw: `{"chunks":[],"truncated":false}`, want: false},
-			"all trusted true": {raw: `{"chunks":[{"id":"kbc_1","trusted":true},{"id":"kbc_2","trusted":true}],"truncated":false}`, want: false},
+			"malformed json":        {raw: `{`, want: true},
+			"missing chunks":        {raw: `{"truncated":false}`, want: true},
+			"null chunks":           {raw: `{"chunks":null,"truncated":false}`, want: true},
+			"missing trusted":       {raw: `{"chunks":[{"id":"kbc_1"}],"truncated":false}`, want: true},
+			"mixed trust":           {raw: `{"chunks":[{"id":"kbc_1","trusted":true},{"id":"kbc_2","trusted":false}],"truncated":false}`, want: true},
+			"empty chunks":          {raw: `{"chunks":[],"truncated":false}`, want: false},
+			"all trusted true":      {raw: `{"chunks":[{"id":"kbc_1","trusted":true},{"id":"kbc_2","trusted":true}],"truncated":false}`, want: false},
+			"outline missing array": {raw: `{"mode":"outline","truncated":false}`, want: true},
+			"outline null array":    {raw: `{"mode":"outline","outline":null,"truncated":false}`, want: true},
+			"outline missing trust": {raw: `{"mode":"outline","outline":[{"ordinal":0,"chunk_id":"kbc_1"}],"truncated":false}`, want: true},
+			"outline untrusted":     {raw: `{"mode":"outline","outline":[{"ordinal":0,"chunk_id":"kbc_1","trusted":false}],"truncated":false}`, want: true},
+			"outline mixed trust":   {raw: `{"mode":"outline","outline":[{"ordinal":0,"chunk_id":"kbc_1","trusted":true},{"ordinal":1,"chunk_id":"kbc_2","trusted":false}],"truncated":false}`, want: true},
+			"outline empty":         {raw: `{"mode":"outline","outline":[],"truncated":false}`, want: false},
+			"outline all trusted":   {raw: `{"mode":"outline","outline":[{"ordinal":0,"chunk_id":"kbc_1","trusted":true}],"truncated":false}`, want: false},
+			"unknown mode":          {raw: `{"mode":"other","chunks":[],"truncated":false}`, want: true},
 		}
 		for name, tc := range taintCases {
 			if got := def.OutputTaint(json.RawMessage(tc.raw)); got != tc.want {

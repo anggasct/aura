@@ -418,7 +418,7 @@ func TestKBReadRangeModeTrustScreeningAndTruncation(t *testing.T) {
 	store := mustNewSQLiteStore(t, db)
 	index := mustNewSQLiteIndex(t, db)
 
-	large := strings.Repeat("z", 5000)
+	large := strings.Repeat("z", MaxReadBytes/3)
 	write := kbWrite("trusted-ops", "file:///ops.md", "sha-ops", kbChunks(
 		"chunk 0 "+large,
 		"chunk 1 contains VAULT_SECRET_TOKEN",
@@ -493,7 +493,7 @@ func TestKBReadMode1ExpandedWindowBoundedByMaxReadBytes(t *testing.T) {
 
 	texts := make([]string, 25)
 	for i := range texts {
-		texts[i] = fmt.Sprintf("chunk-%02d %s", i, strings.Repeat("x", 1500))
+		texts[i] = fmt.Sprintf("chunk-%02d %s", i, strings.Repeat("x", 3500))
 	}
 	write := kbWrite("guides", "file:///big.md", "sha-big", kbChunks(texts...))
 	write.Label = "big.md"
@@ -526,4 +526,193 @@ func TestKBReadMode1ExpandedWindowBoundedByMaxReadBytes(t *testing.T) {
 	if len(out.Chunks) <= 5 || !out.Truncated || !out.HasMore || out.TotalChunks != 25 {
 		t.Fatalf("expanded window out = len:%d truncated:%v has_more:%v total:%d", len(out.Chunks), out.Truncated, out.HasMore, out.TotalChunks)
 	}
+}
+
+func TestKBStructuredOutlineHeadingFilter48KiBAndIngestedAt(t *testing.T) {
+	t.Parallel()
+	if MaxReadBytes != 48<<10 {
+		t.Fatalf("MaxReadBytes = %d, want %d", MaxReadBytes, 48<<10)
+	}
+	if DefaultReadRangeLimit != 10 || MaxReadRangeLimit != 40 {
+		t.Fatalf("range limits = (%d, %d), want (10, 40)", DefaultReadRangeLimit, MaxReadRangeLimit)
+	}
+
+	ctx := t.Context()
+	db := newKBTestDB(t)
+	store := mustNewSQLiteStore(t, db)
+	index := mustNewSQLiteIndex(t, db)
+
+	pinnedAt := time.Date(2026, 12, 21, 9, 30, 0, 0, time.UTC)
+	pinnedRFC3339 := pinnedAt.Format(time.RFC3339Nano)
+
+	bodies := make([]string, 0, 14)
+	headings := make([]string, 0, 14)
+	for i := range 14 {
+		heading := fmt.Sprintf("Section %02d", i)
+		body := fmt.Sprintf("section %02d body %s", i, strings.Repeat("m", 2000))
+		if i == 11 {
+			heading = "Architecture > Deployment Plan"
+			body = "Deployment plan includes canary rollout verification."
+		}
+		if i == 12 {
+			heading = "Architecture > Secret Heading VAULT_SECRET_TOKEN"
+			body = "hidden section"
+		}
+		headings = append(headings, heading)
+		bodies = append(bodies, body)
+	}
+	chunks := kbChunks(bodies...)
+	for i := range chunks {
+		chunks[i].Heading = headings[i]
+	}
+	write := kbWrite("guides", "file:///plan.md", "a", chunks)
+	write.Label = "docs/plan.md"
+	write.IngestedAt = pinnedAt
+	if _, err := store.ReplaceSource(ctx, write); err != nil {
+		t.Fatalf("ReplaceSource guides: %v", err)
+	}
+
+	trustedChunks := kbChunks("Trusted introduction", "Trusted runbook steps")
+	trustedChunks[0].Heading = "Intro"
+	trustedChunks[1].Heading = "Runbook"
+	trustedWrite := kbWrite("trusted-guides", "file:///trusted.md", "b", trustedChunks)
+	trustedWrite.Label = "trusted.md"
+	trustedWrite.IngestedAt = pinnedAt
+	if _, err := store.ReplaceSource(ctx, trustedWrite); err != nil {
+		t.Fatalf("ReplaceSource trusted-guides: %v", err)
+	}
+	if _, err := store.TrustCollection(ctx, "trusted-guides", pinnedAt); err != nil {
+		t.Fatalf("TrustCollection: %v", err)
+	}
+
+	retriever, err := NewRetriever(index, &fakeSecrets{screen: substringScreen("VAULT_SECRET_TOKEN")})
+	if err != nil {
+		t.Fatalf("NewRetriever: %v", err)
+	}
+	searchAdapter := NewToolAdapter(retriever)
+	readAdapter := NewReadToolAdapter(retriever)
+	readDef := ReadToolDefinition()
+
+	t.Run("kb_search surfaces exact ingested_at", func(t *testing.T) {
+		res, err := searchAdapter(ctx, &toolbroker.ToolRequest{
+			ToolName:       "kb_search",
+			Arguments:      json.RawMessage(`{"query":"canary rollout verification"}`),
+			Knowledge:      []string{"guides"},
+			PrincipalClass: principal.ClassOwner,
+		}, approval.Constraints{})
+		if err != nil {
+			t.Fatalf("kb_search: %v", err)
+		}
+		var out SearchOutput
+		if err := json.Unmarshal(res.Output, &out); err != nil {
+			t.Fatalf("unmarshal search: %v", err)
+		}
+		if len(out.Results) == 0 {
+			t.Fatalf("expected search hit, got %+v", out)
+		}
+		if out.Results[0].IngestedAt != pinnedRFC3339 {
+			t.Fatalf("search ingested_at = %q, want %q", out.Results[0].IngestedAt, pinnedRFC3339)
+		}
+	})
+
+	t.Run("kb_read 48KiB single read and ingested_at", func(t *testing.T) {
+		res, err := readAdapter(ctx, &toolbroker.ToolRequest{
+			ToolName:       "kb_read",
+			Arguments:      json.RawMessage(`{"collection":"guides","label":"docs/plan.md","start_ordinal":0,"limit":12}`),
+			Knowledge:      []string{"guides"},
+			PrincipalClass: principal.ClassOwner,
+		}, approval.Constraints{})
+		if err != nil {
+			t.Fatalf("kb_read range: %v", err)
+		}
+		var out ReadOutput
+		if err := json.Unmarshal(res.Output, &out); err != nil {
+			t.Fatalf("unmarshal range: %v", err)
+		}
+		if len(out.Chunks) != 12 || out.Truncated {
+			t.Fatalf("48KiB single read = len:%d truncated:%v, want 12 chunks untruncated (>24KiB)", len(out.Chunks), out.Truncated)
+		}
+		if out.IngestedAt != pinnedRFC3339 {
+			t.Fatalf("read ingested_at = %q, want %q", out.IngestedAt, pinnedRFC3339)
+		}
+	})
+
+	t.Run("kb_read heading filter finds deep section case-insensitively", func(t *testing.T) {
+		res, err := readAdapter(ctx, &toolbroker.ToolRequest{
+			ToolName:       "kb_read",
+			Arguments:      json.RawMessage(`{"collection":"guides","label":"docs/plan.md","heading":"deployment plan"}`),
+			Knowledge:      []string{"guides"},
+			PrincipalClass: principal.ClassOwner,
+		}, approval.Constraints{})
+		if err != nil {
+			t.Fatalf("kb_read heading: %v", err)
+		}
+		var out ReadOutput
+		if err := json.Unmarshal(res.Output, &out); err != nil {
+			t.Fatalf("unmarshal heading read: %v", err)
+		}
+		if len(out.Chunks) != 1 || out.Chunks[0].Ordinal != 11 {
+			t.Fatalf("heading filter chunks = %+v, want single chunk ordinal 11", out.Chunks)
+		}
+		if out.IngestedAt != pinnedRFC3339 {
+			t.Fatalf("heading read ingested_at = %q, want %q", out.IngestedAt, pinnedRFC3339)
+		}
+	})
+
+	t.Run("kb_read mode outline screens secrets surfaces ingested_at and preserves fail-closed taint", func(t *testing.T) {
+		untrustedRes, err := readAdapter(ctx, &toolbroker.ToolRequest{
+			ToolName:       "kb_read",
+			Arguments:      json.RawMessage(`{"collection":"guides","label":"docs/plan.md","mode":"outline"}`),
+			Knowledge:      []string{"guides"},
+			PrincipalClass: principal.ClassOwner,
+		}, approval.Constraints{})
+		if err != nil {
+			t.Fatalf("kb_read outline untrusted: %v", err)
+		}
+		if strings.Contains(string(untrustedRes.Output), "VAULT_SECRET_TOKEN") {
+			t.Fatalf("secret heading leaked in outline: %s", untrustedRes.Output)
+		}
+		if !readDef.OutputTaint(untrustedRes.Output) {
+			t.Fatalf("untrusted outline did not taint: %s", untrustedRes.Output)
+		}
+		var outlineOut OutlineOutput
+		if err := json.Unmarshal(untrustedRes.Output, &outlineOut); err != nil {
+			t.Fatalf("unmarshal outline: %v", err)
+		}
+		if outlineOut.Mode != ReadModeOutline || outlineOut.IngestedAt != pinnedRFC3339 || outlineOut.TotalChunks != 14 {
+			t.Fatalf("outline metadata = %+v", outlineOut)
+		}
+		if len(outlineOut.Outline) != 13 {
+			t.Fatalf("outline len = %d, want 13 (14 minus 1 secret heading)", len(outlineOut.Outline))
+		}
+		if outlineOut.Outline[11].Ordinal != 11 || outlineOut.Outline[11].Heading != "Architecture > Deployment Plan" || outlineOut.Outline[11].Bytes <= 0 {
+			t.Fatalf("outline entry 11 = %+v", outlineOut.Outline[11])
+		}
+
+		trustedRes, err := readAdapter(ctx, &toolbroker.ToolRequest{
+			ToolName:       "kb_read",
+			Arguments:      json.RawMessage(`{"collection":"trusted-guides","label":"trusted.md","mode":"outline"}`),
+			Knowledge:      []string{"trusted-guides"},
+			PrincipalClass: principal.ClassOwner,
+		}, approval.Constraints{})
+		if err != nil {
+			t.Fatalf("kb_read outline trusted: %v", err)
+		}
+		if readDef.OutputTaint(trustedRes.Output) {
+			t.Fatalf("trusted owner outline unexpectedly tainted: %s", trustedRes.Output)
+		}
+
+		publicRes, err := readAdapter(ctx, &toolbroker.ToolRequest{
+			ToolName:       "kb_read",
+			Arguments:      json.RawMessage(`{"collection":"trusted-guides","label":"trusted.md","mode":"outline"}`),
+			Knowledge:      []string{"trusted-guides"},
+			PrincipalClass: principal.ClassPublic,
+		}, approval.Constraints{})
+		if err != nil {
+			t.Fatalf("kb_read outline public: %v", err)
+		}
+		if !readDef.OutputTaint(publicRes.Output) {
+			t.Fatalf("non-owner outline did not taint: %s", publicRes.Output)
+		}
+	})
 }

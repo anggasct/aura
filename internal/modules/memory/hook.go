@@ -9,7 +9,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
-func runAfterTurn(ctx context.Context, service *Service, summaryModel *SummaryModel, summarizer Summarizer, logger *slog.Logger, req *turn.TurnRequest, events []turn.Event) error {
+func runAfterTurnProjection(ctx context.Context, service *Service, logger *slog.Logger, req *turn.TurnRequest, events []turn.Event) error {
 	if service == nil {
 		return fault.New(ErrorCodeInvalidArgument, "memory service must not be nil")
 	}
@@ -36,9 +36,24 @@ func runAfterTurn(ctx context.Context, service *Service, summaryModel *SummaryMo
 	if _, purgeErr := service.PurgeExpired(ctx, time.Now().UTC(), 100); purgeErr != nil && logger != nil {
 		logger.WarnContext(ctx, "memory expiry failed", "error", purgeErr, "turn_id", req.TurnID)
 	}
-	if summaryModel != nil && summarizer != nil {
+	return err
+}
+
+func runAfterTurn(ctx context.Context, service *Service, summaryModel *SummaryModel, summarizer Summarizer, logger *slog.Logger, req *turn.TurnRequest, events []turn.Event) error {
+	err := runAfterTurnProjection(ctx, service, logger, req, events)
+	if req != nil && summaryModel != nil && summarizer != nil {
 		if _, _, summaryErr := service.SummarizeClosedRange(ctx, req.PrincipalID, req.SessionID, summaryModel, summarizer); summaryErr != nil && logger != nil {
 			logger.WarnContext(ctx, "memory range summary failed", "error", summaryErr, "turn_id", req.TurnID)
+		}
+	}
+	return err
+}
+
+func runAfterTurnAsync(ctx context.Context, service *Service, enqueuer SummaryEnqueuer, logger *slog.Logger, req *turn.TurnRequest, events []turn.Event) error {
+	err := runAfterTurnProjection(ctx, service, logger, req, events)
+	if req != nil && enqueuer != nil {
+		if !enqueuer.Enqueue(req.PrincipalID, req.SessionID) && logger != nil {
+			logger.DebugContext(ctx, "memory range summary queue full", "component", "memory", "session_id", req.SessionID, "turn_id", req.TurnID)
 		}
 	}
 	return err
@@ -62,7 +77,11 @@ func (m *Module) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []
 	if m == nil {
 		return fault.New(ErrorCodeInvalidArgument, "memory module must not be nil")
 	}
-	return runAfterTurn(ctx, m.service, m.summaryModel, m.summarizer, m.logger, req, events)
+	var enqueuer SummaryEnqueuer
+	if m.summaryWorker != nil {
+		enqueuer = m.summaryWorker
+	}
+	return runAfterTurnAsync(ctx, m.service, enqueuer, m.logger, req, events)
 }
 
 func NewTurnHook(service *Service, summaryModel *SummaryModel, summarizer Summarizer, logger *slog.Logger) turn.TurnHook {
@@ -71,6 +90,14 @@ func NewTurnHook(service *Service, summaryModel *SummaryModel, summarizer Summar
 		summaryModel: summaryModel,
 		summarizer:   summarizer,
 		logger:       logger,
+	}
+}
+
+func NewAsyncTurnHook(service *Service, enqueuer SummaryEnqueuer, logger *slog.Logger) turn.TurnHook {
+	return &asyncTurnHook{
+		service:  service,
+		enqueuer: enqueuer,
+		logger:   logger,
 	}
 }
 
@@ -83,4 +110,14 @@ type turnHook struct {
 
 func (h *turnHook) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error {
 	return runAfterTurn(ctx, h.service, h.summaryModel, h.summarizer, h.logger, req, events)
+}
+
+type asyncTurnHook struct {
+	service  *Service
+	enqueuer SummaryEnqueuer
+	logger   *slog.Logger
+}
+
+func (h *asyncTurnHook) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error {
+	return runAfterTurnAsync(ctx, h.service, h.enqueuer, h.logger, req, events)
 }
