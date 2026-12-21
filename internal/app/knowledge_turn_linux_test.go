@@ -219,8 +219,11 @@ knowledge:
 	if strings.Contains(ownerCapture.joined(), knowledge.ContextStart) {
 		t.Fatalf("on_demand owner turn injected knowledge passage: %q", ownerCapture.joined())
 	}
-	if !strings.Contains(ownerCapture.system, "Attached collections: faq, hr-docs, support.") || !strings.Contains(ownerCapture.system, "kb_search") {
-		t.Fatalf("on_demand owner system instruction missing collection hint: %q", ownerCapture.system)
+	if !strings.Contains(ownerCapture.joined(), "Attached collections: faq, hr-docs, support.") || !strings.Contains(ownerCapture.joined(), "kb_search") {
+		t.Fatalf("on_demand owner ephemeral prompt missing collection hint: %q", ownerCapture.joined())
+	}
+	if strings.Contains(ownerCapture.system, "Attached collections:") {
+		t.Fatalf("on_demand owner dynamic collection hint mutated system instruction: %q", ownerCapture.system)
 	}
 
 	rig.turn(t, "lobby", principal.ClassPublic, "What is the refund policy?")
@@ -228,8 +231,9 @@ knowledge:
 		t.Fatalf("public retrieved = %+v, want skipped_on_demand", got)
 	}
 	publicCapture := rig.model.last(t)
-	if strings.Contains(publicCapture.system, "Attached collections:") || strings.Contains(publicCapture.system, "hr-docs") {
-		t.Fatalf("on_demand public system instruction leaked collection names: %q", publicCapture.system)
+	if strings.Contains(publicCapture.joined(), "Attached collections:") || strings.Contains(publicCapture.joined(), "hr-docs") ||
+		strings.Contains(publicCapture.system, "Attached collections:") || strings.Contains(publicCapture.system, "hr-docs") {
+		t.Fatalf("on_demand public prompt leaked collection names: system=%q contents=%q", publicCapture.system, publicCapture.joined())
 	}
 
 	rig.turn(t, "auto_bot", principal.ClassOwner, "halo")
