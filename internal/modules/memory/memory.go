@@ -475,7 +475,8 @@ func extractText(payload json.RawMessage) (string, bool) {
 	var envelope struct {
 		Content *struct {
 			Parts []struct {
-				Text string `json:"text"`
+				Text    string `json:"text"`
+				Thought bool   `json:"thought,omitempty"`
 			} `json:"parts"`
 		} `json:"content"`
 		Text    string `json:"text"`
@@ -490,6 +491,9 @@ func extractText(payload json.RawMessage) (string, bool) {
 	if envelope.Content != nil {
 		var combined strings.Builder
 		for _, part := range envelope.Content.Parts {
+			if part.Thought {
+				continue
+			}
 			if part.Text != "" {
 				combined.WriteString(part.Text)
 			}
