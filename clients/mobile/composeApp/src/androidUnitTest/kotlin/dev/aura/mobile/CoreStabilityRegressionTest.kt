@@ -294,6 +294,54 @@ class CoreStabilityRegressionTest {
         assertNull(controller.state.value.setupWizard.error)
     }
 
+    @Test
+    fun resetSecurityModesOpensOperationConfirmWhenUnlockProofRequired() = runTest(UnconfinedTestDispatcher()) {
+        val controller = buildPairedController { path ->
+            when (path) {
+                "/v1/app/operations/security.reset" -> respond(
+                    """{"error":{"code":"unlock_proof_required","message":"hardware unlock required"}}""",
+                    HttpStatusCode.Forbidden,
+                    jsonHeaders,
+                )
+                "/v1/app/operations/security.reset/preview" -> respond(
+                    """
+                    {
+                      "operation_id":"security.reset",
+                      "request_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "preview_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                      "lines":["Reset security mode overrides to config defaults"],
+                      "empty":false,
+                      "unlock_required":true,
+                      "risk":"change",
+                      "summary":"Reset security mode overrides to config defaults",
+                      "input":{},
+                      "unlock_challenge":{
+                        "nonce":"nonce-reset-1",
+                        "device_id":"dev_test",
+                        "operation_id":"security.reset",
+                        "request_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "preview_digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "expires_at":"2026-12-22T00:00:00Z"
+                      }
+                    }
+                    """.trimIndent(),
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+            }
+        }
+
+        controller.resetSecurityModes()
+        runCurrent()
+
+        val confirm = controller.state.value.confirmingOperation
+        assertNotNull(confirm)
+        assertEquals("security.reset", confirm?.operationId)
+        assertTrue(confirm?.preview?.unlockRequired == true)
+        assertNull(controller.state.value.reviewerSafety.busyAction)
+    }
+
     private suspend fun TestScope.buildPairedController(
         handler: io.ktor.client.engine.mock.MockRequestHandleScope.(String) -> io.ktor.client.request.HttpResponseData,
     ): AuraAppController {

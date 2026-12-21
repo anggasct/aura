@@ -171,6 +171,17 @@ const (
 	stepDrive
 )
 
+func (r *Runner) checkHaltGate(ctx context.Context) error {
+	if r.haltGate == nil {
+		return nil
+	}
+	halted, err := r.haltGate.IsHalted(ctx, r.principal)
+	if err != nil || halted {
+		return Errorf(ErrorCodeUnavailable, "scheduled execution blocked: owner constitution is halted")
+	}
+	return nil
+}
+
 func (r *Runner) Handle(ctx context.Context, inv durable.Invocation) error {
 	if ctx == nil {
 		return Errorf(ErrorCodeInvalidArgument, "context must not be nil")
@@ -178,17 +189,17 @@ func (r *Runner) Handle(ctx context.Context, inv durable.Invocation) error {
 	if inv == nil {
 		return Errorf(ErrorCodeInvalidArgument, "invocation must not be nil")
 	}
-	if r.haltGate != nil {
-		halted, err := r.haltGate.IsHalted(ctx, r.principal)
-		if err != nil || halted {
-			return Errorf(ErrorCodeUnavailable, "scheduled execution blocked: owner constitution is halted")
-		}
+	if err := r.checkHaltGate(ctx); err != nil {
+		return err
 	}
 	fire, err := decodeFire(inv.Payload())
 	if err != nil {
 		return err
 	}
 	if err := inv.Sleep(max(fire.Instant.Sub(r.now()), 0)); err != nil {
+		return err
+	}
+	if err := r.checkHaltGate(ctx); err != nil {
 		return err
 	}
 	if r.leaderGate != nil {
@@ -332,6 +343,9 @@ func (r *Runner) admitScheduledFire(ctx context.Context, inv durable.Invocation,
 			if err := ctx.Err(); err != nil {
 				return stepEnd, Occurrence{}, err
 			}
+			if err := r.checkHaltGate(ctx); err != nil {
+				return stepEnd, Occurrence{}, err
+			}
 			refreshed, live, err := r.liveJob(ctx, job.ID)
 			if err != nil || !live {
 				return stepEnd, Occurrence{}, err
@@ -425,6 +439,9 @@ func (r *Runner) evaluateTrigger(ctx context.Context, inv durable.Invocation, jo
 }
 
 func (r *Runner) drive(ctx context.Context, inv durable.Invocation, occurrence *Occurrence) error {
+	if err := r.checkHaltGate(ctx); err != nil {
+		return err
+	}
 	job, found, err := r.jobs.Job(ctx, occurrence.JobID)
 	if err != nil {
 		return err
@@ -554,6 +571,9 @@ func (r *Runner) submitTurn(ctx context.Context, inv durable.Invocation, sub *su
 }
 
 func (r *Runner) decideTurn(ctx context.Context, sub *submission) ([]byte, error) {
+	if err := r.checkHaltGate(ctx); err != nil {
+		return nil, err
+	}
 	job, found, err := r.jobs.Job(ctx, sub.occurrence.JobID)
 	if err != nil {
 		return nil, err

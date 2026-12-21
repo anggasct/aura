@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +29,7 @@ type SetupClaimInput struct {
 	PublicKeyAlg          string
 	PublicKeyB64          string
 	RequestedCapabilities []string
+	ListenAddress         string
 }
 
 type SetupClaimResult struct {
@@ -168,7 +171,7 @@ func (s *Store) ClaimSetupOwner(ctx context.Context, devices *appdevice.Store, i
 		if err != nil {
 			return err
 		}
-		if err := s.ensureAppChannelEnabledOnClaim(txCtx, conn, dev.ID); err != nil {
+		if err := s.ensureAppChannelEnabledOnClaim(txCtx, conn, dev.ID, in.ListenAddress); err != nil {
 			return err
 		}
 		out = &SetupClaimResult{
@@ -183,7 +186,16 @@ func (s *Store) ClaimSetupOwner(ctx context.Context, devices *appdevice.Store, i
 	return out, nil
 }
 
-func (s *Store) ensureAppChannelEnabledOnClaim(ctx context.Context, conn dbsqlite.Querier, deviceID string) error {
+func validPersistedListenAddress(addr string) bool {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil || strings.TrimSpace(host) == "" {
+		return false
+	}
+	port, err := strconv.Atoi(portStr)
+	return err == nil && port >= 1 && port <= 65535
+}
+
+func (s *Store) ensureAppChannelEnabledOnClaim(ctx context.Context, conn dbsqlite.Querier, deviceID, listenAddress string) error {
 	current, err := loadActiveState(ctx, conn)
 	if err != nil {
 		return err
@@ -218,7 +230,11 @@ func (s *Store) ensureAppChannelEnabledOnClaim(ctx context.Context, conn dbsqlit
 	enabled, isBool := appMap["enabled"].(bool)
 	existingURL, hasURL := appMap["public_base_url"].(string)
 	hasNonEmptyURL := hasURL && strings.TrimSpace(existingURL) != ""
-	if isBool && enabled && hasNonEmptyURL {
+	existingListen, hasListen := appMap["listen_address"].(string)
+	hasNonEmptyListen := hasListen && strings.TrimSpace(existingListen) != ""
+	trimmedListen := strings.TrimSpace(listenAddress)
+	wantListen := !hasNonEmptyListen && validPersistedListenAddress(trimmedListen)
+	if isBool && enabled && hasNonEmptyURL && !wantListen {
 		return nil
 	}
 	patchApp := map[string]any{}
@@ -226,8 +242,12 @@ func (s *Store) ensureAppChannelEnabledOnClaim(ctx context.Context, conn dbsqlit
 		appMap["enabled"] = true
 		patchApp["enabled"] = true
 	}
+	if wantListen {
+		appMap["listen_address"] = trimmedListen
+		patchApp["listen_address"] = trimmedListen
+	}
 	if !hasNonEmptyURL {
-		defaultBaseURL := "http://127.0.0.1:8285"
+		defaultBaseURL := ResolveSetupBaseURL("", trimmedListen)
 		if len(s.webauthnOrigins) > 0 && strings.TrimSpace(s.webauthnOrigins[0]) != "" {
 			defaultBaseURL = strings.TrimSpace(s.webauthnOrigins[0])
 		}

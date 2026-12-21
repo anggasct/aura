@@ -15435,7 +15435,7 @@
       "risk": "change",
       "preview": false,
       "confirmation": "",
-      "fresh_approval": false,
+      "fresh_approval": true,
       "surfaces": [
         "chat",
         "cli"
@@ -15474,7 +15474,7 @@
       "risk": "change",
       "preview": false,
       "confirmation": "",
-      "fresh_approval": false,
+      "fresh_approval": true,
       "surfaces": [
         "chat",
         "cli"
@@ -15502,7 +15502,7 @@
       "risk": "change",
       "preview": false,
       "confirmation": "",
-      "fresh_approval": false,
+      "fresh_approval": true,
       "surfaces": [
         "chat",
         "cli"

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
@@ -14,6 +15,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/security"
 )
 
 type operationPreviewPayload struct {
@@ -252,6 +254,40 @@ func isReadOnlyRewindInvocation(operationID string, rawInput json.RawMessage) bo
 	return strings.TrimSpace(in.Target) == "" || in.DryRun
 }
 
+func validateSecurityOperationPolicy(w http.ResponseWriter, dev *appdevice.Device, operationID string, rawInput json.RawMessage) bool {
+	if operationID != "security.sandbox" {
+		return true
+	}
+	var in struct {
+		Mode string `json:"mode"`
+		TTL  string `json:"ttl"`
+	}
+	if err := json.Unmarshal(rawInput, &in); err != nil {
+		return true
+	}
+	if !strings.EqualFold(strings.TrimSpace(in.Mode), string(security.SandboxModeNone)) {
+		return true
+	}
+	rawTTL := strings.TrimSpace(in.TTL)
+	if rawTTL == "" {
+		if dev != nil && dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+			return true
+		}
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "permanent sandbox_mode=none requires config_admin capability or a bounded ttl")
+		return false
+	}
+	parsed, err := time.ParseDuration(rawTTL)
+	if err != nil {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "sandbox ttl must be a valid duration such as 15m, 30m, or 1h")
+		return false
+	}
+	if err := security.ValidateBoundedSandboxTTL(parsed); err != nil {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, err.Error())
+		return false
+	}
+	return true
+}
+
 func (h *Handler) handleOperationExecute(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, operationID string) {
 	var body operationExecutePayload
 	if !decodeJSONBody(w, r, &body) {
@@ -295,6 +331,9 @@ func (h *Handler) handleOperationExecute(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		writeOperationError(w, err)
+		return
+	}
+	if !validateSecurityOperationPolicy(w, dev, operationID, confirmed.Input) {
 		return
 	}
 	exec := &operation.ChatExecution{

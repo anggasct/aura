@@ -5,10 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	appchannel "github.com/anggasct/aura/internal/channels/app"
@@ -351,4 +354,68 @@ func TestYAMLFreeClaimedBootFallbackAndExplicitDisable(t *testing.T) {
 			t.Fatal("Channels.App.Enabled = true despite explicit SQLite channels.app.enabled=false")
 		}
 	})
+}
+
+func TestBuildSetupControlServiceEmitsLocalhostCardURLForLoopback(t *testing.T) {
+	ctx := t.Context()
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "data")
+
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("AURA_CONFIG", "")
+	t.Setenv("AURA_STORAGE_PATH", dataDir)
+
+	loaded, err := appconfig.Load("")
+	if err != nil {
+		t.Fatalf("appconfig.Load: %v", err)
+	}
+	loaded.Config.Channels.App.ListenAddress = "127.0.0.1:8285"
+	loaded.Config.Channels.App.PublicBaseURL = ""
+
+	db, err := openStorage(ctx, loaded.Config)
+	if err != nil {
+		t.Fatalf("openStorage: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	identity, err := appdevice.LoadOrCreateIdentity(dataDir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
+	appStore := appdevice.NewStore(&appdevice.StoreOptions{DB: db, Identity: identity})
+
+	origStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stderr = w
+	t.Cleanup(func() {
+		os.Stderr = origStderr
+		_ = r.Close()
+		_ = w.Close()
+	})
+
+	clock := func() time.Time { return time.Date(2026, 12, 21, 16, 0, 0, 0, time.UTC) }
+	svc, err := buildSetupControlService(ctx, loaded.Config, db, appStore, identity, clock, slog.New(slog.DiscardHandler))
+	_ = w.Close()
+	os.Stderr = origStderr
+	if err != nil {
+		t.Fatalf("buildSetupControlService: %v", err)
+	}
+	if svc == nil {
+		t.Fatal("buildSetupControlService returned nil service")
+	}
+	cardBytes, readErr := io.ReadAll(r)
+	if readErr != nil {
+		t.Fatalf("read captured stderr: %v", readErr)
+	}
+	card := string(cardBytes)
+	if !strings.Contains(card, "http://localhost:8285/setup?token=") {
+		t.Fatalf("setup card missing localhost URL for loopback bind:\n%s", card)
+	}
+	if strings.Contains(card, "http://127.0.0.1:8285/setup") {
+		t.Fatalf("setup card must not emit raw 127.0.0.1 URL:\n%s", card)
+	}
 }

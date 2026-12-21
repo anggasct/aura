@@ -91,6 +91,7 @@ func (s *SetupService) Claim(ctx context.Context, req *SetupClaimRequest) (*Setu
 		PublicKeyAlg:          req.PublicKeyAlg,
 		PublicKeyB64:          req.PublicKeyB64,
 		RequestedCapabilities: req.RequestedCapabilities,
+		ListenAddress:         s.listenAddress,
 	})
 	if err != nil {
 		return nil, err

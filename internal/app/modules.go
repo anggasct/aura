@@ -15974,8 +15974,8 @@ func (a *selfImproveApprovalsAdapter) OpenCard(ctx context.Context, card *durabl
 	if err := a.store.CreateCard(ctx, card); err != nil {
 		return err
 	}
-	if a.bridge != nil && a.bridge.push != nil {
-		_ = a.bridge.push.EnqueueForOwner(ctx, principal.OwnerID, appdevice.PushEventApproval, card.TokenID, appdevice.PushPriorityUrgent, "approval:"+card.TokenID)
+	if a.bridge != nil {
+		a.bridge.NotifyExternalCardOpened(ctx, card)
 	}
 	return nil
 }
@@ -18087,6 +18087,7 @@ type nodesModuleWiring struct {
 	identity          *appdevice.ServerIdentity
 	transport         nodes.Transport
 	approvalCards     durable.ApprovalCardStore
+	onApprovalOpened  func(ctx context.Context, card *durable.ApprovalCard)
 	artifacts         storage.ArtifactStore
 	registry          *auraagent.Registry
 	haltGate          nodes.HaltGate
@@ -18103,8 +18104,9 @@ func buildNodesModule(w *nodesModuleWiring) (*nodes.Module, error) {
 	}
 	var pushCallback func(ctx context.Context, deviceID, reason string)
 	store, err := nodes.NewStore(w.db, nodes.StoreOptions{
-		ApprovalCards: w.approvalCards,
-		Clock:         w.clock,
+		ApprovalCards:    w.approvalCards,
+		OnApprovalOpened: w.onApprovalOpened,
+		Clock:            w.clock,
 		OnPolicyUpdated: func(ctx context.Context, deviceID, reason string) {
 			if pushCallback != nil {
 				pushCallback(ctx, deviceID, reason)
@@ -20233,6 +20235,12 @@ func applyAppChannelBootstrapPolicy(ctx context.Context, db *sql.DB, result *app
 	}
 	if shouldKeepAppChannelEnabledOnClaimedYAMLFreeBoot(ctx, db, result, cfg) {
 		cfg.Channels.App.Enabled = true
+		if strings.TrimSpace(cfg.Channels.App.ListenAddress) == "" {
+			cfg.Channels.App.ListenAddress = resolveBootstrapListenAddress(cfg)
+		}
+		if strings.TrimSpace(cfg.Channels.App.PublicBaseURL) == "" {
+			cfg.Channels.App.PublicBaseURL = configcontrol.ResolveSetupBaseURL("", cfg.Channels.App.ListenAddress)
+		}
 	}
 	return false
 }
@@ -20364,10 +20372,7 @@ func buildSetupControlService(
 			return nil, tokErr
 		}
 		if tokErr == nil {
-			baseURL := publicBaseURL
-			if baseURL == "" {
-				baseURL = "http://" + listenAddr
-			}
+			baseURL := configcontrol.ResolveSetupBaseURL(publicBaseURL, listenAddr)
 			deepLink, localURL := configcontrol.BuildSetupURIs(baseURL, identity.Fingerprint(), token)
 			card := configcontrol.FormatSetupCard(deepLink, localURL, identity.Fingerprint(), expiresAt)
 			if logger != nil {

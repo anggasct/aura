@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/secret"
@@ -15,21 +16,22 @@ import (
 )
 
 type Deps struct {
-	Config         Config
-	DB             *sql.DB
-	Resolver       egress.Resolver
-	VirtualBackend DesktopBackend
-	NodeBackend    DesktopBackend
-	NodeInspector  NodeDeviceInspector
-	Artifacts      storage.ArtifactStore
-	ApprovalCards  ApprovalCardCreator
-	SecretSource   secret.Source
-	VaultResolver  VaultSecretResolver
-	Hub            *turn.SessionHub
-	AgentBin       string
-	Meter          metric.Meter
-	Logger         *slog.Logger
-	Now            func() time.Time
+	Config           Config
+	DB               *sql.DB
+	Resolver         egress.Resolver
+	VirtualBackend   DesktopBackend
+	NodeBackend      DesktopBackend
+	NodeInspector    NodeDeviceInspector
+	Artifacts        storage.ArtifactStore
+	ApprovalCards    ApprovalCardCreator
+	OnApprovalOpened func(ctx context.Context, card *durable.ApprovalCard)
+	SecretSource     secret.Source
+	VaultResolver    VaultSecretResolver
+	Hub              *turn.SessionHub
+	AgentBin         string
+	Meter            metric.Meter
+	Logger           *slog.Logger
+	Now              func() time.Time
 }
 
 type Module struct {
@@ -56,19 +58,20 @@ func New(deps *Deps) (*Module, error) {
 		vBackend = NewVirtualDesktopBackendWithOptions(&deps.Config.Virtual, deps.Config.Perception.MaskPaddingPx, deps.Config.Preview, deps.Resolver, deps.AgentBin, deps.Now)
 	}
 	svc, err := NewService(&ServiceDeps{
-		Config:         deps.Config,
-		Store:          store,
-		VirtualBackend: vBackend,
-		NodeBackend:    deps.NodeBackend,
-		NodeInspector:  deps.NodeInspector,
-		Artifacts:      deps.Artifacts,
-		ApprovalCards:  deps.ApprovalCards,
-		SecretSource:   deps.SecretSource,
-		VaultResolver:  deps.VaultResolver,
-		Hub:            deps.Hub,
-		Telemetry:      tel,
-		Logger:         deps.Logger,
-		Now:            deps.Now,
+		Config:           deps.Config,
+		Store:            store,
+		VirtualBackend:   vBackend,
+		NodeBackend:      deps.NodeBackend,
+		NodeInspector:    deps.NodeInspector,
+		Artifacts:        deps.Artifacts,
+		ApprovalCards:    deps.ApprovalCards,
+		OnApprovalOpened: deps.OnApprovalOpened,
+		SecretSource:     deps.SecretSource,
+		VaultResolver:    deps.VaultResolver,
+		Hub:              deps.Hub,
+		Telemetry:        tel,
+		Logger:           deps.Logger,
+		Now:              deps.Now,
 	})
 	if err != nil {
 		return nil, err

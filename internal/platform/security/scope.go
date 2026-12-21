@@ -64,6 +64,13 @@ func ValidateSandboxTTL(ttl time.Duration) error {
 	return nil
 }
 
+func ValidateBoundedSandboxTTL(ttl time.Duration) error {
+	if ttl < MinSandboxTTL || ttl > MaxSandboxTTL {
+		return Errorf(ErrorCodeInvalidArgument, "sandbox ttl must be between 1m and 24h")
+	}
+	return nil
+}
+
 func cloneTimePtr(t *time.Time) *time.Time {
 	if t == nil || t.IsZero() {
 		return nil

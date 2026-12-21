@@ -23,16 +23,18 @@ const (
 )
 
 type Store struct {
-	db              *sql.DB
-	approvalCards   durable.ApprovalCardStore
-	clock           func() time.Time
-	onPolicyUpdated func(ctx context.Context, deviceID, reason string)
+	db               *sql.DB
+	approvalCards    durable.ApprovalCardStore
+	onApprovalOpened func(ctx context.Context, card *durable.ApprovalCard)
+	clock            func() time.Time
+	onPolicyUpdated  func(ctx context.Context, deviceID, reason string)
 }
 
 type StoreOptions struct {
-	ApprovalCards   durable.ApprovalCardStore
-	Clock           func() time.Time
-	OnPolicyUpdated func(ctx context.Context, deviceID, reason string)
+	ApprovalCards    durable.ApprovalCardStore
+	OnApprovalOpened func(ctx context.Context, card *durable.ApprovalCard)
+	Clock            func() time.Time
+	OnPolicyUpdated  func(ctx context.Context, deviceID, reason string)
 }
 
 func NewStore(db *sql.DB, opts StoreOptions) (*Store, error) {
@@ -44,10 +46,11 @@ func NewStore(db *sql.DB, opts StoreOptions) (*Store, error) {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
 	return &Store{
-		db:              db,
-		approvalCards:   opts.ApprovalCards,
-		clock:           clock,
-		onPolicyUpdated: opts.OnPolicyUpdated,
+		db:               db,
+		approvalCards:    opts.ApprovalCards,
+		onApprovalOpened: opts.OnApprovalOpened,
+		clock:            clock,
+		onPolicyUpdated:  opts.OnPolicyUpdated,
 	}, nil
 }
 
@@ -1116,6 +1119,9 @@ func (s *Store) CreateEnableRequest(ctx context.Context, deviceID, capabilityID,
 	if err != nil {
 		return nil, nil, err
 	}
+	if s.onApprovalOpened != nil && s.approvalCards != nil {
+		s.onApprovalOpened(ctx, card)
+	}
 	return &EnableRequestRecord{
 		ID:                  reqID,
 		DeviceID:            deviceID,
@@ -1463,6 +1469,9 @@ func (s *Store) CreateWorkspaceApprovalRequest(ctx context.Context, deviceID, al
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	if s.onApprovalOpened != nil && s.approvalCards != nil {
+		s.onApprovalOpened(ctx, card)
 	}
 	ws.ApprovalTokenID = tokenID
 	ws.UpdatedAt = nowStr

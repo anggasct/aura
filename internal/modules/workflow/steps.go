@@ -90,7 +90,7 @@ func (e *stepExecution) runStep(ctx context.Context, step *StepSpec, done map[st
 			e.exhaustBudget(ctx, step, update.Attempt, "max_tokens")
 			return
 		}
-		if update.ErrorCode == "" {
+		if update.Status == StepSucceeded && update.ErrorCode == "" {
 			if err := e.sinkOutput(ctx, update); err != nil {
 				if terminalErr := e.terminal(ctx, step.ID, &stepUpdate{Status: StepFailed, Attempt: update.Attempt, ErrorCode: string(ErrorCodeStepFailed), Detail: err.Error(), EndedAt: nowPtr()}); terminalErr != nil {
 					err = errors.Join(err, terminalErr)
@@ -104,6 +104,9 @@ func (e *stepExecution) runStep(ctx context.Context, step *StepSpec, done map[st
 			}
 			e.recordSuccess(step.ID, update)
 			return
+		}
+		if update.ErrorCode == "" {
+			update.ErrorCode = string(ErrorCodeStepFailed)
 		}
 		if attempt >= step.Retry.Attempts || finalFailure(update.ErrorCode) {
 			if err := e.terminal(ctx, step.ID, update); err != nil {
@@ -167,7 +170,7 @@ func (e *stepExecution) executeAttempt(ctx context.Context, step *StepSpec, atte
 		defer e.interpreter.release()
 	}
 
-	attemptCtx, cancel := context.WithTimeout(ctx, step.Timeout)
+	attemptCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	result := make(chan *stepUpdate, 1)
 	go func() {
@@ -248,6 +251,13 @@ func (e *stepExecution) originFor(stepID string) RunOrigin {
 	return origin
 }
 
+func waitCancelErrorCode(ctx context.Context) ErrorCode {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return ErrorCodeStepTimeout
+	}
+	return ErrorCodeStepFailed
+}
+
 func failureCode(err error) ErrorCode {
 	if coded, ok := fault.CodeOf[ErrorCode](err); ok {
 		return coded
@@ -296,7 +306,7 @@ func (e *stepExecution) runWaitStep(ctx context.Context, step *StepSpec, attempt
 	payload, ok := e.awaitSignal(ctx, "wait."+step.ID)
 	e.resumeRun(ctx, step.ID)
 	if !ok {
-		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: "", EndedAt: nowPtr(), Detail: errWaitCancelled.Error()}
+		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(waitCancelErrorCode(ctx)), EndedAt: nowPtr(), Detail: errWaitCancelled.Error()}
 	}
 	tainted, private := e.labels.outputOf(step, e.origin.Tainted, reportedLabels{tainted: true})
 	return &stepUpdate{Status: StepSucceeded, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload, Tainted: tainted, Private: private}
@@ -312,7 +322,7 @@ func (e *stepExecution) runApprovalStep(ctx context.Context, step *StepSpec, att
 	payload, ok := e.awaitSignal(ctx, "approval."+step.ID)
 	e.resumeRun(ctx, step.ID)
 	if !ok {
-		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, EndedAt: nowPtr(), Detail: errWaitCancelled.Error()}
+		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(waitCancelErrorCode(ctx)), EndedAt: nowPtr(), Detail: errWaitCancelled.Error()}
 	}
 	parsed, err := parseApprovalSignal(payload)
 	if err != nil {

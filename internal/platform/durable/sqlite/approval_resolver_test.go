@@ -618,3 +618,126 @@ func TestApprovalCardScrubbingAcrossTerminalAndClosurePaths(t *testing.T) {
 		}
 	})
 }
+
+type acceptAllUnlockVerifier struct{}
+
+func (acceptAllUnlockVerifier) VerifyAndConsume(context.Context, *durable.ApprovalUnlockVerifyRequest) error {
+	return nil
+}
+
+func TestApprovalResolverClosesAppChannelCardWithoutDeliveryRows(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+
+	t.Run("resolve invokes CloseCard for app channel card with empty delivery message id", func(t *testing.T) {
+		clock := durabletest.NewManualClock(base)
+		rt, db := newApprovalTestRuntime(t, clock)
+		store := NewApprovalCardStore(db)
+		closer := &fakeCardCloser{db: db}
+		resolver := NewApprovalResolverWithOptions(&ApprovalResolverOptions{
+			DB:             db,
+			Runtime:        rt,
+			Clock:          clock,
+			Closer:         closer,
+			UnlockVerifier: acceptAllUnlockVerifier{},
+		})
+
+		card := &durable.ApprovalCard{
+			TokenID:         "app-ext-resolve-1",
+			ApprovalID:      "self_improve:prop-1",
+			Kind:            durable.ApprovalKindSelfImprove,
+			RiskClass:       durable.ApprovalRiskTrustGrant,
+			FreshApproval:   true,
+			SessionID:       "self_improve:prop-1",
+			TurnID:          "prop-1",
+			ToolName:        "improve.decide",
+			ToolVersion:     "v1",
+			ArgumentsDigest: strings.Repeat("b", 64),
+			Requester:       "owner",
+			RequesterClass:  "owner",
+			PersonaID:       "main",
+			Channel:         durable.ApprovalChannelApp,
+			OwnerActor:      "owner",
+			CardText:        "Approve self-improvement",
+			State:           durable.ApprovalCardStatePending,
+			CreatedAt:       base,
+			ExpiresAt:       base.Add(30 * time.Minute),
+		}
+		if err := store.CreateCard(t.Context(), card); err != nil {
+			t.Fatalf("CreateCard: %v", err)
+		}
+
+		res, err := resolver.Resolve(t.Context(), &durable.ResolveApprovalCardRequest{
+			TokenID:     card.TokenID,
+			Action:      durable.ApprovalActionApprove,
+			Channel:     durable.ApprovalChannelApp,
+			Actor:       "owner",
+			DeviceID:    "dev-owner-1",
+			UnlockProof: &durable.ApprovalUnlockProof{Nonce: "n1", SigFormat: "ed25519", SignatureB64: "sig"},
+		})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if res.Decision != durable.ApprovalDecisionApproved {
+			t.Fatalf("decision = %q, want approved", res.Decision)
+		}
+		closer.mu.Lock()
+		closedCount := len(closer.closed)
+		var closedCard durable.ApprovalCard
+		if closedCount > 0 {
+			closedCard = closer.closed[0]
+		}
+		closer.mu.Unlock()
+		if closedCount != 1 || closedCard.TokenID != card.TokenID || closedCard.State != durable.ApprovalCardStateResolved {
+			t.Fatalf("closer.closed = %d (%+v), want 1 resolved card", closedCount, closedCard)
+		}
+	})
+
+	t.Run("expire invokes CloseCard for app channel card with empty delivery message id", func(t *testing.T) {
+		clock := durabletest.NewManualClock(base)
+		rt, db := newApprovalTestRuntime(t, clock)
+		store := NewApprovalCardStore(db)
+		closer := &fakeCardCloser{db: db}
+		resolver := NewApprovalResolver(db, rt, clock, nil, nil, closer)
+
+		card := &durable.ApprovalCard{
+			TokenID:         "app-ext-expire-1",
+			ApprovalID:      "desktop_policy:dev-1",
+			Kind:            durable.ApprovalKindDeviceGrant,
+			RiskClass:       durable.ApprovalRiskTrustGrant,
+			FreshApproval:   true,
+			SessionID:       "system/desktop_policy/req-1",
+			TurnID:          "req-1",
+			ToolName:        "desktop.policy.dev-1",
+			ToolVersion:     "v1",
+			ArgumentsDigest: strings.Repeat("c", 64),
+			Requester:       "owner",
+			RequesterClass:  "owner",
+			PersonaID:       "main",
+			Channel:         durable.ApprovalChannelApp,
+			OwnerActor:      "owner",
+			CardText:        "Enable desktop policy",
+			State:           durable.ApprovalCardStatePending,
+			CreatedAt:       base,
+			ExpiresAt:       base.Add(10 * time.Minute),
+		}
+		if err := store.CreateCard(t.Context(), card); err != nil {
+			t.Fatalf("CreateCard: %v", err)
+		}
+
+		transitioned, updated, err := resolver.ExpireOrCancel(t.Context(), card.TokenID, durable.ApprovalCardStateExpired, base.Add(15*time.Minute))
+		if err != nil || !transitioned || updated == nil {
+			t.Fatalf("ExpireOrCancel = (%v, %+v, %v)", transitioned, updated, err)
+		}
+		closer.mu.Lock()
+		closedCount := len(closer.closed)
+		var closedCard durable.ApprovalCard
+		if closedCount > 0 {
+			closedCard = closer.closed[0]
+		}
+		closer.mu.Unlock()
+		if closedCount != 1 || closedCard.TokenID != card.TokenID || closedCard.State != durable.ApprovalCardStateExpired {
+			t.Fatalf("closer.closed = %d (%+v), want 1 expired card", closedCount, closedCard)
+		}
+	})
+}
