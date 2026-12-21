@@ -93,6 +93,8 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
   const [pendingPasskeySession, setPendingPasskeySession] = useState<WebSessionResponse | null>(null);
   const [enrollingPasskey, setEnrollingPasskey] = useState(false);
 
+  const onAuthenticatedRef = useRef(onAuthenticated);
+  onAuthenticatedRef.current = onAuthenticated;
   const unmountedRef = useRef(false);
   const qrAttemptRef = useRef(0);
   const pendingQrRef = useRef<{ loginId: string; pollToken: string } | null>(null);
@@ -156,9 +158,9 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
         setPhase(null);
         return;
       }
-      await onAuthenticated();
+      await onAuthenticatedRef.current();
     },
-    [abortConditionalPasskey, cancelPendingQr, clearPollSleep, onAuthenticated],
+    [abortConditionalPasskey, cancelPendingQr, clearPollSleep],
   );
 
   const startQrSession = useCallback(async () => {
@@ -226,7 +228,7 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
           if (status.session) {
             await handleSessionEstablished(status.session);
           } else {
-            await onAuthenticated();
+            await onAuthenticatedRef.current();
           }
           return;
         }
@@ -251,7 +253,7 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
       setQrState('error');
       setQrError(err instanceof Error ? err.message : 'Unable to start QR sign-in');
     }
-  }, [cancelPendingQr, clearPollSleep, client, handleSessionEstablished, onAuthenticated, waitForPollTick]);
+  }, [cancelPendingQr, clearPollSleep, client, handleSessionEstablished, waitForPollTick]);
 
   useEffect(() => {
     unmountedRef.current = false;
@@ -277,7 +279,7 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
   }, [abortConditionalPasskey, cancelPendingQr, clearPollSleep, startQrSession]);
 
   useEffect(() => {
-    if (qrState !== 'pending' || qrDeadlineMs <= 0) {
+    if (pendingPasskeySession || qrState !== 'pending' || qrDeadlineMs <= 0) {
       return;
     }
     const timer = setInterval(() => {
@@ -291,7 +293,7 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [cancelPendingQr, clearPollSleep, qrDeadlineMs, qrState]);
+  }, [cancelPendingQr, clearPollSleep, pendingPasskeySession, qrDeadlineMs, qrState]);
 
   useEffect(() => {
     if (pendingPasskeySession || !isWebAuthnSupported()) {
@@ -415,7 +417,7 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
       const creation = await client.beginWebAuthnRegistration();
       const attestation = await createWebAuthnCredential(creation);
       await client.finishWebAuthnRegistration(attestation);
-      await onAuthenticated();
+      await onAuthenticatedRef.current();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Passkey enrollment failed');
     } finally {
@@ -470,7 +472,7 @@ export function LoginScreen({ client, onAuthenticated, onNavigate }: LoginScreen
               type="button"
               className="btn"
               style={{ minHeight: 44 }}
-              onClick={() => void onAuthenticated()}
+              onClick={() => void onAuthenticatedRef.current()}
               disabled={enrollingPasskey}
             >
               Skip &amp; Open Workspace

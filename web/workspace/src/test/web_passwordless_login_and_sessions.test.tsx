@@ -382,6 +382,60 @@ describe('LoginScreen passwordless QR login, Conditional UI, and CLI recovery dr
     expect(capturedSignal?.aborted).toBe(true);
   });
 
+  it('does not restart QR challenge or abort Conditional UI when parent re-renders with new callback identities', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const { mockGet } = installMockWebAuthn({
+      conditionalAvailable: true,
+      onGet: (req) =>
+        new Promise((_resolve, reject) => {
+          capturedSignal = req?.signal;
+          req?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        }),
+    });
+
+    const startMs = Date.now();
+    const bridge = new MockRuntimeBridge(
+      buildQrRoutes({
+        expiresAtMs: () => startMs + 180_000,
+        pollResponse: () => ({ login_id: 'qr_login_1', state: 'pending' }),
+      }),
+    );
+    const client = new AuraWorkspaceClient(bridge);
+
+    const { rerender, unmount } = render(
+      <LoginScreen client={client} onAuthenticated={async () => undefined} onNavigate={() => undefined} />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('4821');
+    expect(bridge.calls.filter((c) => c.path === '/v1/app/web/qr-login/start')).toHaveLength(1);
+    expect(bridge.calls.filter((c) => c.path.endsWith('/cancel'))).toHaveLength(0);
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    rerender(<LoginScreen client={client} onAuthenticated={async () => undefined} onNavigate={() => undefined} />);
+    rerender(<LoginScreen client={client} onAuthenticated={async () => undefined} onNavigate={() => undefined} />);
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('4821');
+    expect(bridge.calls.filter((c) => c.path === '/v1/app/web/qr-login/start')).toHaveLength(1);
+    expect(bridge.calls.filter((c) => c.path.endsWith('/cancel'))).toHaveLength(0);
+    expect(mockGet).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    unmount();
+  });
+
   it('auto-opens recovery code drawer for ?mode=recovery, surfaces 429 lockout without clearing input, and redeems valid code', async () => {
     window.history.replaceState({}, '', '/login?mode=recovery');
     const startMs = Date.now();
@@ -528,20 +582,22 @@ describe('/pair redirect and post-login Passkey banner in App', () => {
     clearMockWebAuthn();
   });
 
-  it('redirects /pair cleanly to /login and renders LoginScreen', async () => {
+  it('redirects /pair cleanly to /login and starts QR login exactly once across App boot re-renders', async () => {
     window.history.replaceState({}, '', '/pair');
+    let startCount = 0;
     const bridge = new MockRuntimeBridge((path, method) => {
       if (path === '/v1/app/web/qr-login/start' && method === 'POST') {
+        startCount += 1;
         return {
-          login_id: 'qr_redir_1',
-          poll_token: 'poll_redir_1',
-          qr_uri: 'aura://web-login?fp=sha256:abcd&id=qr_redir_1',
-          verification_code: '1357',
+          login_id: `qr_redir_${startCount}`,
+          poll_token: `poll_redir_${startCount}`,
+          qr_uri: `aura://web-login?fp=sha256:abcd&id=qr_redir_${startCount}`,
+          verification_code: startCount === 1 ? '1357' : '9999',
           expires_at: new Date(Date.now() + 180_000).toISOString(),
         };
       }
       if (path.endsWith('/cancel') && method === 'POST') {
-        return { login_id: 'qr_redir_1', state: 'cancelled' };
+        return { login_id: `qr_redir_${startCount}`, state: 'cancelled' };
       }
       return {};
     });
@@ -552,6 +608,8 @@ describe('/pair redirect and post-login Passkey banner in App', () => {
     await waitFor(() => expect(screen.getByTestId('login-screen')).toBeInTheDocument());
     expect(window.location.pathname).toBe('/login');
     await waitFor(() => expect(screen.getByTestId('qr-verification-code')).toHaveTextContent('1357'));
+    expect(bridge.calls.filter((c) => c.path === '/v1/app/web/qr-login/start')).toHaveLength(1);
+    expect(bridge.calls.filter((c) => c.path.endsWith('/cancel'))).toHaveLength(0);
     unmount();
   });
 

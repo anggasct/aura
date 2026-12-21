@@ -2847,6 +2847,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     }}
                     onSignedOutCurrent={() => {
                       transportRef.current?.close();
+                      attachTelemetryClient(null);
                       setMe(null);
                       navigate('/login');
                     }}
