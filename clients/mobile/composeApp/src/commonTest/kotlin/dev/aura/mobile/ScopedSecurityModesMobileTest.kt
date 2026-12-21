@@ -8,10 +8,14 @@ import dev.aura.mobile.protocol.ProjectSummary
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.SessionUpdatedPayload
 import dev.aura.mobile.protocol.UpdateProjectRequest
+import dev.aura.mobile.ui.state.evaluateSandboxExpiry
+import dev.aura.mobile.ui.state.formatRemainingCountdown
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class ScopedSecurityModesMobileTest {
 
@@ -65,8 +69,9 @@ class ScopedSecurityModesMobileTest {
 
         val wsPayload = AuraWireJson.decodeFromString(
             SessionUpdatedPayload.serializer(),
-            """{"session_id":"main/app/sec-1","approval_mode":"auto_safe","sandbox_mode":"none","sandbox_expires_at":"2026-12-21T11:00:00Z"}""",
+            """{"session_id":"main/app/sec-1","project_id":"proj_1","approval_mode":"auto_safe","sandbox_mode":"none","sandbox_expires_at":"2026-12-21T11:00:00Z"}""",
         )
+        assertEquals("proj_1", wsPayload.projectId)
         assertEquals("auto_safe", wsPayload.approvalMode)
         assertEquals("none", wsPayload.sandboxMode)
         assertEquals("2026-12-21T11:00:00Z", wsPayload.sandboxExpiresAt)
@@ -89,5 +94,33 @@ class ScopedSecurityModesMobileTest {
         )
         assertEquals(true, updateEncoded.contains("\"default_approval_mode\":\"bypass\""))
         assertEquals(true, updateEncoded.contains("\"default_sandbox_mode\":\"enforce\""))
+    }
+
+    @Test
+    fun sandboxExpiryCountdownFormatsRemainingTimeAndMarksExpired() {
+        val expiresAt = "2026-12-21T11:00:00Z"
+        val baseMs = 1_797_850_800_000L
+
+        val fifteenMin = evaluateSandboxExpiry(expiresAt, baseMs - 15L * 60_000L)
+        assertTrue(fifteenMin.hasExpiry)
+        assertFalse(fifteenMin.isExpired)
+        assertEquals("15m", fifteenMin.compactLabel)
+
+        val underOneMin = evaluateSandboxExpiry(expiresAt, baseMs - 40_000L)
+        assertTrue(underOneMin.hasExpiry)
+        assertFalse(underOneMin.isExpired)
+        assertEquals("<1m", underOneMin.compactLabel)
+
+        val expired = evaluateSandboxExpiry(expiresAt, baseMs + 1_000L)
+        assertTrue(expired.hasExpiry)
+        assertTrue(expired.isExpired)
+        assertEquals("", expired.compactLabel)
+
+        val noExpiry = evaluateSandboxExpiry(null, baseMs)
+        assertFalse(noExpiry.hasExpiry)
+        assertFalse(noExpiry.isExpired)
+
+        assertEquals("1h", formatRemainingCountdown(60L * 60_000L))
+        assertEquals("1h 30m", formatRemainingCountdown(90L * 60_000L))
     }
 }

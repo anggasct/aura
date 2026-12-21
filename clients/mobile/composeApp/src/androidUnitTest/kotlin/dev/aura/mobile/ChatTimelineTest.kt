@@ -394,4 +394,81 @@ class ChatTimelineTest {
         assertEquals("Latest", assertIs<ChatTimelineItem.UserMessage>(timeline[6]).text)
         assertEquals("cmd:cmd_3", assertIs<ChatTimelineItem.CommandResult>(timeline[7]).key)
     }
+
+    @Test
+    fun inProgressTurnMarksOnlyTrailingUnterminatedTurnAndHidesUnmatchedTools() {
+        val events = listOf(
+            decodeEvent("""{"ID":"u1","SessionID":"s1","Sequence":1,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"First question"}]}}}"""),
+            decodeEvent("""{"ID":"a1","SessionID":"s1","Sequence":2,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"First answer"}]}}}"""),
+            decodeEvent("""{"ID":"c1","SessionID":"s1","Sequence":3,"Author":"owner","Kind":"turn.completed","Payload":{}}"""),
+            decodeEvent("""{"ID":"u2","SessionID":"s1","Sequence":4,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"Check calendar"}]}}}"""),
+            decodeEvent("""{"ID":"a2","SessionID":"s1","Sequence":5,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"Checking your calendar..."},{"functionCall":{"name":"calendar_list"}}]}}}"""),
+        )
+
+        val timeline = buildChatTimeline(events, activeTurnRunning = true)
+        assertEquals(4, timeline.size)
+
+        val firstTurn = assertIs<ChatTimelineItem.AssistantTurn>(timeline[1])
+        assertEquals(false, firstTurn.isInProgress)
+
+        val liveTurn = assertIs<ChatTimelineItem.AssistantTurn>(timeline[3])
+        assertEquals(true, liveTurn.isInProgress)
+        assertEquals(1, liveTurn.segments.size)
+        val prelude = assertIs<AssistantSegment.Text>(liveTurn.segments[0])
+        assertEquals("Checking your calendar...", prelude.markdown)
+        assertTrue(prelude.isPrelude)
+    }
+
+    @Test
+    fun inProgressTurnGraduatesCompletedToolsWhileHidingStillRunningToolsAndMarksPrelude() {
+        val events = listOf(
+            decodeEvent("""{"ID":"u1","SessionID":"s1","Sequence":1,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"Run two tools"}]}}}"""),
+            decodeEvent("""{"ID":"a1","SessionID":"s1","Sequence":2,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"Starting lookups..."},{"functionCall":{"name":"memory_search"}},{"functionCall":{"name":"calendar_list"}}]}}}"""),
+            decodeEvent("""{"ID":"r1","SessionID":"s1","Sequence":3,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"functionResponse":{"name":"memory_search","response":{"ok":true}}}]}}}"""),
+        )
+
+        val timeline = buildChatTimeline(events, activeTurnRunning = true)
+        assertEquals(2, timeline.size)
+        val liveTurn = assertIs<ChatTimelineItem.AssistantTurn>(timeline[1])
+        assertTrue(liveTurn.isInProgress)
+        assertEquals(2, liveTurn.segments.size)
+
+        val prelude = assertIs<AssistantSegment.Text>(liveTurn.segments[0])
+        assertTrue(prelude.isPrelude)
+
+        val tools = assertIs<AssistantSegment.ToolsSummary>(liveTurn.segments[1])
+        assertEquals(1, tools.totalCalls)
+        assertEquals(listOf(CompletedToolCall("Searching memory", 1)), tools.tools)
+    }
+
+    @Test
+    fun inProgressTurnMarksEarlierTextAsPreludeWhenToolsSummaryFollowsWithoutFinalAnswer() {
+        val events = listOf(
+            decodeEvent("""{"ID":"u1","SessionID":"s1","Sequence":1,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"Check memory"}]}}}"""),
+            decodeEvent("""{"ID":"a1","SessionID":"s1","Sequence":2,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"Searching now..."},{"functionCall":{"name":"memory_search"}}]}}}"""),
+            decodeEvent("""{"ID":"r1","SessionID":"s1","Sequence":3,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"functionResponse":{"name":"memory_search","response":{"ok":true}}}]}}}"""),
+        )
+
+        val timeline = buildChatTimeline(events, activeTurnRunning = true)
+        val liveTurn = assertIs<ChatTimelineItem.AssistantTurn>(timeline[1])
+        assertTrue(liveTurn.isInProgress)
+        assertEquals(2, liveTurn.segments.size)
+        assertTrue(assertIs<AssistantSegment.Text>(liveTurn.segments[0]).isPrelude)
+        assertEquals(1, assertIs<AssistantSegment.ToolsSummary>(liveTurn.segments[1]).totalCalls)
+    }
+
+    @Test
+    fun completedTurnStaysNotInProgressWhileNextTurnStarts() {
+        val events = listOf(
+            decodeEvent("""{"ID":"u1","SessionID":"s1","Sequence":1,"Author":"user","Kind":"turn.message","Payload":{"content":{"role":"user","parts":[{"text":"Hello"}]}}}"""),
+            decodeEvent("""{"ID":"a1","SessionID":"s1","Sequence":2,"Author":"Aura","Kind":"turn.message","Payload":{"content":{"role":"model","parts":[{"text":"Hi there!"}]}}}"""),
+            decodeEvent("""{"ID":"c1","SessionID":"s1","Sequence":3,"Author":"owner","Kind":"turn.completed","Payload":{}}"""),
+        )
+
+        val timeline = buildChatTimeline(events, activeTurnRunning = true)
+        assertEquals(2, timeline.size)
+        val turn = assertIs<ChatTimelineItem.AssistantTurn>(timeline[1])
+        assertEquals(false, turn.isInProgress)
+        assertEquals(false, assertIs<AssistantSegment.Text>(turn.segments[0]).isPrelude)
+    }
 }

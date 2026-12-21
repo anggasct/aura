@@ -49,13 +49,22 @@ object AndroidCrashReporter {
     fun readPendingCrashFromDir(dir: File): ClientErrorReport? {
         val file = File(dir, PENDING_CRASH_JSON_FILE)
         if (!file.exists()) return null
+        val text = runCatching { file.readText().trim() }.getOrElse {
+            runCatching { file.delete() }
+            return null
+        }
+        if (text.isEmpty()) {
+            runCatching { file.delete() }
+            return null
+        }
         return runCatching {
-            val text = file.readText().trim()
-            if (text.isEmpty()) return null
             ClientDiagnosticsScrubber.scrubReport(
                 AuraWireJson.decodeFromString(ClientErrorReport.serializer(), text),
             )
-        }.getOrNull()
+        }.getOrElse {
+            runCatching { file.delete() }
+            null
+        }
     }
 
     fun clearPendingCrashInDir(dir: File) {
@@ -73,20 +82,18 @@ object AndroidCrashReporter {
     ) {
         val sw = StringWriter()
         throwable.printStackTrace(PrintWriter(sw))
-        val report = ClientDiagnosticsScrubber.scrubReport(
-            ClientErrorReport(
-                clientPlatform = "android",
-                kind = "uncaught_exception",
-                severity = "fatal",
-                title = "${throwable::class.simpleName ?: "Throwable"}: ${throwable.message.orEmpty()}".trim().take(240),
-                message = "Uncaught exception on thread $threadName: ${throwable.message.orEmpty()}",
-                component = throwable.stackTrace.firstOrNull()?.className?.substringAfterLast('.') ?: "AndroidCrashReporter",
-                appVersion = appVersion,
-                osVersion = osVersion,
-                stackTrace = sw.toString(),
-            ),
+        val report = ClientErrorReport(
+            clientPlatform = "android",
+            kind = "uncaught_exception",
+            severity = "fatal",
+            title = "${throwable::class.simpleName ?: "Throwable"}: ${throwable.message.orEmpty()}".trim().take(240),
+            message = "Uncaught exception on thread $threadName: ${throwable.message.orEmpty()}",
+            component = throwable.stackTrace.firstOrNull()?.className?.substringAfterLast('.') ?: "AndroidCrashReporter",
+            appVersion = appVersion,
+            osVersion = osVersion,
+            stackTrace = sw.toString(),
         )
-        val encoded = AuraWireJson.encodeToString(ClientErrorReport.serializer(), report).take(MAX_BYTES)
+        val encoded = ClientDiagnosticsScrubber.encodeBoundedReportJson(report, MAX_BYTES)
         val target = File(dir, PENDING_CRASH_JSON_FILE)
         val tmp = File(dir, "$PENDING_CRASH_JSON_FILE.tmp")
         tmp.writeText(encoded)

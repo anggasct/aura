@@ -45,6 +45,7 @@ sealed interface ChatTimelineItem {
         val segments: List<AssistantSegment>,
         val copyableText: String,
         val retryPrompt: String?,
+        val isInProgress: Boolean = false,
     ) : ChatTimelineItem
 
     data class FailureNotice(
@@ -62,6 +63,7 @@ sealed interface ChatTimelineItem {
 fun buildChatTimeline(
     events: List<TurnEvent>,
     commandEntries: List<CommandTimelineEntry> = emptyList(),
+    activeTurnRunning: Boolean = false,
 ): List<ChatTimelineItem> {
     if (events.isEmpty() && commandEntries.isEmpty()) return emptyList()
 
@@ -86,10 +88,25 @@ fun buildChatTimeline(
     val pendingToolNames = mutableListOf<String>()
     val unmatchedToolCalls = mutableListOf<String>()
 
-    fun flushToolBatch() {
+    fun flushToolBatch(excludeUnmatched: Boolean = false) {
         if (pendingToolNames.isEmpty()) return
+        val namesToFlush = if (excludeUnmatched && unmatchedToolCalls.isNotEmpty()) {
+            val remainingExclusions = unmatchedToolCalls.toMutableList()
+            val matched = ArrayList<String>(pendingToolNames.size)
+            for (rawName in pendingToolNames) {
+                val exclIdx = remainingExclusions.indexOfFirst { it.equals(rawName, ignoreCase = true) }
+                if (exclIdx >= 0) {
+                    remainingExclusions.removeAt(exclIdx)
+                } else {
+                    matched.add(rawName)
+                }
+            }
+            matched
+        } else {
+            pendingToolNames
+        }
         val counts = LinkedHashMap<String, Int>()
-        for (rawName in pendingToolNames) {
+        for (rawName in namesToFlush) {
             val formatted = formatToolDisplayName(rawName)
             if (formatted.isNotEmpty()) {
                 counts[formatted] = (counts[formatted] ?: 0) + 1
@@ -103,17 +120,18 @@ fun buildChatTimeline(
         pendingToolNames.clear()
     }
 
-    fun flushAssistantTurn() {
-        flushToolBatch()
+    fun flushAssistantTurn(inProgress: Boolean = false) {
+        val hasTrailingUnmatchedTools = unmatchedToolCalls.isNotEmpty()
+        flushToolBatch(excludeUnmatched = inProgress)
         val key = activeAssistantKey
         if (key != null && activeSegments.isNotEmpty()) {
-            val lastTextIndex = activeSegments.indexOfLast { it is AssistantSegment.Text }
             val normalized = activeSegments.mapIndexed { idx, segment ->
-                if (segment is AssistantSegment.Text && idx < lastTextIndex) {
-                    val hasToolsAfter = activeSegments.subList(idx + 1, lastTextIndex).any {
+                if (segment is AssistantSegment.Text) {
+                    val hasToolsAfter = activeSegments.subList(idx + 1, activeSegments.size).any {
                         it is AssistantSegment.ToolsSummary
                     }
-                    if (hasToolsAfter) segment.copy(isPrelude = true) else segment
+                    val isPreludeText = hasToolsAfter || (inProgress && hasTrailingUnmatchedTools)
+                    if (isPreludeText) segment.copy(isPrelude = true) else segment
                 } else {
                     segment
                 }
@@ -136,6 +154,7 @@ fun buildChatTimeline(
                     segments = normalized,
                     copyableText = copyable,
                     retryPrompt = activeRetryPrompt,
+                    isInProgress = inProgress,
                 ),
             )
         }
@@ -182,7 +201,7 @@ fun buildChatTimeline(
         val evKey = "${ev.sessionId}:${ev.sequence}:${ev.id}:$idx"
 
         if (TurnEventExtractor.isTurnFailed(ev)) {
-            flushAssistantTurn()
+            flushAssistantTurn(inProgress = false)
             timeline.add(
                 ChatTimelineItem.FailureNotice(
                     key = "fail:$evKey",
@@ -190,6 +209,11 @@ fun buildChatTimeline(
                     retryPrompt = lastUserPrompt,
                 ),
             )
+            return@forEachIndexed
+        }
+
+        if (ev.kind == "turn.completed" || ev.kind == "turn.cancelled") {
+            flushAssistantTurn(inProgress = false)
             return@forEachIndexed
         }
 
@@ -257,7 +281,7 @@ fun buildChatTimeline(
         }
     }
 
-    flushAssistantTurn()
+    flushAssistantTurn(inProgress = activeTurnRunning)
     while (nextCommandIdx < anchoredCommands.size) {
         emitCommand(anchoredCommands[nextCommandIdx])
         nextCommandIdx++

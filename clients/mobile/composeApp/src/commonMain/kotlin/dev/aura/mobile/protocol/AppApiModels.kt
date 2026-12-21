@@ -305,6 +305,7 @@ data class SessionUpdatedPayload(
     @SerialName("session_id") val sessionId: String,
     val title: String = "",
     @SerialName("title_locked") val titleLocked: Boolean = false,
+    @SerialName("project_id") val projectId: String? = null,
     @SerialName("approval_mode") val approvalMode: String? = null,
     @SerialName("approval_source") val approvalSource: String? = null,
     @SerialName("approval_mode_override") val approvalModeOverride: String? = null,

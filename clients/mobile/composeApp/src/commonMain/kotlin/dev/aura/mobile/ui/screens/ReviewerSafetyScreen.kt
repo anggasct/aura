@@ -58,6 +58,7 @@ import dev.aura.mobile.ui.components.AuraSegmentedControl
 import dev.aura.mobile.ui.components.AuraTabItem
 import dev.aura.mobile.ui.components.AuraTabStrip
 import dev.aura.mobile.ui.components.AuraTopBar
+import dev.aura.mobile.ui.components.rememberSandboxExpiryCountdown
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ReviewerSafetyState
 import dev.aura.mobile.ui.state.ReviewerSafetyTab
@@ -267,6 +268,7 @@ fun ReviewerSafetyScreen(
                     onLockAdminMode = callbacks.onLockAdminMode,
                     onResetSecurity = callbacks.onResetSecurityModes,
                     onToggleEntries = callbacks.onToggleUsageEntries,
+                    onRefreshSecurity = callbacks.onRefresh,
                 )
             }
         }
@@ -577,9 +579,16 @@ private fun SecurityBudgetTab(
     onLockAdminMode: () -> Unit,
     onResetSecurity: () -> Unit,
     onToggleEntries: () -> Unit,
+    onRefreshSecurity: () -> Unit,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
+    val sandboxExpiry = rememberSandboxExpiryCountdown(
+        sandboxMode = security.sandboxMode,
+        sandboxExpiresAt = security.sandboxExpiresAt,
+        onExpired = onRefreshSecurity,
+    )
+    val adminModeActive = security.sandboxMode == "none" && !sandboxExpiry.isExpired
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -639,7 +648,7 @@ private fun SecurityBudgetTab(
                             onClick = { if (busyAction == null) onEnableAdminModeTtl(ttl) },
                         )
                     }
-                    if (security.sandboxMode == "none") {
+                    if (adminModeActive) {
                         AuraPillChip(
                             label = "Lock Now",
                             selected = true,
@@ -649,9 +658,14 @@ private fun SecurityBudgetTab(
                         )
                     }
                 }
-                if (security.sandboxMode == "none" && security.sandboxExpiresAt.isNotBlank()) {
+                if (adminModeActive && security.sandboxExpiresAt.isNotBlank()) {
+                    val expiryText = if (sandboxExpiry.compactLabel.isNotBlank()) {
+                        "Auto-reverts to enforce in ${sandboxExpiry.compactLabel} (${security.sandboxExpiresAt})"
+                    } else {
+                        "Auto-reverts to enforce at ${security.sandboxExpiresAt}"
+                    }
                     Text(
-                        text = "Auto-reverts to enforce at ${security.sandboxExpiresAt}",
+                        text = expiryText,
                         fontFamily = mono,
                         fontSize = 11.sp,
                         color = c.warn,

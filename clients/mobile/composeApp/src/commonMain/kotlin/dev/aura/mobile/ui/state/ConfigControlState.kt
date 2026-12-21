@@ -1062,6 +1062,17 @@ object ConfigPatchBuilders {
                     if (nextAdaptiveFast.isBlank()) {
                         nextAdaptiveEnabled = false
                     }
+                    if (nextAux.isEmpty()) {
+                        val hasAuxiliaryDefinition = existingDefs?.get("auxiliary")?.let { it !is JsonNull } == true
+                        if (!hasAuxiliaryDefinition) {
+                            existingRouting?.forEach { (task, target) ->
+                                val targetStr = (target as? JsonPrimitive)?.contentOrNull
+                                if (targetStr == "auxiliary") {
+                                    nextRouting[task] = JsonNull
+                                }
+                            }
+                        }
+                    }
                     needsDefinition = false
                 } else {
                     nextAux.remove(defKey)
@@ -1199,12 +1210,7 @@ object ConfigPatchBuilders {
                     }
                     put("auxiliary", JsonObject(mergedAux))
                 } else if (role == ModelRole.FAST && existingRoutes?.containsKey("auxiliary") == true) {
-                    val baseAux = existingRoutes["auxiliary"] as? JsonObject
-                    val mergedAux = LinkedHashMap<String, JsonElement>().apply {
-                        putAll(stripJsonNullsObj(baseAux))
-                        put("candidates", buildJsonArray {})
-                    }
-                    put("auxiliary", JsonObject(mergedAux))
+                    put("auxiliary", JsonNull)
                 } else {
                     existingRoutes?.get("auxiliary")?.takeIf { it !is JsonNull }?.let {
                         put("auxiliary", stripJsonNulls(it))
@@ -1686,14 +1692,17 @@ object ConfigPatchBuilders {
             if (existingLimits != null) putAll(existingLimits)
             put("budget_tokens", JsonPrimitive(budgetTokens))
         }
+        val trimmedSoul = inlineSoul.trim()
         val mergedPersona = LinkedHashMap<String, JsonElement>().apply {
             if (existingMatch != null) putAll(existingMatch)
             put("id", JsonPrimitive(id))
             put("name", JsonPrimitive(personaName.trim().ifEmpty { "Aura" }))
             put("model_route", JsonPrimitive(modelRoute.trim().ifEmpty { "default" }))
-            put("soul", JsonPrimitive(inlineSoul.trim()))
-            put("soul_file", JsonPrimitive(""))
-            put("instructions", JsonPrimitive(""))
+            put("soul", JsonPrimitive(trimmedSoul))
+            if (trimmedSoul.isNotEmpty()) {
+                put("soul_file", JsonPrimitive(""))
+                put("instructions", JsonPrimitive(""))
+            }
             put("limits", JsonObject(mergedLimits))
             if (!audience.isNullOrBlank()) {
                 put("audience", JsonPrimitive(audience.trim()))
@@ -1823,6 +1832,7 @@ object ConfigPatchBuilders {
 
     fun buildPointerLeafPatch(pointer: String, value: JsonElement): JsonObject {
         val segments = pointer.trim().removePrefix("/").split('/').filter { it.isNotEmpty() }
+            .map { it.replace("~1", "/").replace("~0", "~") }
         require(segments.isNotEmpty()) { "pointer must not be empty" }
         var current: JsonElement = value
         for (i in segments.lastIndex downTo 0) {

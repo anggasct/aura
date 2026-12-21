@@ -263,4 +263,84 @@ object ClientDiagnosticsScrubber {
             requestId = report.requestId?.take(64),
         )
     }
+
+    fun encodeBoundedReportJson(report: ClientErrorReport, maxBytes: Int): String {
+        val scrubbed = scrubReport(report)
+        val initial = AuraWireJson.encodeToString(ClientErrorReport.serializer(), scrubbed)
+        if (initial.encodeToByteArray().size <= maxBytes) {
+            return initial
+        }
+
+        var current = scrubbed
+        val stack = current.stackTrace
+        if (!stack.isNullOrEmpty()) {
+            val withoutStack = current.copy(stackTrace = null)
+            val withoutStackEncoded = AuraWireJson.encodeToString(ClientErrorReport.serializer(), withoutStack)
+            if (withoutStackEncoded.encodeToByteArray().size <= maxBytes) {
+                return fitStringFieldByBinarySearch(
+                    source = stack,
+                    maxBytes = maxBytes,
+                ) { prefix ->
+                    AuraWireJson.encodeToString(
+                        ClientErrorReport.serializer(),
+                        current.copy(stackTrace = prefix.ifEmpty { null }),
+                    )
+                }
+            }
+            current = withoutStack
+        }
+
+        if (current.message.isNotEmpty()) {
+            val withoutMsg = current.copy(message = "")
+            val withoutMsgEncoded = AuraWireJson.encodeToString(ClientErrorReport.serializer(), withoutMsg)
+            if (withoutMsgEncoded.encodeToByteArray().size <= maxBytes) {
+                return fitStringFieldByBinarySearch(
+                    source = current.message,
+                    maxBytes = maxBytes,
+                ) { prefix ->
+                    AuraWireJson.encodeToString(
+                        ClientErrorReport.serializer(),
+                        current.copy(message = prefix),
+                    )
+                }
+            }
+            current = withoutMsg
+        }
+
+        if (current.title.isNotEmpty()) {
+            return fitStringFieldByBinarySearch(
+                source = current.title,
+                maxBytes = maxBytes,
+            ) { prefix ->
+                AuraWireJson.encodeToString(
+                    ClientErrorReport.serializer(),
+                    current.copy(title = prefix),
+                )
+            }
+        }
+
+        return AuraWireJson.encodeToString(ClientErrorReport.serializer(), current)
+    }
+
+    private fun fitStringFieldByBinarySearch(
+        source: String,
+        maxBytes: Int,
+        encode: (String) -> String,
+    ): String {
+        var lo = 0
+        var hi = source.length
+        var bestEncoded = encode("")
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val safeMid = if (mid > 0 && mid < source.length && source[mid - 1].isHighSurrogate()) mid - 1 else mid
+            val candidate = encode(source.substring(0, safeMid))
+            if (candidate.encodeToByteArray().size <= maxBytes) {
+                bestEncoded = candidate
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return bestEncoded
+    }
 }

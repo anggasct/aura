@@ -329,6 +329,7 @@ data class TurnControlsSheetCallbacks(
     val onOpenAddProject: () -> Unit = {},
     val onSelectSessionApprovalMode: (String?) -> Unit = {},
     val onSelectSessionSandboxMode: (String?, String?) -> Unit = { _, _ -> },
+    val onRefreshSecurityExpiry: () -> Unit = {},
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -435,6 +436,7 @@ fun TurnControlsSheetContent(
             state = state,
             onSelectSessionApprovalMode = callbacks.onSelectSessionApprovalMode,
             onSelectSessionSandboxMode = callbacks.onSelectSessionSandboxMode,
+            onRefreshSecurityExpiry = callbacks.onRefreshSecurityExpiry,
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -589,8 +591,15 @@ private fun TurnControlsSecuritySection(
     state: TurnControlsSheetState,
     onSelectSessionApprovalMode: (String?) -> Unit,
     onSelectSessionSandboxMode: (String?, String?) -> Unit,
+    onRefreshSecurityExpiry: () -> Unit,
 ) {
     val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    val sandboxExpiry = rememberSandboxExpiryCountdown(
+        sandboxMode = state.sessionSandboxMode,
+        sandboxExpiresAt = state.sessionSandboxExpiresAt,
+        onExpired = onRefreshSecurityExpiry,
+    )
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val approvalHint = state.sessionApprovalMode?.takeIf { it.isNotBlank() }?.let {
             " · $it (${state.sessionApprovalSource ?: "config"})"
@@ -616,7 +625,12 @@ private fun TurnControlsSecuritySection(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val sandboxHint = state.sessionSandboxMode?.takeIf { it.isNotBlank() }?.let {
+        val effectiveSandboxMode = if (state.sessionSandboxMode == "none" && sandboxExpiry.isExpired) {
+            "enforce"
+        } else {
+            state.sessionSandboxMode
+        }
+        val sandboxHint = effectiveSandboxMode?.takeIf { it.isNotBlank() }?.let {
             " · $it (${state.sessionSandboxSource ?: "config"})"
         }.orEmpty()
         Text("SANDBOX (THIS CHAT)$sandboxHint", style = MaterialTheme.typography.labelSmall, color = c.ink3)
@@ -641,6 +655,20 @@ private fun TurnControlsSecuritySection(
                     onClick = { onSelectSessionSandboxMode("none", ttl) },
                 )
             }
+        }
+        val rawExpiresAt = state.sessionSandboxExpiresAt?.trim().orEmpty()
+        if (state.sessionSandboxMode == "none" && rawExpiresAt.isNotEmpty() && !sandboxExpiry.isExpired) {
+            val expiryMessage = if (sandboxExpiry.compactLabel.isNotBlank()) {
+                "Auto-reverts to enforce in ${sandboxExpiry.compactLabel} ($rawExpiresAt)"
+            } else {
+                "Auto-reverts to enforce at $rawExpiresAt"
+            }
+            Text(
+                text = expiryMessage,
+                fontFamily = mono,
+                fontSize = 11.sp,
+                color = c.warn,
+            )
         }
     }
 }
