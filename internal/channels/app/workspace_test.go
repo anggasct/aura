@@ -25,6 +25,15 @@ type stubCheckpointReader struct {
 	diff workspace.CheckpointDiff
 }
 
+func (s *stubCheckpointReader) Get(_ context.Context, checkpointID string) (workspace.Checkpoint, bool, error) {
+	for i := range s.list {
+		if s.list[i].ID == checkpointID {
+			return s.list[i], true, nil
+		}
+	}
+	return workspace.Checkpoint{}, false, nil
+}
+
 func (s *stubCheckpointReader) List(_ context.Context, _ string, _ int) ([]workspace.Checkpoint, error) {
 	return s.list, nil
 }

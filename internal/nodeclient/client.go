@@ -852,17 +852,22 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 			}
 		case "node.policy.updated":
 			var policyUpdate struct {
-				Reason string `json:"reason"`
+				Reason      string `json:"reason"`
+				PanicHalted *bool  `json:"panic_halted"`
 			}
-			if json.Unmarshal(env.Payload, &policyUpdate) == nil && policyUpdate.Reason == "resumed" {
-				r.panicHalted.Store(false)
+			if json.Unmarshal(env.Payload, &policyUpdate) == nil {
+				if policyUpdate.PanicHalted != nil {
+					r.panicHalted.Store(*policyUpdate.PanicHalted)
+				} else if policyUpdate.Reason == "resumed" {
+					r.panicHalted.Store(false)
+				}
 			}
 		case "node.heartbeat.ack":
 			var ack struct {
 				PanicHalted bool `json:"panic_halted"`
 			}
-			if json.Unmarshal(env.Payload, &ack) == nil && ack.PanicHalted {
-				r.panicHalted.Store(true)
+			if json.Unmarshal(env.Payload, &ack) == nil {
+				r.panicHalted.Store(ack.PanicHalted)
 			}
 		case "node.cmd.v1":
 			var cmd CommandFrame

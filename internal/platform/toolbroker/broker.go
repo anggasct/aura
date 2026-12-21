@@ -468,22 +468,37 @@ func (b *Broker) maybeCapturePreMutationCheckpoint(ctx context.Context, req *Too
 	if req.SessionID == "" || req.TurnID == "" {
 		return nil
 	}
-	folderID := resolvedFolderIDForCheckpoint(req)
-	key := req.SessionID + "\x00" + req.TurnID + "\x00" + folderID
+	targets := ResolveCheckpointTargets(req)
+	keys := make([]string, 0, max(1, len(targets)))
+	if len(targets) == 0 {
+		keys = append(keys, req.SessionID+"\x00"+req.TurnID+"\x00")
+	} else {
+		for i := range targets {
+			keys = append(keys, req.SessionID+"\x00"+req.TurnID+"\x00"+targets[i].FolderID)
+		}
+	}
 	b.checkpointMu.Lock()
-	_, already := b.checkpointedTurns[key]
+	missing := false
+	for _, key := range keys {
+		if _, already := b.checkpointedTurns[key]; !already {
+			missing = true
+			break
+		}
+	}
 	b.checkpointMu.Unlock()
-	if already {
+	if !missing {
 		return nil
 	}
 	if err := b.beforeFirstWorkspaceMutation(ctx, req); err != nil {
 		return err
 	}
 	b.checkpointMu.Lock()
-	if len(b.checkpointedTurns) >= maxCheckpointedTurnEntries {
+	if len(b.checkpointedTurns)+len(keys) >= maxCheckpointedTurnEntries {
 		clear(b.checkpointedTurns)
 	}
-	b.checkpointedTurns[key] = struct{}{}
+	for _, key := range keys {
+		b.checkpointedTurns[key] = struct{}{}
+	}
 	b.checkpointMu.Unlock()
 	return nil
 }

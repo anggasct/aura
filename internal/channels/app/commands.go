@@ -19,6 +19,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
+	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
 const (
@@ -188,10 +189,24 @@ func (h *Handler) handleSlashCommand(w http.ResponseWriter, r *http.Request, dev
 		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "invalid effort_hint")
 		return
 	}
-	sess, err := h.ensureOwnerAppSession(ctx, sessionID, dev.OwnerID)
+	requestedProjectID := strings.TrimSpace(body.ProjectID)
+	if requestedProjectID != "" {
+		if len(requestedProjectID) > workspace.MaxProjectIDLen {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "project_id exceeds 64 characters")
+			return
+		}
+		if preErr := h.preflightProjectForTurn(ctx, dev, requestedProjectID); preErr != nil {
+			writeFaultError(w, preErr)
+			return
+		}
+	}
+	sess, boundProject, err := h.ensureOwnerAppSessionWithProject(ctx, sessionID, dev.OwnerID, requestedProjectID)
 	if err != nil {
 		writeFaultError(w, err)
 		return
+	}
+	if boundProject && h.hub != nil {
+		h.publishSessionProjectUpdate(ctx, dev.OwnerID, &sess)
 	}
 	id, err := commandID(r.Header.Get("Idempotency-Key"), dev.ID)
 	if err != nil {

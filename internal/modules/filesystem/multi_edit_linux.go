@@ -34,11 +34,12 @@ type stagedConfinedFile struct {
 }
 
 type stagedUnconfinedFile struct {
-	absPath      string
-	displayPath  string
-	mode         uint32
-	content      []byte
-	replacements int
+	absPath       string
+	workspaceRoot string
+	displayPath   string
+	mode          uint32
+	content       []byte
+	replacements  int
 }
 
 func multiEdit(ctx context.Context, request *toolbroker.ToolRequest, options *Options, _ approval.Constraints) (toolbroker.ToolResult, error) {
@@ -49,26 +50,22 @@ func multiEdit(ctx context.Context, request *toolbroker.ToolRequest, options *Op
 	if len(args.Edits) == 0 || len(args.Edits) > maxMultiEdits {
 		return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "edits must contain between 1 and %d items", maxMultiEdits))
 	}
-	firstFolder := args.Edits[0].Folder
-	if firstFolder == "" {
-		firstFolder = args.Folder
-	}
-	resolvedOpts, _, useUnconfined, err := resolveRequestWorkspace(ctx, options, request, firstFolder, args.Edits[0].Path, true)
-	if err != nil {
-		return toolbroker.ToolResult{}, err
-	}
-	if useUnconfined {
-		for i := range args.Edits {
-			editFolder := args.Edits[i].Folder
-			if editFolder == "" {
-				editFolder = args.Folder
-			}
-			_, _, _, checkErr := resolveRequestWorkspace(ctx, options, request, editFolder, args.Edits[i].Path, true)
-			if checkErr != nil {
-				return toolbroker.ToolResult{}, checkErr
-			}
+	anyUnconfined := false
+	for i := range args.Edits {
+		editFolder := args.Edits[i].Folder
+		if editFolder == "" {
+			editFolder = args.Folder
 		}
-		return multiEditUnconfined(ctx, request, &args, resolvedOpts)
+		_, _, editUnconfined, checkErr := resolveRequestWorkspace(ctx, options, request, editFolder, args.Edits[i].Path, true)
+		if checkErr != nil {
+			return toolbroker.ToolResult{}, checkErr
+		}
+		if editUnconfined {
+			anyUnconfined = true
+		}
+	}
+	if anyUnconfined {
+		return multiEditUnconfined(ctx, request, &args, options)
 	}
 	return multiEditConfined(ctx, request, &args, options)
 }
@@ -275,10 +272,23 @@ func multiEditUnconfined(ctx context.Context, request *toolbroker.ToolRequest, a
 		if err := ctx.Err(); err != nil {
 			return toolbroker.ToolResult{}, toolbroker.NotPerformed("deadline_exceeded", err)
 		}
-		if err := rejectTrailingSlashOrEmptyBase(edit.Path); err != nil {
+		editFolder := edit.Folder
+		if editFolder == "" {
+			editFolder = args.Folder
+		}
+		editOpts, resolvedPath, editUnconfined, resErr := resolveRequestWorkspace(ctx, options, request, editFolder, edit.Path, true)
+		if resErr != nil {
+			return toolbroker.ToolResult{}, resErr
+		}
+		if !editUnconfined {
+			if err := validateRelativePath(resolvedPath); err != nil {
+				return toolbroker.ToolResult{}, notPerformed(ErrorCodePathOutsideWorkspace, fmt.Errorf("edits[%d]: %w", i, err))
+			}
+		}
+		if err := rejectTrailingSlashOrEmptyBase(resolvedPath); err != nil {
 			return toolbroker.ToolResult{}, notPerformed(ErrorCodeIsDirectory, fmt.Errorf("edits[%d]: %w", i, err))
 		}
-		target, err := resolveUnconfinedPath(options.Workspace, edit.Path)
+		target, err := resolveUnconfinedPath(editOpts.Workspace, resolvedPath)
 		if err != nil {
 			return toolbroker.ToolResult{}, notPerformed(ErrorCodeInvalidArgument, fmt.Errorf("edits[%d]: %w", i, err))
 		}
@@ -306,10 +316,11 @@ func multiEditUnconfined(ctx context.Context, request *toolbroker.ToolRequest, a
 				return toolbroker.ToolResult{}, notPerformed(ErrorCodeBinaryFile, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "edits[%d]: binary file %q cannot be edited", i, name))
 			}
 			staged = &stagedUnconfinedFile{
-				absPath:     target,
-				displayPath: edit.Path,
-				mode:        uint32(info.Mode().Perm()),
-				content:     existing,
+				absPath:       target,
+				workspaceRoot: editOpts.Workspace,
+				displayPath:   edit.Path,
+				mode:          uint32(info.Mode().Perm()),
+				content:       existing,
 			}
 			stagedByPath[target] = staged
 			order = append(order, staged)
@@ -341,8 +352,8 @@ func multiEditUnconfined(ctx context.Context, request *toolbroker.ToolRequest, a
 		if writeErr != nil {
 			return toolbroker.ToolResult{}, fmt.Errorf("filesystem: edit %s: %w", name, writeErr)
 		}
-		if options.TaintTracker != nil {
-			if rel, ok := relInsideWorkspace(options.Workspace, staged.absPath); ok {
+		if options.TaintTracker != nil && staged.workspaceRoot != "" {
+			if rel, ok := relInsideWorkspace(staged.workspaceRoot, staged.absPath); ok {
 				taintCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postWriteTaintTimeout)
 				err := options.TaintTracker.OnModifyFile(taintCtx, rel, request.Tainted, false, request.TaintSource, request.SessionID)
 				cancel()

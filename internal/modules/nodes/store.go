@@ -1637,6 +1637,7 @@ func (s *Store) onWorkspaceApprovalResolved(ctx context.Context, card *durable.A
 		_ = json.Unmarshal([]byte(*card.FullArgumentsText), &payload)
 	}
 	var targetDeviceID string
+	var drifted bool
 	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
 		conn := dbsqlite.Conn(txCtx, s.db)
 		var deviceID, alias string
@@ -1678,7 +1679,8 @@ func (s *Store) onWorkspaceApprovalResolved(ctx context.Context, card *durable.A
 			); clrErr != nil {
 				return classifyDBErr("clear drifted workspace approval", clrErr)
 			}
-			return newErr(ErrorCodeManifestDrift, "workspace execution manifest changed while approval was pending")
+			drifted = true
+			return nil
 		}
 		if _, execErr := conn.ExecContext(txCtx, `
 			UPDATE device_node_workspace
@@ -1692,6 +1694,9 @@ func (s *Store) onWorkspaceApprovalResolved(ctx context.Context, card *durable.A
 	})
 	if err != nil {
 		return err
+	}
+	if drifted {
+		return newErr(ErrorCodeManifestDrift, "workspace execution manifest changed while approval was pending")
 	}
 	if approved && targetDeviceID != "" && s.onPolicyUpdated != nil {
 		s.onPolicyUpdated(ctx, targetDeviceID, "workspace_approved")

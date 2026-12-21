@@ -1679,6 +1679,22 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       if (!sessions.some((s) => s.id === sid)) {
         const list = await client.listSessions({ limit: 50 }).catch(() => ({ sessions: [] }));
         if (list.sessions.length > 0) setSessions(list.sessions);
+      } else if (payload.projectId) {
+        const matched = projects.find((p) => p.id === payload.projectId) || null;
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sid && !s.project_id
+              ? {
+                  ...s,
+                  project_id: payload.projectId,
+                  project_slug: matched?.slug,
+                  project_name: matched?.name,
+                  project_host_kind: matched?.host_kind,
+                  project_folder_count: matched?.folders.length,
+                }
+              : s,
+          ),
+        );
       }
     } catch (err) {
       setActiveTurnSessionId(null);

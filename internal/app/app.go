@@ -796,8 +796,8 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 		turnStore := turnstore.NewTurnStore(in.db)
 		checkpoints := in.checkpoints
 		brokerOpts.BeforeFirstWorkspaceMutation = func(ctx context.Context, req *toolbroker.ToolRequest) error {
-			projectID, folderID, wsRoot := checkpointTargetFromToolRequest(req)
-			if wsRoot == "" {
+			targets := toolbroker.ResolveCheckpointTargets(req)
+			if len(targets) == 0 {
 				return nil
 			}
 			seq, _, seqErr := turnStore.TurnAcceptedSequence(ctx, req.SessionID, req.TurnID)
@@ -809,24 +809,30 @@ func newToolBroker(in *toolExecutorInput) (*toolbroker.Broker, *harness.BrokerEx
 					"error", seqErr,
 				)
 			}
-			if _, capErr := checkpoints.Capture(ctx, &workspace.CaptureCheckpointRequest{
-				SessionID:     req.SessionID,
-				TurnID:        req.TurnID,
-				ProjectID:     projectID,
-				FolderID:      folderID,
-				EventSequence: seq,
-				Kind:          workspace.CheckpointKindPreTurn,
-				WorkspaceRoot: wsRoot,
-				Label:         "before " + req.ToolName,
-			}); capErr != nil {
-				logger.WarnContext(ctx, "workspace pre-turn checkpoint capture failed",
-					"component", "workspace",
-					"session_id", req.SessionID,
-					"turn_id", req.TurnID,
-					"project_id", projectID,
-					"folder_id", folderID,
-					"error", capErr,
-				)
+			for i := range targets {
+				target := targets[i]
+				if target.RootPath == "" {
+					continue
+				}
+				if _, capErr := checkpoints.Capture(ctx, &workspace.CaptureCheckpointRequest{
+					SessionID:     req.SessionID,
+					TurnID:        req.TurnID,
+					ProjectID:     target.ProjectID,
+					FolderID:      target.FolderID,
+					EventSequence: seq,
+					Kind:          workspace.CheckpointKindPreTurn,
+					WorkspaceRoot: target.RootPath,
+					Label:         "before " + req.ToolName,
+				}); capErr != nil {
+					logger.WarnContext(ctx, "workspace pre-turn checkpoint capture failed",
+						"component", "workspace",
+						"session_id", req.SessionID,
+						"turn_id", req.TurnID,
+						"project_id", target.ProjectID,
+						"folder_id", target.FolderID,
+						"error", capErr,
+					)
+				}
 			}
 			return nil
 		}

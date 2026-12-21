@@ -181,25 +181,38 @@ func normalizeContentType(header string, sample []byte) string {
 }
 
 func (h *Handler) ensureOwnerAppSession(ctx context.Context, sessionID, ownerID string) (turn.Session, error) {
+	sess, _, err := h.ensureOwnerAppSessionWithProject(ctx, sessionID, ownerID, "")
+	return sess, err
+}
+
+func (h *Handler) ensureOwnerAppSessionWithProject(ctx context.Context, sessionID, ownerID, projectID string) (turn.Session, bool, error) {
 	if turn.IsReservedSessionID(sessionID) {
-		return turn.Session{}, fault.New(ErrorCodeForbidden, "cannot send messages to an internal session")
+		return turn.Session{}, false, fault.New(ErrorCodeForbidden, "cannot send messages to an internal session")
 	}
 	if h.sessions == nil {
-		return turn.Session{}, fault.New(ErrorCodeUnavailable, "session store is unavailable")
+		return turn.Session{}, false, fault.New(ErrorCodeUnavailable, "session store is unavailable")
 	}
+	cleanProjectID := strings.TrimSpace(projectID)
 	sess, err := h.sessions.Get(ctx, sessionID)
 	if err == nil {
 		if sess.OwnerID != ownerID {
-			return turn.Session{}, fault.New(ErrorCodeForbidden, "session does not belong to owner")
+			return turn.Session{}, false, fault.New(ErrorCodeForbidden, "session does not belong to owner")
 		}
-		return sess, nil
+		if strings.TrimSpace(sess.ProjectID) == "" && cleanProjectID != "" {
+			if setErr := h.sessions.SetSessionProject(ctx, ownerID, sess.ID, cleanProjectID); setErr != nil {
+				return turn.Session{}, false, setErr
+			}
+			sess.ProjectID = cleanProjectID
+			return sess, true, nil
+		}
+		return sess, false, nil
 	}
 	agentID, validNative := isValidNativeAppSessionID(sessionID)
 	if !validNative {
-		return turn.Session{}, fault.New(ErrorCodeNotFound, "session not found")
+		return turn.Session{}, false, fault.New(ErrorCodeNotFound, "session not found")
 	}
 	if h.personas != nil && !h.personas.HasAgent(agentID) {
-		return turn.Session{}, fault.New(ErrorCodeInvalidArgument, "unknown agent id in app session")
+		return turn.Session{}, false, fault.New(ErrorCodeInvalidArgument, "unknown agent id in app session")
 	}
 	now := h.clock().UTC()
 	newSess := turn.Session{
@@ -207,6 +220,7 @@ func (h *Handler) ensureOwnerAppSession(ctx context.Context, sessionID, ownerID 
 		OwnerID:   ownerID,
 		AgentID:   agentID,
 		Origin:    string(turn.OriginApp),
+		ProjectID: cleanProjectID,
 		Metadata:  json.RawMessage(`{}`),
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -214,11 +228,18 @@ func (h *Handler) ensureOwnerAppSession(ctx context.Context, sessionID, ownerID 
 	if createErr := h.sessions.Create(ctx, &newSess); createErr != nil {
 		existing, getErr := h.sessions.Get(ctx, sessionID)
 		if getErr == nil && existing.OwnerID == ownerID {
-			return existing, nil
+			if strings.TrimSpace(existing.ProjectID) == "" && cleanProjectID != "" {
+				if setErr := h.sessions.SetSessionProject(ctx, ownerID, existing.ID, cleanProjectID); setErr != nil {
+					return turn.Session{}, false, setErr
+				}
+				existing.ProjectID = cleanProjectID
+				return existing, true, nil
+			}
+			return existing, false, nil
 		}
-		return turn.Session{}, createErr
+		return turn.Session{}, false, createErr
 	}
-	return newSess, nil
+	return newSess, cleanProjectID != "", nil
 }
 
 func (h *Handler) handleAttachmentUpload(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) {

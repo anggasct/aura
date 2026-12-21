@@ -1826,6 +1826,53 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (h *Handler) publishSessionProjectUpdate(ctx context.Context, ownerID string, sess *turn.Session) {
+	if h == nil || h.hub == nil || sess == nil {
+		return
+	}
+	effectiveProjectID := strings.TrimSpace(sess.ProjectID)
+	secView := sessionListItem{
+		SessionSummary: turnstore.SessionSummary{
+			ID:        sess.ID,
+			ProjectID: effectiveProjectID,
+		},
+	}
+	h.populateSessionSecurity(ctx, ownerID, &secView, sess.ApprovalMode, sess.SandboxMode, sess.SandboxExpiresAt)
+	var respProjID *string
+	if effectiveProjectID != "" {
+		respProjID = &effectiveProjectID
+	}
+	payload := struct {
+		SessionID            string  `json:"session_id"`
+		ProjectID            *string `json:"project_id"`
+		ApprovalMode         string  `json:"approval_mode,omitempty"`
+		ApprovalSource       string  `json:"approval_source,omitempty"`
+		ApprovalModeOverride string  `json:"approval_mode_override,omitempty"`
+		SandboxMode          string  `json:"sandbox_mode,omitempty"`
+		SandboxSource        string  `json:"sandbox_source,omitempty"`
+		SandboxModeOverride  string  `json:"sandbox_mode_override,omitempty"`
+		SandboxExpiresAt     string  `json:"sandbox_expires_at,omitempty"`
+	}{
+		SessionID:            sess.ID,
+		ProjectID:            respProjID,
+		ApprovalMode:         secView.ApprovalMode,
+		ApprovalSource:       secView.ApprovalSource,
+		ApprovalModeOverride: secView.ApprovalModeOverride,
+		SandboxMode:          secView.SandboxMode,
+		SandboxSource:        secView.SandboxSource,
+		SandboxModeOverride:  secView.SandboxModeOverride,
+		SandboxExpiresAt:     secView.SandboxExpiresAt,
+	}
+	if raw, mErr := json.Marshal(payload); mErr == nil {
+		h.hub.Publish(ownerID, &turn.HubFrame{
+			Stream:    turn.HubStreamChat,
+			Type:      "session.updated",
+			SessionID: sess.ID,
+			Payload:   raw,
+		})
+	}
+}
+
 type sendMessagePayload struct {
 	Text          string   `json:"text"`
 	AttachmentIDs []string `json:"attachment_ids,omitempty"`
@@ -1894,20 +1941,34 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 	if err != nil {
 		return SubmitResult{}, "", err
 	}
-	sess, err := h.ensureOwnerAppSession(ctx, sessionID, dev.OwnerID)
+	requestedProjectID := strings.TrimSpace(body.ProjectID)
+	if requestedProjectID != "" {
+		if len(requestedProjectID) > workspace.MaxProjectIDLen {
+			return SubmitResult{}, "", invalidArg("project_id exceeds 64 characters")
+		}
+		if preErr := h.preflightProjectForTurn(ctx, dev, requestedProjectID); preErr != nil {
+			return SubmitResult{}, "", preErr
+		}
+	}
+	sess, boundProject, err := h.ensureOwnerAppSessionWithProject(ctx, sessionID, dev.OwnerID, requestedProjectID)
 	if err != nil {
 		return SubmitResult{}, "", err
 	}
-	effectiveProjectID := cmp.Or(strings.TrimSpace(body.ProjectID), strings.TrimSpace(sess.ProjectID))
+	effectiveProjectID := cmp.Or(requestedProjectID, strings.TrimSpace(sess.ProjectID))
 	var effectiveTarget *turn.ExecutionTarget
 	if effectiveProjectID != "" {
-		if len(effectiveProjectID) > workspace.MaxProjectIDLen {
-			return SubmitResult{}, "", invalidArg("project_id exceeds 64 characters")
-		}
-		if preErr := h.preflightProjectForTurn(ctx, dev, effectiveProjectID); preErr != nil {
-			return SubmitResult{}, "", preErr
+		if requestedProjectID == "" {
+			if len(effectiveProjectID) > workspace.MaxProjectIDLen {
+				return SubmitResult{}, "", invalidArg("project_id exceeds 64 characters")
+			}
+			if preErr := h.preflightProjectForTurn(ctx, dev, effectiveProjectID); preErr != nil {
+				return SubmitResult{}, "", preErr
+			}
 		}
 		effectiveTarget = &turn.ExecutionTarget{ProjectID: effectiveProjectID}
+	}
+	if boundProject && h.hub != nil {
+		h.publishSessionProjectUpdate(ctx, dev.OwnerID, &sess)
 	}
 
 	parts := make([]runtimeingress.InputPart, 0, 1+len(body.AttachmentIDs))

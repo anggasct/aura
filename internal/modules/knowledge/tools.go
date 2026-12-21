@@ -510,7 +510,11 @@ func NewReadToolAdapter(retriever *Retriever) toolbroker.Adapter {
 				}
 				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "knowledge read failed")
 			}
-			output = ShapeReadRange(hits, args.limit)
+			if args.heading != "" {
+				output = ShapeReadRangeFiltered(hits, args.limit)
+			} else {
+				output = ShapeReadRange(hits, args.limit)
+			}
 		} else {
 			hits, readErr := retriever.ReadNeighbors(budgeted, &ReadRequest{
 				Scope:   request.Knowledge,

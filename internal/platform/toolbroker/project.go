@@ -27,6 +27,7 @@ const (
 	ErrorCodeProjectReadOnly           = "project_read_only"
 	ErrorCodeProjectFolderNotFound     = "project_folder_not_found"
 	ErrorCodeProjectPathOutsideFolders = "project_path_outside_folders"
+	ErrorCodeProjectMixedWorkspaces    = "project_mixed_workspaces"
 	ErrorCodeToolTierDenied            = "tool_tier_denied"
 	ErrorCodeApprovalDigestMismatch    = "approval_digest_mismatch"
 )
@@ -510,6 +511,11 @@ func resolveNodeMultiEditTarget(target *turn.ExecutionTarget, args *toolFolderAr
 		if !hasFirst {
 			firstSelected = folder
 			hasFirst = true
+		} else if folder.DeviceID != firstSelected.DeviceID || folder.WorkspaceAlias != firstSelected.WorkspaceAlias {
+			return projectTargetDecision{}, NotPerformed(
+				ErrorCodeProjectMixedWorkspaces,
+				errorf(ResultInvalidArgument, "multi_edit cannot span multiple remote workspaces (%q and %q)", firstSelected.Alias, folder.Alias),
+			)
 		}
 		if !seenAliases[folder.Alias] {
 			seenAliases[folder.Alias] = true
@@ -552,6 +558,11 @@ func resolveStationMultiEditTarget(canonical *ToolRequest, target *turn.Executio
 		if !hasFirst {
 			firstSelected = folder
 			hasFirst = true
+		} else if folder.DeviceID != firstSelected.DeviceID || folder.WorkspaceAlias != firstSelected.WorkspaceAlias {
+			return projectTargetDecision{}, NotPerformed(
+				ErrorCodeProjectMixedWorkspaces,
+				errorf(ResultInvalidArgument, "multi_edit cannot span multiple remote workspaces (%q and %q)", firstSelected.Alias, folder.Alias),
+			)
 		}
 		if !seenAliases[folder.Alias] {
 			seenAliases[folder.Alias] = true
@@ -575,29 +586,86 @@ func resolveStationMultiEditTarget(canonical *ToolRequest, target *turn.Executio
 	}, nil
 }
 
-func resolvedFolderIDForCheckpoint(req *ToolRequest) string {
+type CheckpointTarget struct {
+	ProjectID string
+	FolderID  string
+	RootPath  string
+}
+
+func ResolveCheckpointTargets(req *ToolRequest) []CheckpointTarget {
 	if req == nil {
-		return ""
+		return nil
+	}
+	if req.Delegation != nil && strings.TrimSpace(req.Delegation.WorkspaceRoot) != "" {
+		pid := ""
+		if req.ExecutionTarget != nil {
+			pid = strings.TrimSpace(req.ExecutionTarget.ProjectID)
+		}
+		return []CheckpointTarget{{
+			ProjectID: pid,
+			FolderID:  "worktree",
+			RootPath:  filepath.Clean(strings.TrimSpace(req.Delegation.WorkspaceRoot)),
+		}}
+	}
+	if !req.ExecutionTarget.HasFolders() || req.ExecutionTarget.IsNode() {
+		return nil
 	}
 	args := extractToolFolderArgs(req.Arguments)
-	rawPath := args.Path
-	folderAlias := args.Folder
+	type candidate struct {
+		folderAlias string
+		rawPath     string
+	}
+	var candidates []candidate
 	switch req.ToolName {
 	case "move_file":
-		rawPath = args.Source
+		candidates = append(candidates, candidate{folderAlias: args.Folder, rawPath: args.Source})
+		if args.Destination != "" {
+			candidates = append(candidates, candidate{folderAlias: args.Folder, rawPath: args.Destination})
+		}
 	case "exec":
-		rawPath = args.Cwd
+		candidates = append(candidates, candidate{folderAlias: args.Folder, rawPath: args.Cwd})
 	case "multi_edit":
 		if len(args.Edits) > 0 {
-			rawPath = args.Edits[0].Path
-			if args.Edits[0].Folder != "" {
-				folderAlias = args.Edits[0].Folder
+			candidates = make([]candidate, 0, len(args.Edits))
+			for i := range args.Edits {
+				alias := args.Edits[i].Folder
+				if alias == "" {
+					alias = args.Folder
+				}
+				candidates = append(candidates, candidate{folderAlias: alias, rawPath: args.Edits[i].Path})
 			}
+		} else {
+			candidates = append(candidates, candidate{folderAlias: args.Folder})
 		}
+	default:
+		rawPath := args.Path
+		if rawPath == "" {
+			rawPath = args.Source
+		}
+		if rawPath == "" {
+			rawPath = args.Destination
+		}
+		if rawPath == "" {
+			rawPath = args.Cwd
+		}
+		candidates = append(candidates, candidate{folderAlias: args.Folder, rawPath: rawPath})
 	}
-	folder, ok, err := ResolveStationFolder(req, folderAlias, rawPath)
-	if err != nil || !ok {
-		return ""
+	seen := make(map[string]bool, len(candidates))
+	out := make([]CheckpointTarget, 0, len(candidates))
+	for _, cand := range candidates {
+		folder, ok, err := ResolveStationFolder(req, cand.folderAlias, cand.rawPath)
+		if err != nil || !ok || folder.Location != turn.ExecutionTargetModeStation || strings.TrimSpace(folder.RootPath) == "" {
+			continue
+		}
+		if seen[folder.ID] {
+			continue
+		}
+		seen[folder.ID] = true
+		out = append(out, CheckpointTarget{
+			ProjectID: req.ExecutionTarget.ProjectID,
+			FolderID:  folder.ID,
+			RootPath:  folder.RootPath,
+		})
 	}
-	return folder.ID
+	return out
 }

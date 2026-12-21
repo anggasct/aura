@@ -2853,6 +2853,27 @@ class AuraAppController(
                     refreshSessionEvents(targetSid)
                 }
             }
+            val needsSessionRefresh = sessionsWithTurn.any { sid -> _state.value.sessions.none { it.id == sid } }
+            if (needsSessionRefresh) {
+                val paired = _state.value.paired
+                if (paired != null) {
+                    try {
+                        val sessionsResp = api.listSessions(paired.baseUrl, paired.credential, limit = SESSION_PAGE_LIMIT)
+                        localStore.upsertSessions(sessionsResp.sessions)
+                        val storedSessions = localStore.listSessions()
+                        _state.update { st ->
+                            val activeMatch = storedSessions.firstOrNull { it.id == st.activeSessionId }
+                            st.copy(
+                                sessions = storedSessions,
+                                activeProjectId = activeMatch?.projectId?.takeIf { it.isNotBlank() } ?: st.activeProjectId,
+                            )
+                        }
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                    }
+                }
+            }
         } catch (c: CancellationException) {
             throw c
         } catch (e: AppApiException) {

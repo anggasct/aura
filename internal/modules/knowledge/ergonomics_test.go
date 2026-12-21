@@ -716,3 +716,90 @@ func TestKBStructuredOutlineHeadingFilter48KiBAndIngestedAt(t *testing.T) {
 		}
 	})
 }
+
+func TestKBReadHeadingFilteredPaginationHasMoreAccuracy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := newKBTestDB(t)
+	store := mustNewSQLiteStore(t, db)
+	index := mustNewSQLiteIndex(t, db)
+
+	bodies := make([]string, 0, 10)
+	headings := make([]string, 0, 10)
+	for i := range 10 {
+		heading := "Usage"
+		if i >= 1 && i <= 3 {
+			heading = "Install"
+		}
+		headings = append(headings, heading)
+		bodies = append(bodies, fmt.Sprintf("section %s chunk %d", heading, i))
+	}
+	chunks := kbChunks(bodies...)
+	for i := range chunks {
+		chunks[i].Heading = headings[i]
+	}
+	write := kbWrite("guides", "file:///install.md", "sha-install", chunks)
+	write.Label = "docs/install.md"
+	if _, err := store.ReplaceSource(ctx, write); err != nil {
+		t.Fatalf("ReplaceSource: %v", err)
+	}
+
+	retriever, err := NewRetriever(index, &fakeSecrets{})
+	if err != nil {
+		t.Fatalf("NewRetriever: %v", err)
+	}
+	adapter := NewReadToolAdapter(retriever)
+
+	cases := []struct {
+		name        string
+		args        string
+		wantCount   int
+		wantHasMore bool
+	}{
+		{
+			name:        "all matching chunks returned under limit has_more false despite trailing non-matching chunks",
+			args:        `{"collection":"guides","label":"docs/install.md","heading":"Install","limit":10}`,
+			wantCount:   3,
+			wantHasMore: false,
+		},
+		{
+			name:        "exact limit boundary with no extra matching chunk has_more false",
+			args:        `{"collection":"guides","label":"docs/install.md","heading":"Install","limit":3}`,
+			wantCount:   3,
+			wantHasMore: false,
+		},
+		{
+			name:        "partial page with remaining matching chunks has_more true",
+			args:        `{"collection":"guides","label":"docs/install.md","heading":"Install","limit":2}`,
+			wantCount:   2,
+			wantHasMore: true,
+		},
+		{
+			name:        "final page after start_ordinal advance has_more false",
+			args:        `{"collection":"guides","label":"docs/install.md","heading":"Install","start_ordinal":3,"limit":2}`,
+			wantCount:   1,
+			wantHasMore: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, callErr := adapter(ctx, &toolbroker.ToolRequest{
+				ToolName:       "kb_read",
+				Arguments:      json.RawMessage(tc.args),
+				Knowledge:      []string{"guides"},
+				PrincipalClass: principal.ClassOwner,
+			}, approval.Constraints{})
+			if callErr != nil {
+				t.Fatalf("kb_read(%s): %v", tc.args, callErr)
+			}
+			var out ReadOutput
+			if uErr := json.Unmarshal(res.Output, &out); uErr != nil {
+				t.Fatalf("unmarshal: %v", uErr)
+			}
+			if len(out.Chunks) != tc.wantCount || out.HasMore != tc.wantHasMore {
+				t.Fatalf("got len=%d has_more=%v, want len=%d has_more=%v (out=%+v)", len(out.Chunks), out.HasMore, tc.wantCount, tc.wantHasMore, out)
+			}
+		})
+	}
+}

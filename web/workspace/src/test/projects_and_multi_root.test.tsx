@@ -1037,4 +1037,117 @@ describe('Multi-Project Workspaces, Grouped Sidebar, Multi-Root Workbench & Cano
     expect(screen.getByLabelText(/Project Instructions/i)).toHaveValue('Do not wipe on heartbeat');
     expect(screen.getByLabelText('Add Station folder path')).toHaveValue('/srv/repos/new-root');
   });
+
+  it('displays checkpoints from all project folders with folder_alias badges and resolves alias from folder_id fallback', async () => {
+    const bridge = createProjectsBridge();
+    const origRequest = bridge.request.bind(bridge);
+    vi.spyOn(bridge, 'request').mockImplementation(async <T,>(path: string, init?: Parameters<typeof origRequest>[1]): Promise<T> => {
+      if (path.startsWith('/v1/app/workspace/checkpoints')) {
+        const allCheckpoints = [
+          {
+            id: 'cp_code_all',
+            kind: 'pre_turn',
+            project_id: 'proj_aura',
+            folder_id: 'fld_code',
+            folder_alias: 'code',
+            label: 'Primary code checkpoint',
+            created_at: '2026-12-21T09:00:00Z',
+          },
+          {
+            id: 'cp_docs_all',
+            kind: 'pre_turn',
+            project_id: 'proj_aura',
+            folder_id: 'fld_docs',
+            label: 'Secondary docs checkpoint',
+            created_at: '2026-12-21T09:05:00Z',
+          },
+        ];
+        const filtered = path.includes('folder=docs')
+          ? allCheckpoints.filter((c) => c.folder_id === 'fld_docs')
+          : allCheckpoints;
+        return { checkpoints: filtered } as T;
+      }
+      return origRequest<T>(path, init);
+    });
+    const client = new AuraWorkspaceClient(bridge);
+    const [multiRootProject] = makeProjectsFixture();
+
+    render(
+      <CodingWorkbench
+        client={client}
+        sessionId="main/app/sess_aura_all"
+        activeProject={multiRootProject}
+        initialTab="checkpoints"
+        toolLogs={[]}
+        onConfirmRewind={vi.fn(async () => undefined)}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('checkpoint-cp_code_all')).toBeInTheDocument());
+    expect(screen.getByTestId('checkpoint-cp_docs_all')).toBeInTheDocument();
+    expect(screen.getByTestId('checkpoint-cp_code_all')).toHaveTextContent('code');
+    expect(screen.getByTestId('checkpoint-cp_docs_all')).toHaveTextContent('docs');
+  });
+
+  it('keeps selected project bound across turn 1 and turn 2 on an unsent new chat', async () => {
+    const serverSessions: SessionListItem[] = [];
+    const sentBodies: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const bridge = createProjectsBridge();
+    const origRequest = bridge.request.bind(bridge);
+    vi.spyOn(bridge, 'request').mockImplementation(async <T,>(path: string, init?: Parameters<typeof origRequest>[1]): Promise<T> => {
+      if (path.startsWith('/v1/app/sessions?')) {
+        return { sessions: serverSessions } as T;
+      }
+      if (init?.method === 'POST' && path.includes('/messages')) {
+        const parsedBody =
+          typeof init.body === 'string'
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : {};
+        sentBodies.push({ path, body: parsedBody });
+        const encodedSid = path.replace('/v1/app/sessions/', '').replace('/messages', '');
+        const sid = decodeURIComponent(encodedSid);
+        const projectId = typeof parsedBody.project_id === 'string' ? parsedBody.project_id : null;
+        if (!serverSessions.some((s) => s.id === sid)) {
+          serverSessions.unshift({
+            id: sid,
+            agent_id: 'main',
+            origin: 'app',
+            delivery_mode: 'steer',
+            title: 'Unsent project chat',
+            project_id: projectId,
+            project_slug: projectId ? 'aura' : undefined,
+            project_name: projectId ? 'Aura' : undefined,
+            project_host_kind: projectId ? 'station' : undefined,
+            project_folder_count: projectId ? 2 : 0,
+            created_at: '2026-12-21T10:00:00Z',
+            updated_at: '2026-12-21T10:00:00Z',
+          });
+        }
+        return { kind: 'turn', turn_id: `turn_${sentBodies.length}`, session_id: sid, state: 'accepted' } as T;
+      }
+      return origRequest<T>(path, init);
+    });
+
+    render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+    await waitFor(() => expect(screen.getByTestId('active-project-pill')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByTestId('active-project-pill'));
+    const popover = await screen.findByTestId('project-switcher-popover');
+    fireEvent.click(within(popover).getByRole('menuitemradio', { name: /Aura/i }));
+    expect(screen.getByTestId('active-project-pill')).toHaveTextContent('Aura');
+
+    const composer = screen.getByRole('textbox', { name: /message/i });
+    fireEvent.change(composer, { target: { value: 'Turn 1 message' } });
+    fireEvent.click(screen.getByLabelText('Send message'));
+
+    await waitFor(() => expect(sentBodies.length).toBe(1));
+    expect(sentBodies[0].body).toMatchObject({ project_id: 'proj_aura' });
+    await waitFor(() => expect(screen.getByTestId('active-project-pill')).toHaveTextContent('Aura'));
+
+    fireEvent.change(composer, { target: { value: 'Turn 2 message' } });
+    fireEvent.click(screen.getByLabelText('Send message'));
+
+    await waitFor(() => expect(sentBodies.length).toBe(2));
+    expect(sentBodies[1].body).toMatchObject({ project_id: 'proj_aura' });
+  });
 });
