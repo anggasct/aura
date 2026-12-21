@@ -1533,6 +1533,7 @@ private fun AuraNodesAndEdgeRouteScreen(
                         controller.refreshNodeAudit()
                     },
                     onSelectTab = { controller.selectDevicesAndNodesTab(it) },
+                    onOpenPairCompanion = { controller.openAddNodeWizard(AddNodeRoleOption.COMPANION) },
                     onOpenAddNode = { controller.openAddNodeWizard(AddNodeRoleOption.EXECUTOR) },
                     onApproveWorkspace = { id, alias -> controller.approveNodeWorkspace(id, alias) },
                     onDisableWorkspace = { id, alias -> controller.disableNodeWorkspace(id, alias) },

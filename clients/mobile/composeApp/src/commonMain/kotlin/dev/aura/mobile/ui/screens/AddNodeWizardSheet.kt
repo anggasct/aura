@@ -112,9 +112,9 @@ fun AddNodeWizardSheet(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Add / Pair Node", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                Text("Pair Device or Node", style = MaterialTheme.typography.titleMedium, color = c.ink)
                 Text(
-                    text = "Issue a single-use pairing code bound to a device role",
+                    text = "Issue a single-use pairing code for a browser, mobile companion, or remote node",
                     style = MaterialTheme.typography.labelMedium,
                     color = c.ink3,
                 )
@@ -209,9 +209,9 @@ fun AddNodeWizardSheet(
                     onValueChange = onUpdateSuggestedName,
                     label = "DEVICE NAME (OPTIONAL)",
                     placeholder = when (state.selectedRole) {
+                        AddNodeRoleOption.COMPANION -> "Web Browser"
                         AddNodeRoleOption.EXECUTOR -> "MacBook Pro"
                         AddNodeRoleOption.STANDALONE_MESH -> "Home Workstation"
-                        AddNodeRoleOption.COMPANION -> "iPad Mini"
                     },
                     singleLine = true,
                 )
@@ -338,10 +338,13 @@ fun AddNodeWizardSheet(
                     }
 
                     Text(
-                        text = if (issued.includeMesh) {
-                            "Approve once with biometrics when the device connects to enroll both node tunnel and E2EE Mesh standby."
-                        } else {
-                            "Approve once with biometrics when the device connects to finish pairing."
+                        text = when {
+                            issued.includeMesh ->
+                                "Approve once with biometrics when the device connects to enroll both node tunnel and E2EE Mesh standby."
+                            issued.requestedRole == "companion" ->
+                                "Enter the setup code in Aura Web or scan the QR code on another device, then approve once with biometrics."
+                            else ->
+                                "Approve once with biometrics when the device connects to finish pairing."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = c.ink2,

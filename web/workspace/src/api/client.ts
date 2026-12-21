@@ -177,6 +177,18 @@ export class AuraWorkspaceClient {
     });
   }
 
+  async cancelPairing(
+    requestId: string,
+    pollToken: string,
+    options?: { keepalive?: boolean },
+  ): Promise<PairStatusResponse> {
+    return this.bridge.request<PairStatusResponse>(`/v1/app/pair/${encodeURIComponent(requestId)}/cancel`, {
+      method: 'POST',
+      oneTimeBearer: pollToken,
+      keepalive: options?.keepalive,
+    });
+  }
+
   async getSetupStatus(): Promise<SetupStatusResponse> {
     return this.bridge.request<SetupStatusResponse>('/v1/app/setup/status', { method: 'GET' });
   }

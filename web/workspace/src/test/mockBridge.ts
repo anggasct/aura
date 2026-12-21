@@ -17,6 +17,7 @@ export interface MockCall {
   method: string;
   headers: Record<string, string>;
   body: unknown;
+  keepalive?: boolean;
 }
 
 export class MockRuntimeBridge implements RuntimeBridge {
@@ -70,7 +71,7 @@ export class MockRuntimeBridge implements RuntimeBridge {
         parsedBody = options.body;
       }
     }
-    this.calls.push({ path, method, headers, body: parsedBody });
+    this.calls.push({ path, method, headers, body: parsedBody, keepalive: options.keepalive });
     const res = this.routes(path, method, parsedBody, headers);
     if (res instanceof AuraApiError) {
       return {

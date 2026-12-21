@@ -659,3 +659,109 @@ func TestAppChannel_IdentityAttachmentsSessionsApprovalsAndWS(t *testing.T) {
 		t.Fatalf("revoked ws close err = %v, want 4001", revErr)
 	}
 }
+
+func TestAppChannel_PairCancelExpiresRequestAndClosesCard(t *testing.T) {
+	ctx := t.Context()
+	rig := newTestRig(t)
+
+	setupCode, _, err := rig.store.CreatePairingCode(ctx, principal.OwnerID, "cli:owner")
+	if err != nil {
+		t.Fatalf("CreatePairingCode: %v", err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	redeemBody, err := json.Marshal(map[string]any{
+		"setup_code":             setupCode,
+		"device_name":            "Operator Browser",
+		"platform":               "web",
+		"public_key_alg":         "ed25519",
+		"public_key_b64":         base64.StdEncoding.EncodeToString(pub),
+		"requested_capabilities": []string{appdevice.CapabilityChat},
+	})
+	if err != nil {
+		t.Fatalf("marshal redeem body: %v", err)
+	}
+	redeemReq, err := http.NewRequestWithContext(ctx, http.MethodPost, rig.server.URL+"/v1/app/pair/redeem", bytes.NewReader(redeemBody))
+	if err != nil {
+		t.Fatalf("new redeem req: %v", err)
+	}
+	redeemResp, err := http.DefaultClient.Do(redeemReq)
+	if err != nil {
+		t.Fatalf("POST pair/redeem: %v", err)
+	}
+	defer func() { _ = redeemResp.Body.Close() }()
+	if redeemResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("pair/redeem status = %d, want 202", redeemResp.StatusCode)
+	}
+	var redeemOut struct {
+		RequestID string `json:"request_id"`
+		PollToken string `json:"poll_token"`
+	}
+	if err := json.NewDecoder(redeemResp.Body).Decode(&redeemOut); err != nil {
+		t.Fatalf("decode redeem: %v", err)
+	}
+
+	unauthReq, err := http.NewRequestWithContext(ctx, http.MethodPost, rig.server.URL+"/v1/app/pair/"+redeemOut.RequestID+"/cancel", http.NoBody)
+	if err != nil {
+		t.Fatalf("new unauth cancel req: %v", err)
+	}
+	unauthResp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatalf("POST unauth cancel: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth cancel status = %d, want 401", unauthResp.StatusCode)
+	}
+
+	cancelReq, err := http.NewRequestWithContext(ctx, http.MethodPost, rig.server.URL+"/v1/app/pair/"+redeemOut.RequestID+"/cancel", http.NoBody)
+	if err != nil {
+		t.Fatalf("new cancel req: %v", err)
+	}
+	cancelReq.Header.Set("Authorization", "Bearer "+redeemOut.PollToken)
+	cancelResp, err := http.DefaultClient.Do(cancelReq)
+	if err != nil {
+		t.Fatalf("POST cancel: %v", err)
+	}
+	defer func() { _ = cancelResp.Body.Close() }()
+	if cancelResp.StatusCode != http.StatusOK {
+		t.Fatalf("cancel status = %d, want 200", cancelResp.StatusCode)
+	}
+	var cancelOut appdevice.PairingStatusResult
+	if err := json.NewDecoder(cancelResp.Body).Decode(&cancelOut); err != nil {
+		t.Fatalf("decode cancel: %v", err)
+	}
+	if cancelOut.State != appdevice.PairingStateExpired {
+		t.Fatalf("cancel state = %q, want expired", cancelOut.State)
+	}
+
+	openCards, err := rig.resolver.Store().ListOpenCards(ctx, "", 10)
+	if err != nil {
+		t.Fatalf("ListOpenCards: %v", err)
+	}
+	for _, card := range openCards {
+		if card.TurnID == redeemOut.RequestID {
+			t.Fatalf("approval card %s remained open after pairing cancel", card.TokenID)
+		}
+	}
+
+	statusReq, err := http.NewRequestWithContext(ctx, http.MethodGet, rig.server.URL+"/v1/app/pair/status/"+redeemOut.RequestID, http.NoBody)
+	if err != nil {
+		t.Fatalf("new status req: %v", err)
+	}
+	statusReq.Header.Set("Authorization", "Bearer "+redeemOut.PollToken)
+	statusResp, err := http.DefaultClient.Do(statusReq)
+	if err != nil {
+		t.Fatalf("GET status: %v", err)
+	}
+	defer func() { _ = statusResp.Body.Close() }()
+	var statusOut appdevice.PairingStatusResult
+	if err := json.NewDecoder(statusResp.Body).Decode(&statusOut); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if statusOut.State != appdevice.PairingStateExpired {
+		t.Fatalf("status after cancel = %q, want expired", statusOut.State)
+	}
+}

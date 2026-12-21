@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import type { AuraWorkspaceClient } from '../../api/client';
+import { useEffect, useRef, useState } from 'react';
+import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
 import { AuraBrandMark, CheckCircleIcon, FingerprintIcon, QrCodeIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import {
@@ -16,6 +16,32 @@ interface PairScreenProps {
 }
 
 const DEFAULT_WEB_CAPABILITIES = ['chat', 'approvals', 'canvas', 'voice', 'config_admin'];
+const DEFAULT_PAIR_APPROVAL_WAIT_MS = 180_000;
+const MAX_PAIR_APPROVAL_WAIT_MS = 600_000;
+const PAIR_POLL_INTERVAL_MS = 1_000;
+
+function resolveApprovalDeadline(expiresAt: string | undefined, nowMs: number): number {
+  const fallbackDeadline = nowMs + DEFAULT_PAIR_APPROVAL_WAIT_MS;
+  if (!expiresAt) {
+    return fallbackDeadline;
+  }
+  const parsedMs = Date.parse(expiresAt);
+  if (!Number.isFinite(parsedMs) || parsedMs <= nowMs) {
+    return fallbackDeadline;
+  }
+  return Math.min(nowMs + MAX_PAIR_APPROVAL_WAIT_MS, parsedMs);
+}
+
+function formatRemainingTime(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+function buildApprovalWaitPhase(remainingMs: number): string {
+  return `Waiting for owner approval on your phone or terminal (${formatRemainingTime(remainingMs)} remaining)...`;
+}
 
 export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenProps) {
   const [setupCode, setSetupCode] = useState('');
@@ -23,8 +49,74 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
   const [deviceName, setDeviceName] = useState('Operator Browser');
   const [verifiedFingerprint, setVerifiedFingerprint] = useState<string | null>(null);
   const [pairedWaitingPasskey, setPairedWaitingPasskey] = useState(false);
+  const [waitingApproval, setWaitingApproval] = useState(false);
   const [phase, setPhase] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const cancelledRef = useRef(false);
+  const activeAttemptRef = useRef(0);
+  const sleepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sleepResolveRef = useRef<(() => void) | null>(null);
+  const pendingRequestRef = useRef<{ requestId: string; pollToken: string } | null>(null);
+
+  const clearPendingSleep = () => {
+    if (sleepTimerRef.current !== null) {
+      clearTimeout(sleepTimerRef.current);
+      sleepTimerRef.current = null;
+    }
+    if (sleepResolveRef.current !== null) {
+      const resolve = sleepResolveRef.current;
+      sleepResolveRef.current = null;
+      resolve();
+    }
+  };
+
+  const cancelPendingPairing = (options?: { keepalive?: boolean }) => {
+    const pending = pendingRequestRef.current;
+    if (!pending) {
+      return;
+    }
+    pendingRequestRef.current = null;
+    void client.cancelPairing(pending.requestId, pending.pollToken, options).catch(() => undefined);
+  };
+
+  const waitForTick = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      clearPendingSleep();
+      sleepResolveRef.current = resolve;
+      sleepTimerRef.current = setTimeout(() => {
+        sleepTimerRef.current = null;
+        sleepResolveRef.current = null;
+        resolve();
+      }, ms);
+    });
+
+  useEffect(() => {
+    const handlePageHide = () => {
+      cancelledRef.current = true;
+      activeAttemptRef.current += 1;
+      clearPendingSleep();
+      cancelPendingPairing({ keepalive: true });
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      cancelledRef.current = true;
+      activeAttemptRef.current += 1;
+      clearPendingSleep();
+      cancelPendingPairing({ keepalive: true });
+    };
+  }, [client]);
+
+  const handleCancelPairing = () => {
+    cancelledRef.current = true;
+    activeAttemptRef.current += 1;
+    clearPendingSleep();
+    cancelPendingPairing({ keepalive: true });
+    setWaitingApproval(false);
+    setPhase(null);
+    setError(null);
+  };
 
   const handleParseQRPayload = (raw: string) => {
     setSetupCode(raw);
@@ -68,11 +160,20 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
   };
 
   const handlePair = async () => {
+    const attemptId = activeAttemptRef.current + 1;
+    activeAttemptRef.current = attemptId;
+    cancelledRef.current = false;
+    const isCancelled = () => cancelledRef.current || activeAttemptRef.current !== attemptId;
+
     setError(null);
+    setWaitingApproval(false);
     setPhase('Verifying server Ed25519 identity proof');
     try {
       const nonce = generateRandomHex(16);
       const proof = await client.getIdentity(nonce);
+      if (isCancelled()) {
+        return;
+      }
       const valid = await verifyServerIdentityProof({
         fingerprint: proof.fingerprint,
         publicKeyEd25519: proof.public_key_ed25519,
@@ -81,6 +182,9 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
         signature: proof.signature,
         expectedFingerprint: expectedFingerprint.trim() || undefined,
       });
+      if (isCancelled()) {
+        return;
+      }
       if (!valid) {
         throw new Error('Server identity verification failed or fingerprint mismatch');
       }
@@ -88,8 +192,11 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
 
       setPhase('Generating non-extractable WebCrypto ECDSA P-256 device key');
       const key = await generateAndStoreDeviceKey();
+      if (isCancelled()) {
+        return;
+      }
 
-      setPhase('Redeeming pairing code — waiting for owner approval');
+      setPhase('Redeeming pairing code...');
       const redeemed = await client.redeemPairing({
         setup_code: setupCode.trim(),
         device_name: deviceName.trim() || 'Operator Browser',
@@ -98,30 +205,84 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
         public_key_b64: key.publicKeyB64,
         requested_capabilities: DEFAULT_WEB_CAPABILITIES,
       });
+      if (isCancelled()) {
+        void client.cancelPairing(redeemed.request_id, redeemed.poll_token, { keepalive: true }).catch(() => undefined);
+        return;
+      }
+
+      pendingRequestRef.current = {
+        requestId: redeemed.request_id,
+        pollToken: redeemed.poll_token,
+      };
+      const startMs = Date.now();
+      const deadlineMs = resolveApprovalDeadline(redeemed.expires_at, startMs);
+      setWaitingApproval(true);
+      setPhase(buildApprovalWaitPhase(deadlineMs - startMs));
 
       let credential = '';
-      for (let attempt = 0; attempt < 30; attempt++) {
-        const status = await client.pollPairingStatus(redeemed.request_id, redeemed.poll_token);
-        if (status.state === 'approved' && status.credential) {
-          credential = status.credential;
+      while (!isCancelled()) {
+        const remainingMs = deadlineMs - Date.now();
+        setPhase(buildApprovalWaitPhase(remainingMs));
+
+        let status: Awaited<ReturnType<AuraWorkspaceClient['pollPairingStatus']>> | null = null;
+        try {
+          status = await client.pollPairingStatus(redeemed.request_id, redeemed.poll_token);
+        } catch (pollErr) {
+          if (isCancelled()) {
+            return;
+          }
+          if (pollErr instanceof AuraApiError && pollErr.status === 429) {
+            status = null;
+          } else {
+            cancelPendingPairing({ keepalive: true });
+            throw pollErr;
+          }
+        }
+        if (isCancelled()) {
+          return;
+        }
+        if (status) {
+          if (status.state === 'approved' && status.credential) {
+            pendingRequestRef.current = null;
+            credential = status.credential;
+            break;
+          }
+          if (status.state === 'rejected' || status.state === 'expired') {
+            pendingRequestRef.current = null;
+            throw new Error(`Pairing request was ${status.state}`);
+          }
+        }
+
+        const remainingAfterPollMs = deadlineMs - Date.now();
+        if (remainingAfterPollMs <= 0) {
           break;
         }
-        if (status.state === 'rejected' || status.state === 'expired') {
-          throw new Error(`Pairing request was ${status.state}`);
-        }
-        await new Promise((r) => setTimeout(r, 400));
+        await waitForTick(Math.min(PAIR_POLL_INTERVAL_MS, remainingAfterPollMs));
       }
+
+      if (isCancelled()) {
+        return;
+      }
+      setWaitingApproval(false);
       if (!credential) {
+        cancelPendingPairing({ keepalive: true });
         throw new Error('Pairing approval timed out');
       }
 
       setPhase('Exchanging one-time credential for HttpOnly session cookie');
       await client.exchangeWebSession(credential);
       credential = '';
+      if (isCancelled()) {
+        return;
+      }
 
       setPhase(null);
       setPairedWaitingPasskey(true);
     } catch (err) {
+      if (isCancelled()) {
+        return;
+      }
+      setWaitingApproval(false);
       setPhase(null);
       setError(err instanceof Error ? err.message : 'Browser pairing failed');
     }
@@ -156,11 +317,24 @@ export function PairScreen({ client, onAuthenticated, onNavigate }: PairScreenPr
           </div>
           <div>
             <div className="brand-title">Pair This Browser</div>
-            <div className="brand-sub">Run aura app pair or use your Mobile App to generate a code</div>
+            <div className="brand-sub" style={{ whiteSpace: 'normal' }}>
+              Generate a pairing code in Mobile Settings → Devices &amp; Nodes (Companion) or run aura devices pair
+            </div>
           </div>
         </div>
 
-        {phase && <PhaseProgress label={phase} />}
+        {phase && (
+          <div className="row-actions" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ flex: 1 }}>
+              <PhaseProgress label={phase} />
+            </div>
+            {waitingApproval && (
+              <button type="button" className="btn btn-ghost" onClick={handleCancelPairing}>
+                Cancel
+              </button>
+            )}
+          </div>
+        )}
         {error && (
           <div className="banner banner-danger" role="alert">
             <span>{error}</span>

@@ -26,6 +26,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -132,30 +133,25 @@ func doE2EJSON(t *testing.T, client *http.Client, method, url, bearer string, pa
 	return e2eJSONResponse{Status: resp.StatusCode, Body: data}
 }
 
-func invokeDeviceOpE2E(t *testing.T, mod *devices.Module, opID string, input any) operation.Result {
+func invokeDeviceOpE2E(t *testing.T, reg *operation.Registry, opID string, input any) operation.Result {
 	t.Helper()
 	raw, err := json.Marshal(input)
 	if err != nil {
 		t.Fatalf("marshal %s: %v", opID, err)
 	}
-	for _, b := range mod.Bindings() {
-		if b.ID == opID {
-			res, err := b.Handle(t.Context(), &operation.Call{
-				Caller: operation.Caller{
-					Surface:     operation.SurfaceCLI,
-					PrincipalID: principal.OwnerID,
-					Class:       principal.ClassOwner,
-				},
-				Input: raw,
-			})
-			if err != nil {
-				t.Fatalf("invoke %s: %v", opID, err)
-			}
-			return res
-		}
+	res, err := reg.Invoke(t.Context(), opID, &operation.Call{
+		Caller: operation.Caller{
+			Surface:     operation.SurfaceCLI,
+			PrincipalID: principal.OwnerID,
+			Class:       principal.ClassOwner,
+			Direct:      true,
+		},
+		Input: raw,
+	})
+	if err != nil {
+		t.Fatalf("invoke %s: %v", opID, err)
 	}
-	t.Fatalf("missing binding %s", opID)
-	return operation.Result{}
+	return res
 }
 
 func TestAppAPIEndToEndLifecycle(t *testing.T) {
@@ -261,12 +257,18 @@ func TestAppAPIEndToEndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("devices.New: %v", err)
 	}
+	devicesOpRig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Catalogs: []operation.Catalog{devices.Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return devicesMod.Bindings() },
+	})
+	devicesReg := devicesOpRig.Registry
 
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 	client := ts.Client()
 
-	pairOut := invokeDeviceOpE2E(t, devicesMod, "devices.pair", map[string]any{"qr": true})
+	pairOut := invokeDeviceOpE2E(t, devicesReg, "devices.pair", map[string]any{"qr": true})
 	var pairData struct {
 		Code string `json:"code"`
 		URI  string `json:"uri"`
@@ -336,7 +338,7 @@ func TestAppAPIEndToEndLifecycle(t *testing.T) {
 		t.Fatalf("second poll status = %d, want 410 (body=%s)", pollResp2.Status, pollResp2.Body)
 	}
 
-	grantOut := invokeDeviceOpE2E(t, devicesMod, "devices.grant", map[string]any{
+	grantOut := invokeDeviceOpE2E(t, devicesReg, "devices.grant", map[string]any{
 		"id":           pollBody.DeviceID,
 		"capabilities": "chat,approvals,voice",
 	})
@@ -523,7 +525,7 @@ func TestAppAPIEndToEndLifecycle(t *testing.T) {
 		t.Fatalf("expected hub delta, got %s", deltaBytes)
 	}
 
-	invokeDeviceOpE2E(t, devicesMod, "devices.revoke", map[string]any{"id": pollBody.DeviceID})
+	invokeDeviceOpE2E(t, devicesReg, "devices.revoke", map[string]any{"id": pollBody.DeviceID})
 
 	readCtx, readCancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer readCancel()

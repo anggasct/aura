@@ -111,6 +111,7 @@ export interface BridgeRequestOptions {
   body?: BodyInit | null;
   rawResponse?: boolean;
   oneTimeBearer?: string;
+  keepalive?: boolean;
 }
 
 export interface UnlockSignRequest {
@@ -228,6 +229,7 @@ export class WebRuntimeBridge implements RuntimeBridge {
       headers,
       body: options.body ?? undefined,
       credentials: 'include',
+      keepalive: options.keepalive,
     });
     return {
       status: resp.status,

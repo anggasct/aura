@@ -6159,13 +6159,14 @@ type appCommandWiring struct {
 }
 
 type appWorkspaceWiring struct {
-	checkpoints    *workspace.CheckpointManager
-	projects       *workspace.ProjectStore
-	securityPolicy *security.Policy
-	profile        string
-	safeMode       bool
-	meshMod        *mesh.Module
-	diagnostics    appchannel.DiagnosticsService
+	checkpoints        *workspace.CheckpointManager
+	projects           *workspace.ProjectStore
+	securityPolicy     *security.Policy
+	profile            string
+	safeMode           bool
+	meshMod            *mesh.Module
+	diagnostics        appchannel.DiagnosticsService
+	onPairingCancelled func(context.Context, *durable.ApprovalCard)
 }
 
 type securityScopeResolver struct {
@@ -6314,6 +6315,7 @@ func buildAppChannel(
 	var wsSecurity *security.Policy
 	var runtimeMeta appchannel.RuntimeMetaProvider
 	var diagnosticsSvc appchannel.DiagnosticsService
+	var onPairingCancelled func(context.Context, *durable.ApprovalCard)
 	if wsWiring != nil {
 		if wsWiring.checkpoints != nil {
 			wsCheckpoints = wsWiring.checkpoints
@@ -6326,6 +6328,7 @@ func buildAppChannel(
 			meshMod:  wsWiring.meshMod,
 		}
 		diagnosticsSvc = wsWiring.diagnostics
+		onPairingCancelled = wsWiring.onPairingCancelled
 	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
@@ -6355,6 +6358,7 @@ func buildAppChannel(
 			Avatar:               newAppAvatarServiceAdapter(avatarSvc),
 			Meetings:             newAppMeetingsServiceAdapter(meetingsSvc),
 			OnPairingOpened:      onPairingOpened,
+			OnPairingCancelled:   onPairingCancelled,
 			Canvas:               newAppCanvasServiceAdapter(canvasSvc),
 			CanvasHandler:        newAppCanvasFrameHandler(canvasSvc),
 			Images:               imagesSvc,
