@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Mutex;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
