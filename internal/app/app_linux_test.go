@@ -14,9 +14,9 @@ import (
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/knowledge"
+	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/modules/workflow"
 	"github.com/anggasct/aura/internal/platform/capability/capabilitytest"
-	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
@@ -99,14 +99,19 @@ func TestCompositionServerStartsAndStopsInOrder(t *testing.T) {
 
 func TestCompositionServerBuildFailureReleasesWhatWasBuilt(t *testing.T) {
 	restoreDefaultLogger(t)
-	result := loadCompositionConfig(t, writeCompositionConfig(t, "", ""))
+	blockedRoot := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockedRoot, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocking file: %v", err)
+	}
+	extra := fmt.Sprintf("memory:\n  enabled: false\nskills:\n  enabled: true\n  roots: [%s]\n", blockedRoot)
+	result := loadCompositionConfig(t, writeCompositionConfig(t, "", extra))
 	logs := &syncBuffer{}
 	app, err := Build(t.Context(), serverCompositionOptions(result, logs))
 	if app != nil {
-		t.Fatal("Build returned an app for a config without a primary model")
+		t.Fatal("Build returned an app for a config with an unavailable skills root")
 	}
-	if !fault.HasCode(err, configkit.ErrorCodeInvalid) {
-		t.Fatalf("Build error = %v, want %s", err, configkit.ErrorCodeInvalid)
+	if !fault.HasCode(err, skills.ErrorCodeSkillUnavailable) {
+		t.Fatalf("Build error = %v, want %s", err, skills.ErrorCodeSkillUnavailable)
 	}
 	requireNames(t, "lifecycle stopped", lifecycleNames(t, logs.String(), "lifecycle stopped"), []string{"mcp", "plugin_connector", "resilience_dispatcher", "telemetry", "sqlite"})
 }
