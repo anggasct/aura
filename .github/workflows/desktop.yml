@@ -390,11 +390,13 @@ jobs:
 
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             RELEASE_TAG="${GITHUB_REF_NAME}"
-            RELEASE_TITLE="Aura Desktop ${RELEASE_TAG}"
-            NOTES="Signed Aura Desktop ${RELEASE_TAG} release built from \`${SHORT_SHA}\`.\n\n### Downloads\n- **Windows (x64):** \`aura-desktop-windows-x64-setup.exe\` (NSIS installer), \`aura-desktop-windows-x64.msi\`, and standalone \`aura-windows-x64.exe\`.\n- **macOS (Apple Silicon):** \`aura-desktop-macos-arm64.dmg\` and signed updater archive \`aura-desktop-macos-arm64.app.tar.gz\`.\n- **Linux (x64):** \`aura-desktop-linux-x64.deb\` and signed \`aura-desktop-linux-x64.AppImage\`.\n\nVerify checksums against \`SHA256SUMS.txt\` and minisign signatures in \`latest.json\`."
+            RELEASE_TITLE="Aura ${RELEASE_TAG}"
+            CHECKSUMS_FILE="SHA256SUMS-desktop.txt"
+            NOTES="Signed Aura Desktop ${RELEASE_TAG} release built from \`${SHORT_SHA}\`.\n\n### Downloads\n- **Windows (x64):** \`aura-desktop-windows-x64-setup.exe\` (NSIS installer), \`aura-desktop-windows-x64.msi\`, and standalone \`aura-windows-x64.exe\`.\n- **macOS (Apple Silicon):** \`aura-desktop-macos-arm64.dmg\` and signed updater archive \`aura-desktop-macos-arm64.app.tar.gz\`.\n- **Linux (x64):** \`aura-desktop-linux-x64.deb\` and signed \`aura-desktop-linux-x64.AppImage\`.\n\nVerify checksums against \`SHA256SUMS-desktop.txt\` and minisign signatures in \`latest.json\`."
           else
             RELEASE_TAG="desktop-latest"
             RELEASE_TITLE="Aura Desktop (Latest Preview)"
+            CHECKSUMS_FILE="SHA256SUMS.txt"
             NOTES="Rolling Aura Desktop preview (\`${RELEASE_VERSION}\`) built from \`${SHORT_SHA}\`.\n\n### Downloads\n- **Windows (x64):** \`aura-desktop-windows-x64-setup.exe\` (NSIS installer), \`aura-desktop-windows-x64.msi\`, and standalone \`aura-windows-x64.exe\` (CLI / Executor Node).\n- **macOS (Apple Silicon):** \`aura-desktop-macos-arm64.dmg\` and updater archive \`aura-desktop-macos-arm64.app.tar.gz\`.\n- **Linux (x64):** \`aura-desktop-linux-x64.deb\` and \`aura-desktop-linux-x64.AppImage\`.\n\nVerify checksums against \`SHA256SUMS.txt\`."
           fi
 
@@ -416,7 +418,7 @@ jobs:
           (
             cd dist
             rm -f SHA256SUMS-*.txt SHA256SUMS.txt
-            sha256sum * | LC_ALL=C sort -k2 > SHA256SUMS.txt
+            sha256sum * | LC_ALL=C sort -k2 > "${CHECKSUMS_FILE}"
           )
 
           ASSETS=(dist/*)
@@ -427,7 +429,6 @@ jobs:
             fi
             if gh release view "${RELEASE_TAG}" --repo "${REPO}" >/dev/null 2>&1; then
               gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --repo "${REPO}" --clobber
-              gh release edit "${RELEASE_TAG}" --repo "${REPO}" --title "${RELEASE_TITLE}" --notes-file "${NOTES_FILE}" "${PRERELEASE_FLAG[@]}"
             else
               gh release create "${RELEASE_TAG}" "${ASSETS[@]}" --repo "${REPO}" --target "${COMMIT_SHA}" --title "${RELEASE_TITLE}" --notes-file "${NOTES_FILE}" "${PRERELEASE_FLAG[@]}"
             fi

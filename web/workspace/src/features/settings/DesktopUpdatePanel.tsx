@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangleIcon,
   CheckCircleIcon,
@@ -55,16 +55,21 @@ export function DesktopUpdatePanel({ bridge }: DesktopUpdatePanelProps) {
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
   const [progress, setProgress] = useState<DesktopUpdateProgressEvent | null>(null);
+  const checkRequestIdRef = useRef(0);
 
   const runCheck = useCallback(
     async (targetChannel: DesktopUpdateChannel) => {
       if (!isDesktop) {
         return;
       }
+      const requestId = ++checkRequestIdRef.current;
       setChecking(true);
       setCheckError(null);
       try {
         const res = await bridge.checkForUpdate(targetChannel);
+        if (requestId !== checkRequestIdRef.current) {
+          return;
+        }
         if (!res.supported) {
           setAvailableUpdate(null);
           return;
@@ -72,10 +77,15 @@ export function DesktopUpdatePanel({ bridge }: DesktopUpdatePanelProps) {
         setAvailableUpdate(res.update);
         setHasChecked(true);
       } catch (err) {
+        if (requestId !== checkRequestIdRef.current) {
+          return;
+        }
         setAvailableUpdate(null);
         setCheckError(err instanceof Error ? err.message : 'Failed to check for updates');
       } finally {
-        setChecking(false);
+        if (requestId === checkRequestIdRef.current) {
+          setChecking(false);
+        }
       }
     },
     [bridge, isDesktop],
@@ -105,6 +115,7 @@ export function DesktopUpdatePanel({ bridge }: DesktopUpdatePanelProps) {
     if (installing || nextChannel === channel) {
       return;
     }
+    checkRequestIdRef.current += 1;
     setAvailableUpdate(null);
     setModalOpen(false);
     setInstallError(null);

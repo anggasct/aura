@@ -205,6 +205,12 @@ pub fn validate_pinned_download_url(raw: &str) -> Result<String, DesktopError> {
     let normalized = validate_https_update_url(raw)?;
     let parsed = Url::parse(&normalized)
         .map_err(|_| DesktopError::new(ErrorCode::UpdateRejected, "update URL is malformed"))?;
+    if parsed.port().is_some_and(|p| p != 443) {
+        return Err(DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "update download URL must not use a non-standard port",
+        ));
+    }
     let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
     let allowed = match host.as_str() {
         "github.com" => {
@@ -629,6 +635,7 @@ mod tests {
 
         for bad_download in [
             "http://github.com/anggasct/aura/releases/download/v0.2.0/aura.AppImage",
+            "https://github.com:8443/anggasct/aura/releases/download/v0.2.0/aura.AppImage",
             "https://evil.example/aura-desktop-linux-x64.AppImage",
             "https://github.com/other/repo/releases/download/v0.2.0/asset.exe",
             "https://github.com/anggasct/aura/releases/download/",

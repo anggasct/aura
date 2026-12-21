@@ -202,4 +202,67 @@ describe('Desktop signed auto-update UX in SettingsHub', () => {
     });
     expect(screen.getByRole('button', { name: 'Cancel' })).not.toBeDisabled();
   });
+
+  it('ignores stale check responses when switching channels rapidly', async () => {
+    type CheckRes = { supported: boolean; channel: DesktopUpdateChannel; update: DesktopVerifiedUpdate | null };
+    let resolveStable: ((res: CheckRes) => void) | null = null;
+    let resolvePreview: ((res: CheckRes) => void) | null = null;
+
+    const stableUpdate: DesktopVerifiedUpdate = {
+      version: '0.2.0',
+      url: 'https://github.com/anggasct/aura/releases/download/v0.2.0/aura-desktop-linux-x64.AppImage',
+      pub_date: '2026-12-21T00:00:00Z',
+      notes: 'Stale stable update',
+      channel: 'stable',
+      verified: true,
+    };
+    const previewUpdate: DesktopVerifiedUpdate = {
+      version: '0.2.1-preview.42',
+      url: 'https://github.com/anggasct/aura/releases/download/desktop-latest/aura-desktop-linux-x64.AppImage',
+      pub_date: '2026-12-21T00:00:00Z',
+      notes: 'Current preview update',
+      channel: 'preview',
+      verified: true,
+    };
+
+    const bridge = new MockRuntimeBridge((path) => makeSettingsRoutes(path), {
+      mode: 'tauri',
+      checkForUpdate: (channel) =>
+        new Promise<CheckRes>((resolve) => {
+          if (channel === 'stable') {
+            resolveStable = resolve;
+          } else {
+            resolvePreview = resolve;
+          }
+        }),
+    });
+    const client = new AuraWorkspaceClient(bridge);
+
+    render(<SettingsHub client={client} />);
+
+    await waitFor(() => {
+      expect(resolveStable).not.toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+
+    await waitFor(() => {
+      expect(resolvePreview).not.toBeNull();
+    });
+
+    await act(async () => {
+      resolvePreview?.({ supported: true, channel: 'preview', update: previewUpdate });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('v0.2.1-preview.42')).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      resolveStable?.({ supported: true, channel: 'stable', update: stableUpdate });
+    });
+
+    expect(screen.getByText('v0.2.1-preview.42')).toBeInTheDocument();
+    expect(screen.queryByText('v0.2.0')).not.toBeInTheDocument();
+  });
 });
