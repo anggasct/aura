@@ -260,30 +260,6 @@ func modelHasCapability(capabilities *Capabilities, name string) bool {
 	}
 }
 
-func retryConfigForRequest(base RetryConfig, req *llm.LLMRequest) RetryConfig {
-	if requestHasToolResult(req) {
-		base.MaxRetries = 0
-	}
-	return base
-}
-
-func requestHasToolResult(req *llm.LLMRequest) bool {
-	if req == nil {
-		return false
-	}
-	for _, content := range req.Contents {
-		if content == nil {
-			continue
-		}
-		for _, part := range content.Parts {
-			if part != nil && part.FunctionResponse != nil {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (r *Router) For(task string) (llm.LLM, error) {
 	role, ok := r.routing[task]
 	if !ok {

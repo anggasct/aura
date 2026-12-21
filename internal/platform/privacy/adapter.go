@@ -2,6 +2,10 @@ package privacy
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"iter"
 	"maps"
@@ -131,6 +135,7 @@ type ScrubbingAdapter struct {
 	sinkApprover SinkApprover
 	stats        *Stats
 	observer     ScrubObserver
+	nonceSecret  [32]byte
 }
 
 func NewScrubbingAdapter(opts *ScrubbingAdapterOptions) (*ScrubbingAdapter, error) {
@@ -140,6 +145,10 @@ func NewScrubbingAdapter(opts *ScrubbingAdapterOptions) (*ScrubbingAdapter, erro
 	zone := strings.ToLower(strings.TrimSpace(opts.EgressZone))
 	if zone == "" {
 		zone = model.EgressZoneCloud
+	}
+	var nonceSecret [32]byte
+	if _, err := rand.Read(nonceSecret[:]); err != nil {
+		return nil, wrapError(ErrorCodeInvalidArgument, "failed to initialize scrub nonce key", err)
 	}
 	return &ScrubbingAdapter{
 		inner:        opts.Inner,
@@ -154,7 +163,31 @@ func NewScrubbingAdapter(opts *ScrubbingAdapterOptions) (*ScrubbingAdapter, erro
 		sinkApprover: opts.SinkApprover,
 		stats:        opts.Stats,
 		observer:     opts.Observer,
+		nonceSecret:  nonceSecret,
 	}, nil
+}
+
+func (a *ScrubbingAdapter) newScrubMapForRequest(ctx context.Context, req *llm.LLMRequest) (*ScrubMap, error) {
+	scopeKey := scrubScopeKey(ctx, req)
+	if scopeKey == "" {
+		return NewScrubMap()
+	}
+	mac := hmac.New(sha256.New, a.nonceSecret[:])
+	_, _ = mac.Write([]byte(scopeKey))
+	sum := mac.Sum(nil)
+	return NewScrubMapWithNonce(hex.EncodeToString(sum[:nonceByteLength]))
+}
+
+func scrubScopeKey(ctx context.Context, req *llm.LLMRequest) string {
+	if id := strings.TrimSpace(model.SessionIDFromContext(ctx)); id != "" {
+		return "session:" + id
+	}
+	if req != nil && req.Config != nil {
+		if key := strings.TrimSpace(req.Config.PromptCacheKey); key != "" {
+			return "cache:" + key
+		}
+	}
+	return ""
 }
 
 func (a *ScrubbingAdapter) Name() string {
@@ -239,7 +272,7 @@ func (a *ScrubbingAdapter) GenerateContent(ctx context.Context, req *llm.LLMRequ
 			}
 		}
 
-		scrubMap, err := NewScrubMap()
+		scrubMap, err := a.newScrubMapForRequest(ctx, req)
 		if err != nil {
 			yield(nil, err)
 			return

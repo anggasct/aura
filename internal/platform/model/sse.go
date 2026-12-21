@@ -15,15 +15,11 @@ type idleReader struct {
 	timedOut atomic.Bool
 }
 
-func (r *idleReader) Read(p []byte) (int, error) {
-	n, err := r.ReadCloser.Read(p)
-	if n > 0 {
-		select {
-		case r.activity <- struct{}{}:
-		default:
-		}
+func (r *idleReader) markActivity() {
+	select {
+	case r.activity <- struct{}{}:
+	default:
 	}
-	return n, err
 }
 
 func scanSSE(ctx context.Context, body io.ReadCloser, idleTimeout time.Duration, onData func(data []byte) error) error {
@@ -52,7 +48,10 @@ func scanSSE(ctx context.Context, body io.ReadCloser, idleTimeout time.Duration,
 			}
 		case strings.HasPrefix(line, ":"):
 			continue
+		case strings.HasPrefix(line, "event:"):
+			reader.markActivity()
 		case strings.HasPrefix(line, "data:"):
+			reader.markActivity()
 			payload := strings.TrimPrefix(line, "data:")
 			payload = strings.TrimPrefix(payload, " ")
 			dataLines = append(dataLines, payload)
@@ -66,6 +65,9 @@ func scanSSE(ctx context.Context, body io.ReadCloser, idleTimeout time.Duration,
 			return ctxErr
 		}
 		return err
+	}
+	if reader.timedOut.Load() {
+		return ErrStreamIdle
 	}
 	return flush()
 }

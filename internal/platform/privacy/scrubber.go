@@ -47,13 +47,34 @@ func NewScrubMap() (*ScrubMap, error) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, fmt.Errorf("privacy: generate scrub nonce: %w", err)
 	}
+	return NewScrubMapWithNonce(hex.EncodeToString(raw[:]))
+}
+
+func NewScrubMapWithNonce(nonce string) (*ScrubMap, error) {
+	if !isValidScrubNonce(nonce) {
+		return nil, newError(ErrorCodeInvalidArgument, "scrub nonce must be a non-empty lowercase hex string")
+	}
 	return &ScrubMap{
-		nonce:       hex.EncodeToString(raw[:]),
+		nonce:       nonce,
 		forward:     make(map[string]string),
 		reverse:     make(map[string]string),
 		counters:    make(map[string]int),
 		classCounts: make(map[string]int),
 	}, nil
+}
+
+func isValidScrubNonce(nonce string) bool {
+	if nonce == "" || len(nonce) > nonceByteLength*4 {
+		return false
+	}
+	for i := range len(nonce) {
+		c := nonce[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func (m *ScrubMap) Nonce() string {

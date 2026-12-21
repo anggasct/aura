@@ -179,3 +179,50 @@ func TestGeminiStreamingFullCacheHitReplacesSnapshotUsage(t *testing.T) {
 		t.Fatalf("usage = %+v, want uncached=0 cached=1000 candidates=40 total=1040", final.UsageMetadata)
 	}
 }
+
+func TestGemini_CoalescesConsecutiveSameRoleContents(t *testing.T) {
+	t.Parallel()
+
+	req := &llm.LLMRequest{
+		Model: "gemini-2.5-pro",
+		Contents: []*llm.Content{
+			llm.NewContentFromText("turn 1", llm.RoleUser),
+			llm.NewContentFromText("reply part 1", llm.RoleModel),
+			llm.NewContentFromText("reply part 2", llm.RoleModel),
+			llm.NewContentFromText("ephemeral recall", llm.RoleUser),
+			llm.NewContentFromText("budget notice", llm.RoleUser),
+			llm.NewContentFromText("turn 2", llm.RoleUser),
+			{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{Name: "lookup", Args: map[string]any{"q": "x"}}}}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{Name: "lookup", Response: map[string]any{"ok": true}}}}},
+			llm.NewContentFromText("steer instruction", llm.RoleUser),
+		},
+	}
+
+	raw, err := buildGeminiRequest(req)
+	if err != nil {
+		t.Fatalf("buildGeminiRequest: %v", err)
+	}
+	var wire geminiRequest
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	if len(wire.Contents) != 5 {
+		t.Fatalf("contents len = %d, want 5 alternating entries: %+v", len(wire.Contents), wire.Contents)
+	}
+	wantRoles := []string{"user", "model", "user", "model", "user"}
+	for i, wantRole := range wantRoles {
+		if wire.Contents[i].Role != wantRole {
+			t.Fatalf("contents[%d].Role = %q, want %q", i, wire.Contents[i].Role, wantRole)
+		}
+	}
+	if len(wire.Contents[1].Parts) != 2 || wire.Contents[1].Parts[0].Text != "reply part 1" || wire.Contents[1].Parts[1].Text != "reply part 2" {
+		t.Fatalf("merged model parts = %+v", wire.Contents[1].Parts)
+	}
+	if len(wire.Contents[2].Parts) != 3 || wire.Contents[2].Parts[0].Text != "ephemeral recall" || wire.Contents[2].Parts[1].Text != "budget notice" || wire.Contents[2].Parts[2].Text != "turn 2" {
+		t.Fatalf("merged user parts = %+v", wire.Contents[2].Parts)
+	}
+	if len(wire.Contents[4].Parts) != 2 || wire.Contents[4].Parts[0].FunctionResponse == nil || wire.Contents[4].Parts[1].Text != "steer instruction" {
+		t.Fatalf("merged tool_result + steer parts = %+v", wire.Contents[4].Parts)
+	}
+}

@@ -351,9 +351,14 @@ func buildGeminiRequestWithCaps(req *llm.LLMRequest, structuredOutput, reasoning
 		if err != nil {
 			return nil, err
 		}
-		if converted.Parts != nil {
-			body.Contents = append(body.Contents, converted)
+		if len(converted.Parts) == 0 {
+			continue
 		}
+		if len(body.Contents) > 0 && body.Contents[len(body.Contents)-1].Role == converted.Role {
+			body.Contents[len(body.Contents)-1].Parts = append(body.Contents[len(body.Contents)-1].Parts, converted.Parts...)
+			continue
+		}
+		body.Contents = append(body.Contents, converted)
 	}
 	return json.Marshal(body)
 }

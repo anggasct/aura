@@ -791,3 +791,110 @@ func TestBuildOpenAIRequestEffortLevels(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAI_StreamingSplitToolCallDeltas(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		chunks    []string
+		wantCalls []struct {
+			id   string
+			name string
+			argK string
+			argV string
+		}
+	}{
+		{
+			name: "split id then name across chunks",
+			chunks: []string{
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_split_1","type":"function","function":{"name":""}}]},"finish_reason":null}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"search","arguments":"{\"q\":"}}]},"finish_reason":null}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"aura\"}"}}]},"finish_reason":null}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+				`[DONE]`,
+			},
+			wantCalls: []struct {
+				id   string
+				name string
+				argK string
+				argV string
+			}{
+				{id: "call_split_1", name: "search", argK: "q", argV: "aura"},
+			},
+		},
+		{
+			name: "repeated id with empty name preserves existing name",
+			chunks: []string{
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_rep_1","type":"function","function":{"name":"read_file","arguments":""}}]},"finish_reason":null}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_rep_1","function":{"name":"","arguments":"{\"path\":\"go.mod\"}"}}]},"finish_reason":null}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+				`[DONE]`,
+			},
+			wantCalls: []struct {
+				id   string
+				name string
+				argK string
+				argV string
+			}{
+				{id: "call_rep_1", name: "read_file", argK: "path", argV: "go.mod"},
+			},
+		},
+		{
+			name: "interleaved multi-index split tool calls",
+			chunks: []string{
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":""}},{"index":1,"id":"call_b","function":{"name":""}}]},"finish_reason":null}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"first","arguments":"{\"k\":\"v1\"}"}},{"index":1,"function":{"name":"second","arguments":"{\"k\":\"v2\"}"}}]},"finish_reason":null}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+				`[DONE]`,
+			},
+			wantCalls: []struct {
+				id   string
+				name string
+				argK string
+				argV string
+			}{
+				{id: "call_a", name: "first", argK: "k", argV: "v1"},
+				{id: "call_b", name: "second", argK: "k", argV: "v2"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, chunk := range tc.chunks {
+					_, _ = io.WriteString(w, "data: "+chunk+"\n\n")
+				}
+			}))
+			defer srv.Close()
+
+			a := mustOpenAIAdapter(t, "gpt-4o", srv.URL, "sk-test", 0)
+			resps, err := collect(a.GenerateContent(t.Context(), sampleRequest("run tools"), true))
+			if err != nil {
+				t.Fatalf("GenerateContent: %v", err)
+			}
+			if len(resps) == 0 {
+				t.Fatal("expected final response")
+			}
+			final := resps[len(resps)-1]
+			if len(final.Content.Parts) != len(tc.wantCalls) {
+				t.Fatalf("parts = %d, want %d", len(final.Content.Parts), len(tc.wantCalls))
+			}
+			for i, want := range tc.wantCalls {
+				fc := final.Content.Parts[i].FunctionCall
+				if fc == nil {
+					t.Fatalf("part[%d] missing FunctionCall", i)
+				}
+				if fc.ID != want.id || fc.Name != want.name {
+					t.Fatalf("part[%d] call = (%q, %q), want (%q, %q)", i, fc.ID, fc.Name, want.id, want.name)
+				}
+				if fc.Args[want.argK] != want.argV {
+					t.Fatalf("part[%d] args[%q] = %v, want %q", i, want.argK, fc.Args[want.argK], want.argV)
+				}
+			}
+		})
+	}
+}
