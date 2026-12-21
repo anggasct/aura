@@ -194,6 +194,7 @@ export function SettingsHub({
   const [formDirty, setFormDirty] = useState(false);
   const [schemaDirty, setSchemaDirty] = useState(false);
   const [remoteConfigStale, setRemoteConfigStale] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const dirtyRef = useRef(false);
   dirtyRef.current = formDirty || schemaDirty || passkeyModal !== null;
@@ -777,7 +778,11 @@ export function SettingsHub({
                 setRemoteConfigStale(false);
                 setFormDirty(false);
                 setSchemaDirty(false);
-                void refreshAll();
+                void refreshAll().then(() => {
+                  setReloadNonce((n) => n + 1);
+                  setFormDirty(false);
+                  setSchemaDirty(false);
+                });
               }}
             >
               Reload
@@ -799,6 +804,7 @@ export function SettingsHub({
       )}
 
       <div
+        key={reloadNonce}
         style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
         onChangeCapture={(e) => handleSettingsContentEdit(e.target)}
         onInputCapture={(e) => handleSettingsContentEdit(e.target)}

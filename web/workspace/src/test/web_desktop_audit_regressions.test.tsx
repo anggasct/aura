@@ -857,6 +857,88 @@ describe('Web Workspace & Desktop Audit Regressions', () => {
     expect(screen.queryByTestId('remote-config-stale-banner')).not.toBeInTheDocument();
   });
 
+  it('SettingsHub Reload discards dirty SchemaDomainPanel local drafts, renders remote values, and clears dirty state', async () => {
+    let rev = 1;
+    let poolCapMicros = 5_000_000;
+    const bridge = new MockRuntimeBridge((path) => {
+      if (path === '/v1/app/config') {
+        return makeDoc(
+          {
+            models: { definitions: {} },
+            usage: { daily_budget_micros: poolCapMicros },
+          },
+          rev,
+        );
+      }
+      if (path === '/v1/app/config/schema') {
+        return {
+          properties: {
+            usage: {
+              type: 'object',
+              'x-aura-label': 'Usage',
+              properties: {
+                daily_budget_micros: {
+                  type: 'integer',
+                  'x-aura-unit': 'usd_micros',
+                  'x-aura-label': 'Pool Daily Cap',
+                },
+              },
+            },
+          },
+        };
+      }
+      if (path === '/v1/app/secrets') return { secrets: [] };
+      if (path === '/v1/app/secrets/legacy') return { count: 0, items: [] };
+      if (path === '/v1/app/config/revisions') return { revisions: [] };
+      if (path === '/v1/app/webauthn/credentials') return { credentials: [] };
+      if (path === '/v1/app/avatars/profiles') return { profiles: [] };
+      return {};
+    });
+
+    const client = new AuraWorkspaceClient(bridge);
+    const { rerender } = render(
+      <SettingsHub client={client} initialSection="models" latestConfigFrame={null} />,
+    );
+
+    const poolInput = (await screen.findByLabelText('Pool Daily Cap')) as HTMLInputElement;
+    expect(poolInput.value).toBe('5');
+
+    fireEvent.focus(poolInput);
+    fireEvent.change(poolInput, { target: { value: '99' } });
+    fireEvent.blur(poolInput);
+    expect(poolInput.value).toBe('99');
+
+    rev = 2;
+    poolCapMicros = 25_000_000;
+    const frameRemote: HubFrame = {
+      ws_seq: 60,
+      stream: 'system',
+      type: 'config.updated',
+      payload: { revision: 2 },
+    };
+    rerender(<SettingsHub client={client} initialSection="models" latestConfigFrame={frameRemote} />);
+
+    await waitFor(() => expect(screen.getByTestId('remote-config-stale-banner')).toBeInTheDocument());
+    expect((screen.getByLabelText('Pool Daily Cap') as HTMLInputElement).value).toBe('99');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    await waitFor(() => expect((screen.getByLabelText('Pool Daily Cap') as HTMLInputElement).value).toBe('25'));
+    expect(screen.queryByTestId('remote-config-stale-banner')).not.toBeInTheDocument();
+
+    rev = 3;
+    poolCapMicros = 40_000_000;
+    const frameAfterReload: HubFrame = {
+      ws_seq: 61,
+      stream: 'system',
+      type: 'config.updated',
+      payload: { revision: 3 },
+    };
+    rerender(<SettingsHub client={client} initialSection="models" latestConfigFrame={frameAfterReload} />);
+
+    await waitFor(() => expect((screen.getByLabelText('Pool Daily Cap') as HTMLInputElement).value).toBe('40'));
+    expect(screen.queryByTestId('remote-config-stale-banner')).not.toBeInTheDocument();
+  });
+
   it('SchemaFormRenderer preserves decimal and empty drafts on usd_micros and number inputs and accepts 0 and fractional Go durations', () => {
     const schema: JsonSchemaNode = {
       type: 'object',
