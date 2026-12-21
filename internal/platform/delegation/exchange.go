@@ -476,7 +476,20 @@ func (b *TokenExchangeBroker) ProxyDo(ctx context.Context, grantID, proxyHandleI
 
 	reqCtx, cancel := context.WithCancel(ctx)
 	reqID := newRandomID("req")
+	now = b.clock().UTC()
 	b.mu.Lock()
+	current, stillValid := b.proxyTokens[proxyHandleID]
+	if stillValid && !current.expiresAt.After(now) {
+		b.sweepExpiredLocked(now)
+		b.mu.Unlock()
+		cancel()
+		return nil, errorf(ErrorCodeTokenExpired, "proxy token handle has expired")
+	}
+	if !stillValid || current.grantID != grantID {
+		b.mu.Unlock()
+		cancel()
+		return nil, errorf(ErrorCodeTokenRevoked, "proxy token handle is unavailable or revoked")
+	}
 	if b.activeCancels[grantID] == nil {
 		b.activeCancels[grantID] = make(map[string]context.CancelFunc)
 	}
@@ -515,6 +528,11 @@ func (b *TokenExchangeBroker) ProxyDo(ctx context.Context, grantID, proxyHandleI
 	if err != nil || resp == nil || resp.Body == nil {
 		cleanup()
 		return resp, err
+	}
+	if ctxErr := reqCtx.Err(); ctxErr != nil {
+		_ = resp.Body.Close()
+		cleanup()
+		return nil, wrapError(ErrorCodeTokenRevoked, "proxy request cancelled", ctxErr)
 	}
 	resp.Body = &proxyCancelBody{
 		ReadCloser: resp.Body,
