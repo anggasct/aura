@@ -792,6 +792,35 @@ export class AuraWorkspaceClient {
     }
   }
 
+  async executeUnlockedOperation(
+    operationId: string,
+    input: unknown,
+    opts?: { sessionId?: string; deviceId?: string },
+  ): Promise<OperationExecuteResponse> {
+    const preview = await this.previewOperation(operationId, input, opts?.sessionId);
+    let unlockProof: UnlockProof | undefined;
+    if (preview.unlock_required) {
+      const challenge =
+        preview.unlock_challenge ||
+        (await this.challengeOperation(operationId, preview.request_digest, preview.preview_digest));
+      unlockProof = await this.bridge.signUnlockChallenge({
+        domain: 'operation',
+        nonce: challenge.nonce,
+        deviceId: challenge.device_id || opts?.deviceId || '',
+        operationId,
+        requestDigest: preview.request_digest,
+        previewDigest: preview.preview_digest,
+        webauthnOptions: challenge.webauthn_options || preview.webauthn_options,
+      });
+    }
+    return this.executeOperation(operationId, {
+      input: preview.input ?? input,
+      session_id: opts?.sessionId,
+      preview_digest: preview.preview_digest || undefined,
+      ...(unlockProof ? { unlock_proof: unlockProof } : {}),
+    });
+  }
+
   async pauseReviewer(): Promise<{ paused: boolean; paused_at?: string }> {
     return this.bridge.request('/v1/app/reviewer/pause', { method: 'POST' });
   }

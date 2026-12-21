@@ -6426,12 +6426,42 @@ class AuraAppController(
     }
 
     fun resetSecurityModes() {
-        runSimpleHubAction(
-            busyId = "security.reset",
-            operationId = "security.reset",
-            successToast = "Security modes reset to config defaults",
-            refreshTarget = "reviewer",
-        )
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = "security.reset", error = null)) }
+            val input = buildJsonObject {}
+            try {
+                when (val out = ops.execute("security.reset", input = input)) {
+                    is OperationExecuteOutcome.Completed -> {
+                        val sec = GovernanceParsers.parseSecurityStatus(out.result.data)
+                        _state.update {
+                            it.copy(reviewerSafety = it.reviewerSafety.copy(securityStatus = sec))
+                        }
+                        showToast("Security modes reset to config defaults")
+                    }
+                    is OperationExecuteOutcome.Async -> {
+                        showToast(asyncOutcomeMessage(out, "Security reset queued in background"))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AppApiException) {
+                if (e.errorCode == "unlock_proof_required") {
+                    openOperationConfirm(
+                        operationId = "security.reset",
+                        title = "Confirm security.reset",
+                        input = input,
+                        refreshTarget = "reviewer",
+                    )
+                } else {
+                    showToast(e.message ?: "Failed to reset security modes", isError = true)
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to reset security modes", isError = true)
+            } finally {
+                _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = null)) }
+            }
+        }
     }
 
     fun toggleUsageEntries() {

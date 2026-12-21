@@ -18,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
@@ -753,6 +754,10 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request, de
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(body.DefaultSandboxMode), string(security.SandboxModeNone)) && !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "permanent default_sandbox_mode=none requires config_admin capability")
+		return
+	}
 	if len(body.Folders) > workspace.MaxFoldersPerProject {
 		writeAppError(w, http.StatusConflict, ErrorCode(workspace.ErrorCodeProjectFolderLimitExceeded), "project cannot have more than 8 folders")
 		return
@@ -889,6 +894,10 @@ func (h *Handler) handleUpdateProject(w http.ResponseWriter, r *http.Request, de
 	}
 	if body.DefaultSandboxMode.Present {
 		v := body.DefaultSandboxMode.Value
+		if strings.EqualFold(strings.TrimSpace(v), string(security.SandboxModeNone)) && !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "permanent default_sandbox_mode=none requires config_admin capability")
+			return
+		}
 		defaultSandboxPtr = &v
 	}
 	updated, err := h.projects.UpdateProject(r.Context(), &workspace.UpdateProjectRequest{

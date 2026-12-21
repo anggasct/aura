@@ -1668,6 +1668,18 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 			return
 		}
 	}
+	if hasTTL {
+		d, err := time.ParseDuration(strings.TrimSpace(body.SandboxTTL))
+		if err != nil {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "sandbox_ttl must be a valid duration such as 15m, 30m, or 1h")
+			return
+		}
+		if err := security.ValidateSandboxTTL(d); err != nil {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, err.Error())
+			return
+		}
+		parsedTTL = d
+	}
 	if body.ApprovalMode.Present {
 		v := strings.ToLower(strings.TrimSpace(body.ApprovalMode.Value))
 		if v != "" && !security.ApprovalMode(v).Valid() {
@@ -1681,27 +1693,23 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "sandbox_mode must be enforce, none, or empty")
 			return
 		}
-		if v == string(security.SandboxModeNone) && !hasTTL && !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
-			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "permanent sandbox_mode=none requires config_admin capability or a bounded sandbox_ttl")
-			return
+		if v == string(security.SandboxModeNone) && !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+			if err := security.ValidateBoundedSandboxTTL(parsedTTL); err != nil {
+				writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "permanent sandbox_mode=none requires config_admin capability or a bounded sandbox_ttl")
+				return
+			}
 		}
-	}
-	if hasTTL {
-		d, err := time.ParseDuration(strings.TrimSpace(body.SandboxTTL))
-		if err != nil {
-			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "sandbox_ttl must be a valid duration such as 15m, 30m, or 1h")
-			return
-		}
-		if err := security.ValidateSandboxTTL(d); err != nil {
-			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, err.Error())
-			return
-		}
-		parsedTTL = d
 	}
 
 	sess, err := h.ensureOwnerAppSession(r.Context(), sessionID, dev.OwnerID)
 	if err != nil {
 		writeFaultError(w, err)
+		return
+	}
+	if !body.SandboxMode.Present && hasTTL && parsedTTL == 0 &&
+		strings.EqualFold(strings.TrimSpace(sess.SandboxMode), string(security.SandboxModeNone)) &&
+		!dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "permanent sandbox_mode=none requires config_admin capability or a bounded sandbox_ttl")
 		return
 	}
 	effectiveProjectID := sess.ProjectID

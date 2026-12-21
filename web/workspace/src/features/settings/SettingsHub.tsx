@@ -1058,6 +1058,7 @@ export function SettingsHub({
               <SecurityScreen
                 key={`security-${doc.active_revision}`}
                 client={client}
+                deviceId={deviceId}
                 doc={doc}
                 passkeys={passkeys}
                 latestSecurityFrame={latestSecurityFrame}

@@ -12,6 +12,7 @@ import { buildMinimalMergePatch } from '../../components/SchemaFormRenderer';
 
 interface SecurityScreenProps {
   client?: AuraWorkspaceClient;
+  deviceId?: string;
   doc: ConfigDocumentResponse;
   passkeys: WebAuthnCredentialInfo[];
   latestSecurityFrame?: HubFrame | null;
@@ -21,6 +22,7 @@ interface SecurityScreenProps {
 
 export function SecurityScreen({
   client,
+  deviceId,
   doc,
   passkeys,
   latestSecurityFrame,
@@ -98,7 +100,7 @@ export function SecurityScreen({
       if (mode === 'none' && ttl) {
         input.ttl = ttl;
       }
-      const res = await client.executeOperation('security.sandbox', { input });
+      const res = await client.executeUnlockedOperation('security.sandbox', input, { deviceId });
       if (res.data && typeof res.data === 'object') {
         setLiveStatus(res.data as unknown as SecurityStatusResponse);
       } else {

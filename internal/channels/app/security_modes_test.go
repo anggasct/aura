@@ -78,7 +78,7 @@ func TestAppSessionAndProjectScopedSecurityEndpoints(t *testing.T) {
 		opts.SecurityPolicy = p
 	})
 
-	_, tok, _ := rig.pairDevice(t, []string{"chat", "approvals"})
+	_, tok, _ := rig.pairDevice(t, []string{"chat", "approvals", "config_admin"})
 	client := rig.server.Client()
 
 	createProjReq, _ := http.NewRequestWithContext(
@@ -493,5 +493,65 @@ func TestAppSecurityOperationsRequireApprovalsUnlockAndBoundedTTL(t *testing.T) 
 	}, nil)
 	if status != http.StatusForbidden {
 		t.Fatalf("non-config_admin session PATCH permanent sandbox_mode=none status = %d, want 403 (body=%s)", status, raw)
+	}
+
+	status, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, approvalsCred, map[string]any{
+		"sandbox_mode": "none",
+		"sandbox_ttl":  "0s",
+	}, nil)
+	if status != http.StatusForbidden {
+		t.Fatalf("non-config_admin session PATCH sandbox_ttl=0s status = %d, want 403 (body=%s)", status, raw)
+	}
+
+	status, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, approvalsCred, map[string]any{
+		"sandbox_mode": "none",
+		"sandbox_ttl":  "15m",
+	}, nil)
+	if status != http.StatusOK {
+		t.Fatalf("non-config_admin session PATCH bounded sandbox_ttl=15m status = %d, want 200 (body=%s)", status, raw)
+	}
+
+	status, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/sessions/"+sessID, approvalsCred, map[string]any{
+		"sandbox_ttl": "0s",
+	}, nil)
+	if status != http.StatusForbidden {
+		t.Fatalf("non-config_admin 2-step session PATCH clearing sandbox_ttl=0s status = %d, want 403 (body=%s)", status, raw)
+	}
+	sessAfterClearAttempt, err := turnstore.NewSessionService(rig.db).Get(t.Context(), sessID)
+	if err != nil {
+		t.Fatalf("Get session after refused ttl clear: %v", err)
+	}
+	if sessAfterClearAttempt.SandboxExpiresAt == nil {
+		t.Fatal("sandbox expiry was cleared despite 403 refusal on sandbox_ttl=0s")
+	}
+
+	status, _, raw = doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/projects", approvalsCred, map[string]any{
+		"name":                 "Unconfined Attempt",
+		"default_sandbox_mode": "none",
+	}, nil)
+	if status != http.StatusForbidden {
+		t.Fatalf("non-config_admin POST project default_sandbox_mode=none status = %d, want 403 (body=%s)", status, raw)
+	}
+
+	status, _, raw = doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/projects", approvalsCred, map[string]any{
+		"name":                 "Confined Project",
+		"default_sandbox_mode": "enforce",
+	}, nil)
+	if status != http.StatusCreated {
+		t.Fatalf("approvals POST project enforce status = %d, want 201 (body=%s)", status, raw)
+	}
+	var createdConfined struct {
+		Project struct {
+			ID string `json:"id"`
+		} `json:"project"`
+	}
+	if err := json.Unmarshal(raw, &createdConfined); err != nil || createdConfined.Project.ID == "" {
+		t.Fatalf("decode confined project: %v (%s)", err, raw)
+	}
+	status, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/projects/"+createdConfined.Project.ID, approvalsCred, map[string]any{
+		"default_sandbox_mode": "none",
+	}, nil)
+	if status != http.StatusForbidden {
+		t.Fatalf("non-config_admin PATCH project default_sandbox_mode=none status = %d, want 403 (body=%s)", status, raw)
 	}
 }

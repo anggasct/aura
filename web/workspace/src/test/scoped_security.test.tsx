@@ -5,6 +5,7 @@ import type { ConfigDocumentResponse, ProjectView } from '../api/types';
 import { Composer } from '../features/chat/Composer';
 import { ProjectsSettingsScreen } from '../features/settings/ProjectsSettingsScreen';
 import { SecurityScreen } from '../features/settings/SecurityScreen';
+import { AuraApiError } from '../platform/bridge';
 import { MockRuntimeBridge } from './mockBridge';
 
 afterEach(() => {
@@ -56,9 +57,11 @@ describe('Scoped Sandbox & Approval Modes (Web UI)', () => {
     expect(onChangeSessionSecurity).toHaveBeenCalledWith({ sandbox_mode: 'enforce' });
   });
 
-  it('supports time-boxed Admin Mode 15m enable and Lock Now in SecurityScreen', async () => {
+  it('supports time-boxed Admin Mode 15m enable and Lock Now with preview + unlock proof in SecurityScreen', async () => {
     const futureExpiry = new Date(Date.now() + 15 * 60_000).toISOString();
-    const opCalls: Array<{ path: string; body: unknown }> = [];
+    const opCalls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const reqDigest = 'a'.repeat(64);
+    const prevDigest = 'b'.repeat(64);
     const bridge = new MockRuntimeBridge((path, method, body) => {
       if (method === 'POST' && path === '/v1/app/operations/security.status') {
         return {
@@ -71,9 +74,33 @@ describe('Scoped Sandbox & Approval Modes (Web UI)', () => {
           },
         };
       }
-      if (method === 'POST' && path === '/v1/app/operations/security.sandbox') {
-        opCalls.push({ path, body });
+      if (method === 'POST' && path === '/v1/app/operations/security.sandbox/preview') {
         const input = ((body as { input?: Record<string, unknown> })?.input || {}) as Record<string, unknown>;
+        return {
+          operation_id: 'security.sandbox',
+          request_digest: reqDigest,
+          preview_digest: prevDigest,
+          lines: ['Set owner sandbox mode'],
+          empty: false,
+          unlock_required: true,
+          risk: 'change',
+          summary: 'Set owner sandbox mode',
+          input,
+          unlock_challenge: {
+            nonce: 'nonce-sec-1',
+            device_id: 'dev_owner_1',
+            operation_id: 'security.sandbox',
+            expires_at: futureExpiry,
+          },
+        };
+      }
+      if (method === 'POST' && path === '/v1/app/operations/security.sandbox') {
+        const payload = (body || {}) as Record<string, unknown>;
+        if (!payload.unlock_proof || payload.preview_digest !== prevDigest) {
+          return new AuraApiError(403, 'unlock_proof_required', 'this operation needs a hardware unlock proof');
+        }
+        opCalls.push({ path, body: payload });
+        const input = (payload.input || {}) as Record<string, unknown>;
         if (input.mode === 'none') {
           return {
             operation_id: 'security.sandbox',
@@ -116,6 +143,7 @@ describe('Scoped Sandbox & Approval Modes (Web UI)', () => {
     render(
       <SecurityScreen
         client={client}
+        deviceId="dev_owner_1"
         doc={doc}
         passkeys={[]}
         onApplyPatch={vi.fn().mockResolvedValue(true)}
@@ -127,11 +155,64 @@ describe('Scoped Sandbox & Approval Modes (Web UI)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Enable Admin (15m)' }));
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Lock Now' })).toBeInTheDocument());
-    expect(opCalls[0]?.body).toEqual({ input: { mode: 'none', ttl: '15m' } });
+    expect(opCalls[0]?.body.input).toEqual({ mode: 'none', ttl: '15m' });
+    expect(opCalls[0]?.body.preview_digest).toBe(prevDigest);
+    expect(opCalls[0]?.body.unlock_proof).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Lock Now' }));
     await waitFor(() => expect(screen.getByText('Sandbox Enforced')).toBeInTheDocument());
-    expect(opCalls[1]?.body).toEqual({ input: { mode: 'enforce' } });
+    expect(opCalls[1]?.body.input).toEqual({ mode: 'enforce' });
+    expect(opCalls[1]?.body.preview_digest).toBe(prevDigest);
+    expect(opCalls[1]?.body.unlock_proof).toBeTruthy();
+  });
+
+  it('requests a fresh unlock challenge when preview omits inline challenge in executeUnlockedOperation', async () => {
+    const reqDigest = 'c'.repeat(64);
+    const prevDigest = 'd'.repeat(64);
+    let challenged = false;
+    let executedPayload: Record<string, unknown> | undefined;
+    const bridge = new MockRuntimeBridge((path, method, body) => {
+      if (method === 'POST' && path === '/v1/app/operations/security.sandbox/preview') {
+        return {
+          operation_id: 'security.sandbox',
+          request_digest: reqDigest,
+          preview_digest: prevDigest,
+          lines: ['Set owner sandbox mode'],
+          empty: false,
+          unlock_required: true,
+          risk: 'change',
+          summary: 'Set owner sandbox mode',
+          input: { mode: 'enforce' },
+        };
+      }
+      if (method === 'POST' && path === '/v1/app/operations/security.sandbox/challenge') {
+        challenged = true;
+        return {
+          nonce: 'nonce-fallback-1',
+          device_id: 'dev_header_1',
+          operation_id: 'security.sandbox',
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+        };
+      }
+      if (method === 'POST' && path === '/v1/app/operations/security.sandbox') {
+        const payload = (body || {}) as Record<string, unknown>;
+        if (!payload.unlock_proof) {
+          return new AuraApiError(403, 'unlock_proof_required', 'unlock proof required');
+        }
+        executedPayload = payload;
+        return {
+          operation_id: 'security.sandbox',
+          data: { sandbox_mode: 'enforce' },
+        };
+      }
+      return {};
+    });
+    const client = new AuraWorkspaceClient(bridge);
+    const res = await client.executeUnlockedOperation('security.sandbox', { mode: 'enforce' }, { deviceId: 'dev_header_1' });
+    expect(challenged).toBe(true);
+    expect(executedPayload?.preview_digest).toBe(prevDigest);
+    expect(executedPayload?.unlock_proof).toBeTruthy();
+    expect(res.operation_id).toBe('security.sandbox');
   });
 
   it('edits and saves project default_approval_mode and default_sandbox_mode in ProjectsSettingsScreen', async () => {

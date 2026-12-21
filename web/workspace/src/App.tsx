@@ -2550,7 +2550,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                   if (!activeSessionId) return;
                   if (activeSession.sandbox_source === 'override' || activeSession.sandbox_source === 'config') {
                     void client
-                      .executeOperation('security.sandbox', { input: { mode: 'enforce' } })
+                      .executeUnlockedOperation('security.sandbox', { mode: 'enforce' }, { deviceId: meRef.current?.device_id })
                       .then(() => client.listSessions({ limit: 50 }))
                       .then((res) => {
                         if (Array.isArray(res.sessions)) setSessions(res.sessions);
