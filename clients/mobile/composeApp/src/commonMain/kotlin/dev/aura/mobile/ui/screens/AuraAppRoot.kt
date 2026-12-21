@@ -1810,6 +1810,7 @@ private fun AuraChatRouteScreen(
                     )
                 },
                 onLockGlobalAdminMode = { controller.lockAdminMode() },
+                onRefreshSecurityExpiry = { controller.refreshSecurityAndSessionsOnExpiry() },
                 onSelectProject = { controller.selectActiveProject(it) },
                 onOpenAddProject = { controller.openAddProjectSheet() },
                 onCheckProjectStatus = {

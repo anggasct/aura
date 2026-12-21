@@ -44,20 +44,18 @@ object IosCrashReporter : PendingCrashStore {
     private fun writePendingCrash(throwable: Throwable, appVersion: String) {
         val path = pendingCrashPath() ?: return
         val osVersion = "${UIDevice.currentDevice.systemName} ${UIDevice.currentDevice.systemVersion}"
-        val report = ClientDiagnosticsScrubber.scrubReport(
-            ClientErrorReport(
-                clientPlatform = "ios",
-                kind = "uncaught_exception",
-                severity = "fatal",
-                title = "${throwable::class.simpleName ?: "Throwable"}: ${throwable.message.orEmpty()}".trim().take(240),
-                message = "Unhandled Kotlin/Native exception: ${throwable.message.orEmpty()}",
-                component = "IosCrashReporter",
-                appVersion = appVersion,
-                osVersion = osVersion,
-                stackTrace = throwable.stackTraceToString(),
-            ),
+        val report = ClientErrorReport(
+            clientPlatform = "ios",
+            kind = "uncaught_exception",
+            severity = "fatal",
+            title = "${throwable::class.simpleName ?: "Throwable"}: ${throwable.message.orEmpty()}".trim().take(240),
+            message = "Unhandled Kotlin/Native exception: ${throwable.message.orEmpty()}",
+            component = "IosCrashReporter",
+            appVersion = appVersion,
+            osVersion = osVersion,
+            stackTrace = throwable.stackTraceToString(),
         )
-        val encoded = AuraWireJson.encodeToString(ClientErrorReport.serializer(), report).take(MAX_BYTES)
+        val encoded = ClientDiagnosticsScrubber.encodeBoundedReportJson(report, MAX_BYTES)
         @Suppress("CAST_NEVER_SUCCEEDS")
         (encoded as NSString).writeToFile(
             path = path,
@@ -72,13 +70,18 @@ object IosCrashReporter : PendingCrashStore {
         if (!NSFileManager.defaultManager.fileExistsAtPath(path)) return null
         val raw = NSString.stringWithContentsOfFile(path, encoding = NSUTF8StringEncoding, error = null)
             ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: return null
+        if (raw.isNullOrEmpty()) {
+            clearPendingCrash()
+            return null
+        }
         return runCatching {
             ClientDiagnosticsScrubber.scrubReport(
                 AuraWireJson.decodeFromString(ClientErrorReport.serializer(), raw),
             )
-        }.getOrNull()
+        }.getOrElse {
+            clearPendingCrash()
+            null
+        }
     }
 
     override fun clearPendingCrash() {

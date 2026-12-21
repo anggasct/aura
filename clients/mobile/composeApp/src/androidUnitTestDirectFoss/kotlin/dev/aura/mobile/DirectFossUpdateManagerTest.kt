@@ -579,6 +579,57 @@ class DirectFossUpdateManagerTest {
         }
     }
 
+    @Test
+    fun allowsGithubReleasesHostAndDefaultsManifestByBuildType() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dir = tempUpdatesDir()
+        try {
+            assertTrue("github-releases.githubusercontent.com" in DirectFossUpdateManager.ALLOWED_HOSTS)
+            assertEquals(
+                DirectFossUpdateManager.PREVIEW_MANIFEST_URL,
+                DirectFossUpdateManager.defaultManifestUrlForBuild(isDebug = true),
+            )
+            assertEquals(
+                DirectFossUpdateManager.RELEASE_MANIFEST_URL,
+                DirectFossUpdateManager.defaultManifestUrlForBuild(isDebug = false),
+            )
+            assertEquals(
+                if (BuildConfig.DEBUG) DirectFossUpdateManager.PREVIEW_MANIFEST_URL else DirectFossUpdateManager.RELEASE_MANIFEST_URL,
+                DirectFossUpdateManager.defaultManifestUrlForBuild(),
+            )
+
+            val ghReleasesManifest = "https://github-releases.githubusercontent.com/12345/mobile-release.json"
+            val ghReleasesApk = "https://github-releases.githubusercontent.com/12345/$sampleFilename"
+            val manager = DirectFossUpdateManager(
+                updatesRootDir = dir,
+                currentVersionCode = 10,
+                currentVersionName = "0.1.0",
+                isSupported = true,
+                manifestUrl = DirectFossUpdateManager.PREVIEW_MANIFEST_URL,
+                transport = UpdateHttpTransport { url ->
+                    when (url) {
+                        DirectFossUpdateManager.PREVIEW_MANIFEST_URL -> redirectTo(ghReleasesManifest)
+                        ghReleasesManifest -> responseOf(manifestJson().encodeToByteArray())
+                        sampleChecksumsUrl -> responseOf("$sampleApkSha256  $sampleFilename\n".encodeToByteArray())
+                        sampleApkUrl -> redirectTo(ghReleasesApk)
+                        ghReleasesApk -> responseOf(sampleApkBytes)
+                        else -> UpdateHttpResponse(404)
+                    }
+                },
+                signingInspector = inspector(),
+                installLauncher = ApkInstallLauncher {},
+                ioDispatcher = dispatcher,
+            )
+
+            val avail = assertIs<AppUpdateResult.Available>(manager.checkForUpdate())
+            assertEquals(42, avail.info.versionCode)
+            val downloaded = assertIs<AppUpdateResult.Downloaded>(manager.downloadAndVerify(avail.info))
+            assertTrue(File(downloaded.localPath).isFile)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private class StubCredentialStore : SecureCredentialStore {
         private var current: PairedDeviceState? = null
         override suspend fun load(): PairedDeviceState? = current

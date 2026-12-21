@@ -219,8 +219,9 @@ class DirectFossUpdateManager internal constructor(
 ) : AppUpdateManager {
 
     companion object {
-        const val DEFAULT_MANIFEST_URL: String =
+        const val RELEASE_MANIFEST_URL: String =
             "https://github.com/anggasct/aura/releases/latest/download/mobile-release.json"
+        const val DEFAULT_MANIFEST_URL: String = RELEASE_MANIFEST_URL
         const val PREVIEW_MANIFEST_URL: String =
             "https://github.com/anggasct/aura/releases/download/mobile-latest/mobile-release.json"
         const val MAX_APK_BYTES: Long = 150L * 1024L * 1024L
@@ -232,7 +233,11 @@ class DirectFossUpdateManager internal constructor(
             "github.com",
             "objects.githubusercontent.com",
             "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com",
         )
+
+        fun defaultManifestUrlForBuild(isDebug: Boolean = BuildConfig.DEBUG): String =
+            if (isDebug) PREVIEW_MANIFEST_URL else RELEASE_MANIFEST_URL
 
         private val SAFE_APK_FILENAME_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\\.apk$")
         private val HEX_SHA256_REGEX = Regex("^[0-9a-f]{64}$")
@@ -244,7 +249,7 @@ class DirectFossUpdateManager internal constructor(
 
         fun create(
             context: Context,
-            manifestUrl: String = DEFAULT_MANIFEST_URL,
+            manifestUrl: String = defaultManifestUrlForBuild(),
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         ): DirectFossUpdateManager {
             val appContext = context.applicationContext

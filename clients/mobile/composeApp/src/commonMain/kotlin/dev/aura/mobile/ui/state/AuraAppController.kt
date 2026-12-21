@@ -149,6 +149,7 @@ import dev.aura.mobile.protocol.TalkWorkerStatusPayload
 import dev.aura.mobile.protocol.DiscoverModelsRequest
 import dev.aura.mobile.protocol.TranscriptPayload
 import dev.aura.mobile.protocol.TurnEvent
+import dev.aura.mobile.protocol.TurnEventExtractor
 import dev.aura.mobile.protocol.VideoFrameRateLimiter
 import dev.aura.mobile.protocol.asStringOrNull
 import dev.aura.mobile.security.AppLockPolicy
@@ -189,6 +190,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -3209,11 +3211,27 @@ class AuraAppController(
                     val nextHasMore = st.sessionHasMoreBefore + (sessionId to resp.hasMoreBefore)
                     val nextCommands = anchorUnpositionedCommands(st.commandEntriesBySession, sessionId, latestTailSeq)
                     if (st.activeSessionId == sessionId) {
-                        st.copy(
-                            events = tailEvents,
-                            sessionHasMoreBefore = nextHasMore,
-                            commandEntriesBySession = nextCommands,
-                        )
+                        val isRunning = sessionId in st.runningTurnSessionIds
+                        if (isRunning) {
+                            val preservedLive = st.events.filter { it.sequence > latestTailSeq }
+                            val merged = mergeEventsAscending(tailEvents, preservedLive)
+                            val reconciled = reconcileActiveTurnAfterRefresh(
+                                prevState = st,
+                                mergedEvents = merged,
+                                fetchedEvents = tailEvents,
+                            )
+                            reconciled.copy(
+                                events = merged,
+                                sessionHasMoreBefore = nextHasMore,
+                                commandEntriesBySession = nextCommands,
+                            )
+                        } else {
+                            st.copy(
+                                events = tailEvents,
+                                sessionHasMoreBefore = nextHasMore,
+                                commandEntriesBySession = nextCommands,
+                            )
+                        }
                     } else {
                         st.copy(
                             sessionHasMoreBefore = nextHasMore,
@@ -3226,6 +3244,7 @@ class AuraAppController(
 
             var cursor = latestLocalSeq
             var fetchedCount = 0
+            val newlyFetchedEvents = mutableListOf<TurnEvent>()
             var pages = 0
             while (pages < MAX_EVENT_PAGES) {
                 pages++
@@ -3239,6 +3258,7 @@ class AuraAppController(
                 val page = resp.events
                 if (page.isEmpty()) break
                 localStore.upsertEvents(sessionId, page)
+                newlyFetchedEvents.addAll(page)
                 fetchedCount += page.size
                 val maxSeq = page.maxOf { it.sequence }
                 if (page.size < EVENT_PAGE_LIMIT || maxSeq <= cursor) break
@@ -3262,11 +3282,27 @@ class AuraAppController(
                     val nextHasMore = st.sessionHasMoreBefore + (sessionId to hasMore)
                     val nextCommands = anchorUnpositionedCommands(st.commandEntriesBySession, sessionId, latestStoredSeq)
                     if (st.activeSessionId == sessionId) {
-                        st.copy(
-                            events = bounded,
-                            sessionHasMoreBefore = nextHasMore,
-                            commandEntriesBySession = nextCommands,
-                        )
+                        val isRunning = sessionId in st.runningTurnSessionIds
+                        if (isRunning) {
+                            val preservedLive = st.events.filter { it.sequence > latestStoredSeq }
+                            val merged = mergeEventsAscending(bounded, preservedLive)
+                            val reconciled = reconcileActiveTurnAfterRefresh(
+                                prevState = st,
+                                mergedEvents = merged,
+                                fetchedEvents = newlyFetchedEvents,
+                            )
+                            reconciled.copy(
+                                events = merged,
+                                sessionHasMoreBefore = nextHasMore,
+                                commandEntriesBySession = nextCommands,
+                            )
+                        } else {
+                            st.copy(
+                                events = bounded,
+                                sessionHasMoreBefore = nextHasMore,
+                                commandEntriesBySession = nextCommands,
+                            )
+                        }
                     } else {
                         st.copy(
                             sessionHasMoreBefore = nextHasMore,
@@ -3296,13 +3332,151 @@ class AuraAppController(
     private fun mergeEventsAscending(older: List<TurnEvent>, current: List<TurnEvent>): List<TurnEvent> {
         if (older.isEmpty()) return current
         val bySeq = LinkedHashMap<Long, TurnEvent>(older.size + current.size)
+        val unsequenced = ArrayList<TurnEvent>()
         for (ev in older) {
-            bySeq[ev.sequence] = ev
+            if (ev.sequence > 0L) bySeq[ev.sequence] = ev else unsequenced.add(ev)
         }
         for (ev in current) {
-            bySeq[ev.sequence] = ev
+            if (ev.sequence > 0L) bySeq[ev.sequence] = ev else unsequenced.add(ev)
         }
-        return bySeq.values.sortedBy { it.sequence }
+        return bySeq.values.sortedBy { it.sequence } + unsequenced
+    }
+
+    private fun mergeLiveTurnEvent(existing: List<TurnEvent>, incoming: TurnEvent): List<TurnEvent> {
+        if (incoming.sequence > 0L) {
+            val bySeq = LinkedHashMap<Long, TurnEvent>(existing.size + 1)
+            val unsequenced = ArrayList<TurnEvent>()
+            for (ev in existing) {
+                if (ev.sequence > 0L) bySeq[ev.sequence] = ev else unsequenced.add(ev)
+            }
+            bySeq[incoming.sequence] = incoming
+            return bySeq.values.sortedBy { it.sequence } + unsequenced
+        }
+        if (incoming.id.isNotBlank()) {
+            val idx = existing.indexOfFirst { it.id == incoming.id }
+            if (idx >= 0) {
+                return existing.toMutableList().apply { set(idx, incoming) }
+            }
+        }
+        return existing + incoming
+    }
+
+    private fun trailingActiveTurnEvents(events: List<TurnEvent>): List<TurnEvent> {
+        var startIdx = 0
+        events.forEachIndexed { idx, ev ->
+            if (ev.kind == "turn.completed" || ev.kind == "turn.cancelled" || TurnEventExtractor.isTurnFailed(ev)) {
+                startIdx = idx + 1
+            } else if (TurnEventExtractor.isUser(ev)) {
+                val hasUserContent = TurnEventExtractor.extractText(ev).isNotBlank() ||
+                    TurnEventExtractor.extractImageArtifactIds(ev).isNotEmpty() ||
+                    TurnEventExtractor.extractFileAttachments(ev).isNotEmpty()
+                if (hasUserContent) {
+                    startIdx = idx + 1
+                }
+            }
+        }
+        return if (startIdx >= events.size) emptyList() else events.subList(startIdx, events.size)
+    }
+
+    private fun isCommittedModelMessage(ev: TurnEvent): Boolean {
+        if (TurnEventExtractor.isUser(ev)) return false
+        if (ev.kind != "turn.message" && ev.kind != "adk_event" && ev.kind != "message.completed") return false
+        return TurnEventExtractor.extractText(ev).isNotBlank() ||
+            TurnEventExtractor.extractToolCalls(ev).isNotEmpty() ||
+            TurnEventExtractor.extractImageArtifactIds(ev).isNotEmpty() ||
+            TurnEventExtractor.extractFileAttachments(ev).isNotEmpty()
+    }
+
+    private fun reconcileActiveTurnAfterRefresh(
+        prevState: AuraUiState,
+        mergedEvents: List<TurnEvent>,
+        fetchedEvents: List<TurnEvent>,
+    ): AuraUiState {
+        if (fetchedEvents.isEmpty()) return prevState
+        val existingSeqs = prevState.events.mapNotNull { it.sequence.takeIf { s -> s > 0L } }.toHashSet()
+        val fetchedSeqs = fetchedEvents.mapNotNull { it.sequence.takeIf { s -> s > 0L } }.toHashSet()
+        val activeTurnTail = trailingActiveTurnEvents(mergedEvents)
+
+        val fetchedNewModelEvent = activeTurnTail.any { ev ->
+            ev.sequence > 0L &&
+                ev.sequence in fetchedSeqs &&
+                ev.sequence !in existingSeqs &&
+                isCommittedModelMessage(ev)
+        }
+        val nextBuffer = if (fetchedNewModelEvent) "" else prevState.streamingBuffer
+
+        val unmatchedTools = mutableListOf<String>()
+        for (ev in activeTurnTail) {
+            for (callName in TurnEventExtractor.extractToolCalls(ev)) {
+                unmatchedTools.add(callName)
+            }
+            for (respName in TurnEventExtractor.extractToolResponses(ev)) {
+                val idx = unmatchedTools.indexOfFirst { it.equals(respName, ignoreCase = true) }
+                if (idx >= 0) {
+                    unmatchedTools.removeAt(idx)
+                }
+            }
+        }
+        val remainingUnmatched = unmatchedTools.toMutableList()
+        val keptTools = mutableListOf<ActiveToolActivity>()
+        for (step in prevState.activeToolSteps) {
+            val matchIdx = remainingUnmatched.indexOfFirst { it.equals(step.toolName, ignoreCase = true) }
+            if (matchIdx >= 0) {
+                remainingUnmatched.removeAt(matchIdx)
+                keptTools.add(step.copy(status = "running", running = true))
+            }
+        }
+        for (missingName in remainingUnmatched) {
+            keptTools.add(ActiveToolActivity(missingName, "running", true))
+        }
+
+        return prevState.copy(
+            streamingBuffer = nextBuffer,
+            activeToolSteps = keptTools,
+        )
+    }
+
+    private fun mergeLiveToolCalls(
+        current: List<ActiveToolActivity>,
+        toolCalls: List<String>,
+    ): List<ActiveToolActivity> {
+        if (toolCalls.isEmpty()) return current
+        val next = current.toMutableList()
+        val requiredCounts = LinkedHashMap<String, Pair<String, Int>>()
+        for (name in toolCalls) {
+            val key = name.lowercase()
+            val prev = requiredCounts[key]
+            requiredCounts[key] = (prev?.first ?: name) to ((prev?.second ?: 0) + 1)
+        }
+        for ((key, entry) in requiredCounts) {
+            val (displayName, needed) = entry
+            val alreadyRunning = next.count { it.toolName.equals(key, ignoreCase = true) && it.running }
+            val toAdd = needed - alreadyRunning
+            repeat(toAdd.coerceAtLeast(0)) {
+                next.add(ActiveToolActivity(displayName, "running", true))
+            }
+        }
+        return next
+    }
+
+    private fun pruneCompletedTools(
+        current: List<ActiveToolActivity>,
+        toolResponses: List<String>,
+    ): List<ActiveToolActivity> {
+        if (toolResponses.isEmpty() || current.isEmpty()) return current
+        val next = current.toMutableList()
+        for (respName in toolResponses) {
+            val doneIdx = next.indexOfFirst { it.toolName.equals(respName, ignoreCase = true) && !it.running }
+            if (doneIdx >= 0) {
+                next.removeAt(doneIdx)
+                continue
+            }
+            val runningIdx = next.indexOfFirst { it.toolName.equals(respName, ignoreCase = true) }
+            if (runningIdx >= 0) {
+                next.removeAt(runningIdx)
+            }
+        }
+        return next
     }
 
     private fun mergeSessionsPreservingOrder(
@@ -3573,10 +3747,18 @@ class AuraAppController(
                             ?: obj?.get("operation").asStringOrNull()
                             ?: obj?.get("name").asStringOrNull()
                             ?: "tool"
-                        _state.update {
-                            it.withTurnRunning(frame.sessionId, true).copy(
-                                activeToolSteps = it.activeToolSteps + ActiveToolActivity(name, "running", true),
-                            )
+                        _state.update { st ->
+                            val tracked = st.withTurnRunning(frame.sessionId, true)
+                            val alreadyRunning = st.activeToolSteps.any {
+                                it.toolName.equals(name, ignoreCase = true) && it.running
+                            }
+                            if (alreadyRunning) {
+                                tracked
+                            } else {
+                                tracked.copy(
+                                    activeToolSteps = st.activeToolSteps + ActiveToolActivity(name, "running", true),
+                                )
+                            }
                         }
                     }
                     "tool.completed" -> if (isCurrent) {
@@ -3588,40 +3770,50 @@ class AuraAppController(
                         _state.update { st ->
                             st.copy(
                                 activeToolSteps = st.activeToolSteps.map {
-                                    if (it.toolName == name && it.running) it.copy(status = "done", running = false) else it
+                                    if (it.toolName.equals(name, ignoreCase = true) && it.running) {
+                                        it.copy(status = "done", running = false)
+                                    } else {
+                                        it
+                                    }
                                 },
                             )
                         }
                     }
                     "adk_event", "turn.message" -> if (isCurrent) {
-                        val content = (frame.payload as? JsonObject)?.get("content") as? JsonObject
-                        val parts = content?.get("parts") as? JsonArray
-                        if (parts != null) {
-                            for (part in parts) {
-                                val po = part as? JsonObject ?: continue
-                                val fnCall = (po["functionCall"] as? JsonObject)?.get("name").asStringOrNull()
-                                if (!fnCall.isNullOrBlank()) {
-                                    _state.update { st ->
-                                        val alreadyRunning = st.activeToolSteps.any { it.toolName == fnCall && it.running }
-                                        val tracked = st.withTurnRunning(frame.sessionId, true)
-                                        if (alreadyRunning) {
-                                            tracked
-                                        } else {
-                                            tracked.copy(
-                                                activeToolSteps = st.activeToolSteps + ActiveToolActivity(fnCall, "running", true),
-                                            )
-                                        }
+                        val payloadObj = frame.payload as? JsonObject
+                        val isPartial = (payloadObj?.get("partial") as? JsonPrimitive)?.booleanOrNull == true
+                        if (payloadObj != null && !isPartial) {
+                            val seq = frame.sessionSeq ?: 0L
+                            val liveEvent = TurnEvent(
+                                id = if (seq > 0L) "ws:$seq" else "ws:${frame.wsSeq}",
+                                sessionId = frame.sessionId.orEmpty(),
+                                sequence = seq,
+                                turnId = frame.turnId.orEmpty(),
+                                author = payloadObj["author"].asStringOrNull().orEmpty(),
+                                kind = frame.type,
+                                payload = payloadObj,
+                            )
+                            val isModelMessage = !TurnEventExtractor.isUser(liveEvent)
+                            val toolCalls = TurnEventExtractor.extractToolCalls(liveEvent)
+                            val toolResponses = TurnEventExtractor.extractToolResponses(liveEvent)
+                            _state.update { st ->
+                                if (st.activeSessionId != frame.sessionId) {
+                                    st
+                                } else {
+                                    val nextEvents = mergeLiveTurnEvent(st.events, liveEvent)
+                                    val nextBuffer = if (isModelMessage) "" else st.streamingBuffer
+                                    val withCalls = mergeLiveToolCalls(st.activeToolSteps, toolCalls)
+                                    val nextTools = pruneCompletedTools(withCalls, toolResponses)
+                                    val tracked = if (isModelMessage || toolCalls.isNotEmpty() || toolResponses.isNotEmpty()) {
+                                        st.withTurnRunning(frame.sessionId, true)
+                                    } else {
+                                        st
                                     }
-                                }
-                                val fnResp = (po["functionResponse"] as? JsonObject)?.get("name").asStringOrNull()
-                                if (!fnResp.isNullOrBlank()) {
-                                    _state.update { st ->
-                                        st.copy(
-                                            activeToolSteps = st.activeToolSteps.map {
-                                                if (it.toolName == fnResp && it.running) it.copy(status = "done", running = false) else it
-                                            },
-                                        )
-                                    }
+                                    tracked.copy(
+                                        events = nextEvents,
+                                        streamingBuffer = nextBuffer,
+                                        activeToolSteps = nextTools,
+                                    )
                                 }
                             }
                         }
@@ -3634,6 +3826,8 @@ class AuraAppController(
                         _state.update { it.copy(activeSessionTainted = true) }
                     }
                     "session.updated" -> {
+                        val payloadObj = frame.payload as? JsonObject
+                        val hasProjectIdField = payloadObj?.containsKey("project_id") == true
                         val upd = frame.payload?.let {
                             runCatching { AuraWireJson.decodeFromJsonElement<SessionUpdatedPayload>(it) }.getOrNull()
                         }
@@ -3641,20 +3835,47 @@ class AuraAppController(
                             if (upd.title.isNotBlank()) {
                                 scope.launch { applySessionTitleUpdate(upd.sessionId, upd.title, upd.titleLocked) }
                             }
-                            if (upd.approvalMode != null || upd.sandboxMode != null) {
+                            if (hasProjectIdField || upd.approvalMode != null || upd.sandboxMode != null) {
+                                val cleanProjectId = upd.projectId?.trim()?.takeIf { it.isNotEmpty() }
                                 _state.update { st ->
+                                    val targetProj = if (hasProjectIdField) {
+                                        cleanProjectId?.let { pid -> st.projects.firstOrNull { it.id == pid } }
+                                    } else {
+                                        null
+                                    }
+                                    val nextActiveProjectId = if (hasProjectIdField && st.activeSessionId == upd.sessionId) {
+                                        cleanProjectId
+                                    } else {
+                                        st.activeProjectId
+                                    }
                                     st.copy(
+                                        activeProjectId = nextActiveProjectId,
                                         sessions = st.sessions.map { sess ->
                                             if (sess.id == upd.sessionId) {
-                                                sess.copy(
-                                                    approvalMode = upd.approvalMode ?: sess.approvalMode,
-                                                    approvalSource = upd.approvalSource ?: sess.approvalSource,
-                                                    approvalModeOverride = upd.approvalModeOverride,
-                                                    sandboxMode = upd.sandboxMode ?: sess.sandboxMode,
-                                                    sandboxSource = upd.sandboxSource ?: sess.sandboxSource,
-                                                    sandboxModeOverride = upd.sandboxModeOverride,
-                                                    sandboxExpiresAt = upd.sandboxExpiresAt,
-                                                )
+                                                val withProject = if (hasProjectIdField) {
+                                                    sess.copy(
+                                                        projectId = cleanProjectId,
+                                                        projectSlug = targetProj?.slug,
+                                                        projectName = targetProj?.name,
+                                                        projectHostKind = targetProj?.hostKind,
+                                                        projectFolderCount = targetProj?.folders?.size ?: 0,
+                                                    )
+                                                } else {
+                                                    sess
+                                                }
+                                                if (upd.approvalMode != null || upd.sandboxMode != null) {
+                                                    withProject.copy(
+                                                        approvalMode = upd.approvalMode ?: withProject.approvalMode,
+                                                        approvalSource = upd.approvalSource ?: withProject.approvalSource,
+                                                        approvalModeOverride = upd.approvalModeOverride,
+                                                        sandboxMode = upd.sandboxMode ?: withProject.sandboxMode,
+                                                        sandboxSource = upd.sandboxSource ?: withProject.sandboxSource,
+                                                        sandboxModeOverride = upd.sandboxModeOverride,
+                                                        sandboxExpiresAt = upd.sandboxExpiresAt,
+                                                    )
+                                                } else {
+                                                    withProject
+                                                }
                                             } else {
                                                 sess
                                             }
@@ -6058,6 +6279,26 @@ class AuraAppController(
 
     fun lockAdminMode() {
         applySecurityMode("security.sandbox", "enforce")
+    }
+
+    fun refreshSecurityAndSessionsOnExpiry() {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            refreshSessionsAndApprovals(paired)
+            if (_state.value.hasOperation("security.status")) {
+                val ops = operationCoordinator ?: return@launch
+                try {
+                    val out = ops.execute("security.status", buildJsonObject {})
+                    if (out is OperationExecuteOutcome.Completed) {
+                        val sec = GovernanceParsers.parseSecurityStatus(out.result.data)
+                        _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(securityStatus = sec)) }
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     fun updateActiveSessionSecurity(
@@ -10384,12 +10625,33 @@ class AuraAppController(
         }
         scope.launch {
             try {
-                api.updateSessionProject(
+                val res = api.updateSessionProject(
                     baseUrl = paired.baseUrl,
                     credential = paired.credential,
                     sessionId = sessionId,
                     projectId = cleanId,
                 )
+                if (res.approvalMode != null || res.sandboxMode != null) {
+                    _state.update { st ->
+                        st.copy(
+                            sessions = st.sessions.map { s ->
+                                if (s.id == sessionId) {
+                                    s.copy(
+                                        approvalMode = res.approvalMode ?: s.approvalMode,
+                                        approvalSource = res.approvalSource ?: s.approvalSource,
+                                        approvalModeOverride = if (res.approvalMode != null) res.approvalModeOverride else s.approvalModeOverride,
+                                        sandboxMode = res.sandboxMode ?: s.sandboxMode,
+                                        sandboxSource = res.sandboxSource ?: s.sandboxSource,
+                                        sandboxModeOverride = if (res.sandboxMode != null) res.sandboxModeOverride else s.sandboxModeOverride,
+                                        sandboxExpiresAt = if (res.sandboxMode != null) res.sandboxExpiresAt else s.sandboxExpiresAt,
+                                    )
+                                } else {
+                                    s
+                                }
+                            },
+                        )
+                    }
+                }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: AppApiException) {

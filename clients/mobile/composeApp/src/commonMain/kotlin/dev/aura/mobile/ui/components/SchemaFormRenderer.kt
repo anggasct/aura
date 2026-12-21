@@ -23,6 +23,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,11 +66,27 @@ object SchemaFormEngine {
     private val BYTE_SIZE_REGEX = Regex("""^\d+(?:\.\d+)?\s*(?:B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)?$""", RegexOption.IGNORE_CASE)
     private val VAULT_REF_REGEX = Regex("""^vault://[a-z][a-z0-9_.-]{0,63}$""")
 
+    fun escapeJsonPointerToken(token: String): String =
+        token.replace("~", "~0").replace("/", "~1")
+
+    fun unescapeJsonPointerToken(token: String): String =
+        token.replace("~1", "/").replace("~0", "~")
+
+    fun appendPointerSegment(parentPointer: String, rawKey: String): String {
+        val escaped = escapeJsonPointerToken(rawKey)
+        return if (parentPointer == "/" || parentPointer.isEmpty()) {
+            "/$escaped"
+        } else {
+            "${parentPointer.trimEnd('/')}/$escaped"
+        }
+    }
+
     fun resolveJsonPointer(root: JsonObject?, pointer: String): JsonElement? {
         if (root == null) return null
         val segments = pointer.trim().removePrefix("/").split('/').filter { it.isNotEmpty() }
         var cur: JsonElement = root
-        for (seg in segments) {
+        for (rawSeg in segments) {
+            val seg = unescapeJsonPointerToken(rawSeg)
             cur = when (cur) {
                 is JsonObject -> cur[seg] ?: return null
                 is JsonArray -> {
@@ -81,13 +99,100 @@ object SchemaFormEngine {
         return cur
     }
 
+    fun resolveEffectiveValue(
+        configRoot: JsonObject?,
+        pendingEdits: Map<String, JsonElement>,
+        pointer: String,
+    ): JsonElement? {
+        val direct = pendingEdits[pointer]
+        if (direct != null) return direct
+        val normalized = pointer.trim().trimEnd('/')
+        var slashIdx = normalized.lastIndexOf('/')
+        while (slashIdx > 0) {
+            val parentPtr = normalized.substring(0, slashIdx)
+            val parentEdit = pendingEdits[parentPtr]
+            if (parentEdit != null) {
+                val suffix = normalized.substring(slashIdx)
+                return when (parentEdit) {
+                    is JsonNull -> JsonNull
+                    is JsonObject -> resolveJsonPointer(parentEdit, suffix) ?: resolveJsonPointer(configRoot, pointer)
+                    else -> null
+                }
+            }
+            slashIdx = normalized.lastIndexOf('/', slashIdx - 1)
+        }
+        return resolveJsonPointer(configRoot, pointer)
+    }
+
+    fun overlayMapPendingEdits(
+        baseMap: JsonObject,
+        pointer: String,
+        pendingEdits: Map<String, JsonElement>,
+    ): JsonObject {
+        val prefix = if (pointer == "/" || pointer.isEmpty()) "/" else "${pointer.trimEnd('/')}/"
+        val merged = LinkedHashMap<String, JsonElement>(baseMap)
+        for ((editPointer, editValue) in pendingEdits.entries.sortedBy { it.key }) {
+            if (!editPointer.startsWith(prefix)) continue
+            val rest = editPointer.removePrefix(prefix)
+            if (rest.isEmpty()) continue
+            val slashIdx = rest.indexOf('/')
+            if (slashIdx < 0) {
+                val rawKey = unescapeJsonPointerToken(rest)
+                if (editValue is JsonNull) {
+                    merged.remove(rawKey)
+                } else {
+                    merged[rawKey] = editValue
+                }
+            } else {
+                val rawKey = unescapeJsonPointerToken(rest.substring(0, slashIdx))
+                val subPointer = rest.substring(slashIdx)
+                val existingChild = merged[rawKey] as? JsonObject ?: JsonObject(emptyMap())
+                val subPatch = ConfigPatchBuilders.buildPointerLeafPatch(subPointer, editValue)
+                merged[rawKey] = applyOverlayMergePatch(existingChild, subPatch)
+            }
+        }
+        return JsonObject(merged)
+    }
+
+    fun pruneAppliedEdits(
+        pendingEdits: MutableMap<String, JsonElement>,
+        configRoot: JsonObject?,
+    ) {
+        if (pendingEdits.isEmpty() || configRoot == null) return
+        val toRemove = ArrayList<String>()
+        for ((pointer, editedVal) in pendingEdits) {
+            val currentVal = resolveJsonPointer(configRoot, pointer)
+            if ((currentVal == null && editedVal is JsonNull) || (currentVal != null && currentVal == editedVal)) {
+                toRemove.add(pointer)
+            }
+        }
+        for (pointer in toRemove) {
+            pendingEdits.remove(pointer)
+        }
+    }
+
+    private fun applyOverlayMergePatch(base: JsonObject, patch: JsonObject): JsonObject {
+        val merged = LinkedHashMap<String, JsonElement>(base)
+        for ((k, v) in patch) {
+            if (v is JsonNull) {
+                merged.remove(k)
+            } else if (v is JsonObject) {
+                val prev = merged[k] as? JsonObject ?: JsonObject(emptyMap())
+                merged[k] = applyOverlayMergePatch(prev, v)
+            } else {
+                merged[k] = v
+            }
+        }
+        return JsonObject(merged)
+    }
+
     fun buildMinimalMergePatch(
         pointer: String,
         newValue: JsonElement,
         existingRoot: JsonObject? = null,
     ): JsonObject {
         val current = resolveJsonPointer(existingRoot, pointer)
-        if (current != null && current == newValue) {
+        if ((current == null && newValue is JsonNull) || (current != null && current == newValue)) {
             return JsonObject(emptyMap())
         }
         return ConfigPatchBuilders.buildPointerLeafPatch(pointer, newValue)
@@ -199,8 +304,12 @@ fun SchemaSectionForm(
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
     var expanded by remember(section.pointer) { mutableStateOf(initiallyExpanded) }
-    val pendingEdits = remember(section.pointer, configRoot) { mutableStateMapOf<String, JsonElement>() }
+    val pendingEdits = remember(section.pointer) { mutableStateMapOf<String, JsonElement>() }
     var showRawPatch by remember(section.pointer) { mutableStateOf(false) }
+
+    LaunchedEffect(configRoot) {
+        SchemaFormEngine.pruneAppliedEdits(pendingEdits, configRoot)
+    }
 
     val sectionProv = provenance[section.pointer]
     val sectionLocked = section.isReadOnlyTier3 || sectionProv?.locked == true
@@ -358,7 +467,18 @@ fun SchemaSectionForm(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Stable
+private data class SchemaEditorContext(
+    val configRoot: JsonObject?,
+    val provenance: Map<String, ConfigProvenanceEntry>,
+    val pendingEdits: MutableMap<String, JsonElement>,
+    val secrets: List<VaultSecretMeta>,
+    val modelRoutes: List<String>,
+    val broadcastAliases: List<String>,
+    val onOpenAddSecret: () -> Unit,
+    val onOpenLegacyMigration: (() -> Unit)?,
+)
+
 @Composable
 fun SchemaNodeEditor(
     field: ConfigSchemaFieldMeta,
@@ -374,18 +494,35 @@ fun SchemaNodeEditor(
     onOpenAddSecret: () -> Unit,
     onOpenLegacyMigration: (() -> Unit)? = null,
 ) {
-    val c = LocalAuraColors.current
-    val mono = LocalAuraMonoFont.current
-    val prov = provenance[pointer]
+    val ctx = SchemaEditorContext(
+        configRoot = configRoot,
+        provenance = provenance,
+        pendingEdits = pendingEdits,
+        secrets = secrets,
+        modelRoutes = modelRoutes,
+        broadcastAliases = broadcastAliases,
+        onOpenAddSecret = onOpenAddSecret,
+        onOpenLegacyMigration = onOpenLegacyMigration,
+    )
+    SchemaNodeEditorInternal(
+        field = field,
+        pointer = pointer,
+        ctx = ctx,
+        parentLocked = parentLocked,
+        depth = depth,
+    )
+}
+
+@Composable
+private fun SchemaNodeEditorInternal(
+    field: ConfigSchemaFieldMeta,
+    pointer: String,
+    ctx: SchemaEditorContext,
+    parentLocked: Boolean,
+    depth: Int,
+) {
+    val prov = ctx.provenance[pointer]
     val locked = parentLocked || field.isReadOnlyTier3 || prov?.locked == true
-    val effectiveValue = pendingEdits[pointer] ?: SchemaFormEngine.resolveJsonPointer(configRoot, pointer)
-
-    fun setEdit(value: JsonElement) {
-        if (!locked) {
-            pendingEdits[pointer] = value
-        }
-    }
-
     val lockBadgeText = when {
         field.isReadOnlyTier3 -> "Tier 3 Bootstrap"
         prov?.locked == true && prov.source == "env" -> "Locked by ENV"
@@ -395,67 +532,108 @@ fun SchemaNodeEditor(
     }
 
     if (field.widget == "section" || (field.type == "object" && field.children.isNotEmpty())) {
-        var subExpanded by remember(pointer) { mutableStateOf(depth <= 1) }
-        Column(
+        SchemaSectionGroupNode(
+            field = field,
+            pointer = pointer,
+            ctx = ctx,
+            locked = locked,
+            lockBadgeText = lockBadgeText,
+            depth = depth,
+        )
+        return
+    }
+
+    SchemaLeafFieldNode(
+        field = field,
+        pointer = pointer,
+        ctx = ctx,
+        locked = locked,
+        lockBadgeText = lockBadgeText,
+        depth = depth,
+    )
+}
+
+@Composable
+private fun SchemaSectionGroupNode(
+    field: ConfigSchemaFieldMeta,
+    pointer: String,
+    ctx: SchemaEditorContext,
+    locked: Boolean,
+    lockBadgeText: String?,
+    depth: Int,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    var subExpanded by remember(pointer) { mutableStateOf(depth <= 1) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(if (depth % 2 == 1) c.bg else c.surface2)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(AuraRadius.Md))
-                .background(if (depth % 2 == 1) c.bg else c.surface2)
-                .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Md))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button) { subExpanded = !subExpanded },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clickable(role = Role.Button) { subExpanded = !subExpanded },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        field.displayLabel,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.ink,
-                    )
-                    Text(
-                        "${field.children.size} fields · $pointer",
-                        style = TextStyle(fontFamily = mono, fontSize = 10.5.sp, color = c.ink3),
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (lockBadgeText != null) {
-                        SchemaMetaBadge(text = lockBadgeText, accent = c.warn)
-                    }
-                    Icon(
-                        if (subExpanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
-                        contentDescription = null,
-                        tint = c.ink3,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    field.displayLabel,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                )
+                Text(
+                    "${field.children.size} fields · $pointer",
+                    style = TextStyle(fontFamily = mono, fontSize = 10.5.sp, color = c.ink3),
+                )
             }
-            if (subExpanded) {
-                field.children.forEach { grandChild ->
-                    SchemaNodeEditor(
-                        field = grandChild,
-                        pointer = "$pointer/${grandChild.key}",
-                        configRoot = configRoot,
-                        provenance = provenance,
-                        pendingEdits = pendingEdits,
-                        secrets = secrets,
-                        modelRoutes = modelRoutes,
-                        broadcastAliases = broadcastAliases,
-                        parentLocked = locked,
-                        depth = depth + 1,
-                        onOpenAddSecret = onOpenAddSecret,
-                        onOpenLegacyMigration = onOpenLegacyMigration,
-                    )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (lockBadgeText != null) {
+                    SchemaMetaBadge(text = lockBadgeText, accent = c.warn)
                 }
+                Icon(
+                    if (subExpanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = c.ink3,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
-        return
+        if (subExpanded) {
+            field.children.forEach { grandChild ->
+                SchemaNodeEditorInternal(
+                    field = grandChild,
+                    pointer = SchemaFormEngine.appendPointerSegment(pointer, grandChild.key),
+                    ctx = ctx,
+                    parentLocked = locked,
+                    depth = depth + 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SchemaLeafFieldNode(
+    field: ConfigSchemaFieldMeta,
+    pointer: String,
+    ctx: SchemaEditorContext,
+    locked: Boolean,
+    lockBadgeText: String?,
+    depth: Int,
+) {
+    val c = LocalAuraColors.current
+    val effectiveValue = SchemaFormEngine.resolveEffectiveValue(ctx.configRoot, ctx.pendingEdits, pointer)
+    fun setEdit(value: JsonElement) {
+        if (!locked) {
+            ctx.pendingEdits[pointer] = value
+        }
     }
 
     Column(
@@ -493,125 +671,166 @@ fun SchemaNodeEditor(
             }
         }
 
-        when {
-            field.widget == "toggle" || field.type == "boolean" -> {
-                SchemaBooleanField(
-                    effectiveValue = effectiveValue,
-                    locked = locked,
-                    onSetEdit = ::setEdit,
-                )
-            }
+        if (field.widget == "kv_map" || (field.type == "object" && field.additionalProperties != null)) {
+            SchemaKeyValueMapField(
+                field = field,
+                pointer = pointer,
+                effectiveValue = effectiveValue,
+                ctx = ctx,
+                locked = locked,
+                depth = depth,
+            )
+        } else {
+            SchemaTypedValueEditor(
+                field = field,
+                pointer = pointer,
+                effectiveValue = effectiveValue,
+                ctx = ctx,
+                locked = locked,
+                onSetEdit = ::setEdit,
+            )
+        }
+    }
+}
 
-            field.widget == "secret_ref" || field.secretRef -> {
-                SchemaSecretRefField(
-                    effectiveValue = effectiveValue,
-                    secrets = secrets,
-                    locked = locked,
-                    onSetEdit = ::setEdit,
-                    onOpenAddSecret = onOpenAddSecret,
-                    onOpenLegacyMigration = onOpenLegacyMigration,
-                )
-            }
+@Composable
+private fun SchemaTypedValueEditor(
+    field: ConfigSchemaFieldMeta,
+    pointer: String,
+    effectiveValue: JsonElement?,
+    ctx: SchemaEditorContext,
+    locked: Boolean,
+    onSetEdit: (JsonElement) -> Unit,
+) {
+    when {
+        field.widget == "toggle" || field.type == "boolean" -> {
+            SchemaBooleanField(
+                effectiveValue = effectiveValue,
+                locked = locked,
+                onSetEdit = onSetEdit,
+            )
+        }
 
-            field.enumValues.isNotEmpty() && (field.widget == "segmented" || field.enumValues.size <= 4) -> {
-                val cur = (effectiveValue as? JsonPrimitive)?.contentOrNull.orEmpty()
-                AuraSegmentedControl(
-                    options = field.enumValues.map { v ->
-                        AuraSegmentOption(v, v.replace('_', ' ').replaceFirstChar { it.uppercase() })
-                    },
-                    selected = cur,
-                    enabled = !locked,
-                    onSelect = { setEdit(JsonPrimitive(it)) },
-                )
-            }
+        field.widget == "secret_ref" || field.secretRef -> {
+            SchemaSecretRefField(
+                effectiveValue = effectiveValue,
+                secrets = ctx.secrets,
+                locked = locked,
+                onSetEdit = onSetEdit,
+                onOpenAddSecret = ctx.onOpenAddSecret,
+                onOpenLegacyMigration = ctx.onOpenLegacyMigration,
+            )
+        }
 
-            field.enumValues.isNotEmpty() -> {
-                SchemaEnumSheetField(
-                    field = field,
-                    pointer = pointer,
-                    effectiveValue = effectiveValue,
-                    locked = locked,
-                    onSetEdit = ::setEdit,
-                )
-            }
+        field.enumValues.isNotEmpty() && (field.widget == "segmented" || field.enumValues.size <= 4) -> {
+            val cur = (effectiveValue as? JsonPrimitive)?.contentOrNull.orEmpty()
+            AuraSegmentedControl(
+                options = field.enumValues.map { v ->
+                    AuraSegmentOption(v, v.replace('_', ' ').replaceFirstChar { it.uppercase() })
+                },
+                selected = cur,
+                enabled = !locked,
+                onSelect = { onSetEdit(JsonPrimitive(it)) },
+            )
+        }
 
-            field.widget == "usd_micros" || field.widget == "duration" || field.widget == "byte_size" -> {
-                SchemaFormattedTextField(
-                    field = field,
-                    pointer = pointer,
-                    effectiveValue = effectiveValue,
-                    locked = locked,
-                    onSetEdit = ::setEdit,
-                )
-            }
+        field.enumValues.isNotEmpty() -> {
+            SchemaEnumSheetField(
+                field = field,
+                pointer = pointer,
+                effectiveValue = effectiveValue,
+                locked = locked,
+                onSetEdit = onSetEdit,
+            )
+        }
 
-            field.widget == "model_route" || field.widget == "broadcast_alias" -> {
-                SchemaRouteOrAliasField(
-                    field = field,
-                    pointer = pointer,
-                    effectiveValue = effectiveValue,
-                    modelRoutes = modelRoutes,
-                    broadcastAliases = broadcastAliases,
-                    locked = locked,
-                    onSetEdit = ::setEdit,
-                )
-            }
+        field.widget == "usd_micros" || field.widget == "duration" || field.widget == "byte_size" -> {
+            SchemaFormattedTextField(
+                field = field,
+                pointer = pointer,
+                effectiveValue = effectiveValue,
+                locked = locked,
+                onSetEdit = onSetEdit,
+            )
+        }
 
-            field.widget == "number" || field.type == "integer" || field.type == "number" -> {
-                SchemaNumberField(
-                    field = field,
-                    pointer = pointer,
-                    effectiveValue = effectiveValue,
-                    locked = locked,
-                    onSetEdit = ::setEdit,
-                )
-            }
+        field.widget == "model_route" || field.widget == "broadcast_alias" -> {
+            SchemaRouteOrAliasField(
+                field = field,
+                pointer = pointer,
+                effectiveValue = effectiveValue,
+                modelRoutes = ctx.modelRoutes,
+                broadcastAliases = ctx.broadcastAliases,
+                locked = locked,
+                onSetEdit = onSetEdit,
+            )
+        }
 
-            field.widget == "string_list" || (field.type == "array" && field.items?.type != "object" && field.items?.children.isNullOrEmpty()) -> {
-                SchemaStringListField(
-                    field = field,
-                    pointer = pointer,
-                    effectiveValue = effectiveValue,
-                    locked = locked,
-                    onSetEdit = ::setEdit,
-                )
-            }
+        field.widget == "number" || field.type == "integer" || field.type == "number" -> {
+            SchemaNumberField(
+                field = field,
+                pointer = pointer,
+                effectiveValue = effectiveValue,
+                locked = locked,
+                onSetEdit = onSetEdit,
+            )
+        }
 
-            field.widget == "object_list" || field.type == "array" -> {
-                SchemaObjectListField(
-                    field = field,
-                    pointer = pointer,
-                    effectiveValue = effectiveValue,
-                    secrets = secrets,
-                    locked = locked,
-                    onSetEdit = ::setEdit,
-                    onOpenAddSecret = onOpenAddSecret,
-                )
-            }
+        field.widget == "string_list" || (field.type == "array" && field.items?.type != "object" && field.items?.children.isNullOrEmpty()) -> {
+            SchemaStringListField(
+                field = field,
+                pointer = pointer,
+                effectiveValue = effectiveValue,
+                locked = locked,
+                onSetEdit = onSetEdit,
+            )
+        }
 
-            field.widget == "kv_map" || (field.type == "object" && field.additionalProperties != null) -> {
-                SchemaKeyValueMapField(
-                    field = field,
-                    pointer = pointer,
-                    effectiveValue = effectiveValue,
-                    pendingEdits = pendingEdits,
-                    locked = locked,
-                )
-            }
+        field.widget == "object_list" || field.type == "array" -> {
+            SchemaObjectListField(
+                field = field,
+                pointer = pointer,
+                effectiveValue = effectiveValue,
+                ctx = ctx,
+                locked = locked,
+                onSetEdit = onSetEdit,
+            )
+        }
 
-            else -> {
-                val cur = (effectiveValue as? JsonPrimitive)?.contentOrNull.orEmpty()
-                var draft by remember(pointer, cur) { mutableStateOf(cur) }
-                AuraTextField(
-                    value = draft,
-                    onValueChange = { next ->
-                        draft = next
-                        setEdit(JsonPrimitive(next))
-                    },
-                    placeholder = field.key,
-                    enabled = !locked,
-                )
-            }
+        field.type == "object" && field.children.isNotEmpty() -> {
+            SchemaInlineObjectField(
+                field = field,
+                pointer = pointer,
+                effectiveValue = effectiveValue,
+                ctx = ctx,
+                locked = locked,
+                onSetEdit = onSetEdit,
+            )
+        }
+
+        field.type == "object" && field.additionalProperties != null -> {
+            SchemaInlineMapField(
+                field = field,
+                pointer = pointer,
+                effectiveValue = effectiveValue,
+                ctx = ctx,
+                locked = locked,
+                onSetEdit = onSetEdit,
+            )
+        }
+
+        else -> {
+            val cur = (effectiveValue as? JsonPrimitive)?.contentOrNull.orEmpty()
+            var draft by remember(pointer, cur) { mutableStateOf(cur) }
+            AuraTextField(
+                value = draft,
+                onValueChange = { next ->
+                    draft = next
+                    onSetEdit(JsonPrimitive(next))
+                },
+                placeholder = field.key,
+                enabled = !locked,
+            )
         }
     }
 }
@@ -1062,136 +1281,36 @@ private fun SchemaStringListField(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SchemaObjectListField(
     field: ConfigSchemaFieldMeta,
     pointer: String,
     effectiveValue: JsonElement?,
-    secrets: List<VaultSecretMeta>,
+    ctx: SchemaEditorContext,
     locked: Boolean,
     onSetEdit: (JsonElement) -> Unit,
-    onOpenAddSecret: () -> Unit,
 ) {
-    val c = LocalAuraColors.current
-    val mono = LocalAuraMonoFont.current
     val arr = (effectiveValue as? JsonArray)?.toList().orEmpty()
     val itemSchema = field.items
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         arr.forEachIndexed { idx, elem ->
             val obj = elem as? JsonObject ?: JsonObject(emptyMap())
-            var itemExpanded by remember(pointer, idx) { mutableStateOf(false) }
-            val itemSummary = (obj["name"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["id"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["host"] as? JsonPrimitive)?.contentOrNull
-                ?: "Item #${idx + 1}"
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                    .background(c.surface)
-                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button) { itemExpanded = !itemExpanded },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        itemSummary,
-                        style = TextStyle(fontFamily = mono, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.ink),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (!locked) {
-                            IconButton(
-                                onClick = {
-                                    val updated = arr.toMutableList().apply { removeAt(idx) }
-                                    onSetEdit(JsonArray(updated))
-                                },
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(AuraIcons.Trash, contentDescription = "Remove item", tint = c.danger, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        Icon(
-                            if (itemExpanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
-                            contentDescription = null,
-                            tint = c.ink3,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-                if (itemExpanded && itemSchema != null && itemSchema.children.isNotEmpty()) {
-                    itemSchema.children.forEach { propField ->
-                        val propVal = obj[propField.key]
-                        val curStr = (propVal as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        var fieldDraft by remember(pointer, idx, propField.key, curStr) { mutableStateOf(curStr) }
-                        fun updateProp(newPropVal: JsonElement) {
-                            val nextObj = LinkedHashMap<String, JsonElement>(obj).apply {
-                                put(propField.key, newPropVal)
-                            }
-                            val nextArr = arr.toMutableList().apply { set(idx, JsonObject(nextObj)) }
-                            onSetEdit(JsonArray(nextArr))
-                        }
-                        if (propField.type == "boolean") {
-                            val checked = (propVal as? JsonPrimitive)?.booleanOrNull ?: false
-                            Row(
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(propField.displayLabel, style = MaterialTheme.typography.bodySmall, color = c.ink)
-                                Switch(checked = checked, enabled = !locked, onCheckedChange = { updateProp(JsonPrimitive(it)) })
-                            }
-                        } else if (propField.secretRef || propField.widget == "secret_ref") {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(propField.displayLabel, style = MaterialTheme.typography.labelSmall, color = c.ink3)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    secrets.forEach { s ->
-                                        val ref = "vault://${s.name}"
-                                        AuraPillChip(
-                                            label = s.name,
-                                            compact = true,
-                                            selected = curStr == ref,
-                                            enabled = !locked,
-                                            onClick = { updateProp(JsonPrimitive(ref)) },
-                                        )
-                                    }
-                                    if (!locked) {
-                                        AuraPillChip(
-                                            label = "+ Vault",
-                                            compact = true,
-                                            leadingIcon = AuraIcons.Plus,
-                                            onClick = onOpenAddSecret,
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            AuraTextField(
-                                value = fieldDraft,
-                                onValueChange = { next ->
-                                    fieldDraft = next
-                                    val parsed: JsonElement = when (propField.type) {
-                                        "integer" -> next.toLongOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(0L)
-                                        "number" -> next.toDoubleOrNull()?.let(::JsonPrimitive) ?: JsonPrimitive(0.0)
-                                        else -> JsonPrimitive(next)
-                                    }
-                                    updateProp(parsed)
-                                },
-                                label = propField.displayLabel,
-                                enabled = !locked,
-                            )
-                        }
-                    }
-                }
-            }
+            SchemaObjectListItemCard(
+                pointer = pointer,
+                index = idx,
+                obj = obj,
+                itemSchema = itemSchema,
+                ctx = ctx,
+                locked = locked,
+                onUpdateItem = { updatedObj ->
+                    val nextArr = arr.toMutableList().apply { set(idx, updatedObj) }
+                    onSetEdit(JsonArray(nextArr))
+                },
+                onRemoveItem = {
+                    val nextArr = arr.toMutableList().apply { removeAt(idx) }
+                    onSetEdit(JsonArray(nextArr))
+                },
+            )
         }
         if (!locked) {
             AuraActionButton(
@@ -1208,92 +1327,473 @@ private fun SchemaObjectListField(
 }
 
 @Composable
-private fun SchemaKeyValueMapField(
-    field: ConfigSchemaFieldMeta,
+private fun SchemaObjectListItemCard(
     pointer: String,
-    effectiveValue: JsonElement?,
-    pendingEdits: MutableMap<String, JsonElement>,
+    index: Int,
+    obj: JsonObject,
+    itemSchema: ConfigSchemaFieldMeta?,
+    ctx: SchemaEditorContext,
     locked: Boolean,
+    onUpdateItem: (JsonObject) -> Unit,
+    onRemoveItem: () -> Unit,
 ) {
     val c = LocalAuraColors.current
     val mono = LocalAuraMonoFont.current
-    val mapObj = effectiveValue as? JsonObject ?: JsonObject(emptyMap())
-    var newKey by remember(pointer) { mutableStateOf("") }
-    var newVal by remember(pointer) { mutableStateOf("") }
-    val valueSchema = field.additionalProperties
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        mapObj.entries.sortedBy { it.key }.forEach { (k, v) ->
-            if (v is JsonNull) return@forEach
-            val valText = when (v) {
-                is JsonPrimitive -> v.content
-                else -> AuraWireJson.encodeToString(JsonElement.serializer(), v)
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                    .background(c.surface)
-                    .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(k, style = TextStyle(fontFamily = mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.ink))
-                    Text(valText, style = TextStyle(fontFamily = mono, fontSize = 11.sp, color = c.ink3), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
+    var itemExpanded by remember(pointer, index) { mutableStateOf(false) }
+    val itemSummary = (obj["name"] as? JsonPrimitive)?.contentOrNull
+        ?: (obj["id"] as? JsonPrimitive)?.contentOrNull
+        ?: (obj["host"] as? JsonPrimitive)?.contentOrNull
+        ?: "Item #${index + 1}"
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Sm))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button) { itemExpanded = !itemExpanded },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                itemSummary,
+                style = TextStyle(fontFamily = mono, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.ink),
+                modifier = Modifier.weight(1f),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!locked) {
                     IconButton(
-                        onClick = {
-                            pendingEdits["$pointer/$k"] = JsonNull
-                        },
+                        onClick = onRemoveItem,
                         modifier = Modifier.size(48.dp),
                     ) {
-                        Icon(AuraIcons.Trash, contentDescription = "Remove $k", tint = c.danger, modifier = Modifier.size(16.dp))
+                        Icon(AuraIcons.Trash, contentDescription = "Remove item", tint = c.danger, modifier = Modifier.size(16.dp))
                     }
                 }
+                Icon(
+                    if (itemExpanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = c.ink3,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
-        if (!locked) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    AuraTextField(
-                        value = newKey,
-                        onValueChange = { newKey = it.trim() },
-                        placeholder = "key",
-                    )
-                }
-                Box(modifier = Modifier.weight(1f)) {
-                    AuraTextField(
-                        value = newVal,
-                        onValueChange = { newVal = it },
-                        placeholder = "value",
-                    )
-                }
-                AuraActionButton(
-                    label = "Add",
-                    dense = true,
-                    enabled = newKey.isNotBlank(),
-                    onClick = {
-                        val elem: JsonElement = when (valueSchema?.type) {
-                            "boolean" -> JsonPrimitive(newVal.trim().equals("true", ignoreCase = true))
-                            "integer" -> JsonPrimitive(newVal.trim().toLongOrNull() ?: 0L)
-                            "number" -> JsonPrimitive(newVal.trim().toDoubleOrNull() ?: 0.0)
-                            "object" -> valueSchema.let { SchemaFormEngine.defaultElementFor(it) }
-                            else -> JsonPrimitive(newVal.trim())
+        if (itemExpanded && itemSchema != null && itemSchema.children.isNotEmpty()) {
+            itemSchema.children.forEach { propField ->
+                SchemaInlinePropertyEditor(
+                    propField = propField,
+                    propPointer = SchemaFormEngine.appendPointerSegment("$pointer/$index", propField.key),
+                    propValue = obj[propField.key],
+                    ctx = ctx,
+                    locked = locked,
+                    onUpdateProp = { newPropVal ->
+                        val nextObj = LinkedHashMap<String, JsonElement>(obj).apply {
+                            put(propField.key, newPropVal)
                         }
-                        pendingEdits["$pointer/${newKey.trim()}"] = elem
-                        newKey = ""
-                        newVal = ""
+                        onUpdateItem(JsonObject(nextObj))
                     },
                 )
             }
         }
     }
+}
+
+@Composable
+private fun SchemaInlinePropertyEditor(
+    propField: ConfigSchemaFieldMeta,
+    propPointer: String,
+    propValue: JsonElement?,
+    ctx: SchemaEditorContext,
+    locked: Boolean,
+    onUpdateProp: (JsonElement) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(propField.displayLabel, style = MaterialTheme.typography.labelSmall, color = c.ink3)
+        SchemaTypedValueEditor(
+            field = propField,
+            pointer = propPointer,
+            effectiveValue = propValue,
+            ctx = ctx,
+            locked = locked,
+            onSetEdit = onUpdateProp,
+        )
+    }
+}
+
+@Composable
+private fun SchemaInlineObjectField(
+    field: ConfigSchemaFieldMeta,
+    pointer: String,
+    effectiveValue: JsonElement?,
+    ctx: SchemaEditorContext,
+    locked: Boolean,
+    onSetEdit: (JsonElement) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val obj = effectiveValue as? JsonObject ?: JsonObject(emptyMap())
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Sm))
+            .background(c.bg)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        field.children.forEach { child ->
+            SchemaInlinePropertyEditor(
+                propField = child,
+                propPointer = SchemaFormEngine.appendPointerSegment(pointer, child.key),
+                propValue = obj[child.key],
+                ctx = ctx,
+                locked = locked,
+                onUpdateProp = { nextChildVal ->
+                    val nextObj = LinkedHashMap<String, JsonElement>(obj).apply {
+                        put(child.key, nextChildVal)
+                    }
+                    onSetEdit(JsonObject(nextObj))
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SchemaInlineMapField(
+    field: ConfigSchemaFieldMeta,
+    pointer: String,
+    effectiveValue: JsonElement?,
+    ctx: SchemaEditorContext,
+    locked: Boolean,
+    onSetEdit: (JsonElement) -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    val mapObj = effectiveValue as? JsonObject ?: JsonObject(emptyMap())
+    val valueSchema = field.additionalProperties
+    var newKey by remember(pointer) { mutableStateOf("") }
+    var newVal by remember(pointer) { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        mapObj.entries.sortedBy { it.key }.forEach { (k, v) ->
+            if (v is JsonNull) return@forEach
+            val entryPointer = SchemaFormEngine.appendPointerSegment(pointer, k)
+            if (valueSchema != null && valueSchema.type == "object" && valueSchema.children.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(AuraRadius.Sm))
+                        .background(c.surface)
+                        .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(k, style = TextStyle(fontFamily = mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.ink))
+                        if (!locked) {
+                            IconButton(
+                                onClick = {
+                                    val next = LinkedHashMap<String, JsonElement>(mapObj).apply { remove(k) }
+                                    onSetEdit(JsonObject(next))
+                                },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(AuraIcons.Trash, contentDescription = "Remove $k", tint = c.danger, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                    SchemaInlineObjectField(
+                        field = valueSchema.copy(key = k, pointer = entryPointer, title = k, label = k),
+                        pointer = entryPointer,
+                        effectiveValue = v,
+                        ctx = ctx,
+                        locked = locked,
+                        onSetEdit = { updatedEntry ->
+                            val next = LinkedHashMap<String, JsonElement>(mapObj).apply { put(k, updatedEntry) }
+                            onSetEdit(JsonObject(next))
+                        },
+                    )
+                }
+            } else {
+                val valText = when (v) {
+                    is JsonPrimitive -> v.content
+                    else -> AuraWireJson.encodeToString(JsonElement.serializer(), v)
+                }
+                SchemaKeyValueScalarEntryRow(
+                    keyLabel = k,
+                    valueLabel = valText,
+                    locked = locked,
+                    onRemove = {
+                        val next = LinkedHashMap<String, JsonElement>(mapObj).apply { remove(k) }
+                        onSetEdit(JsonObject(next))
+                    },
+                )
+            }
+        }
+        if (!locked) {
+            SchemaKeyValueAddRow(
+                newKey = newKey,
+                newVal = newVal,
+                valueIsObject = valueSchema?.type == "object",
+                onKeyChange = { newKey = it.trim() },
+                onValChange = { newVal = it },
+                onAdd = {
+                    val cleanKey = newKey.trim()
+                    val elem = buildMapEntryElement(valueSchema, newVal)
+                    val next = LinkedHashMap<String, JsonElement>(mapObj).apply { put(cleanKey, elem) }
+                    onSetEdit(JsonObject(next))
+                    newKey = ""
+                    newVal = ""
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SchemaKeyValueMapField(
+    field: ConfigSchemaFieldMeta,
+    pointer: String,
+    effectiveValue: JsonElement?,
+    ctx: SchemaEditorContext,
+    locked: Boolean,
+    depth: Int,
+) {
+    val baseMap = effectiveValue as? JsonObject ?: JsonObject(emptyMap())
+    val displayedMap = SchemaFormEngine.overlayMapPendingEdits(baseMap, pointer, ctx.pendingEdits)
+    var newKey by remember(pointer) { mutableStateOf("") }
+    var newVal by remember(pointer) { mutableStateOf("") }
+    val valueSchema = field.additionalProperties
+    val objectValueSchema = valueSchema?.takeIf {
+        it.type == "object" && (it.children.isNotEmpty() || it.additionalProperties != null)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        displayedMap.entries.sortedBy { it.key }.forEach { (k, v) ->
+            if (v is JsonNull) return@forEach
+            val entryPointer = SchemaFormEngine.appendPointerSegment(pointer, k)
+            val removeEntry = {
+                val nestedPrefix = "$entryPointer/"
+                val staleKeys = ctx.pendingEdits.keys.filter { it == entryPointer || it.startsWith(nestedPrefix) }
+                for (stale in staleKeys) {
+                    ctx.pendingEdits.remove(stale)
+                }
+                if (baseMap.containsKey(k)) {
+                    ctx.pendingEdits[entryPointer] = JsonNull
+                }
+            }
+            if (objectValueSchema != null) {
+                SchemaKeyValueObjectEntryCard(
+                    keyLabel = k,
+                    entryPointer = entryPointer,
+                    valueSchema = objectValueSchema,
+                    ctx = ctx,
+                    locked = locked,
+                    depth = depth + 1,
+                    onRemove = removeEntry,
+                )
+            } else {
+                val valText = when (v) {
+                    is JsonPrimitive -> v.content
+                    else -> AuraWireJson.encodeToString(JsonElement.serializer(), v)
+                }
+                SchemaKeyValueScalarEntryRow(
+                    keyLabel = k,
+                    valueLabel = valText,
+                    locked = locked,
+                    onRemove = removeEntry,
+                )
+            }
+        }
+        if (!locked) {
+            SchemaKeyValueAddRow(
+                newKey = newKey,
+                newVal = newVal,
+                valueIsObject = valueSchema?.type == "object",
+                onKeyChange = { newKey = it.trim() },
+                onValChange = { newVal = it },
+                onAdd = {
+                    val cleanKey = newKey.trim()
+                    val entryPointer = SchemaFormEngine.appendPointerSegment(pointer, cleanKey)
+                    val elem = buildMapEntryElement(valueSchema, newVal)
+                    ctx.pendingEdits[entryPointer] = elem
+                    newKey = ""
+                    newVal = ""
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SchemaKeyValueObjectEntryCard(
+    keyLabel: String,
+    entryPointer: String,
+    valueSchema: ConfigSchemaFieldMeta,
+    ctx: SchemaEditorContext,
+    locked: Boolean,
+    depth: Int,
+    onRemove: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    var expanded by remember(entryPointer) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Sm))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button) { expanded = !expanded },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                keyLabel,
+                style = TextStyle(fontFamily = mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.ink),
+                modifier = Modifier.weight(1f),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!locked) {
+                    IconButton(
+                        onClick = onRemove,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(AuraIcons.Trash, contentDescription = "Remove $keyLabel", tint = c.danger, modifier = Modifier.size(16.dp))
+                    }
+                }
+                Icon(
+                    if (expanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = c.ink3,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        if (expanded) {
+            val childField = valueSchema.copy(
+                key = keyLabel,
+                pointer = entryPointer,
+                title = keyLabel,
+                label = keyLabel,
+            )
+            if (childField.children.isNotEmpty()) {
+                childField.children.forEach { grandChild ->
+                    SchemaNodeEditorInternal(
+                        field = grandChild,
+                        pointer = SchemaFormEngine.appendPointerSegment(entryPointer, grandChild.key),
+                        ctx = ctx,
+                        parentLocked = locked,
+                        depth = depth + 1,
+                    )
+                }
+            } else {
+                SchemaNodeEditorInternal(
+                    field = childField,
+                    pointer = entryPointer,
+                    ctx = ctx,
+                    parentLocked = locked,
+                    depth = depth + 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SchemaKeyValueScalarEntryRow(
+    keyLabel: String,
+    valueLabel: String,
+    locked: Boolean,
+    onRemove: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    val mono = LocalAuraMonoFont.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(AuraRadius.Sm))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(AuraRadius.Sm))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(keyLabel, style = TextStyle(fontFamily = mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = c.ink))
+            Text(valueLabel, style = TextStyle(fontFamily = mono, fontSize = 11.sp, color = c.ink3), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (!locked) {
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(AuraIcons.Trash, contentDescription = "Remove $keyLabel", tint = c.danger, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SchemaKeyValueAddRow(
+    newKey: String,
+    newVal: String,
+    valueIsObject: Boolean,
+    onKeyChange: (String) -> Unit,
+    onValChange: (String) -> Unit,
+    onAdd: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
+            AuraTextField(
+                value = newKey,
+                onValueChange = onKeyChange,
+                placeholder = "key",
+            )
+        }
+        if (!valueIsObject) {
+            Box(modifier = Modifier.weight(1f)) {
+                AuraTextField(
+                    value = newVal,
+                    onValueChange = onValChange,
+                    placeholder = "value",
+                )
+            }
+        }
+        AuraActionButton(
+            label = "Add",
+            dense = true,
+            enabled = newKey.isNotBlank(),
+            onClick = onAdd,
+        )
+    }
+}
+
+private fun buildMapEntryElement(valueSchema: ConfigSchemaFieldMeta?, rawVal: String): JsonElement = when (valueSchema?.type) {
+    "boolean" -> JsonPrimitive(rawVal.trim().equals("true", ignoreCase = true))
+    "integer" -> JsonPrimitive(rawVal.trim().toLongOrNull() ?: 0L)
+    "number" -> JsonPrimitive(rawVal.trim().toDoubleOrNull() ?: 0.0)
+    "object" -> SchemaFormEngine.defaultElementFor(valueSchema)
+    else -> JsonPrimitive(rawVal.trim())
 }
 
 @Composable

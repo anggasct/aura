@@ -139,6 +139,7 @@ import dev.aura.mobile.ui.components.buildLinkifiedText
 import dev.aura.mobile.ui.components.currentEpochMillis
 import dev.aura.mobile.ui.components.hasActiveTurnOverrides
 import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
+import dev.aura.mobile.ui.components.rememberSandboxExpiryCountdown
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.ActiveToolActivity
 import dev.aura.mobile.ui.state.AssistantSegment
@@ -213,6 +214,7 @@ data class ChatScreenCallbacks(
     val onSelectSessionApprovalMode: (String?) -> Unit = {},
     val onSelectSessionSandboxMode: (String?, String?) -> Unit = { _, _ -> },
     val onLockGlobalAdminMode: () -> Unit = {},
+    val onRefreshSecurityExpiry: () -> Unit = {},
     val onSelectProject: (String?) -> Unit = {},
     val onOpenAddProject: () -> Unit = {},
     val onCheckProjectStatus: () -> Unit = {},
@@ -305,8 +307,12 @@ fun ChatScreen(
     val activeSession = remember(state.sessions, state.activeSessionId) {
         state.sessions.firstOrNull { it.id == state.activeSessionId }
     }
-    val timeline = remember(state.events, state.activeCommandEntries) {
-        buildChatTimeline(state.events, state.activeCommandEntries)
+    val timeline = remember(state.events, state.activeCommandEntries, state.turnRunning) {
+        buildChatTimeline(
+            events = state.events,
+            commandEntries = state.activeCommandEntries,
+            activeTurnRunning = state.turnRunning,
+        )
     }
     val latestAssistantTurnKey = remember(timeline) {
         timeline.lastOrNull { it is ChatTimelineItem.AssistantTurn }?.key
@@ -493,6 +499,7 @@ fun ChatScreen(
             callbacks = TurnControlsSheetCallbacks(
                 onSelectSessionApprovalMode = callbacks.onSelectSessionApprovalMode,
                 onSelectSessionSandboxMode = callbacks.onSelectSessionSandboxMode,
+                onRefreshSecurityExpiry = callbacks.onRefreshSecurityExpiry,
                 onSelectTierHint = callbacks.onSelectTierHint,
                 onSelectEffortHint = callbacks.onSelectEffortHint,
                 onSelectDeliveryMode = callbacks.onSelectDeliveryMode,
@@ -618,15 +625,25 @@ private fun ChatScreenTopBar(
                     onClick = onOpenTurnControls,
                 )
 
-                if (activeSession?.sandboxMode == "none") {
+                val sandboxExpiry = rememberSandboxExpiryCountdown(
+                    sandboxMode = activeSession?.sandboxMode,
+                    sandboxExpiresAt = activeSession?.sandboxExpiresAt,
+                    onExpired = callbacks.onRefreshSecurityExpiry,
+                )
+                if (activeSession?.sandboxMode == "none" && !sandboxExpiry.isExpired) {
                     val srcLabel = when (activeSession.sandboxSource) {
                         "project" -> "Project"
                         "override", "config" -> "Global"
                         else -> "Chat"
                     }
+                    val expirySuffix = if (sandboxExpiry.compactLabel.isNotBlank()) {
+                        " · ${sandboxExpiry.compactLabel}"
+                    } else {
+                        ""
+                    }
                     Spacer(Modifier.width(4.dp))
                     AuraPillChip(
-                        label = "Admin · $srcLabel · Lock",
+                        label = "Admin · $srcLabel$expirySuffix · Lock",
                         selected = true,
                         compact = true,
                         onClick = {
@@ -916,7 +933,7 @@ private fun ChatTimelineList(
                                 onShareAttachment = callbacks.onShareAttachment,
                                 onCopyText = callbacks.onCopyText,
                                 onShareText = callbacks.onShareText,
-                                onRetry = if (isLatestAssistantTurn && !state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
+                                onRetry = if (!item.isInProgress && !state.turnRunning && isLatestAssistantTurn && !state.isReadOnlyCrossChannel && !retryText.isNullOrBlank()) {
                                     {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         callbacks.onSendMessage(retryText)
@@ -1829,7 +1846,7 @@ private fun AssistantTurnItem(
             }
         }
 
-        if (item.copyableText.isNotBlank()) {
+        if (!item.isInProgress && item.copyableText.isNotBlank()) {
             Row(
                 modifier = Modifier.padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
