@@ -48,7 +48,7 @@ Options:
   --skip-build               Skip go build; uses --binary or dist/aura-linux-<arch>
   --rollback                 Restore latest remote backup, restart, and verify readiness
   --remote-bin <path>        Remote binary path (default: \$HOME/.local/bin/aura)
-  --remote-config <path>     Remote config path (default: \$HOME/.config/aura/aura.yaml)
+  --remote-config <path>     Optional explicit remote YAML config path (default: none)
   --service <name>           Remote systemd --user unit (default: ${SERVICE_NAME})
   --ready-timeout <sec>      Readiness poll timeout in seconds (default: ${READY_TIMEOUT})
   --keep-backups <count>     Number of .bak.<sha> backups to retain (default: ${KEEP_BACKUPS})
@@ -238,11 +238,18 @@ systemctl --user restart "${service_name}"
 
 elapsed=0
 while [ "$elapsed" -lt "$ready_timeout" ]; do
-	if systemctl --user is-active --quiet "${service_name}" && \
-		"${remote_bin}" status --config "${remote_config}" --probe ready >/dev/null 2>&1; then
-		echo "[remote] Rollback healthy:"
-		"${remote_bin}" version
-		exit 0
+	if systemctl --user is-active --quiet "${service_name}"; then
+		if [ -n "${remote_config}" ]; then
+			if "${remote_bin}" status --config "${remote_config}" --probe ready >/dev/null 2>&1; then
+				echo "[remote] Rollback healthy:"
+				"${remote_bin}" version
+				exit 0
+			fi
+		elif "${remote_bin}" status --probe ready >/dev/null 2>&1; then
+			echo "[remote] Rollback healthy:"
+			"${remote_bin}" version
+			exit 0
+		fi
 	fi
 	sleep "${poll_interval}"
 	elapsed=$((elapsed + 1))
@@ -378,7 +385,7 @@ main() {
 	read -r remote_os remote_arch remote_home <<<"$platform_info"
 
 	local target_bin="${REMOTE_BIN:-${remote_home}/.local/bin/aura}"
-	local target_config="${REMOTE_CONFIG:-${remote_home}/.config/aura/aura.yaml}"
+	local target_config="${REMOTE_CONFIG}"
 
 	log "Target host: ${HOST} (${remote_os}/${remote_arch})"
 	log "Remote binary: ${target_bin}"
@@ -464,9 +471,14 @@ sha256_remote() {
 wait_ready() {
 	local elapsed=0
 	while [ "$elapsed" -lt "$ready_timeout" ]; do
-		if systemctl --user is-active --quiet "${service_name}" && \
-			"${remote_bin}" status --config "${remote_config}" --probe ready >/dev/null 2>&1; then
-			return 0
+		if systemctl --user is-active --quiet "${service_name}"; then
+			if [ -n "${remote_config}" ]; then
+				if "${remote_bin}" status --config "${remote_config}" --probe ready >/dev/null 2>&1; then
+					return 0
+				fi
+			elif "${remote_bin}" status --probe ready >/dev/null 2>&1; then
+				return 0
+			fi
 		fi
 		sleep "${poll_interval}"
 		elapsed=$((elapsed + 1))

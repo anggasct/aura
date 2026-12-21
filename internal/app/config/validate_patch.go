@@ -1,92 +1,189 @@
 package config
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"strings"
 
-	"github.com/knadh/koanf/parsers/yaml"
-	"github.com/knadh/koanf/providers/rawbytes"
-	yamlv3 "gopkg.in/yaml.v3"
-
-	"github.com/anggasct/aura/internal/platform/capability"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
-func ValidatePatchedYAML(baseConfigPath string, patchYAML []byte) error {
-	if strings.TrimSpace(string(patchYAML)) == "" {
-		return fault.New(configkit.ErrorCodeInvalid, "patch YAML must not be empty")
-	}
-	patchDoc, err := parseDocument(patchYAML)
+type MergePatchValidationOptions struct {
+	DB              *sql.DB
+	BaseYAMLPath    string
+	BaseYAMLBytes   []byte
+	DomainOverrides map[string]any
+	SafeMode        bool
+}
+
+func ValidateMergePatch(ctx context.Context, opts *MergePatchValidationOptions, patchJSON []byte) (*PatchPlan, error) {
+	patchMap, err := parseStrictMergePatchJSON(patchJSON)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if dups := duplicateKeys(patchDoc.root, ""); len(dups) > 0 {
-		return positionProblems(patchDoc, errors.Join(dups...))
-	}
-	if scalars := scalarProblems(patchDoc.root, ""); len(scalars) > 0 {
-		return positionProblems(patchDoc, errors.Join(scalars...))
-	}
-	var baseBytes []byte
-	if strings.TrimSpace(baseConfigPath) != "" {
-		baseBytes, err = os.ReadFile(baseConfigPath)
-		if err != nil {
-			return fmt.Errorf("read base config: %w", err)
-		}
-	} else {
-		def := Default()
-		baseBytes, err = Marshal(&def)
-		if err != nil {
-			return fmt.Errorf("marshal default config: %w", err)
+
+	var (
+		baseYAMLPath    string
+		baseYAMLBytes   []byte
+		domainOverrides map[string]any
+		safeMode        bool
+	)
+	overlayMap := map[string]any{}
+	if opts != nil {
+		baseYAMLPath = opts.BaseYAMLPath
+		baseYAMLBytes = opts.BaseYAMLBytes
+		domainOverrides = opts.DomainOverrides
+		safeMode = opts.SafeMode
+		if opts.DB != nil {
+			store, stErr := configcontrol.NewStore(opts.DB, configcontrol.StoreOptions{})
+			if stErr != nil {
+				return nil, fmt.Errorf("open config control store: %w", stErr)
+			}
+			_, rev, actErr := store.Active(ctx)
+			if actErr != nil {
+				return nil, fmt.Errorf("load active config state: %w", actErr)
+			}
+			if rev != nil && strings.TrimSpace(rev.SnapshotJSON) != "" {
+				decoded, decErr := unmarshalJSONMapPreserveInts([]byte(rev.SnapshotJSON))
+				if decErr != nil {
+					return nil, fmt.Errorf("decode active overlay snapshot: %w", decErr)
+				}
+				overlayMap = decoded
+			}
 		}
 	}
 
-	baseMap, err := readLayer(rawbytes.Provider(baseBytes), yaml.Parser())
+	eff, err := LoadEffective(&EffectiveOptions{
+		BaseYAMLPath:         baseYAMLPath,
+		BaseYAMLBytes:        baseYAMLBytes,
+		OverlayMap:           overlayMap,
+		DomainTableOverrides: domainOverrides,
+		SafeMode:             safeMode,
+	})
 	if err != nil {
-		return malformedDocument(fault.Wrap(configkit.ErrorCodeMalformed, "invalid base config YAML", err))
+		return nil, err
 	}
-	patchMap, err := readLayer(rawbytes.Provider(patchYAML), yaml.Parser())
-	if err != nil {
-		return malformedDocument(fault.Wrap(configkit.ErrorCodeMalformed, "invalid patch YAML", err))
-	}
-	mergedMap := mergeFile(baseMap, patchMap, "")
-	mergedBytes, err := yamlv3.Marshal(mergedMap)
-	if err != nil {
-		return fault.Wrap(configkit.ErrorCodeInvalid, "encode merged config YAML", err)
-	}
+	return validateEffectiveMergePatch(eff, patchMap, domainOverrides)
+}
 
-	doc, err := parseDocument(mergedBytes)
+func validateEffectiveMergePatch(eff *EffectiveConfig, patchMap, domainOverrides map[string]any) (*PatchPlan, error) {
+	plan, err := ValidateAndClassifyPatch(eff, patchMap, domainOverrides)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	version, err := doc.version()
-	if err != nil {
-		return err
+	if fileRefErr := forbiddenFileSecretRefError(plan); fileRefErr != nil {
+		return nil, fileRefErr
 	}
-	if err := checkVersion(version); err != nil {
-		return positionProblems(doc, err)
-	}
-	cfg, err := decode(doc)
-	if err != nil {
-		return err
-	}
-	if err := checkVersion(cfg.Version); err != nil {
-		return positionProblems(doc, err)
-	}
-	deriveDefaults(cfg)
-	build, err := capability.CurrentBuild()
-	if err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
-	if err := validateLoaded(cfg, doc, build); err != nil {
-		return positionProblems(doc, err)
-	}
-	if strings.TrimSpace(baseConfigPath) != "" {
-		if err := loadPersonaSouls(cfg, baseConfigPath); err != nil {
-			return positionProblems(doc, err)
+	if !plan.Valid {
+		msgs := make([]string, 0, len(plan.Errors))
+		for _, fe := range plan.Errors {
+			if fe.Path != "" {
+				msgs = append(msgs, fe.Path+": "+fe.Message)
+			} else {
+				msgs = append(msgs, fe.Message)
+			}
 		}
+		if len(msgs) == 0 {
+			msgs = append(msgs, "config merge patch validation failed")
+		}
+		return nil, fault.New(configkit.ErrorCodeInvalid, strings.Join(msgs, "; "))
+	}
+	return plan, nil
+}
+
+func parseStrictMergePatchJSON(patchJSON []byte) (map[string]any, error) {
+	trimmed := bytes.TrimSpace(patchJSON)
+	if len(trimmed) == 0 {
+		return nil, fault.New(configkit.ErrorCodeInvalid, "patch JSON must not be empty")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, malformedDocument(fault.Wrap(configkit.ErrorCodeMalformed, "invalid patch JSON", err))
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, fault.New(configkit.ErrorCodeInvalid, "patch JSON must be a non-empty object")
+	}
+	if err := checkStrictJSONObject(dec); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, fault.New(configkit.ErrorCodeInvalid, "patch JSON must contain a single JSON object")
+	}
+	patchMap, err := unmarshalJSONMapPreserveInts(trimmed)
+	if err != nil {
+		return nil, malformedDocument(fault.Wrap(configkit.ErrorCodeMalformed, "invalid patch JSON", err))
+	}
+	if len(patchMap) == 0 {
+		return nil, fault.New(configkit.ErrorCodeInvalid, "patch JSON must not be empty")
+	}
+	return patchMap, nil
+}
+
+func checkStrictJSONObject(dec *json.Decoder) error {
+	seen := map[string]bool{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return malformedDocument(fault.Wrap(configkit.ErrorCodeMalformed, "invalid patch JSON key", err))
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return fault.New(configkit.ErrorCodeInvalid, "patch JSON keys must be strings")
+		}
+		if seen[key] {
+			return fault.New(configkit.ErrorCodeMalformed, fmt.Sprintf("duplicate key %q in patch JSON", key))
+		}
+		seen[key] = true
+		if err := checkStrictJSONValue(dec); err != nil {
+			return err
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return malformedDocument(fault.Wrap(configkit.ErrorCodeMalformed, "invalid patch JSON object end", err))
+	}
+	if delim, ok := endTok.(json.Delim); !ok || delim != '}' {
+		return fault.New(configkit.ErrorCodeMalformed, "expected closing brace in patch JSON")
 	}
 	return nil
+}
+
+func checkStrictJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return malformedDocument(fault.Wrap(configkit.ErrorCodeMalformed, "invalid patch JSON value", err))
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		return checkStrictJSONObject(dec)
+	case '[':
+		for dec.More() {
+			if err := checkStrictJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		endTok, err := dec.Token()
+		if err != nil {
+			return malformedDocument(fault.Wrap(configkit.ErrorCodeMalformed, "invalid patch JSON array end", err))
+		}
+		if endDelim, ok := endTok.(json.Delim); !ok || endDelim != ']' {
+			return fault.New(configkit.ErrorCodeMalformed, "expected closing bracket in patch JSON")
+		}
+		return nil
+	default:
+		return fault.New(configkit.ErrorCodeMalformed, "unexpected delimiter in patch JSON")
+	}
 }

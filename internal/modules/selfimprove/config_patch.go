@@ -1,11 +1,13 @@
 package selfimprove
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"slices"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
 var allowlistedConfigPrefixes = []string{
@@ -46,28 +48,32 @@ var hardDeniedConfigPrefixes = []string{
 	"agents",
 }
 
-func ValidateConfigPatch(ctx context.Context, patchYAML []byte, validator ConfigValidatorPort) ([]string, error) {
-	if strings.TrimSpace(string(patchYAML)) == "" {
-		return nil, errf(ErrorCodeInvalidArgument, "config patch YAML must not be empty")
-	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(patchYAML, &doc); err != nil {
-		return nil, wrapErr(ErrorCodeInvalidArgument, "parse config patch YAML", err)
-	}
-	root := &doc
-	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
-		root = root.Content[0]
-	}
-	if root == nil || root.Kind != yaml.MappingNode || len(root.Content) == 0 {
-		return nil, errf(ErrorCodeInvalidArgument, "config patch YAML must be a non-empty mapping")
+func ValidateConfigPatch(ctx context.Context, patchJSON []byte, validator ConfigValidatorPort) ([]string, error) {
+	if len(bytes.TrimSpace(patchJSON)) == 0 {
+		return nil, errf(ErrorCodeInvalidArgument, "config patch JSON must not be empty")
 	}
 
-	paths, err := collectYAMLPaths(root, "")
+	dec := json.NewDecoder(bytes.NewReader(patchJSON))
+	dec.UseNumber()
+
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, wrapErr(ErrorCodeInvalidArgument, "parse config patch JSON", err)
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return nil, errf(ErrorCodeInvalidArgument, "config patch JSON must be a non-empty object")
+	}
+
+	paths, err := collectJSONObjectPaths(dec, "")
 	if err != nil {
 		return nil, err
 	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errf(ErrorCodeInvalidArgument, "config patch JSON must contain a single JSON object")
+	}
 	if len(paths) == 0 {
-		return nil, errf(ErrorCodeInvalidArgument, "config patch YAML contains no leaf keys")
+		return nil, errf(ErrorCodeInvalidArgument, "config patch JSON contains no leaf keys")
 	}
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
@@ -81,72 +87,108 @@ func ValidateConfigPatch(ctx context.Context, patchYAML []byte, validator Config
 		}
 	}
 	if validator != nil {
-		if err := validator.ValidatePatchedYAML(ctx, patchYAML); err != nil {
+		if err := validator.ValidateMergePatch(ctx, patchJSON); err != nil {
 			return nil, wrapErr(ErrorCodeProofFailed, "config patch validation failed", err)
 		}
 	}
 	return paths, nil
 }
 
-func collectYAMLPaths(node *yaml.Node, prefix string) ([]string, error) {
-	if node == nil {
-		return nil, nil
+func collectJSONObjectPaths(dec *json.Decoder, prefix string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	empty := true
+	for dec.More() {
+		empty = false
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, wrapErr(ErrorCodeInvalidArgument, "parse config patch JSON key", err)
+		}
+		rawKey, ok := keyTok.(string)
+		if !ok {
+			return nil, errf(ErrorCodeInvalidArgument, "config patch keys must be strings")
+		}
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		if key == "" {
+			return nil, errf(ErrorCodeInvalidArgument, "config patch key must not be empty")
+		}
+		if seen[key] {
+			return nil, errf(ErrorCodeInvalidArgument, "duplicate key %q in config patch JSON", key)
+		}
+		seen[key] = true
+		if strings.ContainsRune(key, '.') {
+			return nil, errf(ErrorCodeProtectedCore, "dotted key %q is not allowed in config patches", key)
+		}
+		next := key
+		if prefix != "" {
+			next = prefix + "." + key
+		}
+		sub, err := collectJSONValuePaths(dec, next)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sub...)
 	}
-	switch node.Kind {
-	case yaml.AliasNode:
-		return nil, errf(ErrorCodeInvalidArgument, "YAML aliases are not allowed in config patches")
-	case yaml.MappingNode:
-		if len(node.Content) == 0 {
-			if prefix == "" {
-				return nil, nil
-			}
-			return []string{prefix}, nil
-		}
-		var out []string
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			keyNode := node.Content[i]
-			valNode := node.Content[i+1]
-			if keyNode.Kind != yaml.ScalarNode {
-				return nil, errf(ErrorCodeInvalidArgument, "config patch keys must be scalars")
-			}
-			key := strings.ToLower(strings.TrimSpace(keyNode.Value))
-			if key == "" {
-				return nil, errf(ErrorCodeInvalidArgument, "config patch key must not be empty")
-			}
-			if strings.ContainsRune(key, '.') {
-				return nil, errf(ErrorCodeProtectedCore, "dotted key %q is not allowed in config patches", key)
-			}
-			next := key
-			if prefix != "" {
-				next = prefix + "." + key
-			}
-			sub, err := collectYAMLPaths(valNode, next)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, sub...)
-		}
-		return out, nil
-	case yaml.SequenceNode:
-		seqPrefix := prefix + ".*"
-		if len(node.Content) == 0 {
-			return []string{seqPrefix}, nil
-		}
-		var out []string
-		for _, item := range node.Content {
-			sub, err := collectYAMLPaths(item, seqPrefix)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, sub...)
-		}
-		return out, nil
-	default:
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, wrapErr(ErrorCodeInvalidArgument, "parse config patch JSON object end", err)
+	}
+	if endDelim, ok := endTok.(json.Delim); !ok || endDelim != '}' {
+		return nil, errf(ErrorCodeInvalidArgument, "expected closing brace in config patch JSON")
+	}
+	if empty {
 		if prefix == "" {
 			return nil, nil
 		}
 		return []string{prefix}, nil
 	}
+	return out, nil
+}
+
+func collectJSONValuePaths(dec *json.Decoder, prefix string) ([]string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, wrapErr(ErrorCodeInvalidArgument, "parse config patch JSON value", err)
+	}
+	if delim, ok := tok.(json.Delim); ok {
+		switch delim {
+		case '{':
+			return collectJSONObjectPaths(dec, prefix)
+		case '[':
+			return collectJSONArrayPaths(dec, prefix)
+		default:
+			return nil, errf(ErrorCodeInvalidArgument, "unexpected JSON delimiter %q in config patch", string(delim))
+		}
+	}
+	if prefix == "" {
+		return nil, nil
+	}
+	return []string{prefix}, nil
+}
+
+func collectJSONArrayPaths(dec *json.Decoder, prefix string) ([]string, error) {
+	seqPrefix := prefix + ".*"
+	var out []string
+	empty := true
+	for dec.More() {
+		empty = false
+		sub, err := collectJSONValuePaths(dec, seqPrefix)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sub...)
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, wrapErr(ErrorCodeInvalidArgument, "parse config patch JSON array end", err)
+	}
+	if endDelim, ok := endTok.(json.Delim); !ok || endDelim != ']' {
+		return nil, errf(ErrorCodeInvalidArgument, "expected closing bracket in config patch JSON")
+	}
+	if empty {
+		return []string{seqPrefix}, nil
+	}
+	return out, nil
 }
 
 func matchesAnyConfigPrefix(path string, prefixes []string) bool {

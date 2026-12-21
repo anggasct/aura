@@ -214,7 +214,7 @@ func (m *Module) proveConfigPatch(ctx context.Context, p *Proposal, out *proofOu
 	if err := json.Unmarshal(p.ArtifactJSON, &art); err != nil {
 		return nil, wrapErr(ErrorCodeProofFailed, "decode config_patch artifact", err)
 	}
-	paths, err := ValidateConfigPatch(ctx, []byte(art.PatchYAML), m.configValidator)
+	paths, err := ValidateConfigPatch(ctx, art.PatchJSON, m.configValidator)
 	if err != nil {
 		return nil, err
 	}

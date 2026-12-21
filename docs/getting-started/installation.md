@@ -13,7 +13,7 @@ You can install Aura using a prebuilt release, the Linux installer script, Docke
 
 ## Option 1: Quick Install on Linux (Recommended for Home Servers)
 
-If you are running Aura on a Linux machine under your own user account, use the built-in installer script. It downloads the binary, checks its SHA-256 checksum, preserves any existing settings, and sets up a background `systemd` user service:
+If you are running Aura on a Linux machine under your own user account, use the built-in installer script. It downloads the binary, checks its SHA-256 checksum, and sets up a background `systemd` user service that starts directly into the Web App Setup Wizard without creating any YAML file:
 
 ```bash
 # Install the latest release

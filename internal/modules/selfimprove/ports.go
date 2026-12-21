@@ -146,7 +146,7 @@ type PersonaPort interface {
 }
 
 type ConfigValidatorPort interface {
-	ValidatePatchedYAML(ctx context.Context, patchYAML []byte) error
+	ValidateMergePatch(ctx context.Context, patchJSON []byte) error
 }
 
 type ModelCallRequest struct {

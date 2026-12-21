@@ -14958,17 +14958,20 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 			ledger:     w.ledger,
 			logger:     w.logger,
 		},
-		Skills:          skillsPort,
-		Workflows:       workflowsPort,
-		Schedules:       schedulesPort,
-		Personas:        personasPort,
-		ConfigValidator: selfImproveConfigValidator{baseConfigPath: w.configPath},
-		Models:          modelsPort,
-		Approvals:       approvalsPort,
-		Budget:          budgetPort,
-		Notifier:        notifierPort,
-		Secrets:         selfImproveSecretAdapter{vault: w.vault},
-		SessionTaint:    selfImproveSessionTaintAdapter{reader: turnstore.NewTaintReader(w.db)},
+		Skills:    skillsPort,
+		Workflows: workflowsPort,
+		Schedules: schedulesPort,
+		Personas:  personasPort,
+		ConfigValidator: selfImproveConfigValidator{
+			db:             w.db,
+			baseConfigPath: w.configPath,
+		},
+		Models:       modelsPort,
+		Approvals:    approvalsPort,
+		Budget:       budgetPort,
+		Notifier:     notifierPort,
+		Secrets:      selfImproveSecretAdapter{vault: w.vault},
+		SessionTaint: selfImproveSessionTaintAdapter{reader: turnstore.NewTaintReader(w.db)},
 	})
 }
 
@@ -15603,11 +15606,16 @@ func (a selfImprovePersonasAdapter) CloneWithInstructionOverlay(agentID string, 
 }
 
 type selfImproveConfigValidator struct {
+	db             *sql.DB
 	baseConfigPath string
 }
 
-func (v selfImproveConfigValidator) ValidatePatchedYAML(_ context.Context, patchYAML []byte) error {
-	return appconfig.ValidatePatchedYAML(v.baseConfigPath, patchYAML)
+func (v selfImproveConfigValidator) ValidateMergePatch(ctx context.Context, patchJSON []byte) error {
+	_, err := appconfig.ValidateMergePatch(ctx, &appconfig.MergePatchValidationOptions{
+		DB:           v.db,
+		BaseYAMLPath: v.baseConfigPath,
+	}, patchJSON)
+	return err
 }
 
 type selfImproveModelsAdapter struct {

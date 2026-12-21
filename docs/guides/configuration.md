@@ -27,7 +27,7 @@ Open **Settings** in the Web App (`/settings`), Desktop App, or Mobile App:
 Even when you manage everyday settings in the app, a few host-level items still use startup flags or files on disk:
 
 1. **Startup-Only Host Settings:** Settings needed before the server finishes starting—such as a custom data folder (`storage.path`), an external vault master key path (`master_key_ref`), the local setup port (`bootstrap_listen`), or switching to file-locked mode (`config_mode`)—are read at startup and are shown as read-only inside the app.
-2. **Docker Compose & Linux Installer:** `deploy/compose.yaml` mounts a local `./aura.yaml` file into the container (generate a minimal starter file once with `aura config init --profile minimal --out aura.yaml`), and `scripts/install-aura-server.sh` automatically creates a starter `~/.config/aura/aura.yaml` if one does not exist. In both cases, you do all everyday setup inside the Web App afterward.
+2. **Docker Compose & Optional Config File:** `deploy/compose.yaml` mounts a local `./aura.yaml` file into the container (generate a minimal starter file once with `aura config init --profile minimal --out aura.yaml`). On Linux, `scripts/install-aura-server.sh` starts Aura directly without creating any YAML file unless you explicitly pass `--config <path>`; you complete everyday setup inside the Web App.
 3. **Skills, Plugins, Static Workflows & CLI Node Actions:** Individual reusable skills (`SKILL.md` files), plugin package manifests (`plugin.yaml`), static drop-in workflow `.yaml` files placed in your workflows folder (saved routines proposed by Aura live in Aura's database), and optional custom desktop action lists (`actions.yaml`) for headless Executor Nodes live as files on disk.
 
 ## Safe Mode & Rollback

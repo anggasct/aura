@@ -524,7 +524,11 @@ func ConfigCheck(cmd *cobra.Command, gf *GlobalFlags) error {
 		return err
 	}
 	logConfigResult(cmd.Context(), logger, &result)
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "config ok: %s\n", filepath.Base(result.Path))
+	label := "defaults"
+	if result.Path != "" {
+		label = filepath.Base(result.Path)
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "config ok: %s\n", label)
 	return err
 }
 
@@ -613,7 +617,7 @@ func invalidOptions(detail string) error {
 
 func logConfigResult(ctx context.Context, logger *slog.Logger, result *appconfig.LoadResult) {
 	if result.DefaultGenerated {
-		logger.InfoContext(ctx, "generating default config", "component", "config", "file", filepath.Base(result.Path))
+		logger.InfoContext(ctx, "using in-memory default configuration", "component", "config")
 	}
 	for _, key := range result.Warnings {
 		logger.WarnContext(ctx, "unrecognized environment variable is ignored", "component", "config", "env", key)

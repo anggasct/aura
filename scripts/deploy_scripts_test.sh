@@ -89,6 +89,10 @@ case "\${1:-}" in
 		exit 1
 		;;
 	status)
+		shift
+		if [ -n "\${FAKE_AURA_STATUS_LOG:-}" ]; then
+			echo "\$*" >>"\${FAKE_AURA_STATUS_LOG}"
+		fi
 		if [ "${health}" = "healthy" ]; then
 			echo "ready: yes"
 			exit 0
@@ -317,12 +321,17 @@ test_install_dry_run() {
 		bash "${INSTALL_SCRIPT}" --binary "${bin_src}" --dry-run)"
 	assert_contains "${out}" "Delegate=yes" "dry-run should preview Delegate=yes"
 	assert_contains "${out}" "Restart=on-failure" "dry-run should preview Restart=on-failure"
+	assert_contains "${out}" "ExecStart=\"${fake_home}/.local/bin/aura\" server" "dry-run should preview YAML-free ExecStart"
+	if printf '%s\n' "${out}" | grep -Fq -- "--config"; then
+		fail "dry-run without --config must not emit --config in ExecStart"
+	fi
 	assert_file_not_exists "${fake_home}/.local/bin/aura"
+	assert_file_not_exists "${fake_home}/.config/aura/aura.yaml"
 	assert_file_not_exists "${fake_home}/.config/systemd/user/aura.service"
 	assert_file_not_exists "${state_dir}/systemctl.log"
 }
 
-# 3. install-aura-server.sh first-time + idempotent config preservation + systemd unit
+# 3. install-aura-server.sh fresh YAML-free install + explicit --config mode
 test_install_local_binary_and_idempotency() {
 	local case_dir="${TEST_ROOT}/install-local"
 	local shim_dir="${case_dir}/shims"
@@ -337,11 +346,13 @@ test_install_local_binary_and_idempotency() {
 	make_fake_aura "${bin_v2}" "v1.1.0" "healthy"
 
 	HOME="${fake_home}" PATH="${shim_dir}:${PATH}" AURA_OS=Linux AURA_ARCH=x86_64 AURA_POLL_INTERVAL=0 \
+		FAKE_AURA_STATUS_LOG="${state_dir}/status.log" \
 		bash "${INSTALL_SCRIPT}" --binary "${bin_v1}" >/dev/null
 
 	assert_file_exists "${fake_home}/.local/bin/aura"
 	[ -x "${fake_home}/.local/bin/aura" ] || fail "installed binary must be executable"
-	assert_file_exists "${fake_home}/.config/aura/aura.yaml"
+	assert_file_not_exists "${fake_home}/.config/aura/aura.yaml"
+	assert_file_not_exists "${fake_home}/.config/aura/config.yaml"
 	assert_file_exists "${fake_home}/.config/systemd/user/aura.service"
 
 	local unit_content
@@ -350,10 +361,16 @@ test_install_local_binary_and_idempotency() {
 	assert_contains "${unit_content}" "UMask=0077" "unit must set UMask=0077"
 	assert_contains "${unit_content}" "Restart=on-failure" "unit must set Restart=on-failure"
 	assert_contains "${unit_content}" "RestartSec=3" "unit must set RestartSec=3"
-	assert_contains "${unit_content}" "ExecStart=\"${fake_home}/.local/bin/aura\" server --config \"${fake_home}/.config/aura/aura.yaml\"" "unit ExecStart mismatch"
+	assert_contains "${unit_content}" "ExecStart=\"${fake_home}/.local/bin/aura\" server" "unit ExecStart mismatch"
+	if printf '%s\n' "${unit_content}" | grep -Fq -- "--config"; then
+		fail "fresh install without --config must NOT pass --config in ExecStart"
+	fi
 	if printf '%s\n' "${unit_content}" | grep -Fq "NoNewPrivileges"; then
 		fail "unit must NOT set NoNewPrivileges (breaks AppArmor userns transitions on Ubuntu)"
 	fi
+	local status_log
+	status_log="$(cat "${state_dir}/status.log")"
+	assert_eq "${status_log}" "--probe ready" "readiness probe without --config must omit --config"
 
 	local sc_log
 	sc_log="$(cat "${state_dir}/systemctl.log")"
@@ -361,13 +378,37 @@ test_install_local_binary_and_idempotency() {
 	assert_contains "${sc_log}" "--user enable aura.service" "must enable aura.service"
 	assert_contains "${sc_log}" "--user restart aura.service" "must start/restart aura.service"
 
-	# Put secret/custom marker in config and re-run installer with v2; config MUST be preserved!
+	# Even if a legacy aura.yaml exists on disk, omitting --config must NOT auto-attach it
+	mkdir -p "${fake_home}/.config/aura"
 	printf 'custom_sentinel: keep-me-intact\n' >"${fake_home}/.config/aura/aura.yaml"
 	HOME="${fake_home}" PATH="${shim_dir}:${PATH}" AURA_OS=Linux AURA_ARCH=x86_64 AURA_POLL_INTERVAL=0 \
 		bash "${INSTALL_SCRIPT}" --binary "${bin_v2}" >/dev/null
 
-	assert_eq "$(cat "${fake_home}/.config/aura/aura.yaml")" "custom_sentinel: keep-me-intact" "existing config must never be overwritten"
+	assert_eq "$(cat "${fake_home}/.config/aura/aura.yaml")" "custom_sentinel: keep-me-intact" "existing file must never be overwritten"
 	assert_eq "$("${fake_home}/.local/bin/aura" version)" "aura v1.1.0" "binary should upgrade atomically to v1.1.0"
+	unit_content="$(cat "${fake_home}/.config/systemd/user/aura.service")"
+	if printf '%s\n' "${unit_content}" | grep -Fq -- "--config"; then
+		fail "upgrade without explicit --config must NOT auto-detect legacy aura.yaml"
+	fi
+
+	# Explicit --config fails closed when missing
+	local rc=0
+	HOME="${fake_home}" PATH="${shim_dir}:${PATH}" AURA_OS=Linux AURA_ARCH=x86_64 \
+		bash "${INSTALL_SCRIPT}" --binary "${bin_v2}" --config "${case_dir}/missing.yaml" >/dev/null 2>&1 || rc=$?
+	[ "$rc" -ne 0 ] || fail "explicit missing --config MUST fail closed"
+
+	# Explicit --config passes --config to ExecStart and readiness probe without modifying the file
+	local gitops_cfg="${case_dir}/gitops.yaml"
+	printf 'version: 1\nconfig_mode: gitops_locked\n' >"${gitops_cfg}"
+	rm -f "${state_dir}/status.log"
+	HOME="${fake_home}" PATH="${shim_dir}:${PATH}" AURA_OS=Linux AURA_ARCH=x86_64 AURA_POLL_INTERVAL=0 \
+		FAKE_AURA_STATUS_LOG="${state_dir}/status.log" \
+		bash "${INSTALL_SCRIPT}" --binary "${bin_v2}" --config "${gitops_cfg}" >/dev/null
+
+	unit_content="$(cat "${fake_home}/.config/systemd/user/aura.service")"
+	assert_contains "${unit_content}" "ExecStart=\"${fake_home}/.local/bin/aura\" server --config \"${gitops_cfg}\"" "explicit --config must be written to ExecStart"
+	assert_eq "$(cat "${state_dir}/status.log")" "--config ${gitops_cfg} --probe ready" "readiness probe with explicit --config must pass --config"
+	assert_eq "$(cat "${gitops_cfg}")" "$(printf 'version: 1\nconfig_mode: gitops_locked')" "explicit config file must never be overwritten"
 }
 
 # 4. install-aura-server.sh release download + SHA-256 verification PASS and fail-closed MISMATCH
@@ -435,14 +476,13 @@ test_deploy_happy_path_checksum_and_pruning() {
 	local shim_dir="${case_dir}/shims"
 	local state_dir="${case_dir}/state"
 	local remote_home="${case_dir}/remote-home"
-	mkdir -p "${remote_home}/.local/bin" "${remote_home}/.config/aura"
+	mkdir -p "${remote_home}/.local/bin"
 	create_shims "${shim_dir}" "${state_dir}"
 
-	# Seed initial v1 binary on remote
+	# Seed initial v1 binary on remote (no aura.yaml present)
 	make_fake_aura "${remote_home}/.local/bin/aura" "v1.0.0" "healthy"
 	local v1_sha
 	v1_sha="$(sha256_file "${remote_home}/.local/bin/aura")"
-	printf '# remote config\n' >"${remote_home}/.config/aura/aura.yaml"
 
 	# Prepare v2 binary returned by fake go build
 	local built_v2="${case_dir}/built-v2"
@@ -459,13 +499,16 @@ test_deploy_happy_path_checksum_and_pruning() {
 	assert_file_not_exists "${state_dir}/scp.log"
 	assert_eq "$("${remote_home}/.local/bin/aura" version)" "aura v1.0.0" "dry-run must not mutate remote binary"
 
-	# Happy-path deploy (v1 -> v2) with fake go build
+	# Happy-path deploy (v1 -> v2) with fake go build and zero aura.yaml on remote
 	PATH="${shim_dir}:${PATH}" \
 		FAKE_REMOTE_HOME="${remote_home}" FAKE_REMOTE_PATH="${shim_dir}:${PATH}" \
 		FAKE_SSH_LOG="${state_dir}/ssh.log" FAKE_SCP_LOG="${state_dir}/scp.log" \
 		FAKE_GO_LOG="${state_dir}/go.log" FAKE_BUILT_BINARY="${built_v2}" \
+		FAKE_AURA_STATUS_LOG="${state_dir}/status.log" \
 		AURA_POLL_INTERVAL=0 \
 		bash "${DEPLOY_SCRIPT}" --host test-station --profile native-linux >/dev/null
+
+	assert_eq "$(cat "${state_dir}/status.log")" "--probe ready" "deploy readiness probe without --remote-config must omit --config"
 
 	local go_log
 	go_log="$(cat "${state_dir}/go.log")"
@@ -522,14 +565,13 @@ test_deploy_auto_rollback_and_manual_rollback() {
 	local shim_dir="${case_dir}/shims"
 	local state_dir="${case_dir}/state"
 	local remote_home="${case_dir}/remote-home"
-	mkdir -p "${remote_home}/.local/bin" "${remote_home}/.config/aura"
+	mkdir -p "${remote_home}/.local/bin"
 	create_shims "${shim_dir}" "${state_dir}"
 
-	# Healthy v1 currently live
+	# Healthy v1 currently live (no aura.yaml present)
 	make_fake_aura "${remote_home}/.local/bin/aura" "v1.0.0-good" "healthy"
 	local v1_sha
 	v1_sha="$(sha256_file "${remote_home}/.local/bin/aura")"
-	printf '# remote config\n' >"${remote_home}/.config/aura/aura.yaml"
 
 	# Faulty v2 binary (fails aura status --probe ready)
 	local bad_v2="${case_dir}/bad-v2"
@@ -563,9 +605,23 @@ test_deploy_auto_rollback_and_manual_rollback() {
 	PATH="${shim_dir}:${PATH}" \
 		FAKE_REMOTE_HOME="${remote_home}" FAKE_REMOTE_PATH="${shim_dir}:${PATH}" \
 		FAKE_SSH_LOG="${state_dir}/ssh.log" FAKE_SCP_LOG="${state_dir}/scp.log" \
+		FAKE_AURA_STATUS_LOG="${state_dir}/rollback-status.log" \
 		AURA_POLL_INTERVAL=0 \
 		bash "${DEPLOY_SCRIPT}" --host test-station --rollback >/dev/null
 	assert_eq "$("${remote_home}/.local/bin/aura" version)" "aura v1.0.0-good" "explicit --rollback must restore v1.0.0-good"
+	assert_eq "$(cat "${state_dir}/rollback-status.log")" "--probe ready" "rollback readiness probe without --remote-config must omit --config"
+
+	# Explicit --remote-config passes --config to readiness probe
+	local custom_cfg="${remote_home}/gitops.yaml"
+	printf 'version: 1\nconfig_mode: gitops_locked\n' >"${custom_cfg}"
+	rm -f "${state_dir}/rollback-status.log"
+	PATH="${shim_dir}:${PATH}" \
+		FAKE_REMOTE_HOME="${remote_home}" FAKE_REMOTE_PATH="${shim_dir}:${PATH}" \
+		FAKE_SSH_LOG="${state_dir}/ssh.log" FAKE_SCP_LOG="${state_dir}/scp.log" \
+		FAKE_AURA_STATUS_LOG="${state_dir}/rollback-status.log" \
+		AURA_POLL_INTERVAL=0 \
+		bash "${DEPLOY_SCRIPT}" --host test-station --binary "${good_v2}" --remote-config "${custom_cfg}" >/dev/null
+	assert_eq "$(cat "${state_dir}/rollback-status.log")" "--config ${custom_cfg} --probe ready" "deploy with explicit --remote-config must pass --config"
 }
 
 # 7. Profile alias normalization & invalid profile rejection

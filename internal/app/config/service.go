@@ -213,6 +213,25 @@ func (s *ControlService) Validate(ctx context.Context, req appchannel.ConfigVali
 	return plan, nil
 }
 
+func (s *ControlService) ValidateMergePatch(ctx context.Context, patchJSON []byte) (*PatchPlan, error) {
+	patchMap, err := parseStrictMergePatchJSON(patchJSON)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	eff, _, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var domainOverrides map[string]any
+	if s.domainOverrides != nil {
+		domainOverrides = s.domainOverrides(ctx)
+	}
+	return validateEffectiveMergePatch(eff, patchMap, domainOverrides)
+}
+
 func (s *ControlService) IssueChallenge(ctx context.Context, dev *appdevice.Device, req appchannel.ConfigChallengeRequest) (*configcontrol.Challenge, error) {
 	if dev == nil {
 		return nil, fault.New(configcontrol.ErrorCodeUnlockInvalid, "authenticated device is required")
