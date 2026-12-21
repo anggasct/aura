@@ -41,6 +41,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -341,6 +342,312 @@ class RuntimeLifecycleAndSyncTest {
             controller.handleHubFrame(completedFrame)
             runCurrent()
             assertTrue(sessionsListCalls >= 2)
+        }
+
+    @Test
+    fun syncRequiredClearsRunningTurnWhenTurnCompletedWhileDisconnected() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            var turnFinishedOffline = false
+            val engine = MockEngine(
+                MockEngineConfig().apply {
+                    this.dispatcher = dispatcher
+                    addHandler { req ->
+                        val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        when {
+                            req.url.encodedPath == "/v1/app/sessions" -> respond(
+                                """{"sessions":[{"id":"s_resync","agent_id":"main","origin":"app","updated_at":"2026-12-21T02:00:00Z"}]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders,
+                            )
+                            req.url.encodedPath == "/v1/app/sessions/s_resync/events" -> {
+                                val afterSeq = req.url.parameters["after_seq"]?.toLongOrNull() ?: 0L
+                                val body = if (!turnFinishedOffline) {
+                                    if (afterSeq == 0L) {
+                                        """{"session_id":"s_resync","events":[{"ID":"ev1","SessionID":"s_resync","Sequence":1,"TurnID":"t1","Author":"user","Kind":"turn.message","SchemaVersion":1,"Payload":{"content":{"role":"user","parts":[{"text":"Run check"}]}},"CreatedAt":"2026-12-21T02:00:01Z"}]}"""
+                                    } else {
+                                        """{"session_id":"s_resync","events":[]}"""
+                                    }
+                                } else {
+                                    """{"session_id":"s_resync","events":[
+                                        {"ID":"ev2","SessionID":"s_resync","Sequence":2,"TurnID":"t1","Author":"assistant","Kind":"turn.message","SchemaVersion":1,"Payload":{"content":{"role":"model","parts":[{"text":"All checks passed"}]}},"CreatedAt":"2026-12-21T02:00:05Z"},
+                                        {"ID":"ev3","SessionID":"s_resync","Sequence":3,"TurnID":"t1","Author":"system","Kind":"turn.completed","SchemaVersion":1,"Payload":{},"CreatedAt":"2026-12-21T02:00:06Z"}
+                                    ]}"""
+                                }
+                                respond(body, HttpStatusCode.OK, jsonHeaders)
+                            }
+                            req.method == HttpMethod.Post && req.url.encodedPath == "/v1/app/sessions/s_resync/messages" -> respond(
+                                """{"turn_id":"t1","session_id":"s_resync","state":"accepted"}""",
+                                HttpStatusCode.Accepted,
+                                jsonHeaders,
+                            )
+                            req.url.encodedPath == "/v1/app/approvals" -> respond("""{"approvals":[]}""", HttpStatusCode.OK, jsonHeaders)
+                            req.url.encodedPath == "/v1/app/clarifications" -> respond("""{"clarifications":[]}""", HttpStatusCode.OK, jsonHeaders)
+                            else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+                        }
+                    }
+                },
+            )
+
+            val creds = CountingCredStore().apply { save(samplePaired()) }
+            val local = InMemLocalStore()
+            val keys = StubKeyStore()
+            val api = AuraApiClient(engine)
+            val realtime = AuraRealtimeClient(api.httpClient, ioDispatcher = dispatcher)
+            val controller = AuraAppController(
+                scope = backgroundScope,
+                api = api,
+                realtime = realtime,
+                localStore = local,
+                credentialStore = creds,
+                pairingCoordinator = PairingCoordinator(api, keys, creds),
+                outboxCoordinator = OutboxCoordinator(api, local, creds) { 1_000L },
+                approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
+                revocationCoordinator = RevocationCoordinator(realtime, local, creds, keys),
+            )
+
+            controller.start()
+            runCurrent()
+            controller.openSession(SessionSummary(id = "s_resync", agentId = "main", origin = "app"))
+            runCurrent()
+
+            controller.handleHubFrame(
+                AuraWireJson.decodeFromString<HubFrame>(
+                    """{"stream":"chat","type":"turn.started","session_id":"s_resync","turn_id":"t1","hub_epoch":"ep1","ws_seq":1,"payload":{}}""",
+                ),
+            )
+            controller.handleHubFrame(
+                AuraWireJson.decodeFromString<HubFrame>(
+                    """{"stream":"chat","type":"model.delta","session_id":"s_resync","turn_id":"t1","hub_epoch":"ep1","ws_seq":2,"payload":{"text":"Streaming before drop"}}""",
+                ),
+            )
+            controller.handleHubFrame(
+                AuraWireJson.decodeFromString<HubFrame>(
+                    """{"stream":"chat","type":"tool.requested","session_id":"s_resync","turn_id":"t1","hub_epoch":"ep1","ws_seq":3,"payload":{"tool_name":"shell_exec"}}""",
+                ),
+            )
+            runCurrent()
+
+            assertTrue(controller.state.value.turnRunning)
+            assertTrue("s_resync" in controller.state.value.runningTurnSessionIds)
+            assertEquals("Streaming before drop", controller.state.value.streamingBuffer)
+            assertEquals(1, controller.state.value.activeToolSteps.size)
+
+            turnFinishedOffline = true
+            controller.handleRealtimeEvent(RealtimeEvent.SyncRequired("catchup", "ep2", 1L))
+            runCurrent()
+
+            assertFalse(controller.state.value.turnRunning)
+            assertFalse("s_resync" in controller.state.value.runningTurnSessionIds)
+            assertEquals("", controller.state.value.streamingBuffer)
+            assertTrue(controller.state.value.activeToolSteps.isEmpty())
+            assertTrue(controller.state.value.events.any { it.sequence == 3L && it.kind == "turn.completed" })
+        }
+
+    @Test
+    fun pendingAttachmentsAreIsolatedPerSessionAndMidUploadSwitchDoesNotHijackActiveSession() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val slowUploadGate = CompletableDeferred<Unit>()
+            var uploadCounter = 0
+            val engine = MockEngine(
+                MockEngineConfig().apply {
+                    this.dispatcher = dispatcher
+                    addHandler { req ->
+                        val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        when {
+                            req.url.encodedPath == "/v1/app/sessions" -> respond(
+                                """{"sessions":[
+                                    {"id":"sess_a","agent_id":"main","origin":"app","updated_at":"2026-12-21T02:00:00Z"},
+                                    {"id":"sess_b","agent_id":"main","origin":"app","updated_at":"2026-12-21T01:59:00Z"}
+                                ]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders,
+                            )
+                            req.url.encodedPath.endsWith("/events") -> respond(
+                                """{"session_id":"sess_a","events":[]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders,
+                            )
+                            req.url.encodedPath == "/v1/app/attachments" -> {
+                                uploadCounter++
+                                val sid = req.headers["X-Aura-Session"].orEmpty()
+                                val filename = req.headers["X-Aura-Filename"].orEmpty()
+                                if (filename == "slow.png") {
+                                    slowUploadGate.await()
+                                }
+                                respond(
+                                    """{"session_id":"$sid","upload_key":"up_$uploadCounter","sha256":"abc","kind":"image","primary_artifact_id":"art_$uploadCounter"}""",
+                                    HttpStatusCode.Created,
+                                    jsonHeaders,
+                                )
+                            }
+                            req.method == HttpMethod.Post && req.url.encodedPath.endsWith("/messages") -> respond(
+                                """{"turn_id":"t_att","session_id":"sess_a","state":"accepted"}""",
+                                HttpStatusCode.Accepted,
+                                jsonHeaders,
+                            )
+                            req.url.encodedPath == "/v1/app/approvals" -> respond("""{"approvals":[]}""", HttpStatusCode.OK, jsonHeaders)
+                            req.url.encodedPath == "/v1/app/clarifications" -> respond("""{"clarifications":[]}""", HttpStatusCode.OK, jsonHeaders)
+                            else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+                        }
+                    }
+                },
+            )
+
+            val creds = CountingCredStore().apply { save(samplePaired()) }
+            val local = InMemLocalStore()
+            val keys = StubKeyStore()
+            val api = AuraApiClient(engine)
+            val realtime = AuraRealtimeClient(api.httpClient, ioDispatcher = dispatcher)
+            val controller = AuraAppController(
+                scope = backgroundScope,
+                api = api,
+                realtime = realtime,
+                localStore = local,
+                credentialStore = creds,
+                pairingCoordinator = PairingCoordinator(api, keys, creds),
+                outboxCoordinator = OutboxCoordinator(api, local, creds) { 1_000L },
+                approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
+                revocationCoordinator = RevocationCoordinator(realtime, local, creds, keys),
+            )
+
+            controller.start()
+            runCurrent()
+            controller.openSession(SessionSummary(id = "sess_a", agentId = "main", origin = "app"))
+            runCurrent()
+
+            controller.uploadAttachment("fast.png", "image/png", byteArrayOf(1, 2, 3))
+            runCurrent()
+            assertEquals(listOf("art_1"), controller.state.value.pendingAttachments.map { it.artifactId })
+
+            controller.openSession(SessionSummary(id = "sess_b", agentId = "main", origin = "app"))
+            runCurrent()
+            assertEquals("sess_b", controller.state.value.activeSessionId)
+            assertTrue(controller.state.value.pendingAttachments.isEmpty())
+
+            controller.switchPersona("coder")
+            runCurrent()
+            assertTrue(controller.state.value.pendingAttachments.isEmpty())
+
+            controller.openSession(SessionSummary(id = "sess_a", agentId = "main", origin = "app"))
+            runCurrent()
+            assertEquals(listOf("art_1"), controller.state.value.pendingAttachments.map { it.artifactId })
+
+            controller.uploadAttachment("slow.png", "image/png", byteArrayOf(4, 5, 6))
+            runCurrent()
+            assertEquals(1, controller.state.value.uploadingAttachmentCount)
+
+            controller.openSession(SessionSummary(id = "sess_b", agentId = "main", origin = "app"))
+            runCurrent()
+            assertEquals("sess_b", controller.state.value.activeSessionId)
+            assertEquals(0, controller.state.value.uploadingAttachmentCount)
+            assertTrue(controller.state.value.pendingAttachments.isEmpty())
+
+            slowUploadGate.complete(Unit)
+            runCurrent()
+
+            assertEquals("sess_b", controller.state.value.activeSessionId)
+            assertTrue(controller.state.value.pendingAttachments.isEmpty())
+            assertEquals(
+                listOf("art_1", "art_2"),
+                controller.state.value.pendingAttachmentsBySession["sess_a"]?.map { it.artifactId },
+            )
+
+            controller.uploadAttachment("b_doc.pdf", "application/pdf", byteArrayOf(7, 8))
+            runCurrent()
+            assertEquals(listOf("art_3"), controller.state.value.pendingAttachments.map { it.artifactId })
+
+            controller.openSession(SessionSummary(id = "sess_a", agentId = "main", origin = "app"))
+            runCurrent()
+            assertEquals(listOf("art_1", "art_2"), controller.state.value.pendingAttachments.map { it.artifactId })
+
+            controller.sendMessage("")
+            runCurrent()
+            assertTrue(controller.state.value.pendingAttachments.isEmpty())
+            assertEquals(
+                listOf("art_3"),
+                controller.state.value.pendingAttachmentsBySession["sess_b"]?.map { it.artifactId },
+            )
+        }
+
+    @Test
+    fun deletingSessionWhileUploadIsInFlightDropsLateAttachmentCompletion() =
+        runTest(UnconfinedTestDispatcher()) {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val uploadGate = CompletableDeferred<Unit>()
+            val engine = MockEngine(
+                MockEngineConfig().apply {
+                    this.dispatcher = dispatcher
+                    addHandler { req ->
+                        val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        when {
+                            req.url.encodedPath == "/v1/app/sessions" -> respond(
+                                """{"sessions":[{"id":"sess_del","agent_id":"main","origin":"app","updated_at":"2026-12-21T02:00:00Z"}]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders,
+                            )
+                            req.url.encodedPath.endsWith("/events") -> respond(
+                                """{"session_id":"sess_del","events":[]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders,
+                            )
+                            req.url.encodedPath == "/v1/app/attachments" -> {
+                                uploadGate.await()
+                                respond(
+                                    """{"session_id":"sess_del","upload_key":"up_del","sha256":"abc","kind":"image","primary_artifact_id":"art_late"}""",
+                                    HttpStatusCode.Created,
+                                    jsonHeaders,
+                                )
+                            }
+                            req.method == HttpMethod.Delete && req.url.encodedPath == "/v1/app/sessions/sess_del" -> respond(
+                                """{"deleted":true,"session_id":"sess_del","deleted_session_ids":["sess_del"]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders,
+                            )
+                            req.url.encodedPath == "/v1/app/approvals" -> respond("""{"approvals":[]}""", HttpStatusCode.OK, jsonHeaders)
+                            req.url.encodedPath == "/v1/app/clarifications" -> respond("""{"clarifications":[]}""", HttpStatusCode.OK, jsonHeaders)
+                            else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+                        }
+                    }
+                },
+            )
+
+            val creds = CountingCredStore().apply { save(samplePaired()) }
+            val local = InMemLocalStore()
+            val keys = StubKeyStore()
+            val api = AuraApiClient(engine)
+            val realtime = AuraRealtimeClient(api.httpClient, ioDispatcher = dispatcher)
+            val controller = AuraAppController(
+                scope = backgroundScope,
+                api = api,
+                realtime = realtime,
+                localStore = local,
+                credentialStore = creds,
+                pairingCoordinator = PairingCoordinator(api, keys, creds),
+                outboxCoordinator = OutboxCoordinator(api, local, creds) { 1_000L },
+                approvalCoordinator = ApprovalCoordinator(api, keys, creds, local),
+                revocationCoordinator = RevocationCoordinator(realtime, local, creds, keys),
+            )
+
+            controller.start()
+            runCurrent()
+            controller.openSession(SessionSummary(id = "sess_del", agentId = "main", origin = "app"))
+            runCurrent()
+
+            controller.uploadAttachment("late.png", "image/png", byteArrayOf(1, 2, 3))
+            runCurrent()
+            assertEquals(1, controller.state.value.uploadingAttachmentCountBySession["sess_del"])
+
+            controller.deleteSession("sess_del", cascadeForks = false)
+            runCurrent()
+            assertNull(controller.state.value.uploadingAttachmentCountBySession["sess_del"])
+
+            uploadGate.complete(Unit)
+            runCurrent()
+
+            assertNull(controller.state.value.pendingAttachmentsBySession["sess_del"])
+            assertTrue(controller.state.value.pendingAttachments.isEmpty())
         }
 
     private fun samplePaired() = PairedDeviceState(

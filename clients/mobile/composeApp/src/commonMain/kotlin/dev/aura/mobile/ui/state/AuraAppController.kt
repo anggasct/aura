@@ -284,8 +284,8 @@ data class AuraUiState(
     val sessions: List<SessionSummary> = emptyList(),
     val events: List<TurnEvent> = emptyList(),
     val outbox: List<OutboxMessage> = emptyList(),
-    val pendingAttachments: List<PendingAttachment> = emptyList(),
-    val uploadingAttachmentCount: Int = 0,
+    val pendingAttachmentsBySession: Map<String, List<PendingAttachment>> = emptyMap(),
+    val uploadingAttachmentCountBySession: Map<String, Int> = emptyMap(),
     val attachmentPreviews: Map<String, ByteArray> = emptyMap(),
     val downloadingArtifactIds: Set<String> = emptySet(),
 
@@ -382,6 +382,12 @@ data class AuraUiState(
 
     val activeDraft: String
         get() = sessionDrafts[activeSessionId].orEmpty()
+
+    val pendingAttachments: List<PendingAttachment>
+        get() = pendingAttachmentsBySession[activeSessionId].orEmpty()
+
+    val uploadingAttachmentCount: Int
+        get() = uploadingAttachmentCountBySession[activeSessionId] ?: 0
 
     val activeCommandEntries: List<CommandTimelineEntry>
         get() = commandEntriesBySession[activeSessionId].orEmpty()
@@ -1152,9 +1158,9 @@ class AuraAppController(
 
     fun sendMessage(text: String) {
         val clean = text.trim()
-        val attachments = _state.value.pendingAttachments
-        if (clean.isEmpty() && attachments.isEmpty()) return
         val sessionId = _state.value.activeSessionId.ifBlank { NativeSessionId.generate(_state.value.activePersona) }
+        val attachments = _state.value.pendingAttachmentsBySession[sessionId].orEmpty()
+        if (clean.isEmpty() && attachments.isEmpty()) return
         val tierHint = _state.value.selectedTierHint
         val effortHint = _state.value.selectedEffortHint
         val pinnedSkill = _state.value.selectedSkill
@@ -1244,9 +1250,10 @@ class AuraAppController(
             val isOnline = _state.value.connectionState != RealtimeConnectionState.DISCONNECTED
             _state.update {
                 val nextDrafts = LinkedHashMap<String, String>(it.sessionDrafts).apply { remove(sessionId) }
+                val nextPendingAttachments = LinkedHashMap(it.pendingAttachmentsBySession).apply { remove(sessionId) }
                 it.copy(
                     activeSessionId = sessionId,
-                    pendingAttachments = emptyList(),
+                    pendingAttachmentsBySession = nextPendingAttachments,
                     selectedSkill = null,
                     sessionDrafts = nextDrafts,
                     outbox = localStore.listOutboxForSession(sessionId),
@@ -1292,7 +1299,15 @@ class AuraAppController(
         scope.launch {
             val paired = _state.value.paired ?: return@launch
             val sessionId = _state.value.activeSessionId.ifBlank { NativeSessionId.generate(_state.value.activePersona) }
-            _state.update { it.copy(uploadingAttachmentCount = it.uploadingAttachmentCount + 1) }
+            _state.update { st ->
+                val nextActiveSessionId = st.activeSessionId.ifBlank { sessionId }
+                val nextCounts = LinkedHashMap(st.uploadingAttachmentCountBySession)
+                nextCounts[sessionId] = (nextCounts[sessionId] ?: 0) + 1
+                st.copy(
+                    activeSessionId = nextActiveSessionId,
+                    uploadingAttachmentCountBySession = nextCounts,
+                )
+            }
             try {
                 val uploadKey = "up_${HexCodec.encodeLower(PlatformCrypto.randomBytes(12))}"
                 val resp = api.uploadAttachment(
@@ -1304,22 +1319,36 @@ class AuraAppController(
                     mimeType = mimeType,
                     bytes = bytes,
                 )
-                _state.update {
-                    it.copy(
-                        activeSessionId = sessionId,
-                        pendingAttachments = it.pendingAttachments + PendingAttachment(
-                            artifactId = resp.primaryArtifactId,
-                            filename = filename,
-                            kind = resp.kind,
-                        ),
-                        toastMessage = "Attached $filename",
+                val uploaded = PendingAttachment(
+                    artifactId = resp.primaryArtifactId,
+                    filename = filename,
+                    kind = resp.kind,
+                )
+                _state.update { st ->
+                    if (sessionId !in st.uploadingAttachmentCountBySession) {
+                        return@update st
+                    }
+                    val nextMap = LinkedHashMap(st.pendingAttachmentsBySession)
+                    nextMap[sessionId] = nextMap[sessionId].orEmpty() + uploaded
+                    st.copy(
+                        pendingAttachmentsBySession = nextMap,
+                        toastMessage = if (st.activeSessionId == sessionId) "Attached $filename" else st.toastMessage,
                     )
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 showToast(e.message ?: "Attachment upload failed")
             } finally {
-                _state.update {
-                    it.copy(uploadingAttachmentCount = (it.uploadingAttachmentCount - 1).coerceAtLeast(0))
+                _state.update { st ->
+                    val nextCounts = LinkedHashMap(st.uploadingAttachmentCountBySession)
+                    val remaining = ((nextCounts[sessionId] ?: 0) - 1).coerceAtLeast(0)
+                    if (remaining == 0) {
+                        nextCounts.remove(sessionId)
+                    } else {
+                        nextCounts[sessionId] = remaining
+                    }
+                    st.copy(uploadingAttachmentCountBySession = nextCounts)
                 }
             }
         }
@@ -1383,7 +1412,18 @@ class AuraAppController(
 
     fun removePendingAttachment(artifactId: String) {
         _state.update { st ->
-            st.copy(pendingAttachments = st.pendingAttachments.filterNot { it.artifactId == artifactId })
+            val sid = st.activeSessionId
+            if (sid.isBlank()) return@update st
+            val existing = st.pendingAttachmentsBySession[sid].orEmpty()
+            val filtered = existing.filterNot { it.artifactId == artifactId }
+            if (filtered.size == existing.size) return@update st
+            val nextMap = LinkedHashMap(st.pendingAttachmentsBySession)
+            if (filtered.isEmpty()) {
+                nextMap.remove(sid)
+            } else {
+                nextMap[sid] = filtered
+            }
+            st.copy(pendingAttachmentsBySession = nextMap)
         }
     }
 
@@ -1547,10 +1587,14 @@ class AuraAppController(
             val cleanedHasMore = st.sessionHasMoreBefore - removedSet
             val cleanedLoadingOlder = st.loadingOlderEventsSessionIds - removedSet
             val cleanedCommandEntries = st.commandEntriesBySession - removedSet
+            val cleanedPendingAttachments = st.pendingAttachmentsBySession - removedSet
+            val cleanedUploadingCounts = st.uploadingAttachmentCountBySession - removedSet
             if (!activeDeleted) {
                 st.copy(
                     sessions = remaining,
                     sessionDrafts = nextDrafts,
+                    pendingAttachmentsBySession = cleanedPendingAttachments,
+                    uploadingAttachmentCountBySession = cleanedUploadingCounts,
                     sessionHasMoreBefore = cleanedHasMore,
                     loadingOlderEventsSessionIds = cleanedLoadingOlder,
                     commandEntriesBySession = cleanedCommandEntries,
@@ -1564,6 +1608,8 @@ class AuraAppController(
                 st.copy(
                     sessions = remaining,
                     sessionDrafts = nextDrafts,
+                    pendingAttachmentsBySession = cleanedPendingAttachments,
+                    uploadingAttachmentCountBySession = cleanedUploadingCounts,
                     activeSessionId = nextSession.id,
                     activePersona = nextSession.agentId.ifBlank { "main" },
                     activeSessionOrigin = nextSession.origin.ifBlank { "app" },
@@ -1585,6 +1631,8 @@ class AuraAppController(
                 st.copy(
                     sessions = remaining,
                     sessionDrafts = nextDrafts,
+                    pendingAttachmentsBySession = cleanedPendingAttachments,
+                    uploadingAttachmentCountBySession = cleanedUploadingCounts,
                     activeSessionId = freshId,
                     activeSessionOrigin = "app",
                     activeSessionTainted = false,
@@ -3267,6 +3315,7 @@ class AuraAppController(
                             val preservedLive = st.events.filter { it.sequence > latestTailSeq }
                             val merged = mergeEventsAscending(tailEvents, preservedLive)
                             val reconciled = reconcileActiveTurnAfterRefresh(
+                                sessionId = sessionId,
                                 prevState = st,
                                 mergedEvents = merged,
                                 fetchedEvents = tailEvents,
@@ -3284,7 +3333,12 @@ class AuraAppController(
                             )
                         }
                     } else {
-                        st.copy(
+                        val base = if (sessionId in st.runningTurnSessionIds && hasTurnEndedInRefresh(tailEvents, tailEvents)) {
+                            st.withTurnRunning(sessionId, false)
+                        } else {
+                            st
+                        }
+                        base.copy(
                             sessionHasMoreBefore = nextHasMore,
                             commandEntriesBySession = nextCommands,
                         )
@@ -3338,6 +3392,7 @@ class AuraAppController(
                             val preservedLive = st.events.filter { it.sequence > latestStoredSeq }
                             val merged = mergeEventsAscending(bounded, preservedLive)
                             val reconciled = reconcileActiveTurnAfterRefresh(
+                                sessionId = sessionId,
                                 prevState = st,
                                 mergedEvents = merged,
                                 fetchedEvents = newlyFetchedEvents,
@@ -3355,7 +3410,12 @@ class AuraAppController(
                             )
                         }
                     } else {
-                        st.copy(
+                        val base = if (sessionId in st.runningTurnSessionIds && hasTurnEndedInRefresh(allStored, newlyFetchedEvents)) {
+                            st.withTurnRunning(sessionId, false)
+                        } else {
+                            st
+                        }
+                        base.copy(
                             sessionHasMoreBefore = nextHasMore,
                             commandEntriesBySession = nextCommands,
                         )
@@ -3438,12 +3498,41 @@ class AuraAppController(
             TurnEventExtractor.extractFileAttachments(ev).isNotEmpty()
     }
 
+    private fun isTerminalTurnEvent(ev: TurnEvent): Boolean =
+        ev.kind == "turn.completed" || ev.kind == "turn.cancelled" || TurnEventExtractor.isTurnFailed(ev)
+
+    private fun isTurnStartEvent(ev: TurnEvent): Boolean {
+        if (ev.kind == "turn.accepted" || ev.kind == "turn.started") return true
+        if (!TurnEventExtractor.isUser(ev)) return false
+        return TurnEventExtractor.extractText(ev).isNotBlank() ||
+            TurnEventExtractor.extractImageArtifactIds(ev).isNotEmpty() ||
+            TurnEventExtractor.extractFileAttachments(ev).isNotEmpty()
+    }
+
+    private fun hasTurnEndedInRefresh(
+        mergedEvents: List<TurnEvent>,
+        fetchedEvents: List<TurnEvent>,
+    ): Boolean {
+        if (fetchedEvents.none { isTerminalTurnEvent(it) }) return false
+        val lastTerminalIdx = mergedEvents.indexOfLast { isTerminalTurnEvent(it) }
+        if (lastTerminalIdx < 0) return false
+        return mergedEvents.subList(lastTerminalIdx + 1, mergedEvents.size).none { isTurnStartEvent(it) }
+    }
+
     private fun reconcileActiveTurnAfterRefresh(
+        sessionId: String,
         prevState: AuraUiState,
         mergedEvents: List<TurnEvent>,
         fetchedEvents: List<TurnEvent>,
     ): AuraUiState {
         if (fetchedEvents.isEmpty()) return prevState
+        val hasFetchedTerminal = fetchedEvents.any { isTerminalTurnEvent(it) }
+        if (hasTurnEndedInRefresh(mergedEvents, fetchedEvents)) {
+            return prevState.copy(
+                streamingBuffer = "",
+                activeToolSteps = emptyList(),
+            ).withTurnRunning(sessionId, false)
+        }
         val existingSeqs = prevState.events.mapNotNull { it.sequence.takeIf { s -> s > 0L } }.toHashSet()
         val fetchedSeqs = fetchedEvents.mapNotNull { it.sequence.takeIf { s -> s > 0L } }.toHashSet()
         val activeTurnTail = trailingActiveTurnEvents(mergedEvents)
@@ -3454,7 +3543,7 @@ class AuraAppController(
                 ev.sequence !in existingSeqs &&
                 isCommittedModelMessage(ev)
         }
-        val nextBuffer = if (fetchedNewModelEvent) "" else prevState.streamingBuffer
+        val nextBuffer = if (fetchedNewModelEvent || hasFetchedTerminal) "" else prevState.streamingBuffer
 
         val unmatchedTools = mutableListOf<String>()
         for (ev in activeTurnTail) {

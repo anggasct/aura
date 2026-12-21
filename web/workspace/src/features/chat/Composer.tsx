@@ -31,6 +31,7 @@ export interface ComposerSubmitPayload {
   effortHint: '' | 'low' | 'medium' | 'high';
   skill: string;
   attachmentIds: string[];
+  attachments?: AttachmentUploadResponse[];
   projectId: string | null;
 }
 
@@ -187,6 +188,7 @@ export function Composer({
       effortHint,
       skill: skill.trim(),
       attachmentIds: attachments.map((a) => a.primary_artifact_id),
+      attachments: attachments.length > 0 ? [...attachments] : undefined,
       projectId: activeProject?.id || null,
     };
     try {

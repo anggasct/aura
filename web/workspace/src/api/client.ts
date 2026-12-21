@@ -550,6 +550,19 @@ export class AuraWorkspaceClient {
     };
   }
 
+  async fetchAttachmentBytes(artifactId: string): Promise<{ bytes: Uint8Array; mediaType: string }> {
+    const resp = await this.bridge.requestBinary(`/v1/app/attachments/${encodeURIComponent(artifactId)}`, {
+      method: 'GET',
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new AuraApiError(resp.status, 'attachment_fetch_failed', `Failed to load attachment (${resp.status})`);
+    }
+    return {
+      bytes: resp.bytes,
+      mediaType: resp.headers.get('content-type') || 'application/octet-stream',
+    };
+  }
+
   async listApprovals(): Promise<ApprovalCard[]> {
     const res = await this.bridge.request<{ approvals: ApprovalCard[] }>('/v1/app/approvals', { method: 'GET' });
     return res.approvals || [];

@@ -8,7 +8,7 @@ import {
   WebRuntimeBridge,
   type DesktopUpdateProgressEvent,
 } from '../platform/bridge';
-import { base64ToBytes, sha256Hex } from '../platform/crypto';
+import { base64ToBytes, bytesToBase64, sha256Hex } from '../platform/crypto';
 import type { RealtimeStatus } from '../platform/ws';
 
 async function flushMicrotasks(): Promise<void> {
@@ -441,5 +441,56 @@ describe('TauriRuntimeBridge binary uploads, reviewer_resume, realtime reconnect
         base_url: 'https://aura.example',
       },
     });
+  });
+
+  it('fetches authenticated binary attachments via requestBinary decoding body_base64 losslessly', async () => {
+    const expectedBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xfe, 0xff, 0x42]);
+    const expectedSha = await sha256Hex(expectedBytes);
+    const capturedInputs: Array<Record<string, unknown>> = [];
+
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'profiles_list') {
+        return { active_profile_id: 'prof_dl', profiles: [{ id: 'prof_dl' }] };
+      }
+      if (cmd === 'api_request') {
+        capturedInputs.push((args?.input || {}) as Record<string, unknown>);
+        return {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+          body: '',
+          body_base64: bytesToBase64(expectedBytes),
+        };
+      }
+      return undefined;
+    });
+
+    const bridge = createBridgeWithInvoke(invoke);
+    const client = new AuraWorkspaceClient(bridge);
+    const fetched = await client.fetchAttachmentBytes('art_img_99');
+
+    expect(capturedInputs).toHaveLength(1);
+    expect(capturedInputs[0].path).toBe('/v1/app/attachments/art_img_99');
+    expect(capturedInputs[0].response_encoding).toBe('base64');
+    expect(fetched.mediaType).toBe('image/png');
+    expect(Array.from(fetched.bytes)).toEqual(Array.from(expectedBytes));
+    expect(await sha256Hex(fetched.bytes)).toBe(expectedSha);
+
+    const emptyInvoke = vi.fn(async (cmd: string) => {
+      if (cmd === 'profiles_list') {
+        return { active_profile_id: 'prof_dl', profiles: [{ id: 'prof_dl' }] };
+      }
+      if (cmd === 'api_request') {
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+          body: 'should-be-ignored-when-body-base64-present',
+          body_base64: '',
+        };
+      }
+      return undefined;
+    });
+    const emptyClient = new AuraWorkspaceClient(createBridgeWithInvoke(emptyInvoke));
+    const emptyFetched = await emptyClient.fetchAttachmentBytes('art_empty');
+    expect(emptyFetched.bytes.byteLength).toBe(0);
   });
 });

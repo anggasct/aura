@@ -1090,4 +1090,630 @@ describe('Web Chat, Live WS, Clarifications, Commands, Command Center & Talk Mod
     expect(screen.queryByText('report.pdf')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
+
+  it('reconciles stuck active turns, prunes streaming placeholders, and refreshes session list on sync.required after offline completion', async () => {
+    window.history.replaceState({}, '', '/');
+    const sessionId = 'main/app/resync-session';
+    let sessionTitle = 'Before Resync';
+    let sessionEvents: Array<Record<string, unknown>> = [
+      {
+        ID: 'ev_1',
+        SessionID: sessionId,
+        Sequence: 1,
+        Kind: 'turn.message',
+        Author: 'user',
+        Payload: { content: { role: 'user', parts: [{ text: 'Initial prompt' }] } },
+        CreatedAt: '2026-12-21T08:00:00Z',
+      },
+    ];
+
+    const bridge = new MockRuntimeBridge(
+      createBaseWorkspaceRoutes((path, method) => {
+        if (path.startsWith('/v1/app/sessions') && method === 'GET' && !path.includes('/events')) {
+          return {
+            sessions: [
+              {
+                id: sessionId,
+                agent_id: 'main',
+                origin: 'app',
+                title: sessionTitle,
+                created_at: '2026-12-21T08:00:00Z',
+                updated_at: '2026-12-21T08:01:00Z',
+                delivery_mode: 'queue',
+              },
+            ],
+            has_more: false,
+          };
+        }
+        if (path.includes('/events')) {
+          const afterSeqMatch = /after_seq=(\d+)/.exec(path);
+          const afterSeq = afterSeqMatch ? Number(afterSeqMatch[1]) : 0;
+          const filtered = afterSeq > 0
+            ? sessionEvents.filter((ev) => Number(ev.Sequence || 0) > afterSeq)
+            : sessionEvents;
+          return {
+            session_id: sessionId,
+            events: filtered,
+            has_more_before: false,
+            oldest_seq: Number(sessionEvents[0]?.Sequence || 0),
+            latest_seq: Number(sessionEvents[sessionEvents.length - 1]?.Sequence || 0),
+          };
+        }
+        if (path.endsWith('/messages') && method === 'POST') {
+          return { kind: 'turn', turn_id: 'turn_resync_1', session_id: sessionId, state: 'accepted' };
+        }
+        return undefined;
+      }),
+    );
+
+    render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+    await waitFor(() => expect(screen.getByText('Initial prompt')).toBeInTheDocument());
+    await waitFor(() => expect(bridge.listeners).not.toBeNull());
+
+    const input = screen.getByLabelText('Message Aura');
+    fireEvent.change(input, { target: { value: 'Run long task' } });
+    fireEvent.click(screen.getByLabelText('Send message'));
+    await waitFor(() => expect(screen.getByTestId('active-turn-controls')).toBeInTheDocument());
+
+    act(() => {
+      bridge.emitFrame({
+        ws_seq: 5,
+        hub_epoch: 'ep-1',
+        stream: 'chat',
+        type: 'model.delta',
+        session_id: sessionId,
+        turn_id: 'turn_resync_1',
+        payload: { text: 'Partial offline stream chunk' },
+      });
+    });
+    expect(screen.getByText('Partial offline stream chunk')).toBeInTheDocument();
+    expect(screen.getByText('Streaming')).toBeInTheDocument();
+
+    sessionTitle = 'Updated Title After Offline Completion';
+    sessionEvents = [
+      ...sessionEvents,
+      {
+        ID: 'ev_2',
+        SessionID: sessionId,
+        Sequence: 2,
+        TurnID: 'turn_resync_1',
+        Kind: 'turn.message',
+        Author: 'user',
+        Payload: { content: { role: 'user', parts: [{ text: 'Run long task' }] } },
+        CreatedAt: '2026-12-21T08:01:01Z',
+      },
+      {
+        ID: 'ev_3',
+        SessionID: sessionId,
+        Sequence: 3,
+        TurnID: 'turn_resync_1',
+        Kind: 'turn.message',
+        Author: 'assistant',
+        Payload: { content: { role: 'model', parts: [{ text: 'Completed answer after reconnect' }] } },
+        CreatedAt: '2026-12-21T08:01:05Z',
+      },
+      {
+        ID: 'ev_4',
+        SessionID: sessionId,
+        Sequence: 4,
+        TurnID: 'turn_resync_1',
+        Kind: 'turn.completed',
+        Author: 'system',
+        Payload: {},
+        CreatedAt: '2026-12-21T08:01:06Z',
+      },
+    ];
+
+    const listSessionsBefore = bridge.calls.filter(
+      (c) => c.path.startsWith('/v1/app/sessions') && c.method === 'GET' && !c.path.includes('/events'),
+    ).length;
+
+    act(() => {
+      bridge.emitFrame({
+        ws_seq: 1,
+        hub_epoch: 'ep-2',
+        stream: 'system',
+        type: 'sync.required',
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByText('Completed answer after reconnect')).toBeInTheDocument(),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId('active-turn-controls')).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText('Streaming')).not.toBeInTheDocument();
+    expect(screen.queryByText('Partial offline stream chunk')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Run long task')).toHaveLength(1);
+    expect(screen.getAllByText('Completed answer after reconnect')).toHaveLength(1);
+
+    await waitFor(() =>
+      expect(screen.getAllByText('Updated Title After Offline Completion').length).toBeGreaterThan(0),
+    );
+    const listSessionsAfter = bridge.calls.filter(
+      (c) => c.path.startsWith('/v1/app/sessions') && c.method === 'GET' && !c.path.includes('/events'),
+    ).length;
+    expect(listSessionsAfter).toBeGreaterThan(listSessionsBefore);
+  });
+
+  it('preserves attachment-only messages, renders uploaded/inline/generated images in web and tauri modes, and shows optimistic attachment bubbles', async () => {
+    window.history.replaceState({}, '', '/');
+    const sessionId = 'main/app/attachments-session';
+    const historyEvents: Array<Record<string, unknown>> = [
+      {
+        ID: 'ev_1',
+        SessionID: sessionId,
+        Sequence: 1,
+        Kind: 'turn.message',
+        Author: 'user',
+        Payload: {
+          content: {
+            role: 'user',
+            parts: [
+              {
+                fileData: {
+                  fileUri: 'artifact://art_uploaded_img',
+                  mimeType: 'image/png',
+                },
+                partMetadata: {
+                  'aura.vision.image_ref': JSON.stringify({
+                    artifact_id: 'art_uploaded_img',
+                    filename: 'architecture.png',
+                    mime: 'image/png',
+                    width: 800,
+                    height: 600,
+                  }),
+                },
+              },
+            ],
+          },
+        },
+        CreatedAt: '2026-12-21T09:00:00Z',
+      },
+      {
+        ID: 'ev_2',
+        SessionID: sessionId,
+        Sequence: 2,
+        Kind: 'turn.message',
+        Author: 'user',
+        Payload: {
+          content: {
+            role: 'user',
+            parts: [
+              {
+                text: '[attached file: design.pdf (application/pdf, 2048 bytes) artifact_id=att_doc_1]\n\n--- extracted_content ---\nINTERNAL_DOC_DUMP\n--- end_extracted_content ---',
+              },
+            ],
+          },
+        },
+        CreatedAt: '2026-12-21T09:00:05Z',
+      },
+      {
+        ID: 'ev_3',
+        SessionID: sessionId,
+        Sequence: 3,
+        Kind: 'turn.message',
+        Author: 'assistant',
+        Payload: {
+          content: {
+            role: 'model',
+            parts: [
+              {
+                inlineData: {
+                  mimeType: 'image/png',
+                  data: 'iVBORw0KGgo=',
+                },
+              },
+            ],
+          },
+        },
+        CreatedAt: '2026-12-21T09:00:10Z',
+      },
+      {
+        ID: 'ev_4',
+        SessionID: sessionId,
+        Sequence: 4,
+        Kind: 'file.shared',
+        Author: 'Aura',
+        Payload: {
+          artifact_id: 'att_shared_csv',
+          filename: 'metrics.csv',
+          media_type: 'text/csv',
+          size_bytes: 512,
+          caption: 'Exported metrics report',
+        },
+        CreatedAt: '2026-12-21T09:00:15Z',
+      },
+    ];
+
+    const bridge = new MockRuntimeBridge(
+      createBaseWorkspaceRoutes((path, method) => {
+        if (path.startsWith('/v1/app/sessions') && method === 'GET' && !path.includes('/events')) {
+          return {
+            sessions: [
+              {
+                id: sessionId,
+                agent_id: 'main',
+                origin: 'app',
+                title: 'Attachments Session',
+                created_at: '2026-12-21T09:00:00Z',
+                updated_at: '2026-12-21T09:01:00Z',
+                delivery_mode: 'queue',
+              },
+            ],
+            has_more: false,
+          };
+        }
+        if (path.includes('/events')) {
+          return {
+            session_id: sessionId,
+            events: historyEvents,
+            has_more_before: false,
+            oldest_seq: 1,
+            latest_seq: 4,
+          };
+        }
+        if (path === '/v1/app/attachments' && method === 'POST') {
+          return {
+            primary_artifact_id: 'art_opt_img',
+            sha256: 'a'.repeat(64),
+            kind: 'image',
+            filename: 'whiteboard.png',
+            media_type: 'image/png',
+            size_bytes: 128,
+          };
+        }
+        if (path.endsWith('/messages') && method === 'POST') {
+          return { kind: 'turn', turn_id: 'turn_att_1', session_id: sessionId, state: 'accepted' };
+        }
+        return undefined;
+      }),
+    );
+
+    const { unmount } = render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('chat-attachment-image-art_uploaded_img')).toBeInTheDocument(),
+    );
+    const uploadedImg = within(screen.getByTestId('chat-attachment-image-art_uploaded_img')).getByRole('img');
+    expect(uploadedImg).toHaveAttribute('src', '/v1/app/attachments/art_uploaded_img');
+    expect(uploadedImg).toHaveAttribute('alt', 'architecture.png');
+
+    expect(screen.getByTestId('chat-attachment-chip-att_doc_1')).toHaveTextContent('design.pdf');
+    expect(screen.queryByText('INTERNAL_DOC_DUMP')).not.toBeInTheDocument();
+
+    const inlineFigure = screen.getByTestId('chat-attachment-image-ev-3-inline-0');
+    expect(within(inlineFigure).getByRole('img')).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=');
+
+    expect(screen.getByText('Exported metrics report')).toBeInTheDocument();
+    expect(screen.getByTestId('chat-attachment-chip-att_shared_csv')).toHaveTextContent('metrics.csv');
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const file = new File([pngBytes], 'whiteboard.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: async () => pngBytes.buffer.slice(0),
+    });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByText('whiteboard.png')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByLabelText('Send message'));
+    await waitFor(() =>
+      expect(screen.getByTestId('chat-attachment-image-art_opt_img')).toBeInTheDocument(),
+    );
+
+    act(() => {
+      bridge.emitFrame({
+        ws_seq: 50,
+        hub_epoch: 'ep-1',
+        stream: 'chat',
+        type: 'image.generated',
+        session_id: sessionId,
+        turn_id: 'turn_att_1',
+        payload: {
+          session_id: sessionId,
+          turn_id: 'turn_att_1',
+          image: {
+            id: 'img_gen_1',
+            artifact_id: 'art_gen_1',
+            mime: 'image/png',
+            width: 1024,
+            height: 1024,
+            operation: 'generate',
+          },
+        },
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId('chat-attachment-image-art_gen_1')).toBeInTheDocument(),
+    );
+    const genFigure = screen.getByTestId('chat-attachment-image-art_gen_1');
+    expect(within(genFigure).getByRole('img')).toHaveAttribute('src', '/v1/app/attachments/art_gen_1');
+    expect(genFigure).toHaveTextContent('1024×1024');
+    expect(genFigure).toHaveTextContent('generate');
+
+    unmount();
+
+    const tauriPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    const createObjectUrlSpy = vi.fn(() => 'blob:tauri-preview-1');
+    const revokeObjectUrlSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: createObjectUrlSpy });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: revokeObjectUrlSpy });
+
+    try {
+      const tauriBridge = new MockRuntimeBridge(
+        createBaseWorkspaceRoutes((path, method) => {
+          if (path.startsWith('/v1/app/sessions') && method === 'GET' && !path.includes('/events')) {
+            return {
+              sessions: [
+                {
+                  id: sessionId,
+                  agent_id: 'main',
+                  origin: 'app',
+                  title: 'Tauri Attachments Session',
+                  created_at: '2026-12-21T09:00:00Z',
+                  updated_at: '2026-12-21T09:01:00Z',
+                  delivery_mode: 'queue',
+                },
+              ],
+              has_more: false,
+            };
+          }
+          if (path.includes('/events')) {
+            return {
+              session_id: sessionId,
+              events: [
+                {
+                  ID: 'ev_t1',
+                  SessionID: sessionId,
+                  Sequence: 1,
+                  Kind: 'turn.message',
+                  Author: 'user',
+                  Payload: {
+                    content: {
+                      role: 'user',
+                      parts: [
+                        {
+                          fileData: {
+                            fileUri: 'artifact://art_tauri_1',
+                            mimeType: 'image/png',
+                          },
+                        },
+                      ],
+                    },
+                  },
+                  CreatedAt: '2026-12-21T09:05:00Z',
+                },
+              ],
+              has_more_before: false,
+              oldest_seq: 1,
+              latest_seq: 1,
+            };
+          }
+          if (path === '/v1/app/attachments/art_tauri_1' && method === 'GET') {
+            return { bytes: tauriPng, contentType: 'image/png' };
+          }
+          return undefined;
+        }),
+        { mode: 'tauri' },
+      );
+
+      const tauriView = render(<App initialClient={new AuraWorkspaceClient(tauriBridge)} />);
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-attachment-image-art_tauri_1')).toBeInTheDocument(),
+      );
+      expect(within(screen.getByTestId('chat-attachment-image-art_tauri_1')).getByRole('img')).toHaveAttribute(
+        'src',
+        'blob:tauri-preview-1',
+      );
+      expect(tauriBridge.calls.some((c) => c.path === '/v1/app/attachments/art_tauri_1' && c.method === 'GET')).toBe(
+        true,
+      );
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+
+      tauriView.unmount();
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:tauri-preview-1');
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origCreateObjectUrl,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origRevokeObjectUrl,
+      });
+    }
+  });
+
+  it('renders image/svg+xml attachments as safe download chips instead of img or SVG blob previews', async () => {
+    window.history.replaceState({}, '', '/');
+    const sessionId = 'main/app/svg-safety-session';
+    const svgPayload = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    const createdBlobs: Blob[] = [];
+    const createObjectUrlSpy = vi.fn((blob: Blob) => {
+      createdBlobs.push(blob);
+      return `blob:safe-download-${createdBlobs.length}`;
+    });
+    const revokeObjectUrlSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: createObjectUrlSpy });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: revokeObjectUrlSpy });
+
+    try {
+      const bridge = new MockRuntimeBridge(
+        createBaseWorkspaceRoutes((path, method) => {
+          if (path.startsWith('/v1/app/sessions') && method === 'GET' && !path.includes('/events')) {
+            return {
+              sessions: [
+                {
+                  id: sessionId,
+                  agent_id: 'main',
+                  origin: 'app',
+                  title: 'SVG Safety Session',
+                  created_at: '2026-12-21T10:00:00Z',
+                  updated_at: '2026-12-21T10:01:00Z',
+                  delivery_mode: 'queue',
+                },
+              ],
+              has_more: false,
+            };
+          }
+          if (path.includes('/events')) {
+            return {
+              session_id: sessionId,
+              events: [
+                {
+                  ID: 'ev_svg_1',
+                  SessionID: sessionId,
+                  Sequence: 1,
+                  Kind: 'turn.message',
+                  Author: 'user',
+                  Payload: {
+                    content: {
+                      role: 'user',
+                      parts: [
+                        {
+                          fileData: {
+                            fileUri: 'artifact://art_svg_file',
+                            mimeType: 'image/svg+xml; charset=utf-8',
+                          },
+                        },
+                      ],
+                    },
+                  },
+                  CreatedAt: '2026-12-21T10:00:01Z',
+                },
+                {
+                  ID: 'ev_svg_2',
+                  SessionID: sessionId,
+                  Sequence: 2,
+                  Kind: 'turn.message',
+                  Author: 'assistant',
+                  Payload: {
+                    content: {
+                      role: 'model',
+                      parts: [
+                        {
+                          inlineData: {
+                            mimeType: 'image/svg+xml',
+                            data: 'PHN2Zz48L3N2Zz4=',
+                          },
+                        },
+                      ],
+                    },
+                  },
+                  CreatedAt: '2026-12-21T10:00:02Z',
+                },
+                {
+                  ID: 'ev_svg_3',
+                  SessionID: sessionId,
+                  Sequence: 3,
+                  Kind: 'file.shared',
+                  Author: 'Aura',
+                  Payload: {
+                    artifact_id: 'art_svg_shared',
+                    filename: 'vector.svg',
+                    media_type: 'image/svg+xml',
+                    size_bytes: 96,
+                    caption: 'Shared vector asset',
+                  },
+                  CreatedAt: '2026-12-21T10:00:03Z',
+                },
+                {
+                  ID: 'ev_svg_spoof',
+                  SessionID: sessionId,
+                  Sequence: 4,
+                  Kind: 'turn.message',
+                  Author: 'assistant',
+                  Payload: {
+                    content: {
+                      role: 'model',
+                      parts: [
+                        {
+                          fileData: {
+                            fileUri: 'artifact://art_spoofed_png',
+                            mimeType: 'image/png',
+                          },
+                        },
+                      ],
+                    },
+                  },
+                  CreatedAt: '2026-12-21T10:00:04Z',
+                },
+              ],
+              has_more_before: false,
+              oldest_seq: 1,
+              latest_seq: 4,
+            };
+          }
+          if (path === '/v1/app/attachments/art_spoofed_png' && method === 'GET') {
+            return { bytes: svgPayload, contentType: 'image/svg+xml' };
+          }
+          if (path === '/v1/app/attachments/art_svg_shared' && method === 'GET') {
+            return { bytes: svgPayload, contentType: 'image/svg+xml' };
+          }
+          return undefined;
+        }),
+        { mode: 'tauri' },
+      );
+
+      render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-attachment-chip-art_svg_file')).toBeInTheDocument(),
+      );
+      expect(screen.getByTestId('chat-attachment-chip-ev-2-inline-0')).toBeInTheDocument();
+      expect(screen.getByTestId('chat-attachment-chip-art_svg_shared')).toBeInTheDocument();
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-attachment-chip-art_spoofed_png')).toBeInTheDocument(),
+      );
+
+      act(() => {
+        bridge.emitFrame({
+          ws_seq: 90,
+          hub_epoch: 'ep-1',
+          stream: 'chat',
+          type: 'image.generated',
+          session_id: sessionId,
+          payload: {
+            session_id: sessionId,
+            image: {
+              id: 'img_svg_gen',
+              artifact_id: 'art_svg_gen',
+              mime: 'image/svg+xml',
+            },
+          },
+        });
+      });
+
+      await waitFor(() =>
+        expect(screen.getByTestId('chat-attachment-chip-art_svg_gen')).toBeInTheDocument(),
+      );
+      expect(document.querySelectorAll('img')).toHaveLength(0);
+      expect(createdBlobs.some((b) => b.type.includes('svg'))).toBe(false);
+
+      fireEvent.click(screen.getByTestId('chat-attachment-chip-art_svg_shared'));
+      await waitFor(() => expect(createObjectUrlSpy).toHaveBeenCalledTimes(1));
+      expect(createdBlobs[0]?.type).toBe('application/octet-stream');
+      expect(revokeObjectUrlSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origCreateObjectUrl,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: origRevokeObjectUrl,
+      });
+    }
+  });
 });
