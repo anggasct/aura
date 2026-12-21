@@ -1,6 +1,9 @@
 package nodeclient
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -321,4 +325,171 @@ func TestHandleNodeStatusHonorsEnvNodeConfigPath(t *testing.T) {
 	if len(out.Workspaces) != 1 || out.Workspaces[0].Alias != "work" {
 		t.Fatalf("workspaces = %+v, want work", out.Workspaces)
 	}
+}
+
+func TestLoadCredentialsRejectsEmptyAndDirectoryPaths(t *testing.T) {
+	t.Run("rejects empty and whitespace paths cleanly", func(t *testing.T) {
+		for _, bad := range []string{"", "   ", "."} {
+			_, err := LoadCredentials(bad)
+			if !fault.HasCode(err, ErrorCodeInvalidConfig) {
+				t.Fatalf("LoadCredentials(%q) = %v, want %s", bad, err, ErrorCodeInvalidConfig)
+			}
+			if fault.HasCode(err, ErrorCodePermissionDenied) {
+				t.Fatalf("LoadCredentials(%q) must not return permission_denied", bad)
+			}
+		}
+		if err := SaveCredentials("   ", &Credentials{DeviceID: "dev1"}); !fault.HasCode(err, ErrorCodeInvalidConfig) {
+			t.Fatalf("SaveCredentials empty = %v, want %s", err, ErrorCodeInvalidConfig)
+		}
+	})
+
+	t.Run("rejects directory path", func(t *testing.T) {
+		dir := t.TempDir()
+		_, err := LoadCredentials(dir)
+		if !fault.HasCode(err, ErrorCodeInvalidConfig) {
+			t.Fatalf("LoadCredentials(dir) = %v, want %s", err, ErrorCodeInvalidConfig)
+		}
+	})
+
+	t.Run("missing file preserves os.ErrNotExist", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "node-credentials.json")
+		_, err := LoadCredentials(missing)
+		if !fault.HasCode(err, ErrorCodeInvalidConfig) || !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("LoadCredentials(missing) = %v, want invalid_config wrapping os.ErrNotExist", err)
+		}
+	})
+
+	t.Run("resolveCredsPath honors AURA_NODE_CREDENTIALS_PATH env", func(t *testing.T) {
+		want := filepath.Join(t.TempDir(), "node-credentials.json")
+		t.Setenv("AURA_NODE_CREDENTIALS_PATH", want)
+		got, err := resolveCredsPath("")
+		if err != nil {
+			t.Fatalf("resolveCredsPath: %v", err)
+		}
+		if got != want {
+			t.Fatalf("resolveCredsPath = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestRemoteExecCapabilitiesDefaultAndExplicitOverride(t *testing.T) {
+	t.Run("LoadNodeConfig defaults remote capabilities when omitted", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), "node.json")
+		raw := `{"role":"executor","remote_exec_enabled":true,"workspaces":[{"alias":"proj","root_path":"/srv/proj"}]}`
+		if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+			t.Fatalf("write node.json: %v", err)
+		}
+		cfg, err := LoadNodeConfig(cfgPath)
+		if err != nil {
+			t.Fatalf("LoadNodeConfig: %v", err)
+		}
+		want := DefaultRemoteExecCapabilities()
+		if !slices.Equal(cfg.Capabilities, want) {
+			t.Fatalf("capabilities = %v, want %v", cfg.Capabilities, want)
+		}
+	})
+
+	t.Run("explicit capabilities subset is preserved", func(t *testing.T) {
+		cfg := &NodeConfig{
+			Role:              appdevice.RoleExecutor,
+			RemoteExecEnabled: true,
+			Capabilities:      []string{CapRemoteWorkspaceRead},
+		}
+		if err := ValidateNodeConfig(cfg); err != nil {
+			t.Fatalf("ValidateNodeConfig: %v", err)
+		}
+		if !slices.Equal(cfg.Capabilities, []string{CapRemoteWorkspaceRead}) {
+			t.Fatalf("capabilities = %v, want [%s]", cfg.Capabilities, CapRemoteWorkspaceRead)
+		}
+	})
+
+	t.Run("buildHelloPayload and HandleExec default remote capabilities when empty", func(t *testing.T) {
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		wsDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(wsDir, "hello.txt"), []byte("ok\n"), 0o600); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
+		runner := &Runner{
+			Creds: &Credentials{
+				DeviceID:        "dev_exec_default_caps",
+				ServerPubKeyB64: base64.StdEncoding.EncodeToString(pub),
+			},
+			Config: &NodeConfig{
+				Role:              appdevice.RoleExecutor,
+				RemoteExecEnabled: true,
+				Workspaces: []WorkspaceConfig{
+					{Alias: "work", Label: "Work", Path: wsDir},
+				},
+			},
+			Replay: NewReplayCache(),
+		}
+
+		helloRaw, err := runner.buildHelloPayload()
+		if err != nil {
+			t.Fatalf("buildHelloPayload: %v", err)
+		}
+		var hello struct {
+			Capabilities []struct {
+				ID string `json:"id"`
+			} `json:"capabilities"`
+		}
+		if err := json.Unmarshal(helloRaw, &hello); err != nil {
+			t.Fatalf("unmarshal hello: %v", err)
+		}
+		gotCaps := make([]string, 0, len(hello.Capabilities))
+		for _, c := range hello.Capabilities {
+			gotCaps = append(gotCaps, c.ID)
+		}
+		for _, wantCap := range DefaultRemoteExecCapabilities() {
+			if !slices.Contains(gotCaps, wantCap) {
+				t.Fatalf("hello capabilities %v missing default %q", gotCaps, wantCap)
+			}
+		}
+
+		now := time.Now().UTC()
+		args := json.RawMessage(`{"path":"hello.txt"}`)
+		frame := &ExecFrame{
+			ProtocolVersion: ProtocolVersionV1,
+			IntentID:        "intent-default-cap-read",
+			CommandID:       "cmd-default-cap-read",
+			DeviceID:        "dev_exec_default_caps",
+			CapabilityID:    CapRemoteWorkspaceRead,
+			ToolName:        "read_file",
+			WorkspaceAlias:  "work",
+			Args:            args,
+			ArgsSHA256:      CanonicalArgsSHA256(args),
+			IssuedAt:        now.Add(-time.Second).Format(time.RFC3339Nano),
+			ExpiresAt:       now.Add(30 * time.Second).Format(time.RFC3339Nano),
+			SigAlg:          SigAlgEd25519,
+		}
+		frame.ServerSignatureB64 = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, CanonicalExecSigningPayload(frame)))
+
+		res := runner.HandleExec(t.Context(), frame, nil)
+		if res.Status != "succeeded" {
+			t.Fatalf("HandleExec(read_file) = %+v, want succeeded", res)
+		}
+
+		browserFrame := &ExecFrame{
+			ProtocolVersion:  ProtocolVersionV1,
+			IntentID:         "intent-browser-optin",
+			CommandID:        "cmd-browser-optin",
+			DeviceID:         "dev_exec_default_caps",
+			CapabilityID:     CapRemoteBrowserDesktop,
+			ToolName:         "browser_open",
+			Args:             json.RawMessage(`{}`),
+			ArgsSHA256:       CanonicalArgsSHA256(json.RawMessage(`{}`)),
+			VisibleIndicator: true,
+			IssuedAt:         now.Add(-time.Second).Format(time.RFC3339Nano),
+			ExpiresAt:        now.Add(30 * time.Second).Format(time.RFC3339Nano),
+			SigAlg:           SigAlgEd25519,
+		}
+		browserFrame.ServerSignatureB64 = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, CanonicalExecSigningPayload(browserFrame)))
+		browserRes := runner.HandleExec(t.Context(), browserFrame, nil)
+		if browserRes.Status != "denied" || browserRes.ErrorCode != "remote_node_capability_disabled" {
+			t.Fatalf("browser_desktop must remain opt-in, got %+v", browserRes)
+		}
+	})
 }

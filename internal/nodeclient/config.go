@@ -36,6 +36,14 @@ type NodeConfig struct {
 	Workspaces         []WorkspaceConfig `json:"workspaces,omitempty"`
 }
 
+func DefaultRemoteExecCapabilities() []string {
+	return []string{
+		CapRemoteWorkspaceRead,
+		CapRemoteWorkspaceWrite,
+		CapRemoteExec,
+	}
+}
+
 func LocalSandboxPosture() string {
 	if runtime.GOOS == "linux" {
 		return SandboxPostureLinuxLandlock
@@ -81,6 +89,12 @@ func ValidateNodeConfig(cfg *NodeConfig) error {
 		return wrapErr(ErrorCodeInvalidConfig, "invalid node role", err)
 	}
 	cfg.Role = role
+	if cfg.Role == appdevice.RoleExecutor {
+		cfg.RemoteExecEnabled = true
+	}
+	if cfg.RemoteExecEnabled && len(cfg.Capabilities) == 0 {
+		cfg.Capabilities = DefaultRemoteExecCapabilities()
+	}
 	if cfg.MaxConcurrentTasks <= 0 {
 		cfg.MaxConcurrentTasks = DefaultMaxConcurrentTasks
 	}

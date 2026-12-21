@@ -57,6 +57,7 @@ import { PasskeyModal } from './components/PasskeyModal';
 import { CardSkeleton } from './components/PhaseProgress';
 import type { TalkTranscriptEntry } from './components/TalkDrawer';
 import { CLARIFICATION_MULTI_DONE_SENTINEL } from './components/TrustedApprovalOverlay';
+import { DesktopProfileConnectScreen } from './features/auth/DesktopProfileConnectScreen';
 import { LoginScreen } from './features/auth/LoginScreen';
 import { SetupWizard } from './features/auth/SetupWizard';
 import { ChatWorkspace, type ChatTimelineItem } from './features/chat/ChatWorkspace';
@@ -477,6 +478,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
 
   const [booting, setBooting] = useState(true);
   const [me, setMe] = useState<WebMeResponse | null>(null);
+  const [desktopDisconnectNotice, setDesktopDisconnectNotice] = useState<string | null>(null);
   const [wsStatus, setWsStatus] = useState<RealtimeStatus>('closed');
   const [personas, setPersonas] = useState<PersonaSummary[]>([]);
   const [defaultAgentId, setDefaultAgentId] = useState('main');
@@ -728,11 +730,26 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     try {
       const profile = await client.getMe();
       setMe(profile);
+      setDesktopDisconnectNotice(null);
       setAuthRoute(null);
       await loadWorkspaceData();
     } catch (err) {
       setMe(null);
-      if (authRoute === null) {
+      if (client.bridge.mode === 'tauri') {
+        if (err instanceof AuraApiError && err.status === 401) {
+          const setup = await client.getSetupStatus().catch(() => ({ unclaimed: false }));
+          if (setup.unclaimed) {
+            navigate('/setup');
+            return;
+          }
+        }
+        setDesktopDisconnectNotice(
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach your active Aura Station profile. Switch profiles or reconnect.',
+        );
+        setAuthRoute('login');
+      } else if (authRoute === null) {
         if (err instanceof AuraApiError && err.status === 401) {
           const setup = await client.getSetupStatus().catch(() => ({ unclaimed: false }));
           navigate(setup.unclaimed ? '/setup' : '/login');
@@ -744,6 +761,23 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       setBooting(false);
     }
   }, [client, authRoute, loadWorkspaceData, navigate]);
+
+  const handleDesktopDisconnect = useCallback(async () => {
+    transportRef.current?.close();
+    let disconnectMessage = 'Disconnected from Aura Station. Switch profiles or reconnect.';
+    try {
+      await client.bridge.disconnectProfile?.({ clearCredentials: false });
+    } catch (err) {
+      disconnectMessage =
+        err instanceof Error ? err.message : 'Disconnected from Aura Station. Switch profiles or reconnect.';
+    } finally {
+      client.bridge.setCsrfToken(null);
+      attachTelemetryClient(null);
+      setMe(null);
+      setDesktopDisconnectNotice(disconnectMessage);
+      setAuthRoute('login');
+    }
+  }, [client]);
 
   useEffect(() => {
     if (authRoute === 'setup' || authRoute === 'login') {
@@ -760,7 +794,14 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         setWsStatus(st);
         if (st === 'revoked') {
           setMe(null);
-          navigate('/login');
+          if (client.bridge.mode === 'tauri') {
+            setDesktopDisconnectNotice(
+              'This desktop device credential was revoked. Switch profiles or pair again with your Aura Station.',
+            );
+            setAuthRoute('login');
+          } else {
+            navigate('/login');
+          }
         }
       },
       onSyncRequired: () => {
@@ -1954,6 +1995,19 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   }
 
   if (authRoute === 'login') {
+    if (client.bridge.mode === 'tauri') {
+      return (
+        <DesktopProfileConnectScreen
+          client={client}
+          reason={desktopDisconnectNotice}
+          onConnected={async () => {
+            setDesktopDisconnectNotice(null);
+            navigate('/');
+            await hydrateSession();
+          }}
+        />
+      );
+    }
     return (
       <LoginScreen
         client={client}
@@ -2392,20 +2446,38 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               >
                 <MicIcon size={16} />
               </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon"
-                aria-label="Sign out"
-                onClick={() => {
-                  void client.logout().finally(() => {
-                    attachTelemetryClient(null);
-                    setMe(null);
-                    navigate('/login');
-                  });
-                }}
-              >
-                <LogOutIcon size={16} />
-              </button>
+              {client.bridge.mode === 'tauri' ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon"
+                  aria-label="Switch profile or disconnect"
+                  title="Switch profile or disconnect"
+                  data-testid="desktop-disconnect-btn"
+                  onClick={() => {
+                    void handleDesktopDisconnect();
+                  }}
+                >
+                  <ArrowRightLeftIcon size={16} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon"
+                  aria-label="Sign out"
+                  onClick={() => {
+                    void client
+                      .logout()
+                      .catch(() => undefined)
+                      .finally(() => {
+                        attachTelemetryClient(null);
+                        setMe(null);
+                        navigate('/login');
+                      });
+                  }}
+                >
+                  <LogOutIcon size={16} />
+                </button>
+              )}
             </>
           )}
         </div>
@@ -2863,6 +2935,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                       }
                     }}
                     onSignedOutCurrent={() => {
+                      if (client.bridge.mode === 'tauri') {
+                        void handleDesktopDisconnect();
+                        return;
+                      }
                       transportRef.current?.close();
                       attachTelemetryClient(null);
                       setMe(null);

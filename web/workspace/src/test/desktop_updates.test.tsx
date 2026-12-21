@@ -201,6 +201,67 @@ describe('Desktop signed auto-update UX in SettingsHub', () => {
       expect(screen.getByText('signed update download or installation failed')).toBeInTheDocument();
     });
     expect(screen.getByRole('button', { name: 'Cancel' })).not.toBeDisabled();
+    expect(screen.queryByRole('progressbar', { name: 'Update download progress' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Retry Install/i })).not.toBeDisabled();
+  });
+
+  it('clears stale progress on transient install failure and retries cleanly without re-checking', async () => {
+    const stableUpdate: DesktopVerifiedUpdate = {
+      version: '0.2.2',
+      url: 'https://github.com/anggasct/aura/releases/download/v0.2.2/aura-desktop-windows-x64-setup.exe',
+      pub_date: '2026-12-21T00:00:00Z',
+      notes: 'Retry resilience test',
+      channel: 'stable',
+      verified: true,
+    };
+
+    const checkSpy = vi.fn(async (channel: DesktopUpdateChannel) => ({
+      supported: true,
+      channel,
+      update: stableUpdate,
+    }));
+    let attempt = 0;
+    const installSpy = vi.fn(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new Error('signed update download or verification failed');
+      }
+      return {
+        version: stableUpdate.version,
+        url: stableUpdate.url,
+        installed: true,
+      };
+    });
+
+    const bridge = new MockRuntimeBridge((path) => makeSettingsRoutes(path), {
+      mode: 'tauri',
+      checkForUpdate: checkSpy,
+      installUpdate: installSpy,
+    });
+    const client = new AuraWorkspaceClient(bridge);
+
+    render(<SettingsHub client={client} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('desktop-update-banner')).toBeInTheDocument();
+    });
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /Review & Install/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Confirm & Install Update/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('signed update download or verification failed')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('progressbar', { name: 'Update download progress' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry Install/i }));
+
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('signed update download or verification failed')).not.toBeInTheDocument();
   });
 
   it('ignores stale check responses when switching channels rapidly', async () => {

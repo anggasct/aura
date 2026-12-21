@@ -14,9 +14,10 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
+use zeroize::Zeroizing;
 
 use crate::error::{DesktopError, ErrorCode};
-use crate::keychain::KeychainService;
+use crate::keychain::{is_valid_fingerprint, KeychainService};
 use crate::mesh::HybridMeshConfig;
 use crate::profiles::{
     canonicalize_base_url, is_loopback_url, validate_workspace_allowlist, DeviceRole,
@@ -32,6 +33,12 @@ const MAX_CRASHES_IN_WINDOW: usize = 3;
 const DEFAULT_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const WATCHER_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const NODE_CONFIG_FILENAME: &str = "node.json";
+const NODE_CREDENTIALS_FILENAME: &str = "node-credentials.json";
+const DEFAULT_REMOTE_EXEC_CAPABILITIES: &[&str] = &[
+    "remote.workspace_read",
+    "remote.workspace_write",
+    "remote.exec",
+];
 const SIDECAR_REMOVED_ENV_VARS: &[&str] = &[
     "AURA_CONFIG",
     "AURA_CONFIG_PATH",
@@ -42,6 +49,7 @@ const SIDECAR_REMOVED_ENV_VARS: &[&str] = &[
     "AURA_MESH_NODE_NAME",
     "AURA_MESH_ROLE",
     "AURA_MESH_RELAY_URL",
+    "AURA_NODE_CREDENTIALS_PATH",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +70,33 @@ struct NodeConfigFile {
     #[serde(default)]
     remote_exec_enabled: bool,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    capabilities: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     workspaces: Vec<NodeWorkspaceFileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeCredentialsFile {
+    pub server_url: String,
+    pub server_pubkey_b64: String,
+    pub fingerprint: String,
+    pub device_id: String,
+    pub bearer_token: String,
+    #[serde(default)]
+    pub device_pubkey_b64: String,
+    #[serde(default)]
+    pub device_privkey_b64: String,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub role: String,
+}
+
+pub struct NodeCredentialsSource<'a> {
+    pub profile_id: &'a str,
+    pub server_url: &'a str,
+    pub role: DeviceRole,
+    pub fallback_device_id: Option<&'a str>,
+    pub fallback_fingerprint: Option<&'a str>,
+    pub fallback_server_pubkey_b64: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +243,7 @@ pub struct ExecutorTunnelStartRequest {
     pub profile_dir: PathBuf,
     pub primary_station_url: String,
     pub workspaces: Vec<WorkspaceAllowlistEntry>,
+    pub node_credentials: NodeCredentialsFile,
 }
 
 #[derive(Debug, Clone)]
@@ -223,6 +258,7 @@ pub struct StandaloneMeshStartRequest {
     pub hybrid_mesh: HybridMeshConfig,
     pub remote_exec_enabled: bool,
     pub workspaces: Vec<WorkspaceAllowlistEntry>,
+    pub node_credentials: Option<NodeCredentialsFile>,
 }
 
 fn default_loopback_bind() -> String {
@@ -393,6 +429,7 @@ fn configure_server_cmd(
     envs: &[(&'static str, OsString)],
     safe_mode: bool,
     node_config_path: Option<&Path>,
+    node_credentials_path: Option<&Path>,
 ) {
     cmd.arg("server");
     if safe_mode {
@@ -409,6 +446,11 @@ fn configure_server_cmd(
     } else {
         cmd.env_remove("AURA_NODE_CONFIG_PATH");
     }
+    if let Some(node_creds) = node_credentials_path {
+        cmd.env("AURA_NODE_CREDENTIALS_PATH", node_creds);
+    } else {
+        cmd.env_remove("AURA_NODE_CREDENTIALS_PATH");
+    }
 }
 
 fn write_node_config_json(
@@ -420,6 +462,10 @@ fn write_node_config_json(
     let config = NodeConfigFile {
         role: role.to_string(),
         remote_exec_enabled: true,
+        capabilities: DEFAULT_REMOTE_EXEC_CAPABILITIES
+            .iter()
+            .map(|cap| (*cap).to_string())
+            .collect(),
         workspaces: workspaces
             .into_iter()
             .map(|entry| NodeWorkspaceFileEntry {
@@ -434,6 +480,109 @@ fn write_node_config_json(
         .map_err(|_| DesktopError::new(ErrorCode::Internal, "failed to encode node config"))?;
     bytes.push(b'\n');
     write_atomic_private_file(profile_dir, NODE_CONFIG_FILENAME, &bytes)
+}
+
+pub fn build_node_credentials_from_keychain(
+    keychain: &KeychainService,
+    src: &NodeCredentialsSource<'_>,
+) -> Result<NodeCredentialsFile, DesktopError> {
+    let allow_loopback = is_loopback_url(src.server_url)?;
+    let server_url = canonicalize_base_url(src.server_url, allow_loopback)?;
+    let bearer_token = keychain.load_bearer_token(src.profile_id)?;
+    let fingerprint = keychain
+        .load_pinned_fingerprint(src.profile_id)?
+        .or_else(|| {
+            src.fallback_fingerprint
+                .map(|v| v.trim().to_ascii_lowercase())
+        })
+        .filter(|v| is_valid_fingerprint(v))
+        .ok_or_else(|| {
+            DesktopError::new(
+                ErrorCode::FingerprintMismatch,
+                "profile has no valid pinned server fingerprint for node tunnel",
+            )
+        })?;
+    let server_pubkey_b64 = keychain
+        .load_server_pubkey_b64(src.profile_id)?
+        .or_else(|| src.fallback_server_pubkey_b64.map(|v| v.trim().to_string()))
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            DesktopError::new(
+                ErrorCode::IdentityMismatch,
+                "profile has no verified server public key for node tunnel",
+            )
+        })?;
+    let device_id = keychain
+        .load_device_id(src.profile_id)?
+        .or_else(|| src.fallback_device_id.map(|v| v.trim().to_string()))
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            DesktopError::new(
+                ErrorCode::KeychainNotFound,
+                "profile has no paired device_id for node tunnel",
+            )
+        })?;
+    let (device_pubkey_b64, device_privkey_b64) =
+        match keychain.load_ed25519_keypair_b64(src.profile_id)? {
+            Some((pub_b64, priv_b64)) => (pub_b64, priv_b64.to_string()),
+            None => (String::new(), String::new()),
+        };
+
+    Ok(NodeCredentialsFile {
+        server_url,
+        server_pubkey_b64,
+        fingerprint,
+        device_id,
+        bearer_token: bearer_token.to_string(),
+        device_pubkey_b64,
+        device_privkey_b64,
+        role: src.role.wire_role().to_string(),
+    })
+}
+
+pub fn write_node_credentials_json(
+    profile_dir: &Path,
+    creds: &NodeCredentialsFile,
+) -> Result<PathBuf, DesktopError> {
+    let allow_loopback = is_loopback_url(&creds.server_url)?;
+    let server_url = canonicalize_base_url(&creds.server_url, allow_loopback)?;
+    let fingerprint = creds.fingerprint.trim().to_ascii_lowercase();
+    if !is_valid_fingerprint(&fingerprint) {
+        return Err(DesktopError::invalid_argument(
+            "node credentials fingerprint must be sha256:<64-hex>",
+        ));
+    }
+    let server_pubkey_b64 = creds.server_pubkey_b64.trim().to_string();
+    let device_id = creds.device_id.trim().to_string();
+    let bearer_token = creds.bearer_token.trim().to_string();
+    if server_pubkey_b64.is_empty() || device_id.is_empty() || bearer_token.is_empty() {
+        return Err(DesktopError::invalid_argument(
+            "node credentials require server_pubkey_b64, device_id, and bearer_token",
+        ));
+    }
+    ensure_private_dir(profile_dir)?;
+    let normalized = NodeCredentialsFile {
+        server_url,
+        server_pubkey_b64,
+        fingerprint,
+        device_id,
+        bearer_token,
+        device_pubkey_b64: creds.device_pubkey_b64.trim().to_string(),
+        device_privkey_b64: creds.device_privkey_b64.trim().to_string(),
+        role: creds.role.trim().to_string(),
+    };
+    let mut bytes = Zeroizing::new(serde_json::to_vec_pretty(&normalized).map_err(|_| {
+        DesktopError::new(ErrorCode::Internal, "failed to encode node credentials")
+    })?);
+    bytes.push(b'\n');
+    write_atomic_private_file(profile_dir, NODE_CREDENTIALS_FILENAME, &bytes)
+}
+
+pub fn remove_profile_node_credentials(profile_dir: &Path) {
+    let creds_path = profile_dir.join(NODE_CREDENTIALS_FILENAME);
+    if creds_path.exists() {
+        let _ = fs::remove_file(&creds_path);
+    }
 }
 
 pub fn write_standalone_node_config(
@@ -640,7 +789,7 @@ impl DaemonSupervisor {
         self.stop().await?;
 
         let mut cmd = Command::new(&req.sidecar_path);
-        configure_server_cmd(&mut cmd, &envs, req.safe_mode, None);
+        configure_server_cmd(&mut cmd, &envs, req.safe_mode, None, None);
         cmd.kill_on_drop(true);
 
         #[cfg(unix)]
@@ -723,24 +872,35 @@ impl DaemonSupervisor {
         ensure_private_dir(&req.profile_dir.join("data"))?;
         let mesh = Some(&req.hybrid_mesh);
         let envs = build_sidecar_server_env(&req.profile_dir, bind_addr, mesh)?;
-        let node_config_path = if req.remote_exec_enabled {
-            Some(write_standalone_node_config(
-                &req.profile_dir,
-                &req.workspaces,
-            )?)
+        let (node_config_path, node_credentials_path) = if req.remote_exec_enabled {
+            let cfg_path = write_standalone_node_config(&req.profile_dir, &req.workspaces)?;
+            let creds_path = match req.node_credentials.as_ref() {
+                Some(creds) => Some(write_node_credentials_json(&req.profile_dir, creds)?),
+                None => {
+                    remove_profile_node_credentials(&req.profile_dir);
+                    None
+                }
+            };
+            (Some(cfg_path), creds_path)
         } else {
             let stale = req.profile_dir.join(NODE_CONFIG_FILENAME);
             if stale.exists() {
                 let _ = fs::remove_file(&stale);
             }
-            None
+            remove_profile_node_credentials(&req.profile_dir);
+            (None, None)
         };
 
         self.stop().await?;
 
         let mut cmd = Command::new(&req.sidecar_path);
-        let node_cfg = node_config_path.as_deref();
-        configure_server_cmd(&mut cmd, &envs, req.safe_mode, node_cfg);
+        configure_server_cmd(
+            &mut cmd,
+            &envs,
+            req.safe_mode,
+            node_config_path.as_deref(),
+            node_credentials_path.as_deref(),
+        );
         cmd.kill_on_drop(true);
 
         #[cfg(unix)]
@@ -808,6 +968,7 @@ impl DaemonSupervisor {
             &req.primary_station_url,
             &req.workspaces,
         )?;
+        let creds_path = write_node_credentials_json(&req.profile_dir, &req.node_credentials)?;
 
         self.stop().await?;
 
@@ -817,8 +978,11 @@ impl DaemonSupervisor {
             .arg("--role")
             .arg("executor")
             .arg("--config")
-            .arg(&config_path);
+            .arg(&config_path)
+            .arg("--credentials")
+            .arg(&creds_path);
         cmd.env("AURA_NODE_CONFIG_PATH", &config_path);
+        cmd.env("AURA_NODE_CREDENTIALS_PATH", &creds_path);
         cmd.kill_on_drop(true);
 
         #[cfg(unix)]
@@ -1317,6 +1481,7 @@ pub async fn perform_loopback_setup_claim(
 
     keychain.store_bearer_token(profile_id, &claimed.credential)?;
     keychain.store_pinned_fingerprint(profile_id, &verified_id.fingerprint)?;
+    keychain.store_server_pubkey_b64(profile_id, &verified_id.public_key_ed25519)?;
     keychain.store_device_id(profile_id, &claimed.device_id)?;
 
     Ok(SetupClaimResult {
@@ -1392,6 +1557,14 @@ mod tests {
         let parsed: NodeConfigFile = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed.role, "standalone");
         assert!(parsed.remote_exec_enabled);
+        assert_eq!(
+            parsed.capabilities,
+            vec![
+                "remote.workspace_read".to_string(),
+                "remote.workspace_write".to_string(),
+                "remote.exec".to_string(),
+            ]
+        );
         assert_eq!(parsed.workspaces.len(), 1);
         assert_eq!(parsed.workspaces[0].alias, "repo");
         assert_eq!(parsed.workspaces[0].label, "Main Repo");
@@ -1439,6 +1612,14 @@ mod tests {
         let parsed: NodeConfigFile = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed.role, "executor");
         assert!(parsed.remote_exec_enabled);
+        assert_eq!(
+            parsed.capabilities,
+            vec![
+                "remote.workspace_read".to_string(),
+                "remote.workspace_write".to_string(),
+                "remote.exec".to_string(),
+            ]
+        );
         assert_eq!(parsed.workspaces.len(), 1);
         assert_eq!(parsed.workspaces[0].alias, "proj");
         assert_eq!(parsed.workspaces[0].label, "Project");
@@ -1459,5 +1640,73 @@ mod tests {
             let mode = fs::metadata(&node_path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn node_credentials_materialize_with_strict_0600_and_validate_required_fields() {
+        let dir = tempdir().unwrap();
+        let profile_dir = dir.path().join("profile");
+        let mem = Arc::new(crate::keychain::MemorySecretStore::new());
+        let keychain = KeychainService::new(mem);
+        let fp = format!("sha256:{}", "c".repeat(64));
+        let server_pub =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [7u8; 32]);
+
+        keychain
+            .store_bearer_token("exec1", "aura_dev_exec_secret")
+            .unwrap();
+        keychain.store_pinned_fingerprint("exec1", &fp).unwrap();
+        keychain
+            .store_server_pubkey_b64("exec1", &server_pub)
+            .unwrap();
+        keychain.store_device_id("exec1", "dev_exec_01").unwrap();
+        let dev_pub = keychain.generate_or_load_ed25519_pubkey("exec1").unwrap();
+
+        let creds = build_node_credentials_from_keychain(
+            &keychain,
+            &NodeCredentialsSource {
+                profile_id: "exec1",
+                server_url: "https://aura.kirana.dev",
+                role: DeviceRole::ExecutorNode,
+                fallback_device_id: None,
+                fallback_fingerprint: None,
+                fallback_server_pubkey_b64: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(creds.device_pubkey_b64, dev_pub);
+        assert!(!creds.device_privkey_b64.is_empty());
+
+        let creds_path = write_node_credentials_json(&profile_dir, &creds).unwrap();
+        assert_eq!(
+            creds_path.file_name().and_then(|n| n.to_str()),
+            Some("node-credentials.json")
+        );
+        let raw = fs::read_to_string(&creds_path).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            value["server_url"].as_str(),
+            Some("https://aura.kirana.dev")
+        );
+        assert_eq!(
+            value["server_pubkey_b64"].as_str(),
+            Some(server_pub.as_str())
+        );
+        assert_eq!(value["fingerprint"].as_str(), Some(fp.as_str()));
+        assert_eq!(value["device_id"].as_str(), Some("dev_exec_01"));
+        assert_eq!(value["bearer_token"].as_str(), Some("aura_dev_exec_secret"));
+        assert_eq!(value["role"].as_str(), Some("executor"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&creds_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let mut bad_creds = creds;
+        bad_creds.bearer_token.clear();
+        let err = write_node_credentials_json(&profile_dir, &bad_creds).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
     }
 }

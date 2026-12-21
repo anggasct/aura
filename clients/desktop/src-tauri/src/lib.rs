@@ -22,10 +22,11 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::daemon::{
-    ensure_role_allows_local_server, honest_containment_profile, perform_loopback_setup_claim,
+    build_node_credentials_from_keychain, ensure_role_allows_local_server,
+    honest_containment_profile, perform_loopback_setup_claim, remove_profile_node_credentials,
     ContainmentProfileInfo, DaemonStartIpcRequest, DaemonStartRequest, DaemonStatus,
-    DaemonSupervisor, ExecutorTunnelStartIpcRequest, ExecutorTunnelStartRequest, SetupClaimResult,
-    StandaloneMeshStartRequest,
+    DaemonSupervisor, ExecutorTunnelStartIpcRequest, ExecutorTunnelStartRequest,
+    NodeCredentialsFile, NodeCredentialsSource, SetupClaimResult, StandaloneMeshStartRequest,
 };
 use crate::desktop_ops::{
     build_operator_notification, default_summon_hotkey, execute_panic_kill_switch_with_station,
@@ -49,9 +50,10 @@ use crate::transport::{
 use crate::tray::{setup_system_tray, TrayController, TraySnapshot, TrayState, TRAY_ID};
 use crate::updater::{
     ensure_strictly_newer_version, execute_verified_install_sequence, pinned_updater_pubkey,
-    pinned_updater_pubkey_b64, validate_pinned_download_url, validate_pinned_endpoint_url,
-    UpdateChannel, UpdateInstallResult, UpdateProgressEvent, UpdateProgressPhase, UpdaterService,
-    VerifiedUpdate, UPDATE_PROGRESS_EVENT,
+    pinned_updater_pubkey_b64, run_staged_install_with_restore, validate_pinned_download_url,
+    validate_pinned_endpoint_url, DownloadedUpdatePayload, UpdateChannel, UpdateInstallResult,
+    UpdateProgressEvent, UpdateProgressPhase, UpdaterService, VerifiedUpdate,
+    UPDATE_PROGRESS_EVENT,
 };
 
 pub struct StagedTauriUpdate {
@@ -70,7 +72,7 @@ pub struct AppState {
     pub tray: TrayController,
     pub hotkey: HotkeyState,
     pub updater: UpdaterService,
-    pub staged_tauri_update: tokio::sync::Mutex<Option<StagedTauriUpdate>>,
+    pub staged_tauri_update: tokio::sync::Mutex<Option<Arc<StagedTauriUpdate>>>,
 }
 
 impl AppState {
@@ -249,15 +251,81 @@ fn profile_delete(
     profile_id: String,
 ) -> Result<ProfilesSnapshot, DesktopError> {
     state.transport.invalidate_profile(&profile_id);
+    remove_profile_node_credentials(&state.config_dir.join("profiles").join(&profile_id));
     state.profiles.delete(&profile_id, &state.keychain)
 }
 
 #[tauri::command]
-fn profile_switch(
+async fn profile_switch(
     state: State<'_, AppState>,
     profile_id: String,
 ) -> Result<DesktopProfile, DesktopError> {
+    let _ = state.ws.close_all().await;
+    state.transport.invalidate_profile(&profile_id);
     state.profiles.switch(&profile_id)
+}
+
+#[tauri::command]
+async fn profile_disconnect(
+    state: State<'_, AppState>,
+    profile_id: Option<String>,
+    clear_credentials: Option<bool>,
+) -> Result<ProfilesSnapshot, DesktopError> {
+    let resolved_id = match profile_id {
+        Some(id) => id,
+        None => {
+            state
+                .profiles
+                .active()?
+                .ok_or_else(|| DesktopError::new(ErrorCode::ProfileNotFound, "no active profile"))?
+                .id
+        }
+    };
+    validate_profile_id(&resolved_id)?;
+    let _ = state.ws.close_all().await;
+    let should_clear = clear_credentials.unwrap_or(false);
+    state
+        .transport
+        .disconnect_profile(&resolved_id, should_clear)?;
+    if should_clear {
+        remove_profile_node_credentials(&state.config_dir.join("profiles").join(&resolved_id));
+    }
+    state.profiles.list()
+}
+
+async fn resolve_profile_node_credentials(
+    state: &AppState,
+    profile: &DesktopProfile,
+    server_url: &str,
+    role: DeviceRole,
+) -> Result<NodeCredentialsFile, DesktopError> {
+    let mut server_pubkey = state.keychain.load_server_pubkey_b64(&profile.id)?;
+    if server_pubkey.is_none() {
+        let pinned = state.transport.resolve_authoritative_fingerprint(profile);
+        if let Ok(fp) = pinned {
+            if let Ok(verified) = state
+                .transport
+                .verify_server_identity(server_url, Some(&fp))
+                .await
+            {
+                let _ = state
+                    .keychain
+                    .store_server_pubkey_b64(&profile.id, &verified.public_key_ed25519);
+                server_pubkey = Some(verified.public_key_ed25519);
+            }
+        }
+    }
+    build_node_credentials_from_keychain(
+        &state.keychain,
+        &NodeCredentialsSource {
+            profile_id: &profile.id,
+            server_url,
+            role,
+            fallback_device_id: profile.device_id.as_deref(),
+            fallback_fingerprint: profile.pinned_fingerprint.as_deref(),
+            fallback_server_pubkey_b64: server_pubkey.as_deref(),
+        },
+    )
 }
 
 #[tauri::command]
@@ -285,6 +353,9 @@ fn device_role_update(
 ) -> Result<DeviceRoleSnapshot, DesktopError> {
     let profile_id = input.profile_id.clone();
     let updated = state.profiles.update_device_role_config(input)?;
+    if !updated.remote_exec_enabled || updated.device_role == DeviceRole::Companion {
+        remove_profile_node_credentials(&state.config_dir.join("profiles").join(&profile_id));
+    }
     state.transport.invalidate_profile(&profile_id);
     Ok(updated)
 }
@@ -331,6 +402,18 @@ async fn daemon_start(
                     "standalone_mesh role requires standby hybrid_mesh configuration",
                 )
             })?;
+            let node_credentials = if p.remote_exec_enabled {
+                resolve_profile_node_credentials(
+                    &state,
+                    p,
+                    &mesh.remote_primary_url,
+                    DeviceRole::StandaloneMesh,
+                )
+                .await
+                .ok()
+            } else {
+                None
+            };
             return state
                 .daemon
                 .start_standalone_mesh(StandaloneMeshStartRequest {
@@ -344,6 +427,7 @@ async fn daemon_start(
                     hybrid_mesh: mesh,
                     remote_exec_enabled: p.remote_exec_enabled,
                     workspaces: p.workspaces.clone(),
+                    node_credentials,
                 })
                 .await;
         }
@@ -385,6 +469,13 @@ async fn executor_tunnel_start(
         .to_string();
     let sidecar_path = resolve_bundled_sidecar_path(&app)?;
     let profile_dir = state.config_dir.join("profiles").join(&request.profile_id);
+    let node_credentials = resolve_profile_node_credentials(
+        &state,
+        &profile,
+        &request.primary_station_url,
+        DeviceRole::ExecutorNode,
+    )
+    .await?;
     state
         .daemon
         .start_executor_tunnel(ExecutorTunnelStartRequest {
@@ -394,6 +485,7 @@ async fn executor_tunnel_start(
             profile_dir,
             primary_station_url: request.primary_station_url,
             workspaces: request.workspaces,
+            node_credentials,
         })
         .await
 }
@@ -666,11 +758,11 @@ async fn updater_check(
         channel: selected_channel,
         verified: true,
     };
-    *state.staged_tauri_update.lock().await = Some(StagedTauriUpdate {
+    *state.staged_tauri_update.lock().await = Some(Arc::new(StagedTauriUpdate {
         channel: selected_channel,
         summary: summary.clone(),
         update,
-    });
+    }));
     Ok(Some(summary))
 }
 
@@ -691,120 +783,110 @@ async fn updater_install(
         Some(raw) => Some(UpdateChannel::parse(Some(raw))?),
         None => None,
     };
-    let staged = {
-        let mut guard = state.staged_tauri_update.lock().await;
-        let channel_mismatch = match (requested_channel, guard.as_ref()) {
-            (Some(expected), Some(entry)) => entry.channel != expected,
-            _ => false,
-        };
-        if channel_mismatch {
-            return Err(DesktopError::new(
-                ErrorCode::UpdateRejected,
-                "staged update does not match requested release channel",
-            ));
-        }
-        guard.take()
-    };
-    let Some(staged) = staged else {
-        return Err(DesktopError::new(
-            ErrorCode::UpdateRejected,
-            "no verified update staged for installation",
-        ));
-    };
-    let _ = validate_pinned_download_url(staged.update.download_url.as_str())?;
-    let current_version = state.updater.current_version();
-    let _ = ensure_strictly_newer_version(&staged.update.version, current_version)?;
-    let app_for_download = app.clone();
-    let app_for_emit = app.clone();
-    let app_for_restart = app;
+    let current_version = state.updater.current_version().to_string();
     let daemon = state.daemon.clone();
-    let update = staged.update;
-    let summary = staged.summary;
-    execute_verified_install_sequence(
-        confirmed_by_operator,
-        Some(summary),
-        move || async move {
-            let downloaded = Arc::new(AtomicU64::new(0));
-            let total = Arc::new(AtomicU64::new(0));
-            let has_total = Arc::new(AtomicBool::new(false));
-            let downloaded_chunk = Arc::clone(&downloaded);
-            let total_chunk = Arc::clone(&total);
-            let has_total_chunk = Arc::clone(&has_total);
-            let app_chunk = app_for_download.clone();
-            let downloaded_done = Arc::clone(&downloaded);
-            let total_done = Arc::clone(&total);
-            let has_total_done = Arc::clone(&has_total);
-            let app_done = app_for_download;
-            update
-                .download_and_install(
-                    move |chunk_length, content_length| {
-                        let delta = u64::try_from(chunk_length).unwrap_or(u64::MAX);
-                        let prev = downloaded_chunk.fetch_add(delta, Ordering::Relaxed);
-                        let current = prev.saturating_add(delta);
-                        let total_bytes = match content_length {
-                            Some(len) => {
-                                total_chunk.store(len, Ordering::Relaxed);
-                                has_total_chunk.store(true, Ordering::Relaxed);
-                                Some(len)
-                            }
-                            None if has_total_chunk.load(Ordering::Relaxed) => {
-                                Some(total_chunk.load(Ordering::Relaxed))
-                            }
-                            None => None,
-                        };
-                        let _ = app_chunk.emit(
-                            UPDATE_PROGRESS_EVENT,
-                            UpdateProgressEvent {
-                                downloaded_bytes: current,
-                                total_bytes,
-                                phase: UpdateProgressPhase::Downloading,
-                            },
-                        );
-                    },
-                    move || {
-                        let current = downloaded_done.load(Ordering::Relaxed);
-                        let total_bytes = if has_total_done.load(Ordering::Relaxed) {
-                            Some(total_done.load(Ordering::Relaxed))
-                        } else {
-                            None
-                        };
-                        let _ = app_done.emit(
-                            UPDATE_PROGRESS_EVENT,
-                            UpdateProgressEvent {
-                                downloaded_bytes: current,
-                                total_bytes,
-                                phase: UpdateProgressPhase::Installing,
-                            },
-                        );
-                    },
-                )
-                .await
-                .map_err(|_| {
-                    DesktopError::new(
-                        ErrorCode::UpdateRejected,
-                        "signed update download or installation failed",
-                    )
-                })?;
-            let final_downloaded = downloaded.load(Ordering::Relaxed);
-            let final_total = if has_total.load(Ordering::Relaxed) {
-                Some(total.load(Ordering::Relaxed))
-            } else {
-                None
-            };
-            Ok((final_downloaded, final_total))
-        },
-        move |event| {
-            let _ = app_for_emit.emit(UPDATE_PROGRESS_EVENT, event);
-        },
-        move || async move {
-            daemon.stop().await?;
+    run_staged_install_with_restore(
+        &state.staged_tauri_update,
+        move |entry| {
+            if requested_channel.is_some_and(|expected| entry.channel != expected) {
+                return Err(DesktopError::new(
+                    ErrorCode::UpdateRejected,
+                    "staged update does not match requested release channel",
+                ));
+            }
             Ok(())
         },
-        move || {
-            tauri::async_runtime::spawn(async move {
-                tokio::task::yield_now().await;
-                app_for_restart.restart();
-            });
+        move |staged| async move {
+            let _ = validate_pinned_download_url(staged.update.download_url.as_str())?;
+            let _ = ensure_strictly_newer_version(&staged.update.version, &current_version)?;
+            let app_for_download = app.clone();
+            let app_for_emit = app.clone();
+            let app_for_restart = app;
+            let summary = staged.summary.clone();
+            let staged_for_download = Arc::clone(&staged);
+            let staged_for_install = staged;
+            execute_verified_install_sequence(
+                confirmed_by_operator,
+                Some(summary),
+                move || async move {
+                    let downloaded = Arc::new(AtomicU64::new(0));
+                    let total = Arc::new(AtomicU64::new(0));
+                    let has_total = Arc::new(AtomicBool::new(false));
+                    let downloaded_chunk = Arc::clone(&downloaded);
+                    let total_chunk = Arc::clone(&total);
+                    let has_total_chunk = Arc::clone(&has_total);
+                    let app_chunk = app_for_download;
+                    let bytes = staged_for_download
+                        .update
+                        .download(
+                            move |chunk_length, content_length| {
+                                let delta = u64::try_from(chunk_length).unwrap_or(u64::MAX);
+                                let prev = downloaded_chunk.fetch_add(delta, Ordering::Relaxed);
+                                let current = prev.saturating_add(delta);
+                                let total_bytes = match content_length {
+                                    Some(len) => {
+                                        total_chunk.store(len, Ordering::Relaxed);
+                                        has_total_chunk.store(true, Ordering::Relaxed);
+                                        Some(len)
+                                    }
+                                    None if has_total_chunk.load(Ordering::Relaxed) => {
+                                        Some(total_chunk.load(Ordering::Relaxed))
+                                    }
+                                    None => None,
+                                };
+                                let _ = app_chunk.emit(
+                                    UPDATE_PROGRESS_EVENT,
+                                    UpdateProgressEvent {
+                                        downloaded_bytes: current,
+                                        total_bytes,
+                                        phase: UpdateProgressPhase::Downloading,
+                                    },
+                                );
+                            },
+                            || {},
+                        )
+                        .await
+                        .map_err(|_| {
+                            DesktopError::new(
+                                ErrorCode::UpdateRejected,
+                                "signed update download or verification failed",
+                            )
+                        })?;
+                    let final_downloaded = downloaded.load(Ordering::Relaxed);
+                    let final_total = if has_total.load(Ordering::Relaxed) {
+                        Some(total.load(Ordering::Relaxed))
+                    } else {
+                        None
+                    };
+                    Ok(DownloadedUpdatePayload {
+                        bytes,
+                        downloaded_bytes: final_downloaded,
+                        total_bytes: final_total,
+                    })
+                },
+                move |event| {
+                    let _ = app_for_emit.emit(UPDATE_PROGRESS_EVENT, event);
+                },
+                move || async move {
+                    daemon.stop().await?;
+                    Ok(())
+                },
+                move |bytes| async move {
+                    staged_for_install.update.install(&bytes).map_err(|_| {
+                        DesktopError::new(
+                            ErrorCode::UpdateRejected,
+                            "signed update installation failed",
+                        )
+                    })
+                },
+                move || {
+                    tauri::async_runtime::spawn(async move {
+                        tokio::task::yield_now().await;
+                        app_for_restart.restart();
+                    });
+                },
+            )
+            .await
         },
     )
     .await
@@ -881,6 +963,7 @@ pub fn run() {
             profile_upsert,
             profile_delete,
             profile_switch,
+            profile_disconnect,
             device_role_get,
             device_role_update,
             keychain_pair_remote,

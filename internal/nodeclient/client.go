@@ -677,6 +677,9 @@ func (r *Runner) buildHelloPayload() ([]byte, error) {
 	if role == appdevice.RoleExecutor {
 		remoteExec = true
 	}
+	if remoteExec && len(capNames) == 0 {
+		capNames = append(capNames, DefaultRemoteExecCapabilities()...)
+	}
 	if !slices.Contains(capNames, "commands.desktop_action") {
 		capNames = append(capNames, "commands.desktop_action")
 	}

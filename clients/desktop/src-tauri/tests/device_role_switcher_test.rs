@@ -8,7 +8,7 @@ use aura_desktop_lib::daemon::{
 #[cfg(unix)]
 use aura_desktop_lib::daemon::{
     DaemonLifecycleState, DaemonRuntimeMode, DaemonStartRequest, ExecutorTunnelStartRequest,
-    StandaloneMeshStartRequest,
+    NodeCredentialsFile, StandaloneMeshStartRequest,
 };
 use aura_desktop_lib::desktop_ops::{
     execute_panic_kill_switch_with_station, PanicKillSwitchRequest,
@@ -300,11 +300,18 @@ async fn executor_node_spawns_outbound_tunnel_with_zero_local_server_sidecar() {
     let args_log = dir.path().join("args.log");
 
     let script = dir.path().join("fake-aura-exec");
+    let env_log = dir.path().join("exec_env.log");
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\necho \"$@\" > \"{}\"\nsleep 30\n",
-            args_log.display()
+            concat!(
+                "#!/bin/sh\n",
+                "echo \"$@\" > \"{}\"\n",
+                "printf 'NODE_CFG=%s\\nNODE_CREDS=%s\\n' \"$AURA_NODE_CONFIG_PATH\" \"$AURA_NODE_CREDENTIALS_PATH\" > \"{}\"\n",
+                "sleep 30\n"
+            ),
+            args_log.display(),
+            env_log.display()
         ),
     )
     .unwrap();
@@ -326,6 +333,16 @@ async fn executor_node_spawns_outbound_tunnel_with_zero_local_server_sidecar() {
         .await
         .unwrap();
 
+    let exec_creds = NodeCredentialsFile {
+        server_url: "https://aura.kirana.dev".to_string(),
+        server_pubkey_b64: BASE64.encode([3u8; 32]),
+        fingerprint: format!("sha256:{}", "a".repeat(64)),
+        device_id: "dev_exec_1".to_string(),
+        bearer_token: "aura_dev_exec_token".to_string(),
+        device_pubkey_b64: BASE64.encode([4u8; 32]),
+        device_privkey_b64: BASE64.encode([5u8; 64]),
+        role: "executor".to_string(),
+    };
     let status = supervisor
         .start_executor_tunnel(ExecutorTunnelStartRequest {
             profile_id: "exec1".to_string(),
@@ -339,6 +356,7 @@ async fn executor_node_spawns_outbound_tunnel_with_zero_local_server_sidecar() {
                 read_only: false,
                 label: "Project".to_string(),
             }],
+            node_credentials: exec_creds,
         })
         .await
         .unwrap();
@@ -362,12 +380,35 @@ async fn executor_node_spawns_outbound_tunnel_with_zero_local_server_sidecar() {
     let ws_entry = &node_json["workspaces"][0];
     assert_eq!(node_json["role"].as_str(), Some("executor"));
     assert_eq!(node_json["remote_exec_enabled"].as_bool(), Some(true));
+    assert_eq!(
+        node_json["capabilities"],
+        serde_json::json!([
+            "remote.workspace_read",
+            "remote.workspace_write",
+            "remote.exec"
+        ])
+    );
     assert_eq!(ws_entry["alias"].as_str(), Some("proj"));
     assert_eq!(ws_entry["root_path"].as_str(), Some(want_ws.as_str()));
     assert!(node_json.get("version").is_none());
     assert!(node_json.get("primary_station_url").is_none());
     assert!(node_json.get("sandbox_posture").is_none());
     assert!(ws_entry.get("path").is_none());
+
+    let creds_file_path = profile_dir.join("node-credentials.json");
+    let creds_mode = fs::metadata(&creds_file_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(creds_mode, 0o600);
+    let creds_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&creds_file_path).unwrap()).unwrap();
+    assert_eq!(
+        creds_json["server_url"].as_str(),
+        Some("https://aura.kirana.dev")
+    );
+    assert_eq!(creds_json["device_id"].as_str(), Some("dev_exec_1"));
+    assert_eq!(
+        creds_json["bearer_token"].as_str(),
+        Some("aura_dev_exec_token")
+    );
 
     let safe_err = supervisor.restart_safe_mode().await.unwrap_err();
     assert_eq!(safe_err.code, ErrorCode::InvalidArgument);
@@ -382,8 +423,12 @@ async fn executor_node_spawns_outbound_tunnel_with_zero_local_server_sidecar() {
     let recorded_args = fs::read_to_string(&args_log).unwrap();
     assert!(recorded_args.starts_with("node run --role executor --config "));
     assert!(recorded_args.contains("node.json"));
+    assert!(recorded_args.contains("--credentials"));
+    assert!(recorded_args.contains("node-credentials.json"));
     assert!(!recorded_args.contains("node.yaml"));
     assert!(!recorded_args.contains("server"));
+    let recorded_env = fs::read_to_string(&env_log).unwrap();
+    assert!(recorded_env.contains(&format!("NODE_CREDS={}\n", creds_file_path.display())));
 
     supervisor.stop().await.unwrap();
 }
@@ -405,8 +450,8 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
         format!(
             concat!(
                 "#!/bin/sh\n",
-                "printf 'ARGS=%s\\nNODE_CFG=%s\\nMESH_ENABLED=%s\\nMESH_ROLE=%s\\nMESH_NODE=%s\\nMESH_RELAY=%s\\nSTORAGE=%s\\nAPP_ENABLED=%s\\n' ",
-                "\"$*\" \"$AURA_NODE_CONFIG_PATH\" \"$AURA_MESH_ENABLED\" \"$AURA_MESH_ROLE\" ",
+                "printf 'ARGS=%s\\nNODE_CFG=%s\\nNODE_CREDS=%s\\nMESH_ENABLED=%s\\nMESH_ROLE=%s\\nMESH_NODE=%s\\nMESH_RELAY=%s\\nSTORAGE=%s\\nAPP_ENABLED=%s\\n' ",
+                "\"$*\" \"$AURA_NODE_CONFIG_PATH\" \"$AURA_NODE_CREDENTIALS_PATH\" \"$AURA_MESH_ENABLED\" \"$AURA_MESH_ROLE\" ",
                 "\"$AURA_MESH_NODE_NAME\" \"$AURA_MESH_RELAY_URL\" \"$AURA_STORAGE_PATH\" \"$AURA_CHANNELS_APP_ENABLED\" > \"{}\"\n",
                 "sleep 30\n"
             ),
@@ -434,6 +479,7 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
             hybrid_mesh: bad_mesh,
             remote_exec_enabled: false,
             workspaces: vec![],
+            node_credentials: None,
         })
         .await
         .unwrap_err();
@@ -453,6 +499,7 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
             hybrid_mesh: good_mesh,
             remote_exec_enabled: false,
             workspaces: vec![],
+            node_credentials: None,
         })
         .await
         .unwrap();
@@ -480,6 +527,16 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
 
     let opt_in_mesh =
         HybridMeshConfig::new_standby("https://aura.kirana.dev", "ws-1", "grp-1", false).unwrap();
+    let standalone_creds = NodeCredentialsFile {
+        server_url: "https://aura.kirana.dev".to_string(),
+        server_pubkey_b64: BASE64.encode([6u8; 32]),
+        fingerprint: format!("sha256:{}", "d".repeat(64)),
+        device_id: "dev_standby_1".to_string(),
+        bearer_token: "aura_dev_standby_token".to_string(),
+        device_pubkey_b64: BASE64.encode([7u8; 32]),
+        device_privkey_b64: BASE64.encode([8u8; 64]),
+        role: "standalone".to_string(),
+    };
     let opt_in = supervisor
         .start_standalone_mesh(StandaloneMeshStartRequest {
             profile_id: "standby1".to_string(),
@@ -497,6 +554,7 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
                 read_only: false,
                 label: "Work".to_string(),
             }],
+            node_credentials: Some(standalone_creds),
         })
         .await
         .unwrap();
@@ -506,7 +564,18 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
     tokio::time::sleep(Duration::from_millis(120)).await;
     let env_on = fs::read_to_string(&env_log).unwrap();
     let want_node_cfg = format!("NODE_CFG={}\n", profile_dir.join("node.json").display());
+    let want_node_creds = format!(
+        "NODE_CREDS={}\n",
+        profile_dir.join("node-credentials.json").display()
+    );
     assert!(env_on.contains(&want_node_cfg));
+    assert!(env_on.contains(&want_node_creds));
+    let creds_mode = fs::metadata(profile_dir.join("node-credentials.json"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(creds_mode, 0o600);
     let node_json_raw = fs::read_to_string(profile_dir.join("node.json")).unwrap();
     let node_json: serde_json::Value = serde_json::from_str(&node_json_raw).unwrap();
     let want_ws = ws_dir
@@ -517,6 +586,14 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
     let ws_entry = &node_json["workspaces"][0];
     assert_eq!(node_json["role"].as_str(), Some("standalone"));
     assert_eq!(node_json["remote_exec_enabled"].as_bool(), Some(true));
+    assert_eq!(
+        node_json["capabilities"],
+        serde_json::json!([
+            "remote.workspace_read",
+            "remote.workspace_write",
+            "remote.exec"
+        ])
+    );
     assert_eq!(ws_entry["alias"].as_str(), Some("work"));
     assert_eq!(ws_entry["root_path"].as_str(), Some(want_ws.as_str()));
     assert!(node_json.get("version").is_none());
