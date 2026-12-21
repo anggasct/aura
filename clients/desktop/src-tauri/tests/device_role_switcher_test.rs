@@ -354,7 +354,11 @@ async fn executor_node_spawns_outbound_tunnel_with_zero_local_server_sidecar() {
     assert!(!profile_dir.join("node.yaml").exists());
     let node_json_raw = fs::read_to_string(profile_dir.join("node.json")).unwrap();
     let node_json: serde_json::Value = serde_json::from_str(&node_json_raw).unwrap();
-    let want_ws = ws_dir.canonicalize().unwrap().to_string_lossy().into_owned();
+    let want_ws = ws_dir
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     let ws_entry = &node_json["workspaces"][0];
     assert_eq!(node_json["role"].as_str(), Some("executor"));
     assert_eq!(node_json["remote_exec_enabled"].as_bool(), Some(true));
@@ -505,7 +509,11 @@ async fn standalone_mesh_enforces_standby_role_and_respects_remote_exec_opt_in()
     assert!(env_on.contains(&want_node_cfg));
     let node_json_raw = fs::read_to_string(profile_dir.join("node.json")).unwrap();
     let node_json: serde_json::Value = serde_json::from_str(&node_json_raw).unwrap();
-    let want_ws = ws_dir.canonicalize().unwrap().to_string_lossy().into_owned();
+    let want_ws = ws_dir
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     let ws_entry = &node_json["workspaces"][0];
     assert_eq!(node_json["role"].as_str(), Some("standalone"));
     assert_eq!(node_json["remote_exec_enabled"].as_bool(), Some(true));
