@@ -60,7 +60,13 @@ import { CLARIFICATION_MULTI_DONE_SENTINEL } from './components/TrustedApprovalO
 import { DesktopProfileConnectScreen } from './features/auth/DesktopProfileConnectScreen';
 import { LoginScreen } from './features/auth/LoginScreen';
 import { SetupWizard } from './features/auth/SetupWizard';
-import { ChatWorkspace, type ChatTimelineItem } from './features/chat/ChatWorkspace';
+import {
+  ChatWorkspace,
+  isSafeRasterImageMime,
+  normalizeMimeType,
+  type ChatAttachmentItem,
+  type ChatTimelineItem,
+} from './features/chat/ChatWorkspace';
 import type { ComposerSubmitPayload } from './features/chat/Composer';
 import type { OpsTab } from './features/ops/OperationsHubScreen';
 import {
@@ -203,6 +209,319 @@ interface TurnContentPart {
     name?: string;
     response?: Record<string, unknown>;
   };
+  fileData?: {
+    fileUri?: string;
+    file_uri?: string;
+    mimeType?: string;
+    mime_type?: string;
+  };
+  inlineData?: {
+    mimeType?: string;
+    mime_type?: string;
+    data?: string;
+  };
+  image?: {
+    id?: string;
+    artifact_id?: string;
+    mime?: string;
+    width?: number;
+    height?: number;
+    operation?: string;
+  };
+  source?: string;
+  detail?: string;
+  partMetadata?: Record<string, unknown>;
+}
+
+const EXTRACTED_CONTENT_START = '--- extracted_content ---';
+const EXTRACTED_CONTENT_END = '--- end_extracted_content ---';
+const ATTACHED_FILE_LINE_RE = /^\[attached file:\s*(.+?)\s*\(([^()]+)\)\s+artifact_id=([^\s\]]+)\]\s*$/;
+const MEDIA_TYPE_WITH_SIZE_RE = /^(.+?),\s*(\d+)\s*bytes$/i;
+
+function parseArtifactIdFromUri(uri?: string): string | undefined {
+  if (!uri || typeof uri !== 'string') return undefined;
+  const trimmed = uri.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('artifact://')) {
+    return trimmed.slice('artifact://'.length).trim() || undefined;
+  }
+  const marker = '/v1/app/attachments/';
+  const idx = trimmed.indexOf(marker);
+  if (idx >= 0) {
+    const tail = trimmed.slice(idx + marker.length).split(/[?#]/)[0];
+    return tail ? decodeURIComponent(tail) : undefined;
+  }
+  return undefined;
+}
+
+function extensionForMime(mimeType: string): string {
+  const lower = mimeType.toLowerCase();
+  if (lower === 'image/png') return 'png';
+  if (lower === 'image/jpeg') return 'jpg';
+  if (lower === 'image/webp') return 'webp';
+  if (lower === 'image/gif') return 'gif';
+  if (lower === 'image/avif') return 'avif';
+  if (lower === 'application/pdf') return 'pdf';
+  return 'bin';
+}
+
+function parseAttachedFileBlock(raw: string): { cleanText: string; attachments: ChatAttachmentItem[] } {
+  if (!raw || (!raw.includes('[attached file:') && !raw.includes(EXTRACTED_CONTENT_START))) {
+    return { cleanText: raw, attachments: [] };
+  }
+  const kept: string[] = [];
+  const attachments: ChatAttachmentItem[] = [];
+  let inExtracted = false;
+  let strippedAny = false;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (inExtracted) {
+      if (trimmed === EXTRACTED_CONTENT_END) {
+        inExtracted = false;
+      }
+      strippedAny = true;
+      continue;
+    }
+    if (trimmed === EXTRACTED_CONTENT_START) {
+      inExtracted = true;
+      strippedAny = true;
+      continue;
+    }
+    const match = ATTACHED_FILE_LINE_RE.exec(trimmed);
+    if (match) {
+      strippedAny = true;
+      const filename = match[1].trim();
+      const meta = match[2].trim();
+      const artifactId = match[3].trim();
+      if (filename && artifactId) {
+        const sizeMatch = MEDIA_TYPE_WITH_SIZE_RE.exec(meta);
+        const mediaType = sizeMatch
+          ? sizeMatch[1].trim() || 'application/octet-stream'
+          : meta || 'application/octet-stream';
+        const sizeBytes = sizeMatch ? Number.parseInt(sizeMatch[2], 10) : undefined;
+        attachments.push({
+          id: artifactId,
+          artifactId,
+          filename,
+          mediaType,
+          sizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : undefined,
+          isImage: isSafeRasterImageMime(mediaType),
+        });
+      }
+      continue;
+    }
+    kept.push(line);
+  }
+  if (!strippedAny) {
+    return { cleanText: raw, attachments: [] };
+  }
+  return {
+    cleanText: kept.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+    attachments,
+  };
+}
+
+function parseVisionImageMeta(partMetadata?: Record<string, unknown>): {
+  artifactId?: string;
+  filename?: string;
+  mime?: string;
+  width?: number;
+  height?: number;
+} | null {
+  if (!partMetadata || typeof partMetadata !== 'object') return null;
+  const raw = partMetadata['aura.vision.image_ref'];
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return {
+      artifactId: typeof parsed.artifact_id === 'string' ? parsed.artifact_id : undefined,
+      filename: typeof parsed.filename === 'string' ? parsed.filename : undefined,
+      mime: typeof parsed.mime === 'string' ? parsed.mime : undefined,
+      width: typeof parsed.width === 'number' ? parsed.width : undefined,
+      height: typeof parsed.height === 'number' ? parsed.height : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function extractImageCardAttachment(
+  imageObj?: Record<string, unknown>,
+  fallbackId = 'generated-image',
+): ChatAttachmentItem | null {
+  if (!imageObj || typeof imageObj !== 'object') return null;
+  const artifactId = typeof imageObj.artifact_id === 'string' ? imageObj.artifact_id.trim() : '';
+  if (!artifactId) return null;
+  const mediaType = typeof imageObj.mime === 'string' && imageObj.mime.trim() ? imageObj.mime.trim() : 'image/png';
+  const id = typeof imageObj.id === 'string' && imageObj.id.trim() ? imageObj.id.trim() : artifactId || fallbackId;
+  const filename =
+    typeof imageObj.filename === 'string' && imageObj.filename.trim()
+      ? imageObj.filename.trim()
+      : `${id}.${extensionForMime(mediaType)}`;
+  return {
+    id,
+    artifactId,
+    filename,
+    mediaType,
+    isImage: isSafeRasterImageMime(mediaType),
+    width: typeof imageObj.width === 'number' ? imageObj.width : undefined,
+    height: typeof imageObj.height === 'number' ? imageObj.height : undefined,
+    operation: typeof imageObj.operation === 'string' ? imageObj.operation : undefined,
+  };
+}
+
+function extractTurnAttachments(
+  payload?: Record<string, unknown>,
+  parts: TurnContentPart[] = [],
+  directText?: string,
+  fallbackPrefix = 'att',
+): ChatAttachmentItem[] {
+  const out: ChatAttachmentItem[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (item: ChatAttachmentItem) => {
+    const key = item.artifactId || item.inlineDataUrl || item.id;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(item);
+  };
+
+  if (payload?.image && typeof payload.image === 'object') {
+    const card = extractImageCardAttachment(payload.image as Record<string, unknown>, `${fallbackPrefix}-img`);
+    if (card) pushUnique(card);
+  }
+
+  parts.forEach((part, idx) => {
+    if (!part || part.thought) return;
+
+    if (part.fileData) {
+      const visionMeta = parseVisionImageMeta(part.partMetadata);
+      const fileUri = part.fileData.fileUri || part.fileData.file_uri || '';
+      const artifactId = parseArtifactIdFromUri(fileUri) || visionMeta?.artifactId;
+      const mediaType =
+        part.fileData.mimeType ||
+        part.fileData.mime_type ||
+        visionMeta?.mime ||
+        'application/octet-stream';
+      const isImage = isSafeRasterImageMime(mediaType);
+      const uriBasename = fileUri ? fileUri.split('/').pop() || '' : '';
+      const filename =
+        visionMeta?.filename ||
+        (uriBasename && uriBasename !== artifactId ? uriBasename : '') ||
+        (artifactId ? `${artifactId}.${extensionForMime(mediaType)}` : `attachment-${idx + 1}`);
+      if (artifactId || fileUri) {
+        pushUnique({
+          id: artifactId || `${fallbackPrefix}-file-${idx}`,
+          artifactId,
+          filename,
+          mediaType,
+          isImage,
+          width: visionMeta?.width,
+          height: visionMeta?.height,
+        });
+      }
+    }
+
+    if (part.inlineData) {
+      const mediaType = (part.inlineData.mimeType || part.inlineData.mime_type || 'application/octet-stream').trim();
+      const mimeLower = normalizeMimeType(mediaType);
+      const rawData = typeof part.inlineData.data === 'string' ? part.inlineData.data.trim() : '';
+      const isSafeImage = isSafeRasterImageMime(mimeLower) && rawData.length > 0;
+      pushUnique({
+        id: `${fallbackPrefix}-inline-${idx}`,
+        filename: `inline-${idx + 1}.${extensionForMime(mediaType)}`,
+        mediaType,
+        isImage: isSafeImage,
+        inlineDataUrl: isSafeImage ? `data:${mimeLower};base64,${rawData}` : undefined,
+      });
+    }
+
+    if (part.image && typeof part.image === 'object') {
+      const card = extractImageCardAttachment(
+        part.image as unknown as Record<string, unknown>,
+        `${fallbackPrefix}-part-img-${idx}`,
+      );
+      if (card) {
+        pushUnique(card);
+      } else if (part.source === 'attachment' && typeof part.detail === 'string' && part.detail.trim()) {
+        pushUnique({
+          id: part.detail.trim(),
+          artifactId: part.detail.trim(),
+          filename: `${part.detail.trim()}.png`,
+          mediaType: 'image/png',
+          isImage: true,
+        });
+      }
+    } else if (part.source === 'attachment' && part.image && typeof part.detail === 'string' && part.detail.trim()) {
+      pushUnique({
+        id: part.detail.trim(),
+        artifactId: part.detail.trim(),
+        filename: `${part.detail.trim()}.png`,
+        mediaType: 'image/png',
+        isImage: true,
+      });
+    }
+
+    if (typeof part.text === 'string' && part.text) {
+      const parsed = parseAttachedFileBlock(part.text);
+      for (const att of parsed.attachments) {
+        pushUnique(att);
+      }
+    }
+  });
+
+  if (out.length === 0) {
+    const rawFallback =
+      directText ||
+      (typeof payload?.text === 'string' ? payload.text : '') ||
+      (typeof payload?.message === 'string' ? payload.message : '');
+    if (rawFallback) {
+      const parsed = parseAttachedFileBlock(rawFallback);
+      for (const att of parsed.attachments) {
+        pushUnique(att);
+      }
+    }
+  }
+
+  return out;
+}
+
+function extractFileSharedItem(params: {
+  id: string;
+  seq?: number;
+  turnId?: string;
+  createdAt?: string;
+  payload?: Record<string, unknown>;
+}): ChatTimelineItem | null {
+  const { id, seq, turnId, createdAt, payload } = params;
+  if (!payload || typeof payload !== 'object') return null;
+  const artifactId = typeof payload.artifact_id === 'string' ? payload.artifact_id.trim() : '';
+  if (!artifactId) return null;
+  const filename =
+    typeof payload.filename === 'string' && payload.filename.trim() ? payload.filename.trim() : artifactId;
+  const mediaType =
+    typeof payload.media_type === 'string' && payload.media_type.trim()
+      ? payload.media_type.trim()
+      : 'application/octet-stream';
+  const sizeBytes = typeof payload.size_bytes === 'number' && payload.size_bytes > 0 ? payload.size_bytes : undefined;
+  const caption = typeof payload.caption === 'string' ? payload.caption.trim() : '';
+  return {
+    id,
+    role: 'assistant',
+    content: caption,
+    attachments: [
+      {
+        id: artifactId,
+        artifactId,
+        filename,
+        mediaType,
+        sizeBytes,
+        isImage: isSafeRasterImageMime(mediaType),
+      },
+    ],
+    sequence: seq && seq > 0 ? seq : undefined,
+    turnId,
+    createdAt,
+  };
 }
 
 function formatTurnFailure(payload?: Record<string, unknown>): string {
@@ -220,14 +539,14 @@ function formatTurnFailure(payload?: Record<string, unknown>): string {
 }
 
 function extractEventText(payload?: Record<string, unknown>, directText?: string): string {
-  if (directText) return directText;
+  if (directText) return parseAttachedFileBlock(directText).cleanText;
   if (!payload || typeof payload !== 'object') return '';
-  if (typeof payload.text === 'string' && payload.text) return payload.text;
+  if (typeof payload.text === 'string' && payload.text) return parseAttachedFileBlock(payload.text).cleanText;
   const content = payload.content as { parts?: TurnContentPart[] } | undefined;
   if (content && Array.isArray(content.parts)) {
     const joined = content.parts
       .filter((p) => !p?.thought)
-      .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+      .map((p) => (typeof p?.text === 'string' ? parseAttachedFileBlock(p.text).cleanText : ''))
       .filter(Boolean)
       .join('\n');
     if (joined) return joined;
@@ -235,7 +554,7 @@ function extractEventText(payload?: Record<string, unknown>, directText?: string
   if (Array.isArray(payload.parts)) {
     const joined = (payload.parts as TurnContentPart[])
       .filter((p) => !p?.thought)
-      .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+      .map((p) => (typeof p?.text === 'string' ? parseAttachedFileBlock(p.text).cleanText : ''))
       .filter(Boolean)
       .join('\n');
     if (joined) return joined;
@@ -268,11 +587,13 @@ function extractTurnMessageItems(params: {
   const sequence = seq > 0 ? seq : undefined;
 
   const text = extractEventText(payload, directText);
-  if (text) {
+  const attachments = extractTurnAttachments(payload, parts, directText, seq > 0 ? `ev-${seq}` : fallbackId);
+  if (text || attachments.length > 0) {
     items.push({
       id: seq > 0 ? `ev-${seq}` : fallbackId,
       role: effectiveRole === 'user' ? 'user' : 'assistant',
       content: text,
+      attachments: attachments.length > 0 ? attachments : undefined,
       sequence,
       turnId,
       createdAt,
@@ -325,12 +646,26 @@ function extractTurnMessageItems(params: {
   return items;
 }
 
+function attachmentsOverlap(a?: ChatAttachmentItem[], b?: ChatAttachmentItem[]): boolean {
+  const aIds = (a || []).map((x) => x.artifactId || x.id).filter(Boolean);
+  const bIds = (b || []).map((x) => x.artifactId || x.id).filter(Boolean);
+  if (aIds.length === 0 && bIds.length === 0) return true;
+  if (aIds.length === 0 || bIds.length === 0) return false;
+  const bSet = new Set(bIds);
+  return aIds.some((id) => bSet.has(id));
+}
+
 function mergeTimelineItems(
   prev: ChatTimelineItem[],
   incoming: ChatTimelineItem[],
   clearStreamTurnId?: string,
+  pruneAllStreams?: boolean,
 ): ChatTimelineItem[] {
-  const next = clearStreamTurnId ? prev.filter((i) => i.id !== `stream-${clearStreamTurnId}`) : [...prev];
+  const next = pruneAllStreams
+    ? prev.filter((i) => !i.id.startsWith('stream-'))
+    : clearStreamTurnId
+      ? prev.filter((i) => i.id !== `stream-${clearStreamTurnId}` && i.id !== 'stream-stream')
+      : [...prev];
   for (const item of incoming) {
     const existingIdx = next.findIndex((i) => i.id === item.id);
     if (existingIdx >= 0) {
@@ -339,16 +674,73 @@ function mergeTimelineItems(
     }
     if (item.role === 'user' && item.id.startsWith('ev-')) {
       const localIdx = next.findIndex(
-        (i) => i.role === 'user' && i.id.startsWith('local-') && i.content === item.content,
+        (i) =>
+          i.role === 'user' &&
+          i.id.startsWith('local-') &&
+          i.content === item.content &&
+          attachmentsOverlap(i.attachments, item.attachments),
       );
       if (localIdx >= 0) {
         next[localIdx] = item;
         continue;
       }
     }
+    if (item.role === 'assistant' && item.id.startsWith('ev-') && item.attachments?.length) {
+      const liveImgIdx = next.findIndex(
+        (i) => i.role === 'assistant' && i.id.startsWith('img-') && attachmentsOverlap(i.attachments, item.attachments),
+      );
+      if (liveImgIdx >= 0) {
+        next[liveImgIdx] = item;
+        continue;
+      }
+    }
     next.push(item);
   }
   return next;
+}
+
+function analyzeTurnLifecycle(events: SessionEvent[]): {
+  terminalAfterLastStart: boolean;
+  hasActiveStart: boolean;
+} {
+  let sawTerminal = false;
+  let activeAfterLast = false;
+  const ordered = [...events].sort((a, b) => (a.Sequence ?? a.sequence ?? 0) - (b.Sequence ?? b.sequence ?? 0));
+  for (const ev of ordered) {
+    const kind = String(ev.Kind ?? ev.kind ?? '');
+    if (kind === 'turn.completed' || kind === 'turn.failed' || kind === 'turn.cancelled') {
+      sawTerminal = true;
+      activeAfterLast = false;
+      continue;
+    }
+    if (kind === 'turn.accepted' || kind === 'turn.started' || kind === 'user.message') {
+      activeAfterLast = true;
+      continue;
+    }
+    if (kind === 'turn.message' || !kind) {
+      const payload = (ev.Payload ?? ev.payload) as Record<string, unknown> | undefined;
+      const author = String(ev.Author ?? ev.role ?? '').toLowerCase();
+      const content = payload?.content as { role?: unknown; parts?: TurnContentPart[] } | undefined;
+      const contentRole = typeof content?.role === 'string' ? content.role.toLowerCase() : '';
+      const effectiveRole = author || contentRole;
+      if (effectiveRole === 'user') {
+        const parts: TurnContentPart[] = Array.isArray(content?.parts)
+          ? content.parts
+          : Array.isArray(payload?.parts)
+            ? (payload.parts as TurnContentPart[])
+            : [];
+        const text = extractEventText(payload, ev.text);
+        const attachments = extractTurnAttachments(payload, parts, ev.text);
+        if (text || attachments.length > 0) {
+          activeAfterLast = true;
+        }
+      }
+    }
+  }
+  return {
+    terminalAfterLastStart: sawTerminal && !activeAfterLast,
+    hasActiveStart: activeAfterLast,
+  };
 }
 
 function upsertCommandTimelineItem(
@@ -403,25 +795,65 @@ function mapSessionEventsToTimeline(events: SessionEvent[]): ChatTimelineItem[] 
         }),
       );
     } else if (kind === 'user.message' || (!kind && effectiveRole === 'user')) {
-      if (!text) continue;
+      const parts = Array.isArray((payload?.content as { parts?: TurnContentPart[] } | undefined)?.parts)
+        ? ((payload?.content as { parts?: TurnContentPart[] }).parts as TurnContentPart[])
+        : Array.isArray(payload?.parts)
+          ? (payload.parts as TurnContentPart[])
+          : [];
+      const attachments = extractTurnAttachments(payload, parts, ev.text, `ev-${seq}`);
+      if (!text && attachments.length === 0) continue;
       out.push({
         id: `ev-${seq}`,
         role: 'user',
         content: text,
+        attachments: attachments.length > 0 ? attachments : undefined,
         sequence: seq,
         turnId,
         createdAt,
       });
     } else if (kind === 'assistant.message' || kind === 'message.completed') {
-      if (!text) continue;
+      const parts = Array.isArray((payload?.content as { parts?: TurnContentPart[] } | undefined)?.parts)
+        ? ((payload?.content as { parts?: TurnContentPart[] }).parts as TurnContentPart[])
+        : Array.isArray(payload?.parts)
+          ? (payload.parts as TurnContentPart[])
+          : [];
+      const attachments = extractTurnAttachments(payload, parts, ev.text, `ev-${seq}`);
+      if (!text && attachments.length === 0) continue;
       out.push({
         id: `ev-${seq}`,
         role: 'assistant',
         content: text,
+        attachments: attachments.length > 0 ? attachments : undefined,
         sequence: seq,
         turnId,
         createdAt,
       });
+    } else if (kind === 'file.shared') {
+      const shared = extractFileSharedItem({
+        id: `ev-${seq}`,
+        seq,
+        turnId,
+        createdAt,
+        payload,
+      });
+      if (shared) out.push(shared);
+    } else if (kind === 'image.generated') {
+      const imgObj =
+        payload?.image && typeof payload.image === 'object'
+          ? (payload.image as Record<string, unknown>)
+          : payload;
+      const card = extractImageCardAttachment(imgObj, `ev-${seq}`);
+      if (card) {
+        out.push({
+          id: `ev-${seq}`,
+          role: 'assistant',
+          content: typeof payload?.caption === 'string' ? payload.caption.trim() : '',
+          attachments: [card],
+          sequence: seq,
+          turnId,
+          createdAt,
+        });
+      }
     } else if (kind === 'turn.failed') {
       out.push({
         id: `ev-${seq}`,
@@ -644,22 +1076,36 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   }, []);
 
   const loadSessionEvents = useCallback(
-    async (sid: string, afterSeq?: number) => {
+    async (sid: string, afterSeq?: number, isResync = false) => {
       if (!sid) return;
       try {
         const page = await client.listSessionEvents(sid, afterSeq ? { afterSeq, limit: 200 } : { tail: true, limit: 100 });
-        const mapped = mapSessionEventsToTimeline(page.events || []);
-        setLatestSeq(page.latest_seq || 0);
-        if (afterSeq) {
-          setTimeline((prev) => {
-            const existing = new Set(prev.map((i) => i.id));
-            return [...prev, ...mapped.filter((m) => !existing.has(m.id))];
-          });
+        if (activeSessionRef.current && activeSessionRef.current !== sid) {
+          return;
+        }
+        const events = page.events || [];
+        const mapped = mapSessionEventsToTimeline(events);
+        const lifecycle = analyzeTurnLifecycle(events);
+        const nextLatestSeq = afterSeq || isResync
+          ? Math.max(latestSeqRef.current, page.latest_seq || 0)
+          : (page.latest_seq || 0);
+        latestSeqRef.current = nextLatestSeq;
+        setLatestSeq(nextLatestSeq);
+        if (lifecycle.terminalAfterLastStart) {
+          setActiveTurnSessionId((curr) => (curr === sid ? null : curr));
+        }
+        if (afterSeq || isResync) {
+          if (mapped.length === 0 && !lifecycle.terminalAfterLastStart) {
+            return;
+          }
+          const shouldPruneStreams =
+            lifecycle.terminalAfterLastStart || mapped.some((i) => i.role === 'assistant');
+          setTimeline((prev) => mergeTimelineItems(prev, mapped, undefined, shouldPruneStreams));
         } else {
           setTimeline(mapped);
         }
       } catch {
-        if (!afterSeq) {
+        if (!afterSeq && !isResync) {
           setTimeline([]);
           setLatestSeq(0);
         }
@@ -688,6 +1134,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     const res = await client.listProjects(true).catch(() => ({ projects: [], general_session_count: 0 }));
     setProjects(res.projects || []);
   }, [client]);
+
+  const handleFetchAttachmentBytes = useCallback(
+    (artifactId: string) => client.fetchAttachmentBytes(artifactId),
+    [client],
+  );
 
   const loadWorkspaceData = useCallback(async () => {
     const [personaRes, sessRes, appList, clarList, cmdCatalog, panelList, targetList, projRes] = await Promise.all([
@@ -808,8 +1259,16 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       },
       onSyncRequired: () => {
         if (activeSessionRef.current) {
-          void loadSessionEvents(activeSessionRef.current, latestSeqRef.current || undefined);
+          void loadSessionEvents(activeSessionRef.current, latestSeqRef.current || undefined, true);
         }
+        void client
+          .listSessions({ limit: 50 })
+          .then((res) => {
+            if (Array.isArray(res.sessions)) {
+              setSessions(res.sessions);
+            }
+          })
+          .catch(() => undefined);
         void client.listApprovals().then(setApprovals).catch(() => undefined);
         void client.listClarifications().then(setClarifications).catch(() => undefined);
         void client.listCanvasPanels().then(setCanvasPanels).catch(() => undefined);
@@ -989,12 +1448,18 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             }
           } else if (frame.type === 'message.completed' || frame.type === 'assistant.message') {
             const text = extractEventText(payload);
+            const parts = Array.isArray((payload?.content as { parts?: TurnContentPart[] } | undefined)?.parts)
+              ? ((payload?.content as { parts?: TurnContentPart[] }).parts as TurnContentPart[])
+              : Array.isArray(payload?.parts)
+                ? (payload.parts as TurnContentPart[])
+                : [];
             const turnId = frame.turn_id || '';
-            if (text) {
-              const itemId =
-                typeof frame.session_seq === 'number' && frame.session_seq > 0
-                  ? `ev-${frame.session_seq}`
-                  : `ev-live-${frame.ws_seq || Date.now()}`;
+            const itemId =
+              typeof frame.session_seq === 'number' && frame.session_seq > 0
+                ? `ev-${frame.session_seq}`
+                : `ev-live-${frame.ws_seq || Date.now()}`;
+            const attachments = extractTurnAttachments(payload, parts, undefined, itemId);
+            if (text || attachments.length > 0) {
               setTimeline((prev) =>
                 mergeTimelineItems(
                   prev,
@@ -1003,6 +1468,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                       id: itemId,
                       role: 'assistant',
                       content: text,
+                      attachments: attachments.length > 0 ? attachments : undefined,
                       turnId: turnId || undefined,
                       sequence: frame.session_seq,
                     },
@@ -1010,6 +1476,46 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                   turnId || 'stream',
                 ),
               );
+            }
+          } else if (frame.type === 'image.generated') {
+            const imgObj =
+              payload.image && typeof payload.image === 'object'
+                ? (payload.image as Record<string, unknown>)
+                : payload;
+            const card = extractImageCardAttachment(imgObj, `img-${frame.ws_seq || Date.now()}`);
+            if (card) {
+              const itemId =
+                typeof frame.session_seq === 'number' && frame.session_seq > 0
+                  ? `ev-${frame.session_seq}`
+                  : `img-${card.artifactId || card.id}`;
+              const turnId =
+                frame.turn_id || (typeof payload.turn_id === 'string' && payload.turn_id ? payload.turn_id : undefined);
+              setTimeline((prev) =>
+                mergeTimelineItems(prev, [
+                  {
+                    id: itemId,
+                    role: 'assistant',
+                    content: typeof payload.caption === 'string' ? payload.caption.trim() : '',
+                    attachments: [card],
+                    turnId,
+                    sequence: frame.session_seq,
+                  },
+                ]),
+              );
+            }
+          } else if (frame.type === 'file.shared') {
+            const itemId =
+              typeof frame.session_seq === 'number' && frame.session_seq > 0
+                ? `ev-${frame.session_seq}`
+                : `file-${String(payload.artifact_id || frame.ws_seq || Date.now())}`;
+            const shared = extractFileSharedItem({
+              id: itemId,
+              seq: frame.session_seq,
+              turnId: frame.turn_id,
+              payload,
+            });
+            if (shared) {
+              setTimeline((prev) => mergeTimelineItems(prev, [shared]));
             }
           } else if (
             frame.type === 'tool.requested' ||
@@ -1702,10 +2208,35 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     if (!activeSessionId) setActiveSessionId(sid);
 
     const localId = `local-${Date.now()}`;
-    if (payload.text) {
+    const optimisticAttachments: ChatAttachmentItem[] =
+      payload.attachments && payload.attachments.length > 0
+        ? payload.attachments.map((att) => {
+            const mediaType = att.media_type || (att.kind === 'image' ? 'image/png' : 'application/octet-stream');
+            return {
+              id: att.primary_artifact_id,
+              artifactId: att.primary_artifact_id,
+              filename: att.filename || att.primary_artifact_id,
+              mediaType,
+              sizeBytes: att.size_bytes,
+              isImage: isSafeRasterImageMime(mediaType),
+            };
+          })
+        : payload.attachmentIds.map((id) => ({
+            id,
+            artifactId: id,
+            filename: id,
+            mediaType: 'application/octet-stream',
+            isImage: false,
+          }));
+    if (payload.text || optimisticAttachments.length > 0) {
       setTimeline((prev) => [
         ...prev,
-        { id: localId, role: 'user', content: payload.text },
+        {
+          id: localId,
+          role: 'user',
+          content: payload.text,
+          attachments: optimisticAttachments.length > 0 ? optimisticAttachments : undefined,
+        },
       ]);
     }
     setActiveTurnSessionId(sid);
@@ -2895,6 +3426,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               }
             }}
             onUploadAttachment={(file) => client.uploadAttachment(activeSessionId, file)}
+            authMode={client.bridge.mode}
+            onFetchAttachmentBytes={handleFetchAttachmentBytes}
             onSubmit={handleSendMessage}
             onCancelTurn={async () => {
               if (!activeSessionId) return;

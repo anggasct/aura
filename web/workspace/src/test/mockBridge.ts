@@ -138,6 +138,60 @@ export class MockRuntimeBridge implements RuntimeBridge {
     };
   }
 
+  async requestBinary(path: string, options: BridgeRequestOptions = {}) {
+    const method = (options.method || 'GET').toUpperCase();
+    const headers = { ...(options.headers || {}) };
+    if (options.oneTimeBearer) {
+      headers.Authorization = `Bearer ${options.oneTimeBearer}`;
+    }
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && this.csrfToken && !options.oneTimeBearer) {
+      headers['X-Aura-CSRF'] = this.csrfToken;
+    }
+    this.calls.push({ path, method, headers, body: options.body, keepalive: options.keepalive });
+    const res = this.routes(path, method, options.body, headers);
+    if (res instanceof AuraApiError) {
+      return {
+        status: res.status,
+        headers: new Headers(),
+        bytes: new Uint8Array(),
+      };
+    }
+    if (res instanceof Uint8Array || ArrayBuffer.isView(res)) {
+      const view = res as ArrayBufferView;
+      return {
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/octet-stream' }),
+        bytes: new Uint8Array(view.buffer, view.byteOffset, view.byteLength),
+      };
+    }
+    if (res instanceof ArrayBuffer) {
+      return {
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/octet-stream' }),
+        bytes: new Uint8Array(res),
+      };
+    }
+    if (
+      res &&
+      typeof res === 'object' &&
+      'bytes' in res &&
+      ((res as { bytes?: unknown }).bytes instanceof Uint8Array || ArrayBuffer.isView((res as { bytes?: unknown }).bytes))
+    ) {
+      const typed = res as { bytes: ArrayBufferView; contentType?: string; status?: number };
+      return {
+        status: typed.status ?? 200,
+        headers: new Headers({ 'content-type': typed.contentType || 'application/octet-stream' }),
+        bytes: new Uint8Array(typed.bytes.buffer, typed.bytes.byteOffset, typed.bytes.byteLength),
+      };
+    }
+    const textVal = typeof res === 'string' ? res : JSON.stringify(res ?? {});
+    return {
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/octet-stream' }),
+      bytes: new TextEncoder().encode(textVal),
+    };
+  }
+
   async request<T>(path: string, options: BridgeRequestOptions = {}): Promise<T> {
     const resp = await this.requestRaw(path, options);
     if (resp.status >= 400) {

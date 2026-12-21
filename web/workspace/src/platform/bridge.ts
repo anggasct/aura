@@ -14,6 +14,7 @@ import {
   buildConfigApplyMessage,
   buildOperationUnlockMessage,
   buildReviewerResumeMessage,
+  base64ToBytes,
   bytesToBase64,
   generateRandomHex,
   signPayloadP256,
@@ -173,6 +174,10 @@ export interface RuntimeBridge {
     path: string,
     options?: BridgeRequestOptions,
   ): Promise<{ status: number; headers: Headers; text: () => Promise<string>; json: <T>() => Promise<T> }>;
+  requestBinary(
+    path: string,
+    options?: BridgeRequestOptions,
+  ): Promise<{ status: number; headers: Headers; bytes: Uint8Array }>;
   connectRealtime(listeners: RealtimeListeners): RealtimeTransport;
   signUnlockChallenge(req: UnlockSignRequest): Promise<UnlockProof>;
   notify(title: string, body: string, deepLink?: string): void;
@@ -254,6 +259,33 @@ export class WebRuntimeBridge implements RuntimeBridge {
       headers: resp.headers,
       text: () => resp.text(),
       json: <T>() => resp.json() as Promise<T>,
+    };
+  }
+
+  async requestBinary(
+    path: string,
+    options: BridgeRequestOptions = {},
+  ): Promise<{ status: number; headers: Headers; bytes: Uint8Array }> {
+    const method = (options.method || 'GET').toUpperCase();
+    const headers = new Headers(options.headers);
+    if (options.oneTimeBearer) {
+      headers.set('Authorization', `Bearer ${options.oneTimeBearer}`);
+    }
+    if (MUTATING_METHODS.has(method) && this.csrfToken && !options.oneTimeBearer) {
+      headers.set('X-Aura-CSRF', this.csrfToken);
+    }
+    const resp = await fetch(path, {
+      method,
+      headers,
+      body: options.body ?? undefined,
+      credentials: 'include',
+      keepalive: options.keepalive,
+    });
+    const buf = await resp.arrayBuffer();
+    return {
+      status: resp.status,
+      headers: resp.headers,
+      bytes: new Uint8Array(buf),
     };
   }
 
@@ -443,6 +475,53 @@ export class TauriRuntimeBridge implements RuntimeBridge {
       headers,
       text: async () => res.body,
       json: async <T>() => JSON.parse(res.body) as T,
+    };
+  }
+
+  async requestBinary(
+    path: string,
+    options: BridgeRequestOptions = {},
+  ): Promise<{ status: number; headers: Headers; bytes: Uint8Array }> {
+    const profileId = await this.resolveActiveProfileId();
+    const method = (options.method || 'GET').toUpperCase();
+    let body: string | null = null;
+    let bodyBase64: string | null = null;
+    if (typeof options.body === 'string') {
+      body = options.body;
+    } else if (options.body instanceof Uint8Array) {
+      bodyBase64 = bytesToBase64(options.body);
+    } else if (options.body instanceof ArrayBuffer) {
+      bodyBase64 = bytesToBase64(options.body);
+    } else if (ArrayBuffer.isView(options.body)) {
+      bodyBase64 = bytesToBase64(
+        new Uint8Array(options.body.buffer, options.body.byteOffset, options.body.byteLength),
+      );
+    }
+    const res = await this.invoke<{
+      status: number;
+      headers?: Record<string, string>;
+      body?: string;
+      body_base64?: string;
+    }>('api_request', {
+      input: {
+        profile_id: profileId,
+        method,
+        path,
+        headers: options.headers || {},
+        body,
+        body_base64: bodyBase64,
+        response_encoding: 'base64',
+      },
+    });
+    const headers = new Headers(res.headers || {});
+    const bytes =
+      typeof res.body_base64 === 'string'
+        ? base64ToBytes(res.body_base64)
+        : new TextEncoder().encode(res.body || '');
+    return {
+      status: res.status,
+      headers,
+      bytes,
     };
   }
 

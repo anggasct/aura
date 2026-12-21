@@ -168,7 +168,25 @@ pub struct ApiRequestInput {
     #[serde(default)]
     pub body_base64: Option<String>,
     #[serde(default)]
+    pub response_encoding: Option<String>,
+    #[serde(default)]
     pub skip_identity_cache: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponseEncoding {
+    Utf8,
+    Base64,
+}
+
+fn parse_response_encoding(raw: Option<&str>) -> Result<ResponseEncoding, DesktopError> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("utf8") => Ok(ResponseEncoding::Utf8),
+        Some("base64") => Ok(ResponseEncoding::Base64),
+        Some(_) => Err(DesktopError::invalid_argument(
+            "unsupported response_encoding; expected utf8 or base64",
+        )),
+    }
 }
 
 pub fn decode_api_request_body(
@@ -199,6 +217,8 @@ pub struct ApiResponseOutput {
     pub status: u16,
     pub headers: HashMap<String, String>,
     pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_base64: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -691,6 +711,7 @@ impl TransportService {
                 headers,
                 body: Some(body),
                 body_base64: None,
+                response_encoding: None,
                 skip_identity_cache: false,
             },
         )
@@ -712,6 +733,7 @@ impl TransportService {
         let method = Method::from_bytes(input.method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| DesktopError::invalid_argument("invalid HTTP method"))?;
         let request_body = decode_api_request_body(input.body, input.body_base64)?;
+        let response_encoding = parse_response_encoding(input.response_encoding.as_deref())?;
         let pinned = self.resolve_authoritative_fingerprint(profile)?;
 
         self.ensure_identity_verified(
@@ -774,11 +796,15 @@ impl TransportService {
             }
             buf.extend_from_slice(&chunk);
         }
-        let body = String::from_utf8_lossy(&buf).into_owned();
+        let (body, body_base64) = match response_encoding {
+            ResponseEncoding::Utf8 => (String::from_utf8_lossy(&buf).into_owned(), None),
+            ResponseEncoding::Base64 => (String::new(), Some(BASE64.encode(&buf))),
+        };
         Ok(ApiResponseOutput {
             status,
             headers: resp_headers,
             body,
+            body_base64,
         })
     }
 
@@ -1218,6 +1244,7 @@ mod tests {
                     headers: HashMap::new(),
                     body: None,
                     body_base64: None,
+                    response_encoding: None,
                     skip_identity_cache: false,
                 },
             )
@@ -1248,5 +1275,108 @@ mod tests {
 
         transport.disconnect_profile("prof_a", true).unwrap();
         assert!(mem.snapshot_keys().is_empty());
+    }
+
+    #[tokio::test]
+    async fn api_request_base64_response_preserves_binary_sha256() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let png_bytes = vec![
+            0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0xed, 0x80, 0x81,
+        ];
+        let expected_sha = hex::encode(Sha256::digest(&png_bytes));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve_bytes = png_bytes.clone();
+        let server_task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 2048];
+            let _ = stream.read(&mut req_buf).await;
+            let len = serve_bytes.len();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: image/png\r\n\
+                 Content-Length: {len}\r\n\
+                 Connection: close\r\n\r\n"
+            );
+            stream.write_all(header.as_bytes()).await.unwrap();
+            stream.write_all(&serve_bytes).await.unwrap();
+            stream.shutdown().await.unwrap();
+        });
+
+        let base_url = format!("http://{addr}");
+        let fp = format!("sha256:{}", "c".repeat(64));
+        let mem = Arc::new(crate::keychain::MemorySecretStore::new());
+        let keychain = KeychainService::new(mem);
+        keychain
+            .store_bearer_token("prof_bin", "aura_dev_bin")
+            .unwrap();
+        keychain.store_pinned_fingerprint("prof_bin", &fp).unwrap();
+        let transport = TransportService::new(keychain).unwrap();
+        transport.record_verified("prof_bin", &base_url, &fp);
+
+        let profile = DesktopProfile {
+            id: "prof_bin".to_string(),
+            name: "Binary Test".to_string(),
+            mode: crate::profiles::ConnectionMode::Local,
+            base_url,
+            workspace_path: None,
+            mesh_remote_url: None,
+            device_id: Some("dev_bin".to_string()),
+            pinned_fingerprint: Some(fp),
+            device_role: crate::profiles::DeviceRole::Companion,
+            remote_exec_enabled: false,
+            workspaces: Vec::new(),
+            primary_station_url: None,
+            created_at: "2026-12-21T00:00:00Z".to_string(),
+            updated_at: "2026-12-21T00:00:00Z".to_string(),
+        };
+
+        let invalid = transport
+            .api_request(
+                &profile,
+                ApiRequestInput {
+                    profile_id: "prof_bin".to_string(),
+                    method: "GET".to_string(),
+                    path: "/v1/app/attachments/art_1".to_string(),
+                    headers: HashMap::new(),
+                    body: None,
+                    body_base64: None,
+                    response_encoding: Some("hex".to_string()),
+                    skip_identity_cache: false,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.code, ErrorCode::InvalidArgument);
+
+        let resp = transport
+            .api_request(
+                &profile,
+                ApiRequestInput {
+                    profile_id: "prof_bin".to_string(),
+                    method: "GET".to_string(),
+                    path: "/v1/app/attachments/art_1".to_string(),
+                    headers: HashMap::new(),
+                    body: None,
+                    body_base64: None,
+                    response_encoding: Some("base64".to_string()),
+                    skip_identity_cache: false,
+                },
+            )
+            .await
+            .unwrap();
+
+        server_task.await.unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, "");
+        let ct = resp.headers.get("content-type").map(String::as_str);
+        assert_eq!(ct, Some("image/png"));
+        let decoded = BASE64.decode(resp.body_base64.unwrap()).unwrap();
+        assert_eq!(decoded, png_bytes);
+        let actual_sha = hex::encode(Sha256::digest(&decoded));
+        assert_eq!(actual_sha, expected_sha);
     }
 }

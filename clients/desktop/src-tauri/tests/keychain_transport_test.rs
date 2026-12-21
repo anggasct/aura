@@ -253,6 +253,7 @@ async fn keychain_zero_leak_pairing_and_proxied_api_request() {
                 headers: spoof_headers,
                 body: None,
                 body_base64: None,
+                response_encoding: None,
                 skip_identity_cache: false,
             },
         )
@@ -273,6 +274,7 @@ async fn keychain_zero_leak_pairing_and_proxied_api_request() {
                 headers: HashMap::new(),
                 body: None,
                 body_base64: None,
+                response_encoding: None,
                 skip_identity_cache: false,
             },
         )
@@ -707,6 +709,7 @@ async fn proxied_api_request_decodes_body_base64_matching_sha256() {
                 headers: HashMap::new(),
                 body: None,
                 body_base64: Some("not!valid!base64".to_string()),
+                response_encoding: None,
                 skip_identity_cache: false,
             },
         )
@@ -727,6 +730,7 @@ async fn proxied_api_request_decodes_body_base64_matching_sha256() {
                 headers,
                 body: None,
                 body_base64: Some(BASE64.encode(&raw_bytes)),
+                response_encoding: None,
                 skip_identity_cache: false,
             },
         )
