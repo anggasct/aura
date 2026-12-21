@@ -176,7 +176,7 @@ func (e *stepExecution) driveStep(ctx context.Context, step *StepSpec) {
 			e.exhaustBudget(ctx, step, update.Attempt, "max_tokens")
 			return
 		}
-		if update.ErrorCode == "" {
+		if update.Status == StepSucceeded && update.ErrorCode == "" {
 			if err := e.sinkOutput(ctx, update); err != nil {
 				if terminalErr := e.terminal(ctx, step.ID, &stepUpdate{Status: StepFailed, Attempt: update.Attempt, ErrorCode: string(ErrorCodeStepFailed), Detail: err.Error(), EndedAt: nowPtr()}); terminalErr != nil {
 					err = errors.Join(err, terminalErr)
@@ -190,6 +190,9 @@ func (e *stepExecution) driveStep(ctx context.Context, step *StepSpec) {
 			}
 			e.recordSuccess(step.ID, update)
 			return
+		}
+		if update.ErrorCode == "" {
+			update.ErrorCode = string(ErrorCodeStepFailed)
 		}
 		if attempt >= step.Retry.Attempts || finalFailure(update.ErrorCode) {
 			if err := e.terminal(ctx, step.ID, update); err != nil {
@@ -307,7 +310,7 @@ func (e *stepExecution) runWaitStepSerial(ctx context.Context, step *StepSpec, a
 	e.resumeRun(ctx, step.ID)
 	switch {
 	case !ok:
-		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: "", EndedAt: nowPtr(), Detail: errWaitCancelled.Error()}
+		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(waitCancelErrorCode(ctx)), EndedAt: nowPtr(), Detail: errWaitCancelled.Error()}
 	case timedOut:
 		return &stepUpdate{
 			Status:    StepFailed,
@@ -336,7 +339,7 @@ func (e *stepExecution) runApprovalStepSerial(ctx context.Context, step *StepSpe
 	payload, timedOut, ok := e.invocation.Wait(ctx, "approval."+step.ID, step.Timeout)
 	e.resumeRun(ctx, step.ID)
 	if !ok {
-		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, EndedAt: nowPtr(), Detail: errWaitCancelled.Error()}
+		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(waitCancelErrorCode(ctx)), EndedAt: nowPtr(), Detail: errWaitCancelled.Error()}
 	}
 	if timedOut {
 		return &stepUpdate{

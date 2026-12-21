@@ -253,8 +253,68 @@ func TestClaimSetupOwnerPersistsAppChannelEnabledInConfigActive(t *testing.T) {
 	if enabled, _ := appMap["enabled"].(bool); !enabled {
 		t.Fatalf("channels.app.enabled = %v, want true in snapshot %s", appMap["enabled"], rev.SnapshotJSON)
 	}
-	if baseURL, _ := appMap["public_base_url"].(string); baseURL != "http://127.0.0.1:8285" {
-		t.Fatalf("channels.app.public_base_url = %q, want http://127.0.0.1:8285 in snapshot %s", baseURL, rev.SnapshotJSON)
+	if baseURL, _ := appMap["public_base_url"].(string); baseURL != "http://localhost:8285" {
+		t.Fatalf("channels.app.public_base_url = %q, want http://localhost:8285 in snapshot %s", baseURL, rev.SnapshotJSON)
+	}
+}
+
+func TestResolveSetupBaseURLAndWebAuthnOriginLoopback(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name          string
+		publicBaseURL string
+		listenAddr    string
+		wantBaseURL   string
+		wantRPID      string
+		wantOrigin    string
+	}{
+		{
+			name:        "ipv4 loopback uses localhost",
+			listenAddr:  "127.0.0.1:8285",
+			wantBaseURL: "http://localhost:8285",
+			wantRPID:    "localhost",
+			wantOrigin:  "http://localhost:8285",
+		},
+		{
+			name:        "non-default ipv4 loopback subnet uses localhost",
+			listenAddr:  "127.0.0.2:9000",
+			wantBaseURL: "http://localhost:9000",
+			wantRPID:    "localhost",
+			wantOrigin:  "http://localhost:9000",
+		},
+		{
+			name:        "ipv6 loopback uses localhost",
+			listenAddr:  "[::1]:8285",
+			wantBaseURL: "http://localhost:8285",
+			wantRPID:    "localhost",
+			wantOrigin:  "http://localhost:8285",
+		},
+		{
+			name:        "wildcard bind uses localhost",
+			listenAddr:  "0.0.0.0:8285",
+			wantBaseURL: "http://localhost:8285",
+			wantRPID:    "localhost",
+			wantOrigin:  "http://localhost:8285",
+		},
+		{
+			name:          "explicit public base url preserved",
+			publicBaseURL: "https://aura.example.com/",
+			listenAddr:    "127.0.0.1:8285",
+			wantBaseURL:   "https://aura.example.com",
+			wantRPID:      "aura.example.com",
+			wantOrigin:    "https://aura.example.com",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResolveSetupBaseURL(tc.publicBaseURL, tc.listenAddr); got != tc.wantBaseURL {
+				t.Fatalf("ResolveSetupBaseURL(%q, %q) = %q, want %q", tc.publicBaseURL, tc.listenAddr, got, tc.wantBaseURL)
+			}
+			rpID, origins := ResolveWebAuthnOrigin(tc.publicBaseURL, tc.listenAddr)
+			if rpID != tc.wantRPID || len(origins) != 1 || origins[0] != tc.wantOrigin {
+				t.Fatalf("ResolveWebAuthnOrigin(%q, %q) = (%q, %v), want (%q, [%q])", tc.publicBaseURL, tc.listenAddr, rpID, origins, tc.wantRPID, tc.wantOrigin)
+			}
+		})
 	}
 }
 

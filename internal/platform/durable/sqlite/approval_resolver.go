@@ -241,7 +241,7 @@ func (r *ApprovalResolver) Resolve(ctx context.Context, req *durable.ResolveAppr
 		if effectiveMsgID == "" {
 			effectiveMsgID = req.DeliveryMessageID
 		}
-		needsClose := effectiveMsgID != "" || hasUnclosed
+		needsClose := effectiveMsgID != "" || hasUnclosed || (r.closer != nil && (card.Channel == durable.ApprovalChannelApp || req.Channel == durable.ApprovalChannelApp))
 		scrubbed := durable.ScrubbedApprovalCardText(
 			card.ToolName, card.ToolVersion, durable.ApprovalCardStateResolved, decision,
 			card.ArgumentsDigest, card.PreviewDigest,
@@ -476,7 +476,7 @@ func (r *ApprovalResolver) markCardTerminalTx(outerCtx, txCtx context.Context, c
 	if effectiveMsgID == "" {
 		effectiveMsgID = deliveryMessageID
 	}
-	needsClose := effectiveMsgID != "" || hasUnclosed
+	needsClose := effectiveMsgID != "" || hasUnclosed || (r.closer != nil && card.Channel == durable.ApprovalChannelApp)
 	scrubbed := durable.ScrubbedApprovalCardText(
 		card.ToolName, card.ToolVersion, state, card.Decision,
 		card.ArgumentsDigest, card.PreviewDigest,

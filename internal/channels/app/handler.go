@@ -1681,6 +1681,10 @@ func (h *Handler) handlePatchSession(w http.ResponseWriter, r *http.Request, dev
 			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "sandbox_mode must be enforce, none, or empty")
 			return
 		}
+		if v == string(security.SandboxModeNone) && !hasTTL && !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "permanent sandbox_mode=none requires config_admin capability or a bounded sandbox_ttl")
+			return
+		}
 	}
 	if hasTTL {
 		d, err := time.ParseDuration(strings.TrimSpace(body.SandboxTTL))

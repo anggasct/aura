@@ -533,8 +533,8 @@ func TestSerialDriveStillCancelsACancelledRun(t *testing.T) {
 		t.Errorf("run status = %s, want %s", status, RunCancelled)
 	}
 	step := host.steps(run.id)["hold"]
-	if step == nil || step.Status != StepFailed || step.ErrorCode != "" {
-		t.Errorf("wait step = %+v, want failed without an error code", step)
+	if step == nil || step.Status != StepFailed || step.ErrorCode != string(ErrorCodeStepFailed) {
+		t.Errorf("wait step = %+v, want failed with %s", step, ErrorCodeStepFailed)
 	}
 }
 

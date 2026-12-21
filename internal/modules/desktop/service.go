@@ -47,21 +47,22 @@ type ApprovalCardCreator interface {
 }
 
 type ServiceDeps struct {
-	Config         Config
-	Store          *Store
-	VirtualBackend DesktopBackend
-	NodeBackend    DesktopBackend
-	NodeInspector  NodeDeviceInspector
-	Artifacts      storage.ArtifactStore
-	ApprovalCards  ApprovalCardCreator
-	SecretSource   secret.Source
-	VaultResolver  VaultSecretResolver
-	Classifier     CommitClassifier
-	DoomDetector   DoomLoopDetector
-	Hub            *turn.SessionHub
-	Telemetry      *telemetryRecorder
-	Logger         *slog.Logger
-	Now            func() time.Time
+	Config           Config
+	Store            *Store
+	VirtualBackend   DesktopBackend
+	NodeBackend      DesktopBackend
+	NodeInspector    NodeDeviceInspector
+	Artifacts        storage.ArtifactStore
+	ApprovalCards    ApprovalCardCreator
+	OnApprovalOpened func(ctx context.Context, card *durable.ApprovalCard)
+	SecretSource     secret.Source
+	VaultResolver    VaultSecretResolver
+	Classifier       CommitClassifier
+	DoomDetector     DoomLoopDetector
+	Hub              *turn.SessionHub
+	Telemetry        *telemetryRecorder
+	Logger           *slog.Logger
+	Now              func() time.Time
 }
 
 type pendingPolicyGrant struct {
@@ -70,22 +71,23 @@ type pendingPolicyGrant struct {
 }
 
 type Service struct {
-	cfg            Config
-	store          *Store
-	virtualBackend DesktopBackend
-	nodeBackend    DesktopBackend
-	nodeInspector  NodeDeviceInspector
-	artifacts      storage.ArtifactStore
-	approvalCards  ApprovalCardCreator
-	secretSource   secret.Source
-	vaultResolver  VaultSecretResolver
-	classifier     CommitClassifier
-	doomDetector   DoomLoopDetector
-	rateLimiter    *actionRateLimiter
-	hub            *turn.SessionHub
-	telemetry      *telemetryRecorder
-	logger         *slog.Logger
-	now            func() time.Time
+	cfg              Config
+	store            *Store
+	virtualBackend   DesktopBackend
+	nodeBackend      DesktopBackend
+	nodeInspector    NodeDeviceInspector
+	artifacts        storage.ArtifactStore
+	approvalCards    ApprovalCardCreator
+	onApprovalOpened func(ctx context.Context, card *durable.ApprovalCard)
+	secretSource     secret.Source
+	vaultResolver    VaultSecretResolver
+	classifier       CommitClassifier
+	doomDetector     DoomLoopDetector
+	rateLimiter      *actionRateLimiter
+	hub              *turn.SessionHub
+	telemetry        *telemetryRecorder
+	logger           *slog.Logger
+	now              func() time.Time
 
 	mu              sync.Mutex
 	sessions        map[string]*activeSession
@@ -119,24 +121,25 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		doom = NewDoomLoopDetector(deps.Config.Safety.DoomLoopWindow, deps.Config.Safety.DoomLoopRepeatLimit)
 	}
 	return &Service{
-		cfg:             deps.Config,
-		store:           deps.Store,
-		virtualBackend:  deps.VirtualBackend,
-		nodeBackend:     deps.NodeBackend,
-		nodeInspector:   deps.NodeInspector,
-		artifacts:       deps.Artifacts,
-		approvalCards:   deps.ApprovalCards,
-		secretSource:    deps.SecretSource,
-		vaultResolver:   deps.VaultResolver,
-		classifier:      classifier,
-		doomDetector:    doom,
-		rateLimiter:     newActionRateLimiter(deps.Config.Safety.MaxActionsPerMinute, now),
-		hub:             deps.Hub,
-		telemetry:       deps.Telemetry,
-		logger:          logger,
-		now:             now,
-		sessions:        make(map[string]*activeSession),
-		pendingPolicies: make(map[string]pendingPolicyGrant),
+		cfg:              deps.Config,
+		store:            deps.Store,
+		virtualBackend:   deps.VirtualBackend,
+		nodeBackend:      deps.NodeBackend,
+		nodeInspector:    deps.NodeInspector,
+		artifacts:        deps.Artifacts,
+		approvalCards:    deps.ApprovalCards,
+		onApprovalOpened: deps.OnApprovalOpened,
+		secretSource:     deps.SecretSource,
+		vaultResolver:    deps.VaultResolver,
+		classifier:       classifier,
+		doomDetector:     doom,
+		rateLimiter:      newActionRateLimiter(deps.Config.Safety.MaxActionsPerMinute, now),
+		hub:              deps.Hub,
+		telemetry:        deps.Telemetry,
+		logger:           logger,
+		now:              now,
+		sessions:         make(map[string]*activeSession),
+		pendingPolicies:  make(map[string]pendingPolicyGrant),
 	}, nil
 }
 
@@ -1182,6 +1185,9 @@ func (s *Service) RequestNodePolicyUpdate(ctx context.Context, policy *NodePolic
 	}
 	s.pendingPolicies[approvalID] = pendingPolicyGrant{policy: cp, expiresAt: expiresAt}
 	s.mu.Unlock()
+	if s.onApprovalOpened != nil {
+		s.onApprovalOpened(ctx, card)
+	}
 
 	return PendingPolicyResponse{
 		ApprovalID:   approvalID,

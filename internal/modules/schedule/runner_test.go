@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1265,4 +1266,153 @@ func TestJobSpecsNeedExactlyOneTarget(t *testing.T) {
 	if _, err := service.Create(t.Context(), &spec); err != nil {
 		t.Fatalf("workflow job: %v", err)
 	}
+}
+
+type toggleHaltGate struct {
+	halted atomic.Bool
+}
+
+func (g *toggleHaltGate) IsHalted(context.Context, string) (bool, error) {
+	return g.halted.Load(), nil
+}
+
+type sleepHookInvocation struct {
+	payload []byte
+	onSleep func(d time.Duration) error
+}
+
+func (i *sleepHookInvocation) Run() durable.RunRef {
+	return durable.RunRef{Key: "sleep-hook-key"}
+}
+func (i *sleepHookInvocation) Payload() []byte                               { return i.payload }
+func (i *sleepHookInvocation) Timer(time.Duration) <-chan time.Time          { return make(chan time.Time) }
+func (i *sleepHookInvocation) Signal(context.Context, string) ([]byte, bool) { return nil, false }
+func (i *sleepHookInvocation) Wait(context.Context, string, time.Duration) (payload []byte, timedOut, ok bool) {
+	return nil, false, false
+}
+func (i *sleepHookInvocation) WaitUntil(context.Context, string, time.Time) (payload []byte, timedOut, ok bool) {
+	return nil, false, false
+}
+func (i *sleepHookInvocation) Sleep(d time.Duration) error {
+	if i.onSleep != nil {
+		return i.onSleep(d)
+	}
+	return nil
+}
+func (i *sleepHookInvocation) RunAction(ctx context.Context, _ string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+	return fn(ctx)
+}
+
+func TestRunner_EmergencyHaltActivatedDuringSleepAbortsExecution(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	baseNow := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	fireTime := baseNow.Add(5 * time.Minute)
+
+	store := newFakeJobStore()
+	svc, err := NewService(store)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	job, err := svc.Create(ctx, &JobSpec{
+		Name:              "halt-during-sleep",
+		CronExpression:    "*/5 * * * *",
+		Timezone:          "UTC",
+		Prompt:            "run periodic check",
+		Context:           "full",
+		OriginChannel:     "app",
+		OriginDestination: "default",
+		OverlapPolicy:     OverlapQueueOne,
+	})
+	if err != nil {
+		t.Fatalf("Create job: %v", err)
+	}
+
+	turns := &fakeTurnRunner{}
+	notify := &fakeNotifier{}
+	starter := &recordingStarter{}
+	gate := &toggleHaltGate{}
+
+	runner, err := NewRunner(&RunnerDeps{
+		Jobs:     store,
+		Turns:    turns,
+		Notify:   notify,
+		Starter:  starter,
+		HaltGate: gate,
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	now := baseNow
+	runner.now = func() time.Time { return now }
+
+	payload, err := json.Marshal(firePayload{
+		JobID:      job.ID,
+		Instant:    fireTime,
+		Expression: job.CronExpression,
+		Timezone:   job.Timezone,
+		Chain:      true,
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	t.Run("halt activated during initial inv.Sleep aborts before dispatch", func(t *testing.T) {
+		gate.halted.Store(false)
+		now = baseNow
+		inv := &sleepHookInvocation{
+			payload: payload,
+			onSleep: func(time.Duration) error {
+				now = fireTime
+				gate.halted.Store(true)
+				return nil
+			},
+		}
+		err := runner.Handle(ctx, inv)
+		if !fault.HasCode(err, ErrorCodeUnavailable) {
+			t.Fatalf("Handle err = %v, want %s", err, ErrorCodeUnavailable)
+		}
+		if got := len(turns.requests()); got != 0 {
+			t.Fatalf("turn requests = %d, want 0 after halt during sleep", got)
+		}
+	})
+
+	t.Run("halt activated during overlap inv.Sleep aborts before dispatch", func(t *testing.T) {
+		gate.halted.Store(false)
+		now = fireTime
+		activeOcc := Occurrence{
+			ID:              "occ-active-overlap",
+			JobID:           job.ID,
+			JobVersion:      job.Version,
+			ScheduledForUTC: fireTime.Add(-5 * time.Minute),
+			State:           OccurrenceFired,
+			CreatedAt:       baseNow,
+			UpdatedAt:       baseNow,
+		}
+		if err := store.RecordFire(ctx, &activeOcc); err != nil {
+			t.Fatalf("RecordFire active: %v", err)
+		}
+		sleepCalls := 0
+		inv := &sleepHookInvocation{
+			payload: payload,
+			onSleep: func(time.Duration) error {
+				sleepCalls++
+				if sleepCalls == 2 {
+					gate.halted.Store(true)
+				}
+				return nil
+			},
+		}
+		err := runner.Handle(ctx, inv)
+		if !fault.HasCode(err, ErrorCodeUnavailable) {
+			t.Fatalf("Handle overlap err = %v, want %s", err, ErrorCodeUnavailable)
+		}
+		if sleepCalls < 2 {
+			t.Fatalf("sleepCalls = %d, want >= 2 (initial + overlap sleep)", sleepCalls)
+		}
+		if got := len(turns.requests()); got != 0 {
+			t.Fatalf("turn requests = %d, want 0 after halt during overlap sleep", got)
+		}
+	})
 }

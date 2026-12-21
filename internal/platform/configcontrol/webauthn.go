@@ -181,6 +181,38 @@ func (r *webAuthnRegStore) consume(challenge, deviceID, ownerID string, now time
 	return nil
 }
 
+func isLoopbackOrWildcardHost(host string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if trimmed == "localhost" || trimmed == "0.0.0.0" || trimmed == "::" {
+		return true
+	}
+	ip := net.ParseIP(trimmed)
+	return ip != nil && ip.IsLoopback()
+}
+
+func ResolveSetupBaseURL(publicBaseURL, listenAddr string) string {
+	if raw := strings.TrimRight(strings.TrimSpace(publicBaseURL), "/"); raw != "" {
+		return raw
+	}
+	addr := strings.TrimSpace(listenAddr)
+	if addr == "" {
+		addr = "127.0.0.1:8285"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || strings.TrimSpace(host) == "" {
+		host = "localhost"
+		port = "8285"
+	}
+	host = strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if isLoopbackOrWildcardHost(host) {
+		host = "localhost"
+	}
+	if port == "" || port == "80" {
+		return "http://" + host
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
 func ResolveWebAuthnOrigin(publicBaseURL, listenAddr string) (rpID string, origins []string) {
 	if raw := strings.TrimSpace(publicBaseURL); raw != "" {
 		if parsed, err := url.Parse(raw); err == nil && parsed.Hostname() != "" {
@@ -208,8 +240,8 @@ func ResolveWebAuthnOrigin(publicBaseURL, listenAddr string) (rpID string, origi
 		host = "localhost"
 		port = "8285"
 	}
-	host = strings.ToLower(strings.TrimSpace(host))
-	if host == "127.0.0.1" || host == "0.0.0.0" || host == "::" || host == "::1" || host == "localhost" {
+	host = strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if isLoopbackOrWildcardHost(host) {
 		host = "localhost"
 	}
 	if port == "" || port == "80" {

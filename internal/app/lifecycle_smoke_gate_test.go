@@ -838,3 +838,148 @@ func TestLifecycleSmokeGateRealServerRestartConfigAndVisionTurn(t *testing.T) {
 
 	stop2()
 }
+
+func TestLifecycleSmokeGateSetupClaimImmediateRestartSurvives(t *testing.T) {
+	restoreDefaultLogger(t)
+	ctx := t.Context()
+
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "data")
+	bootstrapAddr := reserveLoopbackAddr(t)
+	healthAddr := reserveLoopbackAddr(t)
+
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("AURA_CONFIG", "")
+	t.Setenv("AURA_STORAGE_PATH", dataDir)
+	t.Setenv("AURA_BOOTSTRAP_LISTEN", bootstrapAddr)
+	t.Setenv("AURA_HEALTH_LISTEN", healthAddr)
+	t.Setenv("AURA_TEST_IMMEDIATE_RESTART_KEY", "immediate-restart-placeholder-key")
+	seedStorageIfAbsent(t, dataDir)
+
+	loaded1, err := appconfig.Load("")
+	if err != nil {
+		t.Fatalf("zero-YAML appconfig.Load: %v", err)
+	}
+	if !loaded1.DefaultGenerated || loaded1.Path != "" {
+		t.Fatalf("zero-YAML load = (DefaultGenerated=%v, Path=%q), want (true, \"\")", loaded1.DefaultGenerated, loaded1.Path)
+	}
+	bootstrapRef, err := secret.ParseRef("env://AURA_TEST_IMMEDIATE_RESTART_KEY")
+	if err != nil {
+		t.Fatalf("ParseRef: %v", err)
+	}
+	loaded1.Config.Skills = nil
+	loaded1.Config.Models.Definitions["primary"] = model.Definition{
+		Protocol:  model.ProtocolOpenAIChatCompat,
+		Model:     "bootstrap-model",
+		BaseURL:   "http://127.0.0.1:11434/v1",
+		APIKeyRef: bootstrapRef,
+		Capabilities: model.Capabilities{
+			ContextTokens: 128000,
+			Tokenizer:     "o200k_base",
+			EgressZone:    model.EgressZoneLocal,
+		},
+	}
+
+	built1, addr1, stop1 := startLifecycleServer(t, &loaded1)
+	baseURL1 := "http://" + addr1
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	ccStore, err := configcontrol.NewStore(built1.db, configcontrol.StoreOptions{})
+	if err != nil {
+		t.Fatalf("configcontrol.NewStore: %v", err)
+	}
+	setupToken, _, err := ccStore.IssueSetupToken(ctx)
+	if err != nil {
+		t.Fatalf("IssueSetupToken: %v", err)
+	}
+	ownerPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	claimResp := doE2EJSON(t, client, http.MethodPost, baseURL1+"/v1/app/setup/claim", "", appchannel.SetupClaimRequest{
+		SetupToken:   setupToken,
+		DeviceName:   "Immediate Restart Owner",
+		Platform:     appdevice.PlatformWeb,
+		PublicKeyAlg: appdevice.KeyAlgEd25519,
+		PublicKeyB64: base64.StdEncoding.EncodeToString(ownerPub),
+	})
+	if claimResp.Status != http.StatusOK {
+		t.Fatalf("POST /v1/app/setup/claim = %d, body=%s", claimResp.Status, claimResp.Body)
+	}
+	var claimBody appchannel.SetupClaimResponse
+	if err := json.Unmarshal(claimResp.Body, &claimBody); err != nil {
+		t.Fatalf("decode claim: %v", err)
+	}
+	if claimBody.Credential == "" {
+		t.Fatalf("claim missing credential: %+v", claimBody)
+	}
+
+	stop1()
+
+	loaded2, err := appconfig.Load("")
+	if err != nil {
+		t.Fatalf("restarted zero-YAML appconfig.Load: %v", err)
+	}
+	overlayCleanup, err := applyStartupConfigOverlay(ctx, &loaded2, false)
+	if err != nil {
+		t.Fatalf("applyStartupConfigOverlay after immediate restart: %v", err)
+	}
+	t.Cleanup(overlayCleanup)
+	if !loaded2.Config.Channels.App.Enabled {
+		t.Fatal("restarted Channels.App.Enabled = false after immediate setup/claim restart, want true")
+	}
+	wantPublicBase := configcontrol.ResolveSetupBaseURL("", bootstrapAddr)
+	if loaded2.Config.Channels.App.PublicBaseURL != wantPublicBase {
+		t.Fatalf("restarted PublicBaseURL = %q, want %q", loaded2.Config.Channels.App.PublicBaseURL, wantPublicBase)
+	}
+	if loaded2.Config.Channels.App.ListenAddress != bootstrapAddr {
+		t.Fatalf("restarted ListenAddress = %q, want %q", loaded2.Config.Channels.App.ListenAddress, bootstrapAddr)
+	}
+
+	loaded2.Config.Skills = nil
+	loaded2.Config.Channels.App.ListenAddress = "127.0.0.1:0"
+	loaded2.Config.Health.Listen = "127.0.0.1:0"
+	loaded2.Config.Models.Definitions["primary"] = model.Definition{
+		Protocol:  model.ProtocolOpenAIChatCompat,
+		Model:     "bootstrap-model",
+		BaseURL:   "http://127.0.0.1:11434/v1",
+		APIKeyRef: bootstrapRef,
+		Capabilities: model.Capabilities{
+			ContextTokens: 128000,
+			Tokenizer:     "o200k_base",
+			EgressZone:    model.EgressZoneLocal,
+		},
+	}
+
+	_, addr2, stop2 := startLifecycleServer(t, &loaded2)
+	baseURL2 := "http://" + addr2
+
+	postRestartStatus := doE2EJSON(t, client, http.MethodGet, baseURL2+"/v1/app/setup/status", "", nil)
+	if postRestartStatus.Status != http.StatusGone {
+		t.Fatalf("post-restart GET /v1/app/setup/status = %d, want 410 (body=%s)", postRestartStatus.Status, postRestartStatus.Body)
+	}
+	cfgResp := doE2EJSON(t, client, http.MethodGet, baseURL2+"/v1/app/config", claimBody.Credential, nil)
+	if cfgResp.Status != http.StatusOK {
+		t.Fatalf("post-restart GET /v1/app/config = %d, want 200 (body=%s)", cfgResp.Status, cfgResp.Body)
+	}
+	sessResp := doE2EJSON(t, client, http.MethodGet, baseURL2+"/v1/app/sessions", claimBody.Credential, nil)
+	if sessResp.Status != http.StatusOK {
+		t.Fatalf("post-restart GET /v1/app/sessions = %d, want 200 (body=%s)", sessResp.Status, sessResp.Body)
+	}
+
+	wsDialCtx, wsDialCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer wsDialCancel()
+	wsHeaders := http.Header{}
+	wsHeaders.Set("Authorization", "Bearer "+claimBody.Credential)
+	conn, wsResp, err := websocket.Dial(wsDialCtx, "ws://"+addr2+"/v1/app/realtime", &websocket.DialOptions{HTTPHeader: wsHeaders})
+	if wsResp != nil && wsResp.Body != nil {
+		_ = wsResp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("post-restart WS dial /v1/app/realtime: %v", err)
+	}
+	_ = conn.Close(websocket.StatusNormalClosure, "done")
+
+	stop2()
+}

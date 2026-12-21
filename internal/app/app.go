@@ -2670,8 +2670,10 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		return wfStoreErr
 	}
 	var nodeApprovalCards durable.ApprovalCardStore
+	var onExternalApprovalOpened func(context.Context, *durable.ApprovalCard)
 	if s.durableApprovals != nil {
 		nodeApprovalCards = s.durableApprovals.Store()
+		onExternalApprovalOpened = s.durableApprovals.NotifyExternalCardOpened
 	}
 	s.nodeTransport = &deferredAppNodeTransport{}
 	nodeSecrets := slices.Concat(configuredToolSecrets(cfg.Tools), emailAccountSecrets(cfg), activePluginSecrets(ctx, cfg, db))
@@ -2689,6 +2691,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		identity:          s.appIdentity,
 		transport:         s.nodeTransport,
 		approvalCards:     nodeApprovalCards,
+		onApprovalOpened:  onExternalApprovalOpened,
 		artifacts:         b.artifacts,
 		registry:          b.registry,
 		haltGate:          s.constitutionHaltGate,
@@ -2730,18 +2733,19 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		desktopMeter = mp.Meter("aura.desktop")
 	}
 	desktopMod, err := desktop.New(&desktop.Deps{
-		Config:        cfg.Desktop,
-		DB:            db,
-		NodeBackend:   &appDesktopNodeBackend{},
-		NodeInspector: &appDesktopNodeInspector{devices: s.appStore},
-		Artifacts:     b.artifacts,
-		ApprovalCards: nodeApprovalCards,
-		SecretSource:  b.liveStrictSecretSource(),
-		VaultResolver: desktopVaultResolver{},
-		Hub:           s.appHub,
-		Meter:         desktopMeter,
-		Logger:        logger,
-		Now:           b.clock.Now,
+		Config:           cfg.Desktop,
+		DB:               db,
+		NodeBackend:      &appDesktopNodeBackend{},
+		NodeInspector:    &appDesktopNodeInspector{devices: s.appStore},
+		Artifacts:        b.artifacts,
+		ApprovalCards:    nodeApprovalCards,
+		OnApprovalOpened: onExternalApprovalOpened,
+		SecretSource:     b.liveStrictSecretSource(),
+		VaultResolver:    desktopVaultResolver{},
+		Hub:              s.appHub,
+		Meter:            desktopMeter,
+		Logger:           logger,
+		Now:              b.clock.Now,
 	})
 	if err != nil {
 		return err
