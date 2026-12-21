@@ -15,6 +15,23 @@ export function isWebAuthnSupported(): boolean {
   );
 }
 
+export async function isConditionalMediationAvailable(): Promise<boolean> {
+  if (!isWebAuthnSupported()) {
+    return false;
+  }
+  const pkc = window.PublicKeyCredential as typeof PublicKeyCredential & {
+    isConditionalMediationAvailable?: () => Promise<boolean>;
+  };
+  if (typeof pkc.isConditionalMediationAvailable !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(await pkc.isConditionalMediationAvailable());
+  } catch {
+    return false;
+  }
+}
+
 export async function createWebAuthnCredential(options: WebAuthnCreationOptions): Promise<{
   id: string;
   rawId: string;
@@ -70,7 +87,13 @@ export async function createWebAuthnCredential(options: WebAuthnCreationOptions)
   };
 }
 
-export async function getWebAuthnAssertion(options: WebAuthnRequestOptions): Promise<WebAuthnAssertion> {
+export async function getWebAuthnAssertion(
+  options: WebAuthnRequestOptions,
+  requestOptions?: {
+    mediation?: CredentialMediationRequirement;
+    signal?: AbortSignal;
+  },
+): Promise<WebAuthnAssertion> {
   if (!isWebAuthnSupported()) {
     throw new Error('WebAuthn Passkeys are not supported in this browser context');
   }
@@ -87,7 +110,15 @@ export async function getWebAuthnAssertion(options: WebAuthnRequestOptions): Pro
     })),
   };
 
-  const assertion = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential | null;
+  const getOptions: CredentialRequestOptions = { publicKey };
+  if (requestOptions?.mediation) {
+    getOptions.mediation = requestOptions.mediation;
+  }
+  if (requestOptions?.signal) {
+    getOptions.signal = requestOptions.signal;
+  }
+
+  const assertion = (await navigator.credentials.get(getOptions)) as PublicKeyCredential | null;
   if (!assertion) {
     throw new Error('Passkey verification was cancelled');
   }

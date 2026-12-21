@@ -67,6 +67,15 @@ function parseBreadcrumbs(event: {
   return [];
 }
 
+function isComputeNodeTarget(node: NodeTarget): boolean {
+  const platform = (node.os_platform || '').trim().toLowerCase();
+  if (platform === 'web') {
+    return false;
+  }
+  const role = (node.device_role || '').trim().toLowerCase();
+  return role !== 'companion';
+}
+
 export function OperationsHubScreen({
   client,
   me,
@@ -88,7 +97,7 @@ export function OperationsHubScreen({
   const [undoRuleId, setUndoRuleId] = useState('');
   const [schedulesLines, setSchedulesLines] = useState<string[]>([]);
   const [goalsLines, setGoalsLines] = useState<string[]>([]);
-  const [targets, setTargets] = useState<NodeTarget[]>(nodeTargets || []);
+  const [targets, setTargets] = useState<NodeTarget[]>(() => (nodeTargets || []).filter(isComputeNodeTarget));
   const [loadingNodes, setLoadingNodes] = useState(false);
   const [busyNodeId, setBusyNodeId] = useState<string | null>(null);
   const [resumeTarget, setResumeTarget] = useState<NodeTarget | null>(null);
@@ -111,14 +120,14 @@ export function OperationsHubScreen({
 
   useEffect(() => {
     if (nodeTargets) {
-      setTargets(nodeTargets);
+      setTargets(nodeTargets.filter(isComputeNodeTarget));
     }
   }, [nodeTargets]);
 
   const refreshNodes = useCallback(async () => {
     setLoadingNodes(true);
     try {
-      const list = await client.listNodeTargets();
+      const list = (await client.listNodeTargets()).filter(isComputeNodeTarget);
       setTargets(list);
       onTargetsUpdated?.(list);
     } catch {

@@ -29,13 +29,26 @@ function postureBadge(posture: NodeTarget['sandbox_posture']) {
   return { label: 'host_os_core', tone: 'badge-warn' };
 }
 
+function isComputeNodeTarget(node: NodeTarget): boolean {
+  const platform = (node.os_platform || '').trim().toLowerCase();
+  if (platform === 'web') {
+    return false;
+  }
+  const maybePlatform = (node as NodeTarget & { platform?: string }).platform;
+  if (typeof maybePlatform === 'string' && maybePlatform.trim().toLowerCase() === 'web') {
+    return false;
+  }
+  const role = (node.device_role || '').trim().toLowerCase();
+  return role !== 'companion';
+}
+
 export function NodesSettingsScreen({
   client,
   initialTargets,
   onTargetsUpdated,
   onNotice,
 }: NodesSettingsScreenProps) {
-  const [targets, setTargets] = useState<NodeTarget[]>(initialTargets || []);
+  const [targets, setTargets] = useState<NodeTarget[]>(() => (initialTargets || []).filter(isComputeNodeTarget));
   const [loading, setLoading] = useState(!initialTargets);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -53,13 +66,13 @@ export function NodesSettingsScreen({
   const refreshTargets = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await client.listNodeTargets();
+      const list = (await client.listNodeTargets()).filter(isComputeNodeTarget);
       setTargets(list);
       onTargetsUpdated?.(list);
     } catch (err) {
       onNotice?.({
         kind: 'danger',
-        text: err instanceof Error ? err.message : 'Failed to load paired nodes',
+        text: err instanceof Error ? err.message : 'Failed to load compute nodes',
       });
     } finally {
       setLoading(false);
@@ -160,10 +173,10 @@ export function NodesSettingsScreen({
       <div className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Devices &amp; Nodes</h2>
+            <h2 className="card-title">Nodes</h2>
             <p className="card-subtitle">
-              Manage paired Executor Nodes, Standalone + E2EE Mesh workstations, and Companion devices connected to
-              this Primary Station.
+              Manage Primary Station, Executor Nodes, and Standalone + E2EE Mesh compute workstations. Browser sessions
+              and companion apps are managed separately under Active Sessions &amp; Apps.
             </p>
           </div>
           <div className="row-actions">
@@ -186,8 +199,8 @@ export function NodesSettingsScreen({
         {targets.length === 0 ? (
           <p className="card-subtitle">
             {loading
-              ? 'Loading paired devices...'
-              : 'No remote nodes paired yet. Click Add / Pair Node to generate a role-bound pairing code.'}
+              ? 'Loading compute nodes...'
+              : 'No compute nodes paired yet. Click Add / Pair Node to generate a role-bound pairing code.'}
           </p>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

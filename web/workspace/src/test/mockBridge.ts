@@ -60,6 +60,9 @@ export class MockRuntimeBridge implements RuntimeBridge {
   async requestRaw(path: string, options: BridgeRequestOptions = {}) {
     const method = (options.method || 'GET').toUpperCase();
     const headers = { ...(options.headers || {}) };
+    if (options.oneTimeBearer) {
+      headers.Authorization = `Bearer ${options.oneTimeBearer}`;
+    }
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && this.csrfToken && !options.oneTimeBearer) {
       headers['X-Aura-CSRF'] = this.csrfToken;
     }

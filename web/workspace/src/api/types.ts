@@ -492,6 +492,7 @@ export interface MeshStatusSummary {
 }
 
 export interface WebMeResponse {
+  session_id?: string;
   device_id: string;
   owner_id: string;
   device_name: string;
@@ -502,10 +503,13 @@ export interface WebMeResponse {
   profile?: string;
   safe_mode?: boolean;
   passkey_enrolled?: boolean;
+  browser_label?: string;
+  client_ip_prefix?: string;
   mesh_status?: MeshStatusSummary;
 }
 
 export interface WebSessionResponse {
+  session_id?: string;
   device_id: string;
   owner_id: string;
   device_name: string;
@@ -514,6 +518,73 @@ export interface WebSessionResponse {
   csrf_token: string;
   expires_at: string;
   passkey_enrolled?: boolean;
+}
+
+export interface WebQrLoginStartResponse {
+  login_id: string;
+  poll_token: string;
+  qr_uri: string;
+  verification_code: string;
+  expires_at: string;
+}
+
+export type WebQrLoginState =
+  | 'pending'
+  | 'approved'
+  | 'claimed'
+  | 'rejected'
+  | 'cancelled'
+  | 'expired';
+
+export interface WebQrLoginStatusResponse {
+  login_id: string;
+  state: WebQrLoginState | string;
+  expires_at?: string;
+  session?: WebSessionResponse;
+}
+
+export interface WebQrLoginCancelResponse {
+  login_id: string;
+  state: WebQrLoginState | string;
+}
+
+export type WebLoginMethod = 'passkey' | 'qr' | 'cli' | 'pair';
+
+export interface ActiveWebSessionItem {
+  session_id: string;
+  device_id: string;
+  browser_label: string;
+  client_ip_prefix: string;
+  login_method: WebLoginMethod | string;
+  passkey_enrolled: boolean;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  is_current: boolean;
+}
+
+export interface ListWebSessionsResponse {
+  sessions: ActiveWebSessionItem[];
+}
+
+export interface RevokeWebSessionResponse {
+  revoked: boolean;
+  session_id: string;
+}
+
+export interface RevokeAllWebSessionsResponse {
+  revoked_count: number;
+  revoked_session_ids: string[];
+}
+
+export interface PairedAppDeviceItem {
+  id: string;
+  name: string;
+  platform: string;
+  capabilities: string;
+  paired_at: string;
+  last_seen_at: string;
+  status: string;
 }
 
 export interface WebAuthLoginBeginResponse {
@@ -1433,6 +1504,7 @@ export type SettingsSection =
   | 'tools'
   | 'broadcast'
   | 'security'
+  | 'sessions'
   | 'nodes'
   | 'mesh'
   | 'operations'

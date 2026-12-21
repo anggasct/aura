@@ -29,6 +29,7 @@ import {
   GlobeIcon,
   HistoryIcon,
   KeyVaultIcon,
+  MonitorSmartphoneIcon,
   RadioIcon,
   RefreshIcon,
   ServerNodeIcon,
@@ -58,6 +59,7 @@ import { RevisionsScreen } from './RevisionsScreen';
 import { SecretsScreen } from './SecretsScreen';
 import { SecurityScreen } from './SecurityScreen';
 import { SelfImprovementScreen } from './SelfImprovementScreen';
+import { SessionsSettingsScreen } from './SessionsSettingsScreen';
 
 interface SettingsHubProps {
   client: AuraWorkspaceClient;
@@ -73,6 +75,7 @@ interface SettingsHubProps {
   onOpenNewProject?: () => void;
   onTargetsUpdated?: (targets: NodeTarget[]) => void;
   onSectionChange?: (section: SettingsSection) => void;
+  onSignedOutCurrent?: () => void;
 }
 
 interface PendingPasskeyAction {
@@ -151,6 +154,8 @@ function SectionIcon({ id }: { id: SettingsSection }) {
       return <ClockBellIcon size={15} />;
     case 'security':
       return <ShieldLockIcon size={15} />;
+    case 'sessions':
+      return <MonitorSmartphoneIcon size={15} />;
     case 'nodes':
       return <ServerNodeIcon size={15} />;
     case 'mesh':
@@ -178,6 +183,7 @@ export function SettingsHub({
   onOpenNewProject,
   onTargetsUpdated,
   onSectionChange,
+  onSignedOutCurrent,
 }: SettingsHubProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [doc, setDoc] = useState<ConfigDocumentResponse | null>(null);
@@ -820,6 +826,14 @@ export function SettingsHub({
           onProjectsChanged={onProjectsChanged || (async () => undefined)}
           onOpenNewProject={onOpenNewProject || (() => undefined)}
           onOpenPairNode={() => selectSection('nodes')}
+          onNotice={setNotice}
+        />
+      ) : section === 'sessions' ? (
+        <SessionsSettingsScreen
+          client={client}
+          currentDeviceId={deviceId}
+          nodeTargets={nodeTargets}
+          onSignedOutCurrent={onSignedOutCurrent}
           onNotice={setNotice}
         />
       ) : section === 'nodes' ? (
