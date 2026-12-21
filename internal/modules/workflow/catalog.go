@@ -154,6 +154,8 @@ func Catalog() operation.Catalog {
 						{Name: "definition_version", Surfaces: ownerSurfaces},
 						{Name: "status"},
 						{Name: "goal", Surfaces: ownerSurfaces},
+						{Name: "awaiting_step_id", Surfaces: ownerSurfaces},
+						{Name: "awaiting_step_kind", Surfaces: ownerSurfaces},
 						{Name: "steps"},
 						{Name: "correlations", Surfaces: ownerSurfaces},
 					},

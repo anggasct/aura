@@ -29,9 +29,10 @@ func TestContractManifestGoldenMatchesLiveDefinitions(t *testing.T) {
 				Enum     []string `json:"enum"`
 			} `json:"params"`
 		} `json:"operations"`
-		RESTEndpoints []appchannel.RESTEndpointContract `json:"rest_endpoints"`
-		WSFrames      appchannel.WSFramesContract       `json:"ws_frames"`
-		ErrorCodes    []string                          `json:"error_codes"`
+		RESTEndpoints          []appchannel.RESTEndpointContract `json:"rest_endpoints"`
+		WSFrames               appchannel.WSFramesContract       `json:"ws_frames"`
+		ApprovalResolveActions []string                          `json:"approval_resolve_actions"`
+		ErrorCodes             []string                          `json:"error_codes"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("decode golden contract manifest: %v", err)
@@ -66,6 +67,10 @@ func TestContractManifestGoldenMatchesLiveDefinitions(t *testing.T) {
 	liveREST := appchannel.ContractRESTEndpoints()
 	if len(manifest.RESTEndpoints) != len(liveREST) {
 		t.Fatalf("manifest rest_endpoints = %d, live = %d; run make update-contracts", len(manifest.RESTEndpoints), len(liveREST))
+	}
+	liveApprovalActions := appchannel.ContractApprovalResolveActions()
+	if !slices.Equal(manifest.ApprovalResolveActions, liveApprovalActions) {
+		t.Fatalf("manifest approval_resolve_actions differ from live ContractApprovalResolveActions(); run make update-contracts")
 	}
 	liveCodes := appchannel.ContractErrorCodes()
 	if !slices.Equal(manifest.ErrorCodes, liveCodes) {

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type {
   ApprovalCard,
+  ApprovalResolveAction,
   AttachmentUploadResponse,
   ClarificationItem,
   CommandCatalogResponse,
@@ -66,7 +67,7 @@ interface ChatWorkspaceProps {
   onCancelTurn: () => Promise<void>;
   onResolveApproval: (
     card: ApprovalCard,
-    action: 'approve' | 'deny' | 'allow_standing' | 'allow_scoped',
+    action: ApprovalResolveAction,
   ) => Promise<void>;
   onAnswerClarification: (item: ClarificationItem, freeText: string, selectedOption?: string) => Promise<void>;
   onOpenRewind: () => void;

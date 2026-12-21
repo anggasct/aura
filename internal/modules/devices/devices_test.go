@@ -534,3 +534,94 @@ func TestDevicesListThroughOperationRegistry(t *testing.T) {
 		}
 	})
 }
+
+func TestDevicesGrantPreviewAndConfirmLifecycle(t *testing.T) {
+	rig := newTestDevicesRig(t)
+	pairRes := invokeDevicesOp(t, rig.registry, operation.SurfaceCLI, "devices.pair", map[string]any{})
+	var paired struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(pairRes.Data, &paired); err != nil {
+		t.Fatalf("unmarshal pair: %v", err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	redeemRes, err := rig.store.RedeemPairingCode(t.Context(), &appdevice.RedeemPairingRequest{
+		SetupCode:             paired.Code,
+		DeviceName:            "Preview Phone",
+		Platform:              appdevice.PlatformAndroid,
+		PublicKeyAlg:          appdevice.KeyAlgEd25519,
+		PublicKeyB64:          base64.StdEncoding.EncodeToString(pub),
+		RequestedCapabilities: []string{appdevice.CapabilityChat},
+	})
+	if err != nil {
+		t.Fatalf("RedeemPairingCode: %v", err)
+	}
+	if _, err := rig.resolver.Resolve(t.Context(), &durable.ResolveApprovalCardRequest{
+		TokenID:         redeemRes.ApprovalCard.TokenID,
+		Action:          durable.ApprovalActionApprove,
+		Channel:         "cli",
+		ResolvedBy:      principal.OwnerID,
+		ArgumentsDigest: redeemRes.ApprovalCard.ArgumentsDigest,
+		CheckDigest:     true,
+	}); err != nil {
+		t.Fatalf("Resolve pairing: %v", err)
+	}
+	polled, err := rig.store.ClaimPairingStatus(t.Context(), redeemRes.Request.ID, redeemRes.PollToken)
+	if err != nil {
+		t.Fatalf("ClaimPairingStatus: %v", err)
+	}
+
+	chat, err := operation.NewChat(&operation.ChatDeps{Registry: rig.registry})
+	if err != nil {
+		t.Fatalf("operation.NewChat: %v", err)
+	}
+	caller := &operation.Caller{
+		Surface:     operation.SurfaceChat,
+		PrincipalID: principal.OwnerID,
+		Class:       principal.ClassOwner,
+		Direct:      true,
+	}
+	grantInput := json.RawMessage(`{"id":"` + polled.DeviceID + `","capabilities":"chat,approvals,voice"}`)
+	preview, err := chat.Preview(t.Context(), caller, "devices.grant", grantInput)
+	if err != nil {
+		t.Fatalf("chat.Preview(devices.grant): %v", err)
+	}
+	if !preview.UnlockRequired {
+		t.Fatal("devices.grant preview must require hardware unlock")
+	}
+	if len(preview.PreviewDigest) != 64 {
+		t.Fatalf("PreviewDigest = %q, want 64-char hex digest", preview.PreviewDigest)
+	}
+	joinedLines := strings.Join(preview.Lines, "\n")
+	if !strings.Contains(joinedLines, "Preview Phone") || !strings.Contains(joinedLines, polled.DeviceID) || !strings.Contains(joinedLines, "voice") {
+		t.Fatalf("unexpected preview lines: %v", preview.Lines)
+	}
+
+	confirmed, err := chat.Confirm(t.Context(), caller, "devices.grant", grantInput, preview.PreviewDigest)
+	if err != nil {
+		t.Fatalf("chat.Confirm(devices.grant): %v", err)
+	}
+	if confirmed.PreviewDigest != preview.PreviewDigest {
+		t.Fatalf("confirmed digest = %q, want %q", confirmed.PreviewDigest, preview.PreviewDigest)
+	}
+
+	if _, err := rig.store.RenameDevice(t.Context(), polled.DeviceID, "Renamed Phone"); err != nil {
+		t.Fatalf("RenameDevice: %v", err)
+	}
+	if _, err := chat.Confirm(t.Context(), caller, "devices.grant", grantInput, preview.PreviewDigest); err == nil {
+		t.Fatal("expected stale preview error after device rename")
+	}
+
+	if _, err := chat.Preview(t.Context(), caller, "devices.grant", json.RawMessage(`{"id":"`+polled.DeviceID+`","capabilities":"not_a_real_cap"}`)); err == nil {
+		t.Fatal("expected preview error for invalid capability")
+	}
+	if _, err := rig.store.RevokeDevice(t.Context(), polled.DeviceID); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	if _, err := chat.Preview(t.Context(), caller, "devices.grant", grantInput); err == nil {
+		t.Fatal("expected preview error for revoked device")
+	}
+}

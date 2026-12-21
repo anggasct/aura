@@ -5,6 +5,7 @@ import type {
   AddFolderInput,
   ApprovalCard,
   ApprovalChallengeResponse,
+  ApprovalResolveAction,
   AttachmentUploadResponse,
   CanvasActionInput,
   CanvasInteractInput,
@@ -570,7 +571,7 @@ export class AuraWorkspaceClient {
   async resolveApproval(
     tokenId: string,
     payload: {
-      action: 'approve' | 'deny' | 'allow_standing' | 'allow_scoped';
+      action: ApprovalResolveAction;
       arguments_digest: string;
       preview_digest?: string;
       unlock_proof?: UnlockProof;

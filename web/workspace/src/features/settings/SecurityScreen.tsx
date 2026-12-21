@@ -6,8 +6,9 @@ import type {
   SecurityStatusResponse,
   WebAuthnCredentialInfo,
 } from '../../api/types';
-import { FingerprintIcon, PlusIcon, ShieldLockIcon } from '../../components/Icons';
+import { FingerprintIcon, LockIcon, PlusIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
+import { buildMinimalMergePatch } from '../../components/SchemaFormRenderer';
 
 interface SecurityScreenProps {
   client?: AuraWorkspaceClient;
@@ -30,14 +31,32 @@ export function SecurityScreen({
   const reviewerCfg = (doc.config.reviewer as Record<string, unknown> | undefined) || {};
   const accessCfg = (doc.config.access as Record<string, unknown> | undefined) || {};
 
-  const [approvalMode, setApprovalMode] = useState(String(secCfg.approval_mode || 'auto_safe'));
-  const [sandboxMode, setSandboxMode] = useState(String(secCfg.sandbox_mode || 'enforce'));
-  const [reviewerEnabled, setReviewerEnabled] = useState(Boolean(reviewerCfg.enabled));
-  const [standingGrantTTL, setStandingGrantTTL] = useState(String(accessCfg.standing_grant_ttl || '24h'));
+  const baseApprovalMode = String(secCfg.approval_mode || 'auto_safe');
+  const baseSandboxMode = String(secCfg.sandbox_mode || 'enforce');
+  const baseReviewerEnabled = Boolean(reviewerCfg.enabled);
+  const baseStandingGrantTTL = String(accessCfg.standing_grant_ttl || '24h');
+
+  const isLocked = (path: string): boolean => Boolean(doc.provenance?.[path]?.locked);
+  const approvalModeLocked = isLocked('security.approval_mode');
+  const sandboxModeLocked = isLocked('security.sandbox_mode');
+  const reviewerEnabledLocked = isLocked('reviewer.enabled');
+  const standingGrantTTLLocked = isLocked('access.standing_grant_ttl');
+
+  const [approvalMode, setApprovalMode] = useState(baseApprovalMode);
+  const [sandboxMode, setSandboxMode] = useState(baseSandboxMode);
+  const [reviewerEnabled, setReviewerEnabled] = useState(baseReviewerEnabled);
+  const [standingGrantTTL, setStandingGrantTTL] = useState(baseStandingGrantTTL);
   const [liveStatus, setLiveStatus] = useState<SecurityStatusResponse | null>(null);
   const [adminBusy, setAdminBusy] = useState(false);
   const [phase, setPhase] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setApprovalMode(baseApprovalMode);
+    setSandboxMode(baseSandboxMode);
+    setReviewerEnabled(baseReviewerEnabled);
+    setStandingGrantTTL(baseStandingGrantTTL);
+  }, [doc.active_revision, baseApprovalMode, baseSandboxMode, baseReviewerEnabled, baseStandingGrantTTL]);
 
   const loadLiveStatus = useCallback(async () => {
     if (!client) return;
@@ -92,25 +111,61 @@ export function SecurityScreen({
     }
   };
 
+  const buildSecurityPatch = (): Record<string, unknown> => {
+    const beforeSecurity: Record<string, unknown> = {};
+    const afterSecurity: Record<string, unknown> = {};
+    if (!approvalModeLocked) {
+      beforeSecurity.approval_mode = baseApprovalMode;
+      afterSecurity.approval_mode = approvalMode;
+    }
+    if (!sandboxModeLocked) {
+      beforeSecurity.sandbox_mode = baseSandboxMode;
+      afterSecurity.sandbox_mode = sandboxMode;
+    }
+
+    const beforeReviewer: Record<string, unknown> = {};
+    const afterReviewer: Record<string, unknown> = {};
+    if (!reviewerEnabledLocked) {
+      beforeReviewer.enabled = baseReviewerEnabled;
+      afterReviewer.enabled = reviewerEnabled;
+    }
+
+    const beforeAccess: Record<string, unknown> = {};
+    const afterAccess: Record<string, unknown> = {};
+    if (!standingGrantTTLLocked) {
+      beforeAccess.standing_grant_ttl = baseStandingGrantTTL;
+      afterAccess.standing_grant_ttl = standingGrantTTL;
+    }
+
+    const before: Record<string, unknown> = {};
+    const after: Record<string, unknown> = {};
+    if (Object.keys(beforeSecurity).length > 0) {
+      before.security = beforeSecurity;
+      after.security = afterSecurity;
+    }
+    if (Object.keys(beforeReviewer).length > 0) {
+      before.reviewer = beforeReviewer;
+      after.reviewer = afterReviewer;
+    }
+    if (Object.keys(beforeAccess).length > 0) {
+      before.access = beforeAccess;
+      after.access = afterAccess;
+    }
+
+    const diff = buildMinimalMergePatch(before, after);
+    return diff && typeof diff === 'object' && !Array.isArray(diff) ? (diff as Record<string, unknown>) : {};
+  };
+
   const handleSave = async () => {
     setError(null);
+    const patch = buildSecurityPatch();
+    if (Object.keys(patch).length === 0) {
+      setError('No unlocked security settings have changed.');
+      return;
+    }
     setPhase('Validating security policy → Checking Passkey requirement');
     try {
-      await onApplyPatch(
-        {
-          security: {
-            approval_mode: approvalMode,
-            sandbox_mode: sandboxMode,
-          },
-          reviewer: {
-            enabled: reviewerEnabled,
-          },
-          access: {
-            standing_grant_ttl: standingGrantTTL,
-          },
-        },
-        'update security and approvals policy',
-      );
+      await onApplyPatch(patch, 'update security and approvals policy');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save security policy');
     } finally {
@@ -198,10 +253,16 @@ export function SecurityScreen({
           <div className="field">
             <label className="field-label" htmlFor="sec-approval-mode">
               Approval Mode
+              {approvalModeLocked && (
+                <span className="badge" style={{ marginLeft: 6 }}>
+                  <LockIcon size={11} /> Locked
+                </span>
+              )}
             </label>
             <select
               id="sec-approval-mode"
               className="select"
+              disabled={approvalModeLocked}
               value={approvalMode}
               onChange={(e) => setApprovalMode(e.target.value)}
             >
@@ -214,10 +275,16 @@ export function SecurityScreen({
           <div className="field">
             <label className="field-label" htmlFor="sec-sandbox-mode">
               Sandbox Mode (Node Local · Restart)
+              {sandboxModeLocked && (
+                <span className="badge" style={{ marginLeft: 6 }}>
+                  <LockIcon size={11} /> Locked
+                </span>
+              )}
             </label>
             <select
               id="sec-sandbox-mode"
               className="select"
+              disabled={sandboxModeLocked}
               value={sandboxMode}
               onChange={(e) => setSandboxMode(e.target.value)}
             >
@@ -229,10 +296,16 @@ export function SecurityScreen({
           <div className="field">
             <label className="field-label" htmlFor="sec-grant-ttl">
               Standing Grant TTL (<code className="mono">access.standing_grant_ttl</code>)
+              {standingGrantTTLLocked && (
+                <span className="badge" style={{ marginLeft: 6 }}>
+                  <LockIcon size={11} /> Locked
+                </span>
+              )}
             </label>
             <input
               id="sec-grant-ttl"
               className="input mono"
+              disabled={standingGrantTTLLocked}
               value={standingGrantTTL}
               onChange={(e) => setStandingGrantTTL(e.target.value)}
             />
@@ -241,6 +314,11 @@ export function SecurityScreen({
           <div className="toggle-row" style={{ alignSelf: 'end' }}>
             <div>
               <strong>Action Reviewer</strong>
+              {reviewerEnabledLocked && (
+                <span className="badge" style={{ marginLeft: 6 }}>
+                  <LockIcon size={11} /> Locked
+                </span>
+              )}
               <div className="field-hint">Secondary model review before executing risky actions.</div>
             </div>
             <button
@@ -249,6 +327,7 @@ export function SecurityScreen({
               aria-checked={reviewerEnabled}
               aria-label="Enable Action Reviewer"
               className="switch"
+              disabled={reviewerEnabledLocked}
               onClick={() => setReviewerEnabled((v) => !v)}
             >
               <span className="switch-thumb" />

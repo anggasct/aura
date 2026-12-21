@@ -605,7 +605,7 @@ func (s *ControlService) TestConnection(ctx context.Context, dev *appdevice.Devi
 		return s.testModelConnectionWithDiscovery(ctx, dev, req)
 	}
 
-	probeURL := strings.TrimSpace(req.BaseURL)
+	probeURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	if probeURL == "" {
 		switch strings.ToLower(strings.TrimSpace(req.Provider)) {
 		case "openai":
@@ -643,12 +643,7 @@ func (s *ControlService) TestConnection(ctx context.Context, dev *appdevice.Devi
 		if actErr != nil {
 			return nil, actErr
 		}
-		payloadSHA, shaErr := configcontrol.CanonicalSHA256(map[string]any{
-			"action":                 "test_connection",
-			"base_url":               probeURL,
-			"credential_ref":         credRefStr,
-			"allow_private_endpoint": req.AllowPrivateEndpoint,
-		})
+		payloadSHA, shaErr := probeUnlockPayloadSHA256("test_connection", probeURL, credRefStr, req.AllowPrivateEndpoint)
 		if shaErr != nil {
 			return nil, shaErr
 		}
@@ -786,12 +781,7 @@ func (s *ControlService) testModelConnectionWithDiscovery(
 		if req.UnlockProof == nil {
 			return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required for private or custom-host credential probe")
 		}
-		payloadSHA, shaErr := configcontrol.CanonicalSHA256(map[string]any{
-			"action":                 "test_connection",
-			"base_url":               target.baseURL,
-			"credential_ref":         target.credRef,
-			"allow_private_endpoint": req.AllowPrivateEndpoint,
-		})
+		payloadSHA, shaErr := probeUnlockPayloadSHA256("test_connection", target.baseURL, target.credRef, req.AllowPrivateEndpoint)
 		if shaErr != nil {
 			return nil, shaErr
 		}

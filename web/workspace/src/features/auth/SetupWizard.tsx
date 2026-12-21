@@ -9,6 +9,7 @@ import { AuraBrandMark, CheckCircleIcon, FingerprintIcon, RefreshIcon, ShieldLoc
 import { formatContextTokens } from '../../components/ModelDiscoveryPicker';
 import { PhaseProgress } from '../../components/PhaseProgress';
 import { canonicalJson, generateAndStoreDeviceKey, sha256Hex } from '../../platform/crypto';
+import { computeProbeUnlockPayloadSha256 } from '../../platform/probeDigest';
 import { createWebAuthnCredential, isWebAuthnSupported } from '../../platform/webauthn';
 import { formatPricingPill, slugifyModelKey } from '../settings/ModelsScreen';
 
@@ -162,15 +163,21 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
       let res: TestConnectionResponse;
       if (provider === 'ollama') {
         const baseUrl = 'http://127.0.0.1:11434/api/tags';
-        const payloadSHA = await sha256Hex(
-          canonicalJson({
-            action: 'test_connection',
-            allow_private_endpoint: true,
-            base_url: baseUrl,
-            credential_ref: '',
-          }),
-        );
-        const ch = await client.issueChallenge('config_apply', 0, payloadSHA);
+        let baseRevision = 0;
+        try {
+          const liveDoc = await client.getConfig();
+          if (typeof liveDoc?.active_revision === 'number') {
+            baseRevision = liveDoc.active_revision;
+          }
+        } catch {
+        }
+        const payloadSHA = await computeProbeUnlockPayloadSha256({
+          action: 'test_connection',
+          baseUrl,
+          credentialRef: '',
+          allowPrivateEndpoint: true,
+        });
+        const ch = await client.issueChallenge('config_apply', baseRevision, payloadSHA);
         const proof = await client.bridge.signUnlockChallenge({
           domain: 'config',
           nonce: ch.nonce,
@@ -233,12 +240,29 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
     setError(null);
     setPhase('Validating → Applying initial configuration → Reloading subsystems');
     try {
+      let baseRevision = 0;
+      let existingConfig: Record<string, unknown> = {};
+      let existingProvenance: Record<string, { locked?: boolean }> = {};
+      try {
+        const liveDoc = await client.getConfig();
+        if (typeof liveDoc?.active_revision === 'number') {
+          baseRevision = liveDoc.active_revision;
+        }
+        if (liveDoc?.config && typeof liveDoc.config === 'object') {
+          existingConfig = liveDoc.config;
+        }
+        if (liveDoc?.provenance && typeof liveDoc.provenance === 'object') {
+          existingProvenance = liveDoc.provenance;
+        }
+      } catch {
+      }
+
       const preset = PROVIDER_PRESETS.find((p) => p.id === provider) || PROVIDER_PRESETS[0];
       let apiKeyRef: string | undefined;
 
       if (apiKey.trim() && preset.secretName) {
         const payloadSHA = await sha256Hex(canonicalJson({ name: preset.secretName, mesh_scope: 'global' }));
-        const ch = await client.issueChallenge('secret_write', 0, payloadSHA);
+        const ch = await client.issueChallenge('secret_write', baseRevision, payloadSHA);
         const proof = await client.bridge.signUnlockChallenge({
           domain: 'config',
           nonce: ch.nonce,
@@ -259,7 +283,7 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
       let telegramSecretStored = false;
       if (telegramToken.trim()) {
         const tgSHA = await sha256Hex(canonicalJson({ name: 'telegram_bot_token', mesh_scope: 'global' }));
-        const tgCh = await client.issueChallenge('secret_write', 0, tgSHA);
+        const tgCh = await client.issueChallenge('secret_write', baseRevision, tgSHA);
         const tgProof = await client.bridge.signUnlockChallenge({
           domain: 'config',
           nonce: tgCh.nonce,
@@ -358,19 +382,42 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
         },
       };
 
+      const channelsPatch: Record<string, unknown> = {};
+      const existingChannels = (existingConfig.channels as Record<string, unknown> | undefined) || {};
+      const existingAppChannel = (existingChannels.app as Record<string, unknown> | undefined) || {};
+      const appAlreadyEnabled = existingAppChannel.enabled === true;
+      const existingPublicBaseUrl =
+        typeof existingAppChannel.public_base_url === 'string' ? existingAppChannel.public_base_url.trim() : '';
+      const browserOrigin =
+        typeof window !== 'undefined' && window.location?.origin && /^https?:\/\//i.test(window.location.origin)
+          ? window.location.origin.replace(/\/+$/, '')
+          : '';
+      const resolvedPublicBaseUrl = existingPublicBaseUrl || browserOrigin || 'http://localhost:8285';
+      const appEnabledLocked = Boolean(existingProvenance['channels.app.enabled']?.locked);
+      const appUrlLocked = Boolean(existingProvenance['channels.app.public_base_url']?.locked);
+      if (!appAlreadyEnabled && !appEnabledLocked) {
+        const appPatch: Record<string, unknown> = { enabled: true };
+        if (!existingPublicBaseUrl && !appUrlLocked && resolvedPublicBaseUrl) {
+          appPatch.public_base_url = resolvedPublicBaseUrl;
+        }
+        channelsPatch.app = appPatch;
+      }
+
       if (telegramSecretStored) {
-        patch.channels = {
-          telegram: {
-            enabled: true,
-            accounts: [{ name: 'primary', bot_token_ref: 'vault://telegram_bot_token' }],
-          },
+        channelsPatch.telegram = {
+          enabled: true,
+          accounts: [{ name: 'primary', bot_token_ref: 'vault://telegram_bot_token' }],
         };
       }
 
-      const plan = await client.validatePatch(0, patch, 'global');
+      if (Object.keys(channelsPatch).length > 0) {
+        patch.channels = channelsPatch;
+      }
+
+      const plan = await client.validatePatch(baseRevision, patch, 'global');
       let proof;
       if (plan.biometric_required) {
-        const ch = await client.issueChallenge('config_apply', 0, plan.canonical_patch_sha256);
+        const ch = await client.issueChallenge('config_apply', baseRevision, plan.canonical_patch_sha256);
         proof = await client.bridge.signUnlockChallenge({
           domain: 'config',
           nonce: ch.nonce,
@@ -382,7 +429,7 @@ export function SetupWizard({ client, onComplete, onAlreadyClaimed }: SetupWizar
       }
 
       await client.applyPatch({
-        baseRevision: 0,
+        baseRevision,
         patch,
         meshScope: 'global',
         reason: 'initial setup wizard',

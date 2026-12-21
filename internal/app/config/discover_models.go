@@ -110,12 +110,7 @@ func (s *ControlService) DiscoverModels(
 		if req.UnlockProof == nil {
 			return nil, fault.New(configcontrol.ErrorCodeUnlockRequired, "biometric unlock_proof is required for private or uncommitted custom-host model discovery")
 		}
-		payloadSHA, shaErr := configcontrol.CanonicalSHA256(map[string]any{
-			"action":                 "discover_models",
-			"base_url":               target.baseURL,
-			"credential_ref":         target.credRef,
-			"allow_private_endpoint": req.AllowPrivateEndpoint,
-		})
+		payloadSHA, shaErr := probeUnlockPayloadSHA256("discover_models", target.baseURL, target.credRef, req.AllowPrivateEndpoint)
 		if shaErr != nil {
 			return nil, shaErr
 		}
@@ -161,6 +156,15 @@ func (s *ControlService) executeModelDiscovery(
 	default:
 		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("unsupported protocol %q for model discovery", target.protocol))
 	}
+}
+
+func probeUnlockPayloadSHA256(action, baseURL, credRef string, allowPrivate bool) (string, error) {
+	return configcontrol.CanonicalSHA256(map[string]any{
+		"action":                 strings.TrimSpace(action),
+		"base_url":               strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		"credential_ref":         strings.TrimSpace(credRef),
+		"allow_private_endpoint": allowPrivate,
+	})
 }
 
 func isCanonicalModelHost(host string) bool {

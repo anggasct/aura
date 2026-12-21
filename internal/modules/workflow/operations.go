@@ -326,18 +326,70 @@ func (o *Operations) runs(ctx context.Context, call *operation.Call) (operation.
 	}
 	rows := make([]map[string]any, 0, len(list))
 	for _, run := range list {
-		rows = append(rows, map[string]any{
+		row := map[string]any{
 			"id":         run.ID,
 			"status":     run.Status,
 			"definition": fmt.Sprintf("%s@v%d", run.DefinitionID, run.DefinitionVersion),
 			"goal":       run.Goal,
-		})
+		}
+		if run.Status == RunSuspended {
+			if steps, sErr := o.store.Steps(ctx, run.ID); sErr == nil {
+				kinds := o.stepKindsForRun(ctx, run)
+				awaitingID, awaitingKind := awaitingStepForRun(run.Status, steps, kinds)
+				if awaitingID != "" {
+					row["awaiting_step_id"] = awaitingID
+				}
+				if awaitingKind != "" {
+					row["awaiting_step_kind"] = string(awaitingKind)
+					row["waiting_approval"] = awaitingKind == KindApproval
+				}
+			}
+		}
+		rows = append(rows, row)
 	}
 	return operation.JSONResult(map[string]any{"rows": rows})
 }
 
+func (o *Operations) stepKindsForRun(ctx context.Context, run *RunSummary) map[string]Kind {
+	if o == nil || o.store == nil || run == nil {
+		return nil
+	}
+	spec, err := o.store.Definition(ctx, run.DefinitionID, run.DefinitionVersion)
+	if err != nil || spec == nil {
+		return nil
+	}
+	kinds := make(map[string]Kind, len(spec.Steps))
+	for i := range spec.Steps {
+		kinds[spec.Steps[i].ID] = spec.Steps[i].Executor.Kind
+	}
+	return kinds
+}
+
+func awaitingStepForRun(runStatus string, steps []*StepRun, kinds map[string]Kind) (string, Kind) {
+	if runStatus != RunSuspended {
+		return "", ""
+	}
+	for _, step := range steps {
+		if step.Status == StepRunning && kinds[step.StepID] == KindApproval {
+			return step.StepID, KindApproval
+		}
+	}
+	for _, step := range steps {
+		if step.Status == StepRunning && kinds[step.StepID] == KindWait {
+			return step.StepID, KindWait
+		}
+	}
+	for _, step := range steps {
+		if step.Status == StepRunning {
+			return step.StepID, kinds[step.StepID]
+		}
+	}
+	return "", ""
+}
+
 type inspectedStep struct {
 	ID             string          `json:"id"`
+	Kind           string          `json:"kind,omitempty"`
 	Status         string          `json:"status"`
 	Attempt        int             `json:"attempt"`
 	ErrorCode      string          `json:"error_code,omitempty"`
@@ -384,10 +436,12 @@ func (o *Operations) inspect(ctx context.Context, call *operation.Call) (operati
 			Steps:      agentSteps,
 		})
 	}
+	kinds := o.stepKindsForRun(ctx, run)
 	detailedSteps := make([]inspectedStep, 0, len(steps))
 	for _, step := range steps {
 		entry := inspectedStep{
 			ID:             step.StepID,
+			Kind:           string(kinds[step.StepID]),
 			Status:         step.Status,
 			Attempt:        step.Attempt,
 			ErrorCode:      step.ErrorCode,
@@ -426,6 +480,12 @@ func (o *Operations) inspect(ctx context.Context, call *operation.Call) (operati
 		"status":             run.Status,
 		"goal":               run.Goal,
 		"steps":              detailedSteps,
+	}
+	if awaitingID, awaitingKind := awaitingStepForRun(run.Status, steps, kinds); awaitingID != "" {
+		record["awaiting_step_id"] = awaitingID
+		if awaitingKind != "" {
+			record["awaiting_step_kind"] = string(awaitingKind)
+		}
 	}
 	if len(detailedCorrelations) > 0 {
 		record["correlations"] = detailedCorrelations

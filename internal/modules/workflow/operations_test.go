@@ -3,6 +3,7 @@ package workflow_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -122,6 +123,7 @@ func (t *trackingDurable) cancels() int {
 }
 
 type workflowOpFixture struct {
+	db             *sql.DB
 	rig            *operationtest.Rig
 	store          *workflow.Store
 	interpreter    *workflow.Interpreter
@@ -275,6 +277,7 @@ func newWorkflowOpFixture(t *testing.T) *workflowOpFixture {
 		Access:   personaAccess{registry: agentReg},
 	})
 	return &workflowOpFixture{
+		db:             db,
 		rig:            rig,
 		store:          store,
 		interpreter:    interpreter,
@@ -1113,6 +1116,129 @@ func TestWorkflowCancelDoesNotMutateDurableOnConflictingOrReplayedKey(t *testing
 	runB, err := f.store.Run(t.Context(), second.RunID)
 	if err != nil || runB.Status != workflow.RunQueued {
 		t.Fatalf("run B after conflicting cancel = %+v, %v, want queued", runB, err)
+	}
+}
+
+func TestWorkflowInspectAndRunsExposeAwaitingApprovalStepMetadata(t *testing.T) {
+	f := newWorkflowOpFixture(t)
+	toolName := "read_file"
+	multiStep := &workflow.Spec{
+		ID:      "deploy_release",
+		Goal:    "Prepare then await approval",
+		Version: 1,
+		Source:  workflow.SourceDefined,
+		RunAs:   "main",
+		Steps: []workflow.StepSpec{
+			{
+				ID:       "prepare",
+				Executor: workflow.ExecutorSpec{Kind: workflow.KindTool, ToolID: &toolName, ToolArgs: json.RawMessage(`{"path":"README.md"}`)},
+				Timeout:  time.Minute,
+			},
+			{
+				ID:        "gate",
+				DependsOn: []string{"prepare"},
+				Executor:  workflow.ExecutorSpec{Kind: workflow.KindApproval},
+				Timeout:   time.Minute,
+			},
+		},
+	}
+	if err := f.interpreter.Install(t.Context(), []*workflow.Spec{multiStep}, f.validationDeps); err != nil {
+		t.Fatalf("Install multiStep: %v", err)
+	}
+
+	owner := &workflow.Caller{
+		SessionID:      operationtest.SessionID,
+		PrincipalID:    operationtest.OwnerID,
+		PrincipalClass: principal.ClassOwner,
+		AgentID:        operationtest.AgentID,
+	}
+	started, err := f.controller.Start(t.Context(), owner, "deploy_release", "ship release")
+	if err != nil {
+		t.Fatalf("Start deploy_release: %v", err)
+	}
+	if err := f.store.SetRunStatus(t.Context(), started.RunID, workflow.RunSuspended); err != nil {
+		t.Fatalf("SetRunStatus suspended: %v", err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE workflow_step_run SET status = ?, attempt = 1 WHERE run_id = ? AND step_id = ?`, workflow.StepSucceeded, started.RunID, "prepare"); err != nil {
+		t.Fatalf("update prepare step: %v", err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE workflow_step_run SET status = ?, attempt = 1 WHERE run_id = ? AND step_id = ?`, workflow.StepRunning, started.RunID, "gate"); err != nil {
+		t.Fatalf("update gate step: %v", err)
+	}
+
+	waitStarted, err := f.controller.Start(t.Context(), owner, "book_visit", "await webhook")
+	if err != nil {
+		t.Fatalf("Start book_visit: %v", err)
+	}
+	if err := f.store.SetRunStatus(t.Context(), waitStarted.RunID, workflow.RunSuspended); err != nil {
+		t.Fatalf("SetRunStatus wait suspended: %v", err)
+	}
+	if _, err := f.db.ExecContext(t.Context(), `UPDATE workflow_step_run SET status = ?, attempt = 1 WHERE run_id = ? AND step_id = ?`, workflow.StepRunning, waitStarted.RunID, "hold"); err != nil {
+		t.Fatalf("update hold step: %v", err)
+	}
+
+	runsRes, err := f.rig.Registry.Invoke(t.Context(), "workflow.runs", wfCLICall(`{"status":"suspended"}`))
+	if err != nil {
+		t.Fatalf("workflow.runs: %v", err)
+	}
+	var runsPayload struct {
+		Rows []struct {
+			ID               string `json:"id"`
+			Status           string `json:"status"`
+			AwaitingStepID   string `json:"awaiting_step_id"`
+			AwaitingStepKind string `json:"awaiting_step_kind"`
+			WaitingApproval  bool   `json:"waiting_approval"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(runsRes.Data, &runsPayload); err != nil {
+		t.Fatalf("unmarshal workflow.runs: %v", err)
+	}
+	byID := make(map[string]struct {
+		status, stepID, stepKind string
+		waitingApproval          bool
+	}, len(runsPayload.Rows))
+	for _, r := range runsPayload.Rows {
+		byID[r.ID] = struct {
+			status, stepID, stepKind string
+			waitingApproval          bool
+		}{r.Status, r.AwaitingStepID, r.AwaitingStepKind, r.WaitingApproval}
+	}
+	if got := byID[started.RunID]; got.status != workflow.RunSuspended || got.stepID != "gate" || got.stepKind != string(workflow.KindApproval) || !got.waitingApproval {
+		t.Fatalf("approval run row = %+v, want suspended/gate/approval/true", got)
+	}
+	if got := byID[waitStarted.RunID]; got.status != workflow.RunSuspended || got.stepID != "hold" || got.stepKind != string(workflow.KindWait) || got.waitingApproval {
+		t.Fatalf("wait run row = %+v, want suspended/hold/wait/false", got)
+	}
+
+	inspectRes, err := f.rig.Registry.Invoke(t.Context(), "workflow.inspect", wfCLICall(`{"run_id":"`+started.RunID+`"}`))
+	if err != nil {
+		t.Fatalf("workflow.inspect: %v", err)
+	}
+	var inspected struct {
+		Status           string `json:"status"`
+		AwaitingStepID   string `json:"awaiting_step_id"`
+		AwaitingStepKind string `json:"awaiting_step_kind"`
+		Steps            []struct {
+			ID     string `json:"id"`
+			Kind   string `json:"kind"`
+			Status string `json:"status"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(inspectRes.Data, &inspected); err != nil {
+		t.Fatalf("unmarshal workflow.inspect: %v", err)
+	}
+	if inspected.Status != workflow.RunSuspended || inspected.AwaitingStepID != "gate" || inspected.AwaitingStepKind != string(workflow.KindApproval) {
+		t.Fatalf("inspected header = %+v, want suspended/gate/approval", inspected)
+	}
+	stepsByID := make(map[string]struct{ kind, status string }, len(inspected.Steps))
+	for _, st := range inspected.Steps {
+		stepsByID[st.ID] = struct{ kind, status string }{st.Kind, st.Status}
+	}
+	if len(stepsByID) != 2 || stepsByID["prepare"].kind != string(workflow.KindTool) || stepsByID["prepare"].status != workflow.StepSucceeded {
+		t.Fatalf("inspected prepare step = %+v, want tool/succeeded (all=%+v)", stepsByID["prepare"], inspected.Steps)
+	}
+	if stepsByID["gate"].kind != string(workflow.KindApproval) || stepsByID["gate"].status != workflow.StepRunning {
+		t.Fatalf("inspected gate step = %+v, want approval/running (all=%+v)", stepsByID["gate"], inspected.Steps)
 	}
 }
 
