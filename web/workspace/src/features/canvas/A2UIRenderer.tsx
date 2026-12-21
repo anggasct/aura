@@ -295,21 +295,26 @@ export function A2UIRenderer({ panel, blueprint, onInteract }: A2UIRendererProps
 
   const renderNode = (node: A2UINode, key: string) => {
     switch (node.type) {
-      case 'container':
+      case 'container': {
+        const isHorizontal = (node.direction || '').toLowerCase() === 'horizontal';
         return (
-          <div
-            key={key}
-            style={{
-              display: 'flex',
-              flexDirection: node.direction === 'row' ? 'row' : 'column',
-              gap: 10,
-              flexWrap: node.direction === 'row' ? 'wrap' : undefined,
-            }}
-          >
+          <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {node.title && <strong style={{ fontSize: 14 }}>{node.title}</strong>}
-            {(node.children || []).map((c, idx) => renderNode(c, `${key}-${idx}`))}
+            <div
+              data-a2ui-direction={isHorizontal ? 'horizontal' : 'vertical'}
+              style={{
+                display: 'flex',
+                flexDirection: isHorizontal ? 'row' : 'column',
+                gap: 10,
+                flexWrap: isHorizontal ? 'wrap' : undefined,
+                alignItems: isHorizontal ? 'center' : undefined,
+              }}
+            >
+              {(node.children || []).map((c, idx) => renderNode(c, `${key}-${idx}`))}
+            </div>
           </div>
         );
+      }
       case 'text':
         return <MarkdownRenderer key={key} content={node.markdown || node.text || ''} />;
       case 'badge':
@@ -347,7 +352,7 @@ export function A2UIRenderer({ panel, blueprint, onInteract }: A2UIRendererProps
             onClick={() =>
               void handleAction(
                 node.action_id || node.id || 'action',
-                node.prompt ? { prompt: node.prompt } : {},
+                {},
                 node.operation_id,
               )
             }
