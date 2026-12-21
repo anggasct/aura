@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
@@ -50,7 +51,7 @@ func (m *Module) runWebLogin(ctx context.Context, call *operation.Call) (operati
 				baseURL = canonical
 			}
 		} else if listen := strings.TrimSpace(m.status.ListenAddress); listen != "" {
-			baseURL = "http://" + listen
+			baseURL = configcontrol.ResolveSetupBaseURL("", listen)
 		}
 		loginURL := "/login?mode=recovery"
 		if baseURL != "" {

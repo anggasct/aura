@@ -802,7 +802,7 @@ func (b *build) buildServerChildren(_ context.Context) error {
 		Currency:        b.cfg.Usage.Currency,
 		Personas:        personas,
 		ModelName:       b.primaryModel(),
-		ResolveModel:    childModelResolver(b.registry, b.cfg),
+		ResolveModel:    childModelResolverLive(b.registry, b.liveCfg, b.cfg),
 		Worktrees:       b.childWorktreeManager(),
 		Checkpoints:     b.checkpoints,
 		Tracker:         b.workspaceTracker,
@@ -2410,6 +2410,8 @@ func (l brokerToolLookup) Lookup(name string) (*tools.Definition, bool) {
 
 func adaptiveModelResolver(
 	cfg *appconfig.Config,
+	liveCfg *atomic.Pointer[appconfig.Config],
+	secretSrc secret.Source,
 	registry *model.Registry,
 	routeModel func(route string) (string, error),
 	logger *slog.Logger,
@@ -2424,13 +2426,19 @@ func adaptiveModelResolver(
 		return nil
 	}
 	return func(ctx context.Context, definition *auraagent.Definition, deepModelName string, deepModel aurallm.LLM) (aurallm.LLM, error) {
-		privCfg := cfg.Privacy
+		curCfg := cfg
+		if liveCfg != nil {
+			if loaded := liveCfg.Load(); loaded != nil {
+				curCfg = loaded
+			}
+		}
+		privCfg := curCfg.Privacy
 		if livePrivacy != nil {
 			privCfg = livePrivacy.Get()
 		}
 		var policy model.AdaptiveConfig
-		if cfg.Models.Adaptive != nil {
-			policy = *cfg.Models.Adaptive
+		if curCfg.Models.Adaptive != nil {
+			policy = *curCfg.Models.Adaptive
 		}
 		enabled := policy.Enabled
 		edgeRouteName := strings.TrimSpace(policy.EdgeRoute)
@@ -2466,16 +2474,20 @@ func adaptiveModelResolver(
 			if inner == nil {
 				return nil, nil
 			}
-			zone := routeEgressZone(cfg, routeName)
+			zone := routeEgressZone(curCfg, routeName)
 			if zone == model.EgressZoneLocal {
 				return inner, nil
+			}
+			src := secretSrc
+			if src == nil {
+				src = &strictSecretSource{liveCfg: liveCfg, cfg: curCfg}
 			}
 			return privacy.NewScrubbingAdapter(&privacy.ScrubbingAdapterOptions{
 				Inner:        inner,
 				Config:       privCfg,
 				PersonaMode:  personaPrivacyMode,
 				EgressZone:   zone,
-				SecretSource: &strictSecretSource{cfg: cfg},
+				SecretSource: src,
 				EdgeAdapter:  edgeAdapter,
 				Tools:        brokerToolLookup{broker: broker},
 				Stats:        privacyStats,
@@ -2500,16 +2512,16 @@ func adaptiveModelResolver(
 				return model.NewAdaptiveRouteAdapter(&model.AdaptiveRouteOptions{
 					Name:              deepRouteName,
 					EdgeRouteName:     edgeRouteName,
-					EdgeRoute:         modelRouteFor(cfg, edgeRouteName),
+					EdgeRoute:         modelRouteFor(curCfg, edgeRouteName),
 					EdgeAdapter:       edgeAdapter,
 					FastRouteName:     deepRouteName,
-					FastRoute:         modelRouteFor(cfg, deepRouteName),
+					FastRoute:         modelRouteFor(curCfg, deepRouteName),
 					FastAdapter:       wrappedDeep,
 					DeepRouteName:     deepRouteName,
-					DeepRoute:         modelRouteFor(cfg, deepRouteName),
+					DeepRoute:         modelRouteFor(curCfg, deepRouteName),
 					DeepAdapter:       wrappedDeep,
-					Definitions:       cfg.Models.Definitions,
-					Providers:         cfg.Models.Providers,
+					Definitions:       curCfg.Models.Definitions,
+					Providers:         curCfg.Models.Providers,
 					Circuits:          registry.Circuits(),
 					Policy:            policy,
 					PrivacyMode:       personaPrivacyMode,
@@ -2553,16 +2565,16 @@ func adaptiveModelResolver(
 		return model.NewAdaptiveRouteAdapter(&model.AdaptiveRouteOptions{
 			Name:              deepRouteName,
 			EdgeRouteName:     edgeRouteName,
-			EdgeRoute:         modelRouteFor(cfg, edgeRouteName),
+			EdgeRoute:         modelRouteFor(curCfg, edgeRouteName),
 			EdgeAdapter:       edgeAdapter,
 			FastRouteName:     fastRouteName,
-			FastRoute:         modelRouteFor(cfg, fastRouteName),
+			FastRoute:         modelRouteFor(curCfg, fastRouteName),
 			FastAdapter:       fastAdapter,
 			DeepRouteName:     deepRouteName,
-			DeepRoute:         modelRouteFor(cfg, deepRouteName),
+			DeepRoute:         modelRouteFor(curCfg, deepRouteName),
 			DeepAdapter:       resolvedDeep,
-			Definitions:       cfg.Models.Definitions,
-			Providers:         cfg.Models.Providers,
+			Definitions:       curCfg.Models.Definitions,
+			Providers:         curCfg.Models.Providers,
 			Circuits:          registry.Circuits(),
 			Policy:            policy,
 			PrivacyMode:       personaPrivacyMode,
@@ -5837,6 +5849,7 @@ func (a *appSessionStoreAdapter) DeleteOwnerSession(ctx context.Context, req *tu
 
 func buildSessionTitler(
 	cfg *appconfig.Config,
+	liveCfg *atomic.Pointer[appconfig.Config],
 	db *sql.DB,
 	models harness.ModelSource,
 	hub *turn.SessionHub,
@@ -5845,10 +5858,16 @@ func buildSessionTitler(
 	var resolveModel func(context.Context) (aurallm.LLM, error)
 	if models != nil {
 		resolveModel = func(ctx context.Context) (aurallm.LLM, error) {
+			curCfg := cfg
+			if liveCfg != nil {
+				if loaded := liveCfg.Load(); loaded != nil {
+					curCfg = loaded
+				}
+			}
 			candidates := []string{"fast", "auxiliary", "primary"}
 			var lastErr error
 			for _, route := range candidates {
-				lookupName, _ := resolveGoalModelTarget(cfg, route)
+				lookupName, _ := resolveGoalModelTarget(curCfg, route)
 				if strings.TrimSpace(lookupName) == "" {
 					continue
 				}
@@ -10721,6 +10740,11 @@ func newAgentStepExecutor(in *agentStepExecutorInput) (*harness.Executor, error)
 }
 
 func (b *build) routeModelDefinition(route string) (string, error) {
+	if b.onServer() {
+		modelsCfg, routesCfg := b.liveModelConfigFunc()()
+		defID, _, err := model.ResolveRouteTarget(modelsCfg, routesCfg, route)
+		return defID, err
+	}
 	defID, _, err := model.RouteModelDefinition(b.cfg.Models, b.cfg.ModelRoutes, route)
 	return defID, err
 }

@@ -109,9 +109,6 @@ func NewExecutor(appName, modelName string, models ModelSource, sessions Session
 	if appName == "" {
 		return nil, invalidArgument("app name must not be empty")
 	}
-	if modelName == "" {
-		return nil, invalidArgument("model name must not be empty")
-	}
 	if models == nil {
 		return nil, invalidArgument("model source must not be nil")
 	}
@@ -139,6 +136,9 @@ func NewExecutor(appName, modelName string, models ModelSource, sessions Session
 		if err := opt(e); err != nil {
 			return nil, err
 		}
+	}
+	if e.modelName == "" && e.modelForRoute == nil {
+		return nil, invalidArgument("model name must not be empty")
 	}
 	return e, nil
 }
@@ -569,13 +569,17 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		extra.microCompactObserver = x.microCompactObserver
 		extra.effectiveBudget = capability.ContextTokens
 		resolvedDefID := cmp.Or(x.modelDefinitionID, modelName)
-		if definition.ModelRoute != "" && x.modelDefForRoute != nil {
-			routedDefID, derr := x.modelDefForRoute(definition.ModelRoute)
-			if derr != nil {
-				yield(turn.Event{}, fmt.Errorf("resolve model definition for route %q: %w", definition.ModelRoute, derr))
-				return
-			}
-			if routedDefID != "" {
+		if x.modelDefForRoute != nil {
+			if definition.ModelRoute != "" {
+				routedDefID, derr := x.modelDefForRoute(definition.ModelRoute)
+				if derr != nil {
+					yield(turn.Event{}, fmt.Errorf("resolve model definition for route %q: %w", definition.ModelRoute, derr))
+					return
+				}
+				if routedDefID != "" {
+					resolvedDefID = routedDefID
+				}
+			} else if routedDefID, derr := x.modelDefForRoute(""); derr == nil && routedDefID != "" {
 				resolvedDefID = routedDefID
 			}
 		}
@@ -1344,6 +1348,18 @@ func (x *Executor) resolveModelWithName(ctx context.Context, definition *auraage
 			return "", nil, fmt.Errorf("resolve model route %q: %w", definition.ModelRoute, err)
 		}
 		modelName = routeModel
+	} else if x.modelForRoute != nil {
+		routeModel, err := x.modelForRoute("")
+		if err != nil {
+			if modelName == "" {
+				return "", nil, err
+			}
+		} else if routeModel != "" {
+			modelName = routeModel
+		}
+	}
+	if modelName == "" {
+		return "", nil, auramodel.NoModelConfiguredError()
 	}
 	model, err := x.models.LLM(ctx, modelName)
 	if err != nil {

@@ -531,6 +531,10 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 		if err != nil {
 			return err
 		}
+		if !gf.SafeMode && os.Getenv("AURA_SAFE_MODE") != "1" {
+			overlayCleanup := applyReadOnlyConfigOverlay(cmd.Context(), &result)
+			defer overlayCleanup()
+		}
 		input := &commandInput{result: &result, parts: commandParts(descriptor.Needs)}
 		if descriptor.ID == "persona.eval" {
 			if behavior, err := cmd.Flags().GetBool("behavior"); err == nil && behavior && !slices.Contains(input.parts, PartModels) {

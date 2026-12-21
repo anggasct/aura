@@ -21,8 +21,9 @@ const (
 )
 
 type document struct {
-	data []byte
-	root *yamlv3.Node
+	data          []byte
+	root          *yamlv3.Node
+	explicitPaths map[string]bool
 }
 
 func parseDocument(data []byte) (*document, error) {
@@ -172,6 +173,12 @@ func positionedInvalid(path string, node *yamlv3.Node, detail string) error {
 }
 
 func (d *document) setByFileOrEnvironment(path string) bool {
+	if _, set := environmentVariableFor(dottedPath(path)); set {
+		return true
+	}
+	if d.explicitPaths != nil {
+		return d.explicitPaths[dottedPath(path)]
+	}
 	return d.positionOf(path) != ""
 }
 

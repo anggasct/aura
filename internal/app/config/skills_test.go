@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -140,5 +142,61 @@ func TestLoad_SkillsSessionContextBoundInvalid(t *testing.T) {
 	_, err := LoadWithOptions(writeSkillsConfig(t, validSkillsBase+cases["below instruction bound"]), execLinuxOptions(t))
 	if !fault.HasCode(err, configkit.ErrorCodeInvalid) {
 		t.Fatalf("err = %v, want config_invalid", err)
+	}
+}
+
+func TestLoad_ZeroYAMLResolvesSkillsRootUnderDataDir(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "data")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "share"))
+	t.Setenv("AURA_CONFIG", "")
+	t.Setenv("AURA_STORAGE_PATH", dataDir)
+	t.Setenv("AURA_SKILLS_ROOTS", "")
+	if err := os.Unsetenv("AURA_SKILLS_ROOTS"); err != nil {
+		t.Fatalf("Unsetenv: %v", err)
+	}
+
+	res, err := Load("")
+	if err != nil {
+		t.Fatalf("Load zero-YAML: %v", err)
+	}
+	want := filepath.Join(dataDir, "skills")
+	if res.Config.Skills == nil || len(res.Config.Skills.Roots) != 1 || res.Config.Skills.Roots[0] != want {
+		t.Fatalf("zero-YAML skills.roots = %v, want [%q]", res.Config.Skills.Roots, want)
+	}
+
+	eff, err := LoadEffective(&EffectiveOptions{})
+	if err != nil {
+		t.Fatalf("LoadEffective zero-YAML: %v", err)
+	}
+	if eff.Config.Skills == nil || len(eff.Config.Skills.Roots) != 1 || eff.Config.Skills.Roots[0] != want {
+		t.Fatalf("LoadEffective zero-YAML skills.roots = %v, want [%q]", eff.Config.Skills.Roots, want)
+	}
+}
+
+func TestLoad_ExplicitSkillsRootPreserved(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "data")
+	t.Setenv("HOME", home)
+	t.Setenv("AURA_STORAGE_PATH", dataDir)
+
+	path := writeSkillsConfig(t, validSkillsBase)
+	res, err := LoadWithOptions(path, execLinuxOptions(t))
+	if err != nil {
+		t.Fatalf("LoadWithOptions explicit /srv/aura/skills: %v", err)
+	}
+	if len(res.Config.Skills.Roots) != 1 || res.Config.Skills.Roots[0] != "/srv/aura/skills" {
+		t.Fatalf("explicit YAML skills.roots = %v, want [/srv/aura/skills]", res.Config.Skills.Roots)
+	}
+
+	t.Setenv("AURA_SKILLS_ROOTS", "/srv/aura/skills")
+	envRes, err := Load("")
+	if err != nil {
+		t.Fatalf("Load zero-YAML with explicit AURA_SKILLS_ROOTS: %v", err)
+	}
+	if len(envRes.Config.Skills.Roots) != 1 || envRes.Config.Skills.Roots[0] != "/srv/aura/skills" {
+		t.Fatalf("explicit env skills.roots = %v, want [/srv/aura/skills]", envRes.Config.Skills.Roots)
 	}
 }

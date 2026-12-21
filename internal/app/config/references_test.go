@@ -258,3 +258,54 @@ model_routes:
 		})
 	}
 }
+
+func TestLoadEffectiveSingleModelPatchWithoutAuxiliary(t *testing.T) {
+	t.Setenv("AURA_TEST_SINGLE_MODEL_KEY", "test-single-model-key")
+
+	base, err := LoadEffective(&EffectiveOptions{})
+	if err != nil {
+		t.Fatalf("LoadEffective(base): %v", err)
+	}
+
+	primaryDefs := map[string]any{
+		"primary": map[string]any{
+			"protocol":    model.ProtocolOpenAIChatCompat,
+			"model":       "gpt-4o-mini",
+			"base_url":    "http://127.0.0.1:11434/v1",
+			"api_key_ref": "env://AURA_TEST_SINGLE_MODEL_KEY",
+			"capabilities": map[string]any{
+				"context_tokens": 128000,
+				"tokenizer":      "o200k_base",
+				"egress_zone":    model.EgressZoneLocal,
+			},
+		},
+	}
+	singleModelPatch := map[string]any{
+		"models": map[string]any{
+			"definitions": primaryDefs,
+		},
+	}
+	plan, err := ValidateAndClassifyPatch(base, singleModelPatch, nil)
+	if err != nil {
+		t.Fatalf("ValidateAndClassifyPatch(single model): %v", err)
+	}
+	if !plan.Valid {
+		t.Fatalf("single model patch rejected: %+v", plan.Errors)
+	}
+
+	explicitBrokenRouting := map[string]any{
+		"models": map[string]any{
+			"definitions": primaryDefs,
+			"routing": map[string]any{
+				"summarize": "auxiliary",
+			},
+		},
+	}
+	brokenPlan, err := ValidateAndClassifyPatch(base, explicitBrokenRouting, nil)
+	if err != nil {
+		t.Fatalf("ValidateAndClassifyPatch(explicit broken routing): %v", err)
+	}
+	if brokenPlan.Valid {
+		t.Fatal("explicit dangling models.routing.summarize unexpectedly accepted")
+	}
+}

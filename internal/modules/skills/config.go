@@ -20,10 +20,19 @@ type Config struct {
 	QuarantineRetention     configkit.Duration `json:"quarantine_retention"`
 }
 
+const (
+	DefaultRootPath = "/srv/aura/skills"
+	DefaultDirName  = "skills"
+)
+
+func ResolveDefaultRoot(dataRoot string) string {
+	return filepath.Join(dataRoot, DefaultDirName)
+}
+
 func Default() Config {
 	return Config{
 		Enabled:                 true,
-		Roots:                   []string{"/srv/aura/skills"},
+		Roots:                   []string{DefaultRootPath},
 		AutoSelect:              true,
 		MaxIndexedSkills:        256,
 		MaxInstructionTokens:    5000,

@@ -1,16 +1,22 @@
 package config
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/anggasct/aura/internal/modules/mcp"
 	"github.com/anggasct/aura/internal/modules/search"
+	"github.com/anggasct/aura/internal/modules/skills"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/speech"
+	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/vision"
 )
 
-func deriveDefaults(cfg *Config) {
+func deriveDefaults(cfg *Config, doc *document) {
 	deriveEmptyCollections(cfg)
 	deriveModelRoutes(cfg)
+	deriveDefaultSkillsRoot(cfg, doc)
 	deriveWebSearchCredential(cfg.Tools)
 	if cfg.MCP != nil {
 		for i := range cfg.MCP.Servers {
@@ -21,6 +27,23 @@ func deriveDefaults(cfg *Config) {
 			}
 		}
 	}
+}
+
+func deriveDefaultSkillsRoot(cfg *Config, doc *document) {
+	if cfg == nil || cfg.Skills == nil {
+		return
+	}
+	if doc != nil && doc.setByFileOrEnvironment("skills.roots") {
+		return
+	}
+	if !slices.Equal(cfg.Skills.Roots, []string{skills.DefaultRootPath}) {
+		return
+	}
+	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
+	if err != nil || strings.TrimSpace(dataRoot) == "" {
+		return
+	}
+	cfg.Skills.Roots = []string{skills.ResolveDefaultRoot(dataRoot)}
 }
 
 func deriveEmptyCollections(cfg *Config) {

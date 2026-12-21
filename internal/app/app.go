@@ -83,7 +83,6 @@ import (
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
-	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/diagnostics"
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -1357,10 +1356,23 @@ func (b *build) onServer() bool { return b.opts != nil && b.opts.Surface == Surf
 func (b *build) primaryModel() string { return b.cfg.Models.Definitions["primary"].Model }
 
 func childModelResolver(registry *auraagent.Registry, cfg *appconfig.Config) func(agentID string) (string, string) {
-	if cfg == nil {
+	return childModelResolverLive(registry, nil, cfg)
+}
+
+func childModelResolverLive(registry *auraagent.Registry, liveCfg *atomic.Pointer[appconfig.Config], fallback *appconfig.Config) func(agentID string) (string, string) {
+	if liveCfg == nil && fallback == nil {
 		return nil
 	}
 	return func(agentID string) (string, string) {
+		cfg := fallback
+		if liveCfg != nil {
+			if cur := liveCfg.Load(); cur != nil {
+				cfg = cur
+			}
+		}
+		if cfg == nil {
+			return "", ""
+		}
 		var route string
 		if registry != nil {
 			var prefer *string
@@ -1371,7 +1383,7 @@ func childModelResolver(registry *auraagent.Registry, cfg *appconfig.Config) fun
 				route = def.ModelRoute
 			}
 		}
-		if defID, modelName, err := model.RouteModelDefinition(cfg.Models, cfg.ModelRoutes, route); err == nil {
+		if defID, modelName, err := model.ResolveRouteTarget(cfg.Models, cfg.ModelRoutes, route); err == nil {
 			return defID, modelName
 		}
 		return "primary", cfg.Models.Definitions["primary"].Model
@@ -1790,15 +1802,32 @@ func (b *build) buildKernel(ctx context.Context) error {
 			return err
 		}
 	}
-	routeModel, err := model.RouteModelName(b.cfg.Models, b.cfg.ModelRoutes, b.primaryModel())
-	if err != nil {
-		return err
+	var routeModel func(route string) (string, error)
+	var routeModelDef func(route string) (string, error)
+	if b.onServer() {
+		liveModels := b.liveModelConfigFunc()
+		routeModel = func(route string) (string, error) {
+			modelsCfg, routesCfg := liveModels()
+			_, target, rerr := model.ResolveRouteTarget(modelsCfg, routesCfg, route)
+			return target, rerr
+		}
+		routeModelDef = func(route string) (string, error) {
+			modelsCfg, routesCfg := liveModels()
+			defID, _, rerr := model.ResolveRouteTarget(modelsCfg, routesCfg, route)
+			return defID, rerr
+		}
+	} else {
+		var rerr error
+		routeModel, rerr = model.RouteModelName(b.cfg.Models, b.cfg.ModelRoutes, b.primaryModel())
+		if rerr != nil {
+			return rerr
+		}
+		routeModelDef = func(route string) (string, error) {
+			defID, _, derr := model.RouteModelDefinition(b.cfg.Models, b.cfg.ModelRoutes, route)
+			return defID, derr
+		}
 	}
 	b.routeModel = routeModel
-	routeModelDef := func(route string) (string, error) {
-		defID, _, rerr := model.RouteModelDefinition(b.cfg.Models, b.cfg.ModelRoutes, route)
-		return defID, rerr
-	}
 	adaptiveRecorder, err := telemetry.NewAdaptiveRecorder(b.meters())
 	if err != nil {
 		return err
@@ -1843,7 +1872,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 		harness.WithBudgetLedger(b.ledger, "primary"),
 		harness.WithAgentResolver(registry, routeModel),
 		harness.WithModelDefinitionResolver(routeModelDef),
-		harness.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.models, routeModel, b.logger, adaptiveObserver, effortObserver, b.privacyLiveCfg, b.privacyStats, func(ctx context.Context, class string, count int) {
+		harness.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.liveCfg, b.liveStrictSecretSource(), b.models, routeModel, b.logger, adaptiveObserver, effortObserver, b.privacyLiveCfg, b.privacyStats, func(ctx context.Context, class string, count int) {
 			privacyRecorder.RecordScrubReplacements(ctx, class, count)
 		}, b.broker)),
 		harness.WithEffortPolicy(effortPolicy),
@@ -2247,9 +2276,6 @@ func (b *build) buildServerTools(ctx context.Context) error {
 	if pluginChecked {
 		b.addHealthCheck(&pluginCheck)
 	}
-	if b.primaryModel() == "" {
-		return configkit.Invalid("models.definitions.primary.model", "is required for the server runtime")
-	}
 	return nil
 }
 
@@ -2417,7 +2443,7 @@ func (b *build) buildTurnRuntime() error {
 	b.executor = executor
 	turnHooks := slices.Clone(b.turnHooks)
 	if b.onServer() && b.db != nil {
-		titler, tErr := buildSessionTitler(b.cfg, b.db, b.backgroundModels(), b.server.appHub, b.logger)
+		titler, tErr := buildSessionTitler(b.cfg, b.liveCfg, b.db, b.backgroundModels(), b.server.appHub, b.logger)
 		if tErr != nil {
 			return tErr
 		}
@@ -5076,8 +5102,10 @@ func formatSandboxStatus(have sandbox.Primitives, negotiateErr error) (string, b
 }
 
 func providerConfigured(cfg *appconfig.Config) error {
-	definition, ok := cfg.Models.Definitions["primary"]
-	if !ok || definition.Model == "" {
+	if cfg == nil {
+		return errors.New("no primary model definition")
+	}
+	if _, _, ok := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes); !ok {
 		return errors.New("no primary model definition")
 	}
 	return nil
