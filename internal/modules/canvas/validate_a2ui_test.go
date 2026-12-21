@@ -163,3 +163,50 @@ func TestValidateA2UIAntiSpoofing(t *testing.T) {
 		t.Fatalf("expected array enum validation to succeed without panic: %v", err)
 	}
 }
+
+func TestValidateA2UIContainerDirectionAndActionButtonCallback(t *testing.T) {
+	t.Parallel()
+
+	horizontalBP := []byte(`{
+		"schema_version": "a2ui.v1",
+		"root": {
+			"type": "container",
+			"direction": "horizontal",
+			"children": [
+				{
+					"type": "action_button",
+					"action_id": "run_report",
+					"label": "Run Report",
+					"prompt": "Generate the weekly summary report",
+					"callback_schema": {"type": "object", "properties": {}}
+				}
+			]
+		}
+	}`)
+	_, bp, err := canvas.ValidateA2UIBlueprint(horizontalBP, canvas.DefaultConfig())
+	if err != nil {
+		t.Fatalf("ValidateA2UIBlueprint horizontal + action_button: %v", err)
+	}
+	action, ok := canvas.FindA2UIAction(&bp, "run_report")
+	if !ok {
+		t.Fatalf("expected run_report action in blueprint")
+	}
+	if _, err := canvas.ValidateCallbackPayload(action.CallbackSchema, json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("expected empty object callback payload to succeed for action_button: %v", err)
+	}
+	if _, err := canvas.ValidateCallbackPayload(action.CallbackSchema, json.RawMessage(`{"prompt":"Generate the weekly summary report"}`)); !fault.HasCode(err, canvas.ErrorCodeInvalidSpec) {
+		t.Fatalf("expected extra prompt field to be rejected with canvas_invalid_spec, got %v", err)
+	}
+
+	invalidDirBP := []byte(`{
+		"schema_version": "a2ui.v1",
+		"root": {
+			"type": "container",
+			"direction": "row",
+			"children": [{"type": "text", "text": "invalid direction"}]
+		}
+	}`)
+	if _, _, err := canvas.ValidateA2UIBlueprint(invalidDirBP, canvas.DefaultConfig()); !fault.HasCode(err, canvas.ErrorCodeInvalidSpec) {
+		t.Fatalf("expected direction 'row' rejection, got %v", err)
+	}
+}

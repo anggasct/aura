@@ -1266,7 +1266,7 @@ export interface A2UINode {
   type: 'container' | 'text' | 'badge' | 'table' | 'chart' | 'form' | 'input' | 'action_button';
   id?: string;
   title?: string;
-  direction?: 'row' | 'column' | string;
+  direction?: 'vertical' | 'horizontal' | string;
   text?: string;
   markdown?: string;
   label?: string;
@@ -1312,6 +1312,67 @@ export interface MCPAppDescriptor {
   allowed_actions?: string[];
 }
 
+export type CanvasTone = '' | 'neutral' | 'ok' | 'warn' | 'danger';
+export type CanvasButtonStyle = '' | 'primary' | 'secondary' | 'danger';
+export type CanvasChecklistItemStatus = '' | 'todo' | 'running' | 'done' | 'blocked';
+
+export interface CanvasMetricItem {
+  label: string;
+  value: string;
+  delta?: string;
+  tone?: CanvasTone;
+}
+
+export interface CanvasChecklistItem {
+  id: string;
+  label: string;
+  checked: boolean;
+  status?: CanvasChecklistItemStatus;
+  detail?: string;
+}
+
+export interface CanvasKeyValueRow {
+  key: string;
+  value: string;
+  mono?: boolean;
+  tone?: CanvasTone;
+}
+
+export interface CanvasActionButton {
+  id: string;
+  label: string;
+  style?: CanvasButtonStyle;
+  action_type: 'prompt' | 'open_url' | 'dismiss';
+  prompt?: string;
+  url?: string;
+}
+
+export type CanvasComponent =
+  | { type: 'metric_row'; items: CanvasMetricItem[] }
+  | {
+      type: 'progress';
+      label: string;
+      current?: number;
+      total?: number;
+      percent?: number;
+      indeterminate?: boolean;
+      detail?: string;
+      tone?: CanvasTone;
+    }
+  | {
+      type: 'checklist';
+      id: string;
+      title?: string;
+      interactive?: boolean;
+      items: CanvasChecklistItem[];
+    }
+  | { type: 'key_value'; rows: CanvasKeyValueRow[] }
+  | { type: 'table'; caption?: string; headers: string[]; rows: string[][] }
+  | { type: 'callout'; title?: string; body: string; tone?: CanvasTone }
+  | { type: 'text'; markdown: string }
+  | { type: 'divider' }
+  | { type: 'actions'; buttons: CanvasActionButton[] };
+
 export interface CanvasPanel {
   id: string;
   owner_id?: string;
@@ -1327,7 +1388,7 @@ export interface CanvasPanel {
   mcp_server?: string;
   resource_uri?: string;
   version: number;
-  components?: Array<Record<string, unknown>>;
+  components?: CanvasComponent[];
   blueprint?: A2UIBlueprint;
   mcp_app?: MCPAppDescriptor;
   created_at?: string;

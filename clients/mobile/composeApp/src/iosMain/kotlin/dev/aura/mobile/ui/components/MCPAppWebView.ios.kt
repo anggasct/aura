@@ -88,13 +88,14 @@ actual fun MCPAppWebView(
     }
     val navDelegate = remember { AuraIOSMCPNavigationDelegate() }
     val lastHtml = remember { mutableListOf<String>() }
-    val cspWrappedHtml = remember(descriptor.html, descriptor.csp) {
-        val meta = if (descriptor.csp.isNotBlank()) {
-            """<meta http-equiv="Content-Security-Policy" content="${descriptor.csp.replace("\"", "&quot;")}">"""
-        } else {
-            ""
-        }
-        """<!doctype html><html><head><meta charset="utf-8">$meta</head><body>${descriptor.html}</body></html>"""
+    val cspWrappedHtml = remember(
+        descriptor.html,
+        descriptor.csp,
+        descriptor.cspNonce,
+        descriptor.bridgeNonce,
+        descriptor.allowedActions,
+    ) {
+        MCPAppSandboxPolicy.buildSandboxedHtml(descriptor)
     }
 
     UIKitView(
