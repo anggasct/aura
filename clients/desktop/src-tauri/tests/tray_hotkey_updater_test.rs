@@ -13,8 +13,13 @@ use aura_desktop_lib::profiles::{ConnectionMode, ProfileStore, ProfileUpsertInpu
 use aura_desktop_lib::transport::{IdentityProof, TransportService, WsFrameSink, WsManager};
 use aura_desktop_lib::tray::{TrayController, TrayState};
 use aura_desktop_lib::updater::{
-    build_update_manifest_payload, parse_minisign_pubkey, UpdateManifest, UpdaterService,
+    build_update_manifest_payload, embedded_tauri_config_json,
+    extract_updater_endpoints_from_config, parse_minisign_pubkey, pinned_updater_pubkey,
+    pinned_updater_pubkey_b64, validate_pinned_download_url, validate_pinned_endpoint_url,
+    UpdateChannel, UpdateManifest, UpdaterService, PREVIEW_UPDATER_ENDPOINT,
+    STABLE_UPDATER_ENDPOINT,
 };
+use aura_desktop_lib::AppState;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
@@ -113,7 +118,7 @@ fn updater_rejects_tampered_downgrade_unsigned_or_non_https_manifests() {
     let updater = UpdaterService::new(pubkey, "0.1.0");
 
     let version = "0.2.0";
-    let url = "https://releases.aura.kirana.dev/desktop/aura-0.2.0.tar.gz";
+    let url = "https://github.com/anggasct/aura/releases/download/v0.2.0/aura-macos.app.tar.gz";
     let pub_date = "2026-12-20T12:00:00Z";
     let payload = build_update_manifest_payload(version, url, pub_date).unwrap();
     let sig = signing_key.sign(&payload);
@@ -151,7 +156,8 @@ fn updater_rejects_tampered_downgrade_unsigned_or_non_https_manifests() {
     );
 
     let mut non_https = valid.clone();
-    non_https.url = "http://releases.aura.kirana.dev/desktop/aura-0.2.0.tar.gz".to_string();
+    non_https.url =
+        "http://github.com/anggasct/aura/releases/download/v0.2.0/aura-macos.app.tar.gz".to_string();
     assert_eq!(
         updater
             .stage_verified_manifest(&non_https)
@@ -203,6 +209,35 @@ fn updater_rejects_tampered_downgrade_unsigned_or_non_https_manifests() {
             .code,
         ErrorCode::UpdateRejected
     );
+}
+
+#[test]
+fn app_state_uses_single_source_tauri_conf_pubkey_and_github_endpoints() {
+    let dir = tempdir().unwrap();
+    let state = AppState::build(dir.path().to_path_buf()).unwrap();
+    let raw_conf = embedded_tauri_config_json();
+    let conf_json: serde_json::Value = serde_json::from_str(raw_conf).unwrap();
+    let expected_b64 = conf_json["plugins"]["updater"]["pubkey"].as_str().unwrap();
+
+    assert_eq!(pinned_updater_pubkey_b64().unwrap(), expected_b64);
+    let expected_key = parse_minisign_pubkey(expected_b64).unwrap();
+    assert_eq!(*state.updater.pinned_pubkey(), expected_key);
+    let pinned = pinned_updater_pubkey().unwrap();
+    assert_eq!(*state.updater.pinned_pubkey(), pinned);
+
+    let endpoints = extract_updater_endpoints_from_config(raw_conf).unwrap();
+    assert_eq!(endpoints, vec![STABLE_UPDATER_ENDPOINT.to_string()]);
+    let stable_url = UpdateChannel::Stable.endpoint_url();
+    let preview_url = UpdateChannel::Preview.endpoint_url();
+    assert_eq!(stable_url, STABLE_UPDATER_ENDPOINT);
+    assert_eq!(preview_url, PREVIEW_UPDATER_ENDPOINT);
+    assert!(validate_pinned_endpoint_url(STABLE_UPDATER_ENDPOINT).is_ok());
+    assert!(validate_pinned_endpoint_url(PREVIEW_UPDATER_ENDPOINT).is_ok());
+    let win_asset = "https://github.com/anggasct/aura/releases/download/v0.2.0/aura-setup.exe";
+    assert!(validate_pinned_download_url(win_asset).is_ok());
+    let bad_err = validate_pinned_download_url("https://releases.aura.kirana.dev/desktop/setup.exe")
+        .unwrap_err();
+    assert_eq!(bad_err.code, ErrorCode::UpdateRejected);
 }
 
 struct NoopSink;

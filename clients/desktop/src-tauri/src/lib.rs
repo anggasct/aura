@@ -11,6 +11,7 @@ pub mod updater;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -47,12 +48,17 @@ use crate::transport::{
 };
 use crate::tray::{setup_system_tray, TrayController, TraySnapshot, TrayState, TRAY_ID};
 use crate::updater::{
-    ensure_strictly_newer_version, parse_minisign_pubkey, validate_https_update_url,
-    UpdateInstallResult, UpdaterService, VerifiedUpdate,
+    ensure_strictly_newer_version, execute_verified_install_sequence, pinned_updater_pubkey,
+    pinned_updater_pubkey_b64, validate_pinned_download_url, validate_pinned_endpoint_url,
+    UpdateChannel, UpdateInstallResult, UpdateProgressEvent, UpdateProgressPhase, UpdaterService,
+    VerifiedUpdate, UPDATE_PROGRESS_EVENT,
 };
 
-const DEFAULT_UPDATER_PUBKEY_B64: &str =
-    "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENEQUI4OTY3NDUyM0ExQTAKUldTZ29TTkZaNG1yelcyYnVYaVBQRU04b205MTRqUEcvT0J3M1V0VmpSNmpxKytDdjhNaTBoNVEK";
+pub struct StagedTauriUpdate {
+    pub channel: UpdateChannel,
+    pub summary: VerifiedUpdate,
+    pub update: Update,
+}
 
 pub struct AppState {
     pub config_dir: PathBuf,
@@ -64,7 +70,7 @@ pub struct AppState {
     pub tray: TrayController,
     pub hotkey: HotkeyState,
     pub updater: UpdaterService,
-    pub staged_tauri_update: tokio::sync::Mutex<Option<Update>>,
+    pub staged_tauri_update: tokio::sync::Mutex<Option<StagedTauriUpdate>>,
 }
 
 impl AppState {
@@ -76,7 +82,7 @@ impl AppState {
         let daemon = DaemonSupervisor::default();
         let tray = TrayController::new();
         let hotkey = HotkeyState::default();
-        let pubkey = parse_minisign_pubkey(DEFAULT_UPDATER_PUBKEY_B64)?;
+        let pubkey = pinned_updater_pubkey()?;
         let updater = UpdaterService::new(pubkey, env!("CARGO_PKG_VERSION"));
         Ok(Self {
             config_dir,
@@ -625,9 +631,22 @@ async fn panic_kill_switch(
 async fn updater_check(
     app: AppHandle,
     state: State<'_, AppState>,
+    channel: Option<String>,
 ) -> Result<Option<VerifiedUpdate>, DesktopError> {
+    let selected_channel = UpdateChannel::parse(channel.as_deref())?;
+    let endpoint = validate_pinned_endpoint_url(selected_channel.endpoint_url())?;
+    let pubkey_b64 = pinned_updater_pubkey_b64()?;
     let updater = app
-        .updater()
+        .updater_builder()
+        .pubkey(pubkey_b64)
+        .endpoints(vec![endpoint])
+        .map_err(|_| {
+            DesktopError::new(
+                ErrorCode::UpdateRejected,
+                "failed to configure pinned updater endpoint",
+            )
+        })?
+        .build()
         .map_err(|_| DesktopError::new(ErrorCode::UpdateRejected, "updater plugin unavailable"))?;
     let maybe_update = updater
         .check()
@@ -637,23 +656,30 @@ async fn updater_check(
         *state.staged_tauri_update.lock().await = None;
         return Ok(None);
     };
-    let url = validate_https_update_url(update.download_url.as_str())?;
+    let url = validate_pinned_download_url(update.download_url.as_str())?;
     let _ = ensure_strictly_newer_version(&update.version, state.updater.current_version())?;
     let summary = VerifiedUpdate {
         version: update.version.clone(),
         url,
         pub_date: update.date.map(|d| d.to_string()).unwrap_or_default(),
         notes: update.body.clone().unwrap_or_default(),
+        channel: selected_channel,
         verified: true,
     };
-    *state.staged_tauri_update.lock().await = Some(update);
+    *state.staged_tauri_update.lock().await = Some(StagedTauriUpdate {
+        channel: selected_channel,
+        summary: summary.clone(),
+        update,
+    });
     Ok(Some(summary))
 }
 
 #[tauri::command]
 async fn updater_install(
+    app: AppHandle,
     state: State<'_, AppState>,
     confirmed_by_operator: bool,
+    channel: Option<String>,
 ) -> Result<UpdateInstallResult, DesktopError> {
     if !confirmed_by_operator {
         return Err(DesktopError::new(
@@ -661,33 +687,127 @@ async fn updater_install(
             "explicit operator confirmation is required before installing an update",
         ));
     }
-    let update = state
-        .staged_tauri_update
-        .lock()
-        .await
-        .take()
-        .ok_or_else(|| {
-            DesktopError::new(
+    let requested_channel = match channel.as_deref() {
+        Some(raw) => Some(UpdateChannel::parse(Some(raw))?),
+        None => None,
+    };
+    let staged = {
+        let mut guard = state.staged_tauri_update.lock().await;
+        let channel_mismatch = match (requested_channel, guard.as_ref()) {
+            (Some(expected), Some(entry)) => entry.channel != expected,
+            _ => false,
+        };
+        if channel_mismatch {
+            return Err(DesktopError::new(
                 ErrorCode::UpdateRejected,
-                "no verified update staged for installation",
-            )
-        })?;
-    let version = update.version.clone();
-    let url = update.download_url.to_string();
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|_| {
-            DesktopError::new(
-                ErrorCode::UpdateRejected,
-                "signed update download or installation failed",
-            )
-        })?;
-    Ok(UpdateInstallResult {
-        version,
-        url,
-        installed: true,
-    })
+                "staged update does not match requested release channel",
+            ));
+        }
+        guard.take()
+    };
+    let Some(staged) = staged else {
+        return Err(DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "no verified update staged for installation",
+        ));
+    };
+    let _ = validate_pinned_download_url(staged.update.download_url.as_str())?;
+    let current_version = state.updater.current_version();
+    let _ = ensure_strictly_newer_version(&staged.update.version, current_version)?;
+    let app_for_download = app.clone();
+    let app_for_emit = app.clone();
+    let app_for_restart = app;
+    let daemon = state.daemon.clone();
+    let update = staged.update;
+    let summary = staged.summary;
+    execute_verified_install_sequence(
+        confirmed_by_operator,
+        Some(summary),
+        move || async move {
+            let downloaded = Arc::new(AtomicU64::new(0));
+            let total = Arc::new(AtomicU64::new(0));
+            let has_total = Arc::new(AtomicBool::new(false));
+            let downloaded_chunk = Arc::clone(&downloaded);
+            let total_chunk = Arc::clone(&total);
+            let has_total_chunk = Arc::clone(&has_total);
+            let app_chunk = app_for_download.clone();
+            let downloaded_done = Arc::clone(&downloaded);
+            let total_done = Arc::clone(&total);
+            let has_total_done = Arc::clone(&has_total);
+            let app_done = app_for_download;
+            update
+                .download_and_install(
+                    move |chunk_length, content_length| {
+                        let delta = u64::try_from(chunk_length).unwrap_or(u64::MAX);
+                        let prev = downloaded_chunk.fetch_add(delta, Ordering::Relaxed);
+                        let current = prev.saturating_add(delta);
+                        let total_bytes = match content_length {
+                            Some(len) => {
+                                total_chunk.store(len, Ordering::Relaxed);
+                                has_total_chunk.store(true, Ordering::Relaxed);
+                                Some(len)
+                            }
+                            None if has_total_chunk.load(Ordering::Relaxed) => {
+                                Some(total_chunk.load(Ordering::Relaxed))
+                            }
+                            None => None,
+                        };
+                        let _ = app_chunk.emit(
+                            UPDATE_PROGRESS_EVENT,
+                            UpdateProgressEvent {
+                                downloaded_bytes: current,
+                                total_bytes,
+                                phase: UpdateProgressPhase::Downloading,
+                            },
+                        );
+                    },
+                    move || {
+                        let current = downloaded_done.load(Ordering::Relaxed);
+                        let total_bytes = if has_total_done.load(Ordering::Relaxed) {
+                            Some(total_done.load(Ordering::Relaxed))
+                        } else {
+                            None
+                        };
+                        let _ = app_done.emit(
+                            UPDATE_PROGRESS_EVENT,
+                            UpdateProgressEvent {
+                                downloaded_bytes: current,
+                                total_bytes,
+                                phase: UpdateProgressPhase::Installing,
+                            },
+                        );
+                    },
+                )
+                .await
+                .map_err(|_| {
+                    DesktopError::new(
+                        ErrorCode::UpdateRejected,
+                        "signed update download or installation failed",
+                    )
+                })?;
+            let final_downloaded = downloaded.load(Ordering::Relaxed);
+            let final_total = if has_total.load(Ordering::Relaxed) {
+                Some(total.load(Ordering::Relaxed))
+            } else {
+                None
+            };
+            Ok((final_downloaded, final_total))
+        },
+        move |event| {
+            let _ = app_for_emit.emit(UPDATE_PROGRESS_EVENT, event);
+        },
+        move || async move {
+            daemon.stop().await?;
+            Ok(())
+        },
+        move || {
+            tauri::async_runtime::spawn(async move {
+                tokio::task::yield_now().await;
+                app_for_restart.restart();
+            });
+        },
+    )
+    .await
 }
 
 #[tauri::command]

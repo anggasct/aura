@@ -10,7 +10,67 @@ use url::Url;
 use crate::error::{DesktopError, ErrorCode};
 use crate::transport::is_small_order_ed25519;
 
+pub const STABLE_UPDATER_ENDPOINT: &str =
+    "https://github.com/anggasct/aura/releases/latest/download/latest.json";
+pub const PREVIEW_UPDATER_ENDPOINT: &str =
+    "https://github.com/anggasct/aura/releases/download/desktop-latest/latest.json";
+pub const UPDATE_PROGRESS_EVENT: &str = "aura://update-progress";
+
 const UPDATE_MANIFEST_DOMAIN: &str = "aura-desktop-update-v1";
+const TAURI_CONFIG_JSON: &str = include_str!("../tauri.conf.json");
+const GITHUB_RELEASE_DOWNLOAD_PREFIX: &str = "/anggasct/aura/releases/download/";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Preview,
+}
+
+impl UpdateChannel {
+    pub fn parse(raw: Option<&str>) -> Result<Self, DesktopError> {
+        match raw.map(str::trim) {
+            None | Some("") => Ok(Self::Stable),
+            Some(value) if value.eq_ignore_ascii_case("stable") => Ok(Self::Stable),
+            Some(value) if value.eq_ignore_ascii_case("preview") => Ok(Self::Preview),
+            Some(_) => Err(DesktopError::new(
+                ErrorCode::UpdateRejected,
+                "unsupported update channel; expected stable or preview",
+            )),
+        }
+    }
+
+    pub fn endpoint_url(self) -> &'static str {
+        match self {
+            Self::Stable => STABLE_UPDATER_ENDPOINT,
+            Self::Preview => PREVIEW_UPDATER_ENDPOINT,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Preview => "preview",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateProgressPhase {
+    Downloading,
+    Installing,
+    StoppingSidecar,
+    Restarting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateProgressEvent {
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub phase: UpdateProgressPhase,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateManifest {
@@ -28,6 +88,8 @@ pub struct VerifiedUpdate {
     pub url: String,
     pub pub_date: String,
     pub notes: String,
+    #[serde(default)]
+    pub channel: UpdateChannel,
     pub verified: bool,
 }
 
@@ -36,6 +98,69 @@ pub struct UpdateInstallResult {
     pub version: String,
     pub url: String,
     pub installed: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct TauriUpdaterPluginConfig {
+    #[serde(default)]
+    endpoints: Vec<String>,
+    pubkey: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TauriPluginsConfig {
+    updater: TauriUpdaterPluginConfig,
+}
+
+#[derive(Debug, Deserialize)]
+struct TauriConfigEnvelope {
+    plugins: TauriPluginsConfig,
+}
+
+pub fn embedded_tauri_config_json() -> &'static str {
+    TAURI_CONFIG_JSON
+}
+
+pub fn extract_updater_pubkey_b64_from_config(raw_json: &str) -> Result<String, DesktopError> {
+    let doc: TauriConfigEnvelope = serde_json::from_str(raw_json).map_err(|_| {
+        DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "embedded tauri.conf.json updater configuration is malformed",
+        )
+    })?;
+    let key = doc.plugins.updater.pubkey.trim();
+    if key.is_empty() {
+        return Err(DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "embedded tauri.conf.json updater pubkey is empty",
+        ));
+    }
+    Ok(key.to_string())
+}
+
+pub fn extract_updater_endpoints_from_config(raw_json: &str) -> Result<Vec<String>, DesktopError> {
+    let doc: TauriConfigEnvelope = serde_json::from_str(raw_json).map_err(|_| {
+        DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "embedded tauri.conf.json updater configuration is malformed",
+        )
+    })?;
+    if doc.plugins.updater.endpoints.is_empty() {
+        return Err(DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "embedded tauri.conf.json updater endpoints are empty",
+        ));
+    }
+    Ok(doc.plugins.updater.endpoints)
+}
+
+pub fn pinned_updater_pubkey_b64() -> Result<String, DesktopError> {
+    extract_updater_pubkey_b64_from_config(TAURI_CONFIG_JSON)
+}
+
+pub fn pinned_updater_pubkey() -> Result<[u8; 32], DesktopError> {
+    let b64 = pinned_updater_pubkey_b64()?;
+    parse_minisign_pubkey(&b64)
 }
 
 pub fn validate_https_update_url(raw: &str) -> Result<String, DesktopError> {
@@ -61,6 +186,44 @@ pub fn validate_https_update_url(raw: &str) -> Result<String, DesktopError> {
         ));
     }
     Ok(parsed.to_string())
+}
+
+pub fn validate_pinned_endpoint_url(raw: &str) -> Result<Url, DesktopError> {
+    let normalized = validate_https_update_url(raw)?;
+    if normalized != STABLE_UPDATER_ENDPOINT && normalized != PREVIEW_UPDATER_ENDPOINT {
+        return Err(DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "updater endpoint is not a pinned release manifest URL",
+        ));
+    }
+    Url::parse(&normalized)
+        .map_err(|_| DesktopError::new(ErrorCode::UpdateRejected, "update URL is malformed"))
+}
+
+pub fn validate_pinned_download_url(raw: &str) -> Result<String, DesktopError> {
+    let normalized = validate_https_update_url(raw)?;
+    let parsed = Url::parse(&normalized)
+        .map_err(|_| DesktopError::new(ErrorCode::UpdateRejected, "update URL is malformed"))?;
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let allowed = match host.as_str() {
+        "github.com" => {
+            let path = parsed.path();
+            path.starts_with(GITHUB_RELEASE_DOWNLOAD_PREFIX)
+                && path.len() > GITHUB_RELEASE_DOWNLOAD_PREFIX.len()
+                && !path.ends_with('/')
+        }
+        "objects.githubusercontent.com"
+        | "release-assets.githubusercontent.com"
+        | "github-releases.githubusercontent.com" => parsed.path().len() > 1,
+        _ => false,
+    };
+    if !allowed {
+        return Err(DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "update download URL is not a pinned GitHub release asset",
+        ));
+    }
+    Ok(normalized)
 }
 
 pub fn ensure_strictly_newer_version(
@@ -162,6 +325,7 @@ pub fn verify_update_manifest(
         url,
         pub_date: manifest.pub_date.clone(),
         notes: manifest.notes.clone(),
+        channel: UpdateChannel::Stable,
         verified: true,
     })
 }
@@ -217,6 +381,61 @@ pub fn parse_minisign_pubkey(minisign_b64: &str) -> Result<[u8; 32], DesktopErro
     Ok(key)
 }
 
+pub async fn execute_verified_install_sequence<
+    DownloadFut,
+    StopFut,
+    DownloadFn,
+    EmitFn,
+    StopFn,
+    RestartFn,
+>(
+    confirmed_by_operator: bool,
+    staged: Option<VerifiedUpdate>,
+    download_and_install: DownloadFn,
+    mut emit_progress: EmitFn,
+    stop_sidecar: StopFn,
+    restart_app: RestartFn,
+) -> Result<UpdateInstallResult, DesktopError>
+where
+    DownloadFut: Future<Output = Result<(u64, Option<u64>), DesktopError>>,
+    StopFut: Future<Output = Result<(), DesktopError>>,
+    DownloadFn: FnOnce() -> DownloadFut,
+    EmitFn: FnMut(UpdateProgressEvent),
+    StopFn: FnOnce() -> StopFut,
+    RestartFn: FnOnce(),
+{
+    if !confirmed_by_operator {
+        return Err(DesktopError::new(
+            ErrorCode::UserPresenceRequired,
+            "explicit operator confirmation is required before installing an update",
+        ));
+    }
+    let update = staged.ok_or_else(|| {
+        DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "no verified update staged for installation",
+        )
+    })?;
+    let (downloaded_bytes, total_bytes) = download_and_install().await?;
+    emit_progress(UpdateProgressEvent {
+        downloaded_bytes,
+        total_bytes,
+        phase: UpdateProgressPhase::StoppingSidecar,
+    });
+    stop_sidecar().await?;
+    emit_progress(UpdateProgressEvent {
+        downloaded_bytes,
+        total_bytes,
+        phase: UpdateProgressPhase::Restarting,
+    });
+    restart_app();
+    Ok(UpdateInstallResult {
+        version: update.version,
+        url: update.url,
+        installed: true,
+    })
+}
+
 pub struct UpdaterService {
     pinned_pubkey: [u8; 32],
     current_version: String,
@@ -234,6 +453,10 @@ impl UpdaterService {
 
     pub fn current_version(&self) -> &str {
         &self.current_version
+    }
+
+    pub fn pinned_pubkey(&self) -> &[u8; 32] {
+        &self.pinned_pubkey
     }
 
     pub fn stage_verified_manifest(
@@ -321,4 +544,223 @@ pub fn audit_capabilities_json(raw_json: &str) -> Result<Vec<String>, DesktopErr
         granted.push(perm);
     }
     Ok(granted)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use super::*;
+
+    const TEST_ASSET_URL: &str =
+        "https://github.com/anggasct/aura/releases/download/v0.2.0/aura.AppImage";
+
+    #[test]
+    fn embedded_tauri_config_provides_single_source_pubkey_and_pinned_endpoint() {
+        let raw_json = embedded_tauri_config_json();
+        let config_value: serde_json::Value = serde_json::from_str(raw_json).unwrap();
+        let expected_pubkey = config_value["plugins"]["updater"]["pubkey"]
+            .as_str()
+            .unwrap()
+            .trim();
+        let extracted_pubkey = pinned_updater_pubkey_b64().unwrap();
+        assert_eq!(extracted_pubkey, expected_pubkey);
+
+        let parsed_from_helper = pinned_updater_pubkey().unwrap();
+        let parsed_direct = parse_minisign_pubkey(expected_pubkey).unwrap();
+        assert_eq!(parsed_from_helper, parsed_direct);
+
+        let endpoints = extract_updater_endpoints_from_config(raw_json).unwrap();
+        assert_eq!(endpoints, vec![STABLE_UPDATER_ENDPOINT.to_string()]);
+        for ep in &endpoints {
+            let validated = validate_pinned_endpoint_url(ep).unwrap();
+            assert_eq!(validated.as_str(), STABLE_UPDATER_ENDPOINT);
+        }
+    }
+
+    #[test]
+    fn update_channel_pins_endpoints_and_rejects_arbitrary_values() {
+        assert_eq!(UpdateChannel::parse(None).unwrap(), UpdateChannel::Stable);
+        let empty = UpdateChannel::parse(Some("")).unwrap();
+        assert_eq!(empty, UpdateChannel::Stable);
+        let stable = UpdateChannel::parse(Some("stable")).unwrap();
+        assert_eq!(stable, UpdateChannel::Stable);
+        let preview = UpdateChannel::parse(Some("PREVIEW")).unwrap();
+        assert_eq!(preview, UpdateChannel::Preview);
+        assert_eq!(stable.endpoint_url(), STABLE_UPDATER_ENDPOINT);
+        assert_eq!(preview.endpoint_url(), PREVIEW_UPDATER_ENDPOINT);
+        assert_eq!(stable.as_str(), "stable");
+        assert_eq!(preview.as_str(), "preview");
+
+        for bad in [
+            "nightly",
+            "https://evil.example/latest.json",
+            "http://github.com/anggasct/aura/releases/latest/download/latest.json",
+        ] {
+            let err = UpdateChannel::parse(Some(bad)).unwrap_err();
+            assert_eq!(err.code, ErrorCode::UpdateRejected);
+        }
+    }
+
+    #[test]
+    fn pinned_endpoint_and_download_validators_fail_closed() {
+        assert!(validate_pinned_endpoint_url(STABLE_UPDATER_ENDPOINT).is_ok());
+        assert!(validate_pinned_endpoint_url(PREVIEW_UPDATER_ENDPOINT).is_ok());
+
+        for bad_endpoint in [
+            "http://github.com/anggasct/aura/releases/latest/download/latest.json",
+            "https://releases.aura.kirana.dev/desktop/latest.json",
+            "https://github.com/attacker/aura/releases/latest/download/latest.json",
+            "https://user:pass@github.com/anggasct/aura/releases/latest/download/latest.json",
+        ] {
+            let err = validate_pinned_endpoint_url(bad_endpoint).unwrap_err();
+            assert_eq!(err.code, ErrorCode::UpdateRejected);
+        }
+
+        for ok_download in [
+            TEST_ASSET_URL,
+            "https://objects.githubusercontent.com/github-production-release-asset/a.tar.gz",
+            "https://release-assets.githubusercontent.com/release-asset-123/setup.exe",
+        ] {
+            assert!(validate_pinned_download_url(ok_download).is_ok());
+        }
+
+        for bad_download in [
+            "http://github.com/anggasct/aura/releases/download/v0.2.0/aura.AppImage",
+            "https://evil.example/aura-desktop-linux-x64.AppImage",
+            "https://github.com/other/repo/releases/download/v0.2.0/asset.exe",
+            "https://github.com/anggasct/aura/releases/download/",
+        ] {
+            let err = validate_pinned_download_url(bad_download).unwrap_err();
+            assert_eq!(err.code, ErrorCode::UpdateRejected);
+        }
+    }
+
+    #[test]
+    fn version_check_enforces_strict_monotonicity() {
+        assert!(ensure_strictly_newer_version("0.2.0", "0.1.0").is_ok());
+        assert!(ensure_strictly_newer_version("v0.2.0", "0.1.0").is_ok());
+        assert!(ensure_strictly_newer_version("0.1.1-preview.1", "0.1.0").is_ok());
+
+        for rejected in ["0.1.0", "0.0.9", "not-a-semver", ""] {
+            let err = ensure_strictly_newer_version(rejected, "0.1.0").unwrap_err();
+            assert_eq!(err.code, ErrorCode::UpdateRejected);
+        }
+    }
+
+    #[tokio::test]
+    async fn install_sequence_stops_sidecar_before_restart_and_emits_ordered_progress() {
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let progress = Arc::new(Mutex::new(Vec::<UpdateProgressEvent>::new()));
+
+        let staged = VerifiedUpdate {
+            version: "0.2.0".to_string(),
+            url: TEST_ASSET_URL.to_string(),
+            pub_date: "2026-12-21T00:00:00Z".to_string(),
+            notes: "Signed release".to_string(),
+            channel: UpdateChannel::Stable,
+            verified: true,
+        };
+
+        let unconfirmed_err = execute_verified_install_sequence(
+            false,
+            Some(staged.clone()),
+            || async { Ok((0, None)) },
+            |_| {},
+            || async { Ok(()) },
+            || {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unconfirmed_err.code, ErrorCode::UserPresenceRequired);
+
+        let missing_err = execute_verified_install_sequence(
+            true,
+            None,
+            || async { Ok((0, None)) },
+            |_| {},
+            || async { Ok(()) },
+            || {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing_err.code, ErrorCode::UpdateRejected);
+
+        let e_dl = Arc::clone(&events);
+        let e_emit = Arc::clone(&events);
+        let p_emit = Arc::clone(&progress);
+        let e_stop = Arc::clone(&events);
+        let e_restart = Arc::clone(&events);
+
+        let result = execute_verified_install_sequence(
+            true,
+            Some(staged),
+            move || async move {
+                e_dl.lock().unwrap().push("download_and_install".to_string());
+                Ok((4096, Some(4096)))
+            },
+            move |evt| {
+                e_emit.lock().unwrap().push(format!("emit:{:?}", evt.phase));
+                p_emit.lock().unwrap().push(evt);
+            },
+            move || async move {
+                e_stop.lock().unwrap().push("stop_sidecar".to_string());
+                Ok(())
+            },
+            move || {
+                e_restart.lock().unwrap().push("restart_app".to_string());
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(result.installed);
+        assert_eq!(result.version, "0.2.0");
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                "download_and_install",
+                "emit:StoppingSidecar",
+                "stop_sidecar",
+                "emit:Restarting",
+                "restart_app",
+            ]
+        );
+        let recorded = progress.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].downloaded_bytes, 4096);
+        assert_eq!(recorded[0].total_bytes, Some(4096));
+        assert_eq!(recorded[0].phase, UpdateProgressPhase::StoppingSidecar);
+        assert_eq!(recorded[1].phase, UpdateProgressPhase::Restarting);
+    }
+
+    #[tokio::test]
+    async fn install_sequence_aborts_restart_if_sidecar_stop_fails() {
+        let restarted = Arc::new(AtomicBool::new(false));
+        let restarted_flag = Arc::clone(&restarted);
+        let staged = VerifiedUpdate {
+            version: "0.2.0".to_string(),
+            url: TEST_ASSET_URL.to_string(),
+            pub_date: "2026-12-21T00:00:00Z".to_string(),
+            notes: String::new(),
+            channel: UpdateChannel::Preview,
+            verified: true,
+        };
+
+        let err = execute_verified_install_sequence(
+            true,
+            Some(staged),
+            || async { Ok((1024, Some(1024))) },
+            |_| {},
+            || async { Err(DesktopError::new(ErrorCode::DaemonFailed, "stop failed")) },
+            move || {
+                restarted_flag.store(true, Ordering::SeqCst);
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::DaemonFailed);
+        assert!(!restarted.load(Ordering::SeqCst));
+    }
 }

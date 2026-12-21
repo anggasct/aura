@@ -47,6 +47,7 @@ import { AdvancedInspectorScreen } from './AdvancedInspectorScreen';
 import { BroadcastScreen } from './BroadcastScreen';
 import { ChannelsScreen } from './ChannelsScreen';
 import { SETTINGS_DOMAINS } from './configDomains';
+import { DesktopUpdatePanel } from './DesktopUpdatePanel';
 import { MeshSettingsScreen } from './MeshSettingsScreen';
 import { ModelsScreen } from './ModelsScreen';
 import { NodesSettingsScreen } from './NodesSettingsScreen';
@@ -673,6 +674,8 @@ export function SettingsHub({
           <span>Refresh</span>
         </button>
       </div>
+
+      <DesktopUpdatePanel bridge={client.bridge} />
 
       <nav className="settings-tabs" aria-label="Control Plane sections">
         {SETTINGS_DOMAINS.map((s) => (

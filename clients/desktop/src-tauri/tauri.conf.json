@@ -43,7 +43,7 @@
     "updater": {
       "active": true,
       "endpoints": [
-        "https://releases.aura.kirana.dev/desktop/{{target}}/{{arch}}/{{current_version}}"
+        "https://github.com/anggasct/aura/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENEQUI4OTY3NDUyM0ExQTAKUldTZ29TTkZaNG1yelcyYnVYaVBQRU04b205MTRqUEcvT0J3M1V0VmpSNmpxKytDdjhNaTBoNVEK"
     }
