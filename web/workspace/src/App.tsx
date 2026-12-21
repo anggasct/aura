@@ -71,7 +71,7 @@ import {
 } from './features/projects/projectUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
-import { addTelemetryBreadcrumb, installGlobalTelemetry } from './platform/telemetry';
+import { addTelemetryBreadcrumb, attachTelemetryClient, installGlobalTelemetry } from './platform/telemetry';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from './platform/ws';
 
 const CommandCenterScreen = lazy(() =>
@@ -507,6 +507,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
   const [latestActivityFrame, setLatestActivityFrame] = useState<HubFrame | null>(null);
   const [latestDiagnosticsFrame, setLatestDiagnosticsFrame] = useState<HubFrame | null>(null);
+  const [latestSecurityFrame, setLatestSecurityFrame] = useState<HubFrame | null>(null);
+  const [latestConfigFrame, setLatestConfigFrame] = useState<HubFrame | null>(null);
+  const [securityNowMs, setSecurityNowMs] = useState(() => Date.now());
 
   const [talkOpen, setTalkOpen] = useState(false);
   const [talkTranscripts, setTalkTranscripts] = useState<TalkTranscriptEntry[]>([]);
@@ -517,6 +520,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const transportRef = useRef<RealtimeTransport | null>(null);
   const activeSessionRef = useRef(activeSessionId);
   activeSessionRef.current = activeSessionId;
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   const latestSeqRef = useRef(latestSeq);
   latestSeqRef.current = latestSeq;
   const meRef = useRef<WebMeResponse | null>(me);
@@ -767,18 +774,48 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           const sid = frame.session_id || String(payload.session_id || '');
           if (frame.type === 'session.updated' && sid) {
             const hasSecurityPayload = payload.approval_mode !== undefined || payload.sandbox_mode !== undefined;
+            const hasProjectPayload = payload.project_id !== undefined;
+            const nextProjectId = hasProjectPayload
+              ? payload.project_id === null
+                ? null
+                : String(payload.project_id)
+              : undefined;
+            const matchedProject =
+              nextProjectId ? projectsRef.current.find((p) => p.id === nextProjectId) || null : null;
             setSessions((prev) =>
               prev.map((s) =>
                 s.id === sid
                   ? {
                       ...s,
                       title: payload.title !== undefined ? String(payload.title || '') : s.title,
-                      project_id:
-                        payload.project_id !== undefined
-                          ? payload.project_id === null
-                            ? null
-                            : String(payload.project_id)
-                          : s.project_id,
+                      project_id: hasProjectPayload ? nextProjectId : s.project_id,
+                      project_slug: hasProjectPayload
+                        ? nextProjectId
+                          ? payload.project_slug !== undefined
+                            ? String(payload.project_slug || '')
+                            : matchedProject?.slug
+                          : undefined
+                        : s.project_slug,
+                      project_name: hasProjectPayload
+                        ? nextProjectId
+                          ? payload.project_name !== undefined
+                            ? String(payload.project_name || '')
+                            : matchedProject?.name
+                          : undefined
+                        : s.project_name,
+                      project_host_kind: hasProjectPayload
+                        ? nextProjectId
+                          ? ((payload.project_host_kind as SessionListItem['project_host_kind'] | undefined) ??
+                            matchedProject?.host_kind)
+                          : undefined
+                        : s.project_host_kind,
+                      project_folder_count: hasProjectPayload
+                        ? nextProjectId
+                          ? typeof payload.project_folder_count === 'number'
+                            ? payload.project_folder_count
+                            : matchedProject?.folders.length
+                          : undefined
+                        : s.project_folder_count,
                       approval_mode:
                         payload.approval_mode !== undefined ? String(payload.approval_mode || '') : s.approval_mode,
                       approval_source:
@@ -802,10 +839,36 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                   : s,
               ),
             );
+            if (hasProjectPayload && sid === activeSessionRef.current) {
+              setActiveProjectId(nextProjectId ?? null);
+            }
             return;
           }
           if (frame.type === 'session.deleted' && sid) {
+            const remaining = sessionsRef.current.filter((s) => s.id !== sid);
             setSessions((prev) => prev.filter((s) => s.id !== sid));
+            if (activeSessionRef.current === sid) {
+              setActiveTurnSessionId((curr) => (curr === sid ? null : curr));
+              if (remaining[0]) {
+                const nextSession = remaining[0];
+                setActiveSessionId(nextSession.id);
+                setActiveProjectId(nextSession.project_id || null);
+                setTimeline([]);
+                setLatestSeq(0);
+                if (typeof window !== 'undefined' && window.location.pathname.startsWith('/chat')) {
+                  window.history.replaceState({}, '', `/chat/${encodeURIComponent(nextSession.id)}`);
+                }
+                void loadSessionEvents(nextSession.id);
+              } else {
+                setActiveSessionId('');
+                setActiveProjectId(null);
+                setTimeline([]);
+                setLatestSeq(0);
+                if (typeof window !== 'undefined' && window.location.pathname.startsWith('/chat')) {
+                  window.history.replaceState({}, '', '/chat');
+                }
+              }
+            }
             return;
           }
           if (
@@ -869,7 +932,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 fallbackId: `ev-live-${frame.ws_seq || Date.now()}`,
               });
               if (items.length > 0) {
-                const clearTurn = items.some((i) => i.role === 'assistant') ? turnId : undefined;
+                const clearTurn = items.some((i) => i.role === 'assistant') ? (turnId || 'stream') : undefined;
                 setTimeline((prev) => mergeTimelineItems(prev, items, clearTurn));
               }
             }
@@ -893,7 +956,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                       sequence: frame.session_seq,
                     },
                   ],
-                  turnId || undefined,
+                  turnId || 'stream',
                 ),
               );
             }
@@ -1091,11 +1154,14 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         } else if (frame.stream === 'activity') {
           setLatestActivityFrame(frame);
         } else if (frame.stream === 'system' && frame.type === 'security.changed') {
+          setLatestSecurityFrame(frame);
           void client.listSessions({ limit: 50 }).then((res) => {
             if (Array.isArray(res.sessions)) {
               setSessions(res.sessions);
             }
           }).catch(() => {});
+        } else if (frame.stream === 'system' && frame.type === 'config.updated') {
+          setLatestConfigFrame(frame);
         } else if (frame.stream === 'system' && frame.type === 'project.changed') {
           const changed = payload as unknown as ProjectChangedPayload;
           if (changed.project_id) {
@@ -1277,6 +1343,55 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   };
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
+  const activeSandboxExpiresAt = activeSession?.sandbox_expires_at || '';
+
+  useEffect(() => {
+    if (!activeSandboxExpiresAt) return;
+    const now = Date.now();
+    setSecurityNowMs(now);
+    const expiresAtMs = new Date(activeSandboxExpiresAt).getTime();
+    let refreshedOnExpiry = false;
+    const triggerExpiryRefresh = () => {
+      if (refreshedOnExpiry) return;
+      refreshedOnExpiry = true;
+      void client
+        .listSessions({ limit: 50 })
+        .then((res) => {
+          if (Array.isArray(res.sessions)) {
+            setSessions(res.sessions);
+          }
+        })
+        .catch(() => {});
+    };
+
+    const intervalId = setInterval(() => {
+      const tickNow = Date.now();
+      setSecurityNowMs(tickNow);
+      if (Number.isFinite(expiresAtMs) && tickNow >= expiresAtMs) {
+        triggerExpiryRefresh();
+      }
+    }, 15_000);
+
+    let expiryTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    if (Number.isFinite(expiresAtMs)) {
+      const remainingMs = Math.max(0, expiresAtMs - now);
+      if (remainingMs === 0) {
+        triggerExpiryRefresh();
+      } else if (remainingMs < 2_147_483_000) {
+        expiryTimeoutId = setTimeout(() => {
+          setSecurityNowMs(Date.now());
+          triggerExpiryRefresh();
+        }, remainingMs + 50);
+      }
+    }
+
+    return () => {
+      clearInterval(intervalId);
+      if (expiryTimeoutId !== null) {
+        clearTimeout(expiryTimeoutId);
+      }
+    };
+  }, [activeSandboxExpiresAt, client]);
   const resolvedProjectId = activeSession ? (activeSession.project_id ?? null) : activeProjectId;
   const activeProject = useMemo(
     () => (resolvedProjectId ? projects.find((p) => p.id === resolvedProjectId) || null : null),
@@ -1402,7 +1517,32 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       ),
     );
     try {
-      await client.updateSessionProject(sid, nextProjectId);
+      const updated = await client.updateSessionProject(sid, nextProjectId);
+      if (updated && (updated.approval_mode !== undefined || updated.sandbox_mode !== undefined)) {
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sid
+              ? {
+                  ...s,
+                  approval_mode: updated.approval_mode !== undefined ? updated.approval_mode : s.approval_mode,
+                  approval_source: updated.approval_source !== undefined ? updated.approval_source : s.approval_source,
+                  approval_mode_override:
+                    updated.approval_mode_override !== undefined
+                      ? updated.approval_mode_override
+                      : s.approval_mode_override,
+                  sandbox_mode: updated.sandbox_mode !== undefined ? updated.sandbox_mode : s.sandbox_mode,
+                  sandbox_source: updated.sandbox_source !== undefined ? updated.sandbox_source : s.sandbox_source,
+                  sandbox_mode_override:
+                    updated.sandbox_mode_override !== undefined
+                      ? updated.sandbox_mode_override
+                      : s.sandbox_mode_override,
+                  sandbox_expires_at:
+                    updated.sandbox_expires_at !== undefined ? updated.sandbox_expires_at : s.sandbox_expires_at,
+                }
+              : s,
+          ),
+        );
+      }
     } catch (err) {
       if (sid === activeSessionId) {
         setActiveProjectId(previousActiveProjectId);
@@ -2226,6 +2366,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 aria-label="Sign out"
                 onClick={() => {
                   void client.logout().finally(() => {
+                    attachTelemetryClient(null);
                     setMe(null);
                     navigate('/login');
                   });
@@ -2382,7 +2523,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             {nav === 'chat' &&
               activeSession?.sandbox_mode === 'none' &&
               (!activeSession.sandbox_expires_at ||
-                new Date(activeSession.sandbox_expires_at).getTime() > Date.now()) && (
+                new Date(activeSession.sandbox_expires_at).getTime() > securityNowMs) && (
               <button
                 type="button"
                 className="badge badge-danger"
@@ -2429,7 +2570,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               >
                 Admin ·{' '}
                 {activeSession.sandbox_expires_at
-                  ? `${Math.max(1, Math.ceil((new Date(activeSession.sandbox_expires_at).getTime() - Date.now()) / 60000))}m`
+                  ? `${Math.max(1, Math.ceil((new Date(activeSession.sandbox_expires_at).getTime() - securityNowMs) / 60000))}m`
                   : activeSession.sandbox_source === 'project'
                     ? 'Project'
                     : activeSession.sandbox_source === 'override' || activeSession.sandbox_source === 'config'
@@ -2544,23 +2685,30 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             sessionSandboxExpiresAt={activeSession?.sandbox_expires_at}
             onChangeSessionSecurity={async (patch) => {
               if (!activeSessionId) return;
-              const updated = await client.updateSessionSecurity(activeSessionId, patch);
-              setSessions((prev) =>
-                prev.map((s) =>
-                  s.id === activeSessionId
-                    ? {
-                        ...s,
-                        approval_mode: updated.approval_mode,
-                        approval_source: updated.approval_source,
-                        approval_mode_override: updated.approval_mode_override,
-                        sandbox_mode: updated.sandbox_mode,
-                        sandbox_source: updated.sandbox_source,
-                        sandbox_mode_override: updated.sandbox_mode_override,
-                        sandbox_expires_at: updated.sandbox_expires_at,
-                      }
-                    : s,
-                ),
-              );
+              try {
+                const updated = await client.updateSessionSecurity(activeSessionId, patch);
+                setSessions((prev) =>
+                  prev.map((s) =>
+                    s.id === activeSessionId
+                      ? {
+                          ...s,
+                          approval_mode: updated.approval_mode,
+                          approval_source: updated.approval_source,
+                          approval_mode_override: updated.approval_mode_override,
+                          sandbox_mode: updated.sandbox_mode,
+                          sandbox_source: updated.sandbox_source,
+                          sandbox_mode_override: updated.sandbox_mode_override,
+                          sandbox_expires_at: updated.sandbox_expires_at,
+                        }
+                      : s,
+                  ),
+                );
+              } catch (err) {
+                setGlobalNotice({
+                  kind: 'danger',
+                  text: err instanceof Error ? err.message : 'Failed to update chat security settings',
+                });
+              }
             }}
             onUploadAttachment={(file) => client.uploadAttachment(activeSessionId, file)}
             onSubmit={handleSendMessage}
@@ -2635,6 +2783,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     personas={personas}
                     nodeTargets={nodeTargets}
                     projects={projects}
+                    latestConfigFrame={latestConfigFrame}
+                    latestSecurityFrame={latestSecurityFrame}
                     onProjectsChanged={refreshProjectsList}
                     onOpenNewProject={() => openAddProjectModal()}
                     onTargetsUpdated={setNodeTargets}

@@ -433,7 +433,8 @@ describe('Zero-Friction Models, Guided Vault Migration, Client Telemetry & Zero-
     try {
       const flushed = await flushPendingDesktopCrash(client);
       expect(flushed).toBe(true);
-      expect(invokeMock).toHaveBeenCalledWith('diagnostics_take_pending_crash');
+      expect(invokeMock).toHaveBeenNthCalledWith(1, 'diagnostics_peek_pending_crash');
+      expect(invokeMock).toHaveBeenNthCalledWith(2, 'diagnostics_clear_pending_crash');
       const rustCall = bridge.calls
         .filter((c) => c.path === '/v1/app/diagnostics/client-errors')
         .pop();

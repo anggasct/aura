@@ -75,7 +75,7 @@ import {
   type RuntimeBridge,
 } from '../platform/bridge';
 import { generateIdempotencyKey, sha256Hex } from '../platform/crypto';
-import { reportApiFailure } from '../platform/telemetry';
+import { attachTelemetryClient, reportApiFailure } from '../platform/telemetry';
 
 export { AuraApiError };
 
@@ -139,6 +139,7 @@ export class AuraWorkspaceClient {
       await this.bridge.request('/v1/app/web/logout', { method: 'POST' });
     } finally {
       this.bridge.setCsrfToken(null);
+      attachTelemetryClient(null);
     }
   }
 

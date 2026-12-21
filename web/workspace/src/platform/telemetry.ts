@@ -4,6 +4,7 @@ import type {
   ClientErrorPlatform,
   ClientErrorReport,
   ClientErrorSeverity,
+  PendingDesktopCrash,
 } from '../api/types';
 
 const MAX_BREADCRUMBS = 15;
@@ -15,22 +16,12 @@ const MAX_MESSAGE_LEN = 1024;
 const MAX_STACK_LEN = 8192;
 const MAX_BREADCRUMB_MSG_LEN = 200;
 
-interface PendingDesktopCrash {
-  client_platform?: string;
-  kind?: string;
-  severity?: string;
-  title: string;
-  message: string;
-  component?: string;
-  app_version?: string;
-  os_version?: string;
-  stack_trace?: string;
-}
-
 interface TelemetryTransport {
   reportClientErrors(events: ClientErrorReport[]): Promise<unknown>;
   bridge?: {
     mode: 'web' | 'tauri';
+    peekPendingCrash?: () => Promise<PendingDesktopCrash | null>;
+    clearPendingCrash?: () => Promise<void>;
   };
 }
 
@@ -225,15 +216,22 @@ export function reportApiFailure(params: {
 }
 
 export async function flushPendingDesktopCrash(client: TelemetryTransport): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
-  const win = window as unknown as {
-    __TAURI_INTERNALS__?: { invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
-  };
-  if (!win.__TAURI_INTERNALS__) return false;
+  const bridgePeek = client.bridge?.peekPendingCrash;
+  const bridgeClear = client.bridge?.clearPendingCrash;
+  const win =
+    typeof window !== 'undefined'
+      ? (window as unknown as {
+          __TAURI_INTERNALS__?: { invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
+        })
+      : null;
+  const tauriInternals = win?.__TAURI_INTERNALS__;
+  if (!bridgePeek && !tauriInternals) return false;
   try {
-    const crash = await win.__TAURI_INTERNALS__.invoke<PendingDesktopCrash | null>(
-      'diagnostics_take_pending_crash',
-    );
+    const crash = bridgePeek
+      ? await bridgePeek()
+      : tauriInternals
+        ? await tauriInternals.invoke<PendingDesktopCrash | null>('diagnostics_peek_pending_crash')
+        : null;
     if (!crash || !crash.title) {
       return false;
     }
@@ -249,6 +247,11 @@ export async function flushPendingDesktopCrash(client: TelemetryTransport): Prom
       stack_trace: crash.stack_trace,
     });
     await client.reportClientErrors([report]);
+    if (bridgeClear) {
+      await bridgeClear();
+    } else if (tauriInternals) {
+      await tauriInternals.invoke('diagnostics_clear_pending_crash');
+    }
     return true;
   } catch {
     return false;
@@ -260,9 +263,7 @@ export function installGlobalTelemetry(client: TelemetryTransport): () => void {
   void flushPendingDesktopCrash(client);
 
   if (typeof window === 'undefined') {
-    return () => {
-      attachTelemetryClient(null);
-    };
+    return () => undefined;
   }
 
   const onWindowError = (event: ErrorEvent) => {
@@ -297,6 +298,5 @@ export function installGlobalTelemetry(client: TelemetryTransport): () => void {
   return () => {
     window.removeEventListener('error', onWindowError);
     window.removeEventListener('unhandledrejection', onUnhandledRejection);
-    attachTelemetryClient(null);
   };
 }

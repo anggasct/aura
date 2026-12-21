@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ConfigDocumentResponse,
   FieldProvenance,
@@ -10,7 +10,7 @@ import { ChevronDownIcon, ChevronRightIcon, LockIcon, PlusIcon, TrashIcon, XIcon
 import { PhaseProgress } from './PhaseProgress';
 
 const MAX_SCHEMA_DEPTH = 10;
-const DURATION_PATTERN = /^(\d+(ns|us|µs|ms|s|m|h))+$/;
+const DURATION_PATTERN = /^(0|(\d+(?:\.\d+)?(ns|us|µs|ms|s|m|h))+)$/;
 const DURATION_PRESETS = ['30s', '5m', '30m', '6h', '24h'];
 const BYTE_SIZE_PRESETS = ['64 MiB', '256 MiB', '1 GiB'];
 
@@ -160,6 +160,159 @@ function resolveWidgetKind(node: JsonSchemaNode): string {
 
 function escapeJsonPointerSegment(seg: string): string {
   return seg.replace(/~/g, '~0').replace(/\//g, '~1');
+}
+
+function formatUsdMicros(value: unknown): string {
+  const micros = typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  return String(Number((micros / 1_000_000).toFixed(6)));
+}
+
+function UsdMicrosFieldInput({
+  id,
+  value,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  value: unknown;
+  disabled: boolean;
+  onChange: (nextValue: number) => void;
+}) {
+  const [draft, setDraft] = useState<string>(() => formatUsdMicros(value));
+  const focusedRef = useRef(false);
+  const lastEmittedRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (!focusedRef.current && value !== lastEmittedRef.current) {
+      setDraft(formatUsdMicros(value));
+    }
+  }, [value]);
+
+  return (
+    <input
+      id={id}
+      type="text"
+      inputMode="decimal"
+      className="input mono"
+      value={draft}
+      disabled={disabled}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const trimmed = raw.trim();
+        if (trimmed === '' || trimmed === '.' || trimmed === '-' || trimmed === '-.') {
+          return;
+        }
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed) && parsed >= 0) {
+          const nextMicros = Math.max(0, Math.round(parsed * 1_000_000));
+          lastEmittedRef.current = nextMicros;
+          onChange(nextMicros);
+        }
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        lastEmittedRef.current = undefined;
+        const trimmed = draft.trim();
+        if (trimmed === '') {
+          onChange(0);
+          setDraft('0');
+          return;
+        }
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed) && parsed >= 0) {
+          const nextMicros = Math.max(0, Math.round(parsed * 1_000_000));
+          onChange(nextMicros);
+          setDraft(formatUsdMicros(nextMicros));
+        } else {
+          setDraft(formatUsdMicros(value));
+        }
+      }}
+    />
+  );
+}
+
+function formatNumberDraft(value: unknown): string {
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
+}
+
+function NumberFieldInput({
+  id,
+  value,
+  isInt,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  value: unknown;
+  isInt: boolean;
+  disabled: boolean;
+  onChange: (nextValue: number) => void;
+}) {
+  const [draft, setDraft] = useState<string>(() => formatNumberDraft(value));
+  const focusedRef = useRef(false);
+  const lastEmittedRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (!focusedRef.current && value !== lastEmittedRef.current) {
+      setDraft(formatNumberDraft(value));
+    }
+  }, [value]);
+
+  return (
+    <input
+      id={id}
+      type="text"
+      inputMode={isInt ? 'numeric' : 'decimal'}
+      className="input mono"
+      value={draft}
+      disabled={disabled}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const trimmed = raw.trim();
+        if (trimmed === '' || trimmed === '-' || trimmed === '.' || trimmed === '-.') {
+          return;
+        }
+        const parsed = isInt
+          ? /^-?\d+$/.test(trimmed)
+            ? Number.parseInt(trimmed, 10)
+            : Number.NaN
+          : Number(trimmed);
+        if (Number.isFinite(parsed)) {
+          lastEmittedRef.current = parsed;
+          onChange(parsed);
+        }
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        lastEmittedRef.current = undefined;
+        const trimmed = draft.trim();
+        if (trimmed === '') {
+          onChange(0);
+          setDraft('0');
+          return;
+        }
+        const parsed = isInt
+          ? /^-?\d+$/.test(trimmed)
+            ? Number.parseInt(trimmed, 10)
+            : Number.NaN
+          : Number(trimmed);
+        if (Number.isFinite(parsed)) {
+          onChange(parsed);
+          setDraft(String(parsed));
+        } else {
+          setDraft(formatNumberDraft(value));
+        }
+      }}
+    />
+  );
 }
 
 export interface SchemaFormRendererProps {
@@ -432,8 +585,6 @@ export function SchemaFormRenderer({
   }
 
   if (widget === 'usd_micros') {
-    const micros = typeof value === 'number' && Number.isFinite(value) ? value : 0;
-    const usdVal = micros / 1_000_000;
     const minUsd = typeof schema.minimum === 'number' ? schema.minimum / 1_000_000 : 0;
     const maxUsd = typeof schema.maximum === 'number' ? schema.maximum / 1_000_000 : undefined;
     return (
@@ -443,21 +594,11 @@ export function SchemaFormRenderer({
           <span className="mono" style={{ fontWeight: 600 }}>
             $
           </span>
-          <input
+          <UsdMicrosFieldInput
             id={inputId}
-            type="number"
-            step="0.01"
-            min={minUsd}
-            max={maxUsd}
-            className="input mono"
-            value={String(Number(usdVal.toFixed(6)))}
+            value={value}
             disabled={isLocked}
-            onChange={(e) => {
-              const parsed = Number(e.target.value);
-              if (Number.isFinite(parsed)) {
-                onChange(Math.max(0, Math.round(parsed * 1_000_000)));
-              }
-            }}
+            onChange={onChange}
           />
           <span className="field-hint mono" style={{ whiteSpace: 'nowrap' }}>
             USD
@@ -544,31 +685,17 @@ export function SchemaFormRenderer({
   }
 
   if (widget === 'number') {
-    const numVal = typeof value === 'number' && Number.isFinite(value) ? String(value) : '';
     const isInt = schema.type === 'integer';
     return (
       <div className="field" data-testid={`schema-field-${pointerPrefix}`} data-widget="number">
         {renderLabelRow(inputId)}
         <div className="row-actions" style={{ gap: 6 }}>
-          <input
+          <NumberFieldInput
             id={inputId}
-            type="number"
-            step={isInt ? 1 : 'any'}
-            min={schema.minimum}
-            max={schema.maximum}
-            className="input mono"
-            value={numVal}
+            value={value}
+            isInt={isInt}
             disabled={isLocked}
-            onChange={(e) => {
-              if (e.target.value === '') {
-                onChange(0);
-                return;
-              }
-              const parsed = isInt ? Number.parseInt(e.target.value, 10) : Number.parseFloat(e.target.value);
-              if (Number.isFinite(parsed)) {
-                onChange(parsed);
-              }
-            }}
+            onChange={onChange}
           />
           {schema['x-aura-unit'] && (
             <span className="field-hint mono" style={{ whiteSpace: 'nowrap' }}>
@@ -920,6 +1047,7 @@ interface SchemaDomainPanelProps {
     meshScope?: 'global' | 'node_local',
   ) => Promise<boolean | void>;
   onOpenSecretMigration?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function SchemaDomainPanel({
@@ -932,6 +1060,7 @@ export function SchemaDomainPanel({
   onValidatePatch,
   onApplyPatch,
   onOpenSecretMigration,
+  onDirtyChange,
 }: SchemaDomainPanelProps) {
   const [selected, setSelected] = useState<string>(sectionNames[0] || '');
   const [drafts, setDrafts] = useState<Record<string, unknown>>({});
@@ -954,6 +1083,24 @@ export function SchemaDomainPanel({
     const diff = buildMinimalMergePatch(baseValue, currentValue);
     return diff === undefined ? null : { [activeName]: diff };
   }, [activeName, baseValue, currentValue]);
+
+  const anySectionDirty = useMemo(
+    () =>
+      sectionNames.some(
+        (secName) => secName in drafts && !deepEqual(doc.config[secName] ?? {}, drafts[secName]),
+      ),
+    [sectionNames, drafts, doc.config],
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(anySectionDirty);
+  }, [anySectionDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const handleDryRun = async () => {
     if (!minimalDiff) return;
@@ -992,7 +1139,7 @@ export function SchemaDomainPanel({
   };
 
   return (
-    <div className="card" data-testid={`schema-domain-panel-${activeName}`}>
+    <div className="card" data-testid={`schema-domain-panel-${activeName}`} data-schema-panel="true">
       <div className="card-header">
         <div>
           <h2 className="card-title">{title}</h2>

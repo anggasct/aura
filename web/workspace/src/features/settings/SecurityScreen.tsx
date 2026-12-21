@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
-import type { ConfigDocumentResponse, SecurityStatusResponse, WebAuthnCredentialInfo } from '../../api/types';
+import type {
+  ConfigDocumentResponse,
+  HubFrame,
+  SecurityStatusResponse,
+  WebAuthnCredentialInfo,
+} from '../../api/types';
 import { FingerprintIcon, PlusIcon, ShieldLockIcon } from '../../components/Icons';
 import { PhaseProgress } from '../../components/PhaseProgress';
 
@@ -8,11 +13,19 @@ interface SecurityScreenProps {
   client?: AuraWorkspaceClient;
   doc: ConfigDocumentResponse;
   passkeys: WebAuthnCredentialInfo[];
+  latestSecurityFrame?: HubFrame | null;
   onApplyPatch: (patch: Record<string, unknown>, reason: string) => Promise<boolean | void>;
   onRegisterPasskey: () => Promise<void>;
 }
 
-export function SecurityScreen({ client, doc, passkeys, onApplyPatch, onRegisterPasskey }: SecurityScreenProps) {
+export function SecurityScreen({
+  client,
+  doc,
+  passkeys,
+  latestSecurityFrame,
+  onApplyPatch,
+  onRegisterPasskey,
+}: SecurityScreenProps) {
   const secCfg = (doc.config.security as Record<string, unknown> | undefined) || {};
   const reviewerCfg = (doc.config.reviewer as Record<string, unknown> | undefined) || {};
   const accessCfg = (doc.config.access as Record<string, unknown> | undefined) || {};
@@ -40,6 +53,22 @@ export function SecurityScreen({ client, doc, passkeys, onApplyPatch, onRegister
   useEffect(() => {
     void loadLiveStatus();
   }, [loadLiveStatus]);
+
+  useEffect(() => {
+    if (!latestSecurityFrame) return;
+    void loadLiveStatus();
+  }, [latestSecurityFrame, loadLiveStatus]);
+
+  useEffect(() => {
+    if (liveStatus?.sandbox_mode !== 'none' || !liveStatus.sandbox_expires_at) return;
+    const expiresAtMs = new Date(liveStatus.sandbox_expires_at).getTime();
+    if (!Number.isFinite(expiresAtMs)) return;
+    const delayMs = Math.min(Math.max(0, expiresAtMs - Date.now()) + 50, 2_147_483_000);
+    const timer = setTimeout(() => {
+      void loadLiveStatus();
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [liveStatus?.sandbox_mode, liveStatus?.sandbox_expires_at, loadLiveStatus]);
 
   const handleAdminSandbox = async (mode: 'enforce' | 'none', ttl?: string) => {
     if (!client) return;

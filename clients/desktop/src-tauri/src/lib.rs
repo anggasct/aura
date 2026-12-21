@@ -811,6 +811,18 @@ async fn updater_install(
 }
 
 #[tauri::command]
+fn diagnostics_peek_pending_crash(
+    state: State<'_, AppState>,
+) -> Result<Option<crash_report::PendingCrashReport>, DesktopError> {
+    crash_report::peek_pending_crash(&state.config_dir)
+}
+
+#[tauri::command]
+fn diagnostics_clear_pending_crash(state: State<'_, AppState>) -> Result<(), DesktopError> {
+    crash_report::clear_pending_crash(&state.config_dir)
+}
+
+#[tauri::command]
 fn diagnostics_take_pending_crash(
     state: State<'_, AppState>,
 ) -> Result<Option<crash_report::PendingCrashReport>, DesktopError> {
@@ -892,6 +904,8 @@ pub fn run() {
             panic_kill_switch,
             updater_check,
             updater_install,
+            diagnostics_peek_pending_crash,
+            diagnostics_clear_pending_crash,
             diagnostics_take_pending_crash,
             containment_profile,
             hybrid_mesh_status,

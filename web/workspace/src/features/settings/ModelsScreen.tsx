@@ -208,6 +208,111 @@ function buildDefinitionObject(
   return base;
 }
 
+export function collectReferencedModelKeys(
+  config: Record<string, unknown>,
+  nextDefault: string[],
+  nextAux: string[],
+  nextAdaptive: Record<string, unknown>,
+  nextRouting: Record<string, string | null>,
+): Set<string> {
+  const referenced = new Set<string>([...nextDefault, ...nextAux]);
+  const addStr = (val: unknown) => {
+    if (typeof val === 'string' && val.trim()) {
+      referenced.add(val.trim());
+    }
+  };
+  const asRecord = (val: unknown): Record<string, unknown> | null =>
+    val !== null && typeof val === 'object' && !Array.isArray(val) ? (val as Record<string, unknown>) : null;
+
+  addStr(nextAdaptive.fast_route);
+  addStr(nextAdaptive.deep_route);
+  addStr(nextAdaptive.edge_route);
+  for (const roleVal of Object.values(nextRouting)) {
+    addStr(roleVal);
+  }
+
+  const routesCfg = asRecord(config.model_routes);
+  if (routesCfg) {
+    for (const [routeName, routeRaw] of Object.entries(routesCfg)) {
+      if (routeName === 'default' || routeName === 'primary' || routeName === 'auxiliary') continue;
+      const routeObj = asRecord(routeRaw);
+      if (routeObj && Array.isArray(routeObj.candidates)) {
+        for (const candidate of routeObj.candidates) {
+          addStr(candidate);
+        }
+      }
+    }
+  }
+
+  const reviewerCfg = asRecord(config.reviewer);
+  if (reviewerCfg) {
+    addStr(reviewerCfg.model_route);
+  }
+
+  const imageGenCfg = asRecord(config.image_generation);
+  const imageGenRoute = asRecord(imageGenCfg?.route);
+  if (imageGenRoute) {
+    addStr(imageGenRoute.primary);
+    if (Array.isArray(imageGenRoute.fallbacks)) {
+      for (const fb of imageGenRoute.fallbacks) {
+        addStr(fb);
+      }
+    }
+  }
+
+  const limitationsCfg = asRecord(config.limitations);
+  const limitationsEval = asRecord(limitationsCfg?.eval);
+  if (limitationsEval) {
+    addStr(limitationsEval.judge_route);
+  }
+
+  const knowledgeCfg = asRecord(config.knowledge);
+  if (knowledgeCfg) {
+    if (typeof knowledgeCfg.embedding === 'string') {
+      addStr(knowledgeCfg.embedding);
+    } else {
+      const emb = asRecord(knowledgeCfg.embedding);
+      if (emb) {
+        addStr(emb.model);
+        addStr(emb.route);
+        addStr(emb.model_route);
+      }
+    }
+    const rerank = asRecord(knowledgeCfg.rerank);
+    if (rerank) {
+      addStr(rerank.model);
+      addStr(rerank.route);
+      addStr(rerank.model_route);
+    }
+  }
+
+  const selfImprovementCfg = asRecord(config.self_improvement);
+  if (selfImprovementCfg) {
+    for (const [key, val] of Object.entries(selfImprovementCfg)) {
+      if (key.endsWith('_model_route')) {
+        addStr(val);
+      }
+    }
+  }
+
+  const agentsCfg = asRecord(config.agents);
+  if (agentsCfg && Array.isArray(agentsCfg.definitions)) {
+    for (const rawDef of agentsCfg.definitions) {
+      const def = asRecord(rawDef);
+      if (!def) continue;
+      addStr(def.model_route);
+      const ar = asRecord(def.adaptive_routing);
+      if (ar) {
+        addStr(ar.fast_route);
+        addStr(ar.deep_route);
+        addStr(ar.edge_route);
+      }
+    }
+  }
+
+  return referenced;
+}
+
 export function ModelsScreen({
   doc,
   secrets,
@@ -440,46 +545,69 @@ export function ModelsScreen({
         defsPatch[defKey] = buildDefinitionObject(card, model);
       }
 
-      let nextDefault = defaultCandidates.length > 0 ? [...defaultCandidates] : [defKey];
-      let nextAux = auxCandidates.length > 0 ? [...auxCandidates] : [defKey];
-      const nextRouting: Record<string, string> = { ...routingCfg };
+      let nextDefault = [...defaultCandidates];
+      let nextAux = [...auxCandidates];
+      const nextRouting: Record<string, string | null> = { ...routingCfg };
+      if (nextRouting.agent === 'default') {
+        nextRouting.agent = 'primary';
+      }
       const nextAdaptive: Record<string, unknown> = { ...adaptiveCfg };
 
       if (role === 'primary') {
         nextDefault = [defKey, ...nextDefault.filter((k) => k !== defKey)].slice(0, 4);
-        nextRouting.agent = 'default';
+        nextRouting.agent = 'primary';
         if (nextAdaptive.enabled) {
           nextAdaptive.deep_route = defKey;
         }
       } else if (role === 'fallback') {
-        const head = nextDefault[0] || defKey;
-        const tail = nextDefault.slice(1);
-        if (tail.includes(defKey)) {
-          nextDefault = [head, ...tail.filter((k) => k !== defKey)];
-        } else if (head !== defKey) {
-          nextDefault = [head, ...tail, defKey].slice(0, 4);
+        if (nextDefault.length === 0) {
+          nextDefault = [defKey];
+        } else {
+          const head = nextDefault[0];
+          const tail = nextDefault.slice(1);
+          if (tail.includes(defKey)) {
+            nextDefault = [head, ...tail.filter((k) => k !== defKey)];
+          } else if (head !== defKey) {
+            nextDefault = [head, ...tail, defKey].slice(0, 4);
+          }
         }
       } else if (role === 'fast') {
-        nextAux = [defKey, ...nextAux.filter((k) => k !== defKey)].slice(0, 4);
-        nextRouting.summarize = 'auxiliary';
-        nextRouting.title = 'auxiliary';
-        nextRouting.curation = 'auxiliary';
-        nextRouting.compression = 'auxiliary';
-        nextRouting.profiling = 'auxiliary';
-        nextAdaptive.enabled = true;
-        nextAdaptive.fast_route = defKey;
-        if (!nextAdaptive.deep_route && nextDefault[0]) {
-          nextAdaptive.deep_route = nextDefault[0];
+        if (fastKey === defKey) {
+          nextAux = nextAux.filter((k) => k !== defKey);
+          if (nextAux.length > 0) {
+            nextAdaptive.enabled = true;
+            nextAdaptive.fast_route = nextAux[0];
+          } else {
+            nextAdaptive.enabled = false;
+            nextAdaptive.fast_route = '';
+            for (const task of ['summarize', 'title', 'curation', 'compression', 'profiling']) {
+              if (nextRouting[task] === 'auxiliary') {
+                nextRouting[task] = null;
+              }
+            }
+          }
+        } else {
+          nextAux = [defKey, ...nextAux.filter((k) => k !== defKey)].slice(0, 4);
+          nextRouting.summarize = 'auxiliary';
+          nextRouting.title = 'auxiliary';
+          nextRouting.curation = 'auxiliary';
+          nextRouting.compression = 'auxiliary';
+          nextRouting.profiling = 'auxiliary';
+          nextAdaptive.enabled = true;
+          nextAdaptive.fast_route = defKey;
+          if (!nextAdaptive.deep_route && nextDefault[0]) {
+            nextAdaptive.deep_route = nextDefault[0];
+          }
         }
       }
 
-      const referencedKeys = new Set<string>([
-        ...nextDefault,
-        ...nextAux,
-        ...(typeof nextAdaptive.fast_route === 'string' && nextAdaptive.fast_route ? [nextAdaptive.fast_route] : []),
-        ...(typeof nextAdaptive.deep_route === 'string' && nextAdaptive.deep_route ? [nextAdaptive.deep_route] : []),
-        ...(typeof nextAdaptive.edge_route === 'string' && nextAdaptive.edge_route ? [nextAdaptive.edge_route] : []),
-      ]);
+      const referencedKeys = collectReferencedModelKeys(
+        doc.config,
+        nextDefault,
+        nextAux,
+        nextAdaptive,
+        nextRouting,
+      );
 
       for (const existingKey of Object.keys(configuredDefs)) {
         if (!referencedKeys.has(existingKey) && existingKey !== defKey) {
@@ -502,6 +630,17 @@ export function ModelsScreen({
         providersPatch[card.id] = providerEntry;
       }
 
+      const modelRoutesPatch: Record<string, unknown> = {};
+      if (nextDefault.length > 0) {
+        modelRoutesPatch.default = { candidates: nextDefault };
+        modelRoutesPatch.primary = { candidates: nextDefault };
+      }
+      if (nextAux.length > 0) {
+        modelRoutesPatch.auxiliary = { candidates: nextAux };
+      } else if ('auxiliary' in routesCfg) {
+        modelRoutesPatch.auxiliary = null;
+      }
+
       const patch: Record<string, unknown> = {
         models: {
           ...(Object.keys(providersPatch).length > 0 ? { providers: providersPatch } : {}),
@@ -509,11 +648,7 @@ export function ModelsScreen({
           routing: nextRouting,
           adaptive: nextAdaptive,
         },
-        model_routes: {
-          default: { candidates: nextDefault },
-          primary: { candidates: nextDefault },
-          auxiliary: { candidates: nextAux },
-        },
+        ...(Object.keys(modelRoutesPatch).length > 0 ? { model_routes: modelRoutesPatch } : {}),
       };
 
       await onApplyPatch(patch, `set ${model.id} as ${role} model`);

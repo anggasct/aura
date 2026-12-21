@@ -63,10 +63,18 @@ interface PersonaRecord {
   name?: string;
   soul?: string;
   soul_file?: string;
+  instructions?: string;
   model_route?: string;
   audience?: string;
   tools?: string[];
   limits?: { budget_tokens?: number };
+}
+
+function initialInlineSoul(persona: PersonaRecord): string {
+  if (typeof persona.soul_file === 'string' && persona.soul_file.trim() !== '') {
+    return '';
+  }
+  return persona.soul || '';
 }
 
 export function PersonasScreen({
@@ -89,7 +97,7 @@ export function PersonasScreen({
   );
 
   const [name, setName] = useState(active.name || active.id);
-  const [soul, setSoul] = useState(active.soul || '');
+  const [soul, setSoul] = useState(() => initialInlineSoul(active));
   const [modelRoute, setModelRoute] = useState(active.model_route || 'default');
   const [budgetTokens, setBudgetTokens] = useState(String(active.limits?.budget_tokens ?? 16000));
   const [audience, setAudience] = useState(active.audience || 'owner');
@@ -115,7 +123,7 @@ export function PersonasScreen({
     setError(null);
     setSelectedId(p.id);
     setName(p.name || p.id);
-    setSoul(p.soul || '');
+    setSoul(initialInlineSoul(p));
     setModelRoute(p.model_route || 'default');
     setBudgetTokens(String(p.limits?.budget_tokens ?? 16000));
     setAudience(p.audience || 'owner');
@@ -151,7 +159,7 @@ export function PersonasScreen({
         parsedTools.length !== prevTools.length || parsedTools.some((t, idx) => t !== prevTools[idx]);
       const configChanged =
         nextName !== (active.name || active.id) ||
-        soul !== (active.soul || '') ||
+        soul !== initialInlineSoul(active) ||
         nextRoute !== (active.model_route || 'default') ||
         audience !== (active.audience || 'owner') ||
         nextBudget !== (active.limits?.budget_tokens ?? 16000) ||
@@ -170,20 +178,40 @@ export function PersonasScreen({
         return;
       }
 
-      const nextDefs = defs.map((d) =>
-        d.id === active.id
-          ? {
+      const trimmedSoul = soul.trim();
+      const nextDefs = defs.map((d) => {
+        if (d.id === active.id) {
+          if (trimmedSoul) {
+            return {
               ...d,
               name: nextName,
-              soul,
-              soul_file: undefined,
+              soul: trimmedSoul,
+              soul_file: '',
+              instructions: '',
               model_route: nextRoute,
               audience,
               tools: parsedTools,
               limits: { ...(d.limits || {}), budget_tokens: nextBudget },
-            }
-          : d,
-      );
+            };
+          }
+          return {
+            ...d,
+            name: nextName,
+            soul: '',
+            ...(d.soul_file !== undefined ? { soul_file: d.soul_file } : {}),
+            ...(d.instructions !== undefined ? { instructions: d.instructions } : {}),
+            model_route: nextRoute,
+            audience,
+            tools: parsedTools,
+            limits: { ...(d.limits || {}), budget_tokens: nextBudget },
+          };
+        }
+        if (typeof d.soul_file === 'string' && d.soul_file.trim() !== '') {
+          const { soul: _droppedSoul, ...rest } = d;
+          return rest;
+        }
+        return d;
+      });
 
       let avatarAttempted = false;
       const persistAvatarAfterCommit = async () => {
