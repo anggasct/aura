@@ -34,6 +34,7 @@ type Deps struct {
 	Models              ModelSource
 	ModelConfig         model.Config
 	ModelRoutes         model.Routes
+	LiveModelConfig     func() (model.Config, model.Routes)
 	Scanner             SecretScanner
 	SecretSource        SecretSource
 	Embedder            Embedder
@@ -149,24 +150,36 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		budget = deps.UsageLedger
 	}
 	consCaller := deps.ConsolidationCaller
-	if consCaller == nil && llm != nil {
-		wrapped, ok, wrapErr := wrapConsolidationCaller(llm, producer, defID, deps.ModelConfig, deps.UsageLedger, logger)
-		if wrapErr != nil {
-			return nil, wrapErr
-		}
-		if ok {
-			consCaller = wrapped
+	var consCallerResolver func(ctx context.Context) (ConsolidationCaller, bool, error)
+	if consCaller == nil {
+		if deps.LiveModelConfig != nil && deps.Models != nil {
+			liveCfg := deps.LiveModelConfig
+			models := deps.Models
+			ledger := deps.UsageLedger
+			consCallerResolver = func(rCtx context.Context) (ConsolidationCaller, bool, error) {
+				mc, mr := liveCfg()
+				return ResolveConsolidationCaller(rCtx, mc, mr, models, ledger, logger)
+			}
+		} else if llm != nil {
+			wrapped, ok, wrapErr := wrapConsolidationCaller(llm, producer, defID, deps.ModelConfig, deps.UsageLedger, logger)
+			if wrapErr != nil {
+				return nil, wrapErr
+			}
+			if ok {
+				consCaller = wrapped
+			}
 		}
 	}
 	mod.consolidator, err = NewConsolidator(&ConsolidatorDeps{
-		Config:   deps.Config,
-		Store:    store,
-		Service:  mod.service,
-		Episodes: deps.Episodes,
-		Budget:   budget,
-		Caller:   consCaller,
-		Scanner:  deps.Scanner,
-		Logger:   logger,
+		Config:         deps.Config,
+		Store:          store,
+		Service:        mod.service,
+		Episodes:       deps.Episodes,
+		Budget:         budget,
+		Caller:         consCaller,
+		CallerResolver: consCallerResolver,
+		Scanner:        deps.Scanner,
+		Logger:         logger,
 	})
 	if err != nil {
 		return nil, err
@@ -175,9 +188,23 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	if llm == nil {
-		mod.health.unavailable.Store(true)
-		return mod, nil
+	var extractCaller ModelCaller
+	if deps.LiveModelConfig != nil && deps.Models != nil {
+		if llm == nil {
+			mod.health.unavailable.Store(true)
+		}
+		extractCaller = &liveProfileModelCaller{
+			liveConfig: deps.LiveModelConfig,
+			models:     deps.Models,
+			maxTokens:  extractMaxOutputTokens,
+			health:     mod.health,
+		}
+	} else {
+		if llm == nil {
+			mod.health.unavailable.Store(true)
+			return mod, nil
+		}
+		extractCaller = NewModelCaller(llm, producer, extractMaxOutputTokens)
 	}
 	taintReader := deps.TaintReader
 	if taintReader == nil {
@@ -185,7 +212,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 	}
 	mod.extractor, err = NewExtractor(
 		mod.service,
-		NewModelCaller(llm, producer, extractMaxOutputTokens),
+		extractCaller,
 		deps.Scanner,
 		"profiling",
 		CurrentPromptVersion,
@@ -199,6 +226,34 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		return nil, err
 	}
 	return mod, nil
+}
+
+type liveProfileModelCaller struct {
+	liveConfig func() (model.Config, model.Routes)
+	models     ModelSource
+	maxTokens  int
+	health     *profileHealth
+}
+
+func (c *liveProfileModelCaller) Extract(ctx context.Context, req *ExtractRequest) (*ExtractResult, error) {
+	if c == nil || c.liveConfig == nil || c.models == nil {
+		return nil, fault.New(ErrorCodeProfileUnavailable, "extractor has no live model source")
+	}
+	mc, mr := c.liveConfig()
+	llm, producer, _, err := resolveProfilingLLM(ctx, mc, mr, c.models)
+	if err != nil || llm == nil {
+		if c.health != nil {
+			c.health.unavailable.Store(true)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, fault.New(ErrorCodeProfileUnavailable, "extractor has no model")
+	}
+	if c.health != nil {
+		c.health.unavailable.Store(false)
+	}
+	return NewModelCaller(llm, producer, c.maxTokens).Extract(ctx, req)
 }
 
 func resolveProfilingLLM(ctx context.Context, models model.Config, routes model.Routes, source ModelSource) (aurallm.LLM, ModelProducer, string, error) {

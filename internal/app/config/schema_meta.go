@@ -164,6 +164,7 @@ func WiredHotReloadSections() []string {
 		"proactive",
 		"resilience",
 		"reviewer",
+		"security",
 		"self_improvement",
 		"usage",
 	}

@@ -232,6 +232,7 @@ type moduleParts struct {
 	skillRenderer    runtimeengine.SkillRenderer
 	skills           command.Skills
 	memoryMod        *memory.Module
+	knowledgeMod     *knowledge.Module
 	stage1ProfileCon *stage1ProfileConsolidatorHolder
 }
 
@@ -636,7 +637,7 @@ func (b *build) buildBuiltinTools(ctx context.Context) error {
 		Config:           toolsCfg.Exec,
 		TaintTracker:     b.workspaceTracker,
 		DB:               b.db,
-		Vault:            resolvedAllSecrets(b.cfg),
+		Vault:            b.sharedSecretVault(),
 		Logger:           b.logger,
 		EnableBackground: b.onServer(),
 		Now:              b.clock.Now,
@@ -686,7 +687,7 @@ func (b *build) buildBuiltinTools(ctx context.Context) error {
 		gitMod, err := gittools.New(&gittools.Deps{
 			Config:       toolsCfg.Git,
 			TaintTracker: b.workspaceTracker,
-			Vault:        resolvedAllSecrets(b.cfg),
+			Vault:        b.sharedSecretVault(),
 			Resolver:     nil,
 			Logger:       b.logger,
 			Unconfined:   unconfinedFunc,
@@ -701,7 +702,7 @@ func (b *build) buildBuiltinTools(ctx context.Context) error {
 	if b.cfg.LSP.Enabled {
 		lspMod, err := lsptools.New(ctx, &lsptools.ManagerOptions{
 			Config:     b.cfg.LSP,
-			Vault:      resolvedAllSecrets(b.cfg),
+			Vault:      b.sharedSecretVault(),
 			Now:        b.clock.Now,
 			Unconfined: unconfinedFunc,
 		})
@@ -795,7 +796,7 @@ func (b *build) buildServerChildren(_ context.Context) error {
 		TaintReader:     turnstore.NewTaintReader(b.db),
 		AgentTools:      childAgentToolResolver{registry: b.registry, broker: b.broker},
 		ExtraChildTools: extraChildTools,
-		Vault:           resolvedAllSecrets(b.cfg),
+		Vault:           b.sharedSecretVault(),
 		Logger:          b.logger,
 		Prices:          b.prices,
 		Currency:        b.cfg.Usage.Currency,
@@ -854,7 +855,7 @@ func (b *build) buildServerCommandCenter(_ context.Context) error {
 			starter:         starter,
 			canceller:       canceller,
 			taintReader:     turnstore.NewTaintReader(b.db),
-			vault:           resolvedAllSecrets(b.cfg),
+			vault:           b.sharedSecretVault(),
 			extraChildTools: extraChildTools,
 			cfg:             b.cfg.Children,
 			worktrees:       b.childWorktreeManager(),
@@ -879,7 +880,7 @@ func (b *build) buildServerCommandCenter(_ context.Context) error {
 		Inspector:              commandCenterToolInspector{broker: b.broker, activeCapabilities: activeCaps},
 		Observer:               observer,
 		AgentTools:             childAgentToolResolver{registry: b.registry, broker: b.broker},
-		Vault:                  resolvedAllSecrets(b.cfg),
+		Vault:                  b.sharedSecretVault(),
 		Logger:                 b.logger,
 	})
 	if err != nil {
@@ -913,7 +914,7 @@ func (b *build) buildServerStaff(_ context.Context) error {
 	if err != nil {
 		return err
 	}
-	vault := resolvedAllSecrets(b.cfg)
+	vault := b.sharedSecretVault()
 	backend := &staffDelegationBackend{
 		childMod:        b.childMod,
 		childStore:      b.childMod.Store(),
@@ -2160,7 +2161,7 @@ func (b *build) buildLimitation(_ context.Context) error {
 	if err != nil {
 		return err
 	}
-	vault := resolvedAllSecrets(b.cfg)
+	vault := b.sharedSecretVault()
 	mod, err := limitation.NewModule(&limitation.ModuleDeps{
 		Store:     store,
 		Config:    b.cfg.Limitations,
@@ -2592,28 +2593,29 @@ func (b *build) buildMemory(ctx context.Context) error {
 	}
 	stage1Holder := &stage1ProfileConsolidatorHolder{}
 	b.modules.stage1ProfileCon = stage1Holder
-	consSvc, err := buildMemoryConsolidation(ctx, cfg, b.db, b.models, b.ledger, stage1Holder, logger)
+	consSvc, err := buildMemoryConsolidation(cfg, b.liveCfg, b.db, b.models, b.ledger, b.sharedSecretVault(), stage1Holder, logger)
 	if err != nil {
 		return err
 	}
 	mod, err := memory.New(ctx, &memory.Deps{
-		Config:        cfg.Memory,
-		DB:            b.db,
-		Sessions:      turnstore.NewSessionService(b.db),
-		TaintMarks:    turnstore.NewTaintReader(b.db),
-		LiveWindow:    &compactionLiveWindow{events: turnstore.NewEventKindReader(b.db), enabled: cfg.Context != nil && cfg.Context.Enabled},
-		Scopes:        b.registry,
-		Secrets:       resolvedAllSecrets(cfg),
-		SecretSource:  &strictSecretSource{cfg: cfg},
-		Embedder:      embedClient,
-		Embedding:     embedSettings,
-		Models:        b.backgroundModels(),
-		ModelConfig:   &cfg.Models,
-		ModelRoutes:   cfg.ModelRoutes,
-		Observer:      observer,
-		Consolidation: consSvc,
-		CheckTimeout:  time.Duration(cfg.Health.CheckTimeout),
-		Logger:        logger,
+		Config:          cfg.Memory,
+		DB:              b.db,
+		Sessions:        turnstore.NewSessionService(b.db),
+		TaintMarks:      turnstore.NewTaintReader(b.db),
+		LiveWindow:      &compactionLiveWindow{events: turnstore.NewEventKindReader(b.db), enabled: cfg.Context != nil && cfg.Context.Enabled},
+		Scopes:          b.registry,
+		Secrets:         b.sharedSecretVault(),
+		SecretSource:    b.liveStrictSecretSource(),
+		Embedder:        embedClient,
+		Embedding:       embedSettings,
+		Models:          b.backgroundModels(),
+		ModelConfig:     &cfg.Models,
+		ModelRoutes:     cfg.ModelRoutes,
+		LiveModelConfig: b.liveModelConfigFunc(),
+		Observer:        observer,
+		Consolidation:   consSvc,
+		CheckTimeout:    time.Duration(cfg.Health.CheckTimeout),
+		Logger:          logger,
 	})
 	if err != nil {
 		return err
@@ -2826,12 +2828,76 @@ func (a consolidationTaintSpanAdapter) HasTaintInSpan(ctx context.Context, owner
 	return tainted, err
 }
 
+type lazyConsolidationCaller struct {
+	liveCfg *atomic.Pointer[appconfig.Config]
+	cfg     *appconfig.Config
+	models  *model.Registry
+	ledger  *usage.Ledger
+	logger  *slog.Logger
+}
+
+func (c *lazyConsolidationCaller) currentConfig() *appconfig.Config {
+	if c == nil {
+		return nil
+	}
+	if c.liveCfg != nil {
+		if cur := c.liveCfg.Load(); cur != nil {
+			return cur
+		}
+	}
+	return c.cfg
+}
+
+func (c *lazyConsolidationCaller) Extract(ctx context.Context, input *memoryconsolidation.ExtractionInput) (memoryconsolidation.ExtractionResult, error) {
+	if c == nil || c.models == nil {
+		return memoryconsolidation.ExtractionResult{}, fault.New(memoryconsolidation.ErrorCodeUnavailable, "consolidation model caller is not configured")
+	}
+	cfg := c.currentConfig()
+	if cfg == nil {
+		return memoryconsolidation.ExtractionResult{}, fault.New(memoryconsolidation.ErrorCodeUnavailable, "consolidation config is unavailable")
+	}
+	role := strings.TrimSpace(cfg.Models.Routing["auxiliary"])
+	if role == "" {
+		role = "auxiliary"
+	}
+	defID, target, err := model.ResolveRouteTarget(cfg.Models, cfg.ModelRoutes, role)
+	if err != nil {
+		var ok bool
+		defID, target, ok = model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes)
+		if !ok {
+			return memoryconsolidation.ExtractionResult{}, fault.New(memoryconsolidation.ErrorCodeUnavailable, "consolidation model is not configured")
+		}
+	}
+	rawLLM, lerr := c.models.LLM(ctx, target)
+	if lerr != nil || rawLLM == nil {
+		return memoryconsolidation.ExtractionResult{}, fault.New(memoryconsolidation.ErrorCodeUnavailable, "consolidation model is unavailable")
+	}
+	consLLM := rawLLM
+	if c.ledger != nil {
+		budgeted, berr := usage.NewBudgeted(rawLLM, c.ledger, cmp.Or(defID, target), &usage.Attribution{
+			BudgetPool:     usage.PoolConsolidation,
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: string(principal.ClassOwner),
+		}, c.logger)
+		if berr != nil {
+			return memoryconsolidation.ExtractionResult{}, berr
+		}
+		consLLM = budgeted
+	}
+	ext, eerr := memoryconsolidation.NewLLMExtractor(consLLM)
+	if eerr != nil {
+		return memoryconsolidation.ExtractionResult{}, eerr
+	}
+	return ext.Extract(ctx, input)
+}
+
 func buildMemoryConsolidation(
-	ctx context.Context,
 	cfg *appconfig.Config,
+	liveCfg *atomic.Pointer[appconfig.Config],
 	db *sql.DB,
 	models *model.Registry,
 	ledger *usage.Ledger,
+	vault *secret.Vault,
 	stage1 memoryconsolidation.ProfileConsolidator,
 	logger *slog.Logger,
 ) (*memoryconsolidation.Service, error) {
@@ -2849,29 +2915,16 @@ func buildMemoryConsolidation(
 	}
 	var caller memoryconsolidation.ModelCaller
 	if models != nil {
-		role := strings.TrimSpace(cfg.Models.Routing["auxiliary"])
-		if role != "" {
-			if rawLLM, lerr := models.LLM(ctx, role); lerr == nil && rawLLM != nil {
-				consLLM := rawLLM
-				if ledger != nil {
-					defID := resolveModelDefID(cfg, role)
-					budgeted, berr := usage.NewBudgeted(rawLLM, ledger, cmp.Or(defID, role), &usage.Attribution{
-						BudgetPool:     usage.PoolConsolidation,
-						PrincipalID:    principal.OwnerID,
-						PrincipalClass: string(principal.ClassOwner),
-					}, logger)
-					if berr != nil {
-						return nil, berr
-					}
-					consLLM = budgeted
-				}
-				ext, eerr := memoryconsolidation.NewLLMExtractor(consLLM)
-				if eerr != nil {
-					return nil, eerr
-				}
-				caller = ext
-			}
+		caller = &lazyConsolidationCaller{
+			liveCfg: liveCfg,
+			cfg:     cfg,
+			models:  models,
+			ledger:  ledger,
+			logger:  logger,
 		}
+	}
+	if vault == nil {
+		vault = resolvedAllSecrets(cfg)
 	}
 	return memoryconsolidation.NewService(&memoryconsolidation.ServiceDeps{
 		Config:              cfg.Memory.Consolidation,
@@ -2882,7 +2935,7 @@ func buildMemoryConsolidation(
 		Budget:              ledger,
 		TaintSpan:           consolidationTaintSpanAdapter{db: db, reader: turnstore.NewTaintReader(db)},
 		Caller:              caller,
-		Secrets:             resolvedAllSecrets(cfg),
+		Secrets:             vault,
 		Idle:                consolidationIdleTracker{db: db},
 		Logger:              logger,
 	})
@@ -3019,26 +3072,28 @@ func (b *build) buildProfile(ctx context.Context) error {
 	if b.modules.memoryMod != nil {
 		episodes = memoryEpisodeAdapter{mod: b.modules.memoryMod}
 	}
+	liveModelsFn := b.liveModelConfigFunc()
 	mod, err := profile.New(ctx, &profile.Deps{
-		Config:       *cfg.Profile,
-		DB:           b.db,
-		Sessions:     turnstore.NewSessionService(b.db),
-		Events:       turnstore.NewEventStore(b.db),
-		TaintReader:  turnstore.NewTaintReader(b.db),
-		Scopes:       b.registry,
-		Episodes:     episodes,
-		UsageLedger:  b.ledger,
-		Models:       b.backgroundModels(),
-		ModelConfig:  cfg.Models,
-		ModelRoutes:  cfg.ModelRoutes,
-		Scanner:      resolvedAllSecrets(cfg),
-		SecretSource: &strictSecretSource{cfg: cfg},
-		Embedder:     embedClient,
-		Embedding:    embedSettings,
-		Owner:        cfg.Owner,
-		Meters:       b.meters(),
-		CheckTimeout: time.Duration(cfg.Health.CheckTimeout),
-		Logger:       b.logger,
+		Config:          *cfg.Profile,
+		DB:              b.db,
+		Sessions:        turnstore.NewSessionService(b.db),
+		Events:          turnstore.NewEventStore(b.db),
+		TaintReader:     turnstore.NewTaintReader(b.db),
+		Scopes:          b.registry,
+		Episodes:        episodes,
+		UsageLedger:     b.ledger,
+		Models:          b.backgroundModels(),
+		ModelConfig:     cfg.Models,
+		ModelRoutes:     cfg.ModelRoutes,
+		LiveModelConfig: func() (model.Config, model.Routes) { mc, mr := liveModelsFn(); return mc, mr },
+		Scanner:         b.sharedSecretVault(),
+		SecretSource:    b.liveStrictSecretSource(),
+		Embedder:        embedClient,
+		Embedding:       embedSettings,
+		Owner:           cfg.Owner,
+		Meters:          b.meters(),
+		CheckTimeout:    time.Duration(cfg.Health.CheckTimeout),
+		Logger:          b.logger,
 	})
 	if err != nil {
 		return err
@@ -3104,7 +3159,7 @@ func (b *build) buildSkills(ctx context.Context) error {
 		Config:       b.cfg.Skills,
 		DB:           b.db,
 		Activations:  &skillActivationLog{events: turnstore.NewEventKindReader(b.db)},
-		SecretSource: &strictSecretSource{cfg: b.cfg},
+		SecretSource: b.liveStrictSecretSource(),
 		ScriptRunner: scriptRunner,
 		Registry:     regClient,
 		Logger:       b.logger,
@@ -3177,18 +3232,6 @@ func (b *build) buildKnowledge(ctx context.Context) error {
 		}
 	}
 	scopes := personaKnowledgeScopes(b.cfg.Agents)
-	if len(scopes) == 0 {
-		if b.cfg.Knowledge != nil && (b.cfg.Knowledge.Embedding != nil || b.cfg.Knowledge.Rerank != nil) {
-			checks, err := knowledgeStatusChecksWithDB(b.cfg, b.db)
-			if err != nil {
-				return err
-			}
-			for i := range checks {
-				b.addHealthCheck(&checks[i])
-			}
-		}
-		return nil
-	}
 	dbPath, _, _, err := storage.ResolvePaths(&b.cfg.Storage)
 	if err != nil {
 		return err
@@ -3198,13 +3241,14 @@ func (b *build) buildKnowledge(ctx context.Context) error {
 		DBPath:       dbPath,
 		DB:           b.db,
 		Scopes:       scopes,
-		Secrets:      &knowledgeSecrets{cfg: b.cfg},
+		Secrets:      &knowledgeSecrets{liveCfg: b.liveCfg, cfg: b.cfg, vault: b.sharedSecretVault()},
 		CheckTimeout: time.Duration(b.cfg.Health.CheckTimeout),
 		Logger:       b.logger,
 	})
 	if err != nil {
 		return err
 	}
+	b.modules.knowledgeMod = mod
 	if err := b.registerModule("knowledge", mod); err != nil {
 		_ = mod.Close()
 		return err
@@ -3277,7 +3321,7 @@ func (b *build) buildBrowser(_ context.Context) error {
 	if b.onServer() && b.meters() != nil {
 		meter = b.meters().Meter("aura/browser")
 	}
-	vault := resolvedAllSecrets(cfg)
+	vault := b.sharedSecretVault()
 	mod, err := browser.New(&browser.Deps{
 		Config:           cfg.Browser,
 		Store:            store,
@@ -3528,7 +3572,7 @@ func (b *build) buildCodeMode(_ context.Context) error {
 		HostCapabilities: b.result.CapabilityReport.Active(),
 		PythonResolver:   &codeModePythonResolver{codeExec: b.codeExecMod},
 		RunRoot:          filepath.Join(dataRoot, "codemode-runs"),
-		Vault:            resolvedAllSecrets(b.cfg),
+		Vault:            b.sharedSecretVault(),
 		Observer:         observer,
 		Logger:           b.logger,
 	})
@@ -6167,6 +6211,7 @@ type appWorkspaceWiring struct {
 	meshMod            *mesh.Module
 	diagnostics        appchannel.DiagnosticsService
 	onPairingCancelled func(context.Context, *durable.ApprovalCard)
+	secretVault        *secret.Vault
 }
 
 type securityScopeResolver struct {
@@ -6316,6 +6361,7 @@ func buildAppChannel(
 	var runtimeMeta appchannel.RuntimeMetaProvider
 	var diagnosticsSvc appchannel.DiagnosticsService
 	var onPairingCancelled func(context.Context, *durable.ApprovalCard)
+	var secretVault *secret.Vault
 	if wsWiring != nil {
 		if wsWiring.checkpoints != nil {
 			wsCheckpoints = wsWiring.checkpoints
@@ -6329,6 +6375,10 @@ func buildAppChannel(
 		}
 		diagnosticsSvc = wsWiring.diagnostics
 		onPairingCancelled = wsWiring.onPairingCancelled
+		secretVault = wsWiring.secretVault
+	}
+	if secretVault == nil {
+		secretVault = resolvedAllSecrets(cfg)
 	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
@@ -6382,9 +6432,9 @@ func buildAppChannel(
 			RuntimeMeta:          runtimeMeta,
 			Projects:             wsProjects,
 			SecurityPolicy:       wsSecurity,
-			RemoteWorkspace:      newAppRemoteWorkspaceReader(nodesSvc, resolvedAllSecrets(cfg)),
+			RemoteWorkspace:      newAppRemoteWorkspaceReader(nodesSvc, secretVault),
 			WorkspaceCheckpoints: wsCheckpoints,
-			SecretRedactor:       resolvedAllSecrets(cfg),
+			SecretRedactor:       secretVault,
 			Logger:               logger,
 		},
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
@@ -8957,28 +9007,92 @@ func newKnowledgeService(cfg *appconfig.Config, db *sql.DB, resolver egress.Reso
 	})
 }
 
+type compositeSecretScreen struct {
+	primary   secret.Screen
+	secondary secret.Screen
+}
+
+func (c compositeSecretScreen) Contains(text string) bool {
+	if c.primary != nil && c.primary.Contains(text) {
+		return true
+	}
+	if c.secondary != nil && c.secondary.Contains(text) {
+		return true
+	}
+	return false
+}
+
 type knowledgeSecrets struct {
-	cfg *appconfig.Config
+	liveCfg *atomic.Pointer[appconfig.Config]
+	cfg     *appconfig.Config
+	vault   *secret.Vault
 }
 
 func (s *knowledgeSecrets) Snapshot(_ context.Context) (knowledge.SecretScreen, error) {
-	vault, err := appconfig.BuildStrictSecretVault(s.cfg)
+	cfg := s.cfg
+	if s.liveCfg != nil {
+		if cur := s.liveCfg.Load(); cur != nil {
+			cfg = cur
+		}
+	}
+	vault, err := appconfig.BuildStrictSecretVault(cfg)
 	if err != nil {
 		return nil, err
+	}
+	if s.vault != nil {
+		return compositeSecretScreen{primary: vault, secondary: s.vault}, nil
 	}
 	return vault, nil
 }
 
 type strictSecretSource struct {
-	cfg *appconfig.Config
+	liveCfg *atomic.Pointer[appconfig.Config]
+	cfg     *appconfig.Config
+	vault   *secret.Vault
 }
 
 func (s *strictSecretSource) Snapshot(_ context.Context) (secret.Screen, error) {
-	vault, err := appconfig.BuildStrictSecretVault(s.cfg)
+	cfg := s.cfg
+	if s.liveCfg != nil {
+		if cur := s.liveCfg.Load(); cur != nil {
+			cfg = cur
+		}
+	}
+	vault, err := appconfig.BuildStrictSecretVault(cfg)
 	if err != nil {
 		return nil, err
 	}
+	if s.vault != nil {
+		return compositeSecretScreen{primary: vault, secondary: s.vault}, nil
+	}
 	return vault, nil
+}
+
+func resolvedConfigSecretMap(cfg *appconfig.Config) map[string]string {
+	entries := map[string]string{}
+	if cfg == nil {
+		return entries
+	}
+	for _, entry := range appconfig.ConfiguredSecrets(cfg) {
+		if value, err := entry.Resolve(); err == nil && strings.TrimSpace(value) != "" {
+			entries[entry.Name] = value
+		}
+	}
+	for _, entry := range appconfig.AdditionalConfiguredSecrets(cfg) {
+		if value, err := entry.Resolve(); err == nil && strings.TrimSpace(value) != "" {
+			entries[entry.Name] = value
+		}
+	}
+	return entries
+}
+
+func refreshSharedSecretVault(vault *secret.Vault, cfg *appconfig.Config) {
+	if vault == nil || cfg == nil {
+		return
+	}
+	vault.ReplaceMatching(func(name string) bool {
+		return strings.HasPrefix(name, "vault:")
+	}, resolvedConfigSecretMap(cfg))
 }
 
 type staticSecretSource struct {
@@ -12946,7 +13060,7 @@ func buildProactiveModule(w *proactiveModuleWiring) (*proactive.Module, error) {
 		Config:           w.cfg.Proactive,
 		DB:               w.db,
 		Notifier:         &proactiveNotifier{broadcaster: w.broadcaster},
-		OwnerDestination: &proactiveOwnerDest{cfg: &w.cfg.Broadcast},
+		OwnerDestination: &proactiveOwnerDest{broadcaster: w.broadcaster, cfg: &w.cfg.Broadcast},
 		Budget:           budget,
 		Judgment:         judgment,
 		Web:              webWatcher,
@@ -12989,10 +13103,25 @@ func (n *proactiveNotifier) Notify(ctx context.Context, req *proactive.NotifyReq
 }
 
 type proactiveOwnerDest struct {
-	cfg *broadcast.Config
+	broadcaster *broadcast.Broadcaster
+	cfg         *broadcast.Config
 }
 
 func (d *proactiveOwnerDest) DefaultDestination(_ context.Context) (string, error) {
+	if d == nil {
+		return "", fault.New(ErrorCodeInvalidArgument, "owner destination resolver must not be nil")
+	}
+	if d.broadcaster != nil {
+		pol := d.broadcaster.PolicySnapshot()
+		if alias := strings.TrimSpace(pol.OwnerDestination); alias != "" {
+			return alias, nil
+		}
+		if len(pol.Destinations) == 0 {
+			return "", nil
+		}
+		keys := slices.Sorted(maps.Keys(pol.Destinations))
+		return keys[0], nil
+	}
 	if d.cfg == nil {
 		return "", nil
 	}
@@ -14908,6 +15037,7 @@ func restoreSelfImproveOverlays(ctx context.Context, db *sql.DB, cfg *appconfig.
 
 type selfImproveModuleWiring struct {
 	cfg            *appconfig.Config
+	liveCfg        *atomic.Pointer[appconfig.Config]
 	configPath     string
 	db             *sql.DB
 	registry       *auraagent.Registry
@@ -14978,11 +15108,12 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 	var modelsPort selfimprove.ModelPort
 	if w.models != nil {
 		modelsPort = &selfImproveModelsAdapter{
-			cfg:    w.cfg,
-			models: w.models,
-			ledger: w.ledger,
-			prices: w.prices,
-			logger: w.logger,
+			cfg:     w.cfg,
+			liveCfg: w.liveCfg,
+			models:  w.models,
+			ledger:  w.ledger,
+			prices:  w.prices,
+			logger:  w.logger,
 		}
 	}
 	var approvalsPort selfimprove.ApprovalPort
@@ -15000,7 +15131,7 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 	if w.broadcaster != nil {
 		notifierPort = &selfImproveNotifierAdapter{
 			broadcaster: w.broadcaster,
-			ownerDest:   &proactiveOwnerDest{cfg: &w.cfg.Broadcast},
+			ownerDest:   &proactiveOwnerDest{broadcaster: w.broadcaster, cfg: &w.cfg.Broadcast},
 		}
 	}
 
@@ -15011,6 +15142,7 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 		Limitations: &selfImproveLimitationsAdapter{store: limStore},
 		Evals: &selfImproveEvalsAdapter{
 			cfg:      w.cfg,
+			liveCfg:  w.liveCfg,
 			store:    capStore,
 			registry: w.registry,
 			models:   w.models,
@@ -15020,6 +15152,7 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 		},
 		Benchmarks: &selfImproveBenchmarkAdapter{
 			cfg:      w.cfg,
+			liveCfg:  w.liveCfg,
 			store:    bmStore,
 			registry: w.registry,
 			models:   w.models,
@@ -15029,6 +15162,7 @@ func buildSelfImproveModule(w *selfImproveModuleWiring) (*selfimprove.Module, er
 		},
 		PersonaEvals: &selfImprovePersonaEvalsAdapter{
 			cfg:        w.cfg,
+			liveCfg:    w.liveCfg,
 			configPath: w.configPath,
 			store:      personaStore,
 			models:     w.models,
@@ -15153,12 +15287,22 @@ func (p candidateRoutineContextProvider) Required(_ *turn.TurnRequest) bool {
 
 type selfImproveEvalsAdapter struct {
 	cfg      *appconfig.Config
+	liveCfg  *atomic.Pointer[appconfig.Config]
 	store    *capabilityeval.SQLiteStore
 	registry *auraagent.Registry
 	models   harness.ModelSource
 	prices   *usage.PriceRegistry
 	ledger   *usage.Ledger
 	logger   *slog.Logger
+}
+
+func (a *selfImproveEvalsAdapter) currentConfig() *appconfig.Config {
+	if a.liveCfg != nil {
+		if cur := a.liveCfg.Load(); cur != nil {
+			return cur
+		}
+	}
+	return a.cfg
 }
 
 func (a *selfImproveEvalsAdapter) HasActiveTargetCase(ctx context.Context, limitationID string) (hasActive bool, caseIDs []string, err error) {
@@ -15202,7 +15346,8 @@ func (a *selfImproveEvalsAdapter) RunBaselineAndCandidate(ctx context.Context, r
 		ScopeKey:   selfimprove.ScopeKeyForProposal(req.ProposalID),
 	})
 
-	baseRunner, err := newCandidateCapabilityEvalRunner(a.cfg, a.store, a.registry, a.models, a.prices, a.ledger, nil, nil, a.logger)
+	cfg := a.currentConfig()
+	baseRunner, err := newCandidateCapabilityEvalRunner(cfg, a.store, a.registry, a.models, a.prices, a.ledger, nil, nil, a.logger)
 	if err != nil {
 		return selfimprove.CandidateEvalResult{}, err
 	}
@@ -15226,7 +15371,7 @@ func (a *selfImproveEvalsAdapter) RunBaselineAndCandidate(ctx context.Context, r
 	case req.CandidateRoutine != nil:
 		extra = candidateRoutineContextProvider{routine: req.CandidateRoutine}
 	}
-	candRunner, err := newCandidateCapabilityEvalRunner(a.cfg, a.store, candRegistry, a.models, a.prices, a.ledger, extra, nil, a.logger)
+	candRunner, err := newCandidateCapabilityEvalRunner(cfg, a.store, candRegistry, a.models, a.prices, a.ledger, extra, nil, a.logger)
 	if err != nil {
 		return selfimprove.CandidateEvalResult{}, err
 	}
@@ -15249,8 +15394,8 @@ func (a *selfImproveEvalsAdapter) RunBaselineAndCandidate(ctx context.Context, r
 	}
 
 	evalCfg := capabilityConfigFromLimitation(nil)
-	if a.cfg != nil {
-		evalCfg = capabilityConfigFromLimitation(a.cfg.Limitations)
+	if cfg != nil {
+		evalCfg = capabilityConfigFromLimitation(cfg.Limitations)
 	}
 	cmpReport, err := capabilityeval.CompareRuns(evalCtx, a.store, evalCfg, &capabilityeval.CompareRequest{
 		BaselineID:  baseReport.RunID,
@@ -15330,11 +15475,21 @@ func (a *selfImproveEvalsAdapter) ProposeCase(ctx context.Context, in *selfimpro
 
 type selfImprovePersonaEvalsAdapter struct {
 	cfg        *appconfig.Config
+	liveCfg    *atomic.Pointer[appconfig.Config]
 	configPath string
 	store      *personaeval.SQLiteStore
 	models     harness.ModelSource
 	ledger     *usage.Ledger
 	logger     *slog.Logger
+}
+
+func (a *selfImprovePersonaEvalsAdapter) currentConfig() *appconfig.Config {
+	if a.liveCfg != nil {
+		if cur := a.liveCfg.Load(); cur != nil {
+			return cur
+		}
+	}
+	return a.cfg
 }
 
 func (a *selfImprovePersonaEvalsAdapter) EvaluateCandidate(ctx context.Context, proposalID string, candidateRegistry *auraagent.Registry, agentID string) (selfimprove.PersonaEvalGateResult, error) {
@@ -15367,8 +15522,9 @@ func (a *selfImprovePersonaEvalsAdapter) EvaluateCandidate(ctx context.Context, 
 			break
 		}
 	}
+	cfg := a.currentConfig()
 	if hasPolicy {
-		capturer := newPersonaCapturer(a.cfg)
+		capturer := newPersonaCapturer(cfg)
 		report, rerr := personaeval.RunWithCatalog(evalCtx, &def, cases, capturer.capture, appconfig.BuiltinToolDefinitions())
 		if rerr != nil {
 			return selfimprove.PersonaEvalGateResult{}, rerr
@@ -15382,8 +15538,8 @@ func (a *selfImprovePersonaEvalsAdapter) EvaluateCandidate(ctx context.Context, 
 		}
 	}
 
-	if def.EvalBehavior != nil && a.models != nil && a.cfg != nil {
-		bm, berr := routedBehaviorModels(a.cfg, a.models)
+	if def.EvalBehavior != nil && a.models != nil && cfg != nil {
+		bm, berr := routedBehaviorModels(cfg, a.models)
 		if berr != nil {
 			return selfimprove.PersonaEvalGateResult{}, berr
 		}
@@ -15696,34 +15852,39 @@ func (v selfImproveConfigValidator) ValidateMergePatch(ctx context.Context, patc
 }
 
 type selfImproveModelsAdapter struct {
-	cfg    *appconfig.Config
-	models harness.ModelSource
-	ledger *usage.Ledger
-	prices *usage.PriceRegistry
-	logger *slog.Logger
+	cfg     *appconfig.Config
+	liveCfg *atomic.Pointer[appconfig.Config]
+	models  harness.ModelSource
+	ledger  *usage.Ledger
+	prices  *usage.PriceRegistry
+	logger  *slog.Logger
+}
+
+func (a *selfImproveModelsAdapter) currentConfig() *appconfig.Config {
+	if a.liveCfg != nil {
+		if cur := a.liveCfg.Load(); cur != nil {
+			return cur
+		}
+	}
+	return a.cfg
 }
 
 func (a *selfImproveModelsAdapter) InvokeZeroTool(ctx context.Context, req *selfimprove.ModelCallRequest) (selfimprove.ModelCallResult, error) {
-	if a.models == nil || a.cfg == nil || req == nil {
+	cfg := a.currentConfig()
+	if a.models == nil || cfg == nil || req == nil {
 		return selfimprove.ModelCallResult{}, errors.New("self_improvement model runner is unavailable")
 	}
-	defaultModel := a.cfg.Models.Definitions["primary"].Model
-	routeFn, err := model.RouteModelName(a.cfg.Models, a.cfg.ModelRoutes, defaultModel)
+	modelDefID, resolvedModelName, err := model.ResolveRouteTarget(cfg.Models, cfg.ModelRoutes, req.Route)
 	if err != nil {
 		return selfimprove.ModelCallResult{}, err
-	}
-	resolvedModelName := defaultModel
-	if strings.TrimSpace(req.Route) != "" {
-		resolvedModelName, err = routeFn(strings.TrimSpace(req.Route))
-		if err != nil {
-			return selfimprove.ModelCallResult{}, err
-		}
 	}
 	llmModel, err := a.models.LLM(ctx, resolvedModelName)
 	if err != nil {
 		return selfimprove.ModelCallResult{}, fmt.Errorf("resolve self_improvement model %q: %w", resolvedModelName, err)
 	}
-	modelDefID := resolveModelDefID(a.cfg, strings.TrimSpace(req.Route))
+	if modelDefID == "" {
+		modelDefID = resolveModelDefID(cfg, strings.TrimSpace(req.Route))
+	}
 	attr := &usage.Attribution{
 		AgentID:        auraagent.DefaultID,
 		PrincipalID:    principal.OwnerID,
@@ -16399,6 +16560,7 @@ func newBenchmarkRunner(
 
 type selfImproveBenchmarkAdapter struct {
 	cfg      *appconfig.Config
+	liveCfg  *atomic.Pointer[appconfig.Config]
 	store    *benchmark.SQLiteStore
 	registry *auraagent.Registry
 	models   harness.ModelSource
@@ -16407,13 +16569,23 @@ type selfImproveBenchmarkAdapter struct {
 	logger   *slog.Logger
 }
 
+func (a *selfImproveBenchmarkAdapter) currentConfig() *appconfig.Config {
+	if a.liveCfg != nil {
+		if cur := a.liveCfg.Load(); cur != nil {
+			return cur
+		}
+	}
+	return a.cfg
+}
+
 func (a *selfImproveBenchmarkAdapter) HasActiveFixtures(ctx context.Context, limitationID string) (hasActive bool, fixtureIDs []string, err error) {
 	if a == nil || a.store == nil {
 		return false, nil, errors.New("self-improvement benchmark adapter is not initialized")
 	}
+	cfg := a.currentConfig()
 	maxFixtures := benchmark.DefaultMaxFixturesPerRun
-	if a.cfg != nil && a.cfg.Limitations != nil && a.cfg.Limitations.Benchmark.MaxFixturesPerRun > 0 {
-		maxFixtures = a.cfg.Limitations.Benchmark.MaxFixturesPerRun
+	if cfg != nil && cfg.Limitations != nil && cfg.Limitations.Benchmark.MaxFixturesPerRun > 0 {
+		maxFixtures = cfg.Limitations.Benchmark.MaxFixturesPerRun
 	}
 	seen := make(map[string]bool)
 	var ids []string
@@ -16466,8 +16638,9 @@ func (a *selfImproveBenchmarkAdapter) RunABGate(ctx context.Context, req *selfim
 		BudgetPool: usage.PoolSelfImprovement,
 		ScopeKey:   selfimprove.ScopeKeyForProposal(req.ProposalID),
 	})
+	cfg := a.currentConfig()
 	bmRecorder, _ := telemetry.NewBenchmarkRecorder(nil)
-	runner, err := newBenchmarkRunner(a.cfg, a.store, a.registry, a.models, a.prices, a.ledger, bmRecorder, a.logger)
+	runner, err := newBenchmarkRunner(cfg, a.store, a.registry, a.models, a.prices, a.ledger, bmRecorder, a.logger)
 	if err != nil {
 		return selfimprove.BenchmarkGateResult{}, err
 	}
@@ -16480,8 +16653,10 @@ func (a *selfImproveBenchmarkAdapter) RunABGate(ctx context.Context, req *selfim
 		candVariant.InstructionOverlay = req.CandidateOverlay.OverlayText
 	}
 	mode := benchmark.ModeOfflineReplay
-	if a.models != nil && a.cfg != nil && a.cfg.Models.Definitions["primary"].Model != "" {
-		mode = benchmark.ModeLiveAB
+	if a.models != nil && cfg != nil {
+		if _, _, hasModel := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes); hasModel {
+			mode = benchmark.ModeLiveAB
+		}
 	}
 	abReport, err := runner.RunAB(evalCtx, &benchmark.RunABRequest{
 		Mode:             mode,
@@ -17544,7 +17719,7 @@ func buildSmartHomeModule(w *smarthomeModuleWiring) (*smarthome.Module, error) {
 		Effects:    w.effects,
 		Sessions:   sessions,
 		Notifier:   notifier,
-		OwnerDest:  &proactiveOwnerDest{cfg: &w.cfg.Broadcast},
+		OwnerDest:  &proactiveOwnerDest{broadcaster: w.broadcaster, cfg: &w.cfg.Broadcast},
 		Escalator:  escalator,
 		Scripts:    w.scripts,
 		TriggerPin: w.triggerPin,
@@ -18292,7 +18467,7 @@ func buildAmbientModule(w *ambientModuleWiring) (*ambient.Module, error) {
 		Effects:    w.effects,
 		Sessions:   sessions,
 		Notifier:   notifier,
-		OwnerDest:  &proactiveOwnerDest{cfg: &w.cfg.Broadcast},
+		OwnerDest:  &proactiveOwnerDest{broadcaster: w.broadcaster, cfg: &w.cfg.Broadcast},
 		Escalator:  escalator,
 		Scripts:    w.scripts,
 		TriggerPin: w.triggerPin,
@@ -19367,11 +19542,35 @@ func (b *appActivityBridge) OnBoardMessage(ctx context.Context, msg *cc.BoardMes
 	})
 }
 
+type liveConfigReloadHook struct {
+	liveCfg *atomic.Pointer[appconfig.Config]
+	vault   *secret.Vault
+}
+
+func (h liveConfigReloadHook) Name() string { return "live_config" }
+
+func (h liveConfigReloadHook) WatchedSections() []string { return nil }
+
+func (h liveConfigReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
+	if cfg == nil {
+		return nil
+	}
+	if h.liveCfg != nil {
+		h.liveCfg.Store(cfg)
+	}
+	if h.vault != nil {
+		refreshSharedSecretVault(h.vault, cfg)
+	}
+	return nil
+}
+
 type loggingReloadHook struct {
 	ctrl *logging.Controller
 }
 
 func (h loggingReloadHook) Name() string { return "logging" }
+
+func (h loggingReloadHook) WatchedSections() []string { return []string{"logging"} }
 
 func (h loggingReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
 	if h.ctrl == nil || cfg == nil {
@@ -19385,6 +19584,10 @@ type usageReloadHook struct {
 }
 
 func (h usageReloadHook) Name() string { return "usage" }
+
+func (h usageReloadHook) WatchedSections() []string {
+	return []string{"usage", "reviewer", "image_generation", "access"}
+}
 
 func (h usageReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
 	if h.ledger == nil || cfg == nil {
@@ -19415,13 +19618,23 @@ func (h usageReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) e
 }
 
 type broadcastReloadHook struct {
+	mod         *broadcast.Module
 	broadcaster *broadcast.Broadcaster
+	runner      *broadcast.Runner
 }
 
 func (h broadcastReloadHook) Name() string { return "broadcast" }
 
+func (h broadcastReloadHook) WatchedSections() []string { return []string{"broadcast"} }
+
 func (h broadcastReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
-	if h.broadcaster == nil || cfg == nil {
+	if cfg == nil {
+		return nil
+	}
+	if h.mod != nil {
+		return h.mod.ApplyConfig(&cfg.Broadcast)
+	}
+	if h.broadcaster == nil && h.runner == nil {
 		return nil
 	}
 	bc := &cfg.Broadcast
@@ -19441,34 +19654,60 @@ func (h broadcastReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Confi
 	if err != nil {
 		return err
 	}
-	return h.broadcaster.ApplyPolicy(broadcast.Policy{
-		Destinations: bc.Destinations,
-		Quiet: broadcast.QuietConfig{
-			Enabled:  bc.QuietHours.Enabled,
-			Location: location,
-			StartMin: startMin,
-			EndMin:   endMin,
-		},
-		MaxDigestItems: bc.MaxDigestItems,
-		MaxDigestBytes: bc.MaxDigestBytes,
-	})
+	if h.broadcaster != nil {
+		if err := h.broadcaster.ApplyPolicy(broadcast.Policy{
+			Destinations:     bc.Destinations,
+			OwnerDestination: bc.OwnerDestination,
+			Quiet: broadcast.QuietConfig{
+				Enabled:  bc.QuietHours.Enabled,
+				Location: location,
+				StartMin: startMin,
+				EndMin:   endMin,
+			},
+			MaxDigestItems: bc.MaxDigestItems,
+			MaxDigestBytes: bc.MaxDigestBytes,
+		}); err != nil {
+			return err
+		}
+	}
+	if h.runner != nil {
+		if err := h.runner.ApplyPolicy(bc.Destinations, broadcast.RunPolicy{
+			MaxAttempts:    bc.MaxAttempts,
+			MaxDeliveryAge: time.Duration(bc.MaxDeliveryAge),
+			DispatchGap:    time.Duration(bc.MinDispatchGap),
+			Fallback:       bc.Fallback,
+			MaxDigestItems: bc.MaxDigestItems,
+			MaxDigestBytes: bc.MaxDigestBytes,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type agentReloadHook struct {
-	registry *auraagent.Registry
+	registry     *auraagent.Registry
+	knowledgeMod *knowledge.Module
 }
 
 func (h agentReloadHook) Name() string { return "agents" }
 
+func (h agentReloadHook) WatchedSections() []string { return []string{"agents", "owner"} }
+
 func (h agentReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
-	if h.registry == nil || cfg == nil {
+	if cfg == nil {
 		return nil
 	}
-	rebuilt, err := buildAgentRegistry(cfg)
-	if err != nil {
-		return err
+	if h.registry != nil {
+		rebuilt, err := buildAgentRegistry(cfg)
+		if err != nil {
+			return err
+		}
+		h.registry.ReloadDefinitions(rebuilt.Definitions())
 	}
-	h.registry.ReloadDefinitions(rebuilt.Definitions())
+	if h.knowledgeMod != nil {
+		h.knowledgeMod.ApplyScopes(personaKnowledgeScopes(cfg.Agents))
+	}
 	return nil
 }
 
@@ -19481,6 +19720,10 @@ type modelReloadHook struct {
 }
 
 func (h modelReloadHook) Name() string { return "models" }
+
+func (h modelReloadHook) WatchedSections() []string {
+	return []string{"models", "model_routes", "vision"}
+}
 
 func (h modelReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
 	if h.registry == nil || cfg == nil {
@@ -19500,11 +19743,43 @@ func (h modelReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config)
 	})
 }
 
+type securityReloadHook struct {
+	policy *security.Policy
+	hub    *turn.SessionHub
+}
+
+func (h securityReloadHook) Name() string { return "security" }
+
+func (h securityReloadHook) WatchedSections() []string { return []string{"security"} }
+
+func (h securityReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
+	if h.policy == nil || cfg == nil {
+		return nil
+	}
+	if err := h.policy.ApplyConfigured(cfg.Security); err != nil {
+		return err
+	}
+	if h.hub != nil {
+		if st, err := h.policy.Status(ctx); err == nil {
+			if raw, mErr := json.Marshal(st); mErr == nil {
+				h.hub.Publish(principal.OwnerID, &turn.HubFrame{
+					Stream:  turn.HubStreamSystem,
+					Type:    "security.changed",
+					Payload: raw,
+				})
+			}
+		}
+	}
+	return nil
+}
+
 type selfImprovementReloadHook struct {
 	mod *selfimprove.Module
 }
 
 func (h selfImprovementReloadHook) Name() string { return "self_improvement" }
+
+func (h selfImprovementReloadHook) WatchedSections() []string { return []string{"self_improvement"} }
 
 func (h selfImprovementReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
 	if h.mod == nil || cfg == nil {
@@ -19523,6 +19798,8 @@ type reviewerReloadHook struct {
 }
 
 func (h reviewerReloadHook) Name() string { return "reviewer" }
+
+func (h reviewerReloadHook) WatchedSections() []string { return []string{"reviewer"} }
 
 func (h reviewerReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
 	if cfg == nil {
@@ -19549,6 +19826,8 @@ type proactiveReloadHook struct {
 
 func (h proactiveReloadHook) Name() string { return "proactive" }
 
+func (h proactiveReloadHook) WatchedSections() []string { return []string{"proactive"} }
+
 func (h proactiveReloadHook) ApplyConfig(ctx context.Context, cfg *appconfig.Config) error {
 	if h.mod == nil || cfg == nil {
 		return nil
@@ -19562,6 +19841,8 @@ type resilienceReloadHook struct {
 }
 
 func (h resilienceReloadHook) Name() string { return "resilience" }
+
+func (h resilienceReloadHook) WatchedSections() []string { return []string{"resilience"} }
 
 func (h resilienceReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
 	if cfg == nil {
@@ -19589,6 +19870,8 @@ type privacyReloadHook struct {
 
 func (h privacyReloadHook) Name() string { return "privacy" }
 
+func (h privacyReloadHook) WatchedSections() []string { return []string{"privacy"} }
+
 func (h privacyReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
 	if h.live == nil || cfg == nil {
 		return nil
@@ -19610,6 +19893,8 @@ func (s identityEnvelopeSigner) Sign(payload []byte) ([]byte, error) {
 
 type configControlWiring struct {
 	cfg              *appconfig.Config
+	liveCfg          *atomic.Pointer[appconfig.Config]
+	vault            *secret.Vault
 	configPath       string
 	safeMode         bool
 	db               *sql.DB
@@ -19618,10 +19903,12 @@ type configControlWiring struct {
 	ledger           *usage.Ledger
 	broadcastMod     *broadcast.Module
 	agentReg         *auraagent.Registry
+	knowledgeMod     *knowledge.Module
 	modelReg         *model.Registry
 	prices           *usage.PriceRegistry
 	artifactRoot     string
 	securityPolicy   *security.Policy
+	appHub           *turn.SessionHub
 	selfImproveMod   *selfimprove.Module
 	reviewerMod      *reviewer.Module
 	proactiveMod     *proactive.Module
@@ -19631,6 +19918,30 @@ type configControlWiring struct {
 	diagStore        *diagnostics.Store
 	diagForwarder    *diagnostics.SentryForwarder
 	logger           *slog.Logger
+}
+
+func buildReloadCoordinator(w *configControlWiring, memVault *secret.Vault) *appconfig.ReloadCoordinator {
+	var bcaster *broadcast.Broadcaster
+	var runner *broadcast.Runner
+	if w.broadcastMod != nil {
+		bcaster = w.broadcastMod.Broadcaster()
+		runner = w.broadcastMod.Runner()
+	}
+	return appconfig.NewReloadCoordinator(
+		liveConfigReloadHook{liveCfg: w.liveCfg, vault: memVault},
+		loggingReloadHook{ctrl: w.logCtrl},
+		usageReloadHook{ledger: w.ledger},
+		broadcastReloadHook{mod: w.broadcastMod, broadcaster: bcaster, runner: runner},
+		agentReloadHook{registry: w.agentReg, knowledgeMod: w.knowledgeMod},
+		modelReloadHook{registry: w.modelReg, db: w.db, artifactRoot: w.artifactRoot, prices: w.prices, logger: w.logger},
+		securityReloadHook{policy: w.securityPolicy, hub: w.appHub},
+		selfImprovementReloadHook{mod: w.selfImproveMod},
+		reviewerReloadHook{mod: w.reviewerMod, broker: w.broker},
+		proactiveReloadHook{mod: w.proactiveMod},
+		resilienceReloadHook{broker: w.broker, alerts: w.resilienceAlerts},
+		privacyReloadHook{live: w.privacyLiveCfg},
+		diagnosticsReloadHook{store: w.diagStore, forwarder: w.diagForwarder},
+	)
 }
 
 func buildConfigControlService(ctx context.Context, w *configControlWiring) (*appconfig.ControlService, func(), error) {
@@ -19661,7 +19972,10 @@ func buildConfigControlService(ctx context.Context, w *configControlWiring) (*ap
 		_ = store.ClearPendingRestart(ctx)
 	}
 
-	memVault := secret.New()
+	memVault := w.vault
+	if memVault == nil {
+		memVault = secret.New()
+	}
 	var secretStore *configcontrol.SecretStore
 	cleanup := func() {}
 	if w.identity != nil {
@@ -19686,23 +20000,7 @@ func buildConfigControlService(ctx context.Context, w *configControlWiring) (*ap
 		})
 	}
 
-	var bcaster *broadcast.Broadcaster
-	if w.broadcastMod != nil {
-		bcaster = w.broadcastMod.Broadcaster()
-	}
-	coordinator := appconfig.NewReloadCoordinator(
-		loggingReloadHook{ctrl: w.logCtrl},
-		usageReloadHook{ledger: w.ledger},
-		broadcastReloadHook{broadcaster: bcaster},
-		agentReloadHook{registry: w.agentReg},
-		modelReloadHook{registry: w.modelReg, db: w.db, artifactRoot: w.artifactRoot, prices: w.prices, logger: w.logger},
-		selfImprovementReloadHook{mod: w.selfImproveMod},
-		reviewerReloadHook{mod: w.reviewerMod, broker: w.broker},
-		proactiveReloadHook{mod: w.proactiveMod},
-		resilienceReloadHook{broker: w.broker, alerts: w.resilienceAlerts},
-		privacyReloadHook{live: w.privacyLiveCfg},
-		diagnosticsReloadHook{store: w.diagStore, forwarder: w.diagForwarder},
-	)
+	coordinator := buildReloadCoordinator(w, memVault)
 
 	var domainOverrides appconfig.DomainOverridesProvider
 	if w.securityPolicy != nil {
@@ -19836,7 +20134,14 @@ func applyStartupConfigOverlay(ctx context.Context, loaded *appconfig.LoadResult
 		cleanup()
 		return noop, fmt.Errorf("apply startup config overlay revision %d: %w", rev.Revision, err)
 	}
+	report, stateErr, capErr := appconfig.ResolveCapabilities(eff.Config)
+	if capErr != nil {
+		cleanup()
+		return noop, fmt.Errorf("resolve capabilities after startup config overlay revision %d: %w", rev.Revision, capErr)
+	}
 	loaded.Config = eff.Config
+	loaded.CapabilityReport = report
+	loaded.CapabilityStateError = stateErr
 	return cleanup, nil
 }
 
@@ -19903,6 +20208,10 @@ func applyReadOnlyConfigOverlay(ctx context.Context, loaded *appconfig.LoadResul
 	})
 	if err != nil {
 		return cleanup
+	}
+	if report, stateErr, capErr := appconfig.ResolveCapabilities(eff.Config); capErr == nil {
+		loaded.CapabilityReport = report
+		loaded.CapabilityStateError = stateErr
 	}
 	loaded.Config = eff.Config
 	return cleanup
@@ -21837,6 +22146,8 @@ type diagnosticsReloadHook struct {
 }
 
 func (h diagnosticsReloadHook) Name() string { return "diagnostics" }
+
+func (h diagnosticsReloadHook) WatchedSections() []string { return []string{"diagnostics"} }
 
 func (h diagnosticsReloadHook) ApplyConfig(_ context.Context, cfg *appconfig.Config) error {
 	if cfg == nil {

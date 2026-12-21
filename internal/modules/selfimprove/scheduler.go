@@ -65,6 +65,20 @@ func (m *Module) Tick(ctx context.Context) error {
 		return nil
 	}
 	now := m.now().UTC()
+	today := now.Format("2006-01-02")
+	if st.BudgetPausedWindow != "" {
+		if st.BudgetPausedWindow == today {
+			return nil
+		}
+		if _, uerr := m.store.UpdateState(ctx, func(cur *State) error {
+			if cur.BudgetPausedWindow != "" && cur.BudgetPausedWindow != today {
+				cur.BudgetPausedWindow = ""
+			}
+			return nil
+		}); uerr != nil {
+			m.logger.WarnContext(ctx, "selfimprove clear expired budget pause window failed", "error", uerr)
+		}
+	}
 	cycleInterval := time.Duration(st.CycleIntervalSeconds) * time.Second
 	if cycleInterval <= 0 {
 		cycleInterval = defaultCycleInterval
@@ -181,6 +195,13 @@ func (m *Module) RunProposeCycle(
 	if origin == OriginScheduled && (!st.Enabled || st.Paused) {
 		return m.recordCycle(ctx, CycleKindPropose, CycleOutcomePaused, 0, nil, 0, 0, "loop disabled or paused")
 	}
+	if origin == OriginScheduled && st.BudgetPausedWindow == m.now().UTC().Format("2006-01-02") {
+		return &CycleRunResult{
+			Mode:    CycleKindPropose,
+			Outcome: CycleOutcomeBudgetPaused,
+			Reason:  "budget paused for current utc day",
+		}, nil
+	}
 	if m.limitations == nil {
 		return m.recordCycle(ctx, CycleKindPropose, CycleOutcomeFailed, 0, nil, 0, 0, "limitation port unavailable")
 	}
@@ -252,6 +273,9 @@ func (m *Module) RunProposeCycle(
 	now := m.now().UTC()
 	_, _ = m.store.UpdateState(ctx, func(cur *State) error {
 		cur.LastCycleAt = now
+		if origin != OriginScheduled && cur.BudgetPausedWindow != "" {
+			cur.BudgetPausedWindow = ""
+		}
 		return nil
 	})
 	outcome := CycleOutcomeSilent

@@ -76,6 +76,26 @@ func OwnerEligible(class principal.Class, origin turn.Origin) bool {
 	}
 }
 
+func (p *Policy) configuredSnapshot() Config {
+	p.mu.RLock()
+	cfg := p.configured
+	p.mu.RUnlock()
+	return cfg
+}
+
+func (p *Policy) ApplyConfigured(cfg Config) error {
+	if p == nil {
+		return Errorf(ErrorCodeInvalidArgument, "security policy must not be nil")
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.configured = cfg
+	p.mu.Unlock()
+	return nil
+}
+
 func (p *Policy) Effective(ctx context.Context, class principal.Class, origin turn.Origin) EffectiveModes {
 	if p == nil {
 		return EffectiveModes{
@@ -86,16 +106,17 @@ func (p *Policy) Effective(ctx context.Context, class principal.Class, origin tu
 		}
 	}
 	now := p.now().UTC()
-	approvalMode := p.configured.ApprovalMode
+	configured := p.configuredSnapshot()
+	approvalMode := configured.ApprovalMode
 	approvalSource := SourceConfig
-	sandboxMode := p.configured.SandboxMode
+	sandboxMode := configured.SandboxMode
 	sandboxSource := SourceConfig
 	var sandboxExpiresAt *time.Time
 
 	if p.store != nil {
 		override, found, err := p.store.Load(ctx)
 		if err != nil {
-			return failClosedModes(p.configured)
+			return failClosedModes(configured)
 		}
 		if found {
 			if override.ApprovalMode.Valid() {
@@ -142,7 +163,7 @@ func (p *Policy) Effective(ctx context.Context, class principal.Class, origin tu
 	if scope, ok := ScopeFromContext(ctx); ok && p.scopeResolver != nil {
 		scoped, err := p.scopeResolver.LoadScopeOverrides(ctx, scope)
 		if err != nil {
-			return failClosedModes(p.configured)
+			return failClosedModes(configured)
 		}
 		if scoped.ProjectApprovalMode.Valid() {
 			approvalMode = scoped.ProjectApprovalMode
@@ -329,13 +350,14 @@ func (p *Policy) Reset(ctx context.Context) (Status, error) {
 
 func (p *Policy) buildStatus(override *Override, found bool) Status {
 	now := p.now().UTC()
+	configured := p.configuredSnapshot()
 	status := Status{
-		ApprovalMode:           p.configured.ApprovalMode,
+		ApprovalMode:           configured.ApprovalMode,
 		ApprovalSource:         SourceConfig,
-		ConfiguredApprovalMode: p.configured.ApprovalMode,
-		SandboxMode:            p.configured.SandboxMode,
+		ConfiguredApprovalMode: configured.ApprovalMode,
+		SandboxMode:            configured.SandboxMode,
 		SandboxSource:          SourceConfig,
-		ConfiguredSandboxMode:  p.configured.SandboxMode,
+		ConfiguredSandboxMode:  configured.SandboxMode,
 	}
 	if found && override != nil {
 		if override.ApprovalMode.Valid() {

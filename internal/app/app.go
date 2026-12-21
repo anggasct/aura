@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -104,6 +105,7 @@ import (
 	auraregistry "github.com/anggasct/aura/internal/platform/registry"
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
+	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/security"
 	securityops "github.com/anggasct/aura/internal/platform/security/ops"
 	"github.com/anggasct/aura/internal/platform/server"
@@ -881,12 +883,14 @@ func (s *lifecycleStage) Stop(ctx context.Context) error {
 }
 
 type build struct {
-	opts    *Options
-	result  *appconfig.LoadResult
-	cfg     *appconfig.Config
-	logCtrl *logging.Controller
-	logger  *slog.Logger
-	group   *server.LifecycleGroup
+	opts        *Options
+	result      *appconfig.LoadResult
+	cfg         *appconfig.Config
+	liveCfg     *atomic.Pointer[appconfig.Config]
+	secretVault *secret.Vault
+	logCtrl     *logging.Controller
+	logger      *slog.Logger
+	group       *server.LifecycleGroup
 
 	db               *sql.DB
 	turns            *turnstore.TurnStore
@@ -1127,7 +1131,7 @@ func (b *build) buildCommandParts(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		service, err := memory.NewService(memStore, resolvedAllSecrets(b.cfg), &memory.ServiceOptions{
+		service, err := memory.NewService(memStore, b.sharedSecretVault(), &memory.ServiceOptions{
 			MaxDocuments:     b.cfg.Memory.MaxDocuments,
 			TokenBudget:      b.cfg.Memory.RecallTokenBudget,
 			SummaryTTL:       time.Duration(b.cfg.Memory.SummaryTTL),
@@ -1138,7 +1142,7 @@ func (b *build) buildCommandParts(ctx context.Context) error {
 			EmbeddingEnabled: b.cfg.Memory.EmbeddingEnabled,
 			Embedder:         embedClient,
 			Embedding:        embedSettings,
-			SecretSource:     &strictSecretSource{cfg: b.cfg},
+			SecretSource:     b.liveStrictSecretSource(),
 			Vectors:          memStore,
 			OnForget: func(fctx context.Context, ownerID string, docIDs, sessionIDs []string) error {
 				now := time.Now().UTC()
@@ -1155,7 +1159,7 @@ func (b *build) buildCommandParts(ctx context.Context) error {
 		b.memory = service
 	}
 	if slices.Contains(parts, PartProfile) {
-		scanner := resolvedAllSecrets(b.cfg)
+		scanner := b.sharedSecretVault()
 		var embedOpts *profile.EmbeddingOptions
 		if b.cfg.Profile != nil && b.cfg.Profile.EmbeddingEnabled {
 			embedClient, embedSettings, err := buildProfileEmbedding(b.cfg, nil)
@@ -1167,7 +1171,7 @@ func (b *build) buildCommandParts(ctx context.Context) error {
 				Embedder:     embedClient,
 				Settings:     embedSettings,
 				Scanner:      scanner,
-				SecretSource: &strictSecretSource{cfg: b.cfg},
+				SecretSource: b.liveStrictSecretSource(),
 				Logger:       b.logger,
 			}
 		}
@@ -1294,7 +1298,18 @@ func (b *build) durableRuntime() (durable.Runtime, error) {
 }
 
 func newBuild(opts *Options) *build {
-	b := &build{opts: opts, result: opts.Config, cfg: opts.Config.Config, clock: durable.RealClock()}
+	liveCfg := &atomic.Pointer[appconfig.Config]{}
+	if opts != nil && opts.Config != nil && opts.Config.Config != nil {
+		liveCfg.Store(opts.Config.Config)
+	}
+	b := &build{
+		opts:        opts,
+		result:      opts.Config,
+		cfg:         opts.Config.Config,
+		liveCfg:     liveCfg,
+		secretVault: resolvedAllSecrets(opts.Config.Config),
+		clock:       durable.RealClock(),
+	}
 	switch opts.Surface {
 	case SurfaceServer:
 		b.server = &serverBuild{erasureRuns: &erasureRuns{}}
@@ -1305,7 +1320,39 @@ func newBuild(opts *Options) *build {
 	return b
 }
 
-func (b *build) onServer() bool { return b.opts.Surface == SurfaceServer }
+func (b *build) sharedSecretVault() *secret.Vault {
+	if b.secretVault == nil {
+		b.secretVault = resolvedAllSecrets(b.cfg)
+	}
+	return b.secretVault
+}
+
+func (b *build) liveStrictSecretSource() *strictSecretSource {
+	return &strictSecretSource{
+		liveCfg: b.liveCfg,
+		cfg:     b.cfg,
+		vault:   b.sharedSecretVault(),
+	}
+}
+
+func (b *build) liveModelConfigFunc() func() (model.Config, map[string]model.ModelRoute) {
+	liveCfg := b.liveCfg
+	fallback := b.cfg
+	return func() (model.Config, map[string]model.ModelRoute) {
+		cfg := fallback
+		if liveCfg != nil {
+			if cur := liveCfg.Load(); cur != nil {
+				cfg = cur
+			}
+		}
+		if cfg == nil {
+			return model.Config{}, nil
+		}
+		return cfg.Models, cfg.ModelRoutes
+	}
+}
+
+func (b *build) onServer() bool { return b.opts != nil && b.opts.Surface == SurfaceServer }
 
 func (b *build) primaryModel() string { return b.cfg.Models.Definitions["primary"].Model }
 
@@ -1559,7 +1606,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 		ps, psErr := workspace.NewProjectStore(&workspace.ProjectStoreDeps{
 			DB:              b.db,
 			StorageDataRoot: dataRoot,
-			SecretScreen:    resolvedAllSecrets(b.cfg),
+			SecretScreen:    b.sharedSecretVault(),
 			Clock:           b.clock.Now,
 		})
 		if psErr != nil {
@@ -1736,7 +1783,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 	} else if b.broker != nil && b.chat != nil {
 		if err := b.broker.RegisterProvider(clarify.NewToolProvider(clarify.NewAdapter(&clarify.AdapterDeps{
 			Bridge:  b.chat.clarifications,
-			Secrets: &strictSecretSource{cfg: b.cfg},
+			Secrets: b.liveStrictSecretSource(),
 			Timeout: func(string) time.Duration { return time.Duration(b.cfg.Access.ClarificationTimeout) },
 			Clock:   b.clock,
 		}))); err != nil {
@@ -1909,7 +1956,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	}
 	s.resilienceRecorder = resilienceRecorder
 	quarantineAlertsEnabled := cfg.Resilience == nil || cfg.Resilience.QuarantineAlerts.Enabled
-	s.resilienceAlerts = newResilienceAlertBridge(quarantineAlertsEnabled, resolvedAllSecrets(cfg), resilienceRecorder, b.logger)
+	s.resilienceAlerts = newResilienceAlertBridge(quarantineAlertsEnabled, b.sharedSecretVault(), resilienceRecorder, b.logger)
 	s.resilienceEscalation = &resilienceEscalationBridge{}
 	resilienceCtx := context.WithoutCancel(ctx)
 	s.resilienceDispatcher = resilience.NewTransitionDispatcher(resilienceCtx, s.resilienceAlerts, s.resilienceEscalation, 5*time.Second)
@@ -2006,7 +2053,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		s.unclaimedSetupMode = true
 	}
 	s.durableApprovals.appEnabled = cfg.Channels.App.Enabled
-	s.durableApprovals.vault = resolvedAllSecrets(cfg)
+	s.durableApprovals.vault = b.sharedSecretVault()
 	dataRoot, err := storage.ResolveDataRoot(&cfg.Storage)
 	if err != nil {
 		return toolWiring{}, err
@@ -2276,7 +2323,7 @@ func (b *build) buildServerDurable() error {
 			Store:         clarifications,
 			Opener:        bridge,
 			Closer:        bridge,
-			Secrets:       &strictSecretSource{cfg: b.cfg},
+			Secrets:       b.liveStrictSecretSource(),
 			Timeout:       func(string) time.Duration { return time.Duration(b.cfg.Access.ClarificationTimeout) },
 			Clock:         b.clock,
 			ScopeResolver: resolveClarificationScope,
@@ -2345,7 +2392,7 @@ func (b *build) buildTurnRuntime() error {
 		Config:        b.cfg.Hooks,
 		Scripts:       &skillsScriptSource{engine: b.skillsEngine},
 		WorkspaceRoot: "",
-		Vault:         resolvedAllSecrets(b.cfg),
+		Vault:         b.sharedSecretVault(),
 	})
 	if err != nil {
 		return err
@@ -2564,7 +2611,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	triggerRunner := trigger.NewSandboxRunner(&trigger.SandboxRunnerConfig{
 		Scripts:     scriptSource,
 		StagingRoot: triggerStagingRoot(cfg),
-		Vault:       resolvedAllSecrets(cfg),
+		Vault:       b.sharedSecretVault(),
 	})
 	leaderGate, err := b.meshLeaderGate()
 	if err != nil {
@@ -2586,7 +2633,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 			return checkScheduledWorkflow(ctx, cfg, db, id)
 		},
 		WebTools:   webToolsOfPersona(func() (*auraagent.Registry, error) { return b.registry, nil }),
-		Owner:      &cfg.Broadcast,
+		Owner:      s.broadcastMod.Broadcaster(),
 		LeaderGate: leaderGate,
 		RunOutputs: &cronRunOutputReader{broadcasts: s.broadcastMod.Store(), sessions: b.sessions},
 	})
@@ -2689,7 +2736,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		NodeInspector: &appDesktopNodeInspector{devices: s.appStore},
 		Artifacts:     b.artifacts,
 		ApprovalCards: nodeApprovalCards,
-		SecretSource:  &strictSecretSource{cfg: cfg},
+		SecretSource:  b.liveStrictSecretSource(),
 		VaultResolver: desktopVaultResolver{},
 		Hub:           s.appHub,
 		Meter:         desktopMeter,
@@ -2779,6 +2826,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	}
 	s.selfImproveMod, err = buildSelfImproveModule(&selfImproveModuleWiring{
 		cfg:            cfg,
+		liveCfg:        b.liveCfg,
 		configPath:     b.result.Path,
 		db:             db,
 		registry:       b.registry,
@@ -2796,7 +2844,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		scheduleStore:  s.scheduleMod.Store(),
 		approvalStore:  durablesqlite.NewApprovalCardStore(db),
 		approvalBridge: b.server.durableApprovals,
-		vault:          resolvedAllSecrets(cfg),
+		vault:          b.sharedSecretVault(),
 		logger:         logger,
 	})
 	if err != nil {
@@ -2898,7 +2946,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		triggerPin:  scriptSource,
 		canvasSvc:   s.canvasMod.Service(),
 		haltGate:    s.constitutionHaltGate,
-		vault:       resolvedAllSecrets(cfg),
+		vault:       b.sharedSecretVault(),
 		now:         b.clock.Now,
 		logger:      logger,
 	})
@@ -2923,7 +2971,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		browserMod:      b.browserMod,
 		delegationStore: b.delegationStore,
 		effects:         b.broker.Effects(),
-		vault:           resolvedAllSecrets(cfg),
+		vault:           b.sharedSecretVault(),
 		clock:           b.clock,
 		logger:          logger,
 	})
@@ -3095,7 +3143,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		Config:  cfg.Federation,
 		DB:      db,
 		Journal: b.broker.Effects().Journal(),
-		Secrets: &strictSecretSource{cfg: cfg},
+		Secrets: b.liveStrictSecretSource(),
 		Logger:  logger,
 	})
 	if err != nil {
@@ -3144,7 +3192,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		memorySvc:    b.memory,
 		profileStore: b.profileStore,
 		knowledgeSvc: b.knowledge,
-		vault:        resolvedAllSecrets(cfg),
+		vault:        b.sharedSecretVault(),
 		now:          b.clock.Now,
 		logger:       logger,
 	})
@@ -3428,7 +3476,7 @@ func (b *build) buildOperations() error {
 		Circuits:     b.models.Circuits(),
 		Personas:     privacyPersonaModes(b.cfg.Agents),
 		Stats:        b.privacyStats,
-		SecretSource: &strictSecretSource{cfg: b.cfg},
+		SecretSource: b.liveStrictSecretSource(),
 	})
 	if err != nil {
 		return err
@@ -3477,7 +3525,7 @@ func (b *build) buildOperations() error {
 		DB:                  b.db,
 		Config:              &b.cfg.Replay,
 		DefaultDeliveryMode: b.cfg.Runtime.DeliveryMode,
-		Vault:               resolvedAllSecrets(b.cfg),
+		Vault:               b.sharedSecretVault(),
 		Compactor:           sessionCompactorOrNil(b.compaction),
 		Checkpoints:         b.checkpoints,
 		HasActiveTurn:       hasActiveTurn,
@@ -3827,7 +3875,7 @@ func (b *build) buildProbe() error {
 		if effErr != nil {
 			return effErr
 		}
-		activityVault := resolvedAllSecrets(b.cfg)
+		activityVault := b.sharedSecretVault()
 		activitySvc := newAppActivityService(b.db, b.childMod, b.staffMod, b.commandCenterMod, b.registry, activityVault, nil)
 		staffClarifications := newAppStaffClarificationAdapter(b.db, b.staffMod, b.registry, activityVault, s.appPush)
 		activityEmitter := appchannel.NewActivityEmitter(s.appHub, 0)
@@ -3860,6 +3908,8 @@ func (b *build) buildProbe() error {
 		configCtrl, cfgCleanup, cfgCtrlErr := buildConfigControlService(
 			context.Background(), &configControlWiring{
 				cfg:              cfg,
+				liveCfg:          b.liveCfg,
+				vault:            b.sharedSecretVault(),
 				configPath:       b.result.Path,
 				safeMode:         safeMode,
 				db:               b.db,
@@ -3868,10 +3918,12 @@ func (b *build) buildProbe() error {
 				ledger:           b.ledger,
 				broadcastMod:     s.broadcastMod,
 				agentReg:         b.registry,
+				knowledgeMod:     b.modules.knowledgeMod,
 				modelReg:         b.models,
 				prices:           b.prices,
 				artifactRoot:     b.artifactRoot,
 				securityPolicy:   b.securityPolicy,
+				appHub:           s.appHub,
 				selfImproveMod:   s.selfImproveMod,
 				reviewerMod:      s.reviewerMod,
 				proactiveMod:     s.proactiveMod,
@@ -3957,6 +4009,7 @@ func (b *build) buildProbe() error {
 				meshMod:            s.meshMod,
 				diagnostics:        diagnosticsSvc,
 				onPairingCancelled: onPairingCancelled,
+				secretVault:        b.sharedSecretVault(),
 			},
 			b.logger,
 		)
@@ -4012,7 +4065,7 @@ func (b *build) addEdgeListeners() error {
 			triggerRunner := trigger.NewSandboxRunner(&trigger.SandboxRunnerConfig{
 				Scripts:     scriptSource,
 				StagingRoot: triggerStagingRoot(cfg),
-				Vault:       resolvedAllSecrets(cfg),
+				Vault:       b.sharedSecretVault(),
 			})
 			var notifier gatewaywebhook.TriggerNotifier
 			if s.broadcastMod != nil && s.broadcastMod.Broadcaster() != nil {
@@ -4552,7 +4605,7 @@ func (b *build) buildChatSurface(ctx context.Context) error {
 			DB:                  b.db,
 			Config:              &cfg.Replay,
 			DefaultDeliveryMode: cfg.Runtime.DeliveryMode,
-			Vault:               resolvedAllSecrets(cfg),
+			Vault:               b.sharedSecretVault(),
 			Compactor:           sessionCompactorOrNil(b.compaction),
 			Checkpoints:         b.checkpoints,
 			HasActiveTurn:       hasActiveTurn,

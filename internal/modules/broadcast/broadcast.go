@@ -94,10 +94,11 @@ type ChannelRegistry interface {
 type Starter func(ctx context.Context, itemID string) error
 
 type Policy struct {
-	Destinations   map[string]string
-	Quiet          QuietConfig
-	MaxDigestItems int
-	MaxDigestBytes int64
+	Destinations     map[string]string
+	OwnerDestination string
+	Quiet            QuietConfig
+	MaxDigestItems   int
+	MaxDigestBytes   int64
 }
 
 type Broadcaster struct {
@@ -131,11 +132,18 @@ func normalizePolicy(policy Policy) (*Policy, error) {
 		}
 		routes[alias] = route
 	}
+	ownerDest := strings.TrimSpace(policy.OwnerDestination)
+	if ownerDest != "" {
+		if _, found := routes[ownerDest]; !found {
+			return nil, Errorf(ErrorCodeInvalidArgument, "owner destination must name a configured destination")
+		}
+	}
 	return &Policy{
-		Destinations:   routes,
-		Quiet:          policy.Quiet,
-		MaxDigestItems: policy.MaxDigestItems,
-		MaxDigestBytes: policy.MaxDigestBytes,
+		Destinations:     routes,
+		OwnerDestination: ownerDest,
+		Quiet:            policy.Quiet,
+		MaxDigestItems:   policy.MaxDigestItems,
+		MaxDigestBytes:   policy.MaxDigestBytes,
 	}, nil
 }
 
@@ -181,6 +189,22 @@ func (b *Broadcaster) PolicySnapshot() Policy {
 		return Policy{}
 	}
 	return *snap
+}
+
+func (b *Broadcaster) OwnerDestination() string {
+	return b.PolicySnapshot().OwnerDestination
+}
+
+func (b *Broadcaster) OwnerRoute() (alias, route string) {
+	snap := b.PolicySnapshot()
+	if snap.OwnerDestination == "" {
+		return "", ""
+	}
+	route, found := snap.Destinations[snap.OwnerDestination]
+	if !found {
+		return "", ""
+	}
+	return snap.OwnerDestination, route
 }
 
 func ValidAlias(alias string) bool {

@@ -17,6 +17,13 @@ func (m *Module) RunCurationCycle(ctx context.Context, origin, actor, surface st
 	if origin == OriginScheduled && (!st.Enabled || st.Paused) {
 		return m.recordCycle(ctx, CycleKindCurate, CycleOutcomePaused, 0, nil, 0, 0, "loop disabled or paused")
 	}
+	if origin == OriginScheduled && st.BudgetPausedWindow == m.now().UTC().Format("2006-01-02") {
+		return &CycleRunResult{
+			Mode:    CycleKindCurate,
+			Outcome: CycleOutcomeBudgetPaused,
+			Reason:  "budget paused for current utc day",
+		}, nil
+	}
 	if st.ZoneLevels[ZoneCuration] == LevelOff {
 		return m.recordCycle(ctx, CycleKindCurate, CycleOutcomeSilent, 0, nil, 0, 0, "curation zone is off")
 	}
@@ -107,6 +114,9 @@ func (m *Module) RunCurationCycle(ctx context.Context, origin, actor, surface st
 
 	_, _ = m.store.UpdateState(ctx, func(cur *State) error {
 		cur.LastCurationAt = now
+		if origin != OriginScheduled && cur.BudgetPausedWindow != "" {
+			cur.BudgetPausedWindow = ""
+		}
 		return nil
 	})
 	outcome := CycleOutcomeSilent

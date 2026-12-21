@@ -707,7 +707,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	memoryOperations := memory.UnavailableOperations()
 	if a.memory != nil {
-		consSvc, cerr := buildMemoryConsolidation(ctx, cfg, a.db, a.models, usageLedger, nil, a.logger)
+		consSvc, cerr := buildMemoryConsolidation(cfg, nil, a.db, a.models, usageLedger, secretVault, nil, a.logger)
 		if cerr != nil {
 			return nil, cerr
 		}

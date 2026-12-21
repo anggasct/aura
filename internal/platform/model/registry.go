@@ -241,6 +241,75 @@ func PriceFromCapabilities(modelDefinitionID string, caps *Capabilities) (*usage
 	}, true
 }
 
+func ResolveDefaultTarget(models Config, routes map[string]ModelRoute) (definitionID, targetName string, ok bool) {
+	checkRole := func(role string) (string, string, bool) {
+		role = strings.TrimSpace(role)
+		if role == "" {
+			return "", "", false
+		}
+		if r, exists := routes[role]; exists && len(r.Candidates) > 0 {
+			candidate := strings.TrimSpace(r.Candidates[0])
+			if candidate != "" {
+				return candidate, role, true
+			}
+		}
+		if def, exists := models.Definitions[role]; exists && strings.TrimSpace(def.Model) != "" {
+			return role, def.Model, true
+		}
+		return "", "", false
+	}
+	for _, candidate := range []string{models.Routing["agent"], "primary", "auxiliary"} {
+		if defID, target, found := checkRole(candidate); found {
+			return defID, target, true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(routes)) {
+		if defID, target, found := checkRole(name); found {
+			return defID, target, true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(models.Definitions)) {
+		if defID, target, found := checkRole(name); found {
+			return defID, target, true
+		}
+	}
+	return "", "", false
+}
+
+func ResolveRouteTarget(models Config, routes map[string]ModelRoute, route string) (definitionID, targetName string, err error) {
+	trimmed := strings.TrimSpace(route)
+	if trimmed != "" {
+		if r, ok := routes[trimmed]; ok && len(r.Candidates) > 0 {
+			candidate := strings.TrimSpace(r.Candidates[0])
+			if candidate != "" {
+				return candidate, trimmed, nil
+			}
+			return trimmed, trimmed, nil
+		}
+		if def, ok := models.Definitions[trimmed]; ok && strings.TrimSpace(def.Model) != "" {
+			return trimmed, def.Model, nil
+		}
+		if mapped := strings.TrimSpace(models.Routing[trimmed]); mapped != "" {
+			if r, ok := routes[mapped]; ok && len(r.Candidates) > 0 {
+				candidate := strings.TrimSpace(r.Candidates[0])
+				if candidate != "" {
+					return candidate, mapped, nil
+				}
+				return mapped, mapped, nil
+			}
+			if def, ok := models.Definitions[mapped]; ok && strings.TrimSpace(def.Model) != "" {
+				return mapped, def.Model, nil
+			}
+		}
+		return "", "", fmt.Errorf("unknown model route %q", trimmed)
+	}
+	defID, target, ok := ResolveDefaultTarget(models, routes)
+	if !ok {
+		return "", "", errors.New("no default model is configured")
+	}
+	return defID, target, nil
+}
+
 func RouteModelDefinition(models Config, routes map[string]ModelRoute, route string) (definitionID, modelName string, err error) {
 	if r, ok := routes[route]; ok && len(r.Candidates) > 0 {
 		candidate := strings.TrimSpace(r.Candidates[0])

@@ -156,6 +156,39 @@ func (v *Vault) Delete(name string) {
 	})
 }
 
+func (v *Vault) ReplaceMatching(keep func(name string) bool, entries map[string]string) {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	nextValues := make(map[string]string, len(v.values)+len(entries))
+	nextOrdered := make([]string, 0, len(v.ordered)+len(entries))
+	for _, name := range v.ordered {
+		if keep != nil && keep(name) {
+			nextValues[name] = v.values[name]
+			nextOrdered = append(nextOrdered, name)
+		}
+	}
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		val := entries[name]
+		if strings.TrimSpace(val) == "" {
+			continue
+		}
+		if _, exists := nextValues[name]; !exists {
+			nextOrdered = append(nextOrdered, name)
+		}
+		nextValues[name] = val
+	}
+	v.values = nextValues
+	v.ordered = nextOrdered
+}
+
 func (v *Vault) Raw(name string) string {
 	v.mu.RLock()
 	defer v.mu.RUnlock()

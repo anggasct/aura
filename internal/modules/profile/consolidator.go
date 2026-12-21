@@ -113,27 +113,29 @@ type ConsolidationHealth struct {
 }
 
 type ConsolidatorDeps struct {
-	Config   Config
-	Store    *SQLiteStore
-	Service  *Service
-	Episodes EpisodeReader
-	Budget   ProactiveBudget
-	Caller   ConsolidationCaller
-	Scanner  SecretScanner
-	Now      func() time.Time
-	Logger   *slog.Logger
+	Config         Config
+	Store          *SQLiteStore
+	Service        *Service
+	Episodes       EpisodeReader
+	Budget         ProactiveBudget
+	Caller         ConsolidationCaller
+	CallerResolver func(ctx context.Context) (ConsolidationCaller, bool, error)
+	Scanner        SecretScanner
+	Now            func() time.Time
+	Logger         *slog.Logger
 }
 
 type Consolidator struct {
-	cfg      Config
-	store    *SQLiteStore
-	service  *Service
-	episodes EpisodeReader
-	budget   ProactiveBudget
-	caller   ConsolidationCaller
-	scanner  SecretScanner
-	now      func() time.Time
-	logger   *slog.Logger
+	cfg            Config
+	store          *SQLiteStore
+	service        *Service
+	episodes       EpisodeReader
+	budget         ProactiveBudget
+	caller         ConsolidationCaller
+	callerResolver func(ctx context.Context) (ConsolidationCaller, bool, error)
+	scanner        SecretScanner
+	now            func() time.Time
+	logger         *slog.Logger
 
 	mu          sync.Mutex
 	healthMu    sync.RWMutex
@@ -164,15 +166,16 @@ func NewConsolidator(deps *ConsolidatorDeps) (*Consolidator, error) {
 		cfg.FadeAfter = Default().FadeAfter
 	}
 	return &Consolidator{
-		cfg:      cfg,
-		store:    deps.Store,
-		service:  deps.Service,
-		episodes: deps.Episodes,
-		budget:   deps.Budget,
-		caller:   deps.Caller,
-		scanner:  deps.Scanner,
-		now:      now,
-		logger:   logger,
+		cfg:            cfg,
+		store:          deps.Store,
+		service:        deps.Service,
+		episodes:       deps.Episodes,
+		budget:         deps.Budget,
+		caller:         deps.Caller,
+		callerResolver: deps.CallerResolver,
+		scanner:        deps.Scanner,
+		now:            now,
+		logger:         logger,
 	}, nil
 }
 
@@ -294,7 +297,13 @@ func (c *Consolidator) RunOnce(ctx context.Context, opts ConsolidateOptions, now
 		report.TombstoneBlocked += swept
 	}
 
-	runLLM := !opts.DeterministicOnly && (opts.ForceLLM || c.cfg.ConsolidationEnabled) && c.caller != nil
+	activeCaller := c.caller
+	if activeCaller == nil && c.callerResolver != nil && !opts.DeterministicOnly && (opts.ForceLLM || c.cfg.ConsolidationEnabled) {
+		if resolved, ok, rerr := c.callerResolver(ctx); rerr == nil && ok && resolved != nil {
+			activeCaller = resolved
+		}
+	}
+	runLLM := !opts.DeterministicOnly && (opts.ForceLLM || c.cfg.ConsolidationEnabled) && activeCaller != nil
 	if runLLM {
 		paused, err := c.isProactiveBudgetExhausted(ctx)
 		if err != nil {
@@ -326,7 +335,7 @@ func (c *Consolidator) RunOnce(ctx context.Context, opts ConsolidateOptions, now
 					return report, nil
 				}
 			}
-			distilled, blocked, lastDocAt, lastDocID, err := c.distillScopeEpisodes(ctx, ownerID, agentID, nowUTC)
+			distilled, blocked, lastDocAt, lastDocID, err := c.distillScopeEpisodes(ctx, activeCaller, ownerID, agentID, nowUTC)
 			if err != nil {
 				if isProactiveBudgetError(err) {
 					report.Distilled += distilled
@@ -365,7 +374,7 @@ func (c *Consolidator) RunOnce(ctx context.Context, opts ConsolidateOptions, now
 				return report, nil
 			}
 
-			superseded, llmMerged, conflicts, err := c.resolveScopeContradictions(ctx, ownerID, agentID, nowUTC)
+			superseded, llmMerged, conflicts, err := c.resolveScopeContradictions(ctx, activeCaller, ownerID, agentID, nowUTC)
 			if err != nil {
 				if isProactiveBudgetError(err) {
 					report.Superseded += superseded
@@ -556,8 +565,8 @@ func deduplicateEpisodeBatch(episodes []Episode) []Episode {
 	return out
 }
 
-func (c *Consolidator) distillScopeEpisodes(ctx context.Context, ownerID, agentID string, now time.Time) (distilled, blocked int, lastDocAt time.Time, lastDocID string, err error) {
-	if c.episodes == nil || c.caller == nil {
+func (c *Consolidator) distillScopeEpisodes(ctx context.Context, caller ConsolidationCaller, ownerID, agentID string, now time.Time) (distilled, blocked int, lastDocAt time.Time, lastDocID string, err error) {
+	if c.episodes == nil || caller == nil {
 		return 0, 0, time.Time{}, "", nil
 	}
 	cur, hasCur, err := c.store.GetConsolidationCursor(ctx, ownerID, agentID)
@@ -608,7 +617,7 @@ func (c *Consolidator) distillScopeEpisodes(ctx context.Context, ownerID, agentI
 		return 0, 0, afterAt, afterID, err
 	}
 	filteredExisting := filterExistingFactsForPrompt(existing, c.scanner, consolidationMaxExistingFacts)
-	candidates, producer, err := c.caller.DistillEpisodes(ctx, now, filteredExisting, sendable)
+	candidates, producer, err := caller.DistillEpisodes(ctx, now, filteredExisting, sendable)
 	if err != nil {
 		return 0, 0, afterAt, afterID, err
 	}
@@ -657,8 +666,8 @@ func (c *Consolidator) distillScopeEpisodes(ctx context.Context, ownerID, agentI
 	return distilled, blocked, lastDocAt, lastDocID, nil
 }
 
-func (c *Consolidator) resolveScopeContradictions(ctx context.Context, ownerID, agentID string, now time.Time) (superseded, merged, conflicts int, err error) {
-	if c.caller == nil {
+func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller ConsolidationCaller, ownerID, agentID string, now time.Time) (superseded, merged, conflicts int, err error) {
+	if caller == nil {
 		return 0, 0, 0, nil
 	}
 	facts, err := c.store.ListLiveFactsForConsolidation(ctx, ownerID, agentID)
@@ -712,7 +721,7 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, ownerID, 
 	if len(pairs) == 0 {
 		return 0, 0, 0, nil
 	}
-	decisions, err := c.caller.ClassifyContradictions(ctx, pairs)
+	decisions, err := caller.ClassifyContradictions(ctx, pairs)
 	if err != nil {
 		return 0, 0, 0, err
 	}

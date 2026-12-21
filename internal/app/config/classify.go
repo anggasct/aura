@@ -702,3 +702,29 @@ func ConfigReferencesVaultSecret(cfg *Config, secretName string) bool {
 	}
 	return bytes.Contains(raw, []byte(`"`+needle+`"`))
 }
+
+func VaultSecretReferencedSections(cfg *Config, secretName string) []string {
+	if cfg == nil || strings.TrimSpace(secretName) == "" {
+		return nil
+	}
+	needle := []byte(`"vault://` + secretName + `"`)
+	val := reflect.ValueOf(*cfg)
+	typ := val.Type()
+	var sections []string
+	for i := range typ.NumField() {
+		tag := typ.Field(i).Tag.Get("json")
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		raw, err := json.Marshal(val.Field(i).Interface())
+		if err != nil {
+			continue
+		}
+		if bytes.Contains(raw, needle) {
+			sections = append(sections, name)
+		}
+	}
+	slices.Sort(sections)
+	return sections
+}

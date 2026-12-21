@@ -36,6 +36,7 @@ type ModuleDeps struct {
 
 type Module struct {
 	cfg          *Config
+	scopesMu     sync.RWMutex
 	scopes       []PersonaScope
 	dbPath       string
 	db           *sql.DB
@@ -51,6 +52,18 @@ type Module struct {
 	closeErr  error
 }
 
+func clonePersonaScopes(in []PersonaScope) []PersonaScope {
+	scopes := make([]PersonaScope, len(in))
+	for i := range in {
+		scopes[i] = PersonaScope{
+			Persona:     in[i].Persona,
+			Class:       in[i].Class,
+			Collections: slices.Clone(in[i].Collections),
+		}
+	}
+	return scopes
+}
+
 func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if deps == nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "knowledge module dependencies must not be nil")
@@ -58,7 +71,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 	if deps.DBPath == "" {
 		return nil, Errorf(ErrorCodeInvalidArgument, "knowledge database path must not be empty")
 	}
-	if len(deps.Scopes) > 0 && deps.Secrets == nil {
+	if deps.Secrets == nil {
 		return nil, Errorf(ErrorCodeInvalidArgument, "knowledge secret source must not be nil")
 	}
 	logger := deps.Logger
@@ -66,14 +79,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		logger = slog.Default()
 	}
 
-	scopes := make([]PersonaScope, len(deps.Scopes))
-	for i := range deps.Scopes {
-		scopes[i] = PersonaScope{
-			Persona:     deps.Scopes[i].Persona,
-			Class:       deps.Scopes[i].Class,
-			Collections: slices.Clone(deps.Scopes[i].Collections),
-		}
-	}
+	scopes := clonePersonaScopes(deps.Scopes)
 
 	mod := &Module{
 		cfg:          deps.Config,
@@ -81,9 +87,6 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 		dbPath:       deps.DBPath,
 		db:           deps.DB,
 		checkTimeout: deps.CheckTimeout,
-	}
-	if len(scopes) == 0 {
-		return mod, nil
 	}
 
 	pool, err := sqlite.OpenReadOnly(ctx, deps.DBPath)
@@ -192,11 +195,31 @@ func (m *Module) Required(req *turn.TurnRequest) bool {
 	return m.provider.Required(req)
 }
 
+func (m *Module) ApplyScopes(scopes []PersonaScope) {
+	if m == nil {
+		return
+	}
+	cloned := clonePersonaScopes(scopes)
+	m.scopesMu.Lock()
+	m.scopes = cloned
+	m.scopesMu.Unlock()
+}
+
+func (m *Module) Scopes() []PersonaScope {
+	if m == nil {
+		return nil
+	}
+	m.scopesMu.RLock()
+	cloned := clonePersonaScopes(m.scopes)
+	m.scopesMu.RUnlock()
+	return cloned
+}
+
 func (m *Module) HealthChecks() []health.RegisteredCheck {
 	if m == nil {
 		return nil
 	}
-	return HealthChecksWithDB(m.cfg, m.scopes, m.dbPath, cmp.Or(m.pool, m.db), m.checkTimeout)
+	return HealthChecksWithLiveScopes(m.cfg, m.Scopes, m.dbPath, cmp.Or(m.pool, m.db), m.checkTimeout)
 }
 
 func (m *Module) VectorLoader() func(context.Context) {
