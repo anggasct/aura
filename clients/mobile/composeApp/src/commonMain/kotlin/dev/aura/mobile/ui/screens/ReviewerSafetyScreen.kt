@@ -84,6 +84,8 @@ fun ReviewerSafetyScreen(
     onSendDigestNow: () -> Unit,
     onRequestApprovalMode: (String) -> Unit,
     onRequestSandboxMode: (String) -> Unit,
+    onEnableAdminModeTtl: (String) -> Unit = {},
+    onLockAdminMode: () -> Unit = {},
     onConfirmSecurityDowngrade: () -> Unit,
     onDismissSecurityDowngrade: () -> Unit,
     onResetSecurityModes: () -> Unit,
@@ -255,6 +257,8 @@ fun ReviewerSafetyScreen(
                     busyAction = state.busyAction,
                     onSelectApprovalMode = onRequestApprovalMode,
                     onSelectSandboxMode = onRequestSandboxMode,
+                    onEnableAdminModeTtl = onEnableAdminModeTtl,
+                    onLockAdminMode = onLockAdminMode,
                     onResetSecurity = onResetSecurityModes,
                     onToggleEntries = onToggleUsageEntries,
                 )
@@ -563,6 +567,8 @@ private fun SecurityBudgetTab(
     busyAction: String?,
     onSelectApprovalMode: (String) -> Unit,
     onSelectSandboxMode: (String) -> Unit,
+    onEnableAdminModeTtl: (String) -> Unit,
+    onLockAdminMode: () -> Unit,
     onResetSecurity: () -> Unit,
     onToggleEntries: () -> Unit,
 ) {
@@ -615,6 +621,36 @@ private fun SecurityBudgetTab(
                         if (security.sandboxMode != mode) onSelectSandboxMode(mode)
                     },
                 )
+                Text("Time-Boxed Admin Mode", style = MaterialTheme.typography.labelMedium, color = c.ink2)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("15m", "30m", "1h").forEach { ttl ->
+                        AuraPillChip(
+                            label = ttl,
+                            compact = true,
+                            onClick = { if (busyAction == null) onEnableAdminModeTtl(ttl) },
+                        )
+                    }
+                    if (security.sandboxMode == "none") {
+                        AuraPillChip(
+                            label = "Lock Now",
+                            selected = true,
+                            compact = true,
+                            leadingIcon = AuraIcons.Lock,
+                            onClick = { if (busyAction == null) onLockAdminMode() },
+                        )
+                    }
+                }
+                if (security.sandboxMode == "none" && security.sandboxExpiresAt.isNotBlank()) {
+                    Text(
+                        text = "Auto-reverts to enforce at ${security.sandboxExpiresAt}",
+                        fontFamily = mono,
+                        fontSize = 11.sp,
+                        color = c.warn,
+                    )
+                }
                 if (security.approvalSource != "config" || security.sandboxSource != "config") {
                     AuraActionButton(
                         label = "Reset to Config Defaults",

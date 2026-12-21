@@ -3403,6 +3403,16 @@ class AuraAppController(
                             }
                         }
                     }
+                    "security.changed" -> {
+                        val sec = GovernanceParsers.parseSecurityStatus(frame.payload)
+                        _state.update { st ->
+                            st.copy(reviewerSafety = st.reviewerSafety.copy(securityStatus = sec))
+                        }
+                        val pairedNow = _state.value.paired
+                        if (pairedNow != null) {
+                            scope.launch { refreshSessionsAndApprovals(pairedNow) }
+                        }
+                    }
                     "project.changed" -> {
                         val payload = frame.payload?.let {
                             runCatching { AuraWireJson.decodeFromJsonElement(ProjectChangedPayload.serializer(), it) }.getOrNull()
@@ -3432,11 +3442,38 @@ class AuraAppController(
                                     }
                                     updatedProject != null -> st.sessions.map { s ->
                                         if (s.projectId == updatedProject.id) {
+                                            val globalSec = st.reviewerSafety.securityStatus
+                                            val hasSessApproval = !s.approvalModeOverride.isNullOrBlank()
+                                            val hasSessSandbox = !s.sandboxModeOverride.isNullOrBlank()
+                                            val nextApprovalMode = when {
+                                                hasSessApproval -> s.approvalMode
+                                                !updatedProject.archived && !updatedProject.defaultApprovalMode.isNullOrBlank() -> updatedProject.defaultApprovalMode
+                                                else -> globalSec.approvalMode
+                                            }
+                                            val nextApprovalSource = when {
+                                                hasSessApproval -> s.approvalSource
+                                                !updatedProject.archived && !updatedProject.defaultApprovalMode.isNullOrBlank() -> "project"
+                                                else -> globalSec.approvalSource
+                                            }
+                                            val nextSandboxMode = when {
+                                                hasSessSandbox -> s.sandboxMode
+                                                !updatedProject.archived && !updatedProject.defaultSandboxMode.isNullOrBlank() -> updatedProject.defaultSandboxMode
+                                                else -> globalSec.sandboxMode
+                                            }
+                                            val nextSandboxSource = when {
+                                                hasSessSandbox -> s.sandboxSource
+                                                !updatedProject.archived && !updatedProject.defaultSandboxMode.isNullOrBlank() -> "project"
+                                                else -> globalSec.sandboxSource
+                                            }
                                             s.copy(
                                                 projectSlug = updatedProject.slug,
                                                 projectName = updatedProject.name,
                                                 projectHostKind = updatedProject.hostKind,
                                                 projectFolderCount = updatedProject.folders.size,
+                                                approvalMode = nextApprovalMode,
+                                                approvalSource = nextApprovalSource,
+                                                sandboxMode = nextSandboxMode,
+                                                sandboxSource = nextSandboxSource,
                                             )
                                         } else {
                                             s
@@ -3568,8 +3605,31 @@ class AuraAppController(
                         val upd = frame.payload?.let {
                             runCatching { AuraWireJson.decodeFromJsonElement<SessionUpdatedPayload>(it) }.getOrNull()
                         }
-                        if (upd != null && upd.sessionId.isNotBlank() && upd.title.isNotBlank()) {
-                            scope.launch { applySessionTitleUpdate(upd.sessionId, upd.title, upd.titleLocked) }
+                        if (upd != null && upd.sessionId.isNotBlank()) {
+                            if (upd.title.isNotBlank()) {
+                                scope.launch { applySessionTitleUpdate(upd.sessionId, upd.title, upd.titleLocked) }
+                            }
+                            if (upd.approvalMode != null || upd.sandboxMode != null) {
+                                _state.update { st ->
+                                    st.copy(
+                                        sessions = st.sessions.map { sess ->
+                                            if (sess.id == upd.sessionId) {
+                                                sess.copy(
+                                                    approvalMode = upd.approvalMode ?: sess.approvalMode,
+                                                    approvalSource = upd.approvalSource ?: sess.approvalSource,
+                                                    approvalModeOverride = upd.approvalModeOverride,
+                                                    sandboxMode = upd.sandboxMode ?: sess.sandboxMode,
+                                                    sandboxSource = upd.sandboxSource ?: sess.sandboxSource,
+                                                    sandboxModeOverride = upd.sandboxModeOverride,
+                                                    sandboxExpiresAt = upd.sandboxExpiresAt,
+                                                )
+                                            } else {
+                                                sess
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                     "session.deleted" -> {
@@ -5960,12 +6020,76 @@ class AuraAppController(
         _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(pendingDowngradePrompt = null)) }
     }
 
-    private fun applySecurityMode(operationId: String, mode: String) {
+    fun enableAdminModeWithTtl(ttl: String) {
+        applySecurityMode("security.sandbox", "none", ttl = ttl)
+    }
+
+    fun lockAdminMode() {
+        applySecurityMode("security.sandbox", "enforce")
+    }
+
+    fun updateActiveSessionSecurity(
+        approvalModePresent: Boolean = false,
+        approvalMode: String? = null,
+        sandboxModePresent: Boolean = false,
+        sandboxMode: String? = null,
+        sandboxTtl: String? = null,
+    ) {
+        val paired = _state.value.paired ?: return
+        val sid = _state.value.activeSessionId.trim()
+        if (sid.isEmpty()) return
+        scope.launch {
+            try {
+                val res = api.updateSessionSecurity(
+                    baseUrl = paired.baseUrl,
+                    credential = paired.credential,
+                    sessionId = sid,
+                    approvalModePresent = approvalModePresent,
+                    approvalMode = approvalMode,
+                    sandboxModePresent = sandboxModePresent,
+                    sandboxMode = sandboxMode,
+                    sandboxTtl = sandboxTtl,
+                )
+                _state.update { st ->
+                    st.copy(
+                        sessions = st.sessions.map { sess ->
+                            if (sess.id == sid) {
+                                sess.copy(
+                                    approvalMode = res.approvalMode,
+                                    approvalSource = res.approvalSource,
+                                    approvalModeOverride = res.approvalModeOverride,
+                                    sandboxMode = res.sandboxMode,
+                                    sandboxSource = res.sandboxSource,
+                                    sandboxModeOverride = res.sandboxModeOverride,
+                                    sandboxExpiresAt = res.sandboxExpiresAt,
+                                )
+                            } else {
+                                sess
+                            }
+                        },
+                    )
+                }
+                showToast("Session security updated")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update session security", isError = true)
+            }
+        }
+    }
+
+    private fun applySecurityMode(operationId: String, mode: String, ttl: String? = null) {
         val ops = operationCoordinator ?: return
         scope.launch {
             _state.update { it.copy(reviewerSafety = it.reviewerSafety.copy(busyAction = operationId, error = null)) }
+            val input = buildJsonObject {
+                put("mode", mode)
+                if (!ttl.isNullOrBlank() && mode == "none") {
+                    put("ttl", ttl)
+                }
+            }
             try {
-                when (val out = ops.execute(operationId, input = buildJsonObject { put("mode", mode) })) {
+                when (val out = ops.execute(operationId, input = input)) {
                     is OperationExecuteOutcome.Completed -> {
                         val sec = GovernanceParsers.parseSecurityStatus(out.result.data)
                         _state.update {
@@ -5984,7 +6108,7 @@ class AuraAppController(
                     openOperationConfirm(
                         operationId = operationId,
                         title = "Confirm $operationId",
-                        input = buildJsonObject { put("mode", mode) },
+                        input = input,
                         refreshTarget = "reviewer",
                     )
                 } else {
@@ -10460,6 +10584,8 @@ class AuraAppController(
                         instructions = editing.instructions,
                         defaultPersonaId = editing.defaultPersonaId.orEmpty(),
                         defaultModelRoute = editing.defaultModelRoute.orEmpty(),
+                        defaultApprovalMode = editing.defaultApprovalMode.orEmpty(),
+                        defaultSandboxMode = editing.defaultSandboxMode.orEmpty(),
                         color = editing.color,
                         icon = editing.icon,
                         pinned = editing.pinned,
@@ -10689,6 +10815,8 @@ class AuraAppController(
                             instructions = sheet.instructions.trim(),
                             defaultPersonaId = sheet.defaultPersonaId.trim(),
                             defaultModelRoute = sheet.defaultModelRoute.trim(),
+                            defaultApprovalMode = sheet.defaultApprovalMode.trim(),
+                            defaultSandboxMode = sheet.defaultSandboxMode.trim(),
                             color = sheet.color.trim(),
                             icon = sheet.icon.trim(),
                             pinned = sheet.pinned,
@@ -10765,6 +10893,8 @@ class AuraAppController(
                         instructions = sheet.instructions.trim().takeIf { it.isNotEmpty() },
                         defaultPersonaId = sheet.defaultPersonaId.trim().takeIf { it.isNotEmpty() },
                         defaultModelRoute = sheet.defaultModelRoute.trim().takeIf { it.isNotEmpty() },
+                        defaultApprovalMode = sheet.defaultApprovalMode.trim().takeIf { it.isNotEmpty() },
+                        defaultSandboxMode = sheet.defaultSandboxMode.trim().takeIf { it.isNotEmpty() },
                         color = sheet.color.trim().takeIf { it.isNotEmpty() },
                         icon = sheet.icon.trim().takeIf { it.isNotEmpty() },
                         pinned = sheet.pinned,

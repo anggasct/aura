@@ -46,6 +46,18 @@ interface ComposerProps {
   onOpenNewProject: () => void;
   onCheckNode: (deviceId: string) => void;
   onChangeDeliveryMode: (mode: DeliveryMode) => Promise<void>;
+  sessionApprovalMode?: string;
+  sessionApprovalSource?: string;
+  sessionApprovalOverride?: string;
+  sessionSandboxMode?: string;
+  sessionSandboxSource?: string;
+  sessionSandboxOverride?: string;
+  sessionSandboxExpiresAt?: string;
+  onChangeSessionSecurity?: (patch: {
+    approval_mode?: string | null;
+    sandbox_mode?: string | null;
+    sandbox_ttl?: string;
+  }) => Promise<void> | void;
   onUploadAttachment: (file: File) => Promise<AttachmentUploadResponse>;
   onSubmit: (payload: ComposerSubmitPayload) => Promise<void>;
   onCancelTurn: () => Promise<void>;
@@ -65,6 +77,14 @@ export function Composer({
   onOpenNewProject,
   onCheckNode,
   onChangeDeliveryMode,
+  sessionApprovalMode,
+  sessionApprovalSource,
+  sessionApprovalOverride,
+  sessionSandboxMode,
+  sessionSandboxSource,
+  sessionSandboxOverride,
+  sessionSandboxExpiresAt,
+  onChangeSessionSecurity,
   onUploadAttachment,
   onSubmit,
   onCancelTurn,
@@ -426,6 +446,82 @@ export function Composer({
               ))}
             </div>
           </div>
+
+          {onChangeSessionSecurity && (
+            <>
+              <div className="field">
+                <span className="field-label">
+                  Approval (this chat){' '}
+                  {sessionApprovalMode ? (
+                    <span className="mono" style={{ fontWeight: 400, opacity: 0.75 }}>
+                      · {sessionApprovalMode} ({sessionApprovalSource || 'config'})
+                    </span>
+                  ) : null}
+                </span>
+                <div className="segmented" role="group" aria-label="Approval mode for this chat">
+                  {(
+                    [
+                      { id: '', label: 'Inherit' },
+                      { id: 'strict', label: 'Strict' },
+                      { id: 'auto_safe', label: 'Auto Safe' },
+                      { id: 'bypass', label: 'Bypass' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      className="segmented-btn"
+                      aria-pressed={(sessionApprovalOverride || '') === opt.id}
+                      onClick={() => void onChangeSessionSecurity({ approval_mode: opt.id === '' ? null : opt.id })}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="field">
+                <span className="field-label">
+                  Sandbox (this chat){' '}
+                  {sessionSandboxMode ? (
+                    <span className="mono" style={{ fontWeight: 400, opacity: 0.75 }}>
+                      · {sessionSandboxMode} ({sessionSandboxSource || 'config'})
+                      {sessionSandboxExpiresAt ? ` · until ${new Date(sessionSandboxExpiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+                    </span>
+                  ) : null}
+                </span>
+                <div className="segmented" role="group" aria-label="Sandbox mode for this chat">
+                  <button
+                    type="button"
+                    className="segmented-btn"
+                    aria-pressed={(sessionSandboxOverride || '') === ''}
+                    onClick={() => void onChangeSessionSecurity({ sandbox_mode: null })}
+                  >
+                    Inherit
+                  </button>
+                  <button
+                    type="button"
+                    className="segmented-btn"
+                    aria-pressed={sessionSandboxOverride === 'enforce'}
+                    onClick={() => void onChangeSessionSecurity({ sandbox_mode: 'enforce' })}
+                  >
+                    Enforce
+                  </button>
+                  {(['15m', '30m', '1h'] as const).map((ttl) => (
+                    <button
+                      key={ttl}
+                      type="button"
+                      className="segmented-btn"
+                      aria-pressed={false}
+                      onClick={() => void onChangeSessionSecurity({ sandbox_mode: 'none', sandbox_ttl: ttl })}
+                    >
+                      Admin {ttl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
 
           <div className="field">
             <label className="field-label" htmlFor="tune-skill-input">

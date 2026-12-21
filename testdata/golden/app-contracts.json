@@ -15461,6 +15461,7 @@
           "sandbox_mode",
           "sandbox_source",
           "configured_sandbox_mode",
+          "sandbox_expires_at",
           "updated_at",
           "updated_by"
         ]
@@ -15488,6 +15489,7 @@
           "sandbox_mode",
           "sandbox_source",
           "configured_sandbox_mode",
+          "sandbox_expires_at",
           "updated_at",
           "updated_by"
         ]
@@ -15514,6 +15516,11 @@
             "enforce",
             "none"
           ]
+        },
+        {
+          "name": "ttl",
+          "kind": "string",
+          "required": false
         }
       ],
       "output": {
@@ -15525,6 +15532,7 @@
           "sandbox_mode",
           "sandbox_source",
           "configured_sandbox_mode",
+          "sandbox_expires_at",
           "updated_at",
           "updated_by"
         ]
@@ -15552,6 +15560,7 @@
           "sandbox_mode",
           "sandbox_source",
           "configured_sandbox_mode",
+          "sandbox_expires_at",
           "updated_at",
           "updated_by"
         ]

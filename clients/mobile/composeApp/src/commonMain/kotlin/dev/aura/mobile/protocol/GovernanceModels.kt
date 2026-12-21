@@ -131,6 +131,7 @@ data class SecurityStatusView(
     @SerialName("sandbox_mode") val sandboxMode: String = "enforce",
     @SerialName("sandbox_source") val sandboxSource: String = "config",
     @SerialName("configured_sandbox_mode") val configuredSandboxMode: String = "enforce",
+    @SerialName("sandbox_expires_at") val sandboxExpiresAt: String = "",
     @SerialName("updated_at") val updatedAt: String = "",
     @SerialName("updated_by") val updatedBy: String = "",
 )
@@ -525,6 +526,7 @@ object GovernanceParsers {
             sandboxMode = obj.str("sandbox_mode").ifBlank { "enforce" },
             sandboxSource = obj.str("sandbox_source").ifBlank { "config" },
             configuredSandboxMode = obj.str("configured_sandbox_mode").ifBlank { "enforce" },
+            sandboxExpiresAt = obj.str("sandbox_expires_at"),
             updatedAt = obj.str("updated_at"),
             updatedBy = obj.str("updated_by"),
         )

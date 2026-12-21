@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -285,6 +286,13 @@ func (b *Broker) resolveAndValidateProjectTarget(ctx context.Context, canonical 
 		}
 		if ok && resolved != nil {
 			canonical.ExecutionTarget = resolved
+			if resolvedProjID := strings.TrimSpace(resolved.ProjectID); resolvedProjID != "" {
+				ctx = security.WithScope(ctx, security.Scope{
+					SessionID: canonical.SessionID,
+					OwnerID:   canonical.PrincipalID,
+					ProjectID: resolvedProjID,
+				})
+			}
 		}
 	}
 	target := canonical.ExecutionTarget

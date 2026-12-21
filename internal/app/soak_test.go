@@ -86,6 +86,10 @@ func (s *soakSessionStore) SetSessionProject(ctx context.Context, ownerID, sessi
 	return s.ts.SetSessionProject(ctx, ownerID, sessionID, projectID)
 }
 
+func (s *soakSessionStore) SetSessionSecurityModes(ctx context.Context, req *turnstore.SetSessionSecurityModesRequest) (turnstore.SessionSecurityModes, error) {
+	return s.ts.SetSessionSecurityModes(ctx, req)
+}
+
 func (s *soakSessionStore) DeleteOwnerSession(ctx context.Context, req *turnstore.DeleteSessionRequest) (turnstore.DeleteSessionResult, error) {
 	return s.ts.DeleteOwnerSession(ctx, req)
 }

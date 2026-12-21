@@ -128,6 +128,19 @@ CREATE INDEX session_owner_project_updated_idx
     ON session(owner_id, project_id, updated_at DESC, id DESC);
 `
 
+const sessionSecurityModesStepVersion = 130
+
+const sessionSecurityModesStepSQL = `
+ALTER TABLE session ADD COLUMN approval_mode TEXT
+    CHECK (approval_mode IS NULL OR approval_mode IN ('strict', 'auto_safe', 'bypass'));
+
+ALTER TABLE session ADD COLUMN sandbox_mode TEXT
+    CHECK (sandbox_mode IS NULL OR sandbox_mode IN ('enforce', 'none'));
+
+ALTER TABLE session ADD COLUMN sandbox_expires_at TEXT
+    CHECK (sandbox_expires_at IS NULL OR length(trim(sandbox_expires_at)) > 0);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "turn",
@@ -140,6 +153,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: turnMessageEventKindStepVersion, SQL: turnMessageEventKindStepSQL},
 			{Version: sessionTitleStepVersion, SQL: sessionTitleStepSQL},
 			{Version: sessionProjectStepVersion, SQL: sessionProjectStepSQL},
+			{Version: sessionSecurityModesStepVersion, SQL: sessionSecurityModesStepSQL},
 		},
 	}
 }

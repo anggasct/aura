@@ -766,8 +766,41 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         if (frame.stream === 'chat') {
           const sid = frame.session_id || String(payload.session_id || '');
           if (frame.type === 'session.updated' && sid) {
+            const hasSecurityPayload = payload.approval_mode !== undefined || payload.sandbox_mode !== undefined;
             setSessions((prev) =>
-              prev.map((s) => (s.id === sid ? { ...s, title: String(payload.title || s.title || '') } : s)),
+              prev.map((s) =>
+                s.id === sid
+                  ? {
+                      ...s,
+                      title: payload.title !== undefined ? String(payload.title || '') : s.title,
+                      project_id:
+                        payload.project_id !== undefined
+                          ? payload.project_id === null
+                            ? null
+                            : String(payload.project_id)
+                          : s.project_id,
+                      approval_mode:
+                        payload.approval_mode !== undefined ? String(payload.approval_mode || '') : s.approval_mode,
+                      approval_source:
+                        payload.approval_source !== undefined
+                          ? String(payload.approval_source || '')
+                          : s.approval_source,
+                      approval_mode_override: hasSecurityPayload
+                        ? ((payload.approval_mode_override ? String(payload.approval_mode_override) : '') as SessionListItem['approval_mode_override'])
+                        : s.approval_mode_override,
+                      sandbox_mode:
+                        payload.sandbox_mode !== undefined ? String(payload.sandbox_mode || '') : s.sandbox_mode,
+                      sandbox_source:
+                        payload.sandbox_source !== undefined ? String(payload.sandbox_source || '') : s.sandbox_source,
+                      sandbox_mode_override: hasSecurityPayload
+                        ? ((payload.sandbox_mode_override ? String(payload.sandbox_mode_override) : '') as SessionListItem['sandbox_mode_override'])
+                        : s.sandbox_mode_override,
+                      sandbox_expires_at: hasSecurityPayload
+                        ? (payload.sandbox_expires_at ? String(payload.sandbox_expires_at) : '')
+                        : s.sandbox_expires_at,
+                    }
+                  : s,
+              ),
             );
             return;
           }
@@ -1057,6 +1090,12 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }
         } else if (frame.stream === 'activity') {
           setLatestActivityFrame(frame);
+        } else if (frame.stream === 'system' && frame.type === 'security.changed') {
+          void client.listSessions({ limit: 50 }).then((res) => {
+            if (Array.isArray(res.sessions)) {
+              setSessions(res.sessions);
+            }
+          }).catch(() => {});
         } else if (frame.stream === 'system' && frame.type === 'project.changed') {
           const changed = payload as unknown as ProjectChangedPayload;
           if (changed.project_id) {
@@ -1105,6 +1144,14 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             } else {
               void refreshProjectsList();
             }
+            void client
+              .listSessions({ limit: 50 })
+              .then((res) => {
+                if (Array.isArray(res.sessions)) {
+                  setSessions(res.sessions);
+                }
+              })
+              .catch(() => {});
           }
         } else if (frame.stream === 'system' && frame.type === 'diagnostics.client_error') {
           setLatestDiagnosticsFrame(frame);
@@ -2332,6 +2379,103 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 )}
               </div>
             )}
+            {nav === 'chat' &&
+              activeSession?.sandbox_mode === 'none' &&
+              (!activeSession.sandbox_expires_at ||
+                new Date(activeSession.sandbox_expires_at).getTime() > Date.now()) && (
+              <button
+                type="button"
+                className="badge badge-danger"
+                style={{ cursor: 'pointer', border: 'none' }}
+                data-testid="header-admin-mode-badge"
+                title="Click to lock sandbox back to enforce"
+                onClick={() => {
+                  if (!activeSessionId) return;
+                  if (activeSession.sandbox_source === 'override' || activeSession.sandbox_source === 'config') {
+                    void client
+                      .executeOperation('security.sandbox', { input: { mode: 'enforce' } })
+                      .then(() => client.listSessions({ limit: 50 }))
+                      .then((res) => {
+                        if (Array.isArray(res.sessions)) setSessions(res.sessions);
+                        setGlobalNotice({ kind: 'success', text: 'Admin Mode locked back to enforce.' });
+                      })
+                      .catch((err) => {
+                        setGlobalNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to lock sandbox' });
+                      });
+                    return;
+                  }
+                  void client
+                    .updateSessionSecurity(activeSessionId, { sandbox_mode: 'enforce' })
+                    .then((updated) => {
+                      setSessions((prev) =>
+                        prev.map((s) =>
+                          s.id === activeSessionId
+                            ? {
+                                ...s,
+                                sandbox_mode: updated.sandbox_mode,
+                                sandbox_source: updated.sandbox_source,
+                                sandbox_mode_override: updated.sandbox_mode_override,
+                                sandbox_expires_at: updated.sandbox_expires_at,
+                              }
+                            : s,
+                        ),
+                      );
+                      setGlobalNotice({ kind: 'success', text: 'Sandbox locked to enforce for this chat.' });
+                    })
+                    .catch((err) => {
+                      setGlobalNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to lock sandbox' });
+                    });
+                }}
+              >
+                Admin ·{' '}
+                {activeSession.sandbox_expires_at
+                  ? `${Math.max(1, Math.ceil((new Date(activeSession.sandbox_expires_at).getTime() - Date.now()) / 60000))}m`
+                  : activeSession.sandbox_source === 'project'
+                    ? 'Project'
+                    : activeSession.sandbox_source === 'override' || activeSession.sandbox_source === 'config'
+                      ? 'Global'
+                      : 'Chat'}{' '}
+                · Lock
+              </button>
+            )}
+            {nav === 'chat' && activeSession?.approval_mode === 'bypass' && (
+              <button
+                type="button"
+                className="badge badge-warn"
+                style={{ cursor: 'pointer', border: 'none' }}
+                data-testid="header-bypass-mode-badge"
+                title="Click to restore Auto Safe approval for this chat"
+                onClick={() => {
+                  if (!activeSessionId) return;
+                  void client
+                    .updateSessionSecurity(activeSessionId, { approval_mode: 'auto_safe' })
+                    .then((updated) => {
+                      setSessions((prev) =>
+                        prev.map((s) =>
+                          s.id === activeSessionId
+                            ? {
+                                ...s,
+                                approval_mode: updated.approval_mode,
+                                approval_source: updated.approval_source,
+                                approval_mode_override: updated.approval_mode_override,
+                              }
+                            : s,
+                        ),
+                      );
+                    })
+                    .catch((err) => {
+                      setGlobalNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to update approval mode' });
+                    });
+                }}
+              >
+                Bypass ·{' '}
+                {activeSession.approval_source === 'project'
+                  ? 'Project'
+                  : activeSession.approval_source === 'override' || activeSession.approval_source === 'config'
+                    ? 'Global'
+                    : 'Chat'}
+              </button>
+            )}
             {me.safe_mode && <span className="badge badge-danger">SAFE MODE</span>}
             {me.mesh_status?.enabled && (
               <span className="badge badge-global mono">
@@ -2390,6 +2534,33 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               if (!activeSessionId) return;
               await client.setSessionMode(activeSessionId, mode);
               setSessions((prev) => prev.map((s) => (s.id === activeSessionId ? { ...s, delivery_mode: mode } : s)));
+            }}
+            sessionApprovalMode={activeSession?.approval_mode}
+            sessionApprovalSource={activeSession?.approval_source}
+            sessionApprovalOverride={activeSession?.approval_mode_override}
+            sessionSandboxMode={activeSession?.sandbox_mode}
+            sessionSandboxSource={activeSession?.sandbox_source}
+            sessionSandboxOverride={activeSession?.sandbox_mode_override}
+            sessionSandboxExpiresAt={activeSession?.sandbox_expires_at}
+            onChangeSessionSecurity={async (patch) => {
+              if (!activeSessionId) return;
+              const updated = await client.updateSessionSecurity(activeSessionId, patch);
+              setSessions((prev) =>
+                prev.map((s) =>
+                  s.id === activeSessionId
+                    ? {
+                        ...s,
+                        approval_mode: updated.approval_mode,
+                        approval_source: updated.approval_source,
+                        approval_mode_override: updated.approval_mode_override,
+                        sandbox_mode: updated.sandbox_mode,
+                        sandbox_source: updated.sandbox_source,
+                        sandbox_mode_override: updated.sandbox_mode_override,
+                        sandbox_expires_at: updated.sandbox_expires_at,
+                      }
+                    : s,
+                ),
+              );
             }}
             onUploadAttachment={(file) => client.uploadAttachment(activeSessionId, file)}
             onSubmit={handleSendMessage}

@@ -48,6 +48,7 @@ import type {
   SendMessageResponse,
   SessionEventsPage,
   SessionListItem,
+  SessionPatchResponse,
   SetupClaimResponse,
   SetupStatusResponse,
   StationGrantChallengeRequest,
@@ -379,10 +380,24 @@ export class AuraWorkspaceClient {
   async updateSessionProject(
     sessionId: string,
     projectId: string | null,
-  ): Promise<{ session_id: string; project_id: string | null }> {
+  ): Promise<SessionPatchResponse> {
     return this.bridge.request(`/v1/app/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ project_id: projectId }),
+    });
+  }
+
+  async updateSessionSecurity(
+    sessionId: string,
+    patch: {
+      approval_mode?: string | null;
+      sandbox_mode?: string | null;
+      sandbox_ttl?: string;
+    },
+  ): Promise<SessionPatchResponse> {
+    return this.bridge.request(`/v1/app/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
     });
   }
 

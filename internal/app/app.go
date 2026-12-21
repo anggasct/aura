@@ -1547,24 +1547,6 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	b.taintRecorder = taintRecorder
-	secPolicy, err := security.NewPolicy(b.cfg.Security, security.NewStore(b.db, b.clock.Now), b.clock.Now)
-	if err != nil {
-		return err
-	}
-	b.securityPolicy = secPolicy
-	if operationGroupEnabled(b.cfg, plan.PlanGroupName) {
-		planMod, planErr := plan.New(&plan.ServiceOptions{
-			Config:           b.cfg.Plan,
-			Store:            turnstore.NewTurnStore(b.db),
-			PolicyVersion:    planPolicyVersionFunc(b.securityPolicy),
-			CapabilityDigest: planCapabilityDigestFunc(b.result.CapabilityReport),
-			Now:              b.clock.Now,
-		})
-		if planErr != nil {
-			return planErr
-		}
-		b.planMod = planMod
-	}
 	if b.db != nil {
 		dataRoot, _ := storage.ResolveDataRoot(&b.cfg.Storage)
 		ps, psErr := workspace.NewProjectStore(&workspace.ProjectStoreDeps{
@@ -1588,6 +1570,29 @@ func (b *build) buildKernel(ctx context.Context) error {
 				return nil
 			},
 		}
+	}
+	secPolicy, err := security.NewPolicyWithScope(
+		b.cfg.Security,
+		security.NewStore(b.db, b.clock.Now),
+		newSecurityScopeResolver(b.db, b.projectStore),
+		b.clock.Now,
+	)
+	if err != nil {
+		return err
+	}
+	b.securityPolicy = secPolicy
+	if operationGroupEnabled(b.cfg, plan.PlanGroupName) {
+		planMod, planErr := plan.New(&plan.ServiceOptions{
+			Config:           b.cfg.Plan,
+			Store:            turnstore.NewTurnStore(b.db),
+			PolicyVersion:    planPolicyVersionFunc(b.securityPolicy),
+			CapabilityDigest: planCapabilityDigestFunc(b.result.CapabilityReport),
+			Now:              b.clock.Now,
+		})
+		if planErr != nil {
+			return planErr
+		}
+		b.planMod = planMod
 	}
 	if b.cfg.Tools != nil {
 		b.workspaceTracker = workspace.NewTracker(
@@ -3515,7 +3520,20 @@ func (b *build) buildOperations() error {
 		privacyOperations.Bindings(),
 		nodeclient.Bindings(),
 		principalOperations.Bindings(),
-		securityops.NewOperations(b.securityPolicy).Bindings(),
+		securityops.NewOperationsWithOnChange(b.securityPolicy, func(_ context.Context, st security.Status) {
+			if b.server == nil || b.server.appHub == nil {
+				return
+			}
+			raw, mErr := json.Marshal(st)
+			if mErr != nil {
+				return
+			}
+			b.server.appHub.Publish(principal.OwnerID, &turn.HubFrame{
+				Stream:  turn.HubStreamSystem,
+				Type:    "security.changed",
+				Payload: raw,
+			})
+		}).Bindings(),
 		hooksops.NewOperations(b.hooksEngine).Bindings(),
 		turnOperations.Bindings(),
 		storageOperations.Bindings(),
@@ -3918,12 +3936,13 @@ func (b *build) buildProbe() error {
 			activitySvc, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			&appWorkspaceWiring{
-				checkpoints: b.checkpoints,
-				projects:    b.projectStore,
-				profile:     string(b.result.CapabilityReport.Profile()),
-				safeMode:    safeMode,
-				meshMod:     s.meshMod,
-				diagnostics: diagnosticsSvc,
+				checkpoints:    b.checkpoints,
+				projects:       b.projectStore,
+				securityPolicy: b.securityPolicy,
+				profile:        string(b.result.CapabilityReport.Profile()),
+				safeMode:       safeMode,
+				meshMod:        s.meshMod,
+				diagnostics:    diagnosticsSvc,
 			},
 			b.logger,
 		)

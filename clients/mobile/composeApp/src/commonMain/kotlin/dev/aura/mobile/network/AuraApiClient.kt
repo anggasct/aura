@@ -133,6 +133,7 @@ import dev.aura.mobile.protocol.SecretMigrateRequest
 import dev.aura.mobile.protocol.SecretMigrateResponse
 import dev.aura.mobile.protocol.VaultSecretMeta
 import dev.aura.mobile.protocol.VaultSecretsResponse
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -518,6 +519,40 @@ class AuraApiClient(
         val payload = JsonObject(
             mapOf("project_id" to if (cleanProjectId == null) JsonNull else JsonPrimitive(cleanProjectId)),
         )
+        val response = httpClient.patch(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(JsonObject.serializer(), payload))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun updateSessionSecurity(
+        baseUrl: String,
+        credential: String,
+        sessionId: String,
+        approvalModePresent: Boolean = false,
+        approvalMode: String? = null,
+        sandboxModePresent: Boolean = false,
+        sandboxMode: String? = null,
+        sandboxTtl: String? = null,
+    ): PatchSessionResponse {
+        val encodedSession = encodeSafeSessionPath(sessionId)
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/sessions/$encodedSession"
+        val fields = mutableMapOf<String, JsonElement>()
+        if (approvalModePresent) {
+            val clean = approvalMode?.trim()?.takeIf { it.isNotEmpty() }
+            fields["approval_mode"] = if (clean == null) JsonNull else JsonPrimitive(clean)
+        }
+        if (sandboxModePresent) {
+            val clean = sandboxMode?.trim()?.takeIf { it.isNotEmpty() }
+            fields["sandbox_mode"] = if (clean == null) JsonNull else JsonPrimitive(clean)
+        }
+        val cleanTtl = sandboxTtl?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanTtl != null) {
+            fields["sandbox_ttl"] = JsonPrimitive(cleanTtl)
+        }
+        val payload = JsonObject(fields)
         val response = httpClient.patch(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
             contentType(ContentType.Application.Json)

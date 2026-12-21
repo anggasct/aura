@@ -7,6 +7,7 @@ import (
 const taintStepVersion = 32
 const checkpointStepVersion = 100
 const projectsStepVersion = 126
+const projectSecurityModesStepVersion = 131
 
 const taintStepSQL = `
 CREATE TABLE workspace_taint (
@@ -133,6 +134,14 @@ CREATE INDEX workspace_checkpoint_project_idx
     WHERE project_id <> '';
 `
 
+const projectSecurityModesStepSQL = `
+ALTER TABLE project ADD COLUMN default_approval_mode TEXT
+    CHECK (default_approval_mode IS NULL OR default_approval_mode IN ('strict', 'auto_safe', 'bypass'));
+
+ALTER TABLE project ADD COLUMN default_sandbox_mode TEXT
+    CHECK (default_sandbox_mode IS NULL OR default_sandbox_mode IN ('enforce', 'none'));
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "workspace",
@@ -140,6 +149,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: taintStepVersion, SQL: taintStepSQL},
 			{Version: checkpointStepVersion, SQL: checkpointStepSQL},
 			{Version: projectsStepVersion, SQL: projectsStepSQL},
+			{Version: projectSecurityModesStepVersion, SQL: projectSecurityModesStepSQL},
 		},
 	}
 }

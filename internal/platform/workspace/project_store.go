@@ -61,20 +61,22 @@ var validProjectIcons = map[string]struct{}{
 }
 
 type Project struct {
-	ID                string          `json:"id"`
-	OwnerID           string          `json:"owner_id"`
-	Slug              string          `json:"slug"`
-	Name              string          `json:"name"`
-	Instructions      string          `json:"instructions"`
-	DefaultPersonaID  string          `json:"default_persona_id,omitempty"`
-	DefaultModelRoute string          `json:"default_model_route,omitempty"`
-	Color             string          `json:"color"`
-	Icon              string          `json:"icon"`
-	Pinned            bool            `json:"pinned"`
-	Archived          bool            `json:"archived"`
-	Folders           []ProjectFolder `json:"folders"`
-	CreatedAt         time.Time       `json:"created_at"`
-	UpdatedAt         time.Time       `json:"updated_at"`
+	ID                  string          `json:"id"`
+	OwnerID             string          `json:"owner_id"`
+	Slug                string          `json:"slug"`
+	Name                string          `json:"name"`
+	Instructions        string          `json:"instructions"`
+	DefaultPersonaID    string          `json:"default_persona_id,omitempty"`
+	DefaultModelRoute   string          `json:"default_model_route,omitempty"`
+	DefaultApprovalMode string          `json:"default_approval_mode,omitempty"`
+	DefaultSandboxMode  string          `json:"default_sandbox_mode,omitempty"`
+	Color               string          `json:"color"`
+	Icon                string          `json:"icon"`
+	Pinned              bool            `json:"pinned"`
+	Archived            bool            `json:"archived"`
+	Folders             []ProjectFolder `json:"folders"`
+	CreatedAt           time.Time       `json:"created_at"`
+	UpdatedAt           time.Time       `json:"updated_at"`
 }
 
 func (p *Project) HostKind() string {
@@ -152,29 +154,33 @@ type AddProjectFolderInput struct {
 }
 
 type CreateProjectRequest struct {
-	OwnerID           string                  `json:"owner_id"`
-	Slug              string                  `json:"slug,omitempty"`
-	Name              string                  `json:"name"`
-	Instructions      string                  `json:"instructions,omitempty"`
-	DefaultPersonaID  string                  `json:"default_persona_id,omitempty"`
-	DefaultModelRoute string                  `json:"default_model_route,omitempty"`
-	Color             string                  `json:"color,omitempty"`
-	Icon              string                  `json:"icon,omitempty"`
-	Pinned            bool                    `json:"pinned"`
-	Folders           []AddProjectFolderInput `json:"folders,omitempty"`
+	OwnerID             string                  `json:"owner_id"`
+	Slug                string                  `json:"slug,omitempty"`
+	Name                string                  `json:"name"`
+	Instructions        string                  `json:"instructions,omitempty"`
+	DefaultPersonaID    string                  `json:"default_persona_id,omitempty"`
+	DefaultModelRoute   string                  `json:"default_model_route,omitempty"`
+	DefaultApprovalMode string                  `json:"default_approval_mode,omitempty"`
+	DefaultSandboxMode  string                  `json:"default_sandbox_mode,omitempty"`
+	Color               string                  `json:"color,omitempty"`
+	Icon                string                  `json:"icon,omitempty"`
+	Pinned              bool                    `json:"pinned"`
+	Folders             []AddProjectFolderInput `json:"folders,omitempty"`
 }
 
 type UpdateProjectRequest struct {
-	OwnerID           string  `json:"owner_id"`
-	ProjectID         string  `json:"project_id"`
-	Slug              *string `json:"slug,omitempty"`
-	Name              *string `json:"name,omitempty"`
-	Instructions      *string `json:"instructions,omitempty"`
-	DefaultPersonaID  *string `json:"default_persona_id,omitempty"`
-	DefaultModelRoute *string `json:"default_model_route,omitempty"`
-	Color             *string `json:"color,omitempty"`
-	Icon              *string `json:"icon,omitempty"`
-	Pinned            *bool   `json:"pinned,omitempty"`
+	OwnerID             string  `json:"owner_id"`
+	ProjectID           string  `json:"project_id"`
+	Slug                *string `json:"slug,omitempty"`
+	Name                *string `json:"name,omitempty"`
+	Instructions        *string `json:"instructions,omitempty"`
+	DefaultPersonaID    *string `json:"default_persona_id,omitempty"`
+	DefaultModelRoute   *string `json:"default_model_route,omitempty"`
+	DefaultApprovalMode *string `json:"default_approval_mode,omitempty"`
+	DefaultSandboxMode  *string `json:"default_sandbox_mode,omitempty"`
+	Color               *string `json:"color,omitempty"`
+	Icon                *string `json:"icon,omitempty"`
+	Pinned              *bool   `json:"pinned,omitempty"`
 }
 
 type AddProjectFolderRequest struct {
@@ -290,6 +296,10 @@ func (s *ProjectStore) CreateProject(ctx context.Context, req *CreateProjectRequ
 	if err != nil {
 		return Project{}, err
 	}
+	approvalMode, sandboxMode, err := validateProjectSecurityModes(req.DefaultApprovalMode, req.DefaultSandboxMode)
+	if err != nil {
+		return Project{}, err
+	}
 	if len(req.Folders) > MaxFoldersPerProject {
 		return Project{}, fault.New(ErrorCodeProjectFolderLimitExceeded, "project cannot have more than 8 folders")
 	}
@@ -326,9 +336,11 @@ func (s *ProjectStore) CreateProject(ctx context.Context, req *CreateProjectRequ
 			txCtx,
 			`INSERT INTO project (
 				id, owner_id, slug, name, instructions, default_persona_id, default_model_route,
+				default_approval_mode, default_sandbox_mode,
 				color, icon, pinned, archived, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
 			projectID, ownerID, slug, name, req.Instructions, personaID, modelRoute,
+			nullableProjectMode(approvalMode), nullableProjectMode(sandboxMode),
 			color, icon, boolToInt(req.Pinned), nowRaw, nowRaw,
 		)
 		if execErr != nil {
@@ -426,6 +438,7 @@ func (s *ProjectStore) ListProjects(ctx context.Context, ownerID string, include
 	conn := sqlite.Conn(ctx, s.db)
 
 	query := `SELECT id, owner_id, slug, name, instructions, default_persona_id, default_model_route,
+		default_approval_mode, default_sandbox_mode,
 		color, icon, pinned, archived, created_at, updated_at
 		FROM project
 		WHERE owner_id = ?`
@@ -550,6 +563,18 @@ func (s *ProjectStore) UpdateProject(ctx context.Context, req *UpdateProjectRequ
 		if err != nil {
 			return err
 		}
+		approvalMode := current.DefaultApprovalMode
+		if req.DefaultApprovalMode != nil {
+			approvalMode = *req.DefaultApprovalMode
+		}
+		sandboxMode := current.DefaultSandboxMode
+		if req.DefaultSandboxMode != nil {
+			sandboxMode = *req.DefaultSandboxMode
+		}
+		approvalMode, sandboxMode, err = validateProjectSecurityModes(approvalMode, sandboxMode)
+		if err != nil {
+			return err
+		}
 		pinned := current.Pinned
 		if req.Pinned != nil {
 			pinned = *req.Pinned
@@ -560,9 +585,12 @@ func (s *ProjectStore) UpdateProject(ctx context.Context, req *UpdateProjectRequ
 			txCtx,
 			`UPDATE project
 			SET slug = ?, name = ?, instructions = ?, default_persona_id = ?, default_model_route = ?,
+				default_approval_mode = ?, default_sandbox_mode = ?,
 				color = ?, icon = ?, pinned = ?, updated_at = ?
 			WHERE id = ? AND owner_id = ?`,
-			slug, name, instructions, personaID, modelRoute, color, icon, boolToInt(pinned), nowRaw, projectID, ownerID,
+			slug, name, instructions, personaID, modelRoute,
+			nullableProjectMode(approvalMode), nullableProjectMode(sandboxMode),
+			color, icon, boolToInt(pinned), nowRaw, projectID, ownerID,
 		)
 		if execErr != nil {
 			if isUniqueConstraint(execErr) {
@@ -1220,10 +1248,61 @@ func validateProjectMetaFields(personaID, modelRoute, color, icon string) (outPe
 	return outPersona, outModel, outColor, outIcon, nil
 }
 
+func (s *ProjectStore) GetProjectSecurityDefaults(ctx context.Context, projectID string) (approvalMode, sandboxMode string, found bool, err error) {
+	if s == nil || s.db == nil {
+		return "", "", false, fault.New(ErrorCodeInvalidArgument, "project store must not be nil")
+	}
+	id := strings.TrimSpace(projectID)
+	if id == "" {
+		return "", "", false, nil
+	}
+	var approvalRaw, sandboxRaw sql.NullString
+	var archived int
+	qErr := sqlite.Conn(ctx, s.db).QueryRowContext(
+		ctx,
+		`SELECT default_approval_mode, default_sandbox_mode, archived FROM project WHERE id = ?`,
+		id,
+	).Scan(&approvalRaw, &sandboxRaw, &archived)
+	if errors.Is(qErr, sql.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if qErr != nil {
+		return "", "", false, sqlite.Classify(fmt.Errorf("workspace: load project security defaults: %w", qErr))
+	}
+	if archived != 0 {
+		return "", "", false, nil
+	}
+	return approvalRaw.String, sandboxRaw.String, true, nil
+}
+
+func validateProjectSecurityModes(rawApproval, rawSandbox string) (approvalMode, sandboxMode string, err error) {
+	approvalMode = strings.ToLower(strings.TrimSpace(rawApproval))
+	switch approvalMode {
+	case "", "strict", "auto_safe", "bypass":
+	default:
+		return "", "", fault.New(ErrorCodeInvalidArgument, "default_approval_mode must be strict, auto_safe, bypass, or empty")
+	}
+	sandboxMode = strings.ToLower(strings.TrimSpace(rawSandbox))
+	switch sandboxMode {
+	case "", "enforce", "none":
+	default:
+		return "", "", fault.New(ErrorCodeInvalidArgument, "default_sandbox_mode must be enforce, none, or empty")
+	}
+	return approvalMode, sandboxMode, nil
+}
+
+func nullableProjectMode(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
 func loadProjectInTx(ctx context.Context, conn sqlite.Querier, ownerID, projectID string) (Project, error) {
 	row := conn.QueryRowContext(
 		ctx,
 		`SELECT id, owner_id, slug, name, instructions, default_persona_id, default_model_route,
+			default_approval_mode, default_sandbox_mode,
 			color, icon, pinned, archived, created_at, updated_at
 		FROM project
 		WHERE id = ? AND owner_id = ?`,
@@ -1272,14 +1351,23 @@ type rowScanner interface {
 
 func scanProject(s rowScanner) (Project, error) {
 	var p Project
+	var defaultApproval, defaultSandbox sql.NullString
 	var pinned, archived int
 	var createdRaw, updatedRaw string
 	if err := s.Scan(
 		&p.ID, &p.OwnerID, &p.Slug, &p.Name, &p.Instructions,
-		&p.DefaultPersonaID, &p.DefaultModelRoute, &p.Color, &p.Icon,
+		&p.DefaultPersonaID, &p.DefaultModelRoute,
+		&defaultApproval, &defaultSandbox,
+		&p.Color, &p.Icon,
 		&pinned, &archived, &createdRaw, &updatedRaw,
 	); err != nil {
 		return Project{}, err
+	}
+	if defaultApproval.Valid {
+		p.DefaultApprovalMode = defaultApproval.String
+	}
+	if defaultSandbox.Valid {
+		p.DefaultSandboxMode = defaultSandbox.String
 	}
 	p.Pinned = pinned != 0
 	p.Archived = archived != 0

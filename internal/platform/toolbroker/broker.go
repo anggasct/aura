@@ -996,6 +996,17 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	if err != nil {
 		return ToolResult{}, err
 	}
+	scopeProjectID := ""
+	if canonical.ExecutionTarget != nil {
+		scopeProjectID = strings.TrimSpace(canonical.ExecutionTarget.ProjectID)
+	}
+	if canonical.SessionID != "" || scopeProjectID != "" {
+		ctx = security.WithScope(ctx, security.Scope{
+			SessionID: canonical.SessionID,
+			OwnerID:   canonical.PrincipalID,
+			ProjectID: scopeProjectID,
+		})
+	}
 	slot, _ := toolcall.From(ctx)
 	_, scoped := durable.TurnScopeFrom(ctx)
 	if scoped && slot == nil {
@@ -1054,6 +1065,18 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	if pErr != nil {
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, pErr
+	}
+	if canonical.ExecutionTarget != nil {
+		if resolvedProjID := strings.TrimSpace(canonical.ExecutionTarget.ProjectID); resolvedProjID != "" && resolvedProjID != scopeProjectID {
+			ctx = security.WithScope(ctx, security.Scope{
+				SessionID: canonical.SessionID,
+				OwnerID:   canonical.PrincipalID,
+				ProjectID: resolvedProjID,
+			})
+			mode = b.effectiveApprovalMode(ctx, canonical.PrincipalClass, canonical.Origin)
+			bypass = mode == security.ApprovalModeBypass && !purchaseRequiresOwner && !constitutionMutation
+			strict = mode == security.ApprovalModeStrict
+		}
 	}
 	if projectDecision.targetDigest != "" {
 		canonical.TargetBindingDigest = projectDecision.targetDigest
