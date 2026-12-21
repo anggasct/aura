@@ -2,12 +2,13 @@ package memory
 
 import (
 	"context"
-	"github.com/anggasct/aura/internal/platform/llm"
 	"iter"
 	"log/slog"
 	"sync"
 	"testing"
 
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/model"
 )
 
@@ -316,4 +317,99 @@ func TestBuildSummaryResolvesProviderPresets(t *testing.T) {
 			}
 		})
 	}
+}
+
+type capturingPartsLLM struct {
+	mu      sync.Mutex
+	lastReq *llm.LLMRequest
+	parts   []*llm.Part
+}
+
+func (*capturingPartsLLM) Name() string {
+	return "capturing-parts-llm"
+}
+
+func (c *capturingPartsLLM) GenerateContent(_ context.Context, req *llm.LLMRequest, _ bool) iter.Seq2[*llm.LLMResponse, error] {
+	return func(yield func(*llm.LLMResponse, error) bool) {
+		c.mu.Lock()
+		c.lastReq = req
+		c.mu.Unlock()
+		yield(&llm.LLMResponse{
+			Content:      &llm.Content{Parts: c.parts},
+			TurnComplete: true,
+		}, nil)
+	}
+}
+
+func TestLLMSummarizerStripsThoughtsAndSuppressesThinkingConfig(t *testing.T) {
+	t.Parallel()
+
+	t.Run("mixed thought and text persists only factual text", func(t *testing.T) {
+		t.Parallel()
+		fakeLLM := &capturingPartsLLM{
+			parts: []*llm.Part{
+				{Text: "internal chain of thought reasoning", Thought: true},
+				{Text: "factual summary line 1. "},
+				{Text: "more private reasoning", Thought: true},
+				{Text: "factual summary line 2."},
+			},
+		}
+		summarizer := &llmSummarizer{llm: fakeLLM, bound: memorySummaryOutputBound}
+		store := newFakeDocumentStore()
+		service := rangeServiceWithStore(store)
+		seedRangeSession(t, service, "sess-mixed-thought", 6)
+
+		result, summarized, err := service.SummarizeClosedRange(t.Context(), "owner-1", "sess-mixed-thought", capableModel(), summarizer)
+		if err != nil {
+			t.Fatalf("SummarizeClosedRange: %v", err)
+		}
+		if !summarized {
+			t.Fatal("expected range to be summarized")
+		}
+		if fakeLLM.lastReq == nil || fakeLLM.lastReq.Config == nil || fakeLLM.lastReq.Config.ThinkingConfig == nil {
+			t.Fatalf("expected ThinkingConfig on summary request, got %+v", fakeLLM.lastReq)
+		}
+		if fakeLLM.lastReq.Config.ThinkingConfig.IncludeThoughts {
+			t.Fatal("expected IncludeThoughts=false on summary request")
+		}
+		want := "factual summary line 1. factual summary line 2."
+		if result.Summary != want {
+			t.Fatalf("Summary = %q, want %q", result.Summary, want)
+		}
+		summaries, err := store.ListSessionDocumentsByKind(t.Context(), "owner-1", "sess-mixed-thought", KindSummary, 10)
+		if err != nil {
+			t.Fatalf("ListSessionDocumentsByKind: %v", err)
+		}
+		if len(summaries) != 1 || summaries[0].Content != want {
+			t.Fatalf("persisted summaries = %+v, want single %q", summaries, want)
+		}
+	})
+
+	t.Run("thought-only response fails closed with unavailable", func(t *testing.T) {
+		t.Parallel()
+		fakeLLM := &capturingPartsLLM{
+			parts: []*llm.Part{
+				{Text: "only hidden thoughts here", Thought: true},
+			},
+		}
+		summarizer := &llmSummarizer{llm: fakeLLM, bound: memorySummaryOutputBound}
+		store := newFakeDocumentStore()
+		service := rangeServiceWithStore(store)
+		seedRangeSession(t, service, "sess-only-thought", 6)
+
+		_, summarized, err := service.SummarizeClosedRange(t.Context(), "owner-1", "sess-only-thought", capableModel(), summarizer)
+		if !fault.HasCode(err, ErrorCodeUnavailable) {
+			t.Fatalf("thought-only err = %v, want %s", err, ErrorCodeUnavailable)
+		}
+		if summarized {
+			t.Fatal("thought-only response must not mark range summarized")
+		}
+		summaries, err := store.ListSessionDocumentsByKind(t.Context(), "owner-1", "sess-only-thought", KindSummary, 10)
+		if err != nil {
+			t.Fatalf("ListSessionDocumentsByKind: %v", err)
+		}
+		if len(summaries) != 0 {
+			t.Fatalf("persisted summaries = %+v, want none", summaries)
+		}
+	})
 }

@@ -129,7 +129,9 @@ func isDefaultCoreTool(name string) bool {
 		"exec",
 		"aura_memory_search",
 		"ask_question",
-		"code_mode_run":
+		"code_mode_run",
+		auratools.KBSearchToolName,
+		auratools.KBReadToolName:
 		return true
 	default:
 		return false

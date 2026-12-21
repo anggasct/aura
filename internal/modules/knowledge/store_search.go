@@ -22,8 +22,9 @@ type SQLiteIndex struct {
 }
 
 var (
-	_ Index         = (*SQLiteIndex)(nil)
-	_ FilteredIndex = (*SQLiteIndex)(nil)
+	_ Index           = (*SQLiteIndex)(nil)
+	_ FilteredIndex   = (*SQLiteIndex)(nil)
+	_ StructuredIndex = (*SQLiteIndex)(nil)
 )
 
 func NewSQLiteIndex(db *sql.DB) (*SQLiteIndex, error) {
@@ -131,7 +132,7 @@ func (s *SQLiteIndex) Search(ctx context.Context, collections, terms []string, d
 		 )
 		 SELECT k.id, k.source_id, s.collection, s.label, coalesce(k.heading, ''), k.ordinal,
 		        (SELECT count(*) FROM kb_chunk tc WHERE tc.source_id = k.source_id),
-		        k.content, r.score,
+		        s.ingested_at, k.content, r.score,
 		        (c.trust = 'trusted' AND s.vouched_sha256 IS NOT NULL AND s.vouched_sha256 <> '' AND s.vouched_sha256 = s.content_sha256)
 		 FROM ranked r
 		 JOIN kb_chunk k ON k.rowid = r.rid
@@ -146,7 +147,7 @@ func (s *SQLiteIndex) Search(ctx context.Context, collections, terms []string, d
 	for rows.Next() {
 		var hit Hit
 		var vouched int
-		if err := rows.Scan(&hit.ChunkID, &hit.SourceID, &hit.Collection, &hit.Label, &hit.Heading, &hit.Ordinal, &hit.TotalChunks, &hit.Content, &hit.Score, &vouched); err != nil {
+		if err := rows.Scan(&hit.ChunkID, &hit.SourceID, &hit.Collection, &hit.Label, &hit.Heading, &hit.Ordinal, &hit.TotalChunks, &hit.IngestedAt, &hit.Content, &hit.Score, &vouched); err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("scan knowledge hit: %w", err))
 		}
 		hit.Trusted = vouched == 1
@@ -189,7 +190,7 @@ func (s *SQLiteIndex) SearchFiltered(ctx context.Context, collections []string, 
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
 		`SELECT k.id, k.source_id, s.collection, s.label, coalesce(k.heading, ''), k.ordinal,
 		        (SELECT count(*) FROM kb_chunk tc WHERE tc.source_id = k.source_id),
-		        k.content, bm25(kb_chunk_fts, 1.0, 1.0, 0.0) AS score,
+		        s.ingested_at, k.content, bm25(kb_chunk_fts, 1.0, 1.0, 0.0) AS score,
 		        (c.trust = 'trusted' AND s.vouched_sha256 IS NOT NULL AND s.vouched_sha256 <> '' AND s.vouched_sha256 = s.content_sha256)
 		 FROM kb_chunk_fts
 		 JOIN kb_chunk k ON k.rowid = kb_chunk_fts.rowid
@@ -208,7 +209,7 @@ func (s *SQLiteIndex) SearchFiltered(ctx context.Context, collections []string, 
 	for rows.Next() {
 		var hit Hit
 		var vouched int
-		if err := rows.Scan(&hit.ChunkID, &hit.SourceID, &hit.Collection, &hit.Label, &hit.Heading, &hit.Ordinal, &hit.TotalChunks, &hit.Content, &hit.Score, &vouched); err != nil {
+		if err := rows.Scan(&hit.ChunkID, &hit.SourceID, &hit.Collection, &hit.Label, &hit.Heading, &hit.Ordinal, &hit.TotalChunks, &hit.IngestedAt, &hit.Content, &hit.Score, &vouched); err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("scan filtered knowledge hit: %w", err))
 		}
 		hit.Trusted = vouched == 1
@@ -247,7 +248,7 @@ func (s *SQLiteIndex) ReadNeighbors(ctx context.Context, collections []string, c
 		 )
 		 SELECT k.id, k.source_id, s.collection, s.label, coalesce(k.heading, ''), k.ordinal,
 		        (SELECT count(*) FROM kb_chunk tc WHERE tc.source_id = k.source_id),
-		        k.content,
+		        s.ingested_at, k.content,
 		        (c.trust = 'trusted' AND s.vouched_sha256 IS NOT NULL AND s.vouched_sha256 <> '' AND s.vouched_sha256 = s.content_sha256)
 		 FROM anchor a
 		 JOIN kb_chunk k ON k.source_id = a.source_id
@@ -264,7 +265,7 @@ func (s *SQLiteIndex) ReadNeighbors(ctx context.Context, collections []string, c
 	for rows.Next() {
 		var hit Hit
 		var vouched int
-		if err := rows.Scan(&hit.ChunkID, &hit.SourceID, &hit.Collection, &hit.Label, &hit.Heading, &hit.Ordinal, &hit.TotalChunks, &hit.Content, &vouched); err != nil {
+		if err := rows.Scan(&hit.ChunkID, &hit.SourceID, &hit.Collection, &hit.Label, &hit.Heading, &hit.Ordinal, &hit.TotalChunks, &hit.IngestedAt, &hit.Content, &vouched); err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("scan knowledge neighbor: %w", err))
 		}
 		hit.Trusted = vouched == 1
@@ -320,7 +321,7 @@ func (s *SQLiteIndex) ReadSourceRange(ctx context.Context, collection, label str
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
 		`SELECT k.id, k.source_id, s.collection, s.label, coalesce(k.heading, ''), k.ordinal,
 		        (SELECT count(*) FROM kb_chunk tc WHERE tc.source_id = k.source_id),
-		        k.content,
+		        s.ingested_at, k.content,
 		        (c.trust = 'trusted' AND s.vouched_sha256 IS NOT NULL AND s.vouched_sha256 <> '' AND s.vouched_sha256 = s.content_sha256)
 		 FROM kb_chunk k
 		 JOIN kb_source s ON s.id = k.source_id
@@ -336,7 +337,7 @@ func (s *SQLiteIndex) ReadSourceRange(ctx context.Context, collection, label str
 	for rows.Next() {
 		var hit Hit
 		var vouched int
-		if err := rows.Scan(&hit.ChunkID, &hit.SourceID, &hit.Collection, &hit.Label, &hit.Heading, &hit.Ordinal, &hit.TotalChunks, &hit.Content, &vouched); err != nil {
+		if err := rows.Scan(&hit.ChunkID, &hit.SourceID, &hit.Collection, &hit.Label, &hit.Heading, &hit.Ordinal, &hit.TotalChunks, &hit.IngestedAt, &hit.Content, &vouched); err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("scan knowledge range: %w", err))
 		}
 		hit.Trusted = vouched == 1
@@ -348,6 +349,115 @@ func (s *SQLiteIndex) ReadSourceRange(ctx context.Context, collection, label str
 		return nil, sqlite.Classify(fmt.Errorf("read knowledge range: %w", err))
 	}
 	return hits, nil
+}
+
+func (s *SQLiteIndex) ReadSourceRangeFiltered(ctx context.Context, collection, label string, startOrdinal, limit int, heading string) ([]Hit, error) {
+	needle := strings.ToLower(strings.TrimSpace(heading))
+	if needle == "" {
+		return s.ReadSourceRange(ctx, collection, label, startOrdinal, limit)
+	}
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if collection == "" || label == "" || startOrdinal < 0 || startOrdinal > MaxReadStartOrdinal || limit <= 0 || limit > MaxReadRangeLimit {
+		return nil, Errorf(ErrorCodeInvalidArgument, "knowledge range read requires valid collection, label, start_ordinal, and limit")
+	}
+	sourceID, err := s.lookupUniqueSourceID(ctx, collection, label)
+	if err != nil || sourceID == "" {
+		return nil, err
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT k.id, k.source_id, s.collection, s.label, coalesce(k.heading, ''), k.ordinal,
+		        (SELECT count(*) FROM kb_chunk tc WHERE tc.source_id = k.source_id),
+		        s.ingested_at, k.content,
+		        (c.trust = 'trusted' AND s.vouched_sha256 IS NOT NULL AND s.vouched_sha256 <> '' AND s.vouched_sha256 = s.content_sha256)
+		 FROM kb_chunk k
+		 JOIN kb_source s ON s.id = k.source_id
+		 JOIN kb_collection c ON c.id = s.collection
+		 WHERE k.source_id = ? AND k.ordinal >= ?
+		 ORDER BY k.ordinal ASC`, sourceID, startOrdinal)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("read filtered knowledge range: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var hits []Hit
+	for rows.Next() {
+		var hit Hit
+		var vouched int
+		if err := rows.Scan(&hit.ChunkID, &hit.SourceID, &hit.Collection, &hit.Label, &hit.Heading, &hit.Ordinal, &hit.TotalChunks, &hit.IngestedAt, &hit.Content, &vouched); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan filtered knowledge range: %w", err))
+		}
+		if hit.Collection != collection {
+			continue
+		}
+		if !strings.Contains(strings.ToLower(hit.Heading), needle) {
+			continue
+		}
+		hit.Trusted = vouched == 1
+		hits = append(hits, hit)
+		if len(hits) > limit {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("read filtered knowledge range: %w", err))
+	}
+	return hits, nil
+}
+
+func (s *SQLiteIndex) ReadSourceOutline(ctx context.Context, collection, label string, startOrdinal, limit int, heading string) ([]OutlineHit, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
+	}
+	if collection == "" || label == "" || startOrdinal < 0 || startOrdinal > MaxReadStartOrdinal || limit < 0 || limit > MaxReadRangeLimit {
+		return nil, Errorf(ErrorCodeInvalidArgument, "knowledge outline read requires valid collection, label, start_ordinal, and limit")
+	}
+	sourceID, err := s.lookupUniqueSourceID(ctx, collection, label)
+	if err != nil {
+		return nil, err
+	}
+	if sourceID == "" {
+		return []OutlineHit{}, nil
+	}
+	needle := strings.ToLower(strings.TrimSpace(heading))
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT k.id, k.source_id, s.collection, s.label, coalesce(k.heading, ''), k.ordinal,
+		        (SELECT count(*) FROM kb_chunk tc WHERE tc.source_id = k.source_id),
+		        length(CAST(k.content AS BLOB)),
+		        s.ingested_at,
+		        (c.trust = 'trusted' AND s.vouched_sha256 IS NOT NULL AND s.vouched_sha256 <> '' AND s.vouched_sha256 = s.content_sha256)
+		 FROM kb_chunk k
+		 JOIN kb_source s ON s.id = k.source_id
+		 JOIN kb_collection c ON c.id = s.collection
+		 WHERE k.source_id = ? AND k.ordinal >= ?
+		 ORDER BY k.ordinal ASC`, sourceID, startOrdinal)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("read knowledge outline: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var entries []OutlineHit
+	for rows.Next() {
+		var entry OutlineHit
+		var vouched int
+		if err := rows.Scan(&entry.ChunkID, &entry.SourceID, &entry.Collection, &entry.Label, &entry.Heading, &entry.Ordinal, &entry.TotalChunks, &entry.Bytes, &entry.IngestedAt, &vouched); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan knowledge outline: %w", err))
+		}
+		if entry.Collection != collection {
+			continue
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(entry.Heading), needle) {
+			continue
+		}
+		entry.Trusted = vouched == 1
+		entries = append(entries, entry)
+		if limit > 0 && len(entries) > limit {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("read knowledge outline: %w", err))
+	}
+	return entries, nil
 }
 
 func IndexPresent(ctx context.Context, db *sql.DB) (bool, error) {

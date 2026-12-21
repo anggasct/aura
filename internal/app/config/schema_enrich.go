@@ -112,7 +112,7 @@ func proactiveSources() []string {
 func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 	return map[string]schemaEnrichment{
 		"models":           {Label: "Models", Help: "Model definitions, provider presets, adaptive routing, and request timeouts.", Order: 10},
-		"model_routes":     {Label: "Model Routes", Help: "Named fallback chains, circuit thresholds, and retry budgets for model calls.", Order: 11},
+		"model_routes":     {Label: "Model Routes", Help: "Named fallback chains, circuit thresholds, and retry budgets for model calls. Bind the auxiliary route to a fast, non-reasoning model for background summarization and compaction.", Order: 11},
 		"usage":            {Label: "Usage & Budgets", Help: "Currency and daily/monthly spend caps across primary and background pools.", Order: 12},
 		"agents":           {Label: "Personas", Help: "Persona definitions, model routes, soul prompts, tool scopes, and limits.", Order: 20},
 		"bindings":         {Label: "Channel Bindings", Help: "Route specific Discord, Telegram, or Email conversations to named personas.", Order: 21},
@@ -358,6 +358,7 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 		"context.conservative_estimator_ratio":                {Label: "Conservative Estimator Ratio", Min: numPtr(0.01), Max: numPtr(0.99)},
 		"context.high_water_ratio":                            {Label: "High Water Ratio", Min: numPtr(0.01), Max: numPtr(0.99)},
 		"context.micro_compact.trigger_ratio":                 {Label: "Micro-Compact Trigger Ratio", Min: numPtr(0.01), Max: numPtr(0.99)},
+		"context.micro_compact.min_stride_pressure_ratio":     {Label: "Min Stride Pressure Ratio", Help: "Minimum estimated context budget ratio required before stride-based micro-compaction masks older tool outputs.", Min: numPtr(0), Max: numPtr(0.99)},
 		"context.micro_compact.keep_recent_tool_steps":        {Label: "Keep Recent Tool Steps", Min: numPtr(1), Max: numPtr(32)},
 		"context.micro_compact.batch_stride":                  {Label: "Batch Stride", Min: numPtr(1), Max: numPtr(16)},
 		"context.micro_compact.min_mask_bytes":                {Label: "Min Mask Bytes", Unit: "bytes", Min: numPtr(512), Max: numPtr(65536)},

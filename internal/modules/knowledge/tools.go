@@ -25,16 +25,21 @@ const (
 	DefaultReadAfter      = 1
 	MaxReadWindow         = 10
 	MaxReadChunkIDBytes   = 128
-	DefaultReadRangeLimit = 5
-	MaxReadRangeLimit     = 20
+	DefaultReadRangeLimit = 10
+	MaxReadRangeLimit     = 40
 	MaxReadLabelBytes     = 256
+	MaxReadHeadingRunes   = 256
 	MaxReadStartOrdinal   = MaxChunksPerSource - 1
+
+	ReadModeChunks  = "chunks"
+	ReadModeOutline = "outline"
 )
 
 var (
 	emptyKnowledgeSearchSnippet = json.RawMessage(`{"results":[],"truncated":false,"mode":"lexical","detail":"snippet"}`)
 	emptyKnowledgeSearchFull    = json.RawMessage(`{"results":[],"truncated":false,"mode":"lexical","detail":"full"}`)
 	emptyKnowledgeRead          = json.RawMessage(`{"chunks":[],"truncated":false}`)
+	emptyKnowledgeOutline       = json.RawMessage(`{"mode":"outline","outline":[],"truncated":false}`)
 )
 
 func emptySearchOutput(detail string) json.RawMessage {
@@ -60,8 +65,8 @@ func ReadToolDefinition() tools.Definition {
 	return tools.Definition{
 		Name:        tools.KBReadToolName,
 		Version:     tools.Version,
-		Description: "Read knowledge chunks using either chunk_id (with optional before/after up to 10) or collection and label (with optional start_ordinal and limit up to 20). Follow has_more to paginate.",
-		Schema:      []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/kb_read/v1","type":"object","properties":{"chunk_id":{"type":"string","minLength":1,"maxLength":128},"before":{"type":"integer","minimum":0,"maximum":10},"after":{"type":"integer","minimum":0,"maximum":10},"collection":{"type":"string","minLength":2,"maxLength":48,"pattern":"^[a-z][a-z0-9-]{1,47}$"},"label":{"type":"string","minLength":1,"maxLength":256},"start_ordinal":{"type":"integer","minimum":0,"maximum":7999},"limit":{"type":"integer","minimum":1,"maximum":20}},"additionalProperties":false}`),
+		Description: "Read knowledge chunks using either chunk_id (with optional before/after up to 10) or collection and label (with optional mode chunks/outline, heading filter, start_ordinal, and limit up to 40). Follow has_more to paginate.",
+		Schema:      []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"aura://tools/kb_read/v1","type":"object","properties":{"chunk_id":{"type":"string","minLength":1,"maxLength":128},"before":{"type":"integer","minimum":0,"maximum":10},"after":{"type":"integer","minimum":0,"maximum":10},"collection":{"type":"string","minLength":2,"maxLength":48,"pattern":"^[a-z][a-z0-9-]{1,47}$"},"label":{"type":"string","minLength":1,"maxLength":256},"start_ordinal":{"type":"integer","minimum":0,"maximum":7999},"limit":{"type":"integer","minimum":1,"maximum":40},"mode":{"type":"string","enum":["chunks","outline"]},"heading":{"type":"string","minLength":1,"maxLength":256}},"additionalProperties":false}`),
 		OutputTaint: readOutputTaints,
 		ReadCache:   &tools.ReadCachePolicy{Cacheable: true, Domain: "kb", DefaultTTL: 30 * time.Second},
 		Validator:   validateReadArguments,
@@ -87,11 +92,32 @@ func searchOutputTaints(raw json.RawMessage) bool {
 
 func readOutputTaints(raw json.RawMessage) bool {
 	var parsed struct {
+		Mode   string `json:"mode"`
 		Chunks []struct {
 			Trusted *bool `json:"trusted"`
 		} `json:"chunks"`
+		Outline []struct {
+			Trusted *bool `json:"trusted"`
+		} `json:"outline"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Chunks == nil {
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return true
+	}
+	if parsed.Mode == ReadModeOutline {
+		if parsed.Outline == nil {
+			return true
+		}
+		for i := range parsed.Outline {
+			if parsed.Outline[i].Trusted == nil || !*parsed.Outline[i].Trusted {
+				return true
+			}
+		}
+		return false
+	}
+	if parsed.Mode != "" && parsed.Mode != ReadModeChunks {
+		return true
+	}
+	if parsed.Chunks == nil {
 		return true
 	}
 	for i := range parsed.Chunks {
@@ -278,7 +304,29 @@ type parsedReadArgs struct {
 	label        string
 	startOrdinal int
 	limit        int
+	hasLimit     bool
+	mode         string
+	heading      string
 	rangeMode    bool
+}
+
+func normalizeHeadingFilter(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", errors.New("heading filter must be valid UTF-8")
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7F || isBidiControlRune(r) {
+			return "", errors.New("heading filter must not contain control or bidi characters")
+		}
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("heading filter must not be empty")
+	}
+	if utf8.RuneCountInString(trimmed) > MaxReadHeadingRunes {
+		return "", fmt.Errorf("heading filter must be at most %d characters", MaxReadHeadingRunes)
+	}
+	return trimmed, nil
 }
 
 func parseReadArguments(raw json.RawMessage) (parsedReadArgs, map[string]any, error) {
@@ -286,7 +334,7 @@ func parseReadArguments(raw json.RawMessage) (parsedReadArgs, map[string]any, er
 	if err != nil {
 		return parsedReadArgs{}, nil, err
 	}
-	if err := tools.RejectUnknown(object, "chunk_id", "before", "after", "collection", "label", "start_ordinal", "limit"); err != nil {
+	if err := tools.RejectUnknown(object, "chunk_id", "before", "after", "collection", "label", "start_ordinal", "limit", "mode", "heading"); err != nil {
 		return parsedReadArgs{}, nil, err
 	}
 	_, hasChunkID := object["chunk_id"]
@@ -296,9 +344,11 @@ func parseReadArguments(raw json.RawMessage) (parsedReadArgs, map[string]any, er
 	_, hasLabel := object["label"]
 	_, hasStart := object["start_ordinal"]
 	_, hasLimit := object["limit"]
+	_, hasMode := object["mode"]
+	_, hasHeading := object["heading"]
 
 	mode1 := hasChunkID || hasBefore || hasAfter
-	mode2 := hasCollection || hasLabel || hasStart || hasLimit
+	mode2 := hasCollection || hasLabel || hasStart || hasLimit || hasMode || hasHeading
 	if mode1 && mode2 {
 		return parsedReadArgs{}, nil, errors.New("cannot mix chunk_id arguments with collection/label range arguments")
 	}
@@ -344,11 +394,36 @@ func parseReadArguments(raw json.RawMessage) (parsedReadArgs, map[string]any, er
 		return parsedReadArgs{}, nil, fmt.Errorf("argument %q: %w", "label", err)
 	}
 	object["label"] = label
+	readMode := ReadModeChunks
+	if hasMode {
+		rawMode, ok := object["mode"].(string)
+		if !ok || (rawMode != ReadModeChunks && rawMode != ReadModeOutline) {
+			return parsedReadArgs{}, nil, fmt.Errorf("argument %q must be %q or %q", "mode", ReadModeChunks, ReadModeOutline)
+		}
+		readMode = rawMode
+	}
+	var heading string
+	if hasHeading {
+		rawHeading, ok := object["heading"].(string)
+		if !ok {
+			return parsedReadArgs{}, nil, fmt.Errorf("argument %q must be a string", "heading")
+		}
+		normalizedHeading, err := normalizeHeadingFilter(rawHeading)
+		if err != nil {
+			return parsedReadArgs{}, nil, fmt.Errorf("argument %q: %w", "heading", err)
+		}
+		heading = normalizedHeading
+		object["heading"] = heading
+	}
 	startOrdinal, err := parseOptionalBoundedInt(object, "start_ordinal", 0, MaxReadStartOrdinal, 0)
 	if err != nil {
 		return parsedReadArgs{}, nil, err
 	}
-	limit, err := parseOptionalBoundedInt(object, "limit", 1, MaxReadRangeLimit, DefaultReadRangeLimit)
+	defaultLimit := DefaultReadRangeLimit
+	if readMode == ReadModeOutline {
+		defaultLimit = 0
+	}
+	limit, err := parseOptionalBoundedInt(object, "limit", 1, MaxReadRangeLimit, defaultLimit)
 	if err != nil {
 		return parsedReadArgs{}, nil, err
 	}
@@ -357,8 +432,18 @@ func parseReadArguments(raw json.RawMessage) (parsedReadArgs, map[string]any, er
 		label:        label,
 		startOrdinal: startOrdinal,
 		limit:        limit,
+		hasLimit:     hasLimit,
+		mode:         readMode,
+		heading:      heading,
 		rangeMode:    true,
 	}, object, nil
+}
+
+func emptyReadOutput(mode string) json.RawMessage {
+	if mode == ReadModeOutline {
+		return emptyKnowledgeOutline
+	}
+	return emptyKnowledgeRead
 }
 
 func NewReadToolAdapter(retriever *Retriever) toolbroker.Adapter {
@@ -371,16 +456,43 @@ func NewReadToolAdapter(retriever *Retriever) toolbroker.Adapter {
 			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%v", err)
 		}
 		if len(request.Knowledge) == 0 {
-			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: emptyKnowledgeRead}, nil
+			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: emptyReadOutput(args.mode)}, nil
 		}
 		if args.rangeMode && !slices.Contains(request.Knowledge, args.collection) {
-			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: emptyKnowledgeRead}, nil
+			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: emptyReadOutput(args.mode)}, nil
 		}
 		if retriever == nil {
 			return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "knowledge read is not available")
 		}
 		budgeted, cancel := context.WithTimeout(ctx, RetrievalBudget)
 		defer cancel()
+		if args.rangeMode && args.mode == ReadModeOutline {
+			outlineLimit := 0
+			if args.hasLimit {
+				outlineLimit = args.limit
+			}
+			entries, readErr := retriever.ReadSourceOutline(budgeted, &ReadOutlineRequest{
+				Scope:        request.Knowledge,
+				Collection:   args.collection,
+				Label:        args.label,
+				StartOrdinal: args.startOrdinal,
+				Limit:        outlineLimit,
+				Heading:      args.heading,
+				Class:        request.PrincipalClass,
+			})
+			if readErr != nil {
+				if fault.HasCode(readErr, ErrorCodeInvalidArgument) {
+					return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultInvalidArgument, "%v", readErr)
+				}
+				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "knowledge read failed")
+			}
+			output := ShapeOutline(entries, outlineLimit)
+			encoded, err := json.Marshal(output)
+			if err != nil {
+				return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultCapabilityUnavailable, "knowledge read failed")
+			}
+			return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: encoded}, nil
+		}
 		var output ReadOutput
 		if args.rangeMode {
 			hits, readErr := retriever.ReadSourceRange(budgeted, &ReadRangeRequest{
@@ -389,6 +501,7 @@ func NewReadToolAdapter(retriever *Retriever) toolbroker.Adapter {
 				Label:        args.label,
 				StartOrdinal: args.startOrdinal,
 				Limit:        args.limit,
+				Heading:      args.heading,
 				Class:        request.PrincipalClass,
 			})
 			if readErr != nil {

@@ -48,6 +48,7 @@ type Module struct {
 	provider      *Provider
 	summaryModel  *SummaryModel
 	summarizer    Summarizer
+	summaryWorker *SummaryWorker
 	operations    *Operations
 	consolidation *consolidation.Service
 	embedding     *EmbeddingSettings
@@ -108,6 +109,13 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		return nil, err
 	}
 	summaryModel, summarizer := BuildSummary(ctx, deps.ModelConfig, deps.ModelRoutes, deps.Models, deps.Logger, deps.Observer)
+	var summaryWorker *SummaryWorker
+	if summaryModel != nil && summarizer != nil {
+		summaryWorker, err = NewSummaryWorker(service, summaryModel, summarizer, deps.Logger)
+		if err != nil {
+			return nil, err
+		}
+	}
 	provider, err := NewProvider(service, &ProviderConfig{
 		Scopes:        deps.Scopes,
 		LiveWindow:    deps.LiveWindow,
@@ -138,6 +146,7 @@ func New(ctx context.Context, deps *Deps) (*Module, error) {
 		provider:      provider,
 		summaryModel:  summaryModel,
 		summarizer:    summarizer,
+		summaryWorker: summaryWorker,
 		operations:    operations,
 		consolidation: deps.Consolidation,
 		embedding:     deps.Embedding,
@@ -207,5 +216,15 @@ func (m *Module) ConsolidationLoop() func(context.Context) {
 	cons := m.consolidation
 	return func(ctx context.Context) {
 		cons.Run(ctx)
+	}
+}
+
+func (m *Module) SummaryLoop() func(context.Context) {
+	if m == nil || m.summaryWorker == nil {
+		return nil
+	}
+	worker := m.summaryWorker
+	return func(ctx context.Context) {
+		_ = worker.Run(ctx)
 	}
 }

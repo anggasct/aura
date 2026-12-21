@@ -21,7 +21,7 @@ const (
 	DefaultSearchLimit = 5
 	MaxSearchLimit     = 10
 	MaxSearchBytes     = 16 << 10
-	MaxReadBytes       = 16 << 10
+	MaxReadBytes       = 48 << 10
 
 	KnowledgeTrust = "untrusted_external"
 
@@ -306,6 +306,7 @@ type SearchResult struct {
 	Heading     string `json:"heading"`
 	Ordinal     int    `json:"ordinal"`
 	TotalChunks int    `json:"total_chunks,omitempty"`
+	IngestedAt  string `json:"ingested_at,omitempty"`
 	Text        string `json:"text"`
 	Trusted     bool   `json:"trusted"`
 	Truncated   bool   `json:"truncated,omitempty"`
@@ -350,11 +351,12 @@ func ShapeSearch(hits []Hit, limit int, query, detail string) SearchOutput {
 			Heading:     turn.NeutralizeUntrustedMarkers(cleanHeading(hit.Heading)),
 			Ordinal:     hit.Ordinal,
 			TotalChunks: hit.TotalChunks,
+			IngestedAt:  hit.IngestedAt,
 			Text:        text,
 			Trusted:     hit.Trusted,
 			Truncated:   clipped,
 		}
-		size += len(result.ID) + len(result.Collection) + len(result.Label) + len(result.Heading) + len(result.Text)
+		size += len(result.ID) + len(result.Collection) + len(result.Label) + len(result.Heading) + len(result.IngestedAt) + len(result.Text)
 		if size > MaxSearchBytes && len(out.Results) > 0 {
 			out.Truncated = true
 			break
@@ -376,10 +378,29 @@ type ReadChunk struct {
 type ReadOutput struct {
 	Collection  string      `json:"collection,omitempty"`
 	Label       string      `json:"label,omitempty"`
+	IngestedAt  string      `json:"ingested_at,omitempty"`
 	TotalChunks int         `json:"total_chunks,omitempty"`
 	Chunks      []ReadChunk `json:"chunks"`
 	Truncated   bool        `json:"truncated"`
 	HasMore     bool        `json:"has_more,omitempty"`
+}
+
+type OutlineEntry struct {
+	Ordinal int    `json:"ordinal"`
+	ChunkID string `json:"chunk_id"`
+	Heading string `json:"heading"`
+	Bytes   int    `json:"bytes"`
+	Trusted bool   `json:"trusted"`
+}
+
+type OutlineOutput struct {
+	Mode        string         `json:"mode"`
+	Collection  string         `json:"collection,omitempty"`
+	Label       string         `json:"label,omitempty"`
+	IngestedAt  string         `json:"ingested_at,omitempty"`
+	TotalChunks int            `json:"total_chunks,omitempty"`
+	Outline     []OutlineEntry `json:"outline"`
+	Truncated   bool           `json:"truncated"`
 }
 
 func ShapeRead(hits []Hit, anchorID string) ReadOutput {
@@ -428,6 +449,7 @@ func ShapeRead(hits []Hit, anchorID string) ReadOutput {
 	if len(out.Chunks) > 0 {
 		out.Collection = anchor.Collection
 		out.Label = sanitizeLabel(anchor.Label)
+		out.IngestedAt = anchor.IngestedAt
 		out.TotalChunks = anchor.TotalChunks
 		lastOrdinal := out.Chunks[len(out.Chunks)-1].Ordinal
 		if out.TotalChunks > 0 {
@@ -482,9 +504,52 @@ func ShapeReadRange(hits []Hit, limit int) ReadOutput {
 	if len(out.Chunks) > 0 {
 		out.Collection = ordered[0].Collection
 		out.Label = sanitizeLabel(ordered[0].Label)
+		out.IngestedAt = ordered[0].IngestedAt
 		out.TotalChunks = ordered[0].TotalChunks
 		lastOrdinal := out.Chunks[len(out.Chunks)-1].Ordinal
 		out.HasMore = out.Truncated || (out.TotalChunks > 0 && lastOrdinal+1 < out.TotalChunks)
+	}
+	return out
+}
+
+func ShapeOutline(hits []OutlineHit, limit int) OutlineOutput {
+	out := OutlineOutput{
+		Mode:    ReadModeOutline,
+		Outline: []OutlineEntry{},
+	}
+	if len(hits) == 0 {
+		return out
+	}
+	ordered := slices.Clone(hits)
+	slices.SortFunc(ordered, func(a, b OutlineHit) int {
+		return cmp.Compare(a.Ordinal, b.Ordinal)
+	})
+	size := 0
+	for i := range ordered {
+		if limit > 0 && len(out.Outline) == limit {
+			out.Truncated = true
+			break
+		}
+		entry := OutlineEntry{
+			Ordinal: ordered[i].Ordinal,
+			ChunkID: ordered[i].ChunkID,
+			Heading: turn.NeutralizeUntrustedMarkers(cleanHeading(ordered[i].Heading)),
+			Bytes:   ordered[i].Bytes,
+			Trusted: ordered[i].Trusted,
+		}
+		cost := len(entry.ChunkID) + len(entry.Heading) + 64
+		if len(out.Outline) > 0 && size+cost > MaxReadBytes {
+			out.Truncated = true
+			break
+		}
+		size += cost
+		out.Outline = append(out.Outline, entry)
+	}
+	if len(out.Outline) > 0 {
+		out.Collection = ordered[0].Collection
+		out.Label = sanitizeLabel(ordered[0].Label)
+		out.IngestedAt = ordered[0].IngestedAt
+		out.TotalChunks = ordered[0].TotalChunks
 	}
 	return out
 }

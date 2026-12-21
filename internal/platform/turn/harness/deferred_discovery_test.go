@@ -506,3 +506,128 @@ func (s *stubOpSurface) Describe(in *operation.DescriptionInput) (string, error)
 	}
 	return s.desc, nil
 }
+
+func TestDeferredDiscoveryHydratesKBToolsWhenAuthorizedAndOmitsWhenAbsent(t *testing.T) {
+	t.Parallel()
+
+	kbDefs := func() []BuiltinToolDefinition {
+		defs := syntheticToolDefs(10)
+		defs = append(defs,
+			BuiltinToolDefinition{
+				Name:        auratools.KBSearchToolName,
+				Version:     auratools.Version,
+				Description: "Search attached knowledge collections",
+				Schema:      json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}}}`),
+				Risk:        auratools.RiskRead,
+			},
+			BuiltinToolDefinition{
+				Name:        auratools.KBReadToolName,
+				Version:     auratools.Version,
+				Description: "Read knowledge chunks",
+				Schema:      json.RawMessage(`{"type":"object","properties":{"chunk_id":{"type":"string"}}}`),
+				Risk:        auratools.RiskRead,
+			},
+		)
+		return defs
+	}
+
+	t.Run("kb-enabled turn hydrates kb_search and kb_read on step 1 without tool_search", func(t *testing.T) {
+		t.Parallel()
+		db, sessions, _ := newSessionTestDB(t)
+		mustCreateSession(t, db, "sess-kb-core")
+
+		builtin := &fakeBuiltinExecutor{definitions: kbDefs(), output: json.RawMessage(`{"ok":true}`)}
+		model := &deferredCapturingModel{steps: []deferredScriptStep{{answer: "ok"}}}
+		resolver := &stubResolver{definition: auraagent.Definition{
+			ID:           "main",
+			Name:         "aura",
+			Audience:     auraagent.AudienceOwner,
+			Instructions: "test",
+			Tools:        []string{"read_file", "exec", "mcp_svc", auratools.KBSearchToolName, auratools.KBReadToolName},
+			Knowledge:    []string{"docs"},
+		}}
+
+		exec, err := NewExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, sessions, &fakeBroker{}, nil, nil,
+			WithAgentResolver(resolver, nil),
+			WithBuiltinToolExecutor(builtin),
+			WithDeferredDiscovery(DeferredDiscoveryConfig{
+				Enabled:            true,
+				Threshold:          5,
+				MaxHydratedPerTurn: 32,
+				AutoHydrateLimit:   5,
+			}),
+		)
+		if err != nil {
+			t.Fatalf("NewExecutor: %v", err)
+		}
+
+		drainTurn(t, exec, &turn.TurnRequest{
+			TurnID:         "turn-kb-core",
+			SessionID:      "sess-kb-core",
+			PrincipalID:    "owner-1",
+			PrincipalClass: principal.ClassOwner,
+			Origin:         turn.OriginTerminal,
+			Knowledge:      []string{"docs"},
+			Parts:          []runtimeingress.InputPart{{Text: "find the spec"}},
+		})
+
+		if len(model.requests) != 1 {
+			t.Fatalf("model calls = %d, want 1", len(model.requests))
+		}
+		got := declaredToolNames(model.requests[0])
+		if !slices.Contains(got, auratools.KBSearchToolName) || !slices.Contains(got, auratools.KBReadToolName) {
+			t.Fatalf("kb tools missing from step-1 core declarations: %v", got)
+		}
+		flags := declaredCoreFlags(model.requests[0])
+		if !flags[auratools.KBSearchToolName] || !flags[auratools.KBReadToolName] {
+			t.Fatalf("kb tools core flags = %+v, want both true", flags)
+		}
+	})
+
+	t.Run("non-kb turn omits kb_search and kb_read", func(t *testing.T) {
+		t.Parallel()
+		db, sessions, _ := newSessionTestDB(t)
+		mustCreateSession(t, db, "sess-no-kb")
+
+		builtin := &fakeBuiltinExecutor{definitions: kbDefs(), output: json.RawMessage(`{"ok":true}`)}
+		model := &deferredCapturingModel{steps: []deferredScriptStep{{answer: "ok"}}}
+		resolver := &stubResolver{definition: auraagent.Definition{
+			ID:           "main",
+			Name:         "aura",
+			Audience:     auraagent.AudienceOwner,
+			Instructions: "test",
+			Tools:        []string{"read_file", "exec", "mcp_svc"},
+		}}
+
+		exec, err := NewExecutor("aura", model.Name(), auramodel.Set{model.Name(): model}, sessions, &fakeBroker{}, nil, nil,
+			WithAgentResolver(resolver, nil),
+			WithBuiltinToolExecutor(builtin),
+			WithDeferredDiscovery(DeferredDiscoveryConfig{
+				Enabled:            true,
+				Threshold:          5,
+				MaxHydratedPerTurn: 32,
+				AutoHydrateLimit:   5,
+			}),
+		)
+		if err != nil {
+			t.Fatalf("NewExecutor: %v", err)
+		}
+
+		drainTurn(t, exec, &turn.TurnRequest{
+			TurnID:         "turn-no-kb",
+			SessionID:      "sess-no-kb",
+			PrincipalID:    "owner-1",
+			PrincipalClass: principal.ClassOwner,
+			Origin:         turn.OriginTerminal,
+			Parts:          []runtimeingress.InputPart{{Text: "hello"}},
+		})
+
+		if len(model.requests) != 1 {
+			t.Fatalf("model calls = %d, want 1", len(model.requests))
+		}
+		got := declaredToolNames(model.requests[0])
+		if slices.Contains(got, auratools.KBSearchToolName) || slices.Contains(got, auratools.KBReadToolName) {
+			t.Fatalf("non-kb turn unexpectedly declared kb tools: %v", got)
+		}
+	})
+}

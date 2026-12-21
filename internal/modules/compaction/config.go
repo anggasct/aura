@@ -21,12 +21,13 @@ type Config struct {
 }
 
 type MicroCompactConfig struct {
-	Enabled             bool    `json:"enabled"`
-	TriggerRatio        float64 `json:"trigger_ratio"`
-	KeepRecentToolSteps int     `json:"keep_recent_tool_steps"`
-	BatchStride         int     `json:"batch_stride"`
-	MinMaskBytes        int     `json:"min_mask_bytes"`
-	HeadPreviewBytes    int     `json:"head_preview_bytes"`
+	Enabled                bool    `json:"enabled"`
+	TriggerRatio           float64 `json:"trigger_ratio"`
+	MinStridePressureRatio float64 `json:"min_stride_pressure_ratio"`
+	KeepRecentToolSteps    int     `json:"keep_recent_tool_steps"`
+	BatchStride            int     `json:"batch_stride"`
+	MinMaskBytes           int     `json:"min_mask_bytes"`
+	HeadPreviewBytes       int     `json:"head_preview_bytes"`
 }
 
 type SummaryConfig struct {
@@ -68,12 +69,13 @@ func Default() Config {
 			FailureCooldown:      configkit.Duration(5 * time.Minute),
 		},
 		MicroCompact: MicroCompactConfig{
-			Enabled:             true,
-			TriggerRatio:        0.65,
-			KeepRecentToolSteps: 4,
-			BatchStride:         4,
-			MinMaskBytes:        2048,
-			HeadPreviewBytes:    256,
+			Enabled:                true,
+			TriggerRatio:           0.65,
+			MinStridePressureRatio: 0.50,
+			KeepRecentToolSteps:    4,
+			BatchStride:            4,
+			MinMaskBytes:           2048,
+			HeadPreviewBytes:       256,
 		},
 	}
 }
@@ -85,6 +87,11 @@ func (c *MicroCompactConfig) Validate() error {
 	var problems []error
 	if c.TriggerRatio <= 0 || c.TriggerRatio >= 1 {
 		problems = append(problems, configkit.Invalid("trigger_ratio", "must be in (0,1)"))
+	}
+	if c.MinStridePressureRatio < 0 || c.MinStridePressureRatio >= 1 {
+		problems = append(problems, configkit.Invalid("min_stride_pressure_ratio", "must be in [0,1)"))
+	} else if c.TriggerRatio > 0 && c.TriggerRatio < 1 && c.MinStridePressureRatio > c.TriggerRatio {
+		problems = append(problems, configkit.Invalid("min_stride_pressure_ratio", "must not exceed micro_compact.trigger_ratio"))
 	}
 	if c.KeepRecentToolSteps < 1 || c.KeepRecentToolSteps > 32 {
 		problems = append(problems, configkit.Invalid("keep_recent_tool_steps", "must be in [1,32]"))

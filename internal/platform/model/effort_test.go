@@ -175,7 +175,10 @@ func TestResolveEffortPrecedenceAndEscalation(t *testing.T) {
 		}
 	})
 
-	t.Run("tool iteration escalation at 2 and 5 rounds", func(t *testing.T) {
+	t.Run("tool iteration escalation at 2 and 10 rounds while 5 to 9 stay medium", func(t *testing.T) {
+		if EffortToolRoundsHighThreshold != 10 {
+			t.Fatalf("EffortToolRoundsHighThreshold = %d, want 10", EffortToolRoundsHighThreshold)
+		}
 		signals := NewEffortStepSignals()
 		signals.RecordToolRound()
 		signals.RecordToolRound()
@@ -184,12 +187,33 @@ func TestResolveEffortPrecedenceAndEscalation(t *testing.T) {
 			t.Fatalf("2 rounds = %+v, want medium/effort_tool_iteration_escalate", d2)
 		}
 
+		for round := 3; round <= 9; round++ {
+			signals.RecordToolRound()
+			d := ResolveEffort(&EffortResolveInput{Signals: signals, ReasoningSupported: true})
+			if d.Level != EffortMedium {
+				t.Fatalf("clean round %d = %+v, want medium below threshold %d", round, d, EffortToolRoundsHighThreshold)
+			}
+		}
+
+		signals.RecordToolRound()
+		d10 := ResolveEffort(&EffortResolveInput{Signals: signals, ReasoningSupported: true})
+		if d10.Level != EffortHigh || d10.Reason != EffortReasonToolIterationEscalate || !d10.Escalated {
+			t.Fatalf("10 rounds = %+v, want high/effort_tool_iteration_escalate", d10)
+		}
+	})
+
+	t.Run("loop nudge escalates immediately without waiting for 10 rounds", func(t *testing.T) {
+		signals := NewEffortStepSignals()
 		signals.RecordToolRound()
 		signals.RecordToolRound()
-		signals.RecordToolRound()
-		d5 := ResolveEffort(&EffortResolveInput{Signals: signals, ReasoningSupported: true})
-		if d5.Level != EffortHigh || d5.Reason != EffortReasonToolIterationEscalate || !d5.Escalated {
-			t.Fatalf("5 rounds = %+v, want high/effort_tool_iteration_escalate", d5)
+		d2 := ResolveEffort(&EffortResolveInput{Signals: signals, ReasoningSupported: true})
+		if d2.Level != EffortMedium {
+			t.Fatalf("2 clean rounds = %+v, want medium", d2)
+		}
+		signals.RecordLoopNudge()
+		dNudged := ResolveEffort(&EffortResolveInput{Signals: signals, ReasoningSupported: true})
+		if dNudged.Level != EffortHigh || dNudged.Reason != EffortReasonToolErrorEscalate || !dNudged.Escalated {
+			t.Fatalf("loop nudge = %+v, want high/effort_tool_error_escalate/true", dNudged)
 		}
 	})
 

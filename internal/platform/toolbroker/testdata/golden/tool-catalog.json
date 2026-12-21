@@ -14170,7 +14170,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Read knowledge chunks using either chunk_id (with optional before/after up to 10) or collection and label (with optional start_ordinal and limit up to 20). Follow has_more to paginate.",
+      "description": "Read knowledge chunks using either chunk_id (with optional before/after up to 10) or collection and label (with optional mode chunks/outline, heading filter, start_ordinal, and limit up to 40). Follow has_more to paginate.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://tools/kb_read/v1",
@@ -14210,7 +14210,19 @@
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 20
+            "maximum": 40
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "chunks",
+              "outline"
+            ]
+          },
+          "heading": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           }
         },
         "additionalProperties": false

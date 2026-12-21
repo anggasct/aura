@@ -593,3 +593,210 @@ func TestAdaptiveRouteAdapterEffortRoutingAndCapabilitySafety(t *testing.T) {
 		}
 	})
 }
+
+func TestAdaptiveInspectToolHistoryScopedToCurrentTurn(t *testing.T) {
+	t.Parallel()
+
+	defs := adaptiveTestDefs()
+	fast := &scriptAdapter{name: "fast"}
+	deep := &scriptAdapter{name: "deep"}
+	adapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+		Name:          "deep",
+		FastRouteName: "fast",
+		FastRoute:     SingleCandidateRoute("fast_def"),
+		FastAdapter:   fast,
+		DeepRouteName: "deep",
+		DeepRoute:     SingleCandidateRoute("deep_def"),
+		DeepAdapter:   deep,
+		Definitions:   defs,
+		Policy: AdaptiveConfig{
+			Enabled:                 true,
+			FastRoute:               "fast",
+			DeepRoute:               "deep",
+			EscalateOnToolIteration: 2,
+			MaxFastHistoryMessages:  24,
+			ShortPromptRunes:        320,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+	}
+
+	t.Run("prior turn exec and tool rounds do not pin fresh lightweight user turn", func(t *testing.T) {
+		req := &llm.LLMRequest{
+			Contents: []*llm.Content{
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "run the build"}}},
+				{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{Name: "exec"}}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{Name: "exec"}}}},
+				{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{Name: "read_file"}}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{Name: "read_file"}}}},
+				{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "build succeeded"}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "thanks, what is 2+2?"}}},
+			},
+		}
+		d := adapter.Decide(t.Context(), req)
+		if d.Tier != TierHintFast || d.Reason != AdaptiveReasonSimpleTurn {
+			t.Fatalf("fresh turn after prior exec = %+v, want fast/simple_turn", d)
+		}
+		_, hasComplex, _ := InspectRequestEffortSignals(req, "")
+		if hasComplex {
+			t.Fatal("InspectRequestEffortSignals leaked prior-turn exec into fresh turn")
+		}
+	})
+
+	t.Run("active turn with one non-deep tool stays fast despite prior exec", func(t *testing.T) {
+		req := &llm.LLMRequest{
+			Contents: []*llm.Content{
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "run tests"}}},
+				{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{Name: "exec"}}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{Name: "exec"}}}},
+				{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "tests passed"}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "check readme"}}},
+				{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{Name: "read_file"}}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{Name: "read_file"}}}},
+			},
+		}
+		d := adapter.Decide(t.Context(), req)
+		if d.Tier != TierHintFast || d.Reason != AdaptiveReasonSimpleTurn {
+			t.Fatalf("active 1-round read turn after prior exec = %+v, want fast/simple_turn", d)
+		}
+	})
+
+	t.Run("active turn exec still escalates to deep", func(t *testing.T) {
+		req := &llm.LLMRequest{
+			Contents: []*llm.Content{
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "hello"}}},
+				{Role: llm.RoleModel, Parts: []*llm.Part{{Text: "hi"}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "run deploy"}}},
+				{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{Name: "exec"}}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{Name: "exec"}}}},
+			},
+		}
+		d := adapter.Decide(t.Context(), req)
+		if d.Tier != TierHintDeep || d.Reason != AdaptiveReasonComplexToolActive {
+			t.Fatalf("active turn exec = %+v, want deep/complex_tool_active", d)
+		}
+	})
+
+	t.Run("fresh inline-data user turn resets turn boundary", func(t *testing.T) {
+		contents := []*llm.Content{
+			{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "run tests"}}},
+			{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{Name: "exec"}}}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{Name: "exec"}}}},
+			{Role: llm.RoleUser, Parts: []*llm.Part{{InlineData: &llm.Blob{MIMEType: "image/png", Data: []byte{1, 2}}}}},
+		}
+		rounds, complexTool := inspectToolHistory(contents, map[string]bool{"exec": true})
+		if rounds != 0 || complexTool {
+			t.Fatalf("inspectToolHistory after inline-data user turn = (%d, %v), want (0, false)", rounds, complexTool)
+		}
+	})
+
+	t.Run("injected untrusted context and loop nudge do not make short user prompt complex", func(t *testing.T) {
+		kbBlock := "[untrusted_knowledge: reference passages]\n" + strings.Repeat("k", 500) + "\n[/untrusted_knowledge]"
+		nudgeBlock := "[runtime_loop_nudge kind=repeat tool=kb_read occurrences=3] " + strings.Repeat("n", 400)
+		reqSeparate := &llm.LLMRequest{
+			Contents: []*llm.Content{
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: kbBlock}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "thanks"}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: nudgeBlock}}},
+			},
+		}
+		if d := adapter.Decide(t.Context(), reqSeparate); d.Tier != TierHintFast || d.Reason != AdaptiveReasonSimpleTurn {
+			t.Fatalf("short prompt with separate kb/nudge blocks = %+v, want fast/simple_turn", d)
+		}
+		reqSameContent := &llm.LLMRequest{
+			Contents: []*llm.Content{
+				{Role: llm.RoleUser, Parts: []*llm.Part{
+					{Text: kbBlock},
+					{Text: "thanks"},
+				}},
+			},
+		}
+		if d := adapter.Decide(t.Context(), reqSameContent); d.Tier != TierHintFast || d.Reason != AdaptiveReasonSimpleTurn {
+			t.Fatalf("short prompt with same-content kb part = %+v, want fast/simple_turn", d)
+		}
+	})
+
+	t.Run("route latches on step 1 for entire turn and escalates only on pre-partial fast failure", func(t *testing.T) {
+		fastScript := &scriptAdapter{
+			name: "fast",
+			responses: []*llm.LLMResponse{
+				textResponse("step-1-tool-call", "fast_def"),
+				textResponse("step-2-still-fast", "fast_def"),
+			},
+		}
+		deepScript := &scriptAdapter{
+			name:      "deep",
+			responses: []*llm.LLMResponse{textResponse("deep-reply", "deep_def")},
+		}
+		latchedAdapter, err := NewAdaptiveRouteAdapter(&AdaptiveRouteOptions{
+			Name:          "deep",
+			FastRouteName: "fast",
+			FastRoute:     SingleCandidateRoute("fast_def"),
+			FastAdapter:   fastScript,
+			DeepRouteName: "deep",
+			DeepRoute:     SingleCandidateRoute("deep_def"),
+			DeepAdapter:   deepScript,
+			Definitions:   defs,
+			Policy: AdaptiveConfig{
+				Enabled:                 true,
+				FastRoute:               "fast",
+				DeepRoute:               "deep",
+				EscalateOnToolIteration: 2,
+				MaxFastHistoryMessages:  24,
+				ShortPromptRunes:        320,
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewAdaptiveRouteAdapter: %v", err)
+		}
+
+		signals := NewEffortStepSignals()
+		turnCtx := WithAdaptiveHints(t.Context(), &AdaptiveHints{StepSignals: signals})
+
+		step1Req := &llm.LLMRequest{
+			Contents: []*llm.Content{
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "find the plan"}}},
+			},
+		}
+		for _, err := range latchedAdapter.GenerateContent(turnCtx, step1Req, false) {
+			if err != nil {
+				t.Fatalf("step 1: %v", err)
+			}
+		}
+
+		step2Req := &llm.LLMRequest{
+			Contents: []*llm.Content{
+				{Role: llm.RoleUser, Parts: []*llm.Part{{Text: "find the plan"}}},
+				{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{Name: "exec"}}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{Name: "exec"}}}},
+				{Role: llm.RoleModel, Parts: []*llm.Part{{FunctionCall: &llm.FunctionCall{Name: "read_file"}}}},
+				{Role: llm.RoleUser, Parts: []*llm.Part{{FunctionResponse: &llm.FunctionResponse{Name: "read_file"}}}},
+			},
+		}
+		for _, err := range latchedAdapter.GenerateContent(turnCtx, step2Req, false) {
+			if err != nil {
+				t.Fatalf("step 2: %v", err)
+			}
+		}
+		if fastScript.calls != 2 || deepScript.calls != 0 {
+			t.Fatalf("latched fast turn calls = fast:%d deep:%d, want 2/0", fastScript.calls, deepScript.calls)
+		}
+
+		fastScript.err = errors.New("upstream 503")
+		var escalatedResp *llm.LLMResponse
+		for resp, err := range latchedAdapter.GenerateContent(turnCtx, step2Req, false) {
+			if err != nil {
+				t.Fatalf("step 3 pre-partial escalation: %v", err)
+			}
+			escalatedResp = resp
+		}
+		if deepScript.calls != 1 || escalatedResp == nil {
+			t.Fatalf("expected pre-partial fast failure to escalate to deep, deepCalls=%d resp=%v", deepScript.calls, escalatedResp)
+		}
+		latched, ok := signals.LatchedDecision()
+		if !ok || latched.Tier != TierHintDeep {
+			t.Fatalf("latched decision after escalation = (%+v, %v), want deep", latched, ok)
+		}
+	})
+}

@@ -2640,6 +2640,11 @@ func (b *build) buildMemory(ctx context.Context) error {
 			return err
 		}
 	}
+	if summaryLoop := mod.SummaryLoop(); summaryLoop != nil {
+		if err := b.group.Add(server.Background("memory_summary", summaryLoop)); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

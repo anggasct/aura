@@ -247,8 +247,10 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *llm.LLM
 			a.generateLocalOnly(reqCtx, req, stream, yield)
 			return
 		}
-		decision := a.Decide(reqCtx, req)
+		hints := AdaptiveHintsFromContext(reqCtx)
+		decision := a.decideForStep(reqCtx, req, hints.StepSignals)
 		if decision.Tier == TierHintEdge && a.edgeAdapter != nil {
+			hints.StepSignals.LatchDecision(decision)
 			edgeEffort := a.resolveEffort(reqCtx, req, decision, adapterSupportsReasoning(a.edgeAdapter, a.edgeRoute, a.definitions), true)
 			edgeReq := a.prepareEffortRequest(req, edgeEffort)
 			edgeCtx := WithEffortDecision(reqCtx, edgeEffort)
@@ -258,6 +260,7 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *llm.LLM
 			return
 		}
 		if decision.Tier == TierHintDeep {
+			hints.StepSignals.LatchDecision(decision)
 			effortDecision := a.resolveEffort(reqCtx, req, decision, a.deepSupportsReasoning(), false)
 			deepReq := a.prepareEffortRequest(req, effortDecision)
 			deepCtx := WithEffortDecision(reqCtx, effortDecision)
@@ -302,6 +305,7 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *llm.LLM
 				Reason:    AdaptiveReasonFastFailureEscalated,
 				Escalated: true,
 			}
+			hints.StepSignals.LatchDecision(escalated)
 			deepEffort := a.resolveEffort(reqCtx, req, escalated, a.deepSupportsReasoning(), false)
 			deepReq := a.prepareEffortRequest(req, deepEffort)
 			deepCtx := WithEffortDecision(reqCtx, deepEffort)
@@ -314,8 +318,9 @@ func (a *AdaptiveRouteAdapter) GenerateContent(ctx context.Context, req *llm.LLM
 			return
 		}
 
+		hints.StepSignals.LatchDecision(decision)
 		if fastEffort.Escalated {
-			if sig := AdaptiveHintsFromContext(reqCtx).StepSignals; sig != nil {
+			if sig := hints.StepSignals; sig != nil {
 				sig.RaiseFloor(fastEffort.Level, fastEffort.Reason)
 			}
 		}
@@ -747,8 +752,70 @@ func estimateRequestTokens(req *llm.LLMRequest) int {
 	return (totalBytes / 4) + 256
 }
 
+func (a *AdaptiveRouteAdapter) decideForStep(ctx context.Context, req *llm.LLMRequest, signals *EffortStepSignals) AdaptiveDecision {
+	if latched, ok := signals.LatchedDecision(); ok {
+		switch latched.Tier {
+		case TierHintFast:
+			if a.fastSatisfiesCapabilities(req) && !a.fastCircuitsAllOpen() {
+				return latched
+			}
+		case TierHintEdge:
+			if a.edgeAdapter != nil && !a.edgeCircuitsAllOpen() {
+				return latched
+			}
+		case TierHintDeep:
+			return latched
+		}
+	}
+	return a.Decide(ctx, req)
+}
+
+func isSyntheticUserPartText(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	return strings.HasPrefix(trimmed, "[runtime_loop_nudge") ||
+		strings.HasPrefix(trimmed, "[untrusted recall evidence") ||
+		strings.HasPrefix(trimmed, "[untrusted_knowledge") ||
+		strings.HasPrefix(trimmed, "[untrusted profile context") ||
+		strings.HasPrefix(trimmed, "[untrusted_skill_context") ||
+		strings.HasPrefix(trimmed, "[context_budget")
+}
+
+func isFreshUserTurnContent(c *llm.Content) bool {
+	if c == nil {
+		return false
+	}
+	if c.Role != "" && c.Role != llm.RoleUser {
+		return false
+	}
+	for _, p := range c.Parts {
+		if p == nil || p.FunctionResponse != nil {
+			continue
+		}
+		if p.InlineData != nil || p.FileData != nil {
+			return true
+		}
+		if p.Text != "" && !p.Thought && !isSyntheticUserPartText(p.Text) {
+			return true
+		}
+	}
+	return false
+}
+
+func currentTurnStartIndex(contents []*llm.Content) int {
+	for i := len(contents) - 1; i >= 0; i-- {
+		if isFreshUserTurnContent(contents[i]) {
+			return i
+		}
+	}
+	return 0
+}
+
 func inspectToolHistory(contents []*llm.Content, forceDeepTools map[string]bool) (toolRounds int, hasComplexTool bool) {
-	for _, content := range contents {
+	start := currentTurnStartIndex(contents)
+	for _, content := range contents[start:] {
 		if content == nil {
 			continue
 		}
@@ -779,9 +846,10 @@ func isComplexLatestUserPrompt(contents []*llm.Content, maxRunes int) bool {
 		}
 		var b strings.Builder
 		for _, p := range c.Parts {
-			if p != nil && p.Text != "" {
-				b.WriteString(p.Text)
+			if p == nil || p.Thought || p.FunctionResponse != nil || p.Text == "" || isSyntheticUserPartText(p.Text) {
+				continue
 			}
+			b.WriteString(p.Text)
 		}
 		text := b.String()
 		if text == "" {
