@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/appdevice"
 )
 
 type execOutputBuffer struct {
@@ -149,7 +151,13 @@ func (r *Runner) hasConfiguredCapability(capID string) bool {
 	if r == nil || r.Config == nil {
 		return false
 	}
-	return slices.Contains(r.Config.Capabilities, capID)
+	if len(r.Config.Capabilities) > 0 {
+		return slices.Contains(r.Config.Capabilities, capID)
+	}
+	if r.Config.RemoteExecEnabled || r.Config.Role == appdevice.RoleExecutor {
+		return slices.Contains(DefaultRemoteExecCapabilities(), capID)
+	}
+	return false
 }
 
 func (r *Runner) HandleExec(ctx context.Context, frame *ExecFrame, emit func(ExecStreamFrame)) ExecResultFrame {

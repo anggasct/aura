@@ -180,7 +180,25 @@ export interface RuntimeBridge {
   installUpdate(channel?: DesktopUpdateChannel): Promise<DesktopUpdateInstallResult | null>;
   onUpdateProgress(listener: (event: DesktopUpdateProgressEvent) => void): () => void;
   listProfiles?: () => Promise<DesktopProfile[]>;
+  upsertProfile?: (input: {
+    id: string;
+    name: string;
+    mode: 'local' | 'remote' | 'hybrid';
+    base_url: string;
+    workspace_path?: string;
+    mesh_remote_url?: string;
+    device_id?: string;
+    pinned_fingerprint?: string;
+  }) => Promise<DesktopProfile>;
   switchProfile?: (profileId: string) => Promise<void>;
+  disconnectProfile?: (options?: { profileId?: string; clearCredentials?: boolean }) => Promise<DesktopProfile[]>;
+  pairRemoteStation?: (input: {
+    profile_id: string;
+    base_url: string;
+    setup_code: string;
+    device_name: string;
+    expected_fingerprint?: string;
+  }) => Promise<{ profile_id: string; device_id: string; server_fingerprint: string; paired: boolean }>;
   pickWorkspaceFolder?: () => Promise<string | null>;
   triggerPanicKillSwitch?: () => Promise<void>;
   getDeviceRoleConfig?: (profileId?: string) => Promise<DesktopDeviceRoleSnapshot>;
@@ -693,9 +711,50 @@ export class TauriRuntimeBridge implements RuntimeBridge {
     return snap.profiles || [];
   };
 
+  upsertProfile = async (input: {
+    id: string;
+    name: string;
+    mode: 'local' | 'remote' | 'hybrid';
+    base_url: string;
+    workspace_path?: string;
+    mesh_remote_url?: string;
+    device_id?: string;
+    pinned_fingerprint?: string;
+  }): Promise<DesktopProfile> => {
+    return this.invoke<DesktopProfile>('profile_upsert', { input });
+  };
+
   switchProfile = async (profileId: string): Promise<void> => {
     await this.invoke('profile_switch', { profileId });
     this.activeProfileId = profileId;
+  };
+
+  disconnectProfile = async (options?: {
+    profileId?: string;
+    clearCredentials?: boolean;
+  }): Promise<DesktopProfile[]> => {
+    const profileId = options?.profileId || (await this.resolveActiveProfileId());
+    const snap = await this.invoke<ProfilesSnapshot>('profile_disconnect', {
+      profileId,
+      clearCredentials: Boolean(options?.clearCredentials),
+    });
+    this.activeProfileId = snap?.active_profile_id || snap?.profiles?.[0]?.id || null;
+    return snap?.profiles || [];
+  };
+
+  pairRemoteStation = async (input: {
+    profile_id: string;
+    base_url: string;
+    setup_code: string;
+    device_name: string;
+    expected_fingerprint?: string;
+  }): Promise<{ profile_id: string; device_id: string; server_fingerprint: string; paired: boolean }> => {
+    return this.invoke<{
+      profile_id: string;
+      device_id: string;
+      server_fingerprint: string;
+      paired: boolean;
+    }>('keychain_pair_remote', { request: input });
   };
 
   pickWorkspaceFolder = () => this.invoke<string | null>('workspace_pick_folder');

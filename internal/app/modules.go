@@ -21706,6 +21706,14 @@ func (b *build) maybeStartStandaloneNodeTunnel(ctx context.Context, cfg *appconf
 		return nil
 	}
 	credsPath := strings.TrimSpace(os.Getenv("AURA_NODE_CREDENTIALS_PATH"))
+	if credsPath == "" {
+		if defaultPath, pErr := nodeclient.DefaultCredentialsPath(); pErr == nil {
+			credsPath = defaultPath
+		}
+	}
+	if credsPath == "" {
+		return nil
+	}
 	creds, err := nodeclient.LoadCredentials(credsPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

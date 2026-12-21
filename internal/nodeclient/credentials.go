@@ -40,7 +40,14 @@ func SaveCredentials(path string, creds *Credentials) error {
 	if creds == nil {
 		return newErr(ErrorCodeInvalidArgument, "credentials must not be nil")
 	}
-	cleaned := filepath.Clean(strings.TrimSpace(path))
+	trimmedPath := strings.TrimSpace(path)
+	if trimmedPath == "" {
+		return newErr(ErrorCodeInvalidConfig, "credentials path is required")
+	}
+	cleaned := filepath.Clean(trimmedPath)
+	if cleaned == "." || cleaned == string(filepath.Separator) {
+		return newErr(ErrorCodeInvalidConfig, "credentials path must be a regular file")
+	}
 	dir := filepath.Dir(cleaned)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return wrapErr(ErrorCodeInvalidConfig, "create credentials directory", err)
@@ -90,7 +97,14 @@ func SaveCredentials(path string, creds *Credentials) error {
 }
 
 func LoadCredentials(path string) (*Credentials, error) {
-	cleaned := filepath.Clean(strings.TrimSpace(path))
+	trimmedPath := strings.TrimSpace(path)
+	if trimmedPath == "" {
+		return nil, newErr(ErrorCodeInvalidConfig, "credentials path is required")
+	}
+	cleaned := filepath.Clean(trimmedPath)
+	if cleaned == "." || cleaned == string(filepath.Separator) {
+		return nil, newErr(ErrorCodeInvalidConfig, "credentials path must be a regular file")
+	}
 	root, err := os.OpenRoot(filepath.Dir(cleaned))
 	if err != nil {
 		return nil, wrapErr(ErrorCodeInvalidConfig, "open credentials directory", err)
@@ -100,6 +114,9 @@ func LoadCredentials(path string) (*Credentials, error) {
 	info, err := root.Stat(base)
 	if err != nil {
 		return nil, wrapErr(ErrorCodeInvalidConfig, "stat credentials file", err)
+	}
+	if info.IsDir() {
+		return nil, newErr(ErrorCodeInvalidConfig, "credentials path must be a regular file")
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return nil, newErr(ErrorCodePermissionDenied, "credentials file must have owner-only 0600 permissions")
@@ -126,7 +143,14 @@ type MeshIdentityKeys struct {
 }
 
 func LoadOrCreateMeshIdentity(path string) (*MeshIdentityKeys, error) {
-	cleaned := filepath.Clean(strings.TrimSpace(path))
+	trimmedPath := strings.TrimSpace(path)
+	if trimmedPath == "" {
+		return nil, newErr(ErrorCodeInvalidConfig, "mesh identity path is required")
+	}
+	cleaned := filepath.Clean(trimmedPath)
+	if cleaned == "." || cleaned == string(filepath.Separator) {
+		return nil, newErr(ErrorCodeInvalidConfig, "mesh identity path must be a regular file")
+	}
 	dir := filepath.Dir(cleaned)
 	base := filepath.Base(cleaned)
 	if root, err := os.OpenRoot(dir); err == nil {

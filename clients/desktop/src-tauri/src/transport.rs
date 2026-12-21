@@ -120,6 +120,7 @@ pub struct IdentityProof {
 pub struct VerifiedServerIdentity {
     pub protocol_version: i32,
     pub fingerprint: String,
+    pub public_key_ed25519: String,
     pub public_base_url: String,
 }
 
@@ -351,6 +352,7 @@ pub fn verify_server_identity_proof(
     Ok(VerifiedServerIdentity {
         protocol_version: proof.protocol_version,
         fingerprint: computed_fp,
+        public_key_ed25519: BASE64.encode(pub_arr),
         public_base_url: expected_canonical,
     })
 }
@@ -419,6 +421,18 @@ impl TransportService {
         if let Ok(mut guard) = self.verified_cache.lock() {
             guard.retain(|k, _| !k.starts_with(&prefix));
         }
+    }
+
+    pub fn disconnect_profile(
+        &self,
+        profile_id: &str,
+        clear_credentials: bool,
+    ) -> Result<(), DesktopError> {
+        self.invalidate_profile(profile_id);
+        if clear_credentials {
+            self.keychain.purge_profile_secrets(profile_id)?;
+        }
+        Ok(())
     }
 
     pub fn resolve_authoritative_fingerprint(
@@ -600,6 +614,8 @@ impl TransportService {
                     self.keychain
                         .store_pinned_fingerprint(&req.profile_id, &verified.fingerprint)?;
                     self.keychain
+                        .store_server_pubkey_b64(&req.profile_id, &verified.public_key_ed25519)?;
+                    self.keychain
                         .store_device_id(&req.profile_id, &status.device_id)?;
                     if let Some(store) = profiles {
                         let _ = store.update_pairing_metadata(
@@ -687,6 +703,12 @@ impl TransportService {
         input: ApiRequestInput,
     ) -> Result<ApiResponseOutput, DesktopError> {
         validate_relative_api_path(&input.path)?;
+        let path_without_query = input.path.split('?').next().unwrap_or(&input.path);
+        if path_without_query == "/v1/app/web/logout" {
+            return Err(DesktopError::invalid_argument(
+                "desktop runtime uses profile_disconnect instead of cookie-only web logout",
+            ));
+        }
         let method = Method::from_bytes(input.method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| DesktopError::invalid_argument("invalid HTTP method"))?;
         let request_body = decode_api_request_body(input.body, input.body_base64)?;
@@ -787,6 +809,9 @@ impl TransportService {
         let verified = self
             .verify_server_identity(base_url, Some(pinned_fingerprint))
             .await?;
+        let _ = self
+            .keychain
+            .store_server_pubkey_b64(profile_id, &verified.public_key_ed25519);
         self.record_verified(profile_id, base_url, &verified.fingerprint);
         Ok(())
     }
@@ -1048,6 +1073,21 @@ impl WsManager {
         Ok(())
     }
 
+    pub async fn close_all(&self) -> Result<usize, DesktopError> {
+        let drained: Vec<ActiveWsConnection> = {
+            let mut guard = self.connections.lock().map_err(|_| {
+                DesktopError::new(ErrorCode::Internal, "WebSocket registry lock poisoned")
+            })?;
+            guard.drain().map(|(_, conn)| conn).collect()
+        };
+        let count = drained.len();
+        for conn in drained {
+            let _ = conn.tx.send(Message::Close(None)).await;
+            conn.task.abort();
+        }
+        Ok(count)
+    }
+
     pub fn active_count(&self) -> usize {
         self.connections.lock().map(|g| g.len()).unwrap_or(0)
     }
@@ -1144,5 +1184,69 @@ mod tests {
         };
         assert_eq!(classify_ws_close_reason(Some(&normal)), "closed");
         assert_eq!(classify_ws_close_reason(None), "closed");
+    }
+
+    #[tokio::test]
+    async fn api_request_rejects_cookie_only_web_logout_path() {
+        let mem = Arc::new(crate::keychain::MemorySecretStore::new());
+        let keychain = KeychainService::new(mem);
+        let transport = TransportService::new(keychain).unwrap();
+        let profile = DesktopProfile {
+            id: "desktop_1".to_string(),
+            name: "Desktop".to_string(),
+            mode: crate::profiles::ConnectionMode::Local,
+            base_url: "http://127.0.0.1:8285".to_string(),
+            workspace_path: None,
+            mesh_remote_url: None,
+            device_id: Some("dev_1".to_string()),
+            pinned_fingerprint: Some(format!("sha256:{}", "a".repeat(64))),
+            device_role: crate::profiles::DeviceRole::Companion,
+            remote_exec_enabled: false,
+            workspaces: Vec::new(),
+            primary_station_url: None,
+            created_at: "2026-12-21T00:00:00Z".to_string(),
+            updated_at: "2026-12-21T00:00:00Z".to_string(),
+        };
+
+        let err = transport
+            .api_request(
+                &profile,
+                ApiRequestInput {
+                    profile_id: "desktop_1".to_string(),
+                    method: "POST".to_string(),
+                    path: "/v1/app/web/logout".to_string(),
+                    headers: HashMap::new(),
+                    body: None,
+                    body_base64: None,
+                    skip_identity_cache: false,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn disconnect_profile_invalidates_cache_and_optionally_purges_credentials() {
+        let mem = Arc::new(crate::keychain::MemorySecretStore::new());
+        let keychain = KeychainService::new(mem.clone());
+        let transport = TransportService::new(keychain.clone()).unwrap();
+        let fp = format!("sha256:{}", "b".repeat(64));
+
+        keychain
+            .store_bearer_token("prof_a", "aura_dev_tok")
+            .unwrap();
+        keychain.store_pinned_fingerprint("prof_a", &fp).unwrap();
+        transport.record_verified("prof_a", "https://aura.example", &fp);
+
+        transport.disconnect_profile("prof_a", false).unwrap();
+        assert!(transport.verified_cache.lock().unwrap().is_empty());
+        assert_eq!(
+            keychain.load_bearer_token("prof_a").unwrap().as_str(),
+            "aura_dev_tok"
+        );
+
+        transport.disconnect_profile("prof_a", true).unwrap();
+        assert!(mem.snapshot_keys().is_empty());
     }
 }

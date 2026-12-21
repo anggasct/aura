@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -388,27 +388,74 @@ pub fn parse_minisign_pubkey(minisign_b64: &str) -> Result<[u8; 32], DesktopErro
     Ok(key)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadedUpdatePayload {
+    pub bytes: Vec<u8>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
+
+pub async fn run_staged_install_with_restore<T, MatchFn, InstallFn, InstallFut, R>(
+    slot: &tokio::sync::Mutex<Option<Arc<T>>>,
+    validate_staged: MatchFn,
+    install_fn: InstallFn,
+) -> Result<R, DesktopError>
+where
+    MatchFn: FnOnce(&T) -> Result<(), DesktopError>,
+    InstallFn: FnOnce(Arc<T>) -> InstallFut,
+    InstallFut: Future<Output = Result<R, DesktopError>>,
+{
+    let staged = {
+        let mut guard = slot.lock().await;
+        if let Some(entry) = guard.as_ref() {
+            validate_staged(entry.as_ref())?;
+        }
+        guard.take()
+    };
+    let Some(staged) = staged else {
+        return Err(DesktopError::new(
+            ErrorCode::UpdateRejected,
+            "no verified update staged for installation",
+        ));
+    };
+    match install_fn(Arc::clone(&staged)).await {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            let mut guard = slot.lock().await;
+            if guard.is_none() {
+                *guard = Some(staged);
+            }
+            Err(err)
+        }
+    }
+}
+
 pub async fn execute_verified_install_sequence<
     DownloadFut,
     StopFut,
+    InstallFut,
     DownloadFn,
     EmitFn,
     StopFn,
+    InstallFn,
     RestartFn,
 >(
     confirmed_by_operator: bool,
     staged: Option<VerifiedUpdate>,
-    download_and_install: DownloadFn,
+    download_and_verify: DownloadFn,
     mut emit_progress: EmitFn,
     stop_sidecar: StopFn,
+    install_verified: InstallFn,
     restart_app: RestartFn,
 ) -> Result<UpdateInstallResult, DesktopError>
 where
-    DownloadFut: Future<Output = Result<(u64, Option<u64>), DesktopError>>,
+    DownloadFut: Future<Output = Result<DownloadedUpdatePayload, DesktopError>>,
     StopFut: Future<Output = Result<(), DesktopError>>,
+    InstallFut: Future<Output = Result<(), DesktopError>>,
     DownloadFn: FnOnce() -> DownloadFut,
     EmitFn: FnMut(UpdateProgressEvent),
     StopFn: FnOnce() -> StopFut,
+    InstallFn: FnOnce(Vec<u8>) -> InstallFut,
     RestartFn: FnOnce(),
 {
     if !confirmed_by_operator {
@@ -423,16 +470,22 @@ where
             "no verified update staged for installation",
         )
     })?;
-    let (downloaded_bytes, total_bytes) = download_and_install().await?;
+    let payload = download_and_verify().await?;
     emit_progress(UpdateProgressEvent {
-        downloaded_bytes,
-        total_bytes,
+        downloaded_bytes: payload.downloaded_bytes,
+        total_bytes: payload.total_bytes,
         phase: UpdateProgressPhase::StoppingSidecar,
     });
     stop_sidecar().await?;
     emit_progress(UpdateProgressEvent {
-        downloaded_bytes,
-        total_bytes,
+        downloaded_bytes: payload.downloaded_bytes,
+        total_bytes: payload.total_bytes,
+        phase: UpdateProgressPhase::Installing,
+    });
+    install_verified(payload.bytes).await?;
+    emit_progress(UpdateProgressEvent {
+        downloaded_bytes: payload.downloaded_bytes,
+        total_bytes: payload.total_bytes,
         phase: UpdateProgressPhase::Restarting,
     });
     restart_app();
@@ -556,7 +609,6 @@ pub fn audit_capabilities_json(raw_json: &str) -> Result<Vec<String>, DesktopErr
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
 
     use super::*;
 
@@ -658,7 +710,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn install_sequence_stops_sidecar_before_restart_and_emits_ordered_progress() {
+    async fn install_sequence_stops_sidecar_before_install_and_restart_with_ordered_progress() {
         let events = Arc::new(Mutex::new(Vec::<String>::new()));
         let progress = Arc::new(Mutex::new(Vec::<UpdateProgressEvent>::new()));
 
@@ -674,9 +726,16 @@ mod tests {
         let unconfirmed_err = execute_verified_install_sequence(
             false,
             Some(staged.clone()),
-            || async { Ok((0, None)) },
+            || async {
+                Ok(DownloadedUpdatePayload {
+                    bytes: Vec::new(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                })
+            },
             |_| {},
             || async { Ok(()) },
+            |_| async { Ok(()) },
             || {},
         )
         .await
@@ -686,9 +745,16 @@ mod tests {
         let missing_err = execute_verified_install_sequence(
             true,
             None,
-            || async { Ok((0, None)) },
+            || async {
+                Ok(DownloadedUpdatePayload {
+                    bytes: Vec::new(),
+                    downloaded_bytes: 0,
+                    total_bytes: None,
+                })
+            },
             |_| {},
             || async { Ok(()) },
+            |_| async { Ok(()) },
             || {},
         )
         .await
@@ -699,16 +765,19 @@ mod tests {
         let e_emit = Arc::clone(&events);
         let p_emit = Arc::clone(&progress);
         let e_stop = Arc::clone(&events);
+        let e_install = Arc::clone(&events);
         let e_restart = Arc::clone(&events);
 
         let result = execute_verified_install_sequence(
             true,
             Some(staged),
             move || async move {
-                e_dl.lock()
-                    .unwrap()
-                    .push("download_and_install".to_string());
-                Ok((4096, Some(4096)))
+                e_dl.lock().unwrap().push("download_and_verify".to_string());
+                Ok(DownloadedUpdatePayload {
+                    bytes: vec![1, 2, 3, 4],
+                    downloaded_bytes: 4096,
+                    total_bytes: Some(4096),
+                })
             },
             move |evt| {
                 e_emit.lock().unwrap().push(format!("emit:{:?}", evt.phase));
@@ -716,6 +785,14 @@ mod tests {
             },
             move || async move {
                 e_stop.lock().unwrap().push("stop_sidecar".to_string());
+                Ok(())
+            },
+            move |bytes| async move {
+                assert_eq!(bytes, vec![1, 2, 3, 4]);
+                e_install
+                    .lock()
+                    .unwrap()
+                    .push("install_verified".to_string());
                 Ok(())
             },
             move || {
@@ -730,23 +807,28 @@ mod tests {
         assert_eq!(
             *events.lock().unwrap(),
             vec![
-                "download_and_install",
+                "download_and_verify",
                 "emit:StoppingSidecar",
                 "stop_sidecar",
+                "emit:Installing",
+                "install_verified",
                 "emit:Restarting",
                 "restart_app",
             ]
         );
         let recorded = progress.lock().unwrap();
-        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded.len(), 3);
         assert_eq!(recorded[0].downloaded_bytes, 4096);
         assert_eq!(recorded[0].total_bytes, Some(4096));
         assert_eq!(recorded[0].phase, UpdateProgressPhase::StoppingSidecar);
-        assert_eq!(recorded[1].phase, UpdateProgressPhase::Restarting);
+        assert_eq!(recorded[1].phase, UpdateProgressPhase::Installing);
+        assert_eq!(recorded[2].phase, UpdateProgressPhase::Restarting);
     }
 
     #[tokio::test]
-    async fn install_sequence_aborts_restart_if_sidecar_stop_fails() {
+    async fn install_sequence_aborts_install_and_restart_if_sidecar_stop_fails() {
+        let installed = Arc::new(AtomicBool::new(false));
+        let installed_flag = Arc::clone(&installed);
         let restarted = Arc::new(AtomicBool::new(false));
         let restarted_flag = Arc::clone(&restarted);
         let staged = VerifiedUpdate {
@@ -761,9 +843,19 @@ mod tests {
         let err = execute_verified_install_sequence(
             true,
             Some(staged),
-            || async { Ok((1024, Some(1024))) },
+            || async {
+                Ok(DownloadedUpdatePayload {
+                    bytes: vec![9, 9],
+                    downloaded_bytes: 1024,
+                    total_bytes: Some(1024),
+                })
+            },
             |_| {},
             || async { Err(DesktopError::new(ErrorCode::DaemonFailed, "stop failed")) },
+            move |_| {
+                installed_flag.store(true, Ordering::SeqCst);
+                async { Ok(()) }
+            },
             move || {
                 restarted_flag.store(true, Ordering::SeqCst);
             },
@@ -771,6 +863,92 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::DaemonFailed);
+        assert!(!installed.load(Ordering::SeqCst));
         assert!(!restarted.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn staged_install_restores_staged_update_on_transient_download_failure_for_retry() {
+        let staged = VerifiedUpdate {
+            version: "0.2.0".to_string(),
+            url: TEST_ASSET_URL.to_string(),
+            pub_date: "2026-12-21T00:00:00Z".to_string(),
+            notes: "Signed release".to_string(),
+            channel: UpdateChannel::Stable,
+            verified: true,
+        };
+        let slot = tokio::sync::Mutex::new(Some(Arc::new(staged.clone())));
+
+        let mismatch_err = run_staged_install_with_restore(
+            &slot,
+            |entry| {
+                if entry.channel != UpdateChannel::Preview {
+                    return Err(DesktopError::new(
+                        ErrorCode::UpdateRejected,
+                        "staged update does not match requested release channel",
+                    ));
+                }
+                Ok(())
+            },
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(mismatch_err.code, ErrorCode::UpdateRejected);
+        assert!(slot.lock().await.is_some());
+
+        let first_err = run_staged_install_with_restore(
+            &slot,
+            |_| Ok(()),
+            |entry| async move {
+                execute_verified_install_sequence(
+                    true,
+                    Some(entry.as_ref().clone()),
+                    || async {
+                        Err(DesktopError::new(
+                            ErrorCode::UpdateRejected,
+                            "transient network reset",
+                        ))
+                    },
+                    |_| {},
+                    || async { Ok(()) },
+                    |_| async { Ok(()) },
+                    || {},
+                )
+                .await
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(first_err.code, ErrorCode::UpdateRejected);
+        assert_eq!(slot.lock().await.as_deref(), Some(&staged));
+
+        let retried = run_staged_install_with_restore(
+            &slot,
+            |_| Ok(()),
+            |entry| async move {
+                execute_verified_install_sequence(
+                    true,
+                    Some(entry.as_ref().clone()),
+                    || async {
+                        Ok(DownloadedUpdatePayload {
+                            bytes: vec![7, 8],
+                            downloaded_bytes: 2048,
+                            total_bytes: Some(2048),
+                        })
+                    },
+                    |_| {},
+                    || async { Ok(()) },
+                    |_| async { Ok(()) },
+                    || {},
+                )
+                .await
+            },
+        )
+        .await
+        .unwrap();
+        assert!(retried.installed);
+        assert_eq!(retried.version, "0.2.0");
+        assert!(slot.lock().await.is_none());
     }
 }

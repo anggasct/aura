@@ -141,6 +141,7 @@ export function DesktopUpdatePanel({ bridge }: DesktopUpdatePanelProps) {
       }
     } catch (err) {
       setInstalling(false);
+      setProgress(null);
       setInstallError(err instanceof Error ? err.message : 'Update installation failed');
     }
   };
@@ -323,7 +324,9 @@ export function DesktopUpdatePanel({ bridge }: DesktopUpdatePanelProps) {
                 onClick={() => void handleConfirmInstall()}
               >
                 <DownloadIcon size={16} />
-                <span>{installing ? 'Installing…' : 'Confirm & Install Update'}</span>
+                <span>
+                  {installing ? 'Installing…' : installError ? 'Retry Install' : 'Confirm & Install Update'}
+                </span>
               </button>
             </div>
           </div>

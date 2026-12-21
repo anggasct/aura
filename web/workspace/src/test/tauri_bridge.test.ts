@@ -387,4 +387,59 @@ describe('TauriRuntimeBridge binary uploads, reviewer_resume, realtime reconnect
     });
     expect(installRes?.installed).toBe(true);
   });
+
+  it('routes Tauri client.logout() through profile_disconnect instead of cookie-only /v1/app/web/logout', async () => {
+    const apiPaths: string[] = [];
+    const invoke = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'profiles_list') {
+        return {
+          active_profile_id: 'prof_local',
+          profiles: [
+            { id: 'prof_local', name: 'Local Station', mode: 'local', base_url: 'http://127.0.0.1:8285' },
+          ],
+        };
+      }
+      if (cmd === 'profile_disconnect') {
+        return {
+          active_profile_id: 'prof_local',
+          profiles: [
+            { id: 'prof_local', name: 'Local Station', mode: 'local', base_url: 'http://127.0.0.1:8285' },
+          ],
+        };
+      }
+      if (cmd === 'api_request') {
+        const input = (args?.input || {}) as { path?: string };
+        apiPaths.push(String(input.path || ''));
+        return { status: 403, headers: {}, body: '{"error":{"code":"forbidden","message":"cookie required"}}' };
+      }
+      return undefined;
+    });
+
+    const bridge = createBridgeWithInvoke(invoke);
+    bridge.setCsrfToken('csrf_tok');
+    const client = new AuraWorkspaceClient(bridge);
+
+    await expect(client.logout()).resolves.toBeUndefined();
+    expect(invoke).toHaveBeenCalledWith('profile_disconnect', {
+      profileId: 'prof_local',
+      clearCredentials: false,
+    });
+    expect(apiPaths).not.toContain('/v1/app/web/logout');
+    expect(bridge.getCsrfToken()).toBeNull();
+
+    await bridge.upsertProfile({
+      id: 'remote-home',
+      name: 'Remote · aura.example',
+      mode: 'remote',
+      base_url: 'https://aura.example',
+    });
+    expect(invoke).toHaveBeenCalledWith('profile_upsert', {
+      input: {
+        id: 'remote-home',
+        name: 'Remote · aura.example',
+        mode: 'remote',
+        base_url: 'https://aura.example',
+      },
+    });
+  });
 });

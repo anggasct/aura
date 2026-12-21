@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +31,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/effect"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/server"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
@@ -869,6 +871,71 @@ func TestRemoteExecutionApprovalsUnknownAndSecrets(t *testing.T) {
 		}
 		if logs[0].Status != nodes.UsageStatusUnknown {
 			t.Fatalf("device_node_usage_log status = %q, want %q", logs[0].Status, nodes.UsageStatusUnknown)
+		}
+	})
+}
+
+func TestStandaloneNodeTunnelBootWithMissingOrDefaultCredentials(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "node.json")
+	if err := nodeclient.SaveNodeConfig(cfgPath, &nodeclient.NodeConfig{
+		Role:              appdevice.RoleStandalone,
+		RemoteExecEnabled: true,
+		Workspaces: []nodeclient.WorkspaceConfig{
+			{Alias: "work", Label: "Work", Path: dir},
+		},
+	}); err != nil {
+		t.Fatalf("SaveNodeConfig: %v", err)
+	}
+	standbyCfg := &config.Config{Mesh: mesh.Config{Enabled: true, Role: mesh.RoleStandby}}
+	discardLogger := slog.New(slog.DiscardHandler)
+
+	t.Run("empty AURA_NODE_CREDENTIALS_PATH with missing default credentials does not crash boot", func(t *testing.T) {
+		homeDir := t.TempDir()
+		t.Setenv("HOME", homeDir)
+		t.Setenv("AURA_NODE_CONFIG_PATH", cfgPath)
+		t.Setenv("AURA_NODE_CREDENTIALS_PATH", "")
+
+		b := &build{group: server.NewLifecycleGroup(server.LifecycleOptions{})}
+		if err := b.maybeStartStandaloneNodeTunnel(t.Context(), standbyCfg, discardLogger); err != nil {
+			t.Fatalf("maybeStartStandaloneNodeTunnel returned error on missing default credentials: %v", err)
+		}
+	})
+
+	t.Run("missing explicit credentials path does not crash boot", func(t *testing.T) {
+		t.Setenv("AURA_NODE_CONFIG_PATH", cfgPath)
+		t.Setenv("AURA_NODE_CREDENTIALS_PATH", filepath.Join(t.TempDir(), "missing-creds.json"))
+
+		b := &build{group: server.NewLifecycleGroup(server.LifecycleOptions{})}
+		if err := b.maybeStartStandaloneNodeTunnel(t.Context(), standbyCfg, discardLogger); err != nil {
+			t.Fatalf("maybeStartStandaloneNodeTunnel returned error on missing explicit credentials: %v", err)
+		}
+	})
+
+	t.Run("valid 0600 credentials registers standalone tunnel and enforces standby fencing", func(t *testing.T) {
+		credsPath := filepath.Join(t.TempDir(), "node-credentials.json")
+		if err := nodeclient.SaveCredentials(credsPath, &nodeclient.Credentials{
+			ServerURL:       "https://station.example",
+			ServerPubKeyB64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+			Fingerprint:     "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			DeviceID:        "dev_standby_boot",
+			BearerToken:     "aura_dev_standby_token",
+			Role:            appdevice.RoleStandalone,
+		}); err != nil {
+			t.Fatalf("SaveCredentials: %v", err)
+		}
+		t.Setenv("AURA_NODE_CONFIG_PATH", cfgPath)
+		t.Setenv("AURA_NODE_CREDENTIALS_PATH", credsPath)
+
+		primaryCfg := &config.Config{Mesh: mesh.Config{Enabled: true, Role: mesh.RolePrimary}}
+		bPrimary := &build{group: server.NewLifecycleGroup(server.LifecycleOptions{})}
+		if err := bPrimary.maybeStartStandaloneNodeTunnel(t.Context(), primaryCfg, discardLogger); err == nil {
+			t.Fatal("expected standalone tunnel to fail closed when mesh.role=primary")
+		}
+
+		bStandby := &build{group: server.NewLifecycleGroup(server.LifecycleOptions{})}
+		if err := bStandby.maybeStartStandaloneNodeTunnel(t.Context(), standbyCfg, discardLogger); err != nil {
+			t.Fatalf("maybeStartStandaloneNodeTunnel with valid 0600 credentials failed: %v", err)
 		}
 	})
 }

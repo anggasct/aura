@@ -114,7 +114,7 @@ func Bindings() []operation.Binding {
 }
 
 func resolveCredsPath(raw string) (string, error) {
-	if s := strings.TrimSpace(raw); s != "" {
+	if s := cmp.Or(strings.TrimSpace(raw), strings.TrimSpace(os.Getenv("AURA_NODE_CREDENTIALS_PATH"))); s != "" {
 		return s, nil
 	}
 	return DefaultCredentialsPath()
@@ -223,7 +223,7 @@ func handleNodePair(ctx context.Context, call *operation.Call) (operation.Result
 		Workspaces:         workspaces,
 	}
 	if role == appdevice.RoleExecutor {
-		nodeCfg.Capabilities = []string{"remote.workspace_read", "remote.workspace_write", "remote.exec"}
+		nodeCfg.Capabilities = DefaultRemoteExecCapabilities()
 	}
 	if err := SaveNodeConfig(cfgPath, nodeCfg); err != nil {
 		return operation.Result{}, err
@@ -287,6 +287,9 @@ func handleNodeRun(ctx context.Context, call *operation.Call) (operation.Result,
 		nodeCfg.Role = role
 		if role == appdevice.RoleExecutor {
 			nodeCfg.RemoteExecEnabled = true
+			if len(nodeCfg.Capabilities) == 0 {
+				nodeCfg.Capabilities = DefaultRemoteExecCapabilities()
+			}
 		}
 	}
 	var actions *ActionsFile

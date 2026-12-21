@@ -144,6 +144,10 @@ export class AuraWorkspaceClient {
 
   async logout(): Promise<void> {
     try {
+      if (this.bridge.mode === 'tauri') {
+        await this.bridge.disconnectProfile?.({ clearCredentials: false });
+        return;
+      }
       await this.bridge.request('/v1/app/web/logout', { method: 'POST' });
     } finally {
       this.bridge.setCsrfToken(null);

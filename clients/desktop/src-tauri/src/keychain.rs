@@ -281,6 +281,44 @@ impl KeychainService {
         Ok(self.store.get(&key)?.map(|v| v.to_string()))
     }
 
+    pub fn store_server_pubkey_b64(
+        &self,
+        profile_id: &str,
+        pubkey_b64: &str,
+    ) -> Result<(), DesktopError> {
+        let trimmed = pubkey_b64.trim();
+        let raw = BASE64.decode(trimmed).map_err(|_| {
+            DesktopError::invalid_argument("server_pubkey_b64 must be valid base64")
+        })?;
+        if raw.len() != 32 {
+            return Err(DesktopError::invalid_argument(
+                "server_pubkey_b64 must decode to 32 bytes",
+            ));
+        }
+        let key = Self::slot_key(profile_id, "server_pubkey_b64")?;
+        self.store.set(&key, trimmed)
+    }
+
+    pub fn load_server_pubkey_b64(&self, profile_id: &str) -> Result<Option<String>, DesktopError> {
+        let key = Self::slot_key(profile_id, "server_pubkey_b64")?;
+        Ok(self.store.get(&key)?.map(|v| v.to_string()))
+    }
+
+    pub fn load_ed25519_keypair_b64(
+        &self,
+        profile_id: &str,
+    ) -> Result<Option<(String, Zeroizing<String>)>, DesktopError> {
+        let key = Self::slot_key(profile_id, "ed25519_seed")?;
+        let Some(seed_hex) = self.store.get(&key)? else {
+            return Ok(None);
+        };
+        let signing = signing_key_from_hex(&seed_hex)?;
+        let pub_b64 = BASE64.encode(signing.verifying_key().to_bytes());
+        let keypair_bytes = Zeroizing::new(signing.to_keypair_bytes());
+        let priv_b64 = Zeroizing::new(BASE64.encode(keypair_bytes.as_slice()));
+        Ok(Some((pub_b64, priv_b64)))
+    }
+
     pub fn generate_or_load_ed25519_pubkey(
         &self,
         profile_id: &str,
@@ -337,6 +375,7 @@ impl KeychainService {
             "bearer_token",
             "ed25519_seed",
             "server_fingerprint",
+            "server_pubkey_b64",
             "device_id",
         ] {
             let key = Self::slot_key(profile_id, slot)?;

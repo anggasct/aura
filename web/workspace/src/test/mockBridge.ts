@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import type { HubFrame, UnlockProof } from '../api/types';
+import type { DesktopProfile, HubFrame, UnlockProof } from '../api/types';
 import {
   AuraApiError,
   type BridgeRequestOptions,
@@ -28,6 +28,26 @@ export class MockRuntimeBridge implements RuntimeBridge {
   readonly sentBinary: Uint8Array[] = [];
   listeners: RealtimeListeners | null = null;
   pickWorkspaceFolder?: () => Promise<string | null>;
+  listProfiles?: () => Promise<DesktopProfile[]>;
+  upsertProfile?: (input: {
+    id: string;
+    name: string;
+    mode: 'local' | 'remote' | 'hybrid';
+    base_url: string;
+    workspace_path?: string;
+    mesh_remote_url?: string;
+    device_id?: string;
+    pinned_fingerprint?: string;
+  }) => Promise<DesktopProfile>;
+  switchProfile?: (profileId: string) => Promise<void>;
+  disconnectProfile?: (options?: { profileId?: string; clearCredentials?: boolean }) => Promise<DesktopProfile[]>;
+  pairRemoteStation?: (input: {
+    profile_id: string;
+    base_url: string;
+    setup_code: string;
+    device_name: string;
+    expected_fingerprint?: string;
+  }) => Promise<{ profile_id: string; device_id: string; server_fingerprint: string; paired: boolean }>;
   private readonly updateProgressListeners = new Set<(event: DesktopUpdateProgressEvent) => void>();
   private readonly checkForUpdateImpl?: (channel: DesktopUpdateChannel) => Promise<DesktopUpdateCheckResult>;
   private readonly installUpdateImpl?: (channel?: DesktopUpdateChannel) => Promise<DesktopUpdateInstallResult | null>;
@@ -38,6 +58,26 @@ export class MockRuntimeBridge implements RuntimeBridge {
     opts?: {
       mode?: 'web' | 'tauri';
       pickWorkspaceFolder?: () => Promise<string | null>;
+      listProfiles?: () => Promise<DesktopProfile[]>;
+      upsertProfile?: (input: {
+        id: string;
+        name: string;
+        mode: 'local' | 'remote' | 'hybrid';
+        base_url: string;
+        workspace_path?: string;
+        mesh_remote_url?: string;
+        device_id?: string;
+        pinned_fingerprint?: string;
+      }) => Promise<DesktopProfile>;
+      switchProfile?: (profileId: string) => Promise<void>;
+      disconnectProfile?: (options?: { profileId?: string; clearCredentials?: boolean }) => Promise<DesktopProfile[]>;
+      pairRemoteStation?: (input: {
+        profile_id: string;
+        base_url: string;
+        setup_code: string;
+        device_name: string;
+        expected_fingerprint?: string;
+      }) => Promise<{ profile_id: string; device_id: string; server_fingerprint: string; paired: boolean }>;
       checkForUpdate?: (channel: DesktopUpdateChannel) => Promise<DesktopUpdateCheckResult>;
       installUpdate?: (channel?: DesktopUpdateChannel) => Promise<DesktopUpdateInstallResult | null>;
     },
@@ -45,6 +85,11 @@ export class MockRuntimeBridge implements RuntimeBridge {
     this.routes = routes;
     this.mode = opts?.mode || 'web';
     this.pickWorkspaceFolder = opts?.pickWorkspaceFolder;
+    this.listProfiles = opts?.listProfiles;
+    this.upsertProfile = opts?.upsertProfile;
+    this.switchProfile = opts?.switchProfile;
+    this.disconnectProfile = opts?.disconnectProfile;
+    this.pairRemoteStation = opts?.pairRemoteStation;
     this.checkForUpdateImpl = opts?.checkForUpdate;
     this.installUpdateImpl = opts?.installUpdate;
   }
