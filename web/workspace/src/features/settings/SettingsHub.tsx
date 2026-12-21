@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
 import type {
   ConfigDocumentResponse,
   ConfigRevision,
   FieldDiff,
+  HubFrame,
   JsonSchemaNode,
   LegacySecretsResponse,
   MeshStatusSummary,
@@ -66,6 +67,8 @@ interface SettingsHubProps {
   personas?: PersonaSummary[];
   nodeTargets?: NodeTarget[];
   projects?: ProjectView[];
+  latestConfigFrame?: HubFrame | null;
+  latestSecurityFrame?: HubFrame | null;
   onProjectsChanged?: () => Promise<void>;
   onOpenNewProject?: () => void;
   onTargetsUpdated?: (targets: NodeTarget[]) => void;
@@ -169,6 +172,8 @@ export function SettingsHub({
   personas = [],
   nodeTargets,
   projects = [],
+  latestConfigFrame = null,
+  latestSecurityFrame = null,
   onProjectsChanged,
   onOpenNewProject,
   onTargetsUpdated,
@@ -186,9 +191,21 @@ export function SettingsHub({
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ kind: 'success' | 'danger'; text: string } | null>(null);
   const [passkeyModal, setPasskeyModal] = useState<PendingPasskeyAction | null>(null);
+  const [formDirty, setFormDirty] = useState(false);
+  const [schemaDirty, setSchemaDirty] = useState(false);
+  const [remoteConfigStale, setRemoteConfigStale] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const dirtyRef = useRef(false);
+  dirtyRef.current = formDirty || schemaDirty || passkeyModal !== null;
+  const activeRevisionRef = useRef<number | null>(null);
+  activeRevisionRef.current = doc?.active_revision ?? null;
+  const lastHandledConfigFrameRef = useRef<HubFrame | null>(null);
 
   useEffect(() => {
     setSection(initialSection);
+    setFormDirty(false);
+    setSchemaDirty(false);
   }, [initialSection]);
 
   const refreshAll = useCallback(async () => {
@@ -214,6 +231,8 @@ export function SettingsHub({
       setRevisions(revList);
       setPasskeys(pkList);
       setAvatarProfiles(avatarList);
+      setRemoteConfigStale(false);
+      setFormDirty(false);
     } catch (err) {
       setNotice({ kind: 'danger', text: err instanceof Error ? err.message : 'Failed to load configuration' });
     } finally {
@@ -225,9 +244,46 @@ export function SettingsHub({
     void refreshAll();
   }, [refreshAll]);
 
+  useEffect(() => {
+    if (!latestConfigFrame || latestConfigFrame === lastHandledConfigFrameRef.current) return;
+    lastHandledConfigFrameRef.current = latestConfigFrame;
+    const frameRev = (latestConfigFrame.payload as { revision?: unknown } | undefined)?.revision;
+    if (typeof frameRev === 'number' && activeRevisionRef.current !== null && frameRev === activeRevisionRef.current) {
+      return;
+    }
+    if (dirtyRef.current) {
+      setRemoteConfigStale(true);
+      return;
+    }
+    void refreshAll();
+  }, [latestConfigFrame, refreshAll]);
+
   const selectSection = (next: SettingsSection) => {
     setSection(next);
+    setFormDirty(false);
+    setSchemaDirty(false);
     onSectionChange?.(next);
+  };
+
+  const handleSettingsContentEdit = (target: EventTarget | null) => {
+    if (!(target instanceof HTMLElement)) return;
+    if (target.closest('[data-schema-panel="true"]')) return;
+    if (target instanceof HTMLInputElement && target.type === 'search') return;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement
+    ) {
+      setFormDirty(true);
+    }
+  };
+
+  const handleSettingsContentSwitchClick = (target: EventTarget | null) => {
+    if (!(target instanceof HTMLElement)) return;
+    if (target.closest('[data-schema-panel="true"]')) return;
+    if (target.closest('[role="switch"]')) {
+      setFormDirty(true);
+    }
   };
 
   const applyWithOptionalPasskey = async (
@@ -711,6 +767,33 @@ export function SettingsHub({
         </div>
       )}
 
+      {remoteConfigStale && (
+        <div className="banner banner-warn" role="status" data-testid="remote-config-stale-banner">
+          <span>Settings updated elsewhere — Reload</span>
+          <div className="row-actions" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                setRemoteConfigStale(false);
+                setFormDirty(false);
+                setSchemaDirty(false);
+                void refreshAll().then(() => {
+                  setReloadNonce((n) => n + 1);
+                  setFormDirty(false);
+                  setSchemaDirty(false);
+                });
+              }}
+            >
+              Reload
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRemoteConfigStale(false)}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {notice && (
         <div className={`banner ${notice.kind === 'success' ? 'banner-success' : 'banner-danger'}`} role="status">
           <span>{notice.text}</span>
@@ -720,6 +803,13 @@ export function SettingsHub({
         </div>
       )}
 
+      <div
+        key={reloadNonce}
+        style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+        onChangeCapture={(e) => handleSettingsContentEdit(e.target)}
+        onInputCapture={(e) => handleSettingsContentEdit(e.target)}
+        onClickCapture={(e) => handleSettingsContentSwitchClick(e.target)}
+      >
       {section === 'projects' ? (
         <ProjectsSettingsScreen
           client={client}
@@ -751,6 +841,7 @@ export function SettingsHub({
               onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
               onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
               onOpenSecretMigration={openSecretsSection}
+              onDirtyChange={setSchemaDirty}
             />
           )}
         </div>
@@ -773,6 +864,7 @@ export function SettingsHub({
               onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
               onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
               onOpenSecretMigration={openSecretsSection}
+              onDirtyChange={setSchemaDirty}
             />
           )}
         </div>
@@ -804,6 +896,7 @@ export function SettingsHub({
                   onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
                   onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
                   onOpenSecretMigration={openSecretsSection}
+                  onDirtyChange={setSchemaDirty}
                 />
               )}
             </div>
@@ -851,6 +944,7 @@ export function SettingsHub({
                   onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
                   onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
                   onOpenSecretMigration={openSecretsSection}
+                  onDirtyChange={setSchemaDirty}
                 />
               )}
             </div>
@@ -904,6 +998,7 @@ export function SettingsHub({
               onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
               onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
               onOpenSecretMigration={openSecretsSection}
+              onDirtyChange={setSchemaDirty}
             />
           )}
 
@@ -914,6 +1009,7 @@ export function SettingsHub({
                 client={client}
                 doc={doc}
                 passkeys={passkeys}
+                latestSecurityFrame={latestSecurityFrame}
                 onApplyPatch={(patch, reason) => applyWithOptionalPasskey(patch, reason)}
                 onRegisterPasskey={handleRegisterPasskey}
               />
@@ -928,6 +1024,7 @@ export function SettingsHub({
                   onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
                   onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
                   onOpenSecretMigration={openSecretsSection}
+                  onDirtyChange={setSchemaDirty}
                 />
               )}
             </div>
@@ -951,6 +1048,7 @@ export function SettingsHub({
                   onValidatePatch={(patch, ms) => client.validatePatch(doc.active_revision, patch, ms)}
                   onApplyPatch={(patch, reason, ms) => applyWithOptionalPasskey(patch, reason, ms)}
                   onOpenSecretMigration={openSecretsSection}
+                  onDirtyChange={setSchemaDirty}
                 />
               )}
             </div>
@@ -980,6 +1078,7 @@ export function SettingsHub({
           )}
         </>
       )}
+      </div>
 
       <PasskeyModal
         open={passkeyModal !== null}

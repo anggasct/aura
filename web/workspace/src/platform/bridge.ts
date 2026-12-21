@@ -5,6 +5,7 @@ import type {
   DesktopProfile,
   DesktopWorkspaceEntry,
   HubFrame,
+  PendingDesktopCrash,
   UnlockProof,
   WebAuthnRequestOptions,
 } from '../api/types';
@@ -189,6 +190,8 @@ export interface RuntimeBridge {
     workspaces: DesktopWorkspaceEntry[];
     primary_station_url?: string;
   }) => Promise<DesktopDeviceRoleSnapshot>;
+  peekPendingCrash?: () => Promise<PendingDesktopCrash | null>;
+  clearPendingCrash?: () => Promise<void>;
 }
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -694,6 +697,10 @@ export class TauriRuntimeBridge implements RuntimeBridge {
   };
 
   pickWorkspaceFolder = () => this.invoke<string | null>('workspace_pick_folder');
+
+  peekPendingCrash = () => this.invoke<PendingDesktopCrash | null>('diagnostics_peek_pending_crash');
+
+  clearPendingCrash = () => this.invoke<void>('diagnostics_clear_pending_crash');
 
   triggerPanicKillSwitch = async (): Promise<void> => {
     await this.invoke('panic_kill_switch', {

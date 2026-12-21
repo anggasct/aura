@@ -328,6 +328,19 @@ export interface ClientErrorReport {
   request_id?: string;
 }
 
+export interface PendingDesktopCrash {
+  client_platform?: string;
+  kind?: string;
+  severity?: string;
+  title: string;
+  message: string;
+  component?: string;
+  app_version?: string;
+  os_version?: string;
+  stack_trace?: string;
+  occurred_at?: string;
+}
+
 export interface ClientErrorIntakeResponse {
   accepted: number;
   deduplicated: number;

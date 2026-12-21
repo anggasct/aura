@@ -177,7 +177,7 @@ pub fn write_pending_crash(
     Ok(())
 }
 
-pub fn take_pending_crash(config_dir: &Path) -> Result<Option<PendingCrashReport>, DesktopError> {
+pub fn peek_pending_crash(config_dir: &Path) -> Result<Option<PendingCrashReport>, DesktopError> {
     let path = pending_crash_path(config_dir);
     let meta = match fs::symlink_metadata(&path) {
         Ok(meta) => meta,
@@ -214,9 +214,9 @@ pub fn take_pending_crash(config_dir: &Path) -> Result<Option<PendingCrashReport
         .map_err(|_| {
             DesktopError::new(ErrorCode::Internal, "failed to read pending crash report")
         })?;
-    let _ = fs::remove_file(&path);
 
     if raw.len() as u64 > MAX_CRASH_FILE_BYTES {
+        let _ = fs::remove_file(&path);
         return Err(DesktopError::new(
             ErrorCode::Internal,
             "pending crash report exceeds size cap",
@@ -224,9 +224,30 @@ pub fn take_pending_crash(config_dir: &Path) -> Result<Option<PendingCrashReport
     }
 
     let report: PendingCrashReport = serde_json::from_slice(&raw).map_err(|_| {
+        let _ = fs::remove_file(&path);
         DesktopError::new(ErrorCode::Internal, "failed to decode pending crash report")
     })?;
     Ok(Some(report))
+}
+
+pub fn clear_pending_crash(config_dir: &Path) -> Result<(), DesktopError> {
+    let path = pending_crash_path(config_dir);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(DesktopError::new(
+            ErrorCode::Internal,
+            "failed to clear pending crash report",
+        )),
+    }
+}
+
+pub fn take_pending_crash(config_dir: &Path) -> Result<Option<PendingCrashReport>, DesktopError> {
+    let report = peek_pending_crash(config_dir)?;
+    if report.is_some() {
+        clear_pending_crash(config_dir)?;
+    }
+    Ok(report)
 }
 
 pub fn install_panic_hook(config_dir: PathBuf) {
@@ -277,5 +298,30 @@ mod tests {
 
         let second = take_pending_crash(dir.path()).expect("second take");
         assert!(second.is_none());
+    }
+
+    #[test]
+    fn peek_preserves_pending_crash_until_clear_succeeds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let report = build_panic_report(
+            "crash at /home/alice/src/main.rs",
+            Some("src/main.rs:10:2"),
+            "frame0",
+        );
+        write_pending_crash(dir.path(), &report).expect("write crash");
+
+        let first = peek_pending_crash(dir.path())
+            .expect("first peek")
+            .expect("crash present on first peek");
+        let second = peek_pending_crash(dir.path())
+            .expect("second peek")
+            .expect("crash preserved until cleared");
+        assert_eq!(first, second);
+
+        clear_pending_crash(dir.path()).expect("clear crash");
+        let after_clear = peek_pending_crash(dir.path()).expect("peek after clear");
+        assert!(after_clear.is_none());
+
+        clear_pending_crash(dir.path()).expect("clear idempotent");
     }
 }

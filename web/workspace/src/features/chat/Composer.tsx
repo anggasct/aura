@@ -162,6 +162,20 @@ export function Composer({
     }
   };
 
+  const handleChangeSessionSecurity = async (patch: {
+    approval_mode?: string | null;
+    sandbox_mode?: string | null;
+    sandbox_ttl?: string;
+  }) => {
+    if (!onChangeSessionSecurity) return;
+    setError(null);
+    try {
+      await onChangeSessionSecurity(patch);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update chat security settings');
+    }
+  };
+
   const handleSend = async () => {
     if (projectBlocked) return;
     if ((!text.trim() && attachments.length === 0) || sending) return;
@@ -472,7 +486,7 @@ export function Composer({
                       type="button"
                       className="segmented-btn"
                       aria-pressed={(sessionApprovalOverride || '') === opt.id}
-                      onClick={() => void onChangeSessionSecurity({ approval_mode: opt.id === '' ? null : opt.id })}
+                      onClick={() => void handleChangeSessionSecurity({ approval_mode: opt.id === '' ? null : opt.id })}
                     >
                       {opt.label}
                     </button>
@@ -495,7 +509,7 @@ export function Composer({
                     type="button"
                     className="segmented-btn"
                     aria-pressed={(sessionSandboxOverride || '') === ''}
-                    onClick={() => void onChangeSessionSecurity({ sandbox_mode: null })}
+                    onClick={() => void handleChangeSessionSecurity({ sandbox_mode: null })}
                   >
                     Inherit
                   </button>
@@ -503,7 +517,7 @@ export function Composer({
                     type="button"
                     className="segmented-btn"
                     aria-pressed={sessionSandboxOverride === 'enforce'}
-                    onClick={() => void onChangeSessionSecurity({ sandbox_mode: 'enforce' })}
+                    onClick={() => void handleChangeSessionSecurity({ sandbox_mode: 'enforce' })}
                   >
                     Enforce
                   </button>
@@ -513,7 +527,7 @@ export function Composer({
                       type="button"
                       className="segmented-btn"
                       aria-pressed={false}
-                      onClick={() => void onChangeSessionSecurity({ sandbox_mode: 'none', sandbox_ttl: ttl })}
+                      onClick={() => void handleChangeSessionSecurity({ sandbox_mode: 'none', sandbox_ttl: ttl })}
                     >
                       Admin {ttl}
                     </button>
