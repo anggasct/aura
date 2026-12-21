@@ -90,3 +90,72 @@ func TestWebLoginCLIOperationAndRedemption(t *testing.T) {
 		t.Fatalf("CLI `aura web login` output missing login_url: %q", rendered)
 	}
 }
+
+func TestWebLoginBaseURLResolution(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		status devices.StatusInfo
+		want   string
+	}{
+		{
+			name:   "explicit public base url",
+			status: devices.StatusInfo{Enabled: true, ListenAddress: "127.0.0.1:8285", PublicBaseURL: "https://aura.kirana.dev/"},
+			want:   "https://aura.kirana.dev/login?mode=recovery",
+		},
+		{
+			name:   "loopback listen address normalizes to localhost",
+			status: devices.StatusInfo{Enabled: true, ListenAddress: "127.0.0.1:41987"},
+			want:   "http://localhost:41987/login?mode=recovery",
+		},
+		{
+			name:   "empty status falls back to relative path",
+			status: devices.StatusInfo{},
+			want:   "/login?mode=recovery",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTestDevicesRig(t)
+			mod, err := devices.New(&devices.ModuleDeps{
+				Store:            rig.store,
+				Identity:         rig.identity,
+				ApprovalCards:    rig.cards,
+				ApprovalResolver: rig.resolver,
+				Status:           tc.status,
+				Clock:            rig.clock.Now,
+			})
+			if err != nil {
+				t.Fatalf("devices.New: %v", err)
+			}
+			opRig := operationtest.NewRig(t, &operationtest.Options{
+				DB:       rig.db,
+				Catalogs: []operation.Catalog{devices.Catalog(), devices.WebCatalog()},
+				Bindings: func(*operationtest.Stubs) []operation.Binding { return mod.Bindings() },
+			})
+			res, err := opRig.Registry.Invoke(t.Context(), "web.login", &operation.Call{
+				Caller: operation.Caller{
+					Surface:     operation.SurfaceCLI,
+					PrincipalID: principal.OwnerID,
+					Class:       principal.ClassOwner,
+					Direct:      true,
+				},
+				Input: json.RawMessage(`{}`),
+			})
+			if err != nil {
+				t.Fatalf("Invoke(web.login): %v", err)
+			}
+			var payload struct {
+				LoginURL string `json:"login_url"`
+			}
+			if err := json.Unmarshal(res.Data, &payload); err != nil {
+				t.Fatalf("unmarshal web.login result: %v", err)
+			}
+			if payload.LoginURL != tc.want {
+				t.Fatalf("login_url = %q, want %q", payload.LoginURL, tc.want)
+			}
+		})
+	}
+}

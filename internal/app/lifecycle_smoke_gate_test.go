@@ -17,11 +17,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -980,6 +983,391 @@ func TestLifecycleSmokeGateSetupClaimImmediateRestartSurvives(t *testing.T) {
 		t.Fatalf("post-restart WS dial /v1/app/realtime: %v", err)
 	}
 	_ = conn.Close(websocket.StatusNormalClosure, "done")
+
+	stop2()
+}
+
+type syncedOutputBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncedOutputBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncedOutputBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func buildRealAuraBinaryForGate(t *testing.T) string {
+	t.Helper()
+	binPath := filepath.Join(t.TempDir(), "aura")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", binPath, "../../cmd/aura")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go build ../../cmd/aura failed: %v\n%s", err, out)
+	}
+	return binPath
+}
+
+func isolatedZeroYAMLEnv(home, dataDir string, extra map[string]string) []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		upper := strings.ToUpper(key)
+		if strings.HasPrefix(upper, "AURA_") ||
+			strings.HasPrefix(upper, "XDG_") ||
+			strings.HasPrefix(upper, "OPENAI_") ||
+			strings.HasPrefix(upper, "ANTHROPIC_") ||
+			strings.HasPrefix(upper, "GEMINI_") ||
+			upper == "HOME" {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env,
+		"HOME="+home,
+		"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
+		"XDG_DATA_HOME="+filepath.Join(home, "share"),
+		"AURA_STORAGE_PATH="+dataDir,
+	)
+	for k, v := range extra {
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
+func startRealAuraSubprocess(t *testing.T, binPath string, env []string) (stop func(), output func() string, exited <-chan error) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), binPath, "server")
+	cmd.Env = env
+	outBuf := &syncedOutputBuffer{}
+	cmd.Stdout = outBuf
+	cmd.Stderr = outBuf
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start aura server subprocess: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+	var stopOnce sync.Once
+	stop = func() {
+		stopOnce.Do(func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Signal(syscall.SIGTERM)
+			}
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+				<-done
+			}
+		})
+	}
+	t.Cleanup(stop)
+	return stop, outBuf.String, done
+}
+
+func extractSetupTokenFromOutput(output, wantPrefix string) (string, bool) {
+	idx := strings.Index(output, wantPrefix)
+	if idx < 0 {
+		return "", false
+	}
+	rest := output[idx:]
+	end := strings.IndexAny(rest, " \t\r\n")
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	parsed, err := url.Parse(rest)
+	if err != nil {
+		return "", false
+	}
+	tok := strings.TrimSpace(parsed.Query().Get("token"))
+	return tok, tok != ""
+}
+
+func waitForHTTPStatus(t *testing.T, client *http.Client, method, targetURL string, wantStatus int, exited <-chan error, output func() string) []byte {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-exited:
+			t.Fatalf("aura server exited prematurely while waiting for %s %s: %v\noutput:\n%s", method, targetURL, err, output())
+		default:
+		}
+		req, err := http.NewRequestWithContext(t.Context(), method, targetURL, http.NoBody)
+		if err != nil {
+			t.Fatalf("NewRequest(%s): %v", targetURL, err)
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			body, readErr := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if readErr == nil && resp.StatusCode == wantStatus {
+				return body
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s %s to return %d\noutput:\n%s", method, targetURL, wantStatus, output())
+	return nil
+}
+
+func TestZeroYAMLRealBinaryFreshBootClaimRestartAndWebLogin(t *testing.T) {
+	ctx := t.Context()
+	binPath := buildRealAuraBinaryForGate(t)
+	llmStub := newLifecycleGateLLMStub(t)
+
+	home := t.TempDir()
+	dataDir := filepath.Join(home, "data")
+	bootstrapAddr := reserveLoopbackAddr(t)
+	healthAddr := reserveLoopbackAddr(t)
+	_, appPort, err := net.SplitHostPort(bootstrapAddr)
+	if err != nil {
+		t.Fatalf("SplitHostPort(%q): %v", bootstrapAddr, err)
+	}
+
+	env1 := isolatedZeroYAMLEnv(home, dataDir, map[string]string{
+		"AURA_BOOTSTRAP_LISTEN": bootstrapAddr,
+		"AURA_HEALTH_LISTEN":    healthAddr,
+	})
+	stop1, output1, exited1 := startRealAuraSubprocess(t, binPath, env1)
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	baseURL := "http://" + bootstrapAddr
+
+	statusBody := waitForHTTPStatus(t, client, http.MethodGet, baseURL+"/v1/app/setup/status", http.StatusOK, exited1, output1)
+	var setupStatus appchannel.SetupStatusResponse
+	if err := json.Unmarshal(statusBody, &setupStatus); err != nil {
+		t.Fatalf("decode setup status: %v", err)
+	}
+	if !setupStatus.Unclaimed || setupStatus.ServerFingerprint == "" || setupStatus.ProtocolVersion != appdevice.ProtocolVersion {
+		t.Fatalf("unexpected setup status: %+v", setupStatus)
+	}
+
+	wantSetupPrefix := "http://localhost:" + appPort + "/setup?token="
+	var setupToken string
+	tokenDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(tokenDeadline) {
+		if tok, ok := extractSetupTokenFromOutput(output1(), wantSetupPrefix); ok {
+			setupToken = tok
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if setupToken == "" {
+		t.Fatalf("setup card output missing %q:\n%s", wantSetupPrefix, output1())
+	}
+
+	skillsDir := filepath.Join(dataDir, "skills")
+	if info, statErr := os.Stat(skillsDir); statErr != nil || !info.IsDir() {
+		t.Fatalf("expected user-writable default skills dir at %q: err=%v", skillsDir, statErr)
+	}
+
+	const identityNonce = "fedcba9876543210fedcba9876543210"
+	identityResp := doE2EJSON(t, client, http.MethodGet, baseURL+"/v1/app/identity?nonce="+identityNonce, "", nil)
+	if identityResp.Status != http.StatusOK {
+		t.Fatalf("GET /v1/app/identity = %d, body=%s", identityResp.Status, identityResp.Body)
+	}
+	var identityBody appdevice.IdentityProof
+	if err := json.Unmarshal(identityResp.Body, &identityBody); err != nil {
+		t.Fatalf("decode identity: %v", err)
+	}
+	if identityBody.Fingerprint != setupStatus.ServerFingerprint || identityBody.Nonce != identityNonce {
+		t.Fatalf("unexpected identity proof: %+v", identityBody)
+	}
+	serverPubBytes, err := base64.StdEncoding.DecodeString(identityBody.PublicKeyEd25519)
+	if err != nil || len(serverPubBytes) != ed25519.PublicKeySize {
+		t.Fatalf("invalid server public key: err=%v len=%d", err, len(serverPubBytes))
+	}
+	if err := appdevice.VerifyIdentityChallenge(ed25519.PublicKey(serverPubBytes), identityNonce, baseURL, identityBody.Signature); err != nil {
+		t.Fatalf("VerifyIdentityChallenge failed: %v", err)
+	}
+
+	ownerPub, ownerPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	claimResp := doE2EJSON(t, client, http.MethodPost, baseURL+"/v1/app/setup/claim", "", appchannel.SetupClaimRequest{
+		SetupToken:   setupToken,
+		DeviceName:   "Real Binary Gate Owner",
+		Platform:     appdevice.PlatformWeb,
+		PublicKeyAlg: appdevice.KeyAlgEd25519,
+		PublicKeyB64: base64.StdEncoding.EncodeToString(ownerPub),
+	})
+	if claimResp.Status != http.StatusOK {
+		t.Fatalf("POST /v1/app/setup/claim = %d, body=%s", claimResp.Status, claimResp.Body)
+	}
+	var claimBody appchannel.SetupClaimResponse
+	if err := json.Unmarshal(claimResp.Body, &claimBody); err != nil {
+		t.Fatalf("decode claim: %v", err)
+	}
+	if claimBody.DeviceID == "" || claimBody.Credential == "" || !slices.Contains(claimBody.Capabilities, appdevice.CapabilityConfigAdmin) {
+		t.Fatalf("unexpected claim response: %+v", claimBody)
+	}
+
+	stop1()
+
+	healthAddr2 := reserveLoopbackAddr(t)
+	env2 := isolatedZeroYAMLEnv(home, dataDir, map[string]string{
+		"AURA_HEALTH_LISTEN": healthAddr2,
+	})
+	stop2, output2, exited2 := startRealAuraSubprocess(t, binPath, env2)
+
+	waitForHTTPStatus(t, client, http.MethodGet, baseURL+"/v1/app/setup/status", http.StatusGone, exited2, output2)
+
+	sessionsResp := doE2EJSON(t, client, http.MethodGet, baseURL+"/v1/app/sessions", claimBody.Credential, nil)
+	if sessionsResp.Status != http.StatusOK {
+		t.Fatalf("post-restart GET /v1/app/sessions = %d, body=%s", sessionsResp.Status, sessionsResp.Body)
+	}
+
+	sandboxResp := doE2EJSON(t, client, http.MethodPost, baseURL+"/v1/app/operations/security.sandbox", claimBody.Credential, map[string]any{
+		"input": map[string]any{"mode": "none", "ttl": "15m"},
+	})
+	if sandboxResp.Status != http.StatusForbidden || !strings.Contains(string(sandboxResp.Body), "unlock_proof_required") {
+		t.Fatalf("POST /v1/app/operations/security.sandbox without proof = %d %s, want 403 unlock_proof_required", sandboxResp.Status, sandboxResp.Body)
+	}
+
+	cfgResp := doE2EJSON(t, client, http.MethodGet, baseURL+"/v1/app/config", claimBody.Credential, nil)
+	if cfgResp.Status != http.StatusOK {
+		t.Fatalf("GET /v1/app/config = %d, body=%s", cfgResp.Status, cfgResp.Body)
+	}
+	var cfgDoc appchannel.ConfigDocumentResponse
+	if err := json.Unmarshal(cfgResp.Body, &cfgDoc); err != nil {
+		t.Fatalf("decode config doc: %v", err)
+	}
+	baseRev := cfgDoc.ActiveRevision
+
+	secretProof := signConfigUnlockProofHTTP(t, client, baseURL, claimBody.Credential, claimBody.DeviceID, ownerPriv, configcontrol.ActionSecretWrite, baseRev, map[string]any{
+		"name":       "real_bin_llm_key",
+		"mesh_scope": configcontrol.MeshScopeGlobal,
+	})
+	secretResp := doE2EJSON(t, client, http.MethodPost, baseURL+"/v1/app/secrets", claimBody.Credential, appchannel.SecretWriteRequest{
+		Name:        "real_bin_llm_key",
+		Value:       "sk-real-bin-live-reload-key",
+		MeshScope:   configcontrol.MeshScopeGlobal,
+		UnlockProof: secretProof,
+	})
+	if secretResp.Status != http.StatusOK {
+		t.Fatalf("POST /v1/app/secrets = %d, body=%s", secretResp.Status, secretResp.Body)
+	}
+
+	singleModelPatch := map[string]any{
+		"models": map[string]any{
+			"definitions": map[string]any{
+				"primary": map[string]any{
+					"protocol":    model.ProtocolOpenAIChatCompat,
+					"model":       "live-reloaded-model",
+					"base_url":    llmStub.URL(),
+					"api_key_ref": "vault://real_bin_llm_key",
+					"capabilities": map[string]any{
+						"streaming":               true,
+						"tools":                   true,
+						"context_tokens":          128000,
+						"tokenizer":               "o200k_base",
+						"egress_zone":             model.EgressZoneLocal,
+						"micros_per_input_token":  1,
+						"micros_per_output_token": 1,
+					},
+				},
+			},
+		},
+	}
+	applyResp := doE2EJSON(t, client, http.MethodPost, baseURL+"/v1/app/config/apply", claimBody.Credential, appchannel.ConfigApplyRequest{
+		BaseRevision: baseRev,
+		Patch:        singleModelPatch,
+		Reason:       "configure single primary model live without restart",
+		UnlockProof:  signConfigUnlockProofHTTP(t, client, baseURL, claimBody.Credential, claimBody.DeviceID, ownerPriv, configcontrol.ActionConfigApply, baseRev, singleModelPatch),
+	})
+	if applyResp.Status != http.StatusOK {
+		t.Fatalf("POST /v1/app/config/apply (single model live) = %d, body=%s", applyResp.Status, applyResp.Body)
+	}
+
+	createSessResp := doE2EJSON(t, client, http.MethodPost, baseURL+"/v1/app/sessions", claimBody.Credential, map[string]any{
+		"agent_id": "main",
+	})
+	if createSessResp.Status != http.StatusCreated {
+		t.Fatalf("POST /v1/app/sessions = %d, body=%s", createSessResp.Status, createSessResp.Body)
+	}
+	var createdSess struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal(createSessResp.Body, &createdSess); err != nil {
+		t.Fatalf("decode session: %v", err)
+	}
+
+	wsConn, wsResp, err := websocket.Dial(ctx, "ws://"+bootstrapAddr+"/v1/app/realtime", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + claimBody.Credential}},
+	})
+	if wsResp != nil && wsResp.Body != nil {
+		_ = wsResp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	defer func() { _ = wsConn.CloseNow() }()
+
+	if _, _, err := wsConn.Read(ctx); err != nil {
+		t.Fatalf("read initial WS frame: %v", err)
+	}
+
+	sendResp := doE2EJSON(t, client, http.MethodPost, baseURL+"/v1/app/sessions/"+createdSess.Session.ID+"/messages", claimBody.Credential, map[string]any{
+		"text": "Hello after live model reload.",
+	})
+	if sendResp.Status != http.StatusAccepted {
+		t.Fatalf("POST /v1/app/sessions/.../messages = %d, body=%s", sendResp.Status, sendResp.Body)
+	}
+
+	wsReadCtx, wsReadCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer wsReadCancel()
+	sawCompleted := false
+	for !sawCompleted {
+		_, frameBytes, rErr := wsConn.Read(wsReadCtx)
+		if rErr != nil {
+			t.Fatalf("read WS frame waiting for live-reload turn.completed: %v\nserver output:\n%s", rErr, output2())
+		}
+		var frame turn.HubFrame
+		if err := json.Unmarshal(frameBytes, &frame); err != nil {
+			continue
+		}
+		if frame.SessionID == createdSess.Session.ID && frame.Type == turn.EventKindTurnFailed {
+			t.Fatalf("live-reload turn failed on WS: %s", frameBytes)
+		}
+		if frame.SessionID == createdSess.Session.ID && frame.Type == turn.EventKindTurnCompleted {
+			sawCompleted = true
+		}
+	}
+	reqs, auths := llmStub.snapshot()
+	if len(reqs) == 0 || auths[0] != "Bearer sk-real-bin-live-reload-key" {
+		t.Fatalf("unexpected stub LLM calls after live reload: count=%d auths=%v", len(reqs), auths)
+	}
+
+	webLoginCmd := exec.CommandContext(ctx, binPath, "web", "login")
+	webLoginCmd.Env = isolatedZeroYAMLEnv(home, dataDir, nil)
+	webLoginOut, err := webLoginCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("aura web login failed: %v\n%s", err, webLoginOut)
+	}
+	wantLoginURL := "http://localhost:" + appPort + "/login?mode=recovery"
+	if !strings.Contains(string(webLoginOut), wantLoginURL) {
+		t.Fatalf("aura web login output missing %q:\n%s", wantLoginURL, webLoginOut)
+	}
+	if strings.Contains(string(webLoginOut), "127.0.0.1:8285") {
+		t.Fatalf("aura web login printed hardcoded fallback 127.0.0.1:8285:\n%s", webLoginOut)
+	}
 
 	stop2()
 }

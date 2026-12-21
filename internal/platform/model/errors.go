@@ -137,6 +137,10 @@ var (
 	ErrStreamTruncated  = errors.New("model: stream ended before the terminal event")
 )
 
+func NoModelConfiguredError() error {
+	return newError(ErrorCodeNotFound, "", "", "no model configured yet — configure a provider in Settings -> Models")
+}
+
 func newError(code ErrorCode, model, capability, detail string) error {
 	return fault.New(code, subject(model, capability, detail))
 }

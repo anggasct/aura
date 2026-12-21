@@ -130,6 +130,21 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	sqlitePaths := map[string]bool{}
+	if !opts.SafeMode {
+		sqlitePaths = collectLeafPaths(overlayMap)
+	}
+	explicitPaths := make(map[string]bool, len(yamlPaths)+len(sqlitePaths)+len(domainPaths))
+	for p := range yamlPaths {
+		explicitPaths[p] = true
+	}
+	for p := range sqlitePaths {
+		explicitPaths[p] = true
+	}
+	for p := range domainPaths {
+		explicitPaths[p] = true
+	}
+	doc.explicitPaths = explicitPaths
 	if version, vErr := doc.version(); vErr != nil {
 		return nil, vErr
 	} else if err := checkVersion(version); err != nil {
@@ -143,7 +158,7 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 	if err := checkVersion(cfg.Version); err != nil {
 		return nil, positionProblems(doc, err)
 	}
-	deriveDefaults(cfg)
+	deriveDefaults(cfg, doc)
 	if !doc.setByFileOrEnvironment("replay.max_transcript_bytes") && cfg.Storage.ArtifactQuota > 0 && cfg.Replay.MaxTranscriptBytes > cfg.Storage.ArtifactQuota {
 		cfg.Replay.MaxTranscriptBytes = cfg.Storage.ArtifactQuota
 	}
@@ -174,11 +189,6 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 		if match := environment.resolve(name); match.outcome == envSet {
 			envPaths[match.path] = true
 		}
-	}
-
-	sqlitePaths := map[string]bool{}
-	if !opts.SafeMode {
-		sqlitePaths = collectLeafPaths(overlayMap)
 	}
 
 	pendingSet := make(map[string]bool, len(opts.PendingRestartFields))

@@ -301,11 +301,14 @@ func ResolveRouteTarget(models Config, routes map[string]ModelRoute, route strin
 				return mapped, def.Model, nil
 			}
 		}
+		if len(models.Definitions) == 0 && len(routes) == 0 {
+			return "", "", NoModelConfiguredError()
+		}
 		return "", "", fmt.Errorf("unknown model route %q", trimmed)
 	}
 	defID, target, ok := ResolveDefaultTarget(models, routes)
 	if !ok {
-		return "", "", errors.New("no default model is configured")
+		return "", "", NoModelConfiguredError()
 	}
 	return defID, target, nil
 }

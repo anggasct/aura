@@ -147,6 +147,9 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 	if err != nil {
 		return LoadResult{}, err
 	}
+	if !explicit {
+		doc.explicitPaths = map[string]bool{}
+	}
 	version, err := doc.version()
 	if err != nil {
 		return LoadResult{}, err
@@ -161,12 +164,8 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 	if err := checkVersion(cfg.Version); err != nil {
 		return LoadResult{}, positionProblems(doc, err)
 	}
-	deriveDefaults(cfg)
-	replayExplicit := doc.setByFileOrEnvironment("replay.max_transcript_bytes")
-	if !explicit {
-		_, replayExplicit = environmentVariableFor("replay.max_transcript_bytes")
-	}
-	if !replayExplicit && cfg.Storage.ArtifactQuota > 0 && cfg.Replay.MaxTranscriptBytes > cfg.Storage.ArtifactQuota {
+	deriveDefaults(cfg, doc)
+	if !doc.setByFileOrEnvironment("replay.max_transcript_bytes") && cfg.Storage.ArtifactQuota > 0 && cfg.Replay.MaxTranscriptBytes > cfg.Storage.ArtifactQuota {
 		cfg.Replay.MaxTranscriptBytes = cfg.Storage.ArtifactQuota
 	}
 	if err := validateLoaded(cfg, doc, options.Build); err != nil {
