@@ -6,13 +6,17 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/secret"
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 )
 
 func openTestDB(t *testing.T) *sql.DB {
@@ -162,5 +166,94 @@ func TestStoreRevisionConcurrencyChallengeAndSecrets(t *testing.T) {
 	}
 	if memVault.Contains("sk-secret-canary-123") {
 		t.Fatal("in-memory vault still contains deleted secret")
+	}
+}
+
+func TestClaimSetupOwnerPersistsAppChannelEnabledInConfigActive(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	dbPath := filepath.Join(t.TempDir(), "aura.db")
+	sqlitetest.Seed(t, dbPath, durablesqlite.Schema(), appdevice.Schema(), Schema())
+	db, err := dbsqlite.Open(ctx, dbPath, dbsqlite.Options{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	identity, err := appdevice.LoadOrCreateIdentity(t.TempDir())
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
+	deviceStore := appdevice.NewStore(&appdevice.StoreOptions{
+		DB:       db,
+		Identity: identity,
+		Clock:    clock,
+	})
+	store, err := NewStore(db, StoreOptions{Clock: clock})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	if _, _, err := store.CommitRevision(ctx, &CommitRequest{
+		BaseRevision:     0,
+		MeshScope:        MeshScopeGlobal,
+		PatchJSON:        `{"logging":{"level":"debug"}}`,
+		SnapshotJSON:     `{"logging":{"level":"debug"}}`,
+		TierApplied:      1,
+		ActorPrincipalID: "owner",
+	}); err != nil {
+		t.Fatalf("seed prior revision: %v", err)
+	}
+
+	token, _, err := store.IssueSetupToken(ctx)
+	if err != nil {
+		t.Fatalf("IssueSetupToken: %v", err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	res, err := store.ClaimSetupOwner(ctx, deviceStore, &SetupClaimInput{
+		SetupToken:   token,
+		DeviceName:   "Owner Phone",
+		Platform:     appdevice.PlatformIOS,
+		PublicKeyAlg: appdevice.KeyAlgEd25519,
+		PublicKeyB64: base64.StdEncoding.EncodeToString(pub),
+	})
+	if err != nil {
+		t.Fatalf("ClaimSetupOwner: %v", err)
+	}
+	if res.Device == nil || res.Device.ID == "" {
+		t.Fatalf("unexpected claim result: %+v", res)
+	}
+
+	active, rev, err := store.Active(ctx)
+	if err != nil {
+		t.Fatalf("Active: %v", err)
+	}
+	if active.ActiveRevision != 2 || rev == nil {
+		t.Fatalf("ActiveRevision = %d rev=%v, want 2", active.ActiveRevision, rev)
+	}
+	if rev.MeshScope != MeshScopeNodeLocal || rev.RestartRequired {
+		t.Fatalf("rev = %+v, want node_local and restart_required=false", rev)
+	}
+	var snap map[string]any
+	if err := json.Unmarshal([]byte(rev.SnapshotJSON), &snap); err != nil {
+		t.Fatalf("unmarshal snapshot: %v", err)
+	}
+	loggingMap, _ := snap["logging"].(map[string]any)
+	if loggingMap["level"] != "debug" {
+		t.Fatalf("prior logging.level lost: %+v", snap)
+	}
+	channelsMap, _ := snap["channels"].(map[string]any)
+	appMap, _ := channelsMap["app"].(map[string]any)
+	if enabled, _ := appMap["enabled"].(bool); !enabled {
+		t.Fatalf("channels.app.enabled = %v, want true in snapshot %s", appMap["enabled"], rev.SnapshotJSON)
+	}
+	if baseURL, _ := appMap["public_base_url"].(string); baseURL != "http://127.0.0.1:8285" {
+		t.Fatalf("channels.app.public_base_url = %q, want http://127.0.0.1:8285 in snapshot %s", baseURL, rev.SnapshotJSON)
 	}
 }

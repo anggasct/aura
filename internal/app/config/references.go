@@ -29,7 +29,7 @@ func validateReferences(cfg *Config, doc *document) error {
 		modelRouteReferenceProblems(cfg.ModelRoutes, cfg.Models),
 		adaptiveRoutingReferenceProblems(&cfg.Models, cfg.ModelRoutes, cfg.Agents),
 		privacyReferenceProblems(cfg),
-		validateRouting(cfg.Models, doc),
+		validateRouting(cfg.Models, cfg.ModelRoutes, doc),
 		webhookListenProblem(&cfg.Webhook, cfg.Health.Listen),
 		appListenProblem(cfg),
 		webhookTriggerProblems(&cfg.Webhook, &cfg.Broadcast),

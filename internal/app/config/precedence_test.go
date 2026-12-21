@@ -1,9 +1,18 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	appchannel "github.com/anggasct/aura/internal/channels/app"
+	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
+	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/security"
+	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 )
 
 func TestConfigPrecedenceFiveLayersAndProvenance(t *testing.T) {
@@ -180,5 +189,93 @@ func TestConfigClassifyNewMapSubtreesAndParentDeletionLocks(t *testing.T) {
 	}
 	if !newProviderPlan.BiometricRequired {
 		t.Fatalf("adding new models.providers.evil.base_url must require biometric step-up: %+v", newProviderPlan)
+	}
+}
+
+func TestLoadEffectivePersonaSoulFileExportImportRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := t.TempDir()
+	personasDir := filepath.Join(dir, "personas")
+	if err := os.MkdirAll(personasDir, 0o700); err != nil {
+		t.Fatalf("mkdir personas: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(personasDir, "kuma.md"), []byte("You are Kuma, calm and direct.\n"), 0o600); err != nil {
+		t.Fatalf("write soul file: %v", err)
+	}
+	cfgPath := filepath.Join(dir, "config.yaml")
+	baseYAML := "version: 1\nagents:\n  definitions:\n    - id: kuma\n      description: Casual assistant\n      soul_file: personas/kuma.md\n"
+	if err := os.WriteFile(cfgPath, []byte(baseYAML), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	eff, err := LoadEffective(&EffectiveOptions{BaseYAMLPath: cfgPath})
+	if err != nil {
+		t.Fatalf("LoadEffective: %v", err)
+	}
+	if eff.Config.Agents == nil || len(eff.Config.Agents.Definitions) != 1 {
+		t.Fatalf("unexpected agents config: %+v", eff.Config.Agents)
+	}
+	if got := eff.Config.Agents.Definitions[0].Soul; got != "You are Kuma, calm and direct." {
+		t.Fatalf("runtime Soul = %q, want loaded text", got)
+	}
+	agentsMap, _ := eff.EffectiveMap["agents"].(map[string]any)
+	defs, _ := agentsMap["definitions"].([]any)
+	if len(defs) != 1 {
+		t.Fatalf("EffectiveMap agents.definitions len = %d, want 1", len(defs))
+	}
+	defMap, _ := defs[0].(map[string]any)
+	if defMap["soul_file"] != "personas/kuma.md" {
+		t.Fatalf("EffectiveMap soul_file = %v, want personas/kuma.md", defMap["soul_file"])
+	}
+	if soulVal, exists := defMap["soul"]; exists {
+		if soulStr, ok := soulVal.(string); !ok || strings.TrimSpace(soulStr) != "" {
+			t.Fatalf("EffectiveMap unexpectedly emitted loaded soul alongside soul_file: %+v", defMap)
+		}
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "aura.db")
+	sqlitetest.Seed(t, dbPath, durablesqlite.Schema(), appdevice.Schema(), configcontrol.Schema())
+	db, err := dbsqlite.Open(ctx, dbPath, dbsqlite.Options{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	store, err := configcontrol.NewStore(db, configcontrol.StoreOptions{})
+	if err != nil {
+		t.Fatalf("configcontrol.NewStore: %v", err)
+	}
+	svc, err := NewControlService(&ControlServiceOptions{
+		BaseYAMLPath: cfgPath,
+		Store:        store,
+	})
+	if err != nil {
+		t.Fatalf("NewControlService: %v", err)
+	}
+
+	exported, rev, err := svc.ExportYAML(ctx)
+	if err != nil {
+		t.Fatalf("ExportYAML: %v", err)
+	}
+	exportedStr := string(exported)
+	if !strings.Contains(exportedStr, "soul_file: personas/kuma.md") {
+		t.Fatalf("exported YAML missing soul_file:\n%s", exportedStr)
+	}
+	if strings.Contains(exportedStr, "You are Kuma, calm and direct.") {
+		t.Fatalf("exported YAML must not inline loaded soul text when soul_file is set:\n%s", exportedStr)
+	}
+
+	editedYAML := strings.Replace(exportedStr, "Casual assistant", "Updated assistant", 1)
+	imported, err := svc.ImportYAML(ctx, nil, appchannel.ConfigImportRequest{
+		BaseRevision: rev,
+		YAML:         editedYAML,
+		Reason:       "round-trip persona edit",
+	})
+	if err != nil {
+		t.Fatalf("ImportYAML round-trip failed: %v", err)
+	}
+	if imported.ActiveRevision != 1 {
+		t.Fatalf("ActiveRevision = %d, want 1", imported.ActiveRevision)
 	}
 }

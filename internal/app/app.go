@@ -403,6 +403,10 @@ func runStatusCommand(cmd *cobra.Command, gf *GlobalFlags, flags StatusCommandFl
 	if err != nil {
 		return clikit.NewExitCodeError(health.ExitCommand, err)
 	}
+	if !gf.SafeMode && os.Getenv("AURA_SAFE_MODE") != "1" {
+		cleanup := applyReadOnlyConfigOverlay(cmd.Context(), &loaded)
+		defer cleanup()
+	}
 	if flags.Probe != "" {
 		if flags.Offline || flags.AsJSON {
 			return clikit.NewExitCodeError(health.ExitCommand, errors.New("--probe cannot be combined with --offline or --json"))
@@ -1995,11 +1999,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		b.logger,
 	)
 	s.durableApprovals.httpEnabled = cfg.Channels.HTTP.Enabled
-	if shouldEnableUnclaimedSetupMode(ctx, db, b.result, cfg) {
-		cfg.Channels.App.Enabled = true
-		if listen := resolveBootstrapListenAddress(cfg); listen != "" {
-			cfg.Channels.App.ListenAddress = listen
-		}
+	if applyAppChannelBootstrapPolicy(ctx, db, b.result, cfg) {
 		s.unclaimedSetupMode = true
 	}
 	s.durableApprovals.appEnabled = cfg.Channels.App.Enabled

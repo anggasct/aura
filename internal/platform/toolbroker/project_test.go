@@ -274,3 +274,137 @@ func TestProjectReadOnlyAndApprovalDigestBinding(t *testing.T) {
 		}
 	})
 }
+
+func TestProjectMultiEditGeneralAdminAndMultiRootReadOnly(t *testing.T) {
+	t.Parallel()
+
+	t.Run("general unconfined allows absolute multi_edit paths and rejects relative or empty edits", func(t *testing.T) {
+		dir := t.TempDir()
+		fileA := filepath.Join(dir, "a.txt")
+		fileB := filepath.Join(dir, "b.txt")
+
+		broker, err := New(&Options{
+			HostCapabilities: capabilitytest.All(t).Active(),
+			Unconfined:       func(context.Context, principal.Class, turn.Origin) bool { return true },
+			ProjectResolver: staticProjectResolver{resolve: func(context.Context, *ToolRequest) (*turn.ExecutionTarget, bool, error) {
+				return nil, false, nil
+			}},
+			ApprovalDecider: func(context.Context, *ApprovalPrompt) (bool, error) { return true, nil },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		registerProjectTestTool(t, broker, "multi_edit", tools.RiskChange, true)
+
+		absPayload, _ := json.Marshal(map[string]any{
+			"edits": []map[string]any{
+				{"path": fileA, "target": "old", "replacement": "new"},
+				{"path": fileB, "target": "old", "replacement": "new"},
+			},
+		})
+		reqAbs := brokerRequest("multi_edit", string(absPayload))
+		reqAbs.PrincipalClass = principal.ClassOwner
+		if _, err := broker.Execute(t.Context(), reqAbs); err != nil {
+			t.Fatalf("general unconfined multi_edit with absolute paths failed: %v", err)
+		}
+
+		mixedPayload, _ := json.Marshal(map[string]any{
+			"edits": []map[string]any{
+				{"path": fileA, "target": "old", "replacement": "new"},
+				{"path": "relative.txt", "target": "old", "replacement": "new"},
+			},
+		})
+		reqMixed := brokerRequest("multi_edit", string(mixedPayload))
+		reqMixed.PrincipalClass = principal.ClassOwner
+		if _, err := broker.Execute(t.Context(), reqMixed); err == nil || !fault.HasCode(err, ResultPolicyDenied) {
+			t.Fatalf("general unconfined multi_edit with relative edit err = %v, want policy_denied", err)
+		}
+
+		reqEmpty := brokerRequest("multi_edit", `{"edits":[]}`)
+		reqEmpty.PrincipalClass = principal.ClassOwner
+		if _, err := broker.Execute(t.Context(), reqEmpty); err == nil || !fault.HasCode(err, ResultPolicyDenied) {
+			t.Fatalf("general unconfined multi_edit with empty edits err = %v, want policy_denied", err)
+		}
+	})
+
+	t.Run("multi-root project rejects secondary read-only folder before approval prompt", func(t *testing.T) {
+		codeDir := t.TempDir()
+		docsDir := t.TempDir()
+		testsDir := t.TempDir()
+
+		currentTarget := &turn.ExecutionTarget{
+			ProjectID:   "prj-multi",
+			Mode:        turn.ExecutionTargetModeStation,
+			ProjectSlug: "multi",
+			ProjectName: "Multi",
+			Folders: []turn.ResolvedProjectFolder{
+				{ID: "fld-code", Alias: "code", Location: turn.ExecutionTargetModeStation, RootPath: codeDir, ReadOnly: false, IsPrimary: true, RootDigest: "d-code"},
+				{ID: "fld-docs", Alias: "docs", Location: turn.ExecutionTargetModeStation, RootPath: docsDir, ReadOnly: true, IsPrimary: false, RootDigest: "d-docs"},
+				{ID: "fld-tests", Alias: "tests", Location: turn.ExecutionTargetModeStation, RootPath: testsDir, ReadOnly: false, IsPrimary: false, RootDigest: "d-tests"},
+			},
+		}
+
+		promptCount := 0
+		broker, err := New(&Options{
+			HostCapabilities: capabilitytest.All(t).Active(),
+			ProjectResolver: staticProjectResolver{resolve: func(context.Context, *ToolRequest) (*turn.ExecutionTarget, bool, error) {
+				return currentTarget.Clone(), true, nil
+			}},
+			ApprovalDecider: func(context.Context, *ApprovalPrompt) (bool, error) {
+				promptCount++
+				return true, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		registerProjectTestTool(t, broker, "multi_edit", tools.RiskChange, true)
+
+		byAliasPayload, _ := json.Marshal(map[string]any{
+			"edits": []map[string]any{
+				{"folder": "code", "path": "main.go", "target": "a", "replacement": "b"},
+				{"folder": "docs", "path": "spec.md", "target": "c", "replacement": "d"},
+			},
+		})
+		reqByAlias := brokerRequest("multi_edit", string(byAliasPayload))
+		reqByAlias.PrincipalClass = principal.ClassOwner
+		_, err = broker.Execute(t.Context(), reqByAlias)
+		if err == nil || !fault.HasCode(err, ResultPolicyDenied) || !strings.Contains(err.Error(), "read-only") {
+			t.Fatalf("secondary RO folder by alias err = %v, want project_read_only", err)
+		}
+		if promptCount != 0 {
+			t.Fatalf("secondary RO folder prompted %d times, want 0", promptCount)
+		}
+
+		byAbsPayload, _ := json.Marshal(map[string]any{
+			"edits": []map[string]any{
+				{"path": "main.go", "target": "a", "replacement": "b"},
+				{"path": filepath.Join(docsDir, "spec.md"), "target": "c", "replacement": "d"},
+			},
+		})
+		reqByAbs := brokerRequest("multi_edit", string(byAbsPayload))
+		reqByAbs.PrincipalClass = principal.ClassOwner
+		_, err = broker.Execute(t.Context(), reqByAbs)
+		if err == nil || !fault.HasCode(err, ResultPolicyDenied) || !strings.Contains(err.Error(), "read-only") {
+			t.Fatalf("secondary RO folder by absolute path err = %v, want project_read_only", err)
+		}
+		if promptCount != 0 {
+			t.Fatalf("secondary RO folder by abs path prompted %d times, want 0", promptCount)
+		}
+
+		rwPayload, _ := json.Marshal(map[string]any{
+			"edits": []map[string]any{
+				{"folder": "code", "path": "main.go", "target": "a", "replacement": "b"},
+				{"folder": "tests", "path": "main_test.go", "target": "c", "replacement": "d"},
+			},
+		})
+		reqRW := brokerRequest("multi_edit", string(rwPayload))
+		reqRW.PrincipalClass = principal.ClassOwner
+		if _, err := broker.Execute(t.Context(), reqRW); err != nil {
+			t.Fatalf("multi_edit across two RW folders failed: %v", err)
+		}
+		if promptCount != 1 {
+			t.Fatalf("RW multi_edit prompted %d times, want 1", promptCount)
+		}
+	})
+}
