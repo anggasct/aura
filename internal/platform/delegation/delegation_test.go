@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -1223,5 +1224,119 @@ func TestDelegationSchemaMigrationAndCatalogGolden(t *testing.T) {
 	rev := byID[delegation.OperationRevoke]
 	if rev.Exposure != operation.ExposureOwner || rev.Risk != operation.RiskChange || rev.Commit != operation.CommitTransactional || !rev.ReachesNetwork {
 		t.Fatalf("unexpected revoke descriptor: %+v", rev)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type closeTrackingBody struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (b *closeTrackingBody) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+func TestProxyDoRejectsResponseWhenRevokedConcurrentlyWithRoundTrip(t *testing.T) {
+	inFlight := make(chan struct{})
+	body := &closeTrackingBody{Reader: strings.NewReader(`{"ok":true}`)}
+
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			close(inFlight)
+			<-req.Context().Done()
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       body,
+				Request:    req,
+			}, nil
+		}),
+	}
+
+	vault := secret.New()
+	vault.Set("legacy_token", "proxy_secret_value")
+
+	broker, err := delegation.NewTokenExchangeBroker(&delegation.BrokerOptions{
+		Config:     delegation.Default(),
+		Vault:      vault,
+		HTTPClient: httpClient,
+		Logger:     slog.New(slog.DiscardHandler),
+		Resolver: staticResolver{
+			ips: map[string][]net.IP{
+				"api.example.test": {net.ParseIP("93.184.216.34")},
+			},
+		},
+		Connectors: map[string]delegation.ConnectorConfig{
+			"legacy": {
+				Name:                   "legacy",
+				Audience:               "https://api.example.test",
+				SupportsRFC8693:        false,
+				UpstreamProxyVaultName: "legacy_token",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewTokenExchangeBroker: %v", err)
+	}
+
+	store, _ := newTestStore(t, func(o *delegation.StoreOptions) {
+		o.CancelHook = broker
+	})
+	grant, err := store.IssueGrant(t.Context(), &delegation.IssueGrantRequest{
+		OwnerID:  principal.OwnerID,
+		ActorID:  "agent:planner",
+		Audience: "https://api.example.test",
+		Scopes:   []string{"legacy:read"},
+		TaskID:   "task-race",
+		TTL:      15 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("IssueGrant: %v", err)
+	}
+	exRes, err := broker.Exchange(t.Context(), &delegation.ExchangeRequest{
+		OwnerID:   principal.OwnerID,
+		GrantID:   grant.ID,
+		Connector: "legacy",
+		Scopes:    []string{"legacy:read"},
+	})
+	if err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example.test/api/slow", http.NoBody)
+		if reqErr != nil {
+			errCh <- reqErr
+			return
+		}
+		resp, doErr := broker.ProxyDo(t.Context(), grant.ID, exRes.ProxyHandleID, req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		errCh <- doErr
+	}()
+
+	<-inFlight
+	if _, err := store.RevokeGrant(t.Context(), grant.ID); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
+
+	gotErr := <-errCh
+	if !fault.HasCode(gotErr, delegation.ErrorCodeTokenRevoked) {
+		t.Fatalf("ProxyDo err = %v, want %s", gotErr, delegation.ErrorCodeTokenRevoked)
+	}
+	if !errors.Is(gotErr, context.Canceled) {
+		t.Fatalf("ProxyDo err = %v, want cause %v", gotErr, context.Canceled)
+	}
+	if !body.closed.Load() {
+		t.Fatalf("expected cancelled response body to be closed")
 	}
 }

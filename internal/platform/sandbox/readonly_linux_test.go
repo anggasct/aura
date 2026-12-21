@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func TestProfileReadOnlyBlocksWorkspaceWrites(t *testing.T) {
 			MaxOutputBytes: 4096,
 		},
 	}
-	res, runErr := Run(t.Context(), spec, "/bin/sh", "-c", "touch blocked.txt")
+	res, runErr := Run(t.Context(), spec, "/bin/sh", "-c", "printf 'nope' > blocked.txt")
 	if Require(primitives) != nil {
 		if !fault.HasCode(runErr, ErrorCodeSandboxUnavailable) {
 			t.Fatalf("Run without primitives = %v, want %s", runErr, ErrorCodeSandboxUnavailable)
@@ -53,8 +54,8 @@ func TestProfileReadOnlyBlocksWorkspaceWrites(t *testing.T) {
 	if runErr != nil {
 		t.Fatalf("Run(ProfileReadOnly): %v", runErr)
 	}
-	if res.ExitCode == 0 {
-		t.Fatalf("write inside ProfileReadOnly unexpectedly succeeded (exit 0)")
+	if res.ExitCode == 0 || res.Signal != 0 || res.ExitCode == 128+int(unix.SIGSYS) {
+		t.Fatalf("unexpected ProfileReadOnly write result: exit=%d signal=%d stderr=%q", res.ExitCode, res.Signal, res.Stderr)
 	}
 	if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
 		t.Fatalf("blocked.txt should not exist after ProfileReadOnly write attempt (stat err: %v)", statErr)
@@ -104,6 +105,45 @@ func TestWorkingDirReadOnlyMixedMultiRootLandlockHelper(t *testing.T) {
 
 	if err := os.WriteFile(filepath.Join(outside, "mutated.txt"), []byte("nope"), 0o600); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("write outside/mutated.txt = %v, want permission denied", err)
+	}
+}
+
+func mixedMultiRootShellScript(code, outside string) string {
+	return "IFS= read -r line < readme.txt; [ -n \"$line\" ] && printf '%s' \"$line\" && printf 'run-ok' > '" +
+		filepath.Join(code, "run.txt") +
+		"' && ! (printf 'nope' > blocked.txt) 2>/dev/null && ! (exec < '" +
+		filepath.Join(outside, "secret.txt") +
+		"') 2>/dev/null"
+}
+
+func TestWorkingDirReadOnlyMixedMultiRootShellHelper(t *testing.T) {
+	if os.Getenv("AURA_LANDLOCK_MIXED_SHELL_HELPER") != "1" {
+		return
+	}
+	runtime.LockOSThread()
+	docs := os.Getenv("AURA_LL_DOCS")
+	code := os.Getenv("AURA_LL_CODE")
+	outside := os.Getenv("AURA_LL_OUTSIDE")
+
+	t.Chdir(docs)
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		t.Fatalf("PR_SET_NO_NEW_PRIVS: %v", err)
+	}
+	spec := &Spec{
+		Profile:            ProfileBase,
+		WorkingDir:         docs,
+		WorkingDirReadOnly: true,
+		ReadWritePaths:     []string{code},
+	}
+	if err := applyLandlock(spec); err != nil {
+		t.Fatalf("applyLandlock: %v", err)
+	}
+	if err := applySeccomp(ProfileBase); err != nil {
+		t.Fatalf("applySeccomp: %v", err)
+	}
+	script := mixedMultiRootShellScript(code, outside)
+	if err := unix.Exec("/bin/sh", []string{"/bin/sh", "-c", script}, []string{"PATH=/usr/bin:/bin"}); err != nil {
+		t.Fatalf("exec /bin/sh: %v", err)
 	}
 }
 
@@ -180,6 +220,34 @@ func TestWorkingDirReadOnlyMixedMultiRootLandlock(t *testing.T) {
 		}
 	})
 
+	t.Run("kernel landlock and base seccomp execute mixed RO/RW shell script", func(t *testing.T) {
+		if !landlockAvailable() || !seccompAvailable() {
+			return
+		}
+		shellCode := t.TempDir()
+		cmd := exec.CommandContext(t.Context(), "/proc/self/exe", "-test.run=^TestWorkingDirReadOnlyMixedMultiRootShellHelper$")
+		cmd.Env = append(os.Environ(),
+			"AURA_LANDLOCK_MIXED_SHELL_HELPER=1",
+			"AURA_LL_DOCS="+docs,
+			"AURA_LL_CODE="+shellCode,
+			"AURA_LL_OUTSIDE="+outside,
+		)
+		out, runErr := cmd.CombinedOutput()
+		if runErr != nil {
+			t.Fatalf("landlock+seccomp shell helper failed: %v\n%s", runErr, string(out))
+		}
+		if !strings.Contains(string(out), "docs-canary") {
+			t.Fatalf("shell helper output = %q, want docs-canary", string(out))
+		}
+		if _, statErr := os.Stat(filepath.Join(docs, "blocked.txt")); !os.IsNotExist(statErr) {
+			t.Fatalf("docs/blocked.txt should not exist (stat err: %v)", statErr)
+		}
+		gotRun, err := os.ReadFile(filepath.Join(shellCode, "run.txt"))
+		if err != nil || string(gotRun) != "run-ok" {
+			t.Fatalf("shellCode/run.txt = (%q, %v), want %q", string(gotRun), err, "run-ok")
+		}
+	})
+
 	t.Run("full Run enforces WorkingDirReadOnly when host primitives exist", func(t *testing.T) {
 		primitives, err := Negotiate()
 		if err != nil {
@@ -196,7 +264,7 @@ func TestWorkingDirReadOnlyMixedMultiRootLandlock(t *testing.T) {
 				MaxOutputBytes: 4096,
 			},
 		}
-		script := "cat readme.txt && printf 'run-ok' > '" + filepath.Join(code, "run.txt") + "' && ! touch blocked.txt && ! cat '" + filepath.Join(outside, "secret.txt") + "'"
+		script := mixedMultiRootShellScript(code, outside)
 		res, runErr := Run(t.Context(), runSpec, "/bin/sh", "-c", script)
 		if Require(primitives) != nil {
 			if !fault.HasCode(runErr, ErrorCodeSandboxUnavailable) {
@@ -207,8 +275,8 @@ func TestWorkingDirReadOnlyMixedMultiRootLandlock(t *testing.T) {
 		if runErr != nil {
 			t.Fatalf("Run(WorkingDirReadOnly): %v", runErr)
 		}
-		if res.ExitCode != 0 || !strings.Contains(res.Stdout, "docs-canary") {
-			t.Fatalf("unexpected Run result: exit=%d stdout=%q stderr=%q", res.ExitCode, res.Stdout, res.Stderr)
+		if res.Signal != 0 || res.ExitCode != 0 || !strings.Contains(res.Stdout, "docs-canary") {
+			t.Fatalf("unexpected Run result: exit=%d signal=%d stdout=%q stderr=%q", res.ExitCode, res.Signal, res.Stdout, res.Stderr)
 		}
 		if _, statErr := os.Stat(filepath.Join(docs, "blocked.txt")); !os.IsNotExist(statErr) {
 			t.Fatalf("docs/blocked.txt should not exist (stat err: %v)", statErr)

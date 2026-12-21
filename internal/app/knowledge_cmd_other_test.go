@@ -64,12 +64,12 @@ func TestKBRefreshFailsClosedOnWorkspaceFilesWithoutLinux(t *testing.T) {
 	if err != nil {
 		t.Fatalf("refresh: %v (%s)", err, out)
 	}
-	if !strings.Contains(out, "failed: policy.md (source_unavailable)") || !strings.Contains(out, "unchanged: faq.md") {
+	if !strings.Contains(out, "failed: policy.md (policy_denied)") || !strings.Contains(out, "unchanged: faq.md") {
 		t.Fatalf("refresh output = %q, want the workspace file refused and the attachment unchanged", out)
 	}
 	_, err = runKBCommand(t, cfgPath, "refresh", "support", "workspace:docs/policy.md")
 	requireKBCode(t, err, knowledge.ErrorCodeNothingRefreshed)
-	if !strings.Contains(err.Error(), "policy.md (source_unavailable)") {
+	if !strings.Contains(err.Error(), "policy.md (policy_denied)") {
 		t.Errorf("error %q does not name the refused workspace source", err.Error())
 	}
 	show, err := runKBCommand(t, cfgPath, "show", "support")
