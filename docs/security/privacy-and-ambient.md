@@ -1,88 +1,68 @@
-# Privacy, Edge Local Intelligence & Ambient Bus
+# Privacy, Local AI & Smart Home
 
-Aura gives you fine-grained control over what leaves your machine, pairs local edge models with cloud models cleanly, and extends your agent into physical spaces and home automation through a deterministic, safety-leased ambient bus.
+Aura lets you control exactly what information is allowed to leave your home network, combine local AI models with cloud models seamlessly, and connect your smart home or sensors safely without turning off your guardrails.
 
-## Privacy Egress Modes & Pre-Egress PII Scrubbing (`privacy`)
+## Cloud Privacy & Automatic Personal Data Masking
 
-Configure global and per-persona egress privacy rules so sensitive personal information is scrubbed—or kept 100% local—before any prompt touches a cloud LLM provider:
+Configure your privacy rules globally in **Settings → Mesh & Sync** (or per persona in **Settings → Personas & Staff**) so sensitive details are scrubbed—or kept completely local—before any prompt is sent to a cloud AI provider:
 
-| Privacy Mode | Behavior |
+| Privacy Mode | What It Does |
 | --- | --- |
-| `hybrid` (default) | Normal adaptive routing across local edge and cloud providers |
-| `scrub_cloud` | Deterministically scrubs PII before sending prompts to non-local cloud providers and restores placeholders locally where safe |
-| `local_only` | **Hard egress block:** Pins every turn exclusively to a local model (`egress_zone: local` / `models.adaptive.edge_route`); never sends prompt data to any external cloud provider |
+| **Hybrid** *(default)* | Uses your normal model routing across local and cloud AI providers. |
+| **Scrub Cloud** | Automatically masks personal details before sending a prompt to any cloud AI provider, then restores safe placeholders locally in your view. |
+| **Local Only** | **Strict local lock:** Sends every message only to a local AI model on your computer or home network—never to an external cloud provider. |
 
-```yaml
-privacy:
-  egress_scrub: true
-  local_ner_enabled: false
-  local_ner_timeout: 5s
-  classes:
-    - email
-    - phone
-    - card
-    - iban
-    - national_id
-  custom_terms:
-    - "Project-Codename-Alpha"
-```
+If both a global rule and a persona/chat setting apply, Aura always picks the **stricter** protection (`Local Only` overrides `Scrub Cloud`, which overrides `Hybrid`).
 
-- **Strict Monotonic Resolution:** If either global `privacy.egress_scrub` or a persona/session mode requests stronger protection, Aura always resolves to the strictest mode (`local_only > scrub_cloud > hybrid`).
-- **Built-In + Optional Local NER Scrubbing:** Scrubs structured PII classes (`email`, `phone`, `card`, `iban`, `national_id`) plus owner-defined `custom_terms` (validated at boot to ensure raw secrets are never put in `custom_terms`), and can optionally augment regex detection with a local NER pass bounded by `local_ner_timeout`.
-- **Verify Before Deploying:** Inspect active egress posture and dry-run scrubbing directly from the CLI:
+### What Gets Masked Automatically
+
+In **Settings → Mesh & Sync** (under Privacy), choose which personal data categories to mask before cloud requests:
+
+- Email addresses
+- Phone numbers
+- Payment card numbers
+- Bank IBAN numbers
+- National ID numbers
+- **Custom Sensitive Terms:** Add project codenames, client names, or private identifiers you never want sent to a cloud model. (Aura automatically checks that you do not accidentally put real passwords or API keys in this list.)
+- **Optional Local Entity Detection:** Turn on local named-entity scrubbing for extra coverage beyond pattern matching.
+
+Test how masking behaves on sample text anytime from the terminal:
 
 ```bash
 aura privacy status
 aura privacy test-scrub --text "Reach me at alice@example.com or +1-555-0100"
 ```
 
-## Hybrid On-Device Edge Local Intelligence
+## Pairing Local AI Models with Cloud Models
 
-Combine a local SLM/NPU server (such as **Ollama**, **llama.cpp**, or **vLLM** running on loopback or LAN with `egress_zone: local`) with cloud frontier models using `models.adaptive`:
+You can run a local model server such as **Ollama**, **llama.cpp**, or **vLLM** on your computer or home network and combine it with cloud models in **Settings → Models & Budget**:
 
-```yaml
-models:
-  definitions:
-    local-edge:
-      protocol: openai_chat_compat
-      base_url: http://127.0.0.1:11434/v1
-      model: qwen2.5:14b
-      capabilities:
-        streaming: true
-        tools: true
-        context_tokens: 32768
-        tokenizer: cl100k
-        egress_zone: local
-  adaptive:
-    enabled: true
-    edge_route: local-edge
-    fast_route: fast-cloud
-    deep_route: deep-cloud
-    offline_fallback_to_edge: true
-```
+1. Click **Connect Provider**, pick **Local Ollama** (or **Custom Endpoint**), enter your local server address (for example `http://127.0.0.1:11434/v1`), and select your local model.
+2. Under **Adaptive Routing**, set your local model as your **Edge / Local** route and turn on **Offline Fallback**.
+3. For especially private personas (such as health notes, finances, or a personal journal), set that persona's privacy mode to **Local Only** in **Settings → Personas & Staff**.
 
-- **Offline Resilience:** When `offline_fallback_to_edge: true`, cloud outages fail over cleanly to `edge_route` so local workflows continue uninterrupted.
-- **Privacy-Pinned Personas:** Assign `local_only` privacy mode to sensitive personas (such as health, finance, or private journal personas) so their turns never leave your local network.
+With this setup, private personas never leave your local network, simple everyday tasks can stay fast and free on your local hardware, and if your internet connection drops, Aura automatically falls back to your local model.
 
-## Ambient Spatial Node Bus (`ambient`)
+## Home Assistant & Smart Home Control
 
-Aura's **Ambient Context Bus** provides a universal contract for sensors, room/spatial nodes, and physical actuators without burning LLM tokens on every sensor tick:
+Connect Aura to your self-hosted **Home Assistant** server under **Settings → Devices & Nodes** (and control devices from chat, `aura home`, or the Mobile **Hub → Smart Home** screen):
 
-- **Authenticated Node Lifecycle:** Ambient nodes enroll and require explicit owner approval before publishing events or receiving actuation commands (`aura ambient nodes-list`, `aura ambient nodes-approve`, `aura ambient nodes-revoke`).
-- **Deterministic Zero-LLM Rules:** Evaluate high-frequency ambient sensor streams against bounded rules (`aura ambient rules-upsert`, `aura ambient rules-list`) with per-node rate limits (`per_node_rate_per_sec`, `per_node_burst`), global queue caps (`global_queue_cap`), clock-skew checks (`max_clock_skew`), and hourly LLM escalation ceilings (`max_escalations_per_hour`).
-- **Safety-Leased Actuation:** Physical actuation requires bounded leases (`lease_max_ttl: 5s..60s`, `actuation_timeout: 1s..30s`) and distinguishes routine actuation (`aura ambient actuate`) from safety-critical actuation (`aura ambient actuate-critical`), which always enforces strict owner approval.
+- **Explicit Device Allowlist:** Aura can only see and control the specific Home Assistant entities you allowlist.
+- **Monitor & Summarize:** Ask about room temperatures, sensors, or energy usage—or include `smart_home` in your morning and evening proactive briefs (**Settings → Broadcast & Proactive**).
+- **Safe Controls:** Everyday lights, switches, thermostats, and scenes can be controlled smoothly, while security-sensitive devices (locks, alarms, garage doors) always require your explicit approval.
 
-## Smart Home Control (`smarthome` · `aura home`)
+## Ambient Sensors & Home Nodes
 
-Connect Aura to your self-hosted **Home Assistant** instance with explicit entity allowlists:
+If you use room sensors or local IoT nodes, configure them in **Settings → Devices & Nodes** (or `aura ambient`):
 
-- Observe room states, climate, sensors, and energy telemetry (also available as a `smart_home` source in [Proactive Checks](/capabilities/agent-core#proactive-checks-morning-evening-briefs-aura-proactive)).
-- Control allowlisted lights, switches, thermostats, and scenes via `aura home` or the Mobile **Smart Home** screen, with sensitive devices (locks, alarms, garage doors) gated behind explicit approvals.
+- **Approve Every Sensor Node:** New nodes cannot publish events or trigger actions until you explicitly approve them (`aura ambient nodes-approve`).
+- **Lightweight Local Rules:** Handle frequent sensor updates using simple local rules—so routine motion or temperature readings never waste AI tokens. Only events that match your escalation rules wake up the assistant, within hourly rate limits.
+- **Safety-Bounded Actions:** Physical actions use short automatic time limits, and safety-critical actions always require your explicit approval.
 
-## Owner-Approved Purchases (`purchases` · `aura purchases`)
+## Approval-Gated Purchases
 
-For delegated shopping and bookings, Aura enforces a non-bypassable financial safety wall:
+If you enable shopping or booking assistance under **Settings → Security & Governance** (managed via `aura purchases`), Aura enforces strict financial boundaries:
 
-- **Biometric Per-Transaction Approval:** Every purchase requires a fresh, explicit owner approval (never standing grants and never automatic Action Reviewer approvals).
-- **Zero-PAN Host-Side Checkout:** Issues single-use, exact-amount-capped, merchant-locked virtual cards so raw Primary Account Numbers (PANs) never enter LLM context or session logs.
-- **Atomic Spend Limits & Receipts:** Enforces atomic budget ceilings and records signed `aura-receipt.v1` purchase receipts inspectable and reconcilable via `aura purchases`.
+- **Fresh Approval Every Time:** Every single purchase requires your fresh Passkey or biometric approval—never standing grants and never automatic Action Reviewer approvals.
+- **Single-Use Virtual Cards:** Uses exact-amount, merchant-locked single-use virtual cards on the host side so your real card number never enters chat history or AI prompts.
+- **Spend Limits & Receipts:** Enforces strict spending caps and stores a verifiable receipt for every purchase.

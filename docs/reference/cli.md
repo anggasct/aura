@@ -1,122 +1,124 @@
 # CLI Reference
 
-Every leaf command of the `aura` binary is generated from Aura's unified operation registry (`cmd/aura` + `internal/cli` + `internal/app`). Most commands support `--json` for structured scripting output and exit with code `0` on success, `1` on runtime failure, `2` on usage/flag errors, or `130` on `SIGINT`.
+Most everyday tasks can be done directly in the Web, Desktop, or Mobile app, but Aura also provides a full command-line interface (`aura`). Most commands accept `--json` for scripting and return exit code `0` on success, `1` on runtime failure, `2` on invalid flags or usage, or `130` when interrupted (`Ctrl+C`).
 
 ## Global Flags
 
-These persistent flags apply to every `aura` subcommand:
+These flags work with any `aura` command:
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--config string` | `""` | Path to `config.yaml` (can also be supplied via `AURA_CONFIG`) |
-| `--log-level string` | `"info"` | Log level: `debug`, `info`, `warn`, `error` |
-| `--log-format string` | `"text"` | Log output format: `text`, `json` |
-| `--safe-mode` | `false` | Boot ignoring the SQLite configuration overlay for break-glass recovery |
-| `-h`, `--help` | — | Print help for `aura` or any subcommand |
+| `--config string` | `""` | Optional path to a YAML config file (can also be set with `AURA_CONFIG`) |
+| `--log-level string` | `"info"` | Log detail level: `debug`, `info`, `warn`, `error` |
+| `--log-format string` | `"text"` | Log output format: `text` or `json` |
+| `--safe-mode` | `false` | Start ignoring saved in-app settings for recovery |
+| `-h`, `--help` | — | Show help for `aura` or any subcommand |
 
-## Core Lifecycle & Diagnostics
+## Server, Chat & Health
 
-| Command | Description & Key Flags / Subcommands |
+| Command | What It Does |
 | --- | --- |
-| `aura server` | Start the Aura daemon with all configured listeners (`--json`) |
-| `aura chat` | Open an interactive terminal console (`--persona <id>`, `--session <id>`, `--plain`, `--json`) |
-| `aura status` | Report system, capability, and sandbox health (`--offline`, `--probe live\|ready`, `--json`) |
-| `aura doctor` | Run local health and configuration diagnostics (`--check <id>`, `--json`) |
-| `aura version` | Print build version, commit, date, and compiled capability profile (`--json`) |
+| `aura server` | Start the Aura server and built-in Web App (`--json`) |
+| `aura chat` | Open an interactive terminal chat (`--persona <id>`, `--session <id>`, `--plain`, `--json`) |
+| `aura status` | Show system health, enabled features, and sandbox status (`--offline`, `--probe live\|ready`, `--json`) |
+| `aura doctor` | Run diagnostics on storage, configuration, and OS sandboxing (`--check <id>`, `--json`) |
+| `aura diagnostics` | `errors`, `resolve`, `prune` — view, triage, and clean up self-hosted client error logs |
+| `aura version` | Print Aura version, build info, and compiled profile (`--json`) |
 | `aura completion` | Generate shell autocompletion scripts (`bash`, `zsh`, `fish`, `powershell`) |
 
-## Configuration, Storage & Secrets
+## Projects, Settings, Backups & Secrets
 
 | Command | Subcommands / Purpose |
 | --- | --- |
-| `aura config` | `check` (validate config), `init` (write annotated `minimal` or `full` starter YAML), `inspect` (redacted effective runtime summary), `export` (deterministic YAML with secret refs only), `rollback` (revert SQLite overlay revision), `schema` (print JSON Schema) |
-| `aura storage` | `upgrade` (backup, verify, apply migrations), `backup` (online verified backup), `verify` (verify backup, SQLite integrity, blobs), `reconcile` (report missing/orphaned blobs), `gc` (prune unreferenced blobs past grace period), `restore` (offline restore of verified backup) |
-| `aura secrets` | `rotate-kek` — re-wrap host-encrypted vault DEKs under a new host master key reference |
-| `aura archive` | Export, import, verify, and rebuild indices for signed/encrypted canonical archives |
-| `aura sync` | Synchronize reviewed text assets with a Git remote |
+| `aura projects` | `list`, `add`, `update`, `archive`, `remove`, `folder add\|update\|remove` — manage multi-folder projects |
+| `aura config` | `check` (validate config), `init` (create starter `minimal` or `full` YAML), `inspect` (redacted active summary), `export` (export YAML with secret references only), `rollback` (revert in-app settings revision), `schema` (print JSON Schema) |
+| `aura storage` | `upgrade` (back up, verify, and upgrade database), `backup` (live verified backup), `verify` (check database and backups), `reconcile` (find missing/unused artifacts), `gc` (clean up unused blobs), `restore` (offline restore) |
+| `aura secrets` | `rotate-kek` — rotate the vault's master encryption key offline |
+| `aura archive` | `export`, `verify`, `import`, `rewrap`, `forget`, `rebuild-indices` — portable signed/encrypted archives and permanent deletion |
+| `aura sync` | Synchronize reviewed text assets (skills, persona prompts, notes) with a Git remote |
 
-## Security, Approvals & Identity
-
-| Command | Subcommands / Purpose |
-| --- | --- |
-| `aura security` | `status` (show effective modes), `approval` (set `strict`, `auto_safe`, `bypass`), `sandbox` (set `enforce`, `none`), `reset` (revert overrides to config defaults) |
-| `aura approvals` | `list`, `show`, `resolve` — inspect and settle pending durable approval cards |
-| `aura grants` | Inspect and revoke owner standing grants |
-| `aura hooks` | Inspect and dry-run declarative lifecycle hooks (`pre_tool_use`, `post_tool_use`, `stop`) |
-| `aura reviewer` | Manage independent Action Reviewer rules, pause/resume, and digests |
-| `aura effects` | Inspect and resolve durable external effects in the Effect Journal |
-| `aura privacy` | Inspect privacy egress zones and test PII scrubbing |
-| `aura workspace` | Inspect and clear workspace taint records |
-| `aura owner` | Inspect the owner principal and migrate owner keys |
-| `aura principal` | Inspect and erase people who talk to your personas |
-| `aura pairing` | Approve and manage channel DM pairing requests |
-| `aura apikey` | Manage scoped API keys for the HTTP chat / MCP channel (`channels.http`) |
-| `aura delegation` | Manage delegated agent grants, ephemeral tokens, and signed action receipts |
-| `aura constitution` | Manage owner constitution and estate policies |
-
-## Sessions, Agents & Orchestration
+## Safety, Approvals & Access
 
 | Command | Subcommands / Purpose |
 | --- | --- |
-| `aura sessions` | `fork`, `replay`, `compact`, `transcript`, `export`, `mode` (`queue`/`steer`/`interrupt`), `rewind` (list checkpoints or atomically rewind chat + workspace) |
-| `aura agents` | Inspect registered agent definitions |
-| `aura persona` | Inspect personas and run persona policy/behavior evaluations |
-| `aura bindings` | Inspect persona channel bindings |
-| `aura center` | Inspect, steer, and cancel Command Center orchestration runs |
-| `aura children` | Inspect and manage durable child agent runs |
+| `aura security` | `status`, `approval` (`strict`, `auto_safe`, `bypass`), `sandbox` (`enforce`, `none`), `reset` |
+| `aura approvals` | `list`, `show`, `resolve` — inspect and answer pending approval requests |
+| `aura grants` | Inspect and revoke standing owner approvals |
+| `aura hooks` | Inspect and test custom protection rules (lifecycle hooks) |
+| `aura reviewer` | Manage optional Action Reviewer rules, pause/resume, and digests |
+| `aura effects` | Inspect and resolve pending external actions in the action log |
+| `aura privacy` | Check privacy egress posture and test personal data masking (`test-scrub`) |
+| `aura workspace` | Inspect and clear workspace untrusted-content flags |
+| `aura owner` | Inspect owner identity and migrate owner keys |
+| `aura principal` | Inspect and erase chat records for non-owner users |
+| `aura pairing` | Approve and manage chat DM pairing requests |
+| `aura apikey` | Create and manage scoped API keys for the HTTP API |
+| `aura delegation` | Manage short-lived delegated grants and verify signed action receipts |
+| `aura constitution` | Manage signed owner rules, Emergency Halt, trust levels, and emergency continuity |
+
+## Conversations, Agents & Automation
+
+| Command | Subcommands / Purpose |
+| --- | --- |
+| `aura sessions` | `fork`, `replay`, `compact`, `transcript`, `export`, `mode` (`queue`/`steer`/`interrupt`), `rewind` (list or restore checkpoints) |
+| `aura agents` | List configured assistant personas |
+| `aura persona` | Inspect personas and run persona behavior evaluations |
+| `aura bindings` | Inspect which channels and accounts route to each persona |
+| `aura center` | Inspect, steer, and cancel Live Agent (Command Center) runs |
+| `aura children` | Inspect and manage background subagent tasks |
 | `aura staff` | Delegate tasks to specialist personas and manage clarifications |
-| `aura handoff` | Inspect, reply to, and release handed-off sessions |
-| `aura plan` | Plan-then-approve-then-execute mode controls |
-| `aura todo` | Inspect or clear the session todo checklist |
-| `aura goals` | Manage lasting owner goals, plans, approval envelopes, and status |
-| `aura workflow` | Validate and run declarative multi-step workflows |
-| `aura skills` | Inspect and review agent skills |
-| `aura federation` | Manage Agent-to-Agent (A2A) federation peers and delegated tasks |
+| `aura handoff` | Inspect, reply to, and release handed-off conversations |
+| `aura plan` | Control Plan Mode (plan first, then approve, then execute) |
+| `aura todo` | Inspect or clear the current chat's todo checklist |
+| `aura goals` | Manage long-running personal goals and permission envelopes |
+| `aura workflow` | Validate, start, monitor, approve, and cancel multi-step workflows |
+| `aura skills` | Inspect, review, and approve reusable skills |
+| `aura federation` | Manage connected Agent-to-Agent peers and delegated tasks |
 
-## Multi-Node Mesh & Device Nodes
-
-| Command | Subcommands / Purpose |
-| --- | --- |
-| `aura devices` | `pair`, `list`, `status`, `rename`, `grant`, `revoke` — manage paired first-party Web, Desktop, and Mobile devices |
-| `aura mesh` | `status`, `sync-now`, `peers-list`, `peers-approve`, `peers-revoke`, `failover` — manage E2EE mesh sync and leader fencing |
-| `aura node` | `pair`, `run`, `status`, `actions validate` — run the headless desktop device node companion on a machine |
-| `aura nodes` | `list`, `audit`, `capability`, `capture`, `command`, `query`, `sense`, `calendar`, `message`, `delete`, `panic`, `resume`, `workspace` — operate paired phone and desktop device capabilities |
-| `aura ambient` | Manage ambient spatial nodes, zero-LLM rules, and safe actuation |
-
-## Capabilities, Plugins & Integrations
+## Sync & Connected Devices
 
 | Command | Subcommands / Purpose |
 | --- | --- |
-| `aura exec` | Manage shell execution allowlist and background jobs |
-| `aura interpreter` | `list`, `install`, `remove` — manage pinned code interpreter runtimes (`python`, `javascript`, `go`) |
-| `aura browser` | `install`, `status`, `close`, `remove` — manage the pinned headless Chromium runtime and active sessions |
-| `aura desktop` | Operate virtual or opt-in Linux desktop GUIs safely |
-| `aura plugin` | `search`, `install`, `list`, `review`, `approve`, `login`, `logout`, `disable`, `reload`, `remove` — manage out-of-process connector plugins |
-| `aura mcp` | `list`, `trust`, `serve` — review external MCP servers and serve allowlisted Aura operations over MCP stdio |
-| `aura memory` | Inspect and forget projected session memory |
-| `aura profile` | Inspect and manage the learned owner profile |
-| `aura kb` | Manage local knowledge collections |
-| `aura attachments` | List, read, and share file attachments across owner sessions |
-| `aura canvas` | Render and manage interactive native HUD panels |
-| `aura images` | Generate, edit, and inspect AI-generated image artifacts |
-| `aura avatar` | Manage per-persona animated avatar presence and likeness consent records |
-| `aura voice` | Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences |
-| `aura talk` | Manage real-time Talk Mode preferences and active voice sessions |
-| `aura telephony` | Manage two-direction voice telephony calls, disclosure policies, and live call controls |
-| `aura meetings` | Consent-first meeting capture, live notes, private Q&A, synthesis, and approved follow-ups |
-| `aura home` | Observe and control allowlisted Home Assistant devices |
-| `aura purchases` | Prepare, approve, execute, and reconcile owner-approved purchases with single-use virtual cards |
+| `aura devices` | `pair`, `list`, `status`, `rename`, `grant`, `revoke` — manage paired Web, Desktop, and Mobile devices |
+| `aura mesh` | `status`, `sync-now`, `peers-list`, `peers-approve`, `peers-revoke`, `failover` — manage encrypted multi-device sync |
+| `aura node` | `pair`, `run`, `status`, `actions validate` — run the headless desktop node companion on a secondary computer |
+| `aura nodes` | `list`, `audit`, `capability`, `capture`, `command`, `query`, `sense`, `calendar`, `message`, `delete`, `panic`, `resume`, `workspace` — operate paired computers and phones |
+| `aura ambient` | Manage ambient room/sensor nodes, local rules, and safe actuation |
 
-## Operations, Scheduling & Quality
+## Tools, Media, Memory & Plugins
 
 | Command | Subcommands / Purpose |
 | --- | --- |
-| `aura cron` | `add`, `confirm`, `delete`, `list`, `pause`, `resume`, `run-now`, `runs` — manage scheduled recurring jobs |
-| `aura proactive` | Manage proactive checks, briefs, triggers, and budget |
-| `aura broadcast` | Inspect and send proactive owner notifications |
-| `aura models` | Inspect model routes and circuit breaker states |
-| `aura usage` | Inspect model spend, entries, prices, and reconcile reservations |
-| `aura limitations` | Inspect, report, and triage recorded Aura limitations |
-| `aura evals` | Manage and run Aura capability evaluation cases |
-| `aura benchmarks` | Capture replay trajectory fixtures and run A/B regression benchmarks |
-| `aura improve` | Inspect and control Aura's measured runtime self-improvement loop |
+| `aura exec` | Manage allowed shell commands and background jobs |
+| `aura interpreter` | `list`, `install`, `remove` — manage local Python, JavaScript, and Go code runner runtimes |
+| `aura browser` | `install`, `status`, `close`, `remove` — manage the local headless Chromium browser |
+| `aura desktop` | Manage virtual or opt-in Linux desktop control safely |
+| `aura plugin` | `search`, `install`, `list`, `review`, `approve`, `login`, `logout`, `disable`, `reload`, `remove` — manage connector plugins |
+| `aura mcp` | `list`, `trust`, `serve` — review external MCP tool servers and serve allowlisted Aura features over MCP |
+| `aura memory` | Inspect, search, consolidate, approve/retire playbooks, and delete memories |
+| `aura profile` | Inspect, confirm, and manage learned owner preferences |
+| `aura kb` | Manage personal knowledge base collections, trust vouching, and rebuilds |
+| `aura attachments` | List, inspect, and share uploaded file attachments |
+| `aura canvas` | Manage interactive Canvas panels |
+| `aura images` | Generate, edit, and inspect generated images |
+| `aura avatar` | Manage animated persona avatars and likeness consent records |
+| `aura voice` | Check voice settings, transcribe audio, synthesize speech, and manage spoken replies |
+| `aura talk` | Manage live Talk Mode preferences and active voice sessions |
+| `aura telephony` | Manage voice calls, disclosure settings, and live call controls |
+| `aura meetings` | Manage consent-first meeting capture, notes, Q&A, and follow-ups |
+| `aura home` | View and control allowlisted Home Assistant devices |
+| `aura purchases` | Prepare, approve, execute, and review approval-gated purchases |
+
+## Schedules, Notifications, Usage & Self-Improvement
+
+| Command | Subcommands / Purpose |
+| --- | --- |
+| `aura cron` | `add`, `confirm`, `delete`, `list`, `pause`, `resume`, `run-now`, `runs` — manage scheduled tasks |
+| `aura proactive` | Manage proactive background checks, briefs, and triggers |
+| `aura broadcast` | Inspect and send owner notifications |
+| `aura models` | Inspect active model routes and provider health status |
+| `aura usage` | Inspect spending totals, per-persona breakdowns, prices, and entries |
+| `aura limitations` | Inspect, report, and triage recorded assistant limitations |
+| `aura evals` | Manage and run capability evaluation checks |
+| `aura benchmarks` | Capture conversation replay fixtures and run regression checks |
+| `aura improve` | Inspect, approve, or roll back optional self-improvement proposals |

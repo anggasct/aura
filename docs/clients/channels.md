@@ -1,110 +1,95 @@
-# Channels, Webhooks & Broadcaster
+# Messaging Channels & Notifications
 
-Every messaging channel, terminal console, HTTP endpoint, and inbound webhook in Aura feeds into the exact same **Durable Turn Engine** and **ToolBroker**. Channels are pure transports—never separate agent runtimes or duplicate state stores.
+You do not have to stay inside the Web or Desktop App to talk to Aura. Every messaging channel connects to the exact same assistant, memory, and safety rules.
 
-## One Runtime, Many Personas & Principals
+All external channels are disabled by default. Turn on and configure any channel directly inside **Settings → Channels** in the Web, Desktop, or Mobile app—and save bot tokens safely in the **Secrets Vault**.
 
-Aura is designed for a single operator running multiple specialized personas (`agents.definitions`) across multiple bot accounts and channels:
+## Controlling Who Can Talk to Aura
 
-- **Principal Classes (`owner`, `trusted`, `public`):** Every incoming message resolves its principal class once at ingress (via `owner.identities`, channel allowlists, or DM pairing grants managed with `aura pairing`) and stamps it permanently onto the durable turn descriptor.
-- **Capability Ceilings:** `public` ⊂ `trusted` ⊂ `owner`. Owner-private data (static owner profile, learned profile, owner memory) is **never** attached for non-owner principals. Non-owner approval requests route exclusively to the owner.
-- **Scored Bindings (`bindings`):** Route messages deterministically to personas by specificity (`user > thread > channel > guild > account default`) and inspect routing with `aura bindings`.
-- **Portable Chat Commands:** Common slash commands (`/help`, `/status`, `/session`, `/new`, `/cancel`, `/skill`, `/skill-create`, `/plan`, `/todo`, `/rewind`, `/security`) work consistently across supported chat channels.
-- **Safe Public Service:** Personas opened to non-owners support per-principal token budgets, turn rate limits, DM pairing, operator handoff (`aura handoff`), `/forgetme` erasure (`aura principal`), and pre-admission persona evaluations (`aura persona eval`).
+Aura separates people who message your bots into three clear permission tiers:
 
-## Interactive Terminal Console (`aura chat`)
+- **Owner (You):** Full access to your projects, memory, profile, settings, and approvals.
+- **Trusted Contacts:** People you explicitly approve (via allowlists or DM pairing with `aura pairing`) who can chat with designated personas without seeing your private owner profile or owner memory.
+- **Public Users (Optional):** If you open a persona to others, you can set per-person token budgets, rate limits, operator handoff (`aura handoff`), and let users erase their own chat data with `/forgetme`.
 
-Aura's local-first TTY interface with zero network requirements beyond your model provider:
+You can create multiple personas and map specific bot accounts, servers, or chats to each persona under **Settings → Personas & Staff**. All approval requests always go exclusively to you—never to other chat users.
+
+### Common Slash Commands Across Chat Apps
+
+These commands work consistently across supported chat channels:
+
+`/help` · `/status` · `/session` · `/new` · `/cancel` · `/skill` · `/skill-create` · `/plan` · `/todo` · `/rewind` · `/security`
+
+## Interactive Terminal (`aura chat`)
+
+Chat with Aura directly from your command line:
 
 ```bash
 aura chat
 aura chat --persona engineer --session my-work
-aura chat --plain     # Line-oriented plain mode for scripts & accessibility
+aura chat --plain     # Simple line-by-line mode for scripts or screen readers
 ```
 
-- Streams model output with bounded backpressure, inline interactive approval prompts (bound one-shot to exact argument digests), inline `ask_question` clarification prompts, slash commands, and clean crash/restart resume.
+Includes live streaming replies, inline approval prompts, clarifying questions, slash commands, and crash-safe resume.
 
-## Discord Gateway (`channels.discord`)
+## Discord
 
-Full-featured multi-account Discord bot gateway with durable resume and rich interactive controls:
+Set up one or more Discord bots in **Settings → Channels → Discord**:
 
-- **Multi-Account & Thread Ownership:** Run multiple Discord bots (`channels.discord.accounts[]`) mapped via `bindings[]`. Mentioning Aura in a guild channel creates one dedicated public thread with in-thread replies (falling back cleanly to the channel on thread errors).
-- **Durable Approvals & Clarifications:** Renders restart-safe interactive buttons for tool approvals (`ad:` cards), workflow proposals, and `ask_question` clarifications (`aq:` cards).
-- **Media, Coalesced Edits & Link-Preview Safety:** Handles hardened vision image attachments (with denied-identity no-fetch gating), coalesced streaming edits, live Command Center progress checklists, and suppresses link previews by default (`link_previews: false`; tainted text never renders link previews).
-- **Live Voice Channels (`voice-native`):** Built with `make build-voice-native` (`CGO_ENABLED=1`, `libopus`), Aura joins Discord voice channels with AEAD transport encryption, DAVE end-to-end encryption, and pre-decode owner SSRC isolation so only the verified owner's audio stream is decoded.
+- **Auto-Threads:** Mentioning Aura in a server channel automatically opens a clean thread for the conversation.
+- **Interactive Approvals & Questions:** Approve or deny tool actions, workflow plans, and clarifying questions directly with Discord buttons (which still work even if Aura restarts).
+- **Images & Safe Links:** Send screenshots or photos for Aura to inspect; link previews stay off by default for safety.
+- **Live Voice Channels:** On Linux builds compiled with native voice support, Aura can join your private Discord voice channel with encrypted audio and owner-only voice isolation.
 
-## Telegram Gateway (`channels.telegram`)
+## Telegram
 
-Supports both **durable long polling** (zero public IP needed) and authenticated **webhook mode** with graceful drain:
+Configure Telegram in **Settings → Channels → Telegram**:
 
-- **Private Chats, Allowlisted Groups & Forum Topics:** Owner private chats, paired users, and allowlisted groups/topics with HTML formatting, typing/presence indicators, and media/vision/voice-note intake.
-- **Interactive Inline UX:** Restart-safe inline keyboard cards for tool approvals, workflow proposals, and `ask_question` clarifications, plus non-blocking slash command progress updates for long-running operations like compaction.
-- **Owner Broadcasts:** Native broadcast destination with quiet-hours release and link-preview suppression.
+- **Works Behind Any Firewall:** Supports **Long Polling** out of the box (no public IP or domain required), or **Webhook** mode if you host Aura publicly over HTTPS.
+- **Private Chats, Groups & Topics:** Supports your private chat, approved groups, and forum topics, plus photos, files, and voice notes.
+- **Inline Buttons:** Tap inline buttons to approve actions, answer Aura's clarifying questions, or track progress on longer commands.
 
-## Slack Gateway (`channels.slack`)
+## Slack
 
-Authenticated dual-transport Slack Bot Gateway supporting both **Socket Mode** (outbound WebSocket, ideal behind NAT/firewalls) and **Events API** (HTTP request signing verification):
+Configure Slack in **Settings → Channels → Slack**:
 
-- Durable message deduplication, thread-aware formatting, media intake, Effect Journal delivery receipts, and single-use cryptographic approval tokens.
+- Supports **Socket Mode** (works behind firewalls without opening inbound ports) as well as the **Events API**.
+- Includes thread-aware replies, file/image handling, deduplication, and single-use approval buttons.
 
-## Matrix E2EE Gateway (`channels.matrix`)
+## Matrix (End-to-End Encrypted)
 
-Native Matrix/Element protocol gateway (`matrix-native` capability profile on Linux):
+On Linux builds with Matrix support enabled, connect Aura to your Matrix/Element homeserver in **Settings → Channels → Matrix**:
 
-- Dedicated encrypted SQLite crypto store, directional **Olm/Megolm** end-to-end encryption, crash-safe `/sync` cursors, media handling, and deterministic effect receipts.
+- Supports end-to-end encrypted rooms, media attachments, and reliable sync recovery after restarts.
 
-## Email Inbox Channel (`channels.email`)
+## Email (IMAP & SMTP)
 
-Per-persona authenticated IMAP/SMTP email gateway:
+Give any persona its own email inbox under **Settings → Channels → Email**:
 
-- **Sender Authentication:** Evaluates DMARC sender authentication on incoming mail and maps email threads cleanly to durable sessions.
-- **Durable SMTP Outbox:** Outgoing replies and opt-in `email_send` tool calls execute through the Effect Journal with reconcilers to avoid duplicate sends after transient SMTP errors.
-- **Safety Boundaries:** Quoted and forwarded email content automatically marks the session tainted; supports attachments, public gates, owner approvals, operator handoff, and principal erasure.
+- Checks sender authentication (DMARC) on incoming messages and groups replies by email thread.
+- Safely treats forwarded and quoted email text as untrusted so hidden instructions in incoming emails cannot trigger unsafe actions.
+- Prevents duplicate replies if an email server hiccups during sending.
 
-## OpenAI-Compatible HTTP Chat API (`channels.http`)
+## OpenAI-Compatible HTTP API
 
-Serve Aura personas to external apps, IDE plugins, and scripts on `channels.http.listen_address` (default `127.0.0.1:8284`):
+If you want to connect Aura to an IDE plugin, third-party chat client, or custom script, enable the HTTP API under **Settings → Channels → HTTP**:
 
-- **Scoped Persona-Bound API Keys (`aura apikey`):** Hashed keys scoped to specific personas and principal permissions.
-- **Standard Endpoints:**
-  - `GET /v1/models` — lists available personas exposed over HTTP
-  - `POST /v1/chat/completions` — supports both non-streaming JSON and streaming **SSE** responses with keepalives, disconnect cancellation, bounded untrusted client history, and key-principal session isolation.
-- **Operator & Protocol Endpoints on `channels.http`:** Also hosts owner `/v1/approvals*`, `/v1/clarifications*`, `/v1/command-center/runs*` (SSE), A2A federation endpoints, and optional HTTP MCP (`/v1/mcp`).
+- Create scoped API keys tied to specific personas using `aura apikey`.
+- Exposes standard `/v1/models` and streaming `/v1/chat/completions` endpoints locally on `127.0.0.1:8284` by default.
 
-## Inbound HMAC Webhooks (`webhook`)
+## Incoming Webhooks
 
-Trigger Aura turns, workflows, or zero-LLM pre-check scripts from CI/CD pipelines, GitHub, monitoring alerts, or automation tools:
+Trigger Aura replies, workflows, or lightweight pre-check scripts from GitHub, CI pipelines, monitoring alerts, or automation tools—configured in **Settings → Runtime & Ops**:
 
-- **Cryptographic Verification & Rotation:** Validates HMAC signatures with published test vectors, bounded request parsing, per-key `accept_until` rotation windows, rate limiting, and fail-closed empty-secret keyrings.
-- **Replay-Safe Durable Admission:** Persists `webhook_execution` rows with idempotency keys—exact replays return the original execution record while changed bodies with a reused key return a conflict error.
-- **Status Polling & Zero-LLM Triggers:** Query execution state via authenticated `GET /webhook/executions/{id}`, or attach a sandboxed zero-LLM script trigger so noisy webhook events filter out at `$0` token cost.
+- Verifies cryptographic HMAC signatures on every request and supports smooth key rotation.
+- Safely handles duplicate webhook retries without running the same task twice.
+- Optionally runs a small local script first so routine or noisy alerts are filtered out without calling an AI model.
 
-## Channel Broadcaster (`broadcast` · `aura broadcast`)
+## Notifications, Quiet Hours & Digests
 
-Aura's unified outbound notification engine delivers proactive briefs, cron summaries, health alerts, and agent notices reliably across **Discord**, **Telegram**, and the native **`app` Inbox** (Web Workspace, Desktop, and Mobile push):
+Configure how Aura reaches you for scheduled task updates, morning/evening briefs, health alerts, and assistant notices in **Settings → Broadcast & Proactive**:
 
-```yaml
-broadcast:
-  timezone: UTC
-  quiet_hours:
-    enabled: true
-    start: "23:00"
-    end: "07:00"
-  max_digest_items: 20
-  max_digest_bytes: 12000
-  max_attempts: 3
-  min_dispatch_gap: 5s
-  agent_notices_per_hour: 10
-  agent_notices_per_session_hour: 3
-  destinations:
-    inbox: "app:owner"
-    ops_tg: "telegram:main:123456789"
-    ops_dc: "discord:main:dm:123456789012345678"
-  fallback:
-    ops_tg: "app:owner"
-  owner_destination: inbox
-```
-
-- **Native `app` Inbox Delivery (`app:owner`):** Delivers real-time activity frames over `/v1/app/realtime` to connected Web/Desktop/Mobile clients **and** automatically enqueues push notifications (`FCM`, `APNs`, or `UnifiedPush`) for paired mobile devices.
-- **DST-Exact Quiet Hours & Digests:** Non-urgent notices arriving during quiet hours are held durably until quiet hours end and consolidated into deterministic digests; `urgent` alerts bypass quiet hours immediately.
-- **Effect-Linked Reliability & Fallback:** Every delivery links to an Effect Journal receipt with bounded retries, automatic fallback routing on definitive delivery failure, and `unknown`-stop semantics on ambiguous network outcomes (inspectable and reconcilable via `aura broadcast`).
+- **Choose Your Destinations:** Send notifications to your **App Inbox** (real-time alert in the Web/Desktop App plus Mobile push notifications), **Telegram**, **Discord**, or set a fallback destination if your primary channel is unreachable.
+- **Quiet Hours & Digests:** Set your timezone and quiet hours (for example `23:00` to `07:00`). Routine notifications arriving overnight are held safely and delivered together as a tidy digest when quiet hours end, while **urgent** alerts still come through immediately.
+- **No Spam:** Configurable hourly rate limits keep automated notices calm and predictable.
+- You can also inspect or send test notifications from the terminal with `aura broadcast`.

@@ -1,76 +1,57 @@
-# System Architecture
+# How Aura Works
 
-Aura is structured as a modular Go monolith compiled into a single binary (`cmd/aura`) with its own **Native Turn Harness** (`internal/platform/llm` + `internal/platform/turn/harness`, zero external agent-framework dependencies). Every CLI subcommand, chat channel, HTTP/WebSocket endpoint, scheduled job, and agent tool flows through shared platform primitives backed by one embedded SQLite database.
+Aura is designed to be simple to run on your own hardware while keeping strong boundaries between your data, your AI providers, and the actions your assistant can take.
 
 ```mermaid
 flowchart LR
-    Clients["Clients & Channels<br/>Web SPA · Desktop · Mobile<br/>Terminal · Discord · Telegram · Slack<br/>Email · Matrix · HTTP/MCP · Webhooks"]
-    Server["Aura Daemon (cmd/aura)"]
-    Engine["Native Turn Harness & Durable Engine<br/>Sessions · Checkpoints · Compaction · Workflows"]
-    Broker["Single ToolBroker<br/>Trust Labels · Approvals · Hooks<br/>Secret Redaction · Effect Journal"]
-    Sandbox["Containment Layer<br/>Linux: Landlock + seccomp + UserNS + cgroups v2<br/>macOS/Windows: Core Host-OS Limits"]
-    Store["SQLite Durable Store + Artifact Blobs<br/>Encrypted Secrets Vault · Mesh Causal Log"]
-    Models["Model Providers & Adaptive Router<br/>Anthropic · OpenAI · Gemini · Local Edge/Ollama"]
+    Clients["Apps & Channels<br/>Web · Desktop · Mobile<br/>Terminal · Discord · Telegram · Slack<br/>Email · Matrix · HTTP API · Webhooks"]
+    Server["Aura Server<br/>Single Self-Contained Program"]
+    Engine["Assistant Engine<br/>Conversations · Checkpoints · Workflows · Schedules"]
+    Safety["Safety & Approvals Gate<br/>Permissions · Prompt-Injection Checks · Action Log"]
+    Sandbox["OS Sandbox<br/>Linux: Full Kernel Isolation<br/>macOS / Windows: Core Profile"]
+    Store[("Local Storage<br/>Built-In Database · Encrypted Secrets · Backups")]
+    Models["AI Providers<br/>Anthropic · OpenAI · Gemini · Local Ollama"]
 
     Clients --> Server
     Server --> Engine
     Engine --> Models
-    Engine --> Broker
-    Broker --> Sandbox
+    Engine --> Safety
+    Safety --> Sandbox
     Engine --> Store
-    Broker --> Store
+    Safety --> Store
 ```
 
-## Codebase Layout
+## One Self-Contained Program
 
-The Go codebase under `internal/` is divided into four strict layers enforced by `make arch-check`:
+Instead of asking you to install a database server, a job queue, a web server, and a secret manager separately, Aura bundles everything into one executable:
 
-| Layer | Path | Responsibility |
+- **Built-In Web App:** Served directly by Aura so you can chat, review approvals, browse project files, and adjust settings from your browser.
+- **Built-In Local Database:** Stores your conversations, project attachments, memory, knowledge indexes, schedules, workflows, and checkpoints on your own disk.
+- **Built-In Encrypted Secrets Vault:** Stores API keys and channel bot tokens encrypted at rest, separate from any plain-text files.
+- **Shared Core Across Every Surface:** Whether you talk to Aura from your phone, laptop, terminal, or Telegram, every message goes through the same assistant, memory, and approval rules.
+
+## What Happens Before Aura Runs an Action
+
+No app, chat channel, or plugin can bypass Aura's safety checks. Whenever Aura wants to read a file, edit code, run a command, or call an external service, the request passes through five steps:
+
+1. **Permission Check:** Confirms the capability is enabled and allowed for the active persona and project.
+2. **Source & Prompt-Injection Check:** Checks whether the request came directly from you or after reading untrusted external content (such as a web page or incoming email). If untrusted content is involved, broad auto-approvals are disabled and you get a clear warning.
+3. **Custom Protection Rules:** Evaluates any personal safety rules (hooks) you configured—for example, blocking edits to sensitive folders.
+4. **Owner Approval (When Needed):** Depending on your approval mode (**Auto-Safe**, **Strict**, or **Bypass**), Aura pauses the task, saves its state safely, and sends an approval card showing the exact action and arguments. If anything changes, the approval cannot be reused.
+5. **Action History & Secret Redaction:** Records external actions so crashes or retries never silently send duplicate emails or messages, and automatically hides your saved API keys and tokens from tool outputs and logs.
+
+## Operating-System Sandboxing
+
+Aura is upfront about what level of OS isolation your machine provides:
+
+| Operating System | Isolation Level | What Is Enforced |
 | --- | --- | --- |
-| Entrypoint & Composition | `cmd/aura`, `internal/cli`, `internal/app` | CLI root, global flags, dependency wiring, operation command registry, config loading & reload |
-| Platform Core | `internal/platform/*` | Durable turn engine, SQLite storage, `ToolBroker`, approval engine, sandbox, secrets vault, capability registry, model routing, hooks, privacy egress, telemetry, usage budgets |
-| Feature Modules | `internal/modules/*` | Domain tools & services (filesystem, git, LSP, shell exec, code interpreter, browser, desktop GUI, memory, knowledge, profile, skills, workflows, command center, staff, goals, schedule, proactive, smart home, meetings, telephony, mesh, nodes, plugins, MCP) |
-| Channels | `internal/channels/*` | First-party app/Web Workspace server (`:8285`), HTTP chat/A2A/MCP (`:8284`), Discord, Telegram, Slack, Email, Matrix, Terminal, and Webhooks |
-| Node Companion & Plugins | `internal/nodeclient`, `plugins/*` | Outbound desktop node companion (`aura node`) and out-of-process connector plugins (`cmd/aura-connector-*`) |
+| **Linux** *(with shell, code, or browser profiles)* | Full Linux OS Sandbox | Restricts file access to attached project folders (Landlock), filters system calls (seccomp), turns off network access for scripts by default, and enforces memory, CPU, and process limits (cgroups v2). If a required Linux isolation feature is missing, Aura refuses to run the tool unconfined. |
+| **macOS & Windows** | Core Profile | Runs Aura's core assistant features without Linux kernel sandboxing. Both `aura status` and the Desktop App display this status clearly. |
 
-All CLI leaf commands are generated from the unified `operation` registry (`internal/platform/operation`), ensuring consistent schemas, JSON output (`--json`), and policy exposure across CLI, Web Workspace, Mobile, and MCP server surfaces.
+## Durability, Checkpoints & Settings History
 
-## SQLite Durable Runtime
-
-Aura uses pure-Go SQLite (`modernc.org/sqlite`) with explicit schema migrations (`aura storage upgrade`) and a content-addressed artifact store:
-
-- **Durable Sessions & Turns:** Every user message, model turn, tool call, approval card, clarification, and completion event is recorded sequentially in SQLite. Crashed turns recover cleanly on restart without losing state.
-- **Deterministic Replay & Forking:** Sessions can be forked at any sequence boundary (`aura sessions fork`), replayed offline without calling an LLM (`aura sessions replay`), compacted into durable summaries (`aura sessions compact`), or exported with secret redaction (`aura sessions export`).
-- **Workspace Checkpoints & Rewind:** Before mutating workspace files, Aura can capture bounded workspace snapshots (`tools.checkpoints`) so you can atomically rewind both conversation and workspace state (`aura sessions rewind`).
-- **Online Backups & Integrity Verification:** `aura storage backup` produces verified online backups of SQLite and artifact manifests; `aura storage verify`, `aura storage reconcile`, `aura storage gc`, and offline `aura storage restore` protect long-term durability.
-- **Portable Archives:** `aura archive` exports and verifies signed (`ed25519`) and optionally encrypted (`x25519-hkdf-sha256-aes256gcm-chunked`) canonical archives.
-
-## Single-Broker `ToolBroker` & Effect Journal
-
-No module or channel executes an agent tool directly. All built-in tools, operation tools, MCP tools, and connector plugins execute through a single `internal/platform/toolbroker` boundary:
-
-1. **Capability Gate:** Verifies the required capability is compiled into the binary, enabled in config, and has its runtime dependency satisfied.
-2. **Trust Label & Taint Evaluation:** Tracks data provenance across `owner_input`, `trusted_configuration`, `untrusted_external`, and `derived_untrusted`. Untrusted content restricts standing/scoped grants and injects explicit warnings into approval cards.
-3. **Lifecycle Hooks (`pre_tool_use` / `post_tool_use` / `stop`):** Runs declarative `builtin_guard` or SHA-256-pinned `script` rules before and after execution.
-4. **Durable Approvals:** Evaluates `security.approval_mode` (`strict`, `auto_safe`, or `bypass`) and tool rules. When approval is required, Aura persists a durable approval card and pauses the turn until the owner resolves it (with cryptographic proof binding tool name, arguments hash, request digest, capabilities hash, policy version, and constraints).
-5. **Effect Journal:** Records external side effects with idempotency keys so retries or crash recovery never silently duplicate irreversible actions. Unreconciled effects can be inspected and resolved via `aura effects`.
-6. **Secret Redaction & Output Bounding:** Scrubs registered secrets from tool outputs and spills oversized outputs into bounded artifacts with head/tail previews.
-
-## Capability Profiles & Containment Posture
-
-Aura distinguishes strictly between what is compiled into the binary and what the host OS can enforce:
-
-| Host OS | Containment Posture | Enforced Mechanisms |
-| --- | --- | --- |
-| **Linux** (`exec-linux`, `browser-linux`, `native-linux`) | `linux_landlock` (`linux-sandbox`) | Landlock filesystem rules (read-only system/runtime roots, scoped workspace R/W, `/dev/null` / `/dev/urandom`), seccomp-BPF syscall filters (profile-specific for base, interpreter, browser, desktop), cgroup v2 (`pids` and `memory` limits + CPU quota), POSIX rlimits, isolated run directories, and explicit environment allowlisting |
-| **macOS & Windows** | `host_os_core` (`core-limited`) | Runs in the `core` profile without Linux kernel Landlock/seccomp isolation. The Desktop App and runtime status surfaces explicitly display this honest posture (`Core Profile — Host-OS Sandbox Limited; Full Landlock Isolation on Linux`) rather than claiming kernel sandboxing that does not exist |
-
-When `security.sandbox_mode` is `enforce` (the default), sandboxed execution fails closed if required Linux containment primitives cannot be negotiated.
-
-## Secrets Vault & Zero-YAML Overlay
-
-Aura separates static host bootstrap settings from runtime-managed settings and secrets:
-
-- **Secret References Only in Config:** `aura.yaml` and config exports never contain raw API keys or tokens. Secrets are referenced via `env://VAR`, `file:///abs/path`, or `vault://<name>`.
-- **Host-Encrypted Vault:** Secrets added through the Web Workspace or Mobile Control Plane are encrypted at rest in SQLite using per-secret Data Encryption Keys (DEKs) wrapped with AES-256-GCM under a Key Encryption Key (KEK). The KEK is derived from `master_key_ref`, `AURA_MASTER_KEY_FILE`, or the server's Ed25519 identity seed via HKDF-SHA256, and can be rotated offline with `aura secrets rotate-kek`.
-- **Two-Layer Config Resolution:** Base YAML configuration merges with versioned SQLite control-plane overlays (unless `config_mode: gitops_locked` or `--safe-mode` is active). Every overlay revision is auditable and reversible with `aura config rollback`.
+- **Crash-Safe Tasks:** Conversations, workflows, and approval waits are saved step by step, so restarting your computer does not lose in-progress work or repeat completed actions.
+- **Undo File Edits (`/rewind`):** Before Aura modifies files in a project, it saves a workspace checkpoint so you can roll back both the chat and file changes together.
+- **Versioned Settings & Safe Mode:** Changes made in **Settings** are stored as versioned revisions on top of any base startup config, so you can undo mistakes from **Settings → Revisions** or recover anytime with `aura server --safe-mode`.
+- **Portable Backups:** Run verified live backups (`aura storage backup`) or export signed, encrypted archives (`aura archive export`) whenever you want to move your assistant to a new computer.

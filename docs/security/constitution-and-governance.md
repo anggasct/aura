@@ -1,109 +1,71 @@
-# Owner Constitution, Trust Ladder, Estate & Delegation
+# Owner Rules, Approvals & Emergency Controls
 
-Beyond runtime sandboxing, Aura provides cryptographic governance primitives designed for long-horizon personal sovereignty: a signed **Owner Constitution** with emergency halt, a **Graduated Trust Ladder**, **Estate Continuity**, an independent **Action Reviewer**, and zero-standing-secret **Delegated Agent Identity**.
+Beyond everyday approval prompts and sandboxing, Aura gives you long-term controls over what your assistant is allowed to do, how much autonomy it earns over time, and how to stop everything immediately if needed.
 
-## Signed Owner Constitution & Emergency Halt (`constitution`)
+All of these controls can be configured in **Settings → Security & Governance** (Web, Desktop, or Mobile) and monitored from **Operations** or the terminal.
 
-Your Owner Constitution is a cryptographically signed set of inviolable rules and boundaries that Aura enforces ahead of tool execution and delegation:
+## Signed Owner Rules (Owner Constitution) & Emergency Halt
 
-```yaml
-constitution:
-  enabled: true
-  required: false
-  anchor_path: /var/lib/aura/data/constitution.anchor
-  dead_man_grace_hours: 72   # 72..720 hours
-```
+You can define a set of non-negotiable standing boundaries—known as your **Owner Constitution**—that Aura checks before executing actions or delegating tasks:
 
-- **Cryptographically Anchored Policy:** Signed by the owner's key and verified against `anchor_path` so neither prompt injection nor a misconfigured skill can weaken core boundaries.
-- **Immediate Emergency Halt & Resume:** Freeze autonomous and effectful operations across the entire node (and replicate the halt state across E2EE mesh peers) in one command:
+- **Protected by Your Owner Key:** Your rules are cryptographically signed so a prompt injection, a skill, or an accidental setting tweak cannot weaken your core boundaries.
+- **Set Up in Settings or CLI:** Enable and manage your Owner Constitution under **Settings → Security & Governance**, or inspect and update it from the terminal:
 
 ```bash
 aura constitution show
 aura constitution set ...
+```
+
+- **One-Command Emergency Halt:** Immediately freeze autonomous and sensitive actions across your Aura server (and automatically propagate the halt to any synced devices) until you explicitly resume:
+
+```bash
 aura constitution halt
 aura constitution resume
 ```
 
-## Graduated Trust Ladder & Anti-Dependency Guardrails
+## Graduated Trust Levels
 
-Rather than forcing an all-or-nothing choice between manual clicks and unchecked autonomy, Aura models progressive autonomy across three explicit levels (`L0`–`L2`):
+Instead of choosing only between approving every single click or giving unlimited autonomy, Aura lets you adjust autonomy gradually across three levels:
 
-| Level | Posture | Behavior |
+| Level | Posture | How It Behaves |
 | --- | --- | --- |
-| **L0 (Supervised)** | Default cautious posture | Explicit owner approvals required for mutating, external, and sensitive actions |
-| **L1 (Assisted)** | Measured low-risk autonomy | Verified low-risk patterns may run with audit trails, Action Reviewer oversight, and undo windows |
-| **L2 (Delegated)** | High-trust scoped autonomy | Expanded scoped authority strictly bounded by the Owner Constitution, spend caps, and anti-dependency guardrails |
+| **L0 — Supervised** *(default)* | Cautious | Requires your explicit approval for file edits, external messages, and sensitive actions. |
+| **L1 — Assisted** | Low-risk convenience | Allows verified low-risk patterns to run with full history logs, Action Reviewer oversight, and undo windows. |
+| **L2 — Delegated** | Scoped autonomy | Broader autonomy strictly bounded by your Owner Rules, spending caps, and safety guardrails. |
 
-- **Anti-Dependency Guardrails:** Prevents runaway autonomous escalation and requires explicit owner promotion rather than silent self-elevation.
-- **Inspect & Promote:** View current trust posture and promote/demote explicitly via:
+Aura never promotes itself to a higher trust level on its own. Check your current level or promote/demote explicitly anytime:
 
 ```bash
 aura constitution trust-status
 aura constitution trust-promote ...
 ```
 
-## Multi-Circle Access & Shamir Estate Continuity
+## Trusted Circles & Emergency Continuity
 
-Long-lived personal vaults must remain accessible to trusted family or executors in an emergency without giving anyone standing access while you are active:
+If you keep important notes, memory, and personal archives in Aura, you may want trusted family members or executors to be able to recover access in an emergency—without giving anyone access while you are active:
 
-- **Access Circles:** Define scoped trust circles (for example family or emergency contacts) with bounded visibility rules synchronized across the E2EE mesh (`access_circle`, `estate_policy`).
-- **Shamir Secret Sharing over GF(256):** Splits estate recovery material into threshold shares (`k`-of-`n`) so no single custodian can access your vault alone.
-- **Dead-Man Check-In & Grace Period (`dead_man_grace_hours`):** Configure a minimum 72-hour (up to 720-hour / 30-day) grace window. Active owner check-ins (`aura constitution estate-checkin`) cancel any premature recovery attempt; if a recovery threshold is reached and the grace period elapses without an owner veto, authorized shares can recover the estate policy (`aura constitution estate-configure` / `aura constitution estate-recover`).
+- **Trusted Access Circles:** Define scoped circles (such as family or emergency contacts) with limited visibility rules that stay synced across your devices.
+- **Split Recovery Keys:** Recovery access can be split into multiple shares (for example, requiring any 2 of 3 trusted people together) so no single person can unlock your archive alone.
+- **Mandatory Waiting Period & Veto:** Choose a waiting window between **3 days (72 hours)** and **30 days (720 hours)**. If a recovery request is started while you are still active, a simple check-in (`aura constitution estate-checkin`) cancels it immediately. Configure or manage recovery policies under **Settings → Security & Governance** or via `aura constitution estate-configure`.
 
-## Independent Action Reviewer (`reviewer`)
+## Independent Action Reviewer
 
-Aura's **Action Reviewer** is an isolated policy/LLM reviewer that inspects low-risk actions and provides second-opinion advisories on escalated approval cards—managed via `aura reviewer`, Web `/ops/reviewer`, and Mobile:
+The optional **Action Reviewer** acts as a calm second pair of eyes for assistant actions. Enable and configure it under **Settings → Security & Governance**, and manage it day-to-day in **Operations → Reviewer** (or Mobile **Settings → Action Reviewer**):
 
-```yaml
-reviewer:
-  enabled: true
-  model_route: auxiliary
-  timeout: 5s
-  advisory_on_escalated: true
-  advisory_timeout: 3s
-  max_output_tokens: 512
-  budget:
-    daily_cap_micros: 500000
-    monthly_cap_micros: 10000000
-  digest:
-    enabled: true
-    schedule_time: "09:00"
-    send_when_empty: false
-  suggestions:
-    enabled: true
-    threshold: 3
-    window_days: 14
-```
+- **Second-Opinion Advisories:** When an action escalates to your Inbox for approval, the reviewer can add a short, plain advisory explaining potential risks.
+- **Low-Risk Rules & Daily Digests:** Review routine low-risk patterns automatically, receive an optional daily digest of reviewed actions, and pause, resume, or undo any reviewer rule with one click.
+- **Strict Boundaries & Separate Budget:** Uses its own small daily and monthly spending cap, and can **never** auto-approve destructive actions, trust changes, purchases, or actions triggered by untrusted external content.
 
-- **Strict Isolation:** Draws from its own `reviewer.budget` caps, never overrides `trust_grant`, `destructive`, purchase, or tainted-session approval gates, and emits daily owner digests summarizing reviewed actions.
-- **Instant Operator Override:** Pause, resume, or undo reviewer rules anytime from Web `/ops/reviewer`, Mobile, or `aura reviewer`.
+## Short-Lived Delegated Permissions
 
-## Delegated Agent Identity (`delegation`)
+When Aura delegates work to another tool, external service, or federated agent, you do not have to hand out permanent long-lived credentials. Enable and configure **Delegation** under **Settings → Security & Governance**:
 
-To eliminate standing long-lived credentials in agent workflows and federated calls, Aura implements **Delegated Agent Identity** (`internal/platform/delegation`):
-
-```yaml
-delegation:
-  enabled: true
-  default_token_ttl: 15m       # 1m..max_token_ttl
-  max_token_ttl: 1h            # 5m..1h
-  upstream_max_ttl: 5m         # 30s..5m
-  max_depth: 3                 # 1..3 delegation hops
-  signing_key_alg: ed25519     # ed25519 | ecdsa_p256 | ml_dsa_65
-  key_rotation_days: 90        # 7..365
-  receipt_retention_days: 0    # 0 = retain indefinitely
-  rfc7009_timeout: 5s          # 1s..15s
-```
-
-- **Zero Standing Secrets & Ephemeral Scoped Grants (`aura_cap_v1.`):** Issues short-lived, scope-attenuated capability grants (default `15m`, hard cap `1h`) with bounded delegation depth (`max_depth <= 3`) so downstream agents or tools only receive the narrowest permission needed.
-- **RFC 8693 Token Exchange & Proxy Attenuation:** Supports native OAuth 2.0 Token Exchange (`rfc8693`) for upstream services that accept attenuated tokens (`upstream_max_ttl <= 5m`), falling back cleanly to `proxy_enforced` attenuation when an upstream API does not support RFC 8693.
-- **RFC 7009 Active Revocation:** Revoking a grant (`aura delegation revoke`) invalidates the local capability immediately and issues best-effort RFC 7009 upstream revocation within `rfc7009_timeout`.
-- **Signed Action Receipts (`aura-receipt.v1`):** Every delegated action produces a tamper-evident cryptographic receipt (`ed25519`, `ecdsa_p256`, or post-quantum `ml_dsa_65` identifier support) verifiable offline:
+- **Temporary, Narrow Passes:** Aura issues short-lived capability tokens (15 minutes by default, capped at 1 hour) limited to only the exact permission needed and a maximum number of delegation hops.
+- **Instant Revocation:** Revoke any active delegated grant immediately with `aura delegation revoke` (and Aura notifies supported upstream services to cancel the token as well).
+- **Verifiable Action Receipts:** Every delegated action leaves a tamper-evident signed receipt that you can list and verify offline anytime:
 
 ```bash
 aura delegation grants-list
-aura delegation grant-issue ...
-aura delegation revoke ...
 aura delegation receipts-list
 aura delegation receipt-verify ...
 ```
