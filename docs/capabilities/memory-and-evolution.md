@@ -1,119 +1,94 @@
-# Memory, Knowledge & Evolution
+# Memory, Knowledge & Self-Improvement
 
-Aura treats long-term memory as a first-class, inspectable, owner-sovereign subsystem—not an opaque black box. Every recalled memory, profile fact, graph edge, and knowledge passage carries explicit provenance, respects persona and taint boundaries, and can be inspected, edited, exported, or cryptographically forgotten at any time.
+Aura's memory is designed to be transparent and under your control. You can see what Aura remembers, edit or delete facts anytime, search your own documents, export everything into an encrypted backup archive, and optionally turn on reviewable self-improvement.
 
 ```mermaid
 flowchart LR
-    Turns["Durable Session Turns"] --> Memory["Session Memory<br/>FTS5 + Optional Vector"]
-    Turns --> Profile["Learned User Profile<br/>Confidence · Evidence · Tombstones"]
-    Memory --> Consolidate["Sleep-Time Consolidation<br/>Entity-Relation Graph + Playbooks"]
-    Docs["Local Files & Docs"] --> KB["Knowledge Collections<br/>FTS5 + Hybrid Embeddings"]
-    Static["Static Owner Profile<br/>owner: in Config"] --> Context["Per-Turn Context Assembly<br/>Trusted vs Untrusted Boundaries"]
+    Chats["Your Conversations"] --> Memory["Searchable Chat Memory<br/>Local Full-Text + Optional Semantic"]
+    Chats --> Profile["Learned Preferences<br/>Reviewable & Editable"]
+    Memory --> Consolidate["Idle Consolidation<br/>Topics Graph + Draft Playbooks"]
+    Docs["Your Local Documents"] --> KB["Personal Knowledge Base<br/>Markdown · Text · PDF · Office"]
+    Owner["Your Static Profile<br/>Settings → Memory & Knowledge"] --> Context["Context Used in Each Reply"]
     Memory --> Context
     Consolidate --> Context
     Profile --> Context
     KB --> Context
-    SQLite[("SQLite + Blobs")] --> Archive["Sovereign Archive<br/>aura-archive.v1 · Signed & Encrypted"]
+    Context --> Export["Portable Encrypted Backup Archive<br/>Export · Verify · Import · Permanently Forget"]
 ```
 
-## Memory Recall (`aura memory`)
+## Remembering Past Conversations
 
-Aura projects completed sessions into searchable memory summaries with zero external dependencies by default:
+Aura indexes completed conversations locally on your machine—no external memory service or vector database is needed. Configure memory behavior anytime in **Settings → Memory & Knowledge**:
 
-- **Zero-Config Lexical Recall (Always On):** Built-in SQLite FTS5 indexing with English/Indonesian conversational filler hygiene (`IsNoiseQuery`) and BM25 relevance floors prevents noisy recall on trivial messages like *"ok"* or *"thanks"* while keeping explicit `memory.search` unconstrained.
-- **Opt-In Hybrid Semantic Recall:** Configure `knowledge.embedding` once (`api_style: gemini`, `openai`, or local `ollama`) and set `memory.embedding_enabled: true` to combine lexical BM25 with non-blocking vector embeddings (uniform `0.25` cosine similarity floor).
-- **Compaction-Aware Cross-Turn Dedupe:** Aura tracks recently injected document IDs and normalized content hashes per session so the same memory is not repeatedly injected across consecutive turns, resetting cleanly whenever session compaction advances.
-- **Clean-Session Untainted Filtering:** Clean owner sessions automatically filter background memory recall to untainted documents (`tainted = 0`) so prompt-injected sessions cannot silently poison future clean chats. Explicit searches remain available when needed.
-- **Persona Scoping & Operator Controls:** Each persona configures `memory_scope` (`persona` or `shared`). Inspect, search, or delete memories and enforce TTL expiry (`memory.summary_ttl`, `memory.event_ttl`, default `720h`) via `aura memory`.
+- **Automatic Local Search:** Aura searches past chats using fast built-in full-text search and automatically skips trivial replies like *"ok"* or *"thanks"* so your conversations stay focused.
+- **Optional Semantic Search:** If you want Aura to match memories by meaning (not just exact words), pick an embedding provider (**Google Gemini**, **OpenAI**, or a local **Ollama** model) in **Settings → Memory & Knowledge** and turn on semantic memory search.
+- **No Repetitive Clutter:** Aura avoids re-inserting the same memory over and over during a conversation.
+- **Prompt-Injection Protection:** Normal chats only pull memories from clean sessions, preventing untrusted text from a webpage or email from sneaking into your everyday memory recall.
+- **Per-Persona Scope & Expiration:** Choose whether each persona keeps its own private memory or shares memory with your other personas, and optionally set how long summaries are retained. You can inspect or delete memories anytime using `aura memory`.
 
-## Sleep-Time Memory Consolidation
+## Idle Memory Consolidation & Playbooks
 
-Inspired by human sleep-time memory consolidation, Aura runs an idle background worker (`memory.consolidation`) that distills raw episodic history into structured long-term knowledge without slowing down interactive chat:
+When Aura is idle, an optional background task (configurable under **Settings → Memory & Knowledge**) organizes older conversations into structured long-term knowledge without slowing down active chats:
 
-```yaml
-memory:
-  enabled: true
-  consolidation:
-    enabled: true
-    idle_window: 30m
-    poll_interval: 15m
-    batch_size: 25
-    max_graph_context_tokens: 400
-    max_playbook_context_tokens: 400
-    extract_playbooks: true
-```
-
-- **Entity-Relation Graph:** Extracts durable entities, relationships, and temporal validity windows into a queryable local graph (`aura memory graph-search`, `aura memory graph-rebuild`), injecting bounded graph context (`max_graph_context_tokens`) into future turns.
-- **Procedural Playbooks:** Identifies recurring multi-step workflows that worked well and drafts reusable **procedural playbooks**. Playbooks remain quarantined until explicitly approved by the owner and can be retired anytime:
-  - `aura memory consolidate` — trigger a consolidation pass on demand
-  - `aura memory playbooks-list` — list candidate, active, and retired playbooks
-  - `aura memory playbooks-approve` — approve a playbook for turn context injection
+- **Topic & Relationship Graph:** Connects recurring people, projects, and facts over time so Aura can recall useful background context automatically.
+- **Draft Playbooks:** When Aura notices a multi-step approach that worked well for you, it can draft a reusable **Playbook**. Draft playbooks never take effect on their own—they stay quarantined until you review and approve them, and you can retire outdated playbooks anytime:
+  - `aura memory playbooks-list` — view draft, active, and retired playbooks
+  - `aura memory playbooks-approve` — approve a playbook for use
   - `aura memory playbooks-retire` — retire an outdated playbook
-- **Taint Preservation:** Graph edges and playbooks distilled from tainted sessions carry taint markers and never elevate untrusted data into trusted instructions.
 
-## User Profiling & Static Owner Profile
+## Your Profile: What You Tell Aura vs. What It Learns
 
-Aura separates **static owner ground truth** from **learned behavioral preferences**:
+Aura keeps facts you explicitly declare separate from preferences it infers from your conversations. Manage both under **Settings → Memory & Knowledge**:
 
-### Static Owner Profile (`owner:` config)
+- **Your Static Owner Profile:** Enter enduring details like your name, preferred language, timezone, and standing instructions. Aura includes these only when chatting with you (never when other people talk to a shared bot), and automatically blocks accidental API keys or passwords from being saved there.
+- **Learned Preferences:** When enabled, Aura notes preferences you mention in chat along with confidence scores and supporting references. You can verify, edit, or delete any learned fact (`aura profile`). If you reject or delete a fact, Aura remembers not to re-learn it.
 
-Declare enduring facts about yourself directly in configuration (`owner.name`, `owner.language`, `owner.timezone`, `owner.identities`, and standing preferences):
+## Personal Knowledge Base
 
-- Attached per turn as **trusted owner context** ahead of persona instructions and untrusted caveats—only for verified `owner`-class principals, never for `trusted` or `public` users.
-- **Fail-Closed Secret Screening:** At boot, Aura rejects any `owner:` value that matches a credential pattern (`owner_secret_invalid`) without logging the secret value.
+Index your own local documents—**Markdown, plain text, PDF, and office files**—into named collections and attach them to any persona:
 
-### Learned User Profile (`aura profile`)
+- **Automatic or On-Demand Retrieval:** Choose whether Aura automatically pulls relevant passages before each reply, or only searches your documents when needed (zero overhead on everyday chats). You can set this globally in **Settings → Memory & Knowledge** or per persona in **Settings → Personas & Staff**.
+- **Optional Semantic Embeddings:** Share the same Gemini, OpenAI, or local Ollama embedding setup across your knowledge base, memory, and profile.
+- **Vouching for Trusted Folders:** By default, text loaded from external files is treated cautiously. If you own and trust a local reference folder, you can vouch for it (`aura kb trust`)—Aura fingerprints every file and automatically revokes trust if a file is modified until you review it again.
+- **Maintenance:** Check collection health with `aura kb check` or rebuild indexes with `aura kb rebuild`.
 
-When `profile.enabled: true`, a bounded background extractor distills preferences and facts from owner sessions with fail-closed secret/sensitive-data screening:
+## Portable Encrypted Archives & Permanent Deletion
 
-- **Confidence & Evidence Lifecycle (`conf-v1`):** Tracks candidate confidence (`candidate_min_confidence: 0.7`), corroborating evidence, conflicts, tombstones (so rejected facts are not re-learned), and expiry.
-- **Owner Verification:** Verified facts (`aura profile` or exact owner approval cards) pin confidence to `1.0` and remain bounded inside `max_context_facts: 20` / `max_context_tokens: 1024`.
-- **Untrusted Derived Caveat:** Learned profile facts are always framed as untrusted derived context so they cannot override policy or instructions.
+Your personal history belongs to you and should be easy to move to a new computer or keep as a long-term backup:
 
-## Knowledge Base Collections (`aura kb`)
+- **Signed & Encrypted Exports:** Create a self-verifying, encrypted backup archive containing your conversations, memories, profile facts, goals, and playbooks:
+  - `aura archive export` — export a signed, encrypted archive
+  - `aura archive verify` — verify integrity and signatures offline
+  - `aura archive import` — restore into a fresh or existing Aura server
+  - `aura archive rewrap` — rotate archive encryption keys without re-exporting everything
+- **Permanent Deletion ("Forget"):** Permanently erase specific chats, memory items, or profile facts with `aura archive forget`. Aura records deletion markers so forgotten data does not accidentally reappear if you import an older backup or sync across devices.
 
-Index local reference documents (Markdown, text, PDF, and office documents) into named collections attached to one or more personas:
+## Optional Self-Improvement
 
-- **Context Modes (`knowledge.context_mode`):**
-  - `auto` (default): Automatically retrieves relevant chunks per turn (filtered by the noise gate and BM25/cosine floors).
-  - `on_demand`: Skips pre-turn retrieval (`0ms` overhead) while keeping `kb_search` and `kb_read` tools available on demand—configurable globally or per persona (`agents.definitions[].knowledge_context_mode`).
-- **Shared Semantic Embeddings (`knowledge.embedding`):** Supports `gemini` (`gemini-embedding-001`), `openai` (`text-embedding-3-small`), and zero-key local `ollama` (`bge-m3`, `omit_dimensions: true`).
-- **Trusted Collection Vouching (`aura kb trust`):** By default, external knowledge passages taint a turn. Owners can vouch for a local collection via `aura kb trust`, binding trust to the exact SHA-256 content digests of every source file—any modified or added file automatically drops back to untrusted until re-vouched.
-- **Diagnostics & Rebuild:** Verify collection health with `aura kb check` and rebuild chunk/vector indexes with `aura kb rebuild`.
+Aura includes an optional, reviewable self-improvement loop that helps refine your skills, routines, and instructions over time based on real friction points—while **never** editing Aura's own program code or weakening your safety boundaries.
 
-## Sovereign Memory Archive (`aura-archive.v1`) & Cryptographic Forgetting
+### How to Turn It On and Control It
 
-Your personal AI history should outlive any single model vendor, cloud provider, or machine. Aura's archive engine (`aura archive`) provides open, self-verifying, crypto-agile portability:
+Open **Settings → Self-Improvement** in the Web, Desktop, or Mobile app:
 
-```yaml
-archive:
-  default_encrypted: true
-  default_sig_alg: ed25519
-  default_enc_alg: x25519-hkdf-sha256-aes256gcm-chunked
-  chunk_size: 1048576
-  rebuild_batch_size: 100
-```
+1. **Enable or Disable Self-Improvement:** Toggle the feature on or off anytime (it is strictly opt-in).
+2. **Choose Autonomy Per Area:** Set an independent permission level for each of the five areas:
+   - **Skills:** Drafting or refining reusable skills.
+   - **Routines:** Creating or improving saved workflow routines.
+   - **Instructions:** Proposing small adjustments to persona instructions.
+   - **Curation:** Suggesting cleanup of unused or stale skills and routines.
+   - **Configuration:** Suggesting safe setting improvements *(always capped at **Propose Only**—never auto-applied)*.
 
-- **Open Canonical Format (`aura-archive.v1` / `aura-envelope.v1`):** Exports deterministic, hash-chained JSONL streams (`sessions.jsonl`, `events.jsonl`, `artifact_refs.jsonl`, `memory_documents.jsonl`, `profile_facts.jsonl`, `profile_evidence.jsonl`, `goals.jsonl`, `goal_envelopes.jsonl`, `goal_plans.jsonl`, `tombstones.jsonl`, `profile_forget_tombstones.jsonl`, `playbooks.jsonl`), `manifest.json`, and content-addressed `blobs/`.
-- **Authenticated Encryption & Signatures:** Signs manifests with `ed25519` (supporting key retirement via `retired_public_keys`) and encrypts payloads in streaming chunks with `x25519-hkdf-sha256-aes256gcm-chunked`.
-- **Cryptographic Forgetting (`aura archive forget`):** Permanently erases targeted sessions, memory documents, or profile facts and records durable deletion tombstones so forgotten data does not resurrect during imports or mesh syncs.
-- **Full Lifecycle CLI:**
-  - `aura archive export` — create a verified signed (and optionally encrypted) archive bundle
-  - `aura archive verify` — verify signatures, chunk hashes, and manifest chain offline
-  - `aura archive import` — import an archive into a fresh or existing Aura node
-  - `aura archive rewrap` — rotate archive encryption keys without decrypting/re-authoring history
-  - `aura archive rebuild-indices` — deterministically rebuild SQLite FTS5 and derived projections from canonical streams
+   For each area (except Configuration), choose one of:
+   - **Off** — disabled
+   - **Propose Only** — Aura writes a suggestion for you to review
+   - **Build & Approve** — Aura drafts and tests the change, then sends you an approval card
+   - **Auto If Proven** — allowed only after passing automated regression checks
+3. **Set Guardrails & Budget:**
+   - **Benchmark Gate:** Keep this enabled so proposals are tested against past conversation replays before reaching your Inbox.
+   - **Spending Limits:** Set a per-proposal dollar cap and separate daily/monthly budgets so improvement runs stay inexpensive.
+   - **Cycle Timing & Cooldowns:** Control how often Aura checks for improvements, how many proposals it can create per cycle, how long unapproved proposals stay open before expiring, and cooldown periods after you reject a suggestion.
 
-## Limitation Journal, Evals & Measured Self-Improvement Loop
+### Limitation Log & Quality Checks
 
-Aura improves itself in a **measured, reversible, owner-approved loop**—and strictly never self-patches Go source code or weakens security boundaries:
-
-1. **Limitation Journal (`aura limitations`):** Whenever Aura hits a real capability gap, repeated tool friction, or quarantined dependency escalation, it logs a structured limitation entry for triage.
-2. **Capability Evals & Replay Benchmarks (`aura evals`, `aura benchmarks`):** Capture real replay trajectory fixtures and run deterministic A/B regression benchmarks and per-persona policy/behavior eval suites (`aura persona eval`).
-3. **Self-Improvement Loop (`self_improvement` · `aura improve`):** Periodically analyzes triaged limitations (`cycle_interval: 6h`, `curation_interval: 24h`) under strict budget ceilings (`self_improvement_daily_budget_micros`, `per_proposal_budget_micros`, `max_proposals_per_cycle: 2`) and proposes scoped improvements across five controlled zones:
-   - `skills` (`build_and_approve`) — draft or refine `agentskills.io` skills
-   - `routines` (`build_and_approve`) — create or improve reusable workflow routines
-   - `instructions` (`build_and_approve`) — propose bounded persona instruction overlays
-   - `curation` (`propose_only`) — prune stale skills/routines (`stale_skill_days: 30`)
-   - `configuration` (`propose_only`) — recommend safe config patches
-4. **Benchmark & Approval Gates:** When `benchmark_gate_enabled: true`, proposals must pass replay benchmarks before reaching the owner, expire automatically (`approval_ttl: 168h`), respect rejection cooldowns (`reject_cooldown_occurrences: 5`), and can be rolled back cleanly at any time.
+Whenever Aura runs into a repeated limitation or missing tool, it can record an entry in the **Limitation Log** (`aura limitations`). You can review recorded limitations, run evaluation checks (`aura evals`, `aura persona eval`), or approve, reject, and roll back any self-improvement proposal anytime from your Inbox or with `aura improve`.

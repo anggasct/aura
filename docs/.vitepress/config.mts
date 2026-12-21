@@ -5,7 +5,7 @@ const base = process.env.DOCS_BASE || '/aura/';
 export default withMermaid({
   title: 'Aura',
   description:
-    'Self-hosted personal AI agent powered by a single Go binary, SQLite durable runtime, unified clients, and a security-first ToolBroker.',
+    'Your private, self-hosted personal AI assistant — run it on your own computer or server and use it from web, desktop, phone, and messaging apps.',
   base,
   lang: 'en-US',
   lastUpdated: false,
@@ -22,43 +22,43 @@ export default withMermaid({
     nav: [
       { text: 'Getting Started', link: '/getting-started/quickstart' },
       {
-        text: 'Capabilities',
+        text: 'Features',
         items: [
-          { text: 'Agent Core & Orchestration', link: '/capabilities/agent-core' },
-          { text: 'Tools, Coding & Multimodal', link: '/capabilities/tools-and-coding' },
-          { text: 'Memory, Knowledge & Evolution', link: '/capabilities/memory-and-evolution' },
+          { text: 'Assistant & Automation', link: '/capabilities/agent-core' },
+          { text: 'Projects, Coding & Voice', link: '/capabilities/tools-and-coding' },
+          { text: 'Memory & Knowledge', link: '/capabilities/memory-and-evolution' },
         ],
       },
       {
-        text: 'Clients & Channels',
+        text: 'Apps & Channels',
         items: [
-          { text: 'Web Workspace', link: '/clients/web-workspace' },
+          { text: 'Web App', link: '/clients/web-workspace' },
           { text: 'Desktop App', link: '/clients/desktop' },
           { text: 'Mobile App', link: '/clients/mobile' },
-          { text: 'Channels, Webhooks & Broadcaster', link: '/clients/channels' },
-          { text: 'Channels & Tools Matrix', link: '/guides/channels-and-tools' },
+          { text: 'Messaging Channels & Notifications', link: '/clients/channels' },
+          { text: 'Supported Channels & Tools', link: '/guides/channels-and-tools' },
         ],
       },
       {
-        text: 'Security',
+        text: 'Safety & Privacy',
         items: [
-          { text: 'Security & Containment Model', link: '/reference/security' },
-          { text: 'Constitution, Trust & Delegation', link: '/security/constitution-and-governance' },
-          { text: 'Privacy, Edge AI & Ambient Bus', link: '/security/privacy-and-ambient' },
-          { text: 'Multi-Node E2EE Mesh', link: '/guides/multi-node-mesh' },
+          { text: 'Safety & Permissions', link: '/reference/security' },
+          { text: 'Owner Rules & Approvals', link: '/security/constitution-and-governance' },
+          { text: 'Privacy, Local AI & Smart Home', link: '/security/privacy-and-ambient' },
+          { text: 'Sync & Connected Devices', link: '/guides/multi-node-mesh' },
         ],
       },
       {
-        text: 'Operations',
+        text: 'Setup & Operations',
         items: [
-          { text: 'Zero-YAML Control Plane & Config', link: '/guides/configuration' },
-          { text: 'Deployment, Health & Budgets', link: '/operations/deployment-and-ops' },
+          { text: 'Settings & Configuration', link: '/guides/configuration' },
+          { text: 'Running & Maintaining Aura', link: '/operations/deployment-and-ops' },
         ],
       },
       {
         text: 'Reference',
         items: [
-          { text: 'System Architecture', link: '/architecture/overview' },
+          { text: 'How Aura Works', link: '/architecture/overview' },
           { text: 'CLI Reference', link: '/reference/cli' },
         ],
       },
@@ -69,52 +69,52 @@ export default withMermaid({
         collapsed: false,
         items: [
           { text: 'Installation', link: '/getting-started/installation' },
-          { text: 'Quickstart (Zero-YAML)', link: '/getting-started/quickstart' },
+          { text: 'Quickstart', link: '/getting-started/quickstart' },
         ],
       },
       {
-        text: 'Core Capabilities',
+        text: 'Features',
         collapsed: false,
         items: [
-          { text: 'Agent Core & Orchestration', link: '/capabilities/agent-core' },
-          { text: 'Tools, Coding & Multimodal', link: '/capabilities/tools-and-coding' },
-          { text: 'Memory, Knowledge & Evolution', link: '/capabilities/memory-and-evolution' },
+          { text: 'Assistant & Automation', link: '/capabilities/agent-core' },
+          { text: 'Projects, Coding & Voice', link: '/capabilities/tools-and-coding' },
+          { text: 'Memory & Knowledge', link: '/capabilities/memory-and-evolution' },
         ],
       },
       {
-        text: 'Clients & Channels',
+        text: 'Apps & Channels',
         collapsed: false,
         items: [
-          { text: 'Web Workspace', link: '/clients/web-workspace' },
-          { text: 'Desktop App (Tauri v2)', link: '/clients/desktop' },
-          { text: 'Mobile App (Android & iOS)', link: '/clients/mobile' },
-          { text: 'Channels, Webhooks & Broadcaster', link: '/clients/channels' },
-          { text: 'Channels & Tools Matrix', link: '/guides/channels-and-tools' },
+          { text: 'Web App', link: '/clients/web-workspace' },
+          { text: 'Desktop App', link: '/clients/desktop' },
+          { text: 'Mobile App', link: '/clients/mobile' },
+          { text: 'Messaging Channels & Notifications', link: '/clients/channels' },
+          { text: 'Supported Channels & Tools', link: '/guides/channels-and-tools' },
         ],
       },
       {
-        text: 'Sovereignty & Security',
+        text: 'Safety & Privacy',
         collapsed: false,
         items: [
-          { text: 'Security & Containment Model', link: '/reference/security' },
-          { text: 'Constitution, Trust & Delegation', link: '/security/constitution-and-governance' },
-          { text: 'Privacy, Edge AI & Ambient Bus', link: '/security/privacy-and-ambient' },
-          { text: 'Multi-Node E2EE Mesh & Nodes', link: '/guides/multi-node-mesh' },
+          { text: 'Safety & Permissions', link: '/reference/security' },
+          { text: 'Owner Rules & Approvals', link: '/security/constitution-and-governance' },
+          { text: 'Privacy, Local AI & Smart Home', link: '/security/privacy-and-ambient' },
+          { text: 'Sync & Connected Devices', link: '/guides/multi-node-mesh' },
         ],
       },
       {
-        text: 'Operations & Control Plane',
+        text: 'Setup & Operations',
         collapsed: false,
         items: [
-          { text: 'Zero-YAML Control Plane & Config', link: '/guides/configuration' },
-          { text: 'Deployment, Health & Budgets', link: '/operations/deployment-and-ops' },
+          { text: 'Settings & Configuration', link: '/guides/configuration' },
+          { text: 'Running & Maintaining Aura', link: '/operations/deployment-and-ops' },
         ],
       },
       {
-        text: 'Architecture & Reference',
+        text: 'Reference',
         collapsed: false,
         items: [
-          { text: 'System Architecture', link: '/architecture/overview' },
+          { text: 'How Aura Works', link: '/architecture/overview' },
           { text: 'CLI Reference', link: '/reference/cli' },
         ],
       },
@@ -123,7 +123,7 @@ export default withMermaid({
       { icon: 'github', link: 'https://github.com/anggasct/aura' },
     ],
     footer: {
-      message: 'Self-hosted personal AI agent. Released under the MIT License.',
+      message: 'Self-hosted personal AI assistant. Released under the MIT License.',
       copyright: 'Aura Documentation',
     },
     outline: {

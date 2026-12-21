@@ -1,113 +1,96 @@
-# Multi-Node Mesh & Paired Device Nodes
+# Sync & Connected Devices
 
-Aura supports two complementary multi-device architectures:
+Aura works cleanly across multiple machines in two ways:
 
-1. **E2EE Multi-Node Mesh (`mesh`):** Replicates encrypted durable state across multiple Aura nodes (such as a primary home server and a standby laptop) with cryptographic single-leader fencing so scheduled tasks and side effects never run twice.
-2. **Paired Device Nodes (`aura node` / `aura nodes`):** Pairs desktop machines and mobile phones as remote execution and sensor endpoints controlled by your primary Aura server.
+1. **Encrypted Multi-Device Sync (Mesh):** Keeps your conversations, memory, profile, goals, and rules synchronized across a primary server, a standby laptop/server, and your phone—while guaranteeing scheduled tasks and messages never fire twice.
+2. **Connected Computers & Phones (Device Nodes):** Lets your main Aura server run approved file, coding, or phone tasks on your other devices over a secure outbound connection.
 
-## E2EE Multi-Node Mesh
+## Encrypted Multi-Device Sync (Mesh)
+
+Configure and monitor multi-device sync under **Settings → Mesh & Sync** (Web, Desktop, or Mobile) or with `aura mesh`.
 
 ```mermaid
 flowchart LR
-    Primary["Primary Server<br/>role: primary<br/>Holds mesh_leader_lease (Epoch N)"]
-    Relay["Encrypted Relay (Untrusted)<br/>HMAC-authenticated Group ID<br/>Optional CAS Witness"]
-    Standby["Standby Server / Desktop Hybrid<br/>role: standby<br/>Replicates Causal Log · No Cron/Effects"]
-    Mobile["Mobile Edge Client<br/>role: mobile_edge"]
+    Primary["Primary Aura Server<br/>Active Leader · Runs Schedules & Actions"]
+    Relay["Sync Relay (Encrypted Only)<br/>Cannot Read Your Data"]
+    Standby["Standby Server / Desktop Hybrid<br/>Synced Copy · No Duplicate Schedules"]
+    Mobile["Mobile App<br/>Encrypted Edge Sync"]
 
-    Primary <-->|"mesh-envelope.v1<br/>AES-256-GCM + Bucket Padding"| Relay
-    Standby <-->|"mesh-envelope.v1<br/>AES-256-GCM + Bucket Padding"| Relay
-    Mobile <-->|"mesh-envelope.v1"| Relay
+    Primary <-->|"End-to-End Encrypted"| Relay
+    Standby <-->|"End-to-End Encrypted"| Relay
+    Mobile <-->|"End-to-End Encrypted"| Relay
 ```
 
-### Cryptographic Design (`mesh-envelope.v1`)
+### Privacy & End-to-End Encryption
 
-- **Envelope Format:** Every replicated causal log frame uses `mesh-envelope.v1` encrypted with **AES-256-GCM** under the current `key_epoch` key and bucket-padded (`pad_bucket_bytes`, default `4096`) to reduce traffic-size leakage.
-- **Key Encapsulation & Rotation:** Epoch keys are wrapped per active peer using **X25519 + HKDF-SHA256 + AES-256-GCM** (`x25519-hkdf-sha256-aes256gcm`). Revoking a peer (`aura mesh peers-revoke`) requires an owner signature and immediately rotates the group key epoch.
-- **Crypto-Agile Signing:** Peer and owner signatures support `ed25519` and `ecdsa_p256` (with schema support for post-quantum algorithm identifiers as suites are registered).
-- **Relay Privacy:** Relay requests authenticate with HKDF-derived `relay_group_id` and HMAC-SHA256 request tags; the relay never sees plaintext payloads or unwrapped epoch keys.
-- **Causal Log (`mesh_causal_log`):** Uses Hybrid Logical Clocks (`hlc_ts`), parent DAG references, and bounded pending queues (`mesh_pending_causal`) to merge streams (`event`, `session`, `memory`, `profile`, `goal`, `tombstone`, `constitution`, `delegation`, `estate_policy`, `trust_ladder_state`, `access_circle`).
+- **Encrypted Before Leaving Your Device:** All synced history, memories, profile facts, goals, and rules are end-to-end encrypted and padded so a sync relay server cannot read your data or even guess message sizes.
+- **Automatic Key Rotation on Revoke:** If you remove a lost laptop or old device (`aura mesh peers-revoke`), Aura immediately rotates the group encryption key so the revoked device cannot decrypt future updates.
 
-### Node Roles
+### Device Sync Roles
 
-Configure `mesh.role` to one of four supported roles:
+Choose a role for each synced machine in **Settings → Mesh & Sync**:
 
-- `primary` — Primary active leader host
-- `standby` — Replicating warm standby (used by secondary servers and Desktop Hybrid mode)
-- `mobile_edge` — Mobile edge participant
-- `witness` — Quorum witness node
+- **Primary:** Your main active Aura server. Runs scheduled tasks, proactive checks, and external actions.
+- **Standby:** A warm synced backup (such as a second server or the **Desktop App** in **Hybrid Standby** mode). Stays up to date continuously without firing duplicate tasks.
+- **Mobile Edge:** Your phone participating in encrypted sync.
+- **Witness:** An optional lightweight helper node that helps break ties for automatic failover in multi-server setups.
 
-### Single-Leader Fencing (`mesh_leader_lease`)
+### Preventing Duplicate Schedules (Single-Leader Protection)
 
-To prevent split-brain duplicate actions (such as firing cron jobs, proactive checks, or external effects from two hosts simultaneously), Aura enforces a monotonic fencing lease stored in `mesh_leader_lease`:
+Only one machine holds the active leader lease at any time:
 
-- The active leader tracks its lease with a **monotonic clock** and automatically **self-fences** at `lease_expires_at - clock_skew_margin` strictly before any challenger can begin `fencing_epoch + 1`.
-- Any challenger must wait until `old_lease_expires_at + max_clock_skew` and provide either a valid quorum of active peer signatures (`(N / 2) + 1`) or an atomic CAS lease from a configured `relay_cas_witness`.
-- In 2-node meshes without a witness (`relay_cas_witness: false`), automatic failover is intentionally disabled to avoid split-brain; use an owner-signed manual failover instead:
+- The active primary renews its lease automatically and steps down cleanly before another machine can take over—so cron jobs, morning briefs, and outgoing messages are never sent twice.
+- When you use the **Desktop App** in **Hybrid Standby** mode, it stays locked in standby and never runs duplicate schedules or background actions.
+- In a simple 2-machine setup (Primary + Standby without a witness), Aura intentionally avoids automatic failover to prevent split-brain conflicts; if your main server goes down, promote your standby explicitly when you are ready:
 
 ```bash
-aura mesh status --config ./aura.yaml
-aura mesh peers-list --config ./aura.yaml
-aura mesh peers-approve ... --config ./aura.yaml
-aura mesh sync-now --config ./aura.yaml
-aura mesh failover ... --config ./aura.yaml
+aura mesh status
+aura mesh peers-list
+aura mesh peers-approve ...
+aura mesh sync-now
+aura mesh failover ...
 ```
 
-### Mesh Configuration Example
+## Connected Computers & Phones (Device Nodes)
 
-```yaml
-mesh:
-  enabled: true
-  node_name: primary-host
-  role: primary                    # primary | standby | mobile_edge | witness
-  relay_url: https://relay.example.com
-  relay_cas_witness: false
-  sync_interval: 30s
-  leader_lease_ttl: 90s
-  clock_skew_margin: 15s
-  max_clock_skew: 15s
-  max_hlc_drift: 60s
-  withholding_grace: 2m
-  max_pending_entries: 4096
-  max_frame_bytes: 1048576
-  pad_bucket_bytes: 4096
-```
+Connected **Device Nodes** let your main Aura server work with approved folders on your laptop or desktop—or opted-in capabilities on your phone—without opening any inbound firewall ports on those devices.
 
-### Desktop Hybrid Standby Mode
+### Option A: Use the Desktop App or Mobile App (Easiest)
 
-When the [Desktop App](/clients/desktop) runs in `hybrid` (`standalone_mesh`) mode, it pins the local sidecar strictly to `role: standby` and `mesh-envelope.v1`. The Rust shell validates fencing invariants on startup and status checks: the standby node never acquires the leader lease and never fires cron jobs, proactive checks, or external side effects.
+- **Desktop App:** Pick the **Executor Node** (or **Standalone Mesh**) role, pair with your server, and choose which specific folders you want to share (with per-folder read-only controls). See [Desktop App](/clients/desktop).
+- **Mobile App:** Pair your phone, then turn on only the individual phone capabilities you want (such as camera, calendar, or location) in Mobile **Settings → Devices & Nodes**. See [Mobile App](/clients/mobile).
 
-## Paired Device Nodes
+### Option B: Headless CLI Node Companion (`aura node`)
 
-Paired Device Nodes let your primary Aura server invoke opted-in capabilities on your laptop, desktop, or phone over an authenticated outbound connection.
-
-### Desktop Node Companion (`aura node`)
-
-You can run any desktop machine as an Aura node either via the [Desktop App's](/clients/desktop) `executor_node` role or directly via the headless CLI companion (`aura node`):
+If you want to connect a Linux/macOS computer or workstation without installing the graphical Desktop App, use the built-in CLI node companion:
 
 ```bash
 # 1. On your primary Aura server, generate a pairing code
-aura devices pair --config /etc/aura/aura.yaml
+aura devices pair
 
-# 2. On the desktop machine, pair with the server using the pairing URI
+# 2. On the secondary computer, pair using the printed URI
 aura node pair --uri "aura://pair?..."
 
-# 3. Validate any owner-defined desktop named actions file
+# 3. Optional: if you define custom named desktop actions in an actions.yaml file, validate it first
 aura node actions validate ./actions.yaml
 
-# 4. Run the desktop node companion daemon
+# 4. Start the node companion
 aura node run
 
-# 5. Check local pairing status
+# 5. Check connection status anytime
 aura node status
 ```
 
-### Operating Paired Nodes from Aura (`aura nodes`)
+### Using Connected Devices in Chat
 
-Once paired, inspect nodes, grant specific capabilities, and review audit logs from the primary server:
+Once a computer is paired and online:
+
+- Attach any of its approved folders to a **Project** in **Settings → Projects**, or select the computer directly from the target selector in the chat bar.
+- Monitor connected devices, permissions, and audit history in **Operations → Nodes**, **Settings → Devices & Nodes**, or with:
 
 ```bash
-aura nodes list --config /etc/aura/aura.yaml
-aura nodes audit --config /etc/aura/aura.yaml
+aura nodes list
+aura nodes audit
 ```
 
-In the Web Workspace and Mobile App, you can select any online Executor or Standalone node and allowlisted workspace directly from the chat composer to route coding and workspace commands to that machine. If a paired node goes offline or is halted via the Panic Kill-Switch, Aura rejects targeted turns cleanly (`remote_node_offline` / `remote_node_halted`) without silently falling back to another host.
+If a paired computer goes offline or you press the **Panic Kill-Switch**, Aura rejects tasks aimed at that computer cleanly rather than silently running them on a different machine.

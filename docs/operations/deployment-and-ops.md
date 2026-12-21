@@ -1,111 +1,101 @@
-# Operations, Health, Budgets & Deployment
+# Running & Maintaining Aura
 
-Aura is built for unattended 24/7 self-hosted operation with predictable resource bounds, deterministic health probes, strict spend caps, verified online backups, and break-glass recovery.
+This guide covers everyday upkeep for a self-hosted Aura server: checking health, reviewing client error logs, keeping spending within budget, backing up your data, and exposing Aura safely over HTTPS.
 
-## System Health, Probes & Self-Healing (`health`)
+## Checking Health & Client Diagnostics
 
-### Loopback Probes & CLI Diagnostics
+### Server Health Checks
 
-Aura exposes a dedicated loopback health listener (`health.listen`, default `127.0.0.1:8281`) with flap-resistant health state transitions and deterministic CLI diagnostics:
+Aura includes built-in local health probes (by default on `127.0.0.1:8281`) and clear terminal diagnostics:
 
 ```bash
-# Full system, capability profile, sandbox, and subsystem health
+# Overview of server health, enabled features, and sandbox status
 aura status
 aura status --json
 
-# Probe live server health endpoints (ideal for Docker HEALTHCHECK / systemd / uptime monitors)
-aura status --probe live     # Liveness check (/livez)
-aura status --probe ready    # Readiness check (/readyz)
+# Machine-friendly liveness and readiness checks (useful for Docker or uptime monitors)
+aura status --probe live
+aura status --probe ready
 
-# Deep configuration, directory, kernel containment, and storage diagnostics
+# Deep check of directories, settings, database, and Linux sandbox support
 aura doctor
 aura doctor --check <check-id>
 ```
 
-- **Honest Degraded States:** If a non-critical external dependency (such as a single MCP server or connector plugin) enters crash-loop quarantine, `/readyz` surfaces `degraded` with typed findings while keeping the rest of Aura online.
-- **Fail-Closed Sandbox Readiness:** On Linux hosts with `security.sandbox_mode: enforce`, `aura status` reports the exact missing kernel primitive if Landlock, seccomp, user namespaces, or cgroup v2 delegation cannot be negotiated.
+- **Graceful Degradation:** If a single external plugin or MCP tool server stops working, Aura isolates that integration automatically and reports a `degraded` finding while keeping chat, memory, and your other tools running normally.
+- **Automatic Recovery:** Aura retries temporary failures on safe read-only calls and uses automatic cooldowns (circuit breakers) for failing AI providers, plugins, or external tool servers. It never blindly retries an uncertain external write action.
 
-### Runtime Self-Healing (`internal/platform/resilience`)
+### Built-In Client Error Log (Self-Hosted Diagnostics)
 
-Aura automatically recovers from transient infrastructure hiccups without weakening safety invariants:
+Aura includes its own private error log so you can spot and fix issues in your **Web, Desktop, or Mobile** apps without sending crash data to third-party error trackers:
 
-- **Idempotent-Only Tool Retries:** Retries transient errors for read-only tools, pre-commit `NotPerformedError` failures, and explicitly idempotent effects—never retrying ambiguous (`unknown`) external side effects or bypassing approvals/taint.
-- **Circuit Breakers & Quarantine:** Wraps LLM providers (`model_routes`), MCP servers, and connector plugins with per-dependency circuit breakers, exponential backoff, single-probe `half_open` checks, and crash-loop quarantine with optional debounced owner broadcast alerts and limitation-journal escalation.
+- View grouped error reports right inside the Web or Desktop App under **Operations → Health** (filter by **Open**, **Resolved**, or **Ignored**, by platform, or by severity).
+- Sensitive values are scrubbed automatically before error reports are stored.
+- Manage diagnostics from the terminal as well:
 
-## OpenTelemetry & Multi-Pool Usage Budgets
-
-### OpenTelemetry Tracing & Metrics (`telemetry`)
-
-Emit structured OTel traces and metrics for turns, model calls, tool executions, approvals, resilience events, and durable workflows—with **sensitive prompt and tool content excluded by default**:
-
-```yaml
-telemetry:
-  exporter: otlp_http   # none | otlp_http | otlp_grpc | stdout
-  sample_ratio: 0.1
+```bash
+aura diagnostics errors
+aura diagnostics resolve <group-id> --status resolved
+aura diagnostics prune --older-than 30d
 ```
 
-### Multi-Pool Usage Ledger & Spend Caps (`usage` · `aura usage`)
+Configure retention or toggle client diagnostics under **Settings → Runtime & Ops**.
 
-Aura tracks token, cache, reasoning, telephony, and image-generation spend in exact **USD micros** (`1,000,000 micros = $1.00`) across isolated budget pools so background automation can never starve interactive chats:
+## Spending Budgets & Optional Telemetry
 
-```yaml
-usage:
-  currency: USD
-  daily_budget_micros: 10000000               # $10/day general interactive pool
-  monthly_budget_micros: 200000000            # $200/month general pool
-  proactive_daily_budget_micros: 1000000      # $1/day proactive checks & briefs
-  proactive_monthly_budget_micros: 20000000   # $20/month proactive pool
-  self_improvement_daily_budget_micros: 1000000
-  self_improvement_monthly_budget_micros: 15000000
-```
+### Keeping AI Costs Under Control
 
-Separate pools also govern the **Action Reviewer** (`reviewer.budget`), **Telephony** (`PoolTelephony`), and **Image Generation** (`PoolImageGen`). Inspect spend, per-persona breakdowns, pricing tables, or reconcile reservations via:
+Set daily and monthly dollar caps under **Settings → Models & Budget** so background automation can never eat into your interactive chat budget. Aura tracks separate pools for:
+
+- General interactive chat
+- Proactive checks and daily briefings
+- Optional self-improvement runs
+- Optional Action Reviewer checks
+- Voice calls and image generation
+
+Check your current spend anytime from the terminal:
 
 ```bash
 aura usage status
 aura usage status --by persona
 aura usage entries
 aura usage prices
-aura usage reconcile
 ```
 
-## Storage Lifecycle, Backups, Restore & Git Sync
+### Optional OpenTelemetry Metrics & Traces
 
-### Verified Online Backups & Offline Restore (`aura storage`)
+If you run a home-lab monitoring stack (such as Grafana, Prometheus, or Jaeger), enable OpenTelemetry exports under **Settings → Runtime & Ops** (`otlp_http`, `otlp_grpc`, or `stdout`). Prompt text and tool contents are excluded by default to protect your privacy.
 
-All durable state lives in `storage.path` (SQLite database + content-addressed artifact blobs):
+## Backups, Upgrades, Restore & Git Sync
+
+All of Aura's durable data lives in its local storage folder (database plus saved file artifacts).
 
 ```bash
-# Safe schema upgrades (backs up, verifies, then applies monotonic checksummed migrations)
-aura storage upgrade --config /etc/aura/aura.yaml
+# Run a safe verified backup while Aura is running
+aura storage backup
 
-# Verified online backup while aura server is running
-aura storage backup --config /etc/aura/aura.yaml
+# Verify database integrity, backups, and saved artifacts
+aura storage verify
 
-# Verify SQLite integrity, backup manifests, and artifact blobs
-aura storage verify --config /etc/aura/aura.yaml
+# Check for missing or leftover files and clean up old unused blobs
+aura storage reconcile
+aura storage gc
 
-# Detect missing/orphaned blobs and garbage-collect unreferenced blobs past grace window
-aura storage reconcile --config /etc/aura/aura.yaml
-aura storage gc --config /etc/aura/aura.yaml
+# Safely back up, verify, and apply database upgrades when updating Aura
+aura storage upgrade
 
-# Offline restore from a verified backup (stop aura server first)
-aura storage restore --config /etc/aura/aura.yaml ...
+# Restore from a verified backup (stop aura server first)
+aura storage restore ...
 ```
 
-For long-term cross-machine portability and cryptographic verification, complement `aura storage backup` with signed, encrypted [`aura archive export`](/capabilities/memory-and-evolution#sovereign-memory-archive-aura-archive-v1-cryptographic-forgetting) bundles.
+- **Moving to a New Computer:** Use `aura archive export` and `aura archive import` to create portable, signed, encrypted archives of your conversations, memory, profile, goals, and playbooks.
+- **Syncing Text Assets with Git:** Use `aura sync` to synchronize reviewed text assets (skills, persona instructions, and workspace notes) with a Git repository while automatically blocking secret files.
 
-### Automated Workspace & Skill Git Sync (`aura sync`)
+## Exposing Aura Over HTTPS
 
-Synchronize reviewed text assets (skills, persona souls, workspace documents) with a Git remote using `aura sync`—enforcing hard-deny secret paths, quarantined fetch with fast-forward verification, atomic promotion, and Effect Journal push reconciliation.
+By default, Aura listens only on your local machine (`127.0.0.1:8285`). To use the Web App, Desktop App, or Mobile App away from home, place a reverse proxy with HTTPS in front of Aura.
 
-## Production Server Deployment
-
-### 1. Recommended Topology: Linux `systemd` + TLS Reverse Proxy
-
-For full Linux kernel sandboxing (`exec-linux`, `browser-linux`, `native-linux`), run Aura directly as a hardened `systemd` unit with `Delegate=yes` (cgroup v2 delegation) and terminate TLS in front of `127.0.0.1:8285` (Web Workspace & Mobile/Desktop App API). See [Installation — Linux `systemd` Service Setup](/getting-started/installation#linux-systemd-service-setup) for the complete unit file.
-
-#### Caddy Reverse Proxy Example
+### Caddy Example (Easiest Automatic HTTPS)
 
 ```text
 aura.example.com {
@@ -113,9 +103,9 @@ aura.example.com {
 }
 ```
 
-Caddy automatically terminates HTTPS and forwards WebSocket upgrade headers for `/v1/app/realtime`.
+Caddy automatically obtains TLS certificates and forwards WebSocket connections.
 
-#### Nginx Reverse Proxy Example
+### Nginx Example
 
 ```nginx
 server {
@@ -137,20 +127,21 @@ server {
 }
 ```
 
-Set `channels.app.public_base_url: https://aura.example.com` in `/settings` (or `aura.yaml`) so WebAuthn Passkeys, `__Host-aura_session` cookies, and mobile QR pairing URIs bind to your public origin.
+After setting up your proxy, open **Settings → Channels → App** and set your **Public Base URL** to `https://aura.example.com` so Passkeys, mobile QR pairing, and push notifications point to your public address.
 
-### 2. Container Deployment (Docker Compose)
+## Upgrade Checklist & Safe Mode Recovery
 
-`deploy/compose.yaml` runs a network-isolated `aura storage upgrade` init step before starting `aura server` in a read-only distroless container (`65532:65532`, `cap_drop: [ALL]`, `no-new-privileges:true`) with `aura status --probe live` health checks. See [Installation — Docker & Docker Compose](/getting-started/installation#docker-docker-compose).
+Before upgrading Aura on a server:
 
-### 3. Production Pre-Flight & Break-Glass Recovery
+1. Take a quick online backup: `aura storage backup`
+2. If you use a custom config file, validate it: `aura config check --config /path/to/aura.yaml`
+3. Install the new binary (or run `make deploy-station` on Linux for automatic health verification and rollback).
+4. Run database upgrades if running manually (`aura storage upgrade`) and verify readiness (`aura status --probe ready` and `aura doctor`).
 
-Before every deploy or upgrade:
+If a saved setting change ever prevents Aura from starting normally, start in Safe Mode and roll back:
 
-1. Validate config offline (also checks agent registry, persona tool ceilings, and bindings):
-   ```bash
-   aura config check --config /etc/aura/aura.yaml
-   ```
-2. Run an online backup (`aura storage backup`) and upgrade migrations (`aura storage upgrade`).
-3. Verify health (`aura status --probe ready` and `aura doctor`).
-4. **Break-Glass Safe Mode:** If a runtime SQLite overlay ever prevents clean startup, boot with `aura server --safe-mode`, inspect the redacted effective config (`aura config inspect`), and roll back cleanly (`aura config rollback --revision <n>`).
+```bash
+aura server --safe-mode
+aura config inspect
+aura config rollback --revision <number>
+```

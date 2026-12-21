@@ -1,20 +1,20 @@
 # Quickstart
 
-This guide takes you from a fresh Aura binary to a running daemon, a claimed Web Workspace, your first configured model and channel, and paired Desktop and Mobile devices — **100% Zero-YAML**.
+This guide walks you from a freshly installed `aura` binary to a working assistant, your first connected AI provider, and paired Desktop or Mobile apps. You can set up and change your settings right inside the app, without needing to edit configuration files by hand.
 
-## 1. Start Aura (Zero-YAML Default)
+## 1. Start Aura
 
-Start the Aura daemon directly with no `--config` file:
+Run the server directly—no configuration file is required:
 
 ```bash
 aura server
 ```
 
-When no configuration file exists yet (or when no owner device has been claimed and no models are configured), Aura automatically enters **Unclaimed Setup Mode**:
+On first launch, Aura automatically enters **Setup Mode**:
 
-1. Automatically initializes safe, separate, non-nested default directories for `storage.path` (SQLite database & encrypted secret vault) and `tools.workspace`.
-2. Auto-starts the embedded **Web Workspace** listener on `127.0.0.1:8285` (overridable on loopback with `AURA_BOOTSTRAP_LISTEN`, e.g., `AURA_BOOTSTRAP_LISTEN=127.0.0.1:8385`).
-3. Prints a single-use **Setup Card** (valid for 15 minutes) to `stderr` with your server's Ed25519 identity fingerprint, a Mobile deep link, and a local browser URL:
+1. It creates a default data directory for its database and encrypted secret storage.
+2. It starts the built-in **Web App** locally at `http://127.0.0.1:8285` (you can change the local port with `AURA_BOOTSTRAP_LISTEN=127.0.0.1:8385`).
+3. It prints a one-time **Setup Card** in your terminal (valid for 15 minutes) containing a local browser link, a mobile setup link, and your server's verification fingerprint:
 
 ```text
 +------------------------------------------------------------------+
@@ -26,49 +26,46 @@ When no configuration file exists yet (or when no owner device has been claimed 
 +------------------------------------------------------------------+
 ```
 
-## 2. Complete the Setup Wizard (`http://127.0.0.1:8285/setup`)
+## 2. Finish the Setup Wizard in Your Browser
 
-Open the `Local URL` from the Setup Card in your browser (or open `http://127.0.0.1:8285/setup` and paste the one-time token) to walk through the 4-step **Zero-YAML Setup Wizard**:
+Open the **Local URL** from your terminal (or go to `http://127.0.0.1:8285/setup` and paste the one-time token) to complete the 4-step wizard:
 
-1. **Claim Ownership & Enroll a Passkey:**
-   - Your browser generates a non-extractable device keypair and calls `POST /v1/app/setup/claim`.
-   - Aura exchanges the one-time credential for an `HttpOnly`, `SameSite=Strict` session cookie (`aura_session` on loopback, `__Host-aura_session` over HTTPS) with CSRF protection (`X-Aura-CSRF`).
-   - Enroll a **WebAuthn Passkey** immediately for passwordless login and hardware-verified approvals.
-   - Once claimed, `/v1/app/setup/status` and `/v1/app/setup/claim` permanently return `410 Gone`.
-2. **Configure Your First LLM Provider & Model:**
-   - Choose a provider preset (**Anthropic**, **OpenAI**, **Google Gemini**, **OpenRouter**, or **Local Ollama**) — or add custom OpenAI-compatible endpoints anytime under `/settings`.
-   - Enter your model and API key, then test connectivity right in the wizard.
-   - API keys are encrypted and stored in Aura's host SQLite vault (`vault://...`) — never written as plaintext to disk.
-3. **Configure Persona, Token Budget & Safety Preset:**
-   - Customize your assistant's name, system prompt (`soul`), per-turn token budget, and approval safety preset (`auto_safe` or `strict`).
-4. **Connect Channels (Optional):**
-   - Optionally paste a Telegram bot token directly in the wizard (stored encrypted as `vault://telegram_bot_token`).
-   - Connect additional channels — **Discord, Slack, WhatsApp, Email, Matrix, HTTP API**, and more — anytime later.
+1. **Claim Your Server & Add a Passkey:**
+   - Give this browser a name and claim ownership of your Aura server.
+   - Add a **Passkey** (Touch ID, Face ID, Windows Hello, or a hardware security key) for quick, passwordless sign-in and approving sensitive actions.
+   - Once you claim the server, the one-time setup page is permanently closed so nobody else can claim it.
+2. **Connect Your First AI Provider:**
+   - Pick a provider preset: **Anthropic**, **OpenAI**, **Google Gemini**, **OpenRouter**, or **Local Ollama** (you can also add custom OpenAI-compatible servers later in **Settings → Models & Budget**).
+   - Paste your API key (saved encrypted inside Aura—never written in plain text), click **Test Connection**, and choose your default model from the discovered model list.
+3. **Personalize Your Assistant & Safety Preset:**
+   - Set your assistant's name, personality instructions, per-turn token budget, and default safety mode (**Auto-Safe** allows harmless reads automatically and asks before making changes; **Strict** asks before every action).
+4. **Connect a Chat Channel (Optional):**
+   - Optionally paste a Telegram bot token right in the wizard.
+   - You can connect Discord, Slack, Matrix, Email, or other channels anytime later under **Settings → Channels**.
 
-After onboarding, manage models, channels, security modes, secrets, and `tools.workspace` anytime from `/settings` in the **Web Workspace** or the **Server Control Plane** in the **Mobile App**. Every change is persisted as a versioned, auditable SQLite overlay (`config_mode: ui`, default) with live hot-reload.
+Once setup finishes, you land directly in **Chat** and can start talking to Aura immediately.
 
-## 3. Check Health & Pair Additional Devices (Desktop, Mobile, Browser)
+## 3. Create a Project (Optional)
 
-In another terminal, verify runtime health and diagnostics at any time:
+If you want Aura to help with files, notes, or code repositories, open **Settings → Projects** (or click **New Project** in the sidebar):
 
-```bash
-aura status
-aura doctor
-```
+- Give the project a name, optional color/icon, standing instructions, and default persona or model.
+- Attach one or more folders from your server—or from a paired laptop or desktop computer—and choose whether each folder is read-only or editable.
+- Start chats inside that project to keep conversations and files neatly grouped together. Chats that do not belong to a specific project live under **General**.
 
-To pair a phone, desktop app, or another browser after the owner is claimed, generate a short-lived setup code (default TTL: 5 minutes) from the CLI:
+## 4. Pair Your Phone, Desktop App, or Another Browser
+
+To connect more devices after setup, generate a short-lived pairing code (valid for 5 minutes) from **Settings → Devices & Nodes** or by running:
 
 ```bash
 aura devices pair
 ```
 
-This prints a short-lived setup code and a pairing URI (also renderable as a QR code in the Web Workspace `/pair` and Settings flows):
+- **Mobile App (Android / iOS):** Scan the QR code (or enter your server URL and pairing code), then approve the new device from an already-signed-in device or the terminal.
+- **Desktop App (macOS / Linux / Windows):** Choose **Remote Server**, **Local Engine**, or **Hybrid Standby**, enter your server URL and pairing code, verify the server fingerprint matches, and finish pairing.
+- **Another Browser:** Open `/pair` on your Aura server, enter the pairing code, approve the request, and optionally register a Passkey on that browser too.
 
-- **Mobile App (Android / iOS):** Scan the QR code or enter the server URL (`https://aura.example.com`) and setup code. Approve the pairing request from an existing owner channel or CLI.
-- **Desktop App (Tauri v2):** Choose **Remote Server** (or **Local Engine** / **Hybrid Mesh Standby**), enter the server URL and setup code, verify the server's Ed25519 identity fingerprint (`sha256:...`), and complete pairing into the OS Keychain.
-- **Additional Browser:** Open `/pair` on your Aura server, redeem the setup code, approve the pairing request, and enroll a Passkey.
-
-Inspect or manage paired devices at any time:
+You can check or remove paired devices anytime in **Settings → Devices & Nodes** or from the terminal:
 
 ```bash
 aura devices list
@@ -76,29 +73,42 @@ aura devices status
 aura devices revoke <device-id>
 ```
 
-## 4. Exposing Aura Over HTTPS
+## 5. Check Health Anytime
 
-For non-loopback access (such as pairing your phone away from home), place Aura behind a TLS-terminating reverse proxy (**Caddy**, **Nginx**, or **Traefik**) targeting `127.0.0.1:8285`, or configure direct TLS certificates.
+From a terminal on your Aura host, run:
 
-- Set `channels.app.public_base_url` to your HTTPS URL (e.g. `https://aura.example.com`) directly in `/settings` in the Web Workspace (or the Mobile App **Server Control Plane**).
-- Ensure your reverse proxy forwards WebSocket upgrade headers (`Upgrade` and `Connection`) for `/v1/app/realtime`.
-- Plain `http://` is permitted only for loopback hosts (`127.0.0.1`, `localhost`, `[::1]`).
+```bash
+aura status
+aura doctor
+```
 
-## 5. Break-Glass Recovery (`--safe-mode`)
+You can also view app health and any client error logs right inside the Web App under **Operations → Health**.
 
-If a runtime configuration overlay stored in SQLite prevents the server from starting cleanly, boot in safe mode to bypass the SQLite overlay and load only the base configuration:
+## 6. Accessing Aura Away from Home (HTTPS)
+
+By default, Aura listens only on your local machine (`127.0.0.1:8285`). To connect your phone or laptop from outside your local network, put Aura behind an HTTPS reverse proxy such as **Caddy**, **Nginx**, or **Traefik**:
+
+- Open **Settings → Channels → App** and set your public HTTPS URL (for example `https://aura.example.com`).
+- Make sure your proxy forwards WebSocket connections so live chat and approvals work smoothly.
+- Plain `http://` is only allowed on localhost; remote connections always require `https://`.
+
+See [Running & Maintaining Aura](/operations/deployment-and-ops) for ready-to-copy Caddy and Nginx examples.
+
+## 7. Safe Mode Recovery
+
+If a setting change ever prevents Aura from starting normally, start the server in Safe Mode to temporarily ignore saved in-app changes:
 
 ```bash
 aura server --safe-mode
 ```
 
-You can then inspect or roll back the overlay revision:
+Then inspect your settings or roll back to an earlier revision in **Settings → Revisions** or from the terminal:
 
 ```bash
 aura config inspect
 aura config rollback --revision 0
 ```
 
-::: tip Advanced: Declarative YAML / GitOps Mode
-Most users never need to touch YAML. If you are an advanced operator who wants GitOps-locked declarative YAML (`config_mode: gitops_locked`) or a custom bootstrap `storage.path`, see [Configuration & Zero-YAML Control Plane](/guides/configuration).
+::: tip Prefer managing settings in files?
+Most people use the built-in **Settings** screens in the Web, Desktop, or Mobile app. If you prefer keeping your configuration locked to a YAML file in version control, see [Settings & Configuration](/guides/configuration).
 :::

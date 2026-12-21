@@ -1,96 +1,42 @@
 # Installation
 
-Aura ships as a single static Go binary (`CGO_ENABLED=0` for standard builds) with embedded SQLite storage and an embedded Web Workspace SPA. You can build Aura from source with an explicit capability profile, install a prebuilt release binary, or run it in a container or `systemd` service.
+Aura runs as a single self-contained program that includes its own local database and built-in Web App. You do not need to install a separate database server or web server.
 
-## Requirements
+You can install Aura using a prebuilt release, the Linux installer script, Docker Compose, or by building from source.
 
-- **OS & Architecture:** Linux (`amd64`, `arm64`) or macOS (`amd64`, `arm64`) for the daemon; macOS, Linux, or Windows for the [Desktop App](/clients/desktop); Android (API 26+) or iOS for the [Mobile App](/clients/mobile).
-- **Building from source:** Go toolchain matching `go.mod` (`go 1.26.12` or newer).
-- **Full kernel containment (recommended for shell/code/browser execution):** Linux kernel with Landlock LSM, seccomp-BPF, and cgroup v2 (`pids` and `memory` controllers).
+## System Requirements
 
-## Building from Source
+- **Aura Server:** Linux (`amd64` or `arm64`) or macOS (`amd64` or `arm64`).
+- **Desktop App:** macOS, Linux, or Windows — see [Desktop App](/clients/desktop).
+- **Mobile App:** Android 8.0+ or iOS — see [Mobile App](/clients/mobile).
+- **Optional Linux Sandboxing:** If you plan to let Aura run shell commands, execute code, or control a headless browser, Linux provides full operating-system sandboxing (Landlock, seccomp, and cgroups v2). macOS and Windows can run Aura's core assistant features without those Linux-only sandboxes.
 
-Clone the repository and build the default `core` profile:
+## Option 1: Quick Install on Linux (Recommended for Home Servers)
 
-```bash
-git clone https://github.com/anggasct/aura.git
-cd aura
-make build
-./aura version
-```
-
-### Capability Profiles
-
-Aura compiles capabilities explicitly into the binary via `PROFILE` and `CAPABILITIES` ldflags so you can keep a minimal attack surface on hosts that do not need shell execution or headless browsing.
-
-| Profile | Compiled Capabilities Available | Target Use Case |
-| --- | --- | --- |
-| `core` (default) | `public-web`, `provider-search` | Chat, memory, knowledge base, channels, workflows, MCP, and remote connectors without local shell/browser execution |
-| `exec-linux` | `core` + `exec-linux`, `code-interpreter`, `workspace-read`, `workspace-write` | Linux host with Landlock/seccomp/cgroup contained shell execution and pinned code interpreter runtimes |
-| `browser-linux` | `core` + `browser-linux`, `desktop-linux` | Linux host running pinned headless Chromium and virtual/opt-in desktop GUI automation |
-| `native-linux` | All capabilities above + `voice-native`, `matrix-native` | Full-featured Linux host including native Opus voice and native Matrix E2EE |
-
-Examples:
+If you are running Aura on a Linux machine under your own user account, use the built-in installer script. It downloads the binary, checks its SHA-256 checksum, preserves any existing settings, and sets up a background `systemd` user service:
 
 ```bash
-# Default core profile (no shell, interpreter, or browser compiled in)
-make build
+# Install the latest release
+bash scripts/install-aura-server.sh --version latest
 
-# Linux build with contained shell execution and code interpreter
-make build PROFILE=exec-linux CAPABILITIES=exec-linux,code-interpreter
-
-# Linux build with headless browser support
-make build PROFILE=browser-linux CAPABILITIES=browser-linux
-
-# Cross-compile standard release targets (linux/amd64, linux/arm64, darwin/amd64, darwin/arm64)
-make build-all
+# Or install from a binary you already downloaded or built
+bash scripts/install-aura-server.sh --binary ./dist/aura-linux-amd64
 ```
 
-To build with native voice (requires CGO and Opus development libraries on Linux):
+To update a remote Linux server later (with automatic rollback if the new version fails its health check):
 
 ```bash
-make build-voice-native
+make deploy-station DEPLOY_HOST=station DEPLOY_PROFILE=native-linux
+
+# Roll back to the previous version if needed
+make rollback-station DEPLOY_HOST=station
 ```
 
-### Optional Runtime Installs
+## Option 2: Download a Release Binary
 
-When running `exec-linux`, `browser-linux`, or `native-linux` profiles, install pinned runtimes explicitly:
+Prebuilt releases are published for Linux (`amd64`, `arm64`) and macOS (`amd64`, `arm64`), along with optional connector plugins, SHA-256 checksums, and signatures.
 
-```bash
-# Inspect and install pinned code interpreter runtimes (python, javascript, go)
-aura interpreter list
-aura interpreter install python --archive /path/to/pinned-archive.tar.gz
-
-# Install and verify the pinned headless browser runtime
-aura browser install
-aura browser status
-```
-
-### Building First-Party Connector Plugins
-
-Aura ships first-party out-of-process connector plugins under `plugins/`:
-
-```bash
-# Build individual connector plugins into dist/plugins/<name>/
-make plugin-gmail
-make plugin-github
-make plugins-google   # google-calendar, google-sheets, google-drive, google-contacts, google-tasks
-make plugins-dav      # caldav, carddav
-```
-
-Install, review, and approve a built plugin with:
-
-```bash
-aura plugin install ./dist/plugins/github
-aura plugin review github
-aura plugin approve github --digest <digest-prefix>
-```
-
-## Release Binaries
-
-Tagged releases are built with GoReleaser (`.goreleaser.yaml`) for `linux/amd64`, `linux/arm64`, `darwin/amd64`, and `darwin/arm64` using the `core` profile, alongside separate archives for each first-party connector plugin (`aura-plugin-*`), SHA-256 `checksums.txt`, SPDX/CycloneDX SBOMs, and keyless Cosign signatures (`checksums.txt.sig` and `checksums.txt.pem`).
-
-Verify a release checksum archive before extracting:
+Verify the downloaded archive before extracting it:
 
 ```bash
 cosign verify-blob \
@@ -104,78 +50,128 @@ sha256sum -c checksums.txt --ignore-missing
 tar -xzf aura_<version>_linux_amd64.tar.gz
 ```
 
-## Docker & Docker Compose
+Move the `aura` binary somewhere on your `PATH` (for example `/usr/local/bin/aura` or `~/.local/bin/aura`), then head to the [Quickstart](/getting-started/quickstart).
 
-Aura provides a minimal distroless container image (`Dockerfile`, running as non-root `65532:65532`) and a hardened Compose stack (`deploy/compose.yaml`) that runs `aura storage upgrade` in a network-isolated init container before starting `aura server`.
+## Option 3: Docker & Docker Compose
+
+If you prefer containers, Aura includes a `Dockerfile` and a ready-to-use `deploy/compose.yaml` file. The Compose setup mounts a starter `aura.yaml` file, automatically runs database upgrades before starting the server, and stores your persistent data in a Docker volume.
 
 ```bash
-# Build a multi-arch or local image after building binaries into the target layout
+# Generate a minimal starter config file mounted by deploy/compose.yaml
+aura config init --profile minimal --out aura.yaml
+
 docker build -t aura:local .
 
-# Start using deploy/compose.yaml
 export AURA_IMAGE=aura:local
 docker compose -f deploy/compose.yaml up -d
 ```
 
-The Compose stack mounts `/var/lib/aura` for persistent storage, mounts `aura.yaml` read-only at `/etc/aura/aura.yaml`, drops all Linux capabilities (`cap_drop: [ALL]`), enables `read_only: true` with `no-new-privileges:true`, and checks liveness with:
+After starting the container, finish setting up your AI providers, secrets, and channels inside the Web App—you do not need to edit `aura.yaml` by hand. Check that the container is healthy:
 
 ```bash
 aura status --probe live
 ```
 
-## Linux `systemd` Service Setup
+## Option 4: Build from Source
 
-### One-Command User Service Install & Atomic Remote Updates
-
-For self-hosted Linux servers running Aura under a non-root user account (`~/.local/bin/aura`, `~/.config/aura/aura.yaml`, and `systemctl --user`), Aura ships two production scripts:
+To build Aura yourself, install Go `1.26.12` or newer, then clone the repository and build:
 
 ```bash
-# First-time or idempotent install on the Linux host (SHA-256 verified)
-bash scripts/install-aura-server.sh --version latest
-# or from a prebuilt binary:
-bash scripts/install-aura-server.sh --binary ./dist/aura-linux-amd64
-
-# One-command atomic remote update with automatic rollback on readiness failure
-make deploy-station DEPLOY_HOST=station DEPLOY_PROFILE=native-linux
-
-# Manual rollback to the latest backup
-make rollback-station DEPLOY_HOST=station
+git clone https://github.com/anggasct/aura.git
+cd aura
+make build
+./aura version
 ```
 
-Both scripts configure `Delegate=yes` for cgroup v2 containment, preserve existing configs/secrets, verify SHA-256 checksums before swapping binaries, and verify `aura status --probe ready`. See `deploy/README.md` for all flags, dry-run options, and backup pruning details.
+### Choosing Optional Build Profiles
 
-### Manual System-Wide Service Setup
+By default, `make build` compiles the `core` profile, which includes chat, projects, memory, knowledge bases, messaging channels, schedules, workflows, and external integrations—without local shell execution or a headless browser.
 
-For a bare-metal or VM Linux installation using a dedicated system user:
+If you want extra local capabilities on Linux, build with one of these profiles:
 
-1. Create a dedicated system user and separate non-nested data and workspace directories:
+| Profile | What It Adds | Best For |
+| --- | --- | --- |
+| `core` (default) | Chat, memory, knowledge base, channels, workflows, web search, and connectors | Everyday assistant use without local shell or browser automation |
+| `exec-linux` | Sandboxed shell commands, local file tools, and the Python/JS/Go code runner | Coding, scripting, and running local commands on Linux |
+| `browser-linux` | Headless Chromium web browsing and optional virtual desktop control | Automating web pages on Linux |
+| `native-linux` | Everything above plus native Discord voice and encrypted Matrix chat | Full-featured Linux home server |
+
+Build examples:
+
+```bash
+# Default core build
+make build
+
+# Linux build with sandboxed shell and code runner
+make build PROFILE=exec-linux CAPABILITIES=exec-linux,code-interpreter
+
+# Linux build with headless browser
+make build PROFILE=browser-linux CAPABILITIES=browser-linux
+
+# Linux build with native voice (requires Opus development libraries)
+make build-voice-native
+```
+
+### Installing Optional Local Runtimes
+
+If you enabled the code runner or headless browser on Linux, install their pinned runtimes once:
+
+```bash
+# View or install local code runner runtimes (python, javascript, go)
+aura interpreter list
+aura interpreter install python --archive /path/to/runtime-archive.tar.gz
+
+# Install and check the headless browser
+aura browser install
+aura browser status
+```
+
+### Installing Connector Plugins (Gmail, GitHub, Google Workspace, CalDAV/CardDAV)
+
+You can build and install Aura's official connector plugins so Aura can work with your email, calendars, contacts, Drive, Sheets, Tasks, or GitHub:
+
+```bash
+make plugin-gmail
+make plugin-github
+make plugins-google   # Calendar, Sheets, Drive, Contacts, Tasks
+make plugins-dav      # CalDAV and CardDAV
+```
+
+Every plugin starts quarantined until you review and approve it:
+
+```bash
+aura plugin install ./dist/plugins/github
+aura plugin review github
+aura plugin approve github --digest <digest-prefix>
+```
+
+## Running Aura as a System Service on Linux (`systemd`)
+
+If you prefer a dedicated system account instead of a user service:
+
+1. Create an `aura` user and data directory, then copy the binary into place:
 
 ```bash
 sudo useradd --system --home-dir /var/lib/aura --shell /usr/sbin/nologin aura
-sudo install -d -o aura -g aura -m 0750 /var/lib/aura/data /var/lib/aura/workspace
+sudo install -d -o aura -g aura -m 0750 /var/lib/aura/data
 sudo install -d -o root -g aura -m 0750 /etc/aura /etc/aura/secrets /etc/aura/workflows
 sudo install -m 0755 ./aura /usr/local/bin/aura
 ```
 
-2. Generate or copy a starter configuration (see [Configuration](/guides/configuration) and `deploy/aura.example.yaml`):
+2. Create a minimal starter config file so the service uses `/var/lib/aura/data` as its data folder (you will configure AI providers, secrets, and channels inside the Web App after starting—no manual YAML editing required):
 
 ```bash
 sudo aura config init --profile minimal --out /etc/aura/aura.yaml
 sudo chown root:aura /etc/aura/aura.yaml
 sudo chmod 0640 /etc/aura/aura.yaml
-```
-
-3. Store secrets in `/etc/aura/secrets` (or an environment file readable only by `aura`) and validate the config:
-
-```bash
 sudo -u aura aura config check --config /etc/aura/aura.yaml
 ```
 
-4. Create `/etc/systemd/system/aura.service`:
+3. Create `/etc/systemd/system/aura.service`:
 
 ```ini
 [Unit]
-Description=Aura Personal AI Agent
+Description=Aura Personal AI Assistant
 After=network-online.target
 Wants=network-online.target
 
@@ -193,21 +189,23 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/aura/data /var/lib/aura/workspace
+ReadWritePaths=/var/lib/aura/data
 Delegate=yes
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-::: tip cgroup v2 delegation on Linux
-Setting `Delegate=yes` in the `systemd` unit delegates a writable cgroup v2 subtree to the service when using Linux sandbox containment (`exec-linux`, `browser-linux`, `native-linux`).
+::: tip Why `Delegate=yes` matters on Linux
+`Delegate=yes` allows Aura to apply Linux resource limits (memory and process caps) when running sandboxed shell commands, code, or a headless browser. If you attach folders outside `/var/lib/aura/data` to your Projects, include those folder paths in `ReadWritePaths` as well.
 :::
 
-5. Enable and start the service:
+4. Enable and start the service:
 
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now aura
 sudo -u aura aura status --config /etc/aura/aura.yaml
 ```
+
+Next step: follow the [Quickstart](/getting-started/quickstart) to claim your server and start chatting.
