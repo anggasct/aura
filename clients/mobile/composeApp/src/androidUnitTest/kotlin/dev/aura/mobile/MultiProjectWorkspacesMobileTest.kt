@@ -934,6 +934,84 @@ class MultiProjectWorkspacesMobileTest {
         assertFalse(called)
     }
 
+    @Test
+    fun unsentNewChatRefreshesMaterializedSessionAndKeepsSelectedProjectBound() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val serverSessions = mutableListOf<String>()
+        val sentProjectIds = mutableListOf<String?>()
+
+        val (controller, realtime, _) = createController(
+            scope = backgroundScope,
+            dispatcher = dispatcher,
+        ) { req ->
+            when {
+                req.url.encodedPath == "/v1/app/projects" && req.method.value == "GET" -> respondJson(
+                    """
+                    {
+                      "projects": [
+                        {
+                          "id": "proj_aura",
+                          "slug": "aura",
+                          "name": "Aura",
+                          "host_kind": "station",
+                          "online": true,
+                          "folders": [
+                            {"id": "fld_1", "alias": "code", "location": "station", "root_path": "/srv/repos/aura", "read_only": false, "is_primary": true}
+                          ]
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+                req.url.encodedPath == "/v1/app/sessions" && req.method.value == "GET" -> {
+                    val items = serverSessions.joinToString(",") { sid ->
+                        """{"id":"$sid","agent_id":"main","project_id":"proj_aura","project_slug":"aura","project_name":"Aura","project_host_kind":"station","project_folder_count":1,"updated_at":"2026-12-21T10:00:00Z"}"""
+                    }
+                    respondJson("""{"sessions":[$items],"has_more":false}""")
+                }
+                req.method.value == "POST" && req.url.encodedPath.startsWith("/v1/app/sessions/") && req.url.encodedPath.endsWith("/messages") -> {
+                    val body = AuraWireJson.parseToJsonElement((req.body as TextContent).text).jsonObject
+                    val rawSid = req.url.encodedPath.removePrefix("/v1/app/sessions/").removeSuffix("/messages")
+                    val sid = rawSid.replace("%2F", "/").replace("%2f", "/")
+                    val pid = body["project_id"]?.jsonPrimitive?.contentOrNull
+                    sentProjectIds.add(pid)
+                    if (sid !in serverSessions) {
+                        serverSessions.add(sid)
+                    }
+                    respondJson("""{"kind":"turn","turn_id":"turn_${sentProjectIds.size}","session_id":"$sid","state":"accepted"}""")
+                }
+                req.url.encodedPath.endsWith("/events") -> respondJson("""{"events":[],"has_more":false}""")
+                else -> defaultMockResponse(req)
+            }
+        }
+        realtime.setStateForTest(RealtimeConnectionState.CONNECTED)
+        controller.start()
+        runCurrent()
+
+        controller.newSession()
+        runCurrent()
+        val unsentSessionId = controller.state.value.activeSessionId
+        assertTrue(unsentSessionId.isNotBlank())
+        assertFalse(controller.state.value.sessions.any { it.id == unsentSessionId })
+
+        controller.selectActiveProject("proj_aura")
+        runCurrent()
+        assertEquals("proj_aura", controller.state.value.activeProjectId)
+
+        controller.sendMessage("Turn 1 in selected project")
+        runCurrent()
+
+        assertEquals(listOf<String?>("proj_aura"), sentProjectIds)
+        assertEquals("proj_aura", controller.state.value.activeProjectId)
+        val materialized = controller.state.value.sessions.firstOrNull { it.id == unsentSessionId }
+        assertNotNull("newly materialized session should be refreshed into sessions list", materialized)
+        assertEquals("proj_aura", materialized!!.projectId)
+
+        controller.sendMessage("Turn 2 keeps project")
+        runCurrent()
+        assertEquals(listOf<String?>("proj_aura", "proj_aura"), sentProjectIds)
+    }
+
     private fun createController(
         scope: CoroutineScope,
         dispatcher: kotlinx.coroutines.CoroutineDispatcher,

@@ -3,6 +3,7 @@ package toolbroker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -407,4 +408,191 @@ func TestProjectMultiEditGeneralAdminAndMultiRootReadOnly(t *testing.T) {
 			t.Fatalf("RW multi_edit prompted %d times, want 1", promptCount)
 		}
 	})
+
+	t.Run("remote multi_edit rejects secondary read-only folder and mixed remote workspaces", func(t *testing.T) {
+		promptCount := 0
+		var routedAlias string
+		remoteTarget := &turn.ExecutionTarget{
+			ProjectID:   "proj_remote",
+			ProjectName: "Remote Multi",
+			Mode:        turn.ExecutionTargetModeNode,
+			DeviceID:    "dev_1",
+			Folders: []turn.ResolvedProjectFolder{
+				{ID: "f_app", Alias: "app", Location: turn.ExecutionTargetModeNode, DeviceID: "dev_1", WorkspaceAlias: "ws_app", IsPrimary: true},
+				{ID: "f_docs", Alias: "docs", Location: turn.ExecutionTargetModeNode, DeviceID: "dev_1", WorkspaceAlias: "ws_docs", ReadOnly: true},
+				{ID: "f_extra", Alias: "extra", Location: turn.ExecutionTargetModeNode, DeviceID: "dev_1", WorkspaceAlias: "ws_extra"},
+			},
+		}
+		broker, err := New(&Options{
+			ProjectResolver: staticProjectResolver{resolve: func(context.Context, *ToolRequest) (*turn.ExecutionTarget, bool, error) {
+				return remoteTarget.Clone(), true, nil
+			}},
+			RemoteExecutor: stubProjectRemoteExecutor{
+				onExec: func(dec *RemoteTargetDecision) {
+					routedAlias = dec.WorkspaceAlias
+				},
+			},
+			ApprovalDecider: func(context.Context, *ApprovalPrompt) (bool, error) {
+				promptCount++
+				return true, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		registerProjectTestTool(t, broker, "multi_edit", tools.RiskChange, true)
+
+		roPayload, _ := json.Marshal(map[string]any{
+			"edits": []map[string]any{
+				{"folder": "app", "path": "a.go", "target": "x", "replacement": "y"},
+				{"folder": "docs", "path": "readme.md", "target": "a", "replacement": "b"},
+			},
+		})
+		reqRO := brokerRequest("multi_edit", string(roPayload))
+		reqRO.PrincipalClass = principal.ClassOwner
+		_, err = broker.Execute(t.Context(), reqRO)
+		if err == nil || !fault.HasCode(err, ResultPolicyDenied) || !strings.Contains(err.Error(), "read-only") {
+			t.Fatalf("remote secondary RO multi_edit err = %v, want project_read_only", err)
+		}
+		if promptCount != 0 {
+			t.Fatalf("remote RO multi_edit prompted %d times, want 0", promptCount)
+		}
+
+		mixedPayload, _ := json.Marshal(map[string]any{
+			"edits": []map[string]any{
+				{"folder": "app", "path": "a.go", "target": "x", "replacement": "y"},
+				{"folder": "extra", "path": "b.go", "target": "x", "replacement": "y"},
+			},
+		})
+		reqMixed := brokerRequest("multi_edit", string(mixedPayload))
+		reqMixed.PrincipalClass = principal.ClassOwner
+		_, err = broker.Execute(t.Context(), reqMixed)
+		var np *NotPerformedError
+		if err == nil || !fault.HasCode(err, ResultInvalidArgument) || !errors.As(err, &np) || np.Code != ErrorCodeProjectMixedWorkspaces {
+			t.Fatalf("mixed remote workspaces err = %v, want %s", err, ErrorCodeProjectMixedWorkspaces)
+		}
+		if promptCount != 0 {
+			t.Fatalf("mixed remote multi_edit prompted %d times, want 0", promptCount)
+		}
+
+		samePayload, _ := json.Marshal(map[string]any{
+			"edits": []map[string]any{
+				{"folder": "app", "path": "a.go", "target": "x", "replacement": "y"},
+				{"folder": "app", "path": "b.go", "target": "x", "replacement": "y"},
+			},
+		})
+		reqSame := brokerRequest("multi_edit", string(samePayload))
+		reqSame.PrincipalClass = principal.ClassOwner
+		if _, err := broker.Execute(t.Context(), reqSame); err != nil {
+			t.Fatalf("same remote workspace multi_edit failed: %v", err)
+		}
+		if promptCount != 1 || routedAlias != "ws_app" {
+			t.Fatalf("same remote workspace multi_edit promptCount=%d routedAlias=%q, want 1 and ws_app", promptCount, routedAlias)
+		}
+	})
+
+	t.Run("multi_edit resolves and snapshots all touched station folders", func(t *testing.T) {
+		dirCode := t.TempDir()
+		dirTests := t.TempDir()
+		dirExtra := t.TempDir()
+		currentTarget := &turn.ExecutionTarget{
+			ProjectID:   "proj_chk",
+			ProjectName: "Checkpoint Multi",
+			Mode:        turn.ExecutionTargetModeStation,
+			Folders: []turn.ResolvedProjectFolder{
+				{ID: "f_code", Alias: "code", Location: turn.ExecutionTargetModeStation, RootPath: dirCode, IsPrimary: true},
+				{ID: "f_tests", Alias: "tests", Location: turn.ExecutionTargetModeStation, RootPath: dirTests},
+				{ID: "f_extra", Alias: "extra", Location: turn.ExecutionTargetModeStation, RootPath: dirExtra},
+			},
+		}
+		var captured [][]string
+		broker, err := New(&Options{
+			ProjectResolver: staticProjectResolver{resolve: func(context.Context, *ToolRequest) (*turn.ExecutionTarget, bool, error) {
+				return currentTarget.Clone(), true, nil
+			}},
+			BeforeFirstWorkspaceMutation: func(_ context.Context, req *ToolRequest) error {
+				targets := ResolveCheckpointTargets(req)
+				ids := make([]string, 0, len(targets))
+				for _, tgt := range targets {
+					ids = append(ids, tgt.FolderID)
+				}
+				captured = append(captured, ids)
+				return nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		registerProjectTestTool(t, broker, "multi_edit", tools.RiskChange, false)
+
+		multiPayload, _ := json.Marshal(map[string]any{
+			"edits": []map[string]any{
+				{"folder": "code", "path": "a.go", "target": "1", "replacement": "2"},
+				{"folder": "tests", "path": "b_test.go", "target": "1", "replacement": "2"},
+			},
+		})
+		req1 := brokerRequest("multi_edit", string(multiPayload))
+		req1.PrincipalClass = principal.ClassOwner
+		req1.SessionID = "sess_chk_1"
+		req1.TurnID = "turn_chk_1"
+		if _, err := broker.Execute(t.Context(), req1); err != nil {
+			t.Fatalf("first multi_edit failed: %v", err)
+		}
+		if len(captured) != 1 || len(captured[0]) != 2 || captured[0][0] != "f_code" || captured[0][1] != "f_tests" {
+			t.Fatalf("first checkpoint targets = %v, want [[f_code f_tests]]", captured)
+		}
+
+		repeatCodePayload, _ := json.Marshal(map[string]any{
+			"edits": []map[string]any{
+				{"folder": "code", "path": "c.go", "target": "1", "replacement": "2"},
+			},
+		})
+		req2 := brokerRequest("multi_edit", string(repeatCodePayload))
+		req2.PrincipalClass = principal.ClassOwner
+		req2.SessionID = "sess_chk_1"
+		req2.TurnID = "turn_chk_1"
+		if _, err := broker.Execute(t.Context(), req2); err != nil {
+			t.Fatalf("repeat code multi_edit failed: %v", err)
+		}
+		if len(captured) != 1 {
+			t.Fatalf("repeat call on already checkpointed folder triggered %d captures, want 1", len(captured))
+		}
+
+		extraPayload, _ := json.Marshal(map[string]any{
+			"edits": []map[string]any{
+				{"folder": "code", "path": "a.go", "target": "1", "replacement": "2"},
+				{"folder": "extra", "path": "d.go", "target": "1", "replacement": "2"},
+			},
+		})
+		req3 := brokerRequest("multi_edit", string(extraPayload))
+		req3.PrincipalClass = principal.ClassOwner
+		req3.SessionID = "sess_chk_1"
+		req3.TurnID = "turn_chk_1"
+		if _, err := broker.Execute(t.Context(), req3); err != nil {
+			t.Fatalf("extra folder multi_edit failed: %v", err)
+		}
+		if len(captured) != 2 || len(captured[1]) != 2 || captured[1][1] != "f_extra" {
+			t.Fatalf("third checkpoint targets = %v, want second hook with f_extra", captured)
+		}
+	})
+}
+
+type stubProjectRemoteExecutor struct {
+	onExec func(dec *RemoteTargetDecision)
+}
+
+func (s stubProjectRemoteExecutor) EvaluateTarget(_ context.Context, req *ToolRequest, _ *tools.Definition) (RemoteTargetDecision, error) {
+	return RemoteTargetDecision{
+		Routed:                  true,
+		DeviceID:                req.ExecutionTarget.DeviceID,
+		WorkspaceAlias:          req.ExecutionTarget.WorkspaceAlias,
+		ExecutionManifestSHA256: "sha-exec",
+	}, nil
+}
+
+func (s stubProjectRemoteExecutor) ExecuteRemote(_ context.Context, _ *ToolRequest, dec *RemoteTargetDecision, _ approval.Constraints) (ToolResult, error) {
+	if s.onExec != nil {
+		s.onExec(dec)
+	}
+	return ToolResult{Class: ResultOK, Output: json.RawMessage(`{"ok":true}`)}, nil
 }

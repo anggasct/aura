@@ -302,3 +302,158 @@ func TestNodeOutboundTunnelHeartbeatLeaseAndReconnect(t *testing.T) {
 		t.Fatalf("expected persisted mesh private keys to reload identically")
 	}
 }
+
+func TestNodeClientClearsPanicHaltedOnReconnectAndHeartbeatAck(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	fpSum := sha256.Sum256(pub)
+	fp := "sha256:" + hex.EncodeToString(fpSum[:])
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+
+	var hbAckStep atomic.Int32
+	doneCh := make(chan struct{})
+	var closeOnce sync.Once
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/app/identity":
+			nonceHex := r.URL.Query().Get("nonce")
+			nonceBytes, decErr := hex.DecodeString(nonceHex)
+			if decErr != nil {
+				http.Error(w, "bad nonce", http.StatusBadRequest)
+				return
+			}
+			canonicalURL, _ := appdevice.CanonicalPublicBaseURL(srv.URL)
+			msg := make([]byte, 0, len("aura-app-identity-v1")+1+len(nonceBytes)+1+len(canonicalURL))
+			msg = append(msg, "aura-app-identity-v1"...)
+			msg = append(msg, 0)
+			msg = append(msg, nonceBytes...)
+			msg = append(msg, 0)
+			msg = append(msg, canonicalURL...)
+			sig := ed25519.Sign(priv, msg)
+			_ = json.NewEncoder(w).Encode(appdevice.IdentityProof{
+				ProtocolVersion:  1,
+				Fingerprint:      fp,
+				PublicKeyEd25519: pubB64,
+				PublicBaseURL:    canonicalURL,
+				Nonce:            nonceHex,
+				Signature:        base64.StdEncoding.EncodeToString(sig),
+			})
+			return
+		case "/v1/app/realtime":
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		conn, aErr := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "done") }()
+
+		for {
+			_, raw, rErr := conn.Read(r.Context())
+			if rErr != nil {
+				return
+			}
+			var env struct {
+				Stream  string          `json:"stream"`
+				Type    string          `json:"type"`
+				Payload json.RawMessage `json:"payload"`
+			}
+			if json.Unmarshal(raw, &env) != nil {
+				continue
+			}
+			switch env.Type {
+			case "node.hello":
+				policyRaw, _ := json.Marshal(map[string]any{
+					"stream": "node",
+					"type":   "node.policy.updated",
+					"payload": map[string]any{
+						"device_id":    "devnode00002",
+						"reason":       "hello",
+						"panic_halted": false,
+					},
+				})
+				_ = conn.Write(r.Context(), websocket.MessageText, policyRaw)
+			case "node.heartbeat":
+				step := hbAckStep.Add(1)
+				halted := step == 1
+				ackRaw, _ := json.Marshal(map[string]any{
+					"stream": "node",
+					"type":   "node.heartbeat.ack",
+					"payload": map[string]any{
+						"server_time":      time.Now().UTC().Format(time.RFC3339Nano),
+						"lease_expires_at": time.Now().UTC().Add(30 * time.Second).Format(time.RFC3339Nano),
+						"panic_halted":     halted,
+					},
+				})
+				_ = conn.Write(r.Context(), websocket.MessageText, ackRaw)
+				if step >= 2 {
+					closeOnce.Do(func() { close(doneCh) })
+				}
+			}
+		}
+	}))
+	defer srv.Close()
+
+	runner := &Runner{
+		Creds: &Credentials{
+			ServerURL:       srv.URL,
+			Fingerprint:     fp,
+			ServerPubKeyB64: pubB64,
+			DeviceID:        "devnode00002",
+			BearerToken:     "tok",
+		},
+		Config:            &NodeConfig{Role: "executor", RemoteExecEnabled: true},
+		HTTPClient:        srv.Client(),
+		HeartbeatInterval: 25 * time.Millisecond,
+	}
+	runner.panicHalted.Store(true)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- runner.Run(ctx)
+	}()
+
+	clearedAfterHello := false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !runner.IsPanicHalted() && hbAckStep.Load() == 0 {
+			clearedAfterHello = true
+			break
+		}
+		if hbAckStep.Load() > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !clearedAfterHello && hbAckStep.Load() == 0 {
+		t.Fatal("expected panicHalted to clear immediately on node.policy.updated hello frame")
+	}
+
+	select {
+	case <-doneCh:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for heartbeat ack sequence")
+	}
+
+	clearedAfterAck := false
+	ackDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(ackDeadline) {
+		if !runner.IsPanicHalted() {
+			clearedAfterAck = true
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-runDone
+	if !clearedAfterAck {
+		t.Fatal("expected panicHalted to clear on node.heartbeat.ack with panic_halted=false")
+	}
+}

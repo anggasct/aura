@@ -550,6 +550,7 @@ type PolicyUpdatedFrame struct {
 	DeviceID     string                    `json:"device_id"`
 	Capabilities []PolicyUpdatedCapability `json:"capabilities"`
 	Reason       string                    `json:"reason"`
+	PanicHalted  bool                      `json:"panic_halted"`
 }
 
 type HeartbeatFrame struct {

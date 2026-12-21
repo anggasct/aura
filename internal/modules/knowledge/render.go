@@ -467,6 +467,14 @@ func ShapeRead(hits []Hit, anchorID string) ReadOutput {
 }
 
 func ShapeReadRange(hits []Hit, limit int) ReadOutput {
+	return shapeReadRange(hits, limit, false)
+}
+
+func ShapeReadRangeFiltered(hits []Hit, limit int) ReadOutput {
+	return shapeReadRange(hits, limit, true)
+}
+
+func shapeReadRange(hits []Hit, limit int, filtered bool) ReadOutput {
 	out := ReadOutput{Chunks: []ReadChunk{}}
 	if len(hits) == 0 {
 		return out
@@ -506,8 +514,12 @@ func ShapeReadRange(hits []Hit, limit int) ReadOutput {
 		out.Label = sanitizeLabel(ordered[0].Label)
 		out.IngestedAt = ordered[0].IngestedAt
 		out.TotalChunks = ordered[0].TotalChunks
-		lastOrdinal := out.Chunks[len(out.Chunks)-1].Ordinal
-		out.HasMore = out.Truncated || (out.TotalChunks > 0 && lastOrdinal+1 < out.TotalChunks)
+		if filtered {
+			out.HasMore = out.Truncated
+		} else {
+			lastOrdinal := out.Chunks[len(out.Chunks)-1].Ordinal
+			out.HasMore = out.Truncated || (out.TotalChunks > 0 && lastOrdinal+1 < out.TotalChunks)
+		}
 	}
 	return out
 }

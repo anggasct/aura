@@ -21899,48 +21899,6 @@ func (r *projectTargetResolver) resolve(
 	return resolved, true, nil
 }
 
-func checkpointTargetFromToolRequest(req *toolbroker.ToolRequest) (projectID, folderID, wsRoot string) {
-	if req == nil {
-		return "", "", ""
-	}
-	if req.Delegation != nil && strings.TrimSpace(req.Delegation.WorkspaceRoot) != "" {
-		pid := ""
-		if req.ExecutionTarget != nil {
-			pid = strings.TrimSpace(req.ExecutionTarget.ProjectID)
-		}
-		return pid, "worktree", filepath.Clean(strings.TrimSpace(req.Delegation.WorkspaceRoot))
-	}
-	if !req.ExecutionTarget.HasFolders() || req.ExecutionTarget.IsNode() {
-		return "", "", ""
-	}
-	var args struct {
-		Folder      string `json:"folder"`
-		Path        string `json:"path"`
-		Source      string `json:"source"`
-		Destination string `json:"destination"`
-		Cwd         string `json:"cwd"`
-	}
-	_ = json.Unmarshal(req.Arguments, &args)
-	rawPath := strings.TrimSpace(args.Path)
-	if rawPath == "" {
-		rawPath = strings.TrimSpace(args.Source)
-	}
-	if rawPath == "" {
-		rawPath = strings.TrimSpace(args.Destination)
-	}
-	if rawPath == "" {
-		rawPath = strings.TrimSpace(args.Cwd)
-	}
-	selected, ok, err := toolbroker.ResolveStationFolder(req, strings.TrimSpace(args.Folder), rawPath)
-	if err != nil || !ok {
-		if primary, hasPrimary := req.ExecutionTarget.PrimaryFolder(); hasPrimary && primary.Location == turn.ExecutionTargetModeStation {
-			return req.ExecutionTarget.ProjectID, primary.ID, primary.RootPath
-		}
-		return "", "", ""
-	}
-	return req.ExecutionTarget.ProjectID, selected.ID, selected.RootPath
-}
-
 type appProjectNodeChecker struct {
 	nodesSvc func() *nodes.Service
 }

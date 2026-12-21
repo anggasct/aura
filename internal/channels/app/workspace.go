@@ -2,6 +2,7 @@ package appchannel
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,7 @@ const (
 )
 
 type WorkspaceCheckpointReader interface {
+	Get(ctx context.Context, checkpointID string) (workspace.Checkpoint, bool, error)
 	List(ctx context.Context, sessionID string, limit int) ([]workspace.Checkpoint, error)
 	Diff(ctx context.Context, checkpointID string) (workspace.CheckpointDiff, error)
 }
@@ -94,6 +96,7 @@ type workspaceCheckpointItem struct {
 	TurnSeq      uint64    `json:"turn_seq"`
 	ProjectID    string    `json:"project_id,omitempty"`
 	FolderID     string    `json:"folder_id,omitempty"`
+	FolderAlias  string    `json:"folder_alias,omitempty"`
 	Label        string    `json:"label,omitempty"`
 	FilesChanged int       `json:"files_changed"`
 	DiffStat     string    `json:"diff_stat,omitempty"`
@@ -835,6 +838,87 @@ func (h *Handler) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request, de
 			writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "workspace checkpoints are unavailable")
 			return
 		}
+		chk, found, err := h.workspaceCheckpoints.Get(r.Context(), checkpointID)
+		if err != nil {
+			writeFaultError(w, err)
+			return
+		}
+		if !found {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "checkpoint not found")
+			return
+		}
+		reqSessionID := strings.TrimSpace(r.URL.Query().Get("session_id"))
+		if reqSessionID != "" && reqSessionID != chk.SessionID {
+			writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "checkpoint not found")
+			return
+		}
+		if h.sessions != nil {
+			if strings.TrimSpace(chk.SessionID) == "" {
+				writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
+				return
+			}
+			sess, sErr := h.sessions.Get(r.Context(), chk.SessionID)
+			if sErr != nil {
+				if fault.HasCode(sErr, turnstore.ErrorCodeSessionNotFound) {
+					writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "checkpoint not found")
+					return
+				}
+				writeFaultError(w, sErr)
+				return
+			}
+			if sess.OwnerID != dev.OwnerID {
+				writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
+				return
+			}
+		}
+		reqProjectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
+		reqFolder := strings.TrimSpace(r.URL.Query().Get("folder"))
+		if h.projects != nil {
+			if chk.ProjectID != "" {
+				if reqProjectID != "" && reqProjectID != chk.ProjectID {
+					writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "checkpoint not found")
+					return
+				}
+				proj, pErr := h.projects.GetProject(r.Context(), dev.OwnerID, chk.ProjectID)
+				if pErr != nil {
+					if fault.HasCode(pErr, workspace.ErrorCodeProjectNotFound) {
+						writeAppError(w, http.StatusNotFound, ErrorCode(workspace.ErrorCodeProjectNotFound), "project not found")
+						return
+					}
+					writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to load project")
+					return
+				}
+				if chk.FolderID != "" && chk.FolderID != "worktree" {
+					var matched workspace.ProjectFolder
+					folderFound := false
+					for i := range proj.Folders {
+						if proj.Folders[i].ID == chk.FolderID {
+							matched = proj.Folders[i]
+							folderFound = true
+							break
+						}
+					}
+					if !folderFound {
+						writeAppError(w, http.StatusNotFound, ErrorCode(workspace.ErrorCodeProjectFolderNotFound), "project folder not found")
+						return
+					}
+					if reqFolder != "" && matched.Alias != reqFolder && matched.ID != reqFolder {
+						writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "checkpoint not found")
+						return
+					}
+					if matched.Location == workspace.FolderLocationStation && !matched.OwnerApproved {
+						writeAppError(w, http.StatusConflict, ErrorCode("project_unapproved"), "station folder requires owner approval")
+						return
+					}
+				} else if reqFolder != "" {
+					writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "checkpoint not found")
+					return
+				}
+			} else if reqProjectID != "" || reqFolder != "" {
+				writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "checkpoint not found")
+				return
+			}
+		}
 		diff, err := h.workspaceCheckpoints.Diff(r.Context(), checkpointID)
 		if err != nil {
 			if fault.HasCode(err, workspace.ErrorCodeCheckpointNotFound) {
@@ -969,9 +1053,14 @@ func (h *Handler) handleWorkspaceCheckpoints(w http.ResponseWriter, r *http.Requ
 		writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "workspace checkpoints are unavailable")
 		return
 	}
+	var sessProjectID string
 	if h.sessions != nil {
 		sess, err := h.sessions.Get(r.Context(), sessionID)
 		if err != nil {
+			if fault.HasCode(err, turnstore.ErrorCodeSessionNotFound) {
+				writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "session not found")
+				return
+			}
 			writeFaultError(w, err)
 			return
 		}
@@ -979,26 +1068,53 @@ func (h *Handler) handleWorkspaceCheckpoints(w http.ResponseWriter, r *http.Requ
 			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "session access denied")
 			return
 		}
+		sessProjectID = strings.TrimSpace(sess.ProjectID)
 	}
+	projectIDParam := strings.TrimSpace(r.URL.Query().Get("project_id"))
+	folderParam := strings.TrimSpace(r.URL.Query().Get("folder"))
+	effectiveProjectID := cmp.Or(projectIDParam, sessProjectID)
+
+	filterProjectID := ""
 	filterFolderID := ""
-	if strings.TrimSpace(r.URL.Query().Get("project_id")) != "" || strings.TrimSpace(r.URL.Query().Get("folder")) != "" {
+	folderAliasByID := make(map[string]string)
+
+	switch {
+	case folderParam != "":
 		target, status, code, msg := h.resolveWorkbenchTarget(r.Context(), r, dev)
 		if status != 0 {
 			writeAppError(w, status, code, msg)
 			return
 		}
+		filterProjectID = target.projectID
 		filterFolderID = target.folderID
-	} else if h.projects != nil && h.sessions != nil {
-		if sess, sErr := h.sessions.Get(r.Context(), sessionID); sErr == nil && sess.OwnerID == dev.OwnerID {
-			if strings.TrimSpace(sess.ProjectID) == "" {
-				writeAppError(w, http.StatusConflict, ErrorCode("project_no_workspace"), "no workspace folder is attached to this session or project")
-				return
-			}
-			if proj, pErr := h.projects.GetProject(r.Context(), dev.OwnerID, sess.ProjectID); pErr == nil && len(proj.Folders) == 0 {
-				writeAppError(w, http.StatusConflict, ErrorCode("project_no_workspace"), "project has no attached workspace folders")
-				return
-			}
+		if target.folderID != "" && target.alias != "" {
+			folderAliasByID[target.folderID] = target.alias
 		}
+	case effectiveProjectID != "":
+		if h.projects == nil {
+			writeAppError(w, http.StatusServiceUnavailable, ErrorCodeUnavailable, "projects store is unavailable")
+			return
+		}
+		proj, pErr := h.projects.GetProject(r.Context(), dev.OwnerID, effectiveProjectID)
+		if pErr != nil {
+			if fault.HasCode(pErr, workspace.ErrorCodeProjectNotFound) {
+				writeAppError(w, http.StatusNotFound, ErrorCode(workspace.ErrorCodeProjectNotFound), "project not found")
+				return
+			}
+			writeAppError(w, http.StatusInternalServerError, ErrorCodeUnavailable, "failed to load project")
+			return
+		}
+		if len(proj.Folders) == 0 {
+			writeAppError(w, http.StatusConflict, ErrorCode("project_no_workspace"), "project has no attached workspace folders")
+			return
+		}
+		filterProjectID = proj.ID
+		for i := range proj.Folders {
+			folderAliasByID[proj.Folders[i].ID] = proj.Folders[i].Alias
+		}
+	case h.projects != nil && h.sessions != nil:
+		writeAppError(w, http.StatusConflict, ErrorCode("project_no_workspace"), "no workspace folder is attached to this session or project")
+		return
 	}
 	list, err := h.workspaceCheckpoints.List(r.Context(), sessionID, workspaceCheckpointLimit)
 	if err != nil {
@@ -1008,6 +1124,9 @@ func (h *Handler) handleWorkspaceCheckpoints(w http.ResponseWriter, r *http.Requ
 	items := make([]workspaceCheckpointItem, 0, len(list))
 	for i := range list {
 		c := &list[i]
+		if filterProjectID != "" && c.ProjectID != filterProjectID {
+			continue
+		}
 		if filterFolderID != "" && c.FolderID != "" && c.FolderID != filterFolderID {
 			continue
 		}
@@ -1017,6 +1136,7 @@ func (h *Handler) handleWorkspaceCheckpoints(w http.ResponseWriter, r *http.Requ
 			TurnSeq:      c.EventSequence,
 			ProjectID:    c.ProjectID,
 			FolderID:     c.FolderID,
+			FolderAlias:  folderAliasByID[c.FolderID],
 			Label:        c.Label,
 			FilesChanged: c.FileCount,
 			CreatedAt:    c.CreatedAt,

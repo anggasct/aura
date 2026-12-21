@@ -5,10 +5,12 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/platform/appdevice"
@@ -661,4 +663,345 @@ func TestRemoteNodeWorkbenchRedactsSecrets(t *testing.T) {
 	if strings.Contains(string(raw), "unregistered-dotenv-secret") || strings.Contains(string(raw), `".env"`) {
 		t.Fatalf("remote diff response leaked denied .env section or file stat: %s", raw)
 	}
+}
+
+func TestUnsentNewChatPersistsProjectBindingAcrossTurnsAndAttachments(t *testing.T) {
+	t.Parallel()
+	var projStore *workspace.ProjectStore
+	var sessStore appchannel.SessionStore
+	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
+		projStore = opts.Projects
+		sessStore = opts.Sessions
+	})
+	_, tok, _ := rig.pairDevice(t, []string{appdevice.CapabilityChat, appdevice.CapabilityApprovals})
+
+	sub := rig.hub.Subscribe(t.Context(), principal.OwnerID, "", 0)
+	t.Cleanup(sub.Close)
+	<-sub.Frames()
+
+	dir := t.TempDir()
+	proj, err := projStore.CreateProject(t.Context(), &workspace.CreateProjectRequest{
+		OwnerID: principal.OwnerID,
+		Name:    "Unsent Chat Binding Project",
+		Folders: []workspace.AddProjectFolderInput{{
+			Alias:         "code",
+			Location:      workspace.FolderLocationStation,
+			RootPath:      dir,
+			IsPrimary:     true,
+			OwnerApproved: true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	t.Run("first turn persists project_id and second turn inherits it", func(t *testing.T) {
+		sid := "main/app/aaaaaaaaaaaaaaaaaaaaaaaaaa"
+		status, _, raw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/sessions/"+url.PathEscape(sid)+"/messages", tok, map[string]any{
+			"text":       "hello from turn 1",
+			"project_id": proj.ID,
+		}, nil)
+		if status != http.StatusAccepted {
+			t.Fatalf("turn 1 status = %d body=%s", status, raw)
+		}
+
+		sawUpdated := false
+		deadline := time.After(2 * time.Second)
+		for !sawUpdated {
+			select {
+			case frame := <-sub.Frames():
+				if frame.Type == "session.updated" && frame.SessionID == sid {
+					var p struct {
+						ProjectID *string `json:"project_id"`
+					}
+					if json.Unmarshal(frame.Payload, &p) == nil && p.ProjectID != nil && *p.ProjectID == proj.ID {
+						sawUpdated = true
+					}
+				}
+			case <-deadline:
+				t.Fatal("timed out waiting for session.updated with persisted project_id")
+			}
+		}
+
+		sess, err := sessStore.Get(t.Context(), sid)
+		if err != nil {
+			t.Fatalf("sessions.Get: %v", err)
+		}
+		if sess.ProjectID != proj.ID {
+			t.Fatalf("persisted session ProjectID = %q, want %q", sess.ProjectID, proj.ID)
+		}
+
+		status, _, raw = doJSON(t, http.MethodGet, rig.server.URL+"/v1/app/sessions?limit=20", tok, nil, nil)
+		if status != http.StatusOK || !strings.Contains(string(raw), proj.ID) {
+			t.Fatalf("listSessions = %d %s, want project_id %q", status, raw, proj.ID)
+		}
+
+		status, _, raw = doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/sessions/"+url.PathEscape(sid)+"/messages", tok, map[string]any{
+			"text": "hello from turn 2 without explicit project_id",
+		}, nil)
+		if status != http.StatusAccepted {
+			t.Fatalf("turn 2 status = %d body=%s", status, raw)
+		}
+
+		rig.turns.mu.Lock()
+		lastTurn := rig.turns.submitted[len(rig.turns.submitted)-1]
+		rig.turns.mu.Unlock()
+		if lastTurn.ExecutionTarget == nil || lastTurn.ExecutionTarget.ProjectID != proj.ID {
+			t.Fatalf("turn 2 ExecutionTarget = %+v, want ProjectID %q", lastTurn.ExecutionTarget, proj.ID)
+		}
+	})
+
+	t.Run("attachment upload before first turn still persists project_id on turn 1", func(t *testing.T) {
+		sid := "main/app/bbbbbbbbbbbbbbbbbbbbbbbbbb"
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, rig.server.URL+"/v1/app/attachments", strings.NewReader("hello attachment"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "text/plain")
+		req.Header.Set("X-Aura-Session", sid)
+		req.Header.Set("X-Aura-Upload-Key", "up_key_1")
+		req.Header.Set("X-Aura-Filename", "note.txt")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("upload attachment: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+			t.Fatalf("upload attachment status = %d", resp.StatusCode)
+		}
+		var att struct {
+			ArtifactID string `json:"artifact_id"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&att); err != nil {
+			t.Fatalf("decode attachment: %v", err)
+		}
+
+		status, _, raw := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/sessions/"+url.PathEscape(sid)+"/messages", tok, map[string]any{
+			"text":           "analyze this file",
+			"attachment_ids": []string{att.ArtifactID},
+			"project_id":     proj.ID,
+		}, nil)
+		if status != http.StatusAccepted {
+			t.Fatalf("turn 1 with attachment status = %d body=%s", status, raw)
+		}
+		sess, err := sessStore.Get(t.Context(), sid)
+		if err != nil {
+			t.Fatalf("sessions.Get after attachment+turn1: %v", err)
+		}
+		if sess.ProjectID != proj.ID {
+			t.Fatalf("session ProjectID after attachment+turn1 = %q, want %q", sess.ProjectID, proj.ID)
+		}
+	})
+
+	t.Run("invalid project_id on unsent chat fails without creating orphan session", func(t *testing.T) {
+		sid := "main/app/cccccccccccccccccccccccccc"
+		status, _, _ := doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/sessions/"+url.PathEscape(sid)+"/messages", tok, map[string]any{
+			"text":       "should fail",
+			"project_id": "proj_does_not_exist",
+		}, nil)
+		if status == http.StatusAccepted || status == http.StatusOK {
+			t.Fatalf("expected failure for missing project_id, got %d", status)
+		}
+		if _, err := sessStore.Get(t.Context(), sid); err == nil {
+			t.Fatal("expected no orphan session row created when project preflight fails")
+		}
+	})
+}
+
+type recordingCheckpointReader struct {
+	list      []workspace.Checkpoint
+	diff      workspace.CheckpointDiff
+	diffCalls int
+}
+
+func (r *recordingCheckpointReader) Get(_ context.Context, id string) (workspace.Checkpoint, bool, error) {
+	for i := range r.list {
+		if r.list[i].ID == id {
+			return r.list[i], true, nil
+		}
+	}
+	return workspace.Checkpoint{}, false, nil
+}
+
+func (r *recordingCheckpointReader) List(_ context.Context, sessionID string, _ int) ([]workspace.Checkpoint, error) {
+	out := make([]workspace.Checkpoint, 0, len(r.list))
+	for i := range r.list {
+		if r.list[i].SessionID == sessionID {
+			out = append(out, r.list[i])
+		}
+	}
+	return out, nil
+}
+
+func (r *recordingCheckpointReader) Diff(_ context.Context, _ string) (workspace.CheckpointDiff, error) {
+	r.diffCalls++
+	return r.diff, nil
+}
+
+func TestWorkspaceCheckpointsAllFoldersAndCheckpointDiffAuthorization(t *testing.T) {
+	t.Parallel()
+	dirCode := t.TempDir()
+	dirDocs := t.TempDir()
+	dirUnapproved := t.TempDir()
+	dirOther := t.TempDir()
+
+	cpReader := &recordingCheckpointReader{
+		diff: workspace.CheckpointDiff{
+			Modified: []string{"main.go"},
+			DiffStat: "main.go | 2 +-",
+		},
+	}
+
+	var projStore *workspace.ProjectStore
+	var sessStore appchannel.SessionStore
+	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
+		projStore = opts.Projects
+		sessStore = opts.Sessions
+		opts.WorkspaceCheckpoints = cpReader
+	})
+	_, tok, _ := rig.pairDevice(t, []string{appdevice.CapabilityChat})
+
+	projA, err := projStore.CreateProject(t.Context(), &workspace.CreateProjectRequest{
+		OwnerID: principal.OwnerID,
+		Name:    "Multi Root Workbench",
+		Folders: []workspace.AddProjectFolderInput{
+			{Alias: "code", Location: workspace.FolderLocationStation, RootPath: dirCode, IsPrimary: true, OwnerApproved: true},
+			{Alias: "docs", Location: workspace.FolderLocationStation, RootPath: dirDocs, OwnerApproved: true},
+			{Alias: "pending", Location: workspace.FolderLocationStation, RootPath: dirUnapproved, OwnerApproved: false},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateProject(A): %v", err)
+	}
+	projB, err := projStore.CreateProject(t.Context(), &workspace.CreateProjectRequest{
+		OwnerID: principal.OwnerID,
+		Name:    "Other Project",
+		Folders: []workspace.AddProjectFolderInput{
+			{Alias: "other", Location: workspace.FolderLocationStation, RootPath: dirOther, IsPrimary: true, OwnerApproved: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateProject(B): %v", err)
+	}
+
+	folderIDs := make(map[string]string, len(projA.Folders))
+	for _, f := range projA.Folders {
+		folderIDs[f.Alias] = f.ID
+	}
+
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	ownerSess := &turn.Session{
+		ID:        "main/app/wbcheck01",
+		OwnerID:   principal.OwnerID,
+		AgentID:   "main",
+		Origin:    string(turn.OriginApp),
+		ProjectID: projA.ID,
+		Metadata:  json.RawMessage(`{}`),
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := sessStore.Create(t.Context(), ownerSess); err != nil {
+		t.Fatalf("create owner session: %v", err)
+	}
+	foreignSess := &turn.Session{
+		ID:        "main/app/foreign01",
+		OwnerID:   "other-owner",
+		AgentID:   "main",
+		Origin:    string(turn.OriginApp),
+		ProjectID: projA.ID,
+		Metadata:  json.RawMessage(`{}`),
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := sessStore.Create(t.Context(), foreignSess); err != nil {
+		t.Fatalf("create foreign session: %v", err)
+	}
+
+	cpReader.list = []workspace.Checkpoint{
+		{ID: "cp_code", SessionID: ownerSess.ID, ProjectID: projA.ID, FolderID: folderIDs["code"], Kind: workspace.CheckpointKindPreTurn, CreatedAt: now},
+		{ID: "cp_docs", SessionID: ownerSess.ID, ProjectID: projA.ID, FolderID: folderIDs["docs"], Kind: workspace.CheckpointKindPreTurn, CreatedAt: now},
+		{ID: "cp_pending", SessionID: ownerSess.ID, ProjectID: projA.ID, FolderID: folderIDs["pending"], Kind: workspace.CheckpointKindPreTurn, CreatedAt: now},
+		{ID: "cp_other_proj", SessionID: ownerSess.ID, ProjectID: projB.ID, FolderID: projB.Folders[0].ID, Kind: workspace.CheckpointKindPreTurn, CreatedAt: now},
+		{ID: "cp_foreign", SessionID: foreignSess.ID, ProjectID: projA.ID, FolderID: folderIDs["code"], Kind: workspace.CheckpointKindPreTurn, CreatedAt: now},
+	}
+
+	t.Run("all folders checkpoints includes primary and secondary with folder_alias and excludes other projects", func(t *testing.T) {
+		status, _, raw := doJSON(t, http.MethodGet, rig.server.URL+"/v1/app/workspace/checkpoints?session_id="+url.QueryEscape(ownerSess.ID)+"&project_id="+url.QueryEscape(projA.ID), tok, nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("all folders checkpoints status = %d body=%s", status, raw)
+		}
+		var resp struct {
+			Checkpoints []struct {
+				ID          string `json:"id"`
+				FolderID    string `json:"folder_id"`
+				FolderAlias string `json:"folder_alias"`
+			} `json:"checkpoints"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			t.Fatalf("decode checkpoints: %v", err)
+		}
+		gotByID := make(map[string]string, len(resp.Checkpoints))
+		for _, cp := range resp.Checkpoints {
+			gotByID[cp.ID] = cp.FolderAlias
+		}
+		if gotByID["cp_code"] != "code" || gotByID["cp_docs"] != "docs" {
+			t.Fatalf("all folders checkpoints = %+v, want cp_code=code and cp_docs=docs", gotByID)
+		}
+		if _, leaked := gotByID["cp_other_proj"]; leaked {
+			t.Fatalf("other project checkpoint leaked into all-folders response: %+v", gotByID)
+		}
+
+		status, _, raw = doJSON(t, http.MethodGet, rig.server.URL+"/v1/app/workspace/checkpoints?session_id="+url.QueryEscape(ownerSess.ID)+"&project_id="+url.QueryEscape(projA.ID)+"&folder=docs", tok, nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("single folder checkpoints status = %d body=%s", status, raw)
+		}
+		var singleResp struct {
+			Checkpoints []struct {
+				ID          string `json:"id"`
+				FolderAlias string `json:"folder_alias"`
+			} `json:"checkpoints"`
+		}
+		if err := json.Unmarshal(raw, &singleResp); err != nil {
+			t.Fatalf("decode single folder checkpoints: %v", err)
+		}
+		if len(singleResp.Checkpoints) != 1 || singleResp.Checkpoints[0].ID != "cp_docs" || singleResp.Checkpoints[0].FolderAlias != "docs" {
+			t.Fatalf("docs folder checkpoints = %+v, want only cp_docs with alias docs", singleResp.Checkpoints)
+		}
+	})
+
+	t.Run("checkpoint diff enforces session ownership, query mismatches, and folder approval before Diff", func(t *testing.T) {
+		cpReader.diffCalls = 0
+		cases := []struct {
+			name       string
+			query      string
+			wantStatus int
+		}{
+			{name: "foreign owner session forbidden", query: "checkpoint_id=cp_foreign", wantStatus: http.StatusForbidden},
+			{name: "missing checkpoint not found", query: "checkpoint_id=cp_missing", wantStatus: http.StatusNotFound},
+			{name: "wrong session_id query param", query: "checkpoint_id=cp_code&session_id=main/app/other", wantStatus: http.StatusNotFound},
+			{name: "wrong project_id query param", query: "checkpoint_id=cp_code&project_id=" + url.QueryEscape(projB.ID), wantStatus: http.StatusNotFound},
+			{name: "wrong folder query param", query: "checkpoint_id=cp_code&folder=docs", wantStatus: http.StatusNotFound},
+			{name: "unapproved station folder rejected", query: "checkpoint_id=cp_pending", wantStatus: http.StatusConflict},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				status, _, raw := doJSON(t, http.MethodGet, rig.server.URL+"/v1/app/workspace/diff?"+tc.query, tok, nil, nil)
+				if status != tc.wantStatus {
+					t.Fatalf("diff(%s) status = %d, want %d (body=%s)", tc.query, status, tc.wantStatus, raw)
+				}
+			})
+		}
+		if cpReader.diffCalls != 0 {
+			t.Fatalf("Diff was invoked %d times on unauthorized/mismatched lookups, want 0", cpReader.diffCalls)
+		}
+
+		status, _, raw := doJSON(t, http.MethodGet, rig.server.URL+"/v1/app/workspace/diff?checkpoint_id=cp_docs&session_id="+url.QueryEscape(ownerSess.ID)+"&project_id="+url.QueryEscape(projA.ID)+"&folder=docs", tok, nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("authorized checkpoint diff status = %d body=%s", status, raw)
+		}
+		if cpReader.diffCalls != 1 {
+			t.Fatalf("Diff calls = %d, want 1", cpReader.diffCalls)
+		}
+	})
 }

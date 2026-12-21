@@ -201,10 +201,17 @@ func (s *Service) PushPolicyUpdated(ctx context.Context, deviceID, reason string
 			ManifestSHA256: c.ManifestSHA256,
 		})
 	}
+	panicHalted := false
+	if s.store != nil {
+		if node, found, nErr := s.store.GetNode(ctx, deviceID); nErr == nil && found {
+			panicHalted = node.PanicHalted
+		}
+	}
 	payload, err := json.Marshal(PolicyUpdatedFrame{
 		DeviceID:     deviceID,
 		Capabilities: items,
 		Reason:       reason,
+		PanicHalted:  panicHalted,
 	})
 	if err != nil {
 		return
@@ -882,6 +889,7 @@ func (s *Service) ResolveTargetDevice(ctx context.Context, ownerID, capabilityID
 		return nil, err
 	}
 	var enabledAny bool
+	var haltedAny bool
 	var onlineCandidates []*ResolvedDevice
 	for i := range allNodes {
 		node := &allNodes[i]
@@ -905,6 +913,10 @@ func (s *Service) ResolveTargetDevice(ctx context.Context, ownerID, capabilityID
 			action = a
 		}
 		enabledAny = true
+		if node.PanicHalted {
+			haltedAny = true
+			continue
+		}
 		if !s.isOnline(node) {
 			continue
 		}
@@ -918,6 +930,9 @@ func (s *Service) ResolveTargetDevice(ctx context.Context, ownerID, capabilityID
 		})
 	}
 	if len(onlineCandidates) == 0 {
+		if haltedAny {
+			return nil, newErr(ErrorCodeNodeHalted, "enabled device is currently panic halted")
+		}
 		if enabledAny {
 			return nil, newErr(ErrorCodeNodeOffline, "no enabled device is currently online or in use")
 		}

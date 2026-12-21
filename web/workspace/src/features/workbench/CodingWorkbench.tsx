@@ -533,26 +533,31 @@ export function CodingWorkbench({
           {checkpoints.length === 0 ? (
             <p className="card-subtitle">No checkpoints captured for this session yet.</p>
           ) : (
-            checkpoints.map((cp) => (
-              <div key={cp.id} className="card card-compact" data-testid={`checkpoint-${cp.id}`}>
-                <div className="card-header">
-                  <div className="row-actions">
-                    <HistoryIcon size={15} />
-                    <strong className="mono">{cp.id}</strong>
-                    <span className="badge">{cp.kind}</span>
-                    {cp.folder_alias && <span className="badge badge-accent mono">{cp.folder_alias}</span>}
+            checkpoints.map((cp) => {
+              const resolvedAlias =
+                cp.folder_alias ||
+                (cp.folder_id ? folders.find((f) => f.id === cp.folder_id)?.alias : undefined);
+              return (
+                <div key={cp.id} className="card card-compact" data-testid={`checkpoint-${cp.id}`}>
+                  <div className="card-header">
+                    <div className="row-actions">
+                      <HistoryIcon size={15} />
+                      <strong className="mono">{cp.id}</strong>
+                      <span className="badge">{cp.kind}</span>
+                      {resolvedAlias && <span className="badge badge-accent mono">{resolvedAlias}</span>}
+                    </div>
+                    <button type="button" className="btn btn-sm" onClick={() => void handlePreviewRewind(cp)}>
+                      Preview Rewind
+                    </button>
                   </div>
-                  <button type="button" className="btn btn-sm" onClick={() => void handlePreviewRewind(cp)}>
-                    Preview Rewind
-                  </button>
+                  {cp.label && <div style={{ fontSize: 13 }}>{cp.label}</div>}
+                  <div className="row-actions mono field-hint">
+                    {cp.diff_stat && <span>{cp.diff_stat}</span>}
+                    <span>{cp.created_at.slice(0, 19).replace('T', ' ')}</span>
+                  </div>
                 </div>
-                {cp.label && <div style={{ fontSize: 13 }}>{cp.label}</div>}
-                <div className="row-actions mono field-hint">
-                  {cp.diff_stat && <span>{cp.diff_stat}</span>}
-                  <span>{cp.created_at.slice(0, 19).replace('T', ' ')}</span>
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
 
           {rewindPreview && (

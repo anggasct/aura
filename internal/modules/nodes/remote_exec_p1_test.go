@@ -426,6 +426,160 @@ func TestWorkspaceApprovalManifestDriftLeaseSweeperAndPanicResume(t *testing.T) 
 	if err := store.OnResolved(t.Context(), pendingCard, "approve"); !fault.HasCode(err, ErrorCodeManifestDrift) {
 		t.Fatalf("expected TOCTOU workspace approval to fail with node_manifest_drift, got %v", err)
 	}
+	afterDriftWS, found, err := store.GetWorkspace(t.Context(), "devexec00001", "aura")
+	if err != nil || !found {
+		t.Fatalf("GetWorkspace after drift settlement: found=%v err=%v", found, err)
+	}
+	if afterDriftWS.ApprovalTokenID != "" || afterDriftWS.OwnerEnabled {
+		t.Fatalf("expected drifted workspace approval_token_id cleared and owner_enabled=false after commit, got token=%q enabled=%v", afterDriftWS.ApprovalTokenID, afterDriftWS.OwnerEnabled)
+	}
+}
+
+func TestResolveTargetDeviceSkipsPanicHaltedNodesAndHelloSyncsHaltState(t *testing.T) {
+	db := sqlitetest.OpenMigrated(t,
+		turnstore.Schema(),
+		durablesqlite.Schema(),
+		principal.Schema(),
+		appdevice.Schema(),
+		Schema(),
+	)
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	nowStr := now.Format(utcNanoLayout)
+	expStr := now.Add(24 * time.Hour).Format(utcNanoLayout)
+
+	for _, id := range []string{"devhalted001", "devhealthy01"} {
+		_, err := db.ExecContext(t.Context(), `
+			INSERT INTO app_device (
+				id, owner_id, principal_id, principal_class, name, platform,
+				public_key_alg, public_key_b64, capabilities_json, secret_sha256,
+				paired_at, last_seen_at, idle_expires_at
+			) VALUES (?, 'owner', 'owner', 'owner', ?, 'linux',
+			          'ed25519', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', '["nodes"]', ?, ?, ?, ?)`,
+			id, id, sha256Hex([]byte("secret-"+id)), nowStr, nowStr, expStr,
+		)
+		if err != nil {
+			t.Fatalf("insert app_device %s: %v", id, err)
+		}
+	}
+
+	cards := durablesqlite.NewApprovalCardStore(db)
+	store, err := NewStore(db, StoreOptions{ApprovalCards: cards, Clock: clock})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	var sentFrames []*turn.HubFrame
+	transport := &p1NodeTransport{
+		online: map[string]bool{"devhalted001": true, "devhealthy01": true},
+		onSend: func(_ string, frame *turn.HubFrame) {
+			sentFrames = append(sentFrames, frame)
+		},
+	}
+	svc, err := NewService(&ServiceOptions{
+		Store:             store,
+		Transport:         transport,
+		Signer:            testEd25519Signer{priv: priv},
+		Clock:             clock,
+		HeartbeatLeaseTTL: 45 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	helloPayload, err := json.Marshal(NodeManifest{
+		ProtocolVersion: ProtocolVersionV1,
+		NodeClass:       NodeClassDesktop,
+		OSPlatform:      "linux",
+		DeviceRole:      RoleExecutor,
+		Capabilities: []ManifestCapability{
+			{ID: CapCameraCapture, OSSupported: true, OSPermission: OSPermGranted},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal hello: %v", err)
+	}
+	for _, id := range []string{"devhalted001", "devhealthy01"} {
+		dev := &appdevice.Device{
+			ID:             id,
+			OwnerID:        "owner",
+			PrincipalClass: string(principal.ClassOwner),
+			Capabilities:   []string{appdevice.CapabilityNodes, appdevice.CapabilityApprovals},
+		}
+		if err := svc.HandleNodeFrame(t.Context(), dev, &turn.HubFrame{
+			Stream:  turn.HubStreamNode,
+			Type:    FrameNodeHello,
+			Payload: helloPayload,
+		}); err != nil {
+			t.Fatalf("hello %s: %v", id, err)
+		}
+		if _, err := store.RecordHeartbeat(t.Context(), id, 45*time.Second); err != nil {
+			t.Fatalf("heartbeat %s: %v", id, err)
+		}
+		_, card, err := svc.EnableCapabilityAppAPI(t.Context(), dev, id, CapCameraCapture, PolicyAllowed, nil)
+		if err != nil {
+			t.Fatalf("EnableCapabilityAppAPI %s: %v", id, err)
+		}
+		if err := store.OnResolved(t.Context(), card, "approve"); err != nil {
+			t.Fatalf("OnResolved %s: %v", id, err)
+		}
+	}
+
+	if _, err := svc.PanicDevice(t.Context(), "owner", "devhalted001"); err != nil {
+		t.Fatalf("PanicDevice(devhalted001): %v", err)
+	}
+	resolved, err := svc.ResolveTargetDevice(t.Context(), "owner", CapCameraCapture, "", "", "")
+	if err != nil {
+		t.Fatalf("ResolveTargetDevice with one halted and one healthy: %v", err)
+	}
+	if resolved.Node.DeviceID != "devhealthy01" {
+		t.Fatalf("ResolveTargetDevice picked %q, want devhealthy01", resolved.Node.DeviceID)
+	}
+
+	if _, err := svc.PanicDevice(t.Context(), "owner", "devhealthy01"); err != nil {
+		t.Fatalf("PanicDevice(devhealthy01): %v", err)
+	}
+	if _, err := svc.ResolveTargetDevice(t.Context(), "owner", CapCameraCapture, "", "", ""); !fault.HasCode(err, ErrorCodeNodeHalted) {
+		t.Fatalf("ResolveTargetDevice when all enabled devices halted = %v, want %s", err, ErrorCodeNodeHalted)
+	}
+
+	transport.online["devhalted001"] = false
+	if _, err := svc.ResumeDevice(t.Context(), "owner", "devhalted001"); err != nil {
+		t.Fatalf("offline ResumeDevice: %v", err)
+	}
+	sentFrames = nil
+	transport.online["devhalted001"] = true
+	if err := svc.HandleNodeFrame(t.Context(), &appdevice.Device{
+		ID:             "devhalted001",
+		OwnerID:        "owner",
+		PrincipalClass: string(principal.ClassOwner),
+		Capabilities:   []string{appdevice.CapabilityNodes},
+	}, &turn.HubFrame{
+		Stream:  turn.HubStreamNode,
+		Type:    FrameNodeHello,
+		Payload: helloPayload,
+	}); err != nil {
+		t.Fatalf("reconnect hello: %v", err)
+	}
+	var sawPolicy bool
+	for _, f := range sentFrames {
+		if f.Type == FrameNodePolicyUpdated {
+			var pf PolicyUpdatedFrame
+			if err := json.Unmarshal(f.Payload, &pf); err != nil {
+				t.Fatalf("unmarshal PolicyUpdatedFrame: %v", err)
+			}
+			if pf.PanicHalted {
+				t.Fatalf("expected reconnect PolicyUpdatedFrame.PanicHalted=false after offline resume")
+			}
+			sawPolicy = true
+		}
+	}
+	if !sawPolicy {
+		t.Fatal("expected node.policy.updated frame on reconnect hello")
+	}
 }
 
 type p1NodeTransport struct {
